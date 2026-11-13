@@ -109,8 +109,22 @@ type bicepDriver struct {
 // a provider config, and deploys a bicep template for the recipe using UCP deployment client, then polls until the deployment
 // is done and prepares the recipe response.
 func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (output *recipes.RecipeOutput, err error) {
-	logger := logr.FromContextOrDiscard(ctx)
+	logger := ucplog.FromContextOrDiscard(ctx)
 	logger.Info(fmt.Sprintf("Deploying recipe: %q, template: %q", opts.Definition.Name, opts.Definition.TemplatePath))
+	if opts.Recipe.RecoverExecution {
+		if opts.Recipe.ExecutionID == "" {
+			return nil, fmt.Errorf("bicep recovery requires the original execution identity")
+		}
+		deploymentID, err := createDeploymentID(opts.Recipe.ResourceID, deploymentPrefix+opts.Recipe.ExecutionID)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := d.recoverDeployment(ctx, deploymentID.String())
+		if err != nil {
+			return nil, err
+		}
+		return d.finishDeployment(ctx, opts, deploymentID, nil, resp, d.recoverPendingDeployments(ctx, opts.PendingDeployments))
+	}
 
 	recipeData := make(map[string]any)
 	downloadStartTime := time.Now()
@@ -171,6 +185,9 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	}
 
 	deploymentName := deploymentPrefix + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if opts.Recipe.ExecutionID != "" {
+		deploymentName = deploymentPrefix + opts.Recipe.ExecutionID
+	}
 	deploymentID, err := createDeploymentID(recipeContext.Resource.ID, deploymentName)
 	if err != nil {
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.RecipeSetupError, recipes.GetErrorDetails(err))
@@ -190,14 +207,6 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	// Earlier failed deployments may have left their inventory pending. Recover what can be read now so garbage
 	// collection and failure handling cover those resources too.
 	pending := d.recoverPendingDeployments(ctx, opts.PendingDeployments)
-	prevState := slices.Clone(opts.PrevState)
-	for _, id := range pending.resources {
-		if !slices.Contains(prevState, id) {
-			prevState = append(prevState, id)
-		}
-	}
-
-	var knownOutput *recipes.RecipeOutput
 	var completedDeployment *clients.ClientCreateOrUpdateResponse
 	submissionRejected := false
 	defer func() {
@@ -216,6 +225,7 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 			return
 		}
 
+		knownOutput := output
 		output = &recipes.RecipeOutput{PendingDeploymentID: deploymentID.String(), ResolvedPendingDeployments: pending.recovered}
 		if knownOutput != nil {
 			output.Resources = slices.Clone(knownOutput.Resources)
@@ -285,7 +295,14 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, fmt.Sprintf("failed to deploy recipe %s of type %s", opts.BaseOptions.Recipe.Name, opts.BaseOptions.Definition.ResourceType), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 	completedDeployment = &resp
+	return d.finishDeployment(ctx, opts, deploymentID, recipeData, resp, pending)
+}
 
+func (d *bicepDriver) finishDeployment(ctx context.Context, opts driver.ExecuteOptions, deploymentID resources.ID, recipeData map[string]any, resp clients.ClientCreateOrUpdateResponse, pending pendingRecovery) (*recipes.RecipeOutput, error) {
+	logger := ucplog.FromContextOrDiscard(ctx)
+	if resp.Properties == nil {
+		return nil, fmt.Errorf("native deployment returned no properties")
+	}
 	// Log only IDs, not output values, which can contain credentials.
 	outputResourceIDs := make([]string, 0, len(resp.Properties.OutputResources))
 	for _, output := range resp.Properties.OutputResources {
@@ -300,12 +317,11 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 		"outputResourceIDs", outputResourceIDs)
 
 	recipeResponse, err := d.prepareRecipeResponse(opts.BaseOptions.Definition, resp.Properties.Outputs, resp.Properties.OutputResources)
-	knownOutput = recipeResponse
 	if err != nil {
 		if _, ok := errors.AsType[*recipes_util.MissingOutputValuesError](err); ok {
-			return nil, recipes.NewRecipeError(recipes.InvalidRecipeOutputs, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
+			return recipeResponse, recipes.NewRecipeError(recipes.InvalidRecipeOutputs, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 		}
-		return nil, recipes.NewRecipeError(recipes.InvalidRecipeOutputs, fmt.Sprintf("failed to read the recipe output %q: %s", recipes.ResultPropertyName, err.Error()), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
+		return recipeResponse, recipes.NewRecipeError(recipes.InvalidRecipeOutputs, fmt.Sprintf("failed to read the recipe output %q: %s", recipes.ResultPropertyName, err.Error()), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 
 	d.addAWSProviderResourceIDs(ctx, recipeResponse)
@@ -317,11 +333,14 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	// embedded build script and merge the resulting image reference into the recipe output.
 	shouldExecuteImageBuildHook, err := d.hasImageBuildProperty(opts.BaseOptions.Definition.ResourceType, resp.Properties.Outputs)
 	if err != nil {
-		return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
+		return recipeResponse, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 	}
 	if shouldExecuteImageBuildHook {
+		if opts.Recipe.RecoverExecution {
+			return recipeResponse, fmt.Errorf("native deployment recovered, but imageBuild hook completion cannot be proven; refusing hook replay")
+		}
 		if err := d.executeImageBuildHook(ctx, recipeData, resp.Properties.Outputs, recipeResponse, opts); err != nil {
-			return nil, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
+			return recipeResponse, recipes.NewRecipeError(recipes.RecipeDeploymentFailed, err.Error(), recipes_util.ExecutionError, recipes.GetErrorDetails(err))
 		}
 	}
 
@@ -330,6 +349,12 @@ func (d *bicepDriver) Execute(ctx context.Context, opts driver.ExecuteOptions) (
 	// as bicep does not take care of automatically deleting the unused resources.
 	// Identify the output resources that are no longer relevant to the recipe.
 	garbageCollectionStartTime := time.Now()
+	prevState := slices.Clone(opts.PrevState)
+	for _, id := range pending.resources {
+		if !slices.Contains(prevState, id) {
+			prevState = append(prevState, id)
+		}
+	}
 	diff, err := d.getGCOutputResources(recipeResponse.Resources, prevState)
 	if err != nil {
 		// Nothing was deleted, so keep tracking every previous resource the new output does not contain.
@@ -449,6 +474,36 @@ func deploymentOutputResourceIDs(properties *armdeployments.DeploymentProperties
 		ids = append(ids, *ref.ID)
 	}
 	return ids, nil
+}
+
+// recoverDeployment only reads the original deployment. Even a 404 cannot prove that
+// an earlier worker will not subsequently submit its already-prepared request.
+func (d *bicepDriver) recoverDeployment(ctx context.Context, id string) (clients.ClientCreateOrUpdateResponse, error) {
+	for {
+		resp, err := d.DeploymentClient.Get(ctx, id, clients.DeploymentsClientAPIVersion)
+		if err != nil {
+			return resp, fmt.Errorf("cannot observe original bicep deployment %s; refusing replacement submission: %w", id, err)
+		}
+		if resp.Properties == nil || resp.Properties.ProvisioningState == nil {
+			return resp, fmt.Errorf("original bicep deployment has no provisioning state; refusing replay")
+		}
+		switch strings.ToLower(string(*resp.Properties.ProvisioningState)) {
+		case "succeeded":
+			return resp, nil
+		case "failed", "canceled":
+			return resp, fmt.Errorf("original bicep deployment is %s; partial inventory requires reconciliation before a new execution", *resp.Properties.ProvisioningState)
+		case "accepted", "running", "updating", "creating":
+			timer := time.NewTimer(pollFrequency)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return resp, ctx.Err()
+			case <-timer.C:
+			}
+		default:
+			return resp, fmt.Errorf("original bicep deployment has unsupported state %q; refusing replay", *resp.Properties.ProvisioningState)
+		}
+	}
 }
 
 // Delete deletes all of the output resources that are marked as managed by Radius.
