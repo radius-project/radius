@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	reflect "reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +60,15 @@ func TestMain(m *testing.M) {
 			exitCode = 1
 		}
 	} else {
+		// The tests run this binary as a fake terraform, many times per test. Under -race, every run
+		// sleeps 1s at exit by default, which made this package take minutes. The race runtime of
+		// this process has already read GORACE, so this only changes the fake terraform runs. A later
+		// GORACE option overrides an earlier one, and the options already set are kept.
+		raceOptions := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+		if err := os.Setenv("GORACE", raceOptions); err != nil {
+			fmt.Fprintf(os.Stderr, "setting GORACE: %v\n", err)
+			os.Exit(1) //nolint:forbidigo // This is OK inside the TestMain function.
+		}
 		exitCode = m.Run()
 	}
 
