@@ -19,6 +19,7 @@ Read the issue body for the exact test name (for example `Test_CLI_Delete/Valida
 | Suite                  | Workflow                                                                                       | Command                           |
 |------------------------|------------------------------------------------------------------------------------------------|-----------------------------------|
 | Unit / integration     | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test`                       |
+| Workflow and tooling   | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test-scripts`               |
 | Functional (non-cloud) | [`functional-test-noncloud.yaml`](../../../../.github/workflows/functional-test-noncloud.yaml) | `make test-functional-*-noncloud` |
 | Functional (cloud)     | [`functional-test-cloud.yaml`](../../../../.github/workflows/functional-test-cloud.yaml)       | `make test-functional-*-cloud`    |
 | Nightly `rad` CLI      | [`nightly-rad-CLI-tests.yaml`](../../../../.github/workflows/nightly-rad-CLI-tests.yaml)       | n/a (scheduled)                   |

@@ -408,11 +408,13 @@ make -f "${SCRIPT_DIR}/../../build/test.mk" -qp \
     >"${WORK_DIR}/make-database" || status=$?
 # Query mode returns 1 for an out-of-date phony target; nothing is executed.
 ((status <= 1)) || fail "could not inspect Make prerequisites"
-grep -q '^test: ' "${WORK_DIR}/make-database" \
-    || fail "make test target not found"
-if grep -Eq '^test:.* test-cluster-diagnostics([[:space:]]|$)' \
-    "${WORK_DIR}/make-database"; then
-    fail "make test must not require diagnostics-only tools"
-fi
+for target in test test-scripts; do
+    grep -q "^${target}: " "${WORK_DIR}/make-database" \
+        || fail "make ${target} target not found"
+    if grep -Eq "^${target}:.* test-cluster-diagnostics([[:space:]]|\$)" \
+        "${WORK_DIR}/make-database"; then
+        fail "make ${target} must not require diagnostics-only tools"
+    fi
+done
 
 echo "cluster diagnostics tests passed"
