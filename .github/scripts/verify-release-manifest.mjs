@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -503,10 +503,18 @@ async function main(directory, mode) {
 }
 
 // Compare real paths: on macOS the temp directory is reached through a /var symlink.
-if (
-  process.argv[1] &&
-  existsSync(process.argv[1]) &&
-  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
-) {
+// A missing or unreadable argv[1] means this module was imported, not run.
+function invokedDirectly() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && invokedDirectly()) {
   await main(process.argv[2], process.argv[3]);
 }

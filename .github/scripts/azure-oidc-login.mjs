@@ -3,7 +3,7 @@
 
 import { spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const retryableStatuses = new Set([408, 429, 500, 502, 503, 504]);
@@ -147,11 +147,19 @@ export async function login(
 }
 
 // Compare real paths: on macOS the temp directory is reached through a /var symlink.
-if (
-  process.argv[1] &&
-  existsSync(process.argv[1]) &&
-  realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
-) {
+// A missing or unreadable argv[1] means this module was imported, not run.
+function invokedDirectly() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && invokedDirectly()) {
   login(process.env).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
