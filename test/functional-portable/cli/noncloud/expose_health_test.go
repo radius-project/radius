@@ -55,6 +55,18 @@ func Test_GetHealthEndpointOnLocalPort_HungServer(t *testing.T) {
 	}
 }
 
+func Test_GetHealthEndpointOnLocalPort_RejectsNonSuccessStatus(t *testing.T) {
+	t.Parallel()
+
+	// Another process holding the port can answer HTTP without being magpie.
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+
+	err := getHealthEndpointOnLocalPort(t.Context(), t, 0, port, time.Second)
+	require.ErrorContains(t, err, "404")
+}
+
 func Test_ExposeAndCheckHealth_RetriesTakenPort(t *testing.T) {
 	t.Parallel()
 

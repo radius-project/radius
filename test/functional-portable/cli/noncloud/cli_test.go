@@ -204,8 +204,8 @@ func callHealthEndpointOnLocalPort(t *testing.T, retries int, port int) {
 	require.NoError(t, getHealthEndpointOnLocalPort(t.Context(), t, retries, port, healthRequestTimeout))
 }
 
-// getHealthEndpointOnLocalPort calls the magpie health endpoint '/healthz' with retries. It stops when
-// ctx is canceled, and gives up on a single request after requestTimeout.
+// getHealthEndpointOnLocalPort calls the magpie health endpoint '/healthz' with retries and requires a
+// 2xx response. It stops when ctx is canceled, and gives up on a single request after requestTimeout.
 func getHealthEndpointOnLocalPort(ctx context.Context, t *testing.T, retries int, port int, requestTimeout time.Duration) error {
 	healthzURL := fmt.Sprintf("http://localhost:%d/healthz", port)
 
@@ -234,6 +234,10 @@ func getHealthEndpointOnLocalPort(ctx context.Context, t *testing.T, retries int
 	}
 
 	t.Logf("[response] %s", string(content))
+	// Another process holding the port can answer with an error page.
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("health endpoint %s returned HTTP %d", healthzURL, resp.StatusCode)
+	}
 	return nil
 }
 
