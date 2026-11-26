@@ -78,8 +78,8 @@ const (
 	ucpOffSecretForeign
 	// ucpOffSecretLeftover: rad or cert-manager wrote the Secret for authorization on, and nothing uses it now.
 	ucpOffSecretLeftover
-	// ucpOffSecretUnchecked: cert-manager issued the Secret for the release, but rad may not read cert-manager
-	// Certificates, so it cannot tell whether authorization on still uses it and keeps it.
+	// ucpOffSecretUnchecked: cert-manager issued the Secret for the release, but rad may not read the cert-manager
+	// Issuer or Certificate that would show whether authorization on still uses it, so it keeps it.
 	ucpOffSecretUnchecked
 	// ucpOffSecretReferenced: the Secret would be a leftover, but the live UCP pod template references it, so rad keeps
 	// it and warns.
@@ -91,6 +91,8 @@ type ucpOffLeftoverFound struct {
 	ucpOffLeftoverSecret
 	state  ucpOffSecretState
 	object *corev1.Secret
+	// unreadable is the kind and name of the cert-manager object rad may not read when state is ucpOffSecretUnchecked.
+	unreadable struct{ kind, name string }
 }
 
 // ReconcileUCPOffAPIServerTrust makes the Kubernetes API server trust UCP only through the CA of Secret ucp-cert once
@@ -269,14 +271,18 @@ func hasUCPOffLeftover(found []ucpOffLeftoverFound) bool {
 }
 
 // warnForeignUCPOffSecrets warns about each Secret of found that rad does not delete because it does not own it, or
-// because it cannot read the Certificate that would show whether authorization on still uses it, or because the live UCP
+// because it cannot read the Issuer or Certificate that would show whether authorization on still uses it, or because the live UCP
 // pod template references it.
 func (i *Impl) warnForeignUCPOffSecrets(kubeContext, radiusNamespace string, found []ucpOffLeftoverFound) {
 	for _, f := range found {
 		if f.state == ucpOffSecretUnchecked {
-			i.logInfo("Warning: rad did not delete Secret %s/%s because it cannot read Certificate %s/%s. If %s finds no Certificate, authorization off does not use the Secret; delete it with %s",
-				radiusNamespace, f.secret, radiusNamespace, f.certificate,
-				kubectlCommand(kubeContext, radiusNamespace, "get certificate "+f.certificate),
+			unused := fmt.Sprintf("finds no %s", f.unreadable.kind)
+			if f.unreadable.kind == "Issuer" {
+				unused = "finds no Issuer whose spec.ca.secretName is " + f.secret
+			}
+			i.logInfo("Warning: rad did not delete Secret %s/%s because it cannot read %s %s/%s. If %s %s, authorization off does not use the Secret; delete it with %s",
+				radiusNamespace, f.secret, f.unreadable.kind, radiusNamespace, f.unreadable.name,
+				kubectlCommand(kubeContext, radiusNamespace, "get "+strings.ToLower(f.unreadable.kind)+" "+f.unreadable.name), unused,
 				kubectlCommand(kubeContext, radiusNamespace, "delete secret "+f.secret))
 			continue
 		}
@@ -357,8 +363,8 @@ func ucpOffLeftovers(ctx context.Context, kubeClient kubernetes.Interface, dynam
 // leftover, and a leftover that the live UCP pod template references is ucpOffSecretReferenced.
 //
 // It checks the Secret's markers before it reads the Certificate, so a Secret rad does not own is foreign without any
-// cert-manager read. When keepUnreadable is set, an owned Secret whose Certificate rad is Forbidden to read is
-// unchecked and kept, so an upgrade by a user without cert-manager access still succeeds. Uninstall leaves
+// cert-manager read. When keepUnreadable is set, an owned Secret whose Issuer or Certificate rad is Forbidden to read
+// is unchecked and kept, so an upgrade by a user without cert-manager access still succeeds. Uninstall leaves
 // keepUnreadable unset and fails, so it never removes cert-manager while such a Secret may remain.
 func ucpOffLeftover(ctx context.Context, kubeClient kubernetes.Interface, dynamicClient dynamic.Interface, radiusNamespace string, leftover ucpOffLeftoverSecret, keepUnreadable bool) (ucpOffLeftoverFound, error) {
 	found := ucpOffLeftoverFound{ucpOffLeftoverSecret: leftover}
@@ -384,6 +390,7 @@ func ucpOffLeftover(ctx context.Context, kubeClient kubernetes.Interface, dynami
 		signs, err := issuerSignsFromSecret(ctx, dynamicClient, radiusNamespace, radiusAPIServerIssuerName, leftover.secret)
 		if keepUnreadable && apierrors.IsForbidden(err) {
 			found.state = ucpOffSecretUnchecked
+			found.unreadable.kind, found.unreadable.name = "Issuer", radiusAPIServerIssuerName
 			return found, nil
 		}
 		if err != nil || signs {
@@ -395,6 +402,7 @@ func ucpOffLeftover(ctx context.Context, kubeClient kubernetes.Interface, dynami
 		certificate, err := dynamicClient.Resource(certManagerCertificatesResource).Namespace(radiusNamespace).Get(ctx, leftover.certificate, metav1.GetOptions{})
 		if keepUnreadable && apierrors.IsForbidden(err) {
 			found.state = ucpOffSecretUnchecked
+			found.unreadable.kind, found.unreadable.name = "Certificate", leftover.certificate
 			return found, nil
 		}
 		if err != nil && !apierrors.IsNotFound(err) {

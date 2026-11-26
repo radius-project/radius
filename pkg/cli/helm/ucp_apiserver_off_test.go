@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
 
@@ -545,6 +546,53 @@ func ucpOffTestCertificate(name, secretName string) *unstructured.Unstructured {
 		"metadata":   map[string]any{"name": name, "namespace": RadiusSystemNamespace},
 		"spec":       map[string]any{"secretName": secretName},
 	}}
+}
+
+// A caller who may not read the cert-manager object that would show whether authorization on still uses an owned Secret
+// keeps the Secret, and the warning names the object it could not read.
+func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
+	tests := []struct {
+		name        string
+		resource    string
+		secret      string
+		certificate string
+		wantWarning string
+	}{
+		{
+			name:        "Issuer",
+			resource:    certManagerIssuersResource.Resource,
+			secret:      ucpAPIServerCASecretName,
+			certificate: ucpAPIServerCASecretName,
+			wantWarning: `cannot read Issuer radius-system/radius-apiserver-issuer. If kubectl --context "test-context" -n radius-system get issuer radius-apiserver-issuer finds no Issuer whose spec.ca.secretName is radius-apiserver-ca`,
+		},
+		{
+			name:        "Certificate",
+			resource:    certManagerCertificatesResource.Resource,
+			secret:      ucpAPIServerTLSSecretName,
+			certificate: ucpAPIServerCertificateName,
+			wantWarning: `cannot read Certificate radius-system/ucp-cert. If kubectl --context "test-context" -n radius-system get certificate ucp-cert finds no Certificate,`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tt.secret, Namespace: RadiusSystemNamespace, Annotations: issuedSecretAnnotations(tt.certificate)}}
+			kubeClient := kubefake.NewSimpleClientset(secret)
+			dynamicClient := fakeCertManagerDynamicClient(nil)
+			dynamicClient.PrependReactor("get", tt.resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "cert-manager.io", Resource: tt.resource}, "", fmt.Errorf("denied"))
+			})
+			var logs []string
+			impl := &Impl{logger: func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) }}
+
+			leftovers := []ucpOffLeftoverSecret{{secret: tt.secret, certificate: tt.certificate}}
+			require.NoError(t, impl.deleteUCPOffLeftovers(t.Context(), "test-context", kubeClient, dynamicClient, RadiusSystemNamespace, leftovers, false))
+			_, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), tt.secret, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			require.Contains(t, logs[0], "Warning: rad did not delete Secret radius-system/"+tt.secret)
+			require.Contains(t, logs[0], tt.wantWarning)
+		})
+	}
 }
 
 func Test_ucpOffTrustClean(t *testing.T) {
