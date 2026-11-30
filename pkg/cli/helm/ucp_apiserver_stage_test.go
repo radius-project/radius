@@ -1072,6 +1072,81 @@ func Test_stageUCPAPIServerCA_TrustedCADeletesStaleUCPAPIServerTLS(t *testing.T)
 	require.Nil(t, c.secret(t, ucpAPIServerTLSSecretName))
 }
 
+// An interrupted uninstall, or a fresh install that failed before its post-Helm reconcile, can leave an active trust
+// Secret behind while the APIService trusts only radius-apiserver-ca. The chart renders the APIService from that
+// Secret, so rad deletes it, pinned to what it read, before Helm renders only its earlier CAs. It keeps one it does
+// not own.
+func Test_stageUCPAPIServerCA_TrustedCADeletesLeftoverTrust(t *testing.T) {
+	manifest := renderStageTestManifest(t, authzOnValues)
+	render := func(context.Context) (string, bool, error) { return manifest, true, nil }
+	t.Run("owned", func(t *testing.T) {
+		c := newStageCluster(t, nil, false)
+		c.onUCP(t)
+		c.putTrustSecret(t, false)
+		stampTrustSecret(t, c.kube)
+		deleted := c.enforceDeletePreconditions(t, nil)
+		require.NoError(t, c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, radiusReleaseName, deployedMode(authz.ModeEnforce), authz.ModeEnforce, render))
+		requireNoTrustSecret(t, c.kube)
+		require.Equal(t, []string{ucpAPIServerTrustSecretName}, *deleted)
+		require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName), "rad must keep a ucp-apiserver-tls that radius-apiserver-ca issued")
+	})
+	t.Run("foreign", func(t *testing.T) {
+		c := newStageCluster(t, nil, false)
+		c.onUCP(t)
+		_, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Create(t.Context(), foreignTrustSecret(), metav1.CreateOptions{})
+		require.NoError(t, err)
+		require.NoError(t, c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, radiusReleaseName, deployedMode(authz.ModeEnforce), authz.ModeEnforce, render))
+		requireForeignTrustSecretKept(t, c.kube)
+	})
+}
+
+// cert-manager reissues a deleted ucp-apiserver-tls from radius-apiserver-ca at once while Certificate ucp-cert exists.
+// rad deletes a stale one only once the APIService trusts radius-apiserver-ca, so if that last trust patch fails, UCP
+// still serves a certificate the API server trusts.
+func Test_stageUCPAPIServerCA_KeepsStaleUCPAPIServerTLSUntilTrusted(t *testing.T) {
+	shortenUCPAPIServiceWait(t)
+	c := newStageCluster(t, nil, true)
+	previous := newTestCA(t, "previous radius-apiserver-ca")
+	require.NoError(t, c.dynamic.Tracker().Add(ucpAPIService(base64.StdEncoding.EncodeToString(previous.pem), "True", "Passed")))
+	_, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Create(t.Context(), apiServerTLSSecret(t, previous), metav1.CreateOptions{})
+	require.NoError(t, err)
+	deployment := ucpDeployment(true)
+	deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: ucpCertificateVolumeName,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ucpAPIServerTLSSecretName}}}}
+	_, err = c.kube.AppsV1().Deployments(RadiusSystemNamespace).Create(t.Context(), deployment, metav1.CreateOptions{})
+	require.NoError(t, err)
+	c.requireTrusts(t, c.servedLeaf(t), "UCP")
+
+	secrets := corev1.SchemeGroupVersion.WithResource("secrets")
+	c.kube.PrependReactor("delete", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.(clienttesting.DeleteAction).GetName() != ucpAPIServerTLSSecretName {
+			return false, nil, nil
+		}
+		require.NoError(t, c.kube.Tracker().Delete(secrets, RadiusSystemNamespace, ucpAPIServerTLSSecretName))
+		return true, nil, c.kube.Tracker().Add(apiServerTLSSecret(t, c.apiServerCA))
+	})
+	c.dynamic.PrependReactor("patch", "apiservices", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		var patch struct {
+			Spec struct {
+				CABundle []byte `json:"caBundle"`
+			} `json:"spec"`
+		}
+		require.NoError(t, json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &patch))
+		for _, ca := range caCertificates(patch.Spec.CABundle) {
+			if ca.Subject.CommonName == "radius-apiserver-ca" {
+				return true, nil, errors.New("connection reset")
+			}
+		}
+		return false, nil, nil
+	})
+
+	manifest := renderStageTestManifest(t, authzOnValues)
+	render := func(context.Context) (string, bool, error) { return manifest, true, nil }
+	err = c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, radiusReleaseName, deployedMode(authz.ModeEnforce), authz.ModeEnforce, render)
+	require.ErrorContains(t, err, "connection reset")
+	c.requireTrusts(t, c.servedLeaf(t), "UCP")
+}
+
 // deployedMode returns a function that returns mode, as stageUCPAPIServerCA reads the deployed mode.
 func deployedMode(mode authz.Mode) func() (authz.Mode, error) {
 	return func() (authz.Mode, error) { return mode, nil }
@@ -1177,13 +1252,17 @@ func Test_UpgradeRadius_OffToOffWithoutCertManagerAccess(t *testing.T) {
 // Certificate rad may not read.
 func Test_deleteUCPOffLeftovers_UninstallFailsWhenCertificateForbidden(t *testing.T) {
 	c := newOffAfterOnCluster(t)
-	require.True(t, ownsUCPOffSecret(c.secret(t, ucpAPIServerTLSSecretName), ucpUninstallLeftoverSecrets[1]))
+	before := c.secret(t, ucpAPIServerTLSSecretName)
+	require.NotNil(t, before)
+	require.True(t, ownsUCPOffSecret(before, ucpUninstallLeftoverSecrets[1]))
 	c.dynamic.PrependReactor("get", "certificates", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", errors.New("denied"))
 	})
 	err := c.impl(nil).deleteUCPOffLeftovers(t.Context(), "test-context", c.kube, c.dynamic, RadiusSystemNamespace, ucpUninstallLeftoverSecrets, true)
 	require.ErrorContains(t, err, "failed to read Certificate radius-system/")
-	c.secret(t, ucpAPIServerTLSSecretName)
+	after := c.secret(t, ucpAPIServerTLSSecretName)
+	require.NotNil(t, after, "uninstall must keep Secret %s when it cannot read its Certificate", ucpAPIServerTLSSecretName)
+	require.Equal(t, before.Data, after.Data)
 }
 
 // A failed upgrade that turned authorization on can leave UCP serving the radius-apiserver-ca certificate while the
