@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -692,6 +693,172 @@ func Test_WaitForManagedSecretDeletion_OrphanSkippedRecipeDeployments(t *testing
 					require.NoError(t, err)
 				}
 				require.Equal(t, tt.want, skipped)
+			})
+		})
+	}
+}
+
+// managedSecretOf returns a producer and its selected managed secret, whose status lists the given pending
+// recipe deployments.
+func managedSecretOf(name string, pending ...string) (generated.GenericResource, generated.GenericResource) {
+	owner := testResourceWithSecrets(name, map[string]any{"name": name + "-secret"})
+	child := generated.GenericResource{ID: new(testScope + "/providers/Radius.Security/secrets/" + name + "-secret"), Type: new("Radius.Security/secrets")}
+	return owner, withPendingRecipeDeployments(child, "Succeeded", pending...)
+}
+
+func maySkipWarnings(writes []any) []any {
+	warnings := []any{}
+	for _, write := range writes {
+		if log, ok := write.(output.LogOutput); ok && log.Format == MsgMaySkipRecipeDeployments {
+			warnings = append(warnings, log.Params)
+		}
+	}
+	return warnings
+}
+
+// Test_DeleteResourcesInParallel_ProducerFailureKeepsManagedSecretWarnings covers a producer failure that stops the
+// command after other forced producer deletes, which also delete their managed secrets with force, completed.
+func Test_DeleteResourcesInParallel_ProducerFailureKeepsManagedSecretWarnings(t *testing.T) {
+	failure := errors.New("producer delete failed")
+	for _, tt := range []struct {
+		name string
+		// ownerResults are the delete outcomes of the producers that own a managed secret, in order.
+		ownerResults []clients.DeleteResourceResult
+		ownerErrs    []error
+		pending      [][]string
+		force        bool
+		want         []any
+	}{
+		{name: "a completed producer's secret pending deployments are reported", force: true,
+			ownerResults: []clients.DeleteResourceResult{{Deleted: true}}, ownerErrs: []error{nil},
+			pending: [][]string{{"p1"}}, want: []any{[]any{testScope + "/providers/Radius.Security/secrets/a-secret", "p1"}}},
+		{name: "every completed producer is reported", force: true,
+			ownerResults: []clients.DeleteResourceResult{{Deleted: true}, {Deleted: true}}, ownerErrs: []error{nil, nil},
+			pending: [][]string{{"p1"}, {"p2", "p3"}}, want: []any{
+				[]any{testScope + "/providers/Radius.Security/secrets/a-secret", "p1"},
+				[]any{testScope + "/providers/Radius.Security/secrets/b-secret", "p2, p3"},
+			}},
+		{name: "a producer whose own delete failed may still have deleted its secret", force: true,
+			ownerResults: []clients.DeleteResourceResult{{}}, ownerErrs: []error{errors.New("canceled while polling")},
+			pending: [][]string{{"p1"}}, want: []any{[]any{testScope + "/providers/Radius.Security/secrets/a-secret", "p1"}}},
+		{name: "an already absent producer left its secret alone", force: true,
+			ownerResults: []clients.DeleteResourceResult{{}}, ownerErrs: []error{&azcore.ResponseError{StatusCode: http.StatusNotFound}},
+			pending: [][]string{{"p1"}}, want: []any{}},
+		{name: "a secret without pending deployments is not reported", force: true,
+			ownerResults: []clients.DeleteResourceResult{{Deleted: true}}, ownerErrs: []error{nil},
+			pending: [][]string{nil}, want: []any{}},
+		{name: "nothing is skipped without force",
+			ownerResults: []clients.DeleteResourceResult{{Deleted: true}}, ownerErrs: []error{nil},
+			pending: [][]string{{"p1"}}, want: []any{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := clients.NewMockApplicationsManagementClient(gomock.NewController(t))
+				// The failing producer waits until every other producer delete has finished, and they wait until it
+				// has started, so a failure can't cancel it first.
+				var finished sync.WaitGroup
+				failingStarted := make(chan struct{})
+				var selected []generated.GenericResource
+				for i := range tt.ownerResults {
+					owner, child := managedSecretOf(string(rune('a'+i)), tt.pending[i]...)
+					selected = append(selected, owner, child)
+					finished.Add(1)
+					client.EXPECT().DeleteResource(gomock.Any(), *owner.Type, *owner.ID, tt.force).
+						DoAndReturn(func(context.Context, string, string, bool) (clients.DeleteResourceResult, error) {
+							defer finished.Done()
+							<-failingStarted
+							return tt.ownerResults[i], tt.ownerErrs[i]
+						})
+				}
+				failing := testResource("failing")
+				selected = append(selected, failing)
+				client.EXPECT().DeleteResource(gomock.Any(), *failing.Type, *failing.ID, tt.force).
+					DoAndReturn(func(context.Context, string, string, bool) (clients.DeleteResourceResult, error) {
+						close(failingStarted)
+						finished.Wait()
+						return clients.DeleteResourceResult{}, failure
+					})
+
+				sink := &output.MockOutput{}
+				err := DeleteResourcesInParallel(t.Context(), client, sink, selected, tt.force)
+				require.Error(t, err)
+				require.Equal(t, tt.want, maySkipWarnings(sink.Writes))
+			})
+		})
+	}
+}
+
+// Test_DeleteResourcesInParallel_SecretWaitFailureKeepsWarnings covers a managed secret wait that fails after the
+// server's forced delete may already have removed the secret.
+func Test_DeleteResourcesInParallel_SecretWaitFailureKeepsWarnings(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				owner, child := managedSecretOf("a", "listed")
+				id := deleteResourceKey(*child.ID)
+				client := clients.NewMockApplicationsManagementClient(gomock.NewController(t))
+				client.EXPECT().DeleteResource(gomock.Any(), *owner.Type, *owner.ID, force).Return(clients.DeleteResourceResult{Deleted: true}, nil)
+				waitErr := &azcore.ResponseError{StatusCode: http.StatusInternalServerError}
+				gomock.InOrder(
+					client.EXPECT().GetResource(gomock.Any(), *child.Type, id).Return(withPendingRecipeDeployments(child, "Deleting", "seen"), nil),
+					client.EXPECT().GetResource(gomock.Any(), *child.Type, id).Return(generated.GenericResource{}, waitErr),
+				)
+
+				sink := &output.MockOutput{}
+				err := DeleteResourcesInParallel(t.Context(), client, sink, []generated.GenericResource{owner, child}, force)
+				require.ErrorIs(t, err, waitErr)
+				want := []any{}
+				if force {
+					want = []any{[]any{*child.ID, "seen"}}
+				}
+				require.Equal(t, want, maySkipWarnings(sink.Writes))
+			})
+		})
+	}
+}
+
+// Test_DeleteResourcesInParallel_FailureKeepsOwnPendingDeploymentWarnings covers resources whose own forced delete
+// ended in an error, for example a poll canceled by another failure, while the server may still finish it.
+func Test_DeleteResourcesInParallel_FailureKeepsOwnPendingDeploymentWarnings(t *testing.T) {
+	failure := errors.New("delete failed")
+	for _, tt := range []struct {
+		name   string
+		result clients.DeleteResourceResult
+		err    error
+		force  bool
+		want   []any
+	}{
+		{name: "an interrupted delete reports the resource's own pending deployments", err: context.Canceled, force: true,
+			want: []any{[]any{testScope + "/providers/Radius.Security/secrets/orphan", "own"}}},
+		{name: "a completed delete reports the exact list, not a guess", result: clients.DeleteResourceResult{Deleted: true}, force: true, want: []any{}},
+		{name: "an already absent resource is not reported", err: &azcore.ResponseError{StatusCode: http.StatusNotFound}, force: true, want: []any{}},
+		{name: "nothing is skipped without force", err: context.Canceled, want: []any{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// An orphaned secret, whose producer is already gone, is deleted directly like any other resource.
+				orphan := withPendingRecipeDeployments(generated.GenericResource{
+					ID: new(testScope + "/providers/Radius.Security/secrets/orphan"), Type: new("Radius.Security/secrets"),
+				}, "Succeeded", "own")
+				failing := testResource("failing")
+				client := clients.NewMockApplicationsManagementClient(gomock.NewController(t))
+				failingStarted, orphanDone := make(chan struct{}), make(chan struct{})
+				client.EXPECT().DeleteResource(gomock.Any(), *orphan.Type, *orphan.ID, tt.force).
+					DoAndReturn(func(context.Context, string, string, bool) (clients.DeleteResourceResult, error) {
+						defer close(orphanDone)
+						<-failingStarted
+						return tt.result, tt.err
+					})
+				client.EXPECT().DeleteResource(gomock.Any(), *failing.Type, *failing.ID, tt.force).
+					DoAndReturn(func(context.Context, string, string, bool) (clients.DeleteResourceResult, error) {
+						close(failingStarted)
+						<-orphanDone
+						return clients.DeleteResourceResult{}, failure
+					})
+
+				sink := &output.MockOutput{}
+				require.Error(t, DeleteResourcesInParallel(t.Context(), client, sink, []generated.GenericResource{orphan, failing}, tt.force))
+				require.Equal(t, tt.want, maySkipWarnings(sink.Writes))
 			})
 		})
 	}
