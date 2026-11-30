@@ -92,8 +92,9 @@ func (l UninstallLeftover) String() string {
 // RadiusUninstallLeftovers lists the objects of UCP's API server that deleteUCPAPIServerLeftovers would delete. Helm
 // uninstalls Radius before rad deletes them, so when that cleanup failed, the release is gone but they remain; a later
 // uninstall finds no Radius, shows this list, and passes it to DeleteRadiusUninstallLeftovers. It includes the Secret
-// that cert-manager issued for each listed Certificate, because deleting the Certificate leaves that Secret unused. It
-// leaves out, and warns about, each Secret that the live UCP pod template references. It only reads the cluster.
+// that cert-manager issued for each listed Certificate, because deleting the Certificate leaves that Secret unused, and
+// Secret radius-apiserver-ca when it lists Issuer radius-apiserver-issuer, which signs from it, because it deletes that
+// Issuer first. It leaves out, and warns about, each Secret that the live UCP pod template references. It only reads the cluster.
 func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error) {
 	kubeClient, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {
@@ -143,7 +144,10 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 		}
 	}
 	for _, leftover := range ucpUninstallLeftoverSecrets {
-		found, err := ucpOffLeftover(ctx, kubeClient, dynamicClient, radiusNamespace, leftover, false)
+		// The list deletes a staged Issuer before the Secrets, so the CA Secret it signs from is then unused. An Issuer
+		// with helm.sh/resource-policy: keep is never listed and keeps the Secret.
+		issuerDeleted := leftover.secret == ucpAPIServerCASecretName && planned("Issuer", radiusAPIServerIssuerName)
+		found, err := ucpOffLeftoverAfter(ctx, kubeClient, dynamicClient, radiusNamespace, leftover, false, issuerDeleted)
 		if err != nil {
 			return nil, err
 		}

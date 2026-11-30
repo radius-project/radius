@@ -367,6 +367,12 @@ func ucpOffLeftovers(ctx context.Context, kubeClient kubernetes.Interface, dynam
 // is unchecked and kept, so an upgrade by a user without cert-manager access still succeeds. Uninstall leaves
 // keepUnreadable unset and fails, so it never removes cert-manager while such a Secret may remain.
 func ucpOffLeftover(ctx context.Context, kubeClient kubernetes.Interface, dynamicClient dynamic.Interface, radiusNamespace string, leftover ucpOffLeftoverSecret, keepUnreadable bool) (ucpOffLeftoverFound, error) {
+	return ucpOffLeftoverAfter(ctx, kubeClient, dynamicClient, radiusNamespace, leftover, keepUnreadable, false)
+}
+
+// ucpOffLeftoverAfter is ucpOffLeftover, except that when issuerDeleted is set it decides as if Issuer
+// radius-apiserver-issuer were already gone, for a caller that deletes that Issuer before the Secret.
+func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, dynamicClient dynamic.Interface, radiusNamespace string, leftover ucpOffLeftoverSecret, keepUnreadable, issuerDeleted bool) (ucpOffLeftoverFound, error) {
 	found := ucpOffLeftoverFound{ucpOffLeftoverSecret: leftover}
 	secret, err := kubeClient.CoreV1().Secrets(radiusNamespace).Get(ctx, leftover.secret, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -384,7 +390,7 @@ func ucpOffLeftover(ctx context.Context, kubeClient kubernetes.Interface, dynami
 		}
 		return found, err
 	}
-	if leftover.secret == ucpAPIServerCASecretName {
+	if leftover.secret == ucpAPIServerCASecretName && !issuerDeleted {
 		// An Issuer that survives its Certificate, such as radius-apiserver-issuer that Helm keeps by
 		// helm.sh/resource-policy, still signs from the CA Secret.
 		signs, err := issuerSignsFromSecret(ctx, dynamicClient, radiusNamespace, radiusAPIServerIssuerName, leftover.secret)
