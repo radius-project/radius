@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -347,7 +346,7 @@ func (h *Grant) Create(ctx context.Context, request native.CreateRequest) (strin
 	case awsapi.HasCode(err, "ValidationError"):
 		return "", &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
 	case !sent:
-		return "", &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+		return "", awsapi.Unapplied(err.Error(), err)
 	}
 	return id, err
 }
