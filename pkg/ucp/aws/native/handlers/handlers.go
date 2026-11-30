@@ -20,6 +20,7 @@ package handlers
 import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	appsyncsdk "github.com/aws/aws-sdk-go-v2/service/appsync"
+	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	codebuildsdk "github.com/aws/aws-sdk-go-v2/service/codebuild"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
@@ -29,11 +30,15 @@ import (
 	elbv2sdk "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	emrsdk "github.com/aws/aws-sdk-go-v2/service/emr"
 	fsxsdk "github.com/aws/aws-sdk-go-v2/service/fsx"
+	gluesdk "github.com/aws/aws-sdk-go-v2/service/glue"
 	iamsdk "github.com/aws/aws-sdk-go-v2/service/iam"
 	iotsdk "github.com/aws/aws-sdk-go-v2/service/iot"
 	kinesisanalyticsv2sdk "github.com/aws/aws-sdk-go-v2/service/kinesisanalyticsv2"
+	kmssdk "github.com/aws/aws-sdk-go-v2/service/kms"
 	lakeformationsdk "github.com/aws/aws-sdk-go-v2/service/lakeformation"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
+	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
+	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
 	s3tablessdk "github.com/aws/aws-sdk-go-v2/service/s3tables"
@@ -45,6 +50,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/appsync"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chime"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
@@ -54,11 +60,15 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/elbv2"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/emr"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/fsx"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/glue"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iam"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iot"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kinesisanalyticsv2"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lakeformation"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
@@ -69,9 +79,11 @@ import (
 // All returns the native handlers UCP serves, each using cfg for its AWS clients. Add a handler here when its schema
 // is in pkg/aws/schemas.
 func All(cfg aws.Config) []native.Handler {
+	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
+	rdsAPI := rdssdk.NewFromConfig(cfg)
 	s3API := s3sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	return []native.Handler{
@@ -86,6 +98,7 @@ func All(cfg aws.Config) []native.Handler {
 		ec2.NewNetworkAclEntry(ec2API),
 		ec2.NewNetworkInterfacePermission(ec2API),
 		ec2.NewVPNGatewayRoutePropagation(ec2API),
+		ec2.NewInstanceState(ec2API),
 		elbv2.NewListenerCertificate(elbv2sdk.NewFromConfig(cfg)),
 		lakeformation.NewDataLakeSettings(lakeformationAPI),
 		lakeformation.NewPermissions(lakeformationAPI, stsAPI),
@@ -98,11 +111,21 @@ func All(cfg aws.Config) []native.Handler {
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
+		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
+		glue.NewPartitionIndex(gluesdk.NewFromConfig(cfg)),
+		rds.NewActivityStream(rdsAPI),
+		rds.NewDBInstanceState(rdsAPI),
+		rds.NewTenantDatabase(rdsAPI),
 		s3.NewBucketRequestPayment(s3API),
 		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
 		iot.NewThingGroupMembership(iotsdk.NewFromConfig(cfg)),
 		transfer.NewAccess(transfersdk.NewFromConfig(cfg)),
+		chime.NewLoggingConfiguration(chimeAPI),
+		chime.NewStreamingConfiguration(chimeAPI),
+		chime.NewOrigination(chimeAPI),
+		chime.NewTermination(chimeAPI),
+		kms.NewGrant(kmssdk.NewFromConfig(cfg)),
 	}
 }
 
