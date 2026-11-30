@@ -58,11 +58,9 @@ func ResolveAPIVersion(ctx context.Context, connection sdk.Connection, id resour
 		}
 
 		if resourceType.DefaultAPIVersion != nil && *resourceType.DefaultAPIVersion != "" {
-			if _, ok := resourceType.APIVersions[*resourceType.DefaultAPIVersion]; !ok {
-				return "", fmt.Errorf("default API version %q for type %q is not advertised", *resourceType.DefaultAPIVersion, id.Type())
+			if _, ok := resourceType.APIVersions[*resourceType.DefaultAPIVersion]; ok {
+				return *resourceType.DefaultAPIVersion, nil
 			}
-
-			return *resourceType.DefaultAPIVersion, nil
 		}
 
 		selected := ""

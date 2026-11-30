@@ -226,7 +226,7 @@ func TestResolveAPIVersion(t *testing.T) {
 			wantVersion: "2025-08-01-preview",
 		},
 		{
-			name:       "default API version not in advertised versions",
+			name:       "default API version not in advertised versions falls back to advertised version",
 			id:         "/planes/radius/local/resourceGroups/default/providers/MyCompany.Custom/widgets/w1",
 			plane:      "local",
 			provider:   "MyCompany.Custom",
@@ -248,7 +248,7 @@ func TestResolveAPIVersion(t *testing.T) {
 					},
 				},
 			},
-			wantErr: `default API version "2026-01-01" for type "MyCompany.Custom/widgets" is not advertised`,
+			wantVersion: "2025-01-01",
 		},
 		{
 			name:       "resource type has no supported versions",
