@@ -18,11 +18,13 @@ package awsapi
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -149,6 +151,22 @@ func Test_PropertyHelpers(t *testing.T) {
 	require.Equal(t, []string{"EngineVersion", "Config"}, Changed(request))
 }
 
+func Test_RunningState(t *testing.T) {
+	for _, state := range []string{StateRunning, StateStopped} {
+		got, err := RunningState(map[string]any{"State": state}, "AWS::EC2::InstanceState")
+		require.NoError(t, err)
+		require.Equal(t, state, got)
+	}
+	for _, properties := range []map[string]any{{}, {"State": nil}, {"State": "Running"}, {"State": "stopping"}, {"State": 1}} {
+		_, err := RunningState(properties, "AWS::EC2::InstanceState")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure, "%v", properties)
+		require.True(t, failure.ClientError)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.Equal(t, `State of an AWS::EC2::InstanceState must be "running" or "stopped"`, failure.Message)
+	}
+}
+
 func Test_Tags(t *testing.T) {
 	properties := map[string]any{"Tags": []any{
 		map[string]any{"Key": "team", "Value": "a"},
@@ -258,4 +276,29 @@ func Test_SharedHelpers(t *testing.T) {
 	require.False(t, equivalent("Name", "App", "other"))
 	require.False(t, equivalent("Other", "App", "app"))
 	require.False(t, equivalent("Name", 1, "1"))
+}
+
+func Test_Rejected(t *testing.T) {
+	response := func(status int, err error) error {
+		return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: err}
+	}
+	invalid := &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "bad"}
+
+	err := Rejected(response(http.StatusBadRequest, invalid))
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Contains(t, failure.Message, "InvalidParameterValue")
+
+	for _, kept := range []error{
+		nil,
+		response(http.StatusServiceUnavailable, invalid),
+		response(http.StatusFound, invalid),
+		invalid,
+		NotFound(response(http.StatusNotFound, &smithy.GenericAPIError{Code: "DBInstanceNotFound"}), "DBInstanceNotFound"),
+		&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial},
+	} {
+		require.Equal(t, kept, Rejected(kept), "%v", kept)
+	}
 }

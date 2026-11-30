@@ -332,6 +332,11 @@ type Failure struct {
 	// ClientError is true when the request caused the failure, such as an invalid property value, rather than AWS.
 	ClientError bool
 
+	// Conflict is true when AWS can't make the change now because the resource, or the one it belongs to, is busy
+	// with another change that ends on its own, such as an RDS instance changing another tenant database. UCP
+	// answers a start call's Conflict failure with 409, so the caller deploys again later.
+	Conflict bool
+
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
 	Outcome Outcome
@@ -382,7 +387,8 @@ type Options struct {
 	// Equivalent, when set, reports whether a value AWS returns means the same as the template's, for values AWS
 	// returns in another form that the schema's propertyTransform can't express, such as an engine version 5.0 that
 	// comes back as 5.0.0. Such values don't count as changes. path is the property's path relative to the properties
-	// object, with "/" between segments, such as EngineVersion or Config/Version. UCP uses the schema's
+	// object, with "/" between segments, such as EngineVersion or Config/Version. A map key that holds "/" or "~" is
+	// escaped as in a JSON Pointer (see awsoperations.PathSegments). UCP uses the schema's
 	// propertyTransform first, so prefer it where it can express the rule. UCP doesn't call Equivalent for a value that
 	// leaves out something the last deploy set, such as a field inside a list item, so a rule that lets AWS's value
 	// hold more than the template, such as defaults AWS fills in, never hides a removal.
