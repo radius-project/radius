@@ -557,13 +557,18 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 		secret      string
 		certificate string
 		wantWarning string
+		// notWanted is guidance the warning must not give.
+		notWanted string
 	}{
 		{
-			name:        "Issuer",
+			// No Certificate radius-apiserver-ca exists, yet a kept Issuer may still sign from the Secret, so the
+			// warning must not suggest deleting it because no Certificate exists.
+			name:        "Issuer, Certificate absent",
 			resource:    certManagerIssuersResource.Resource,
 			secret:      ucpAPIServerCASecretName,
 			certificate: ucpAPIServerCASecretName,
 			wantWarning: `cannot read Issuer radius-system/radius-apiserver-issuer. If kubectl --context "test-context" -n radius-system get issuer radius-apiserver-issuer finds no Issuer whose spec.ca.secretName is radius-apiserver-ca`,
+			notWanted:   "finds no Certificate",
 		},
 		{
 			name:        "Certificate",
@@ -591,6 +596,9 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 			require.Len(t, logs, 1)
 			require.Contains(t, logs[0], "Warning: rad did not delete Secret radius-system/"+tt.secret)
 			require.Contains(t, logs[0], tt.wantWarning)
+			if tt.notWanted != "" {
+				require.NotContains(t, logs[0], tt.notWanted)
+			}
 		})
 	}
 }
