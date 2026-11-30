@@ -154,6 +154,7 @@ ExecHealthProbeProperties
 ExtenderListSecretResponse
 ExtenderProperties
 ExtenderResource
+FIPS
 Fairfax
 Fargate
 FindSecretIDs
@@ -402,6 +403,7 @@ Sidekiq
 SignalR
 Snyk
 SPIFFE
+SPIFFEID
 SplitNamespace
 SqlDatabase
 SqlDatabaseListSecretsResult
@@ -560,6 +562,7 @@ buildctl
 buildkitd
 buildx
 caBundle
+cainjector
 camelCased
 cancelled
 carte
@@ -988,6 +991,7 @@ persistentVolumes
 pfx
 pgvector
 pgvector's
+pg_trgm
 pkgs
 plaidResource
 plainHTTP
@@ -1346,6 +1350,7 @@ rolname
 dbregistrykey
 sumdb
 jqlang
+ltrimstr
 tfrg
 dessant
 dkdkkdkfkkd

@@ -25,6 +25,7 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	radapp "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
+	"github.com/radius-project/radius/pkg/hashutil"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -237,6 +238,18 @@ func TestSecretSharedClientRecoveryLifecycle(t *testing.T) {
 				require.Empty(t, deployment.Status.AppliedInputRevision)
 			}
 			require.Equal(t, []radapp.DeploymentOutputStatus{{ID: id, State: outputCurrent}}, deployment.Status.Coordinator.Outputs)
+			if terminal == armdeployments.ProvisioningStateSucceeded {
+				current := deployment.Status.StatusHash
+				data, err := json.Marshal(deployment.Spec)
+				require.NoError(t, err)
+				deployment.Status.StatusHash = hashutil.LegacyHex(data)
+				require.NoError(t, c.Status().Update(t.Context(), deployment))
+				coordinatorStep(t, r, deployment)
+				require.Equal(t, current, deployment.Status.StatusHash)
+				require.Equal(t, attempted, deployment.Status.AppliedInputRevision)
+				require.Equal(t, coordinatorIdle, deployment.Status.Coordinator.Phase)
+				require.Nil(t, deployment.Status.Operation, "hash migration must not redeploy unchanged Secret inputs")
+			}
 		})
 	}
 }
