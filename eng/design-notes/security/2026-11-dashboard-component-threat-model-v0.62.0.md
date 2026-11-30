@@ -1,5 +1,6 @@
 # Radius Dashboard Component Threat Model: v0.62.0
 
+- **Current author**: @nicolejms.
 - **Historical author**: @nithyatsu.
 - **Status**: Draft; security review pending.
 - **Baselines**: Radius v0.62.0 at `37a8cbd33e990886460f4fd1987d6a4fefd901c5`; Dashboard v0.62.0 at `b2b8934c2fb70724c48511cb606be244dcf20a79`.

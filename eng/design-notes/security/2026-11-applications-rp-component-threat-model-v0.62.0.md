@@ -1,5 +1,6 @@
 # Radius Applications RP Component Threat Model: v0.62.0
 
+- **Current author**: @nicolejms.
 - **Historical author**: @nithyatsu.
 - **Status**: Draft; security review pending.
 - **Baseline**: Radius v0.62.0, commit `37a8cbd33e990886460f4fd1987d6a4fefd901c5`.
