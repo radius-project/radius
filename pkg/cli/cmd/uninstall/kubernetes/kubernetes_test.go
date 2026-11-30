@@ -20,10 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/cli/clients"
+	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/prompt"
@@ -627,6 +630,7 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		output.LogOutput{Format: "- Helm releases: %s", Params: []any{"cert-manager"}},
 	}
 	lookupErr := errors.New("helm get failed")
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 2 is pending-upgrade")}
 
 	tests := []struct {
 		name          string
@@ -639,6 +643,12 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		wantErr       error
 		wantWrites    []any
 	}{
+		{
+			name:       "owned pending cert-manager returns recovery diagnostic",
+			ownedErr:   pending,
+			wantErr:    pending,
+			wantWrites: []any{notInstalled},
+		},
 		{
 			name:       "cert-manager not owned by rad",
 			wantWrites: []any{notInstalled},
@@ -848,4 +858,67 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
 
 	require.NoError(t, newRunner().Run(ctx))
+}
+
+func Test_Run_PendingCertManagerStopsBeforeChanges(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("purge=%t", purge), func(t *testing.T) {
+			client := helm.NewMockInterface(gomock.NewController(t))
+			client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+			pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 2 is pending-upgrade")}
+			client.EXPECT().CertManagerInstalledByRad("test-context").Return(false, pending)
+			runner := &Runner{Helm: client, Output: &output.MockOutput{}, KubeContext: "test-context", Purge: purge, AssumeYes: true}
+			require.ErrorIs(t, runner.Run(t.Context()), pending)
+		})
+	}
+}
+
+func Test_Run_PinsCurrentContextAcrossConfirmation(t *testing.T) {
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	writeConfig := func(current string) {
+		content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: a
+  cluster: {server: "https://a.invalid"}
+- name: b
+  cluster: {server: "https://b.invalid"}
+contexts:
+- name: ctx-a
+  context: {cluster: a, user: u}
+- name: ctx-b
+  context: {cluster: b, user: u}
+users:
+- name: u
+  user: {}
+current-context: %s
+`, current)
+		require.NoError(t, os.WriteFile(kubeconfig, []byte(content), 0o600))
+	}
+	writeConfig("ctx-a")
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	ctrl := gomock.NewController(t)
+	helmMock := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	runner := &Runner{
+		Helm:        helmMock,
+		Output:      &output.MockOutput{},
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+	}
+
+	helmMock.EXPECT().CheckRadiusInstall("ctx-a").
+		Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("ctx-a").Return(false, nil)
+	promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
+		DoAndReturn(func([]string, string) (string, error) {
+			// The user switches clusters in another terminal while the prompt waits.
+			writeConfig("ctx-b")
+			return prompt.ConfirmYes, nil
+		})
+	helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "ctx-a").Return(nil)
+
+	require.NoError(t, runner.Run(ctx))
 }

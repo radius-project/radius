@@ -17,8 +17,10 @@ limitations under the License.
 package helm
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,10 +30,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
+	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -712,6 +717,241 @@ func Test_Helm_InstallRadius_CertManagerTooOld_StopsBeforeRadius(t *testing.T) {
 	require.ErrorContains(t, err, "v"+CertManagerMinimumVersion)
 }
 
+func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
+	k8sutil.WriteKubeconfig(t, k8sutil.IsolateKubeconfig(t), "prod west", map[string]string{
+		"prod west": "https://prod.example.test",
+	})
+
+	for _, status := range []releasecommon.Status{
+		releasecommon.StatusPendingInstall, releasecommon.StatusPendingUpgrade, releasecommon.StatusPendingRollback,
+	} {
+		for _, owned := range []bool{false, true} {
+			for _, command := range []string{"install", "install --reinstall", "upgrade"} {
+				for _, kubeContext := range []string{"prod west", ""} {
+					t.Run(fmt.Sprintf("%s/owned=%t/%s/context=%s", status, owned, command, kubeContext), func(t *testing.T) {
+						t.Parallel()
+						options := NewDefaultClusterOptions()
+						options.Radius.ChartPath = "radius-chart"
+						options.Contour.Disabled = true
+						options.CertManager.ReleaseName = "shared-cert-manager"
+						options.CertManager.Namespace = "security"
+						if command == "install" {
+							options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+						} else {
+							options.RadiusReleaseValues = map[string]any{"global": map[string]any{"rbac": map[string]any{"dryRun": true}}}
+							options.Radius.Reinstall = command == "install --reinstall"
+						}
+						release := &releasev1.Release{
+							Name: options.CertManager.ReleaseName, Namespace: options.CertManager.Namespace,
+							Version: 3, Info: &releasev1.Info{Status: status},
+							Chart: &chart.Chart{Metadata: &chart.Metadata{Version: CertManagerChartDefaultVersion}},
+						}
+						if owned {
+							release.Labels = radManagedByLabels()
+						}
+						client := NewMockHelmClient(gomock.NewController(t))
+						client.EXPECT().LoadChart(options.Radius.ChartPath).Return(&chart.Chart{}, nil)
+						client.EXPECT().RunHelmGet(gomock.Any(), options.CertManager.ReleaseName).Return(release, nil)
+						impl := &Impl{
+							Helm: client,
+							newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
+								t.Error("pending release must stop before Kubernetes detection or readiness checks")
+								return nil, nil, errors.New("unexpected Kubernetes detection")
+							},
+						}
+						var err error
+						if command == "upgrade" {
+							err = impl.UpgradeRadius(t.Context(), options, kubeContext)
+						} else {
+							err = impl.InstallRadius(t.Context(), options, kubeContext)
+						}
+						require.Error(t, err)
+						for _, part := range []string{
+							`"shared-cert-manager"`, `"security"`, "revision 3", string(status),
+							"may still be running", "confirm that no Helm operation is active",
+							"Do not uninstall cert-manager or delete its CRDs or Helm release Secrets",
+							"other workloads", "certificates",
+						} {
+							require.ErrorContains(t, err, part)
+						}
+						helmPrefix := `helm --kube-context "prod west"`
+						kubectlPrefix := `kubectl --context "prod west"`
+						require.ErrorContains(t, err, `context "prod west"`)
+						require.ErrorContains(t, err, helmPrefix+" -n security status shared-cert-manager")
+						require.ErrorContains(t, err, helmPrefix+" -n security history shared-cert-manager")
+						require.ErrorContains(t, err, kubectlPrefix+" -n security get deployments,jobs,pods")
+						require.ErrorContains(t, err, kubectlPrefix+" get certificates,certificaterequests,issuers,clusterissuers,orders.acme.cert-manager.io,challenges.acme.cert-manager.io -A")
+						if status == releasecommon.StatusPendingInstall {
+							require.ErrorContains(t, err, "no successful revision to roll back to")
+							require.NotContains(t, err.Error(), "rollback shared-cert-manager")
+						} else {
+							require.ErrorContains(t, err, helmPrefix+" -n security rollback shared-cert-manager REVISION --wait")
+							require.ErrorContains(t, err, "replace REVISION with a known-good revision from the history")
+						}
+						if !owned {
+							require.ErrorContains(t, err, "not owned by rad")
+							require.ErrorContains(t, err, "installation's operator")
+						}
+						require.Equal(t, status, release.Info.Status)
+						require.Equal(t, 3, release.Version)
+					})
+				}
+			}
+		}
+	}
+}
+
+func Test_CertManagerPendingRelease_PinsImplicitContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{
+		"prod west": "https://prod.example.test",
+		"decoy":     "https://decoy.example.test",
+	}
+	k8sutil.WriteKubeconfig(t, configPath, "prod west", servers)
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+		DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+			checked, err := config.RESTClientGetter.ToRESTConfig()
+			require.NoError(t, err)
+			require.Equal(t, servers["prod west"], checked.Host)
+			k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
+			return &releasev1.Release{Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}, nil
+		})
+	options := NewDefaultClusterOptions()
+	options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+	err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
+	require.ErrorContains(t, err, `helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
+	require.ErrorContains(t, err, `kubectl --context "prod west"`)
+	require.NotContains(t, err.Error(), "decoy")
+	require.Equal(t, servers["decoy"], helmRESTConfig(t, "").Host, "ambient context really changed")
+	require.Equal(t, servers["prod west"], helmRESTConfig(t, "prod west").Host, "suggested context still selects the inspected cluster")
+}
+
+func Test_CertManagerPendingRelease_ContextResolution(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			configPath := k8sutil.IsolateKubeconfig(t)
+			client := NewMockHelmClient(gomock.NewController(t))
+			if invalid {
+				require.NoError(t, os.MkdirAll(filepath.Dir(configPath), 0700))
+				require.NoError(t, os.WriteFile(configPath, []byte("invalid: ["), 0600))
+			} else {
+				client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+					Return(&releasev1.Release{Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}, nil)
+			}
+			options := NewDefaultClusterOptions()
+			options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+			err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
+			if invalid {
+				require.ErrorContains(t, err, "failed to resolve kubeconfig context")
+			} else {
+				require.ErrorContains(t, err, "No named kubeconfig context was selected")
+				require.ErrorContains(t, err, "explicitly select and verify the cluster that rad inspected")
+			}
+		})
+	}
+}
+
+func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T) {
+	for _, command := range []string{"install", "reinstall", "upgrade"} {
+		t.Run(command, func(t *testing.T) {
+			configPath := k8sutil.IsolateKubeconfig(t)
+			servers := map[string]string{"original": "https://original.example.test", "decoy": "https://decoy.example.test"}
+			k8sutil.WriteKubeconfig(t, configPath, "original", servers)
+			checkConfig := func(config *helm.Configuration) {
+				actual, err := config.RESTClientGetter.ToRESTConfig()
+				require.NoError(t, err)
+				require.Equal(t, servers["original"], actual.Host)
+			}
+			checkContext := func(name string) {
+				require.Equal(t, "original", name)
+			}
+			options := NewDefaultClusterOptions()
+			options.Contour.Disabled = true
+			options.Radius.ChartPath = "chart"
+			options.Radius.Reinstall = command == "reinstall"
+			options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().LoadChart("chart").Return(&chart.Chart{}, nil)
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+				DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+					checkConfig(config)
+					k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
+					return nil, driver.ErrReleaseNotFound
+				})
+			applied := &releasev1.Release{Version: 1, Manifest: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n"}
+			if command != "install" {
+				client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true).
+					DoAndReturn(func(_ context.Context, config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool) error {
+						checkConfig(config)
+						return nil
+					})
+			}
+			if command == "upgrade" {
+				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, true, gomock.Any()).
+					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _, _ bool, _ time.Duration) (*releasev1.Release, error) {
+						checkConfig(config)
+						return applied, nil
+					})
+			} else {
+				client.EXPECT().RunHelmGet(gomock.Any(), "radius").
+					DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+						checkConfig(config)
+						return nil, driver.ErrReleaseNotFound
+					})
+				client.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, gomock.Any(), gomock.Nil()).
+					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool, _ time.Duration, _ map[string]string) (*releasev1.Release, error) {
+						checkConfig(config)
+						return applied, nil
+					})
+			}
+			impl := &Impl{
+				Helm: client,
+				newCertManagerClients: func(name string) (kubernetes.Interface, apiextclient.Interface, error) {
+					checkContext(name)
+					kube, api := (fakeCertManagerCluster{crd: true, controller: certManagerController("cert-manager", CertManagerMinimumVersion, "")}).clients()
+					return kube, api, nil
+				},
+				newCertManagerDynamicClient: func(name string) (dynamic.Interface, error) {
+					checkContext(name)
+					return ucpAPIServiceDynamicClient(), nil
+				},
+				newUCPAPIServerTrustClient: func(name string) (kubernetes.Interface, error) {
+					checkContext(name)
+					return k8sfake.NewClientset(), nil
+				},
+			}
+			var err error
+			if command == "upgrade" {
+				err = impl.UpgradeRadius(t.Context(), options, "")
+			} else {
+				err = impl.InstallRadius(t.Context(), options, "")
+			}
+			require.NoError(t, err)
+			require.Equal(t, servers["decoy"], helmRESTConfig(t, "").Host)
+		})
+	}
+}
+
+func Test_ensureCertManager_ReleaseLookupErrorDoesNotRepair(t *testing.T) {
+	t.Parallel()
+	for _, upgrade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
+			t.Parallel()
+			failure := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", errors.New("denied"))
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, failure)
+			impl := &Impl{Helm: client}
+			options := NewDefaultClusterOptions()
+			options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+			err := impl.ensureCertManager(t.Context(), options, "test-context", nil, nil, cliUserValues(t, options), upgrade)
+			require.ErrorIs(t, err, failure)
+			require.ErrorContains(t, err, "failed to run helm get")
+			require.NotContains(t, err.Error(), "rollback")
+		})
+	}
+}
+
 func Test_ensureCertManager_NewerOwnedRelease(t *testing.T) {
 	t.Parallel()
 	for _, upgrade := range []bool{false, true} {
@@ -1095,6 +1335,71 @@ func Test_UninstallCertManager(t *testing.T) {
 	}
 }
 
+func Test_UninstallCertManager_OwnedReleaseStatus(t *testing.T) {
+	for _, status := range []releasecommon.Status{
+		releasecommon.StatusPendingInstall, releasecommon.StatusPendingUpgrade, releasecommon.StatusPendingRollback,
+		releasecommon.StatusDeployed, releasecommon.StatusFailed,
+	} {
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+			secrets := k8sfake.NewSimpleClientset().CoreV1().Secrets(CertManagerNamespace)
+			config := &helm.Configuration{
+				Releases:     storage.Init(driver.NewSecrets(secrets)),
+				KubeClient:   &kubefake.PrintingKubeClient{Out: io.Discard},
+				Capabilities: common.DefaultCapabilities,
+			}
+			rel := &releasev1.Release{
+				Name: certManagerReleaseName, Namespace: CertManagerNamespace, Version: 1,
+				Labels: radManagedByLabels(), Info: &releasev1.Info{Status: releasecommon.StatusDeployed},
+				Chart: &chart.Chart{Metadata: &chart.Metadata{Name: certManagerReleaseName, Version: "1.0.0"}},
+			}
+			if status == releasecommon.StatusPendingUpgrade || status == releasecommon.StatusPendingRollback {
+				require.NoError(t, config.Releases.Create(rel))
+				rel.Version++
+			}
+			rel.Info.Status = status
+			require.NoError(t, config.Releases.Create(rel))
+			client := NewHelmClient()
+			before, err := client.RunHelmHistory(config, rel.Name)
+			require.NoError(t, err)
+			mock := NewMockHelmClient(gomock.NewController(t))
+			mock.EXPECT().RunHelmGet(gomock.Any(), rel.Name).Return(client.RunHelmGet(config, rel.Name))
+			if !status.IsPending() {
+				mock.EXPECT().RunHelmUninstall(gomock.Any(), rel.Name, rel.Namespace, true).
+					DoAndReturn(func(_ *helm.Configuration, name, namespace string, wait bool) (*release.UninstallReleaseResponse, error) {
+						return client.RunHelmUninstall(config, name, namespace, wait)
+					})
+			}
+			impl := &Impl{Helm: mock, newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
+				return fakeCertManagerDynamicClient(nil), nil
+			}}
+			err = impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context")
+			if status.IsPending() {
+				require.ErrorContains(t, err, fmt.Sprintf("revision %d is %s", rel.Version, status))
+				require.ErrorContains(t, err, "wait for it to finish and retry")
+				after, err := client.RunHelmHistory(config, rel.Name)
+				require.NoError(t, err)
+				require.Equal(t, before, after)
+				return
+			}
+			require.NoError(t, err)
+			_, err = client.RunHelmHistory(config, rel.Name)
+			require.ErrorIs(t, err, driver.ErrReleaseNotFound)
+		})
+	}
+}
+
+func Test_UninstallRadius_PendingCertManagerStopsBeforeHelmUninstall(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+		Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
+	}, nil)
+	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient}
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context")
+	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
+}
+
 func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testing.T) {
 	t.Parallel()
 	client := NewMockHelmClient(gomock.NewController(t))
@@ -1113,6 +1418,25 @@ func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testin
 	require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context"))
 	require.Len(t, logs, 1)
 	require.Contains(t, logs[0], "Keeping cert-manager: could not check whether rad installed it")
+}
+
+func Test_UninstallRadius_CertManagerBecamePending(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	owned := &releasev1.Release{Labels: radManagedByLabels(), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+	pending := &releasev1.Release{Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}
+	gomock.InOrder(
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(owned, nil),
+		client.EXPECT().RunHelmUninstall(gomock.Any(), radiusReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
+		client.EXPECT().RunHelmUninstall(gomock.Any(), contourReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(pending, nil),
+	)
+	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
+		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context")
+	var removed *RadiusRemovedError
+	require.ErrorAs(t, err, &removed)
+	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
 }
 
 func Test_foreignCertManagerResources_MissingTypeDoesNotHideOtherTypes(t *testing.T) {

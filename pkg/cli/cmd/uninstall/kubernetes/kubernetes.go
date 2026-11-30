@@ -133,6 +133,12 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // if successful. When Radius is not installed, it only removes a cert-manager that rad installed, after confirmation.
 // It returns an error if an error occurs during the uninstallation.
 func (r *Runner) Run(ctx context.Context) error {
+	kubeContext, err := kubernetes.ResolveKubeContext(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	r.KubeContext = kubeContext
+
 	state, err := r.Helm.CheckRadiusInstall(r.KubeContext)
 	if err != nil {
 		return err
@@ -143,7 +149,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	plan, err := r.buildCleanupPlan(ctx, state)
 	if err != nil {
-		r.Output.LogInfo("%s: %v", logWarningPrefix, err)
+		return err
 	}
 
 	r.describeCleanupPlan(plan)
@@ -222,13 +228,8 @@ func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 		return err
 	}
 
-	owned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
-	if err != nil {
-		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
-		return nil
-	}
-	if !owned {
-		return nil
+	if owned, err := r.checkCertManagerUninstall(); err != nil || !owned {
+		return err
 	}
 
 	r.Output.LogInfo("Found a cert-manager installed by rad. This will remove only:")
@@ -294,16 +295,28 @@ func (r *Runner) confirm(message string) (bool, error) {
 	return prompt.YesOrNoPrompt(message, prompt.ConfirmNo, r.Prompter)
 }
 
+func (r *Runner) checkCertManagerUninstall() (bool, error) {
+	owned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+	var pending *helm.PendingCertManagerReleaseError
+	if errors.As(err, &pending) {
+		return false, err
+	}
+	if err != nil {
+		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
+		return false, nil
+	}
+	return owned, nil
+}
+
 func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) (cleanupPlan, error) {
 	plan := cleanupPlan{}
 	plan.HelmReleases = append(plan.HelmReleases, "radius")
 	if state.ContourInstalled {
 		plan.HelmReleases = append(plan.HelmReleases, "contour")
 	}
-	// The uninstall re-checks cert-manager ownership itself, so a failed lookup only affects this plan.
-	certManagerOwned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+	certManagerOwned, err := r.checkCertManagerUninstall()
 	if err != nil {
-		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
+		return plan, err
 	}
 	if certManagerOwned {
 		plan.HelmReleases = append(plan.HelmReleases, "cert-manager")

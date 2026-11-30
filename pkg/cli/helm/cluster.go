@@ -31,6 +31,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/Masterminds/semver/v3"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/version"
 )
@@ -235,7 +236,7 @@ type Interface interface {
 	// InstallRadius installs Radius on the cluster, based on the specified Kubernetes context.
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
-	// UninstallRadius uninstalls Radius from the cluster based on the specified Kubernetes context. Will succeed regardless of whether Radius is installed.
+	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
 	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
 	// UpgradeRadius upgrades the Radius installation on the cluster, based on the specified Kubernetes context.
@@ -251,7 +252,7 @@ type Interface interface {
 	// GetLatestRadiusVersion gets the latest available version of the Radius chart from the Helm repository.
 	GetLatestRadiusVersion(ctx context.Context) (string, error)
 
-	// CertManagerInstalledByRad reports whether the cluster has a cert-manager release that rad installed.
+	// CertManagerInstalledByRad checks ownership for uninstall and reports an error for an owned pending release.
 	CertManagerInstalledByRad(kubeContext string) (bool, error)
 
 	// UninstallCertManager uninstalls cert-manager only when rad installed it and no other workload uses it.
@@ -343,6 +344,10 @@ func (i *Impl) logInfo(format string, v ...any) {
 // cert-manager, Contour, Radius, and the Radius Contour
 // Gateway in that order.
 func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	// Do note: the namespace passed in to rad install kubernetes
 	// doesn't match the namespace where we deploy radius.
 	// The RPs and other resources are all deployed to the
@@ -426,6 +431,10 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 
 // UninstallRadius uninstalls Radius and its dependencies (Contour, and cert-manager if rad installed it) from the cluster using the provided options.
 func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	removeCertManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
+	if err != nil {
+		return err
+	}
 	// Build the clients for the cleanup before Helm uninstalls anything.
 	if _, _, err := i.ucpAPIServerTrustClients(kubeContext); err != nil {
 		return err
@@ -445,8 +454,13 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 		return err
 	}
 
-	// Uninstall cert-manager only if rad installed it.
-	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
+	// Recheck ownership and status: another Helm operation could have started while Radius was being removed.
+	if removeCertManager {
+		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext); err != nil {
+			return &RadiusRemovedError{Err: err}
+		}
+	}
+	return nil
 }
 
 // RadiusRemovedError reports that UninstallRadius failed after Helm uninstalled the Radius release, so the caller can
@@ -555,6 +569,10 @@ func (i *Impl) CheckRadiusInstall(kubeContext string) (InstallState, error) {
 // See the Helm upgrade documentation for details on ResetThenReuseValues behavior:
 // https://helm.sh/docs/helm/helm_upgrade/#options
 func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	helmAction := NewHelmAction(i.Helm)
 
 	// reuseValues is the inverse of the user-facing --reset-values flag: by default we

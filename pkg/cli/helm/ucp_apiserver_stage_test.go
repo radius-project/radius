@@ -612,6 +612,37 @@ func (u *stageUpgrade) run(t *testing.T, impl *Impl, setArgs []string) error {
 	}
 }
 
+func Test_ControllerMigrationFailurePreventsUCPTrustStaging(t *testing.T) {
+	for _, command := range []string{"upgrade", "upgrade --reset-values", "install --reinstall"} {
+		t.Run(command, func(t *testing.T) {
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().LoadChart("chart").Return(loadStageTestChart(t), nil)
+			client.EXPECT().RunHelmGet(gomock.Any(), NewDefaultClusterOptions().CertManager.ReleaseName).Return(nil, driver.ErrReleaseNotFound)
+			failure := errors.New("controller migration denied")
+			client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+				"radius", RadiusSystemNamespace, command != "upgrade --reset-values").Return(failure)
+
+			c := newStageCluster(t, nil, true)
+			impl := c.impl(client)
+			options := NewDefaultClusterOptions()
+			options.Contour.Disabled = true
+			options.Radius.ChartPath = "chart"
+			options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+			options.ResetValues = command == "upgrade --reset-values"
+			var err error
+			if command == "install --reinstall" {
+				options.Radius.Reinstall = true
+				err = impl.InstallRadius(t.Context(), options, "test-context")
+			} else {
+				err = impl.UpgradeRadius(t.Context(), options, "test-context")
+			}
+			require.ErrorIs(t, err, failure)
+			require.Empty(t, c.kube.Actions(), "migration failure must precede trust Secret access")
+			require.Empty(t, c.dynamic.Actions(), "migration failure must precede APIService and issuer access")
+		})
+	}
+}
+
 // rad reads --set-file inputs once, when it prepares the chart, so a file that changes or disappears while Helm runs
 // does not change the mode in which rad stages trust before Helm and waits for the APIService after it.
 func Test_UpgradeRadius_ReadsSetFileOnce(t *testing.T) {
