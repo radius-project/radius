@@ -45,8 +45,6 @@ These commands back up PostgreSQL data and Terraform state, not the whole cluste
 
 Yes. Kubernetes/cloud client transports, HTTPS tool downloads, OCI content digests and credential stores are dependencies. The [published release lock][lock] records CLI OCI artifacts tied to the release source. Release checksums/digests are useful only when the receiving installation path verifies and trusts them.
 
-The [Bicep download helper][download] pins `v0.46.1` and fetches from its HTTPS GitHub release URL. It copies the response into an executable file without an independent signature or checksum comparison. Verification of every other chart, image and tool download path remains outside this source review.
-
 **Does the component store secrets?**
 
 Yes. Local configuration/credential mechanisms, kubeconfigs, parameter files, dump files, Terraform state and archives can contain sensitive data. The OCI archive packs regular files into a compressed layer; compression is not encryption. Registry access control is therefore a confidentiality requirement.
@@ -146,7 +144,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Mitigation:** Use approved tool sources, protect binary/config directories, and verify authenticity through the applicable distribution mechanism.
 
-**Status:** The Bicep helper pins a version and uses HTTPS, but its download function does not independently check a signature/checksum. Arguments are not evaluated as one shell command in the Bicep runner; this does not make the executable safe.
+**Status:** Arguments are not evaluated as one shell command in the Bicep runner. This does not establish trust in a configured binary, executable override or authentication plugin.
 
 ### CLI-03: Installation content without review obtains cluster authority
 
@@ -158,7 +156,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Mitigation:** Use an approved chart version and image source. Review overrides such as `global.imageRegistry` and `global.imageTag`, rendered service-account grants, and hook Jobs before installation. Give the installer only the cluster access needed for that installation.
 
-**Status:** The chart exposes those image overrides and defines the hook Jobs and service-account grants. CLI-02 owns the Bicep executable verification gap. This review did not trace verification in every chart/image download path. The UCP control matrix and recipe model describe the separate limits of RBAC mode, NetworkPolicy and BuildKit settings.
+**Status:** The chart exposes those image overrides and defines the hook Jobs and service-account grants. This review did not trace verification in every chart/image download path. The UCP control matrix and recipe model describe the separate limits of RBAC mode, NetworkPolicy and BuildKit settings.
 
 ### CLI-04: Graphs, parameters or diagnostics disclose secrets
 
@@ -232,18 +230,19 @@ CLI-07 was removed from the threat list because recovery completeness belongs in
 
 Security review is pending. No install, upgrade, backup, restore or executable download was run for runtime testing.
 
-The cited source defines the archive guards, command behavior and Bicep download path. [Published release metadata][manifest] records release asset/image/chart checks. It does not verify each tool downloaded later or an operator's live deployment.
+The Bicep download checksum follow-up is handled in [#13904](https://github.com/radius-project/radius/pull/13904), not repeated as an open item here. That PR is separate from this model's v0.62.0 baseline.
+
+The cited source defines the archive guards and command behavior. [Published release metadata][manifest] records release asset/image/chart checks. It does not verify each tool downloaded later or an operator's live deployment.
 
 ## References
 
-- [CLI architecture][architecture], [Bicep runner][build], and [tool download helper][download].
+- [CLI architecture][architecture] and [Bicep runner][build].
 - [Graph command][graph], [archive implementation][archive], [shutdown][shutdown], and [startup][startup].
 - [State backup client][backupclient], [restore client][restoreclient], and [released hooks/chart][chart].
 - [Core release lock][lock] and [release manifest][manifest].
 
 [architecture]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/docs/architecture/rad-cli.md
 [build]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/cli/bicep/build.go
-[download]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/cli/bicep/tools/download_tools.go
 [graph]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/cli/cmd/app/graph/graph.go
 [sanitizer]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/graph/sanitization/properties.go
 [archive]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/statearchive/oci/oci.go
