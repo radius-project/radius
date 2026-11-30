@@ -201,7 +201,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		var readErr error
 		secretID, secretPending, readErr = cmd.ManagedSecretPendingRecipeDeployments(ctx, client, resource)
 		if readErr != nil {
-			defer r.Output.LogInfo(cmd.MsgManagedSecretPendingUnreadable, secretID, readErr)
+			defer r.Output.LogInfo(cmd.MsgManagedSecretPendingUnreadable, *resource.ID, readErr)
 		}
 	}
 

@@ -54,9 +54,9 @@ const MsgManagedSecretSkippedRecipeDeployments = "  Warning: managed secret %s w
 // outcome, so its pending recipe deployments may have been skipped.
 const MsgMaySkipRecipeDeployments = "  Warning: %s may have been deleted with force, and Radius could not confirm which resources some of its failed recipe deployments created, so these may have been skipped: %s. If it no longer exists, check for leftover resources and remove them by hand."
 
-// MsgManagedSecretPendingUnreadable warns that rad couldn't list a managed secret's pending recipe deployments before
-// a forced delete that also deletes the secret with force.
-const MsgManagedSecretPendingUnreadable = "  Warning: could not read managed secret %s before the forced delete, so Radius can't list recipe deployments whose resources it may have skipped: %v. If the secret no longer exists, check for leftover resources by hand."
+// MsgManagedSecretPendingUnreadable warns that rad couldn't list the pending recipe deployments of a resource's
+// managed secret before a forced delete of the resource, which also deletes the secret with force.
+const MsgManagedSecretPendingUnreadable = "  Warning: could not read the managed secret of %s before the forced delete, so Radius can't list recipe deployments whose resources it may have skipped: %v. If the secret no longer exists, check for leftover resources by hand."
 
 // LogSkippedRecipeDeployments warns about the recipe deployments a forced delete of the resource skipped.
 func LogSkippedRecipeDeployments(out output.Interface, resourceID string, result clients.DeleteResourceResult) {

@@ -841,15 +841,17 @@ func Test_Run_ForcedDeleteReportsManagedSecretPendingDeployments(t *testing.T) {
 	}}
 	readErr := &azcore.ResponseError{StatusCode: http.StatusInternalServerError}
 	for _, tt := range []struct {
-		name         string
-		force        bool
-		ownerPending bool
-		secret       generated.GenericResource
-		secretErr    error
-		deleteErr    error
-		deleted      bool
-		want         *output.LogOutput
-		wantErr      bool
+		name           string
+		force          bool
+		ownerPending   bool
+		secrets        map[string]any
+		wantUnreadable bool
+		secret         generated.GenericResource
+		secretErr      error
+		deleteErr      error
+		deleted        bool
+		want           *output.LogOutput
+		wantErr        bool
 	}{
 		{name: "warns about the secret's pending deployments", force: true, secret: secretWithPending, deleted: true,
 			want: &output.LogOutput{Format: cmd.MsgMaySkipRecipeDeployments, Params: []any{secretID, "p1, p2"}}},
@@ -865,21 +867,25 @@ func Test_Run_ForcedDeleteReportsManagedSecretPendingDeployments(t *testing.T) {
 		{name: "no warning when the secret has no pending deployments", force: true, deleted: true},
 		{name: "no warning when the secret is gone", force: true, secretErr: &azcore.ResponseError{StatusCode: http.StatusNotFound}, deleted: true},
 		{name: "warns when the secret can't be read", force: true, secretErr: readErr, deleted: true,
-			want: &output.LogOutput{Format: cmd.MsgManagedSecretPendingUnreadable, Params: []any{strings.ToLower(secretID), readErr}}},
+			want: &output.LogOutput{Format: cmd.MsgManagedSecretPendingUnreadable, Params: []any{ownerID, readErr}}},
+		{name: "warns when the secret reference is invalid", force: true, secrets: map[string]any{"name": "Not A Name"}, deleted: true,
+			wantUnreadable: true},
+		{name: "doesn't read a secret the resource doesn't have", force: true, secrets: map[string]any{}, deleted: true},
 		{name: "doesn't read the secret without force", deleted: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			client := clients.NewMockApplicationsManagementClient(ctrl)
-			owner := generated.GenericResource{
-				ID:         to.Ptr(ownerID),
-				Properties: map[string]any{"secrets": map[string]any{"name": "cache-secret"}},
+			secrets := map[string]any{"name": "cache-secret"}
+			if tt.secrets != nil {
+				secrets = tt.secrets
 			}
+			owner := generated.GenericResource{ID: to.Ptr(ownerID), Properties: map[string]any{"secrets": secrets}}
 			if tt.ownerPending {
 				owner.Properties["status"] = map[string]any{"pendingRecipeDeployments": []any{"own"}}
 			}
 			client.EXPECT().GetResource(gomock.Any(), resourceType, "cache").Return(owner, nil)
-			if tt.force {
+			if tt.force && tt.secrets == nil {
 				client.EXPECT().GetResource(gomock.Any(), "Radius.Security/secrets", strings.ToLower(secretID)).Return(tt.secret, tt.secretErr)
 			}
 			client.EXPECT().DeleteResource(gomock.Any(), resourceType, "cache", tt.force).Return(clients.DeleteResourceResult{Deleted: tt.deleted}, tt.deleteErr)
@@ -906,7 +912,12 @@ func Test_Run_ForcedDeleteReportsManagedSecretPendingDeployments(t *testing.T) {
 					warnings = append(warnings, log)
 				}
 			}
-			if tt.want == nil {
+			if tt.wantUnreadable {
+				require.Len(t, warnings, 1)
+				require.Equal(t, cmd.MsgManagedSecretPendingUnreadable, warnings[0].Format)
+				require.Equal(t, ownerID, warnings[0].Params[0])
+				require.ErrorContains(t, warnings[0].Params[1].(error), "invalid properties.secrets.name")
+			} else if tt.want == nil {
 				require.Empty(t, warnings)
 			} else {
 				require.Equal(t, []output.LogOutput{*tt.want}, warnings)
