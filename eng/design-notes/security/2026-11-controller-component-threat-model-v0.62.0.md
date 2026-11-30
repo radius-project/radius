@@ -155,15 +155,21 @@ The controller communicates with Kubernetes to read watched objects, create name
 
 ## Threats
 
-### CTRL-01: A narrow object write causes broad deployment actions
+<!-- Preserve links to the previous local threat headings. -->
+<!-- markdownlint-disable MD033 -->
+<a id="ctrl-01-a-narrow-object-write-causes-broad-deployment-actions"></a>
+<a id="ctrl-07-reconciliation-is-misattributed"></a>
+<!-- markdownlint-enable MD033 -->
 
-**Description:** A user able to write deployment CRDs or approved source content uses F1/F6 to request operations beyond the scope intended for that user.
+### Shared threats
 
-**Impact:** Resource creation/deletion or cloud costs through the controller's Radius authority.
+The linked entries own the shared threats' impact, mitigation and status. Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults.
 
-**Mitigation:** Restrict CRD and GitRepository writes; review source contributors and selected revisions; constrain cloud identities and deployment targets.
-
-**Status:** Kubernetes checks apply on F1. Operator policy is required; the wildcard Radius role does not provide fine-grained delegation.
+| Canonical threat                                                                                                                                                                                                                                                                                | Controller context                                                                                                                                                                                           | Previous local label         |
+|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------|
+| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)                                                                                                                                                     | Kubernetes checks the F1 CRD write, but F6/F8 use the controller's broad Radius role. Restrict CRD/GitRepository writers and approved source contributors/revisions. CTRL-02 covers source-selected targets. | CTRL-01                      |
+| [UCP-07: Shared-identity attribution](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-07-shared-service-identities-weaken-attribution)                                                                                                                                                        | Link F8 operations to the Git revision and F1 object writer using reconciliation logs/events, Kubernetes audit and source review history. This installation-specific correlation was not tested.             | CTRL-07                      |
+| [UCP-02: Redirected service requests](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-02-provider-or-plane-configuration-redirects-privileged-requests) and [UCP-03: Internal traffic interception](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-03-internal-traffic-is-read-or-changed) | Apply to the Radius connection at F8. CTRL-05 retains the distinct Kubernetes API identity/trust risk at F4.                                                                                                 | CTRL-05, Radius-service part |
 
 ### CTRL-02: Source configuration targets another namespace or resource group
 
@@ -197,13 +203,13 @@ The controller communicates with Kubernetes to read watched objects, create name
 
 ### CTRL-05: Configuration or network changes spoof a dependency
 
-**Description:** An actor able to alter the controller's connection settings or trusted network path directs F4/F8 toward an unintended server.
+**Description:** An actor able to change the controller's Kubernetes API endpoint, credentials or certificate trust directs F4 toward an unintended API server. Radius-service redirection and internal HTTP traffic at F8 use UCP-02/UCP-03 in the Shared threats table.
 
 **Impact:** Template/parameter disclosure, false reconciliation results, or outage.
 
-**Mitigation:** Protect configuration and credentials, preserve Kubernetes TLS verification, and restrict network access using the shared installation controls.
+**Mitigation:** Protect Kubernetes connection configuration and credentials and preserve API-server TLS verification. Apply network access controls from the linked UCP matrix.
 
-**Status:** Kubernetes client security applies to API-server calls. The chart's UCP-to-RP connections still use HTTP; see the UCP model for those separate paths.
+**Status:** Kubernetes client authentication/TLS applies to API-server calls. Changing this trust configuration is distinct from observing the internal HTTP paths in UCP-03.
 
 ### CTRL-06: Deployment data leaks through Kubernetes state or diagnostics
 
@@ -214,16 +220,6 @@ The controller communicates with Kubernetes to read watched objects, create name
 **Mitigation:** Use references rather than inline secrets where supported, limit read access, and review diagnostic sinks and retention.
 
 **Status:** Operators control reads of generated objects and diagnostics. This review did not check every template field or error path for redaction.
-
-### CTRL-07: Reconciliation is misattributed
-
-**Description:** Actions at F8 are recorded under a service identity after a source revision or object change, without sufficient linkage to its author.
-
-**Impact:** Operators may not identify the initiator of an unwanted deployment.
-
-**Mitigation:** Retain Git review/revision history, Kubernetes audit, and correlated Radius logs.
-
-**Status:** The controller emits reconciliation logs/events. Linking a source author to a cloud action and retaining that history require installation-specific audit checks; those checks were not run.
 
 ## Open Questions
 
@@ -244,7 +240,7 @@ The controller communicates with Kubernetes to read watched objects, create name
 
 Review covers the released source. No live controller tests were run. Security review is pending.
 
-The old spoofed UCP/API-server threats are corrected and retained in CTRL-05. The old webhook spoofing threat is retired for this model because that webhook is not registered. Invalid-input denial of service becomes CTRL-04. Secret disclosure becomes CTRL-06 without assuming payloads contain no secrets. Kubernetes privilege delegation becomes CTRL-01/CTRL-02.
+The 2024 spoofed UCP/API-server threats map to UCP-02/UCP-03 and CTRL-05. The old webhook spoofing threat is retired because that webhook is not registered. Invalid-input denial of service remains CTRL-04. Secret disclosure remains CTRL-06 without assuming payloads contain no secrets. Kubernetes privilege delegation maps to UCP-05 and the distinct source-target checks in CTRL-02. CTRL-07 is now a local reference to UCP-07, not a separate attribution threat.
 
 Old SHA-1 deployment-hash migration work does not apply to the removed reconcilers. The least-privilege, non-root and network-policy actions remain installation/source checks, not completed controls inferred from the age of the original model. The original PNGs are preserved but not reused as current diagrams.
 

@@ -220,6 +220,28 @@ F1-F2 are the normal aggregated path. F3 is a distinct network entry point and m
 
 ## Threats
 
+### Shared threat index
+
+Each shared threat has one canonical ID and one full definition. Other models link to that definition and record only their affected flows, controls or evidence limits. Previous local IDs are not additional threats. The [shared default-control matrix](#shared-default-control-matrix) is the source for release-wide settings; a reference does not make an opt-in or proposed control active.
+
+| Canonical threat                                                                                                                                                   | Applies to                                                                                                                                             |
+|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [UCP-01: Direct API access](#ucp-01-a-reachable-client-bypasses-the-intended-api-entry-path)                                                                       | UCP and RP listeners; Applications RP and Dynamic RP tables identify their entry flows.                                                                |
+| [UCP-02: Redirected service requests](#ucp-02-provider-or-plane-configuration-redirects-privileged-requests)                                                       | UCP routing, RP discovery and the controller's Radius connection.                                                                                      |
+| [UCP-03: Internal traffic interception](#ucp-03-internal-traffic-is-read-or-changed)                                                                               | Internal service paths, including Applications RP HTTP operations.                                                                                     |
+| [UCP-04: Control-plane stores and credentials](#ucp-04-store-or-credential-access-exposes-authority-beyond-one-application)                                        | Shared resource/queue data and cloud credentials; field encryption, portable secret handling and live Terraform state retain their own controls.       |
+| [UCP-05: Shared infrastructure authority](#ucp-05-broad-api-access-becomes-broad-cloud-access)                                                                     | CLI, controller, Dashboard, RPs and recipe callers whose API grants can invoke installation authority.                                                 |
+| [UCP-06: Shared request capacity](#ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state)                                                     | Repeated API submissions, list/poll fan-out and shared RP workers. Archive extraction, source compilation and recipe execution limits remain distinct. |
+| [UCP-07: Shared-identity attribution](#ucp-07-shared-service-identities-weaken-attribution)                                                                        | Controller reconciliation, Dashboard guest/backend requests, RP operations and recipe/cloud execution.                                                 |
+| [RECIPE-02: Recipe parameter scope](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-02-valid-parameters-misuse-shared-infrastructure-authority)            | Applications RP and Dynamic RP calls into a recipe's parameter contract.                                                                               |
+| [RECIPE-03: Execution credential/file access](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-03-executable-content-reaches-process-credentials-and-files) | Terraform subprocesses and Dynamic RP image scripts; API encryption is not process isolation.                                                          |
+| [RECIPE-04: Live Terraform state](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost)                                   | Live recipe backends; CLI-05/CLI-06/CLI-07 separately cover exported archives and restore.                                                             |
+| [RECIPE-05: Target credential redirection](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-05-target-credentials-redirect-execution)                       | Recipe execution and supported Applications RP rendering with an injected target kubeconfig.                                                           |
+| [DYN-04: Encryption-key lifetime](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-04-key-loss-or-pruning-makes-pending-work-or-backups-unusable)          | Pending sensitive inputs and archived ciphertext requiring the same key versions.                                                                      |
+| [CLI-04: Graph/output disclosure](2026-11-cli-component-threat-model-v0.62.0.md#cli-04-graphs-parameters-or-diagnostics-disclose-secrets)                          | Live/modelled graph consumers and local/CI output; DYN-06 retains the API read-redaction contract.                                                     |
+
+Similar impact alone does not make two threats duplicates. Dashboard's guest auth and skipped certificate checks, controller source-selected targets, malformed/large artifacts, schema annotations and executable-content isolation have different entry conditions and controls. Their full definitions remain in their component models.
+
 ### UCP-01: A reachable client bypasses the intended API entry path
 
 **Description:** A workload with network access sends requests directly to UCP or an RP instead of using F1-F2.
@@ -232,17 +254,17 @@ F1-F2 are the normal aggregated path. F3 is a distinct network entry point and m
 
 ### UCP-02: Provider or plane configuration redirects privileged requests
 
-**Description:** A principal able to change provider registration, routing state, or service configuration points F4-F5 at an unintended endpoint.
+**Description:** A principal able to change provider registration, routing state, service discovery or connection configuration directs internal requests to an unintended endpoint. This covers UCP's F4-F5, an impersonating Applications RP, and redirection of a controller's Radius connection.
 
 **Impact:** Resource payload disclosure, altered results, service outage, or actions under Radius-held cloud credentials.
 
-**Mitigation:** Restrict registration and store/configuration writes to trusted operators. Review endpoint changes and protect service discovery. Authenticated internal channels remain a proposed defense.
+**Mitigation:** Restrict registration and store/connection-configuration writes to trusted operators. Review endpoint changes and protect service discovery. Authenticated internal channels remain a proposed defense. Kubernetes API-server trust configuration is a separate client boundary, retained as CTRL-05 in the controller model.
 
 **Status:** Kubernetes grants can restrict configuration writes. The grants applied by a particular installation were not checked. Sensitive request payloads increase the impact of redirection; they offer no protection.
 
 ### UCP-03: Internal traffic is read or changed
 
-**Description:** An actor able to observe or alter the network path for F4-F5 reads or modifies HTTP traffic.
+**Description:** An actor able to observe or alter an internal service network path reads or modifies HTTP traffic, including UCP's F4-F5 and Applications RP's F1. Captured requests may also be replayed against a reachable endpoint; the result depends on the operation and current resource state.
 
 **Impact:** Disclosure of deployment inputs and unauthorized or failed resource operations.
 
@@ -262,31 +284,31 @@ F1-F2 are the normal aggregated path. F3 is a distinct network entry point and m
 
 ### UCP-05: Broad API access becomes broad cloud access
 
-**Description:** A user granted Radius API access submits operations that exceed the authority the operator intended for that user.
+**Description:** A user granted Radius API access submits operations that exceed the authority the operator intended for that user. The caller can be the user directly, a controller acting on an object/source change, or a backend such as Dashboard acting with a shared service identity.
 
 **Impact:** Resource creation, deletion, or cost under a shared cloud identity.
 
-**Mitigation:** Treat broad Radius API access as privileged. Separate trust groups and installations where needed, constrain cloud identities, and review recipe/provider changes.
+**Mitigation:** Treat broad Radius API access and the inputs that exercise it as privileged. Restrict deployment CRD/source writers, recipe/provider publishers and identity/role configuration. Separate trust groups and installations where needed and constrain cloud identities. RECIPE-02 owns recipe parameter scope; CTRL-02 owns source-selected namespace/resource-group targets; DASH-02 owns stolen Dashboard credentials.
 
 **Status:** Operator controls are required. The presence of authorization mode and decision types does not implement resource-level permission checks.
 
 ### UCP-06: Expensive requests or auxiliary endpoints exhaust or disclose state
 
-**Description:** A reachable client repeats list/deploy/poll requests or queries profiling/metrics surfaces.
+**Description:** A reachable client repeats list/deploy/poll requests, submits costly schema/property lookups or queues resource operations and retries. Frontend fan-out and RP workers amplify the work. Querying profiling/metrics surfaces can also consume capacity or disclose operational data.
 
 **Impact:** CPU/memory or queue pressure, delayed operations, and operational information disclosure.
 
-**Mitigation:** Restrict Pod ports `9443`, `9090` and `6060` to the callers listed above. For bundled ingress rules, set `networkPolicies.enabled` and `networkPolicies.controlPlaneCIDRs` with an enforcing CNI. Use an operator-managed policy set for narrower peer/collector access; it must replace the broad same-namespace allow, since additional allow rules cannot remove that access. Per-user API throttling would require a separate control.
+**Mitigation:** Restrict callers and expensive routes, monitor queues/retries, and configure shared worker concurrency and memory budgets. Restrict UCP Pod ports `9443`, `9090` and `6060` to the callers listed above; use each RP's configured listener for its ingress rules. For bundled ingress rules, set `networkPolicies.enabled` and `networkPolicies.controlPlaneCIDRs` with an enforcing CNI. Use an operator-managed policy set for narrower peer/collector access; it must replace the broad same-namespace allow, since additional allow rules cannot remove that access. Per-user API throttling would require a separate control.
 
 **Status:** Bundled policies are off by default. When enabled they allow the entire release namespace, not just approved collectors or operators. UCP's chart memory limit is `300Mi`; it is not a request quota. This review did not audit every route for throttling or test an installation's listener access.
 
 ### UCP-07: Shared service identities weaken attribution
 
-**Description:** An operator cannot reliably connect F4-F8 actions to the original user when internal services act with their own credentials.
+**Description:** An operator cannot reliably connect F4-F8 actions to the original user when internal services act with their own credentials. Controller source/object authors, Dashboard guests and recipe initiators can all be hidden behind shared identities.
 
 **Impact:** Investigation and detection of misuse become harder.
 
-**Mitigation:** Correlate Radius request logs with Kubernetes audit and cloud activity records. Avoid logging sensitive bodies.
+**Mitigation:** Correlate Radius operation/request IDs with Kubernetes audit, source revisions and review history, frontend/backend access logs, and cloud activity records. Protect the logs and set retention. Avoid logging sensitive bodies.
 
 **Status:** UCP emits logs/traces. Whether external audit records retain the original user and how long those records survive were not checked in a running installation.
 

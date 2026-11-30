@@ -122,6 +122,17 @@ F1-F3 select executable content and authority. F4 uses the external template-dep
 
 ## Threats
 
+### Shared threats
+
+Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults. The entries below keep execution-specific causes and controls separate from the shared API risks.
+
+| Canonical threat                                                                                                                                                                                                                                                                                                                                                                                                                               | Recipe context                                                                                                                                                                           |
+|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)                                                                                                                                                                                                                                                                                                    | Resource API access can invoke shared execution identities. RECIPE-02 covers scope restrictions in the recipe's parameter contract.                                                      |
+| [UCP-07: Shared-identity attribution](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-07-shared-service-identities-weaken-attribution)                                                                                                                                                                                                                                                                                                       | Link operation and source revision to cloud/backend audit records for F4-F10. Attribution across all drivers/backends was not fully reviewed. This was previously included in RECIPE-08. |
+| [DYN-05: Dynamic secret-output materialization](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-05-output-handling-stores-or-discloses-an-unexpected-secret)                                                                                                                                                                                                                                                                          | Dynamic RP stores declared recipe secret outputs. RECIPE-08 covers credentials emitted by the recipe itself in outputs/errors and logs.                                                  |
+| [CLI-05: Archive confidentiality](2026-11-cli-component-threat-model-v0.62.0.md#cli-05-archive-readers-obtain-sensitive-infrastructure-state), [CLI-06: Archive integrity/freshness](2026-11-cli-component-threat-model-v0.62.0.md#cli-06-an-accepted-archive-contains-malicious-or-stale-state) and [CLI-07: Restore completeness](2026-11-cli-component-threat-model-v0.62.0.md#cli-07-restore-completeness-or-key-mismatch-breaks-recovery) | Apply once live state is exported to a CLI archive. RECIPE-04 owns the live Terraform backend, not a second archive assessment.                                                          |
+
 ### RECIPE-01: A publisher or mutable artifact changes infrastructure behavior
 
 **Description:** A party able to change a selected recipe, module or provider source supplies different executable content at F2/F3.
@@ -160,11 +171,11 @@ F1-F3 select executable content and authority. F4 uses the external template-dep
 
 **Mitigation:** Scope state credentials, enable appropriate storage encryption/access controls, protect integrity and backups, and test restore.
 
-**Status:** Backend selection and native state mechanisms exist. Backend-name hashing and Terraform-sensitive metadata do not encrypt all state. Whole-cluster or cloud-backend backup is not promised by the [CLI archive](2026-11-cli-component-threat-model-v0.62.0.md).
+**Status:** Backend selection and native state mechanisms exist. Backend-name hashing and Terraform-sensitive metadata do not encrypt all state. The linked CLI threats own archive and restore controls; the archive does not promise whole-cluster or cloud-backend backup.
 
 ### RECIPE-05: Target credentials redirect execution
 
-**Description:** A principal able to change the injected kubeconfig or backend configuration redirects F6/F7.
+**Description:** A principal able to change the injected target kubeconfig or backend configuration redirects execution at F6/F7. The same target kubeconfig can redirect supported Applications RP rendering paths to an unintended workload cluster.
 
 **Impact:** Deployment to an unintended cluster or exposure of state/credentials to an unintended endpoint.
 
@@ -188,19 +199,19 @@ F1-F3 select executable content and authority. F4 uses the external template-dep
 
 **Impact:** Other resource operations are delayed or fail; costs increase.
 
-**Mitigation:** Budget concurrency and resource use, monitor state/queues, and restrict submitters.
+**Mitigation:** Bound concurrent executions, provider downloads and image-build resource use, and restrict executable-content publishers/submitters. Repeated API submissions and queue admission use [UCP-06](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state).
 
 **Status:** BuildKit `maxParallelism` defaults to one worker step. The chart separately sets `dynamicrp.buildkit.resources.limits.memory` to `4Gi`. These are shared worker/daemon limits, not per-user quotas or isolation between builds.
 
 ### RECIPE-08: Outputs and diagnostics disclose secrets or obscure actions
 
-**Description:** A recipe emits a credential as an ordinary output/error, or shared execution identity prevents attribution to the initiating author.
+**Description:** A recipe emits a credential as an ordinary output/error or writes it to a log. The shared-identity attribution part previously included here is tracked only as UCP-07 in the Shared threats table.
 
-**Impact:** Secret disclosure and reduced ability to investigate infrastructure changes.
+**Impact:** A resource/API reader or diagnostic/log consumer obtains the emitted credential.
 
-**Mitigation:** Use declared secret outputs/references, review recipe diagnostics, and correlate operation, source revision and cloud audit records.
+**Mitigation:** Use declared secret outputs/references and review recipe outputs/errors and diagnostic sinks. DYN-05 owns Dynamic RP's output-materialization rules.
 
-**Status:** Opted-in dynamic types use managed secret outputs. The image hook caps log lines and stderr tails at 4096 bytes; truncation does not redact secret text. Other log paths and end-user attribution across drivers/backends were not fully reviewed.
+**Status:** Opted-in dynamic types use managed secret outputs. The image hook caps log lines and stderr tails at 4096 bytes; truncation does not redact secret text. Other log paths were not fully reviewed. Use UCP-07 for end-user attribution status.
 
 ## Open Questions
 

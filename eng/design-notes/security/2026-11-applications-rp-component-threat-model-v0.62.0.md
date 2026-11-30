@@ -213,25 +213,25 @@ F1-F4 convert desired state into worker actions. F5-F8 cross privileged service 
 
 ## Threats
 
-### APP-01: A direct or spoofed caller submits resource operations
+<!-- Preserve links to the previous local threat headings. -->
+<!-- markdownlint-disable MD033 -->
+<a id="app-01-a-direct-or-spoofed-caller-submits-resource-operations"></a>
+<a id="app-02-http-traffic-is-read-or-changed"></a>
+<a id="app-04-identity-or-recipe-authority-exceeds-the-authors-intended-scope"></a>
+<a id="app-07-deployment-work-consumes-shared-capacity"></a>
+<!-- markdownlint-enable MD033 -->
 
-**Description:** A cluster client with network access uses F2 to submit operations without going through UCP. Alternatively, an actor changes discovery or configuration so that UCP sends requests to a server impersonating Applications RP.
+### Shared threats
 
-**Impact:** A direct caller can request unintended resource changes. An impersonating server can receive deployment payloads, return false results or prevent application updates. Misuse of the RP's credentials can also create cloud resources and unexpected costs.
+The linked entries own the shared threats' impact, mitigation and status. The [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) owns shared release defaults. Previous local labels are retained here only to map earlier reviews.
 
-**Mitigation:** Restrict control-plane ingress and configuration access. Establish authenticated service-to-service requests as future work.
-
-**Status:** [Shared NetworkPolicies](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) are opt-in and allow same-namespace traffic. Internal authorization is not enforced by reserved RBAC settings.
-
-### APP-02: HTTP traffic is read or changed
-
-**Description:** An actor with access to the F1 network path observes or alters resource payloads. Captured requests may also be replayed against a reachable endpoint; the result depends on the operation and current resource state.
-
-**Impact:** Sensitive input disclosure, false responses, or resource operation changes.
-
-**Mitigation:** Protect privileged networking, limit service reachability, and use authenticated encrypted internal transport in a future implementation.
-
-**Status:** HTTP is the configured default. Standard Kubernetes client TLS protects a different path and does not mitigate F1.
+| Canonical threat                                                                                                                                            | Applications RP context                                                                                                                                                                                                                                                                                                    | Previous local label        |
+|-------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|
+| [UCP-01: Direct API access](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-01-a-reachable-client-bypasses-the-intended-api-entry-path)                   | F2 reaches the RP without the intended Kubernetes entry checks.                                                                                                                                                                                                                                                            | APP-01, direct-call case    |
+| [UCP-02: Redirected service requests](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-02-provider-or-plane-configuration-redirects-privileged-requests)   | Changed discovery/configuration sends F1 payloads to an impersonating RP.                                                                                                                                                                                                                                                  | APP-01, spoofed-server case |
+| [UCP-03: Internal traffic interception](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-03-internal-traffic-is-read-or-changed)                           | F1 carries resource operations over HTTP. Kubernetes client TLS protects a different path.                                                                                                                                                                                                                                 | APP-02                      |
+| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)                 | F6/F8 can use installation authority for recipes, managed identities and role assignments. Recipe parameter scope is covered by [RECIPE-02](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-02-valid-parameters-misuse-shared-infrastructure-authority).                                                           | APP-04                      |
+| [UCP-06: Shared request capacity](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state) | Repeated F3-F8 operations consume queue/worker capacity. RP concurrency/retry and memory settings do not assign per-user quotas; external execution costs were not tested. See [RECIPE-07](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-07-concurrent-execution-exhausts-shared-capacity) for execution limits. | APP-07                      |
 
 ### APP-03: An application definition runs an untrusted workload
 
@@ -243,19 +243,9 @@ F1-F4 convert desired state into worker actions. F5-F8 cross privileged service 
 
 **Status:** Kubernetes admission/RBAC can enforce operator policies. Radius does not make an arbitrary application image trusted merely by placing it in an application namespace.
 
-### APP-04: Identity or recipe authority exceeds the author's intended scope
-
-**Description:** An author uses allowed resource inputs or a changed recipe to trigger F6/F8 under a more powerful installation identity.
-
-**Impact:** Cloud privilege misuse, unauthorized infrastructure changes, or unexpected costs.
-
-**Mitigation:** Limit recipe/identity configuration changes to trusted operators, constrain IAM and deployment scopes, and review role assignments.
-
-**Status:** IAM and source review are operator controls. Fine-grained Radius delegation is not supplied by the release's RBAC mode settings. Execution details belong to the [recipe model](2026-11-recipe-execution-threat-model-v0.62.0.md).
-
 ### APP-05: Stored or rendered values expose secrets
 
-**Description:** A reader of F3/F5 state, rendered workload data, backend state or diagnostics obtains sensitive values.
+**Description:** A reader of F3/F5 application state, rendered workload data or RP diagnostics obtains sensitive application values. Shared control-plane credential access is [UCP-04](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-04-store-or-credential-access-exposes-authority-beyond-one-application); Terraform backend state is [RECIPE-04](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost).
 
 **Impact:** Application credential disclosure or use of cloud/registry permissions.
 
@@ -265,23 +255,13 @@ F1-F4 convert desired state into worker actions. F5-F8 cross privileged service 
 
 ### APP-06: Target selection or gateway settings cross an unintended boundary
 
-**Description:** A configuration writer changes the target kubeconfig, application namespace, or gateway settings used in F7/F9.
+**Description:** A configuration writer changes the application namespace or gateway settings used in F7/F9. Changes to the target kubeconfig are covered by [RECIPE-05](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-05-target-credentials-redirect-execution), including the RP's rendered-resource path.
 
-**Impact:** Resources reach an unintended cluster or namespace, or an application becomes reachable without the intended TLS/access controls.
+**Impact:** Resources reach an unintended namespace, or an application becomes reachable without the intended TLS/access controls.
 
-**Mitigation:** Protect kubeconfig Secrets and configuration, restrict target credentials, and review ingress exposure and certificates.
+**Mitigation:** Protect application namespace and gateway configuration, restrict workload permissions, and review ingress exposure and certificates. Use RECIPE-05 for target-credential controls.
 
 **Status:** External-target configuration is opt-in. Namespace and ingress choices are not automatic tenant isolation or mandatory HTTPS enforcement.
-
-### APP-07: Deployment work consumes shared capacity
-
-**Description:** A caller submits repeated or expensive operations, causing F3-F8 work and retries.
-
-**Impact:** Worker/queue pressure, delayed deployments, or infrastructure costs.
-
-**Mitigation:** Restrict API access, set budgets and quotas, monitor operations, and bound workload/recipe resources.
-
-**Status:** The chart configures worker concurrency/retry settings and memory resources. These settings limit shared workers; they do not assign each user a quota. External execution costs and installation-specific limits were not tested.
 
 ## Open Questions
 
@@ -295,14 +275,14 @@ F1-F4 convert desired state into worker actions. F5-F8 cross privileged service 
 |-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
 | Operators   | Record approved recipe publishers, cloud roles, target namespaces and gateway exposure. Verify that workload admission rejects an image or manifest outside that policy.                      | Untracked |
 | Maintainers | Inventory sensitive fields in the portable APIs. For each field, record its write, storage, read and error paths, with tests for any claimed redaction.                                       | Untracked |
-| Maintainers | Review APP-01/APP-02 with the UCP follow-ups. Record allowed callers and verify that rejected callers cannot submit operations through direct RP access.                                      | Untracked |
+| Maintainers | Apply UCP-01/UCP-02/UCP-03 to the RP paths listed above. Record allowed callers and verify that rejected callers cannot submit operations through direct RP access.                           | Untracked |
 | Maintainers | Review the original parser fuzz-testing and least-privilege actions. Record current parser test coverage and the required Kubernetes/cloud grants; add missing cases or remove excess grants. | Untracked |
 
 ## Review Notes
 
 Review covers the cited release source. No live cluster or exploit tests were run. Security review is pending.
 
-The two old RP impersonation threats and arbitrary-API threat are consolidated into APP-01/APP-04. Sniffing remains APP-02. Recipe escalation and managed-identity misuse remain APP-04. Malicious containers remain APP-03. Secrets, external targeting, gateway exposure and capacity are explicit APP-05 through APP-07 risks.
+The 2024 impersonation and arbitrary-API threats map to UCP-01/UCP-02/UCP-05. Sniffing maps to UCP-03. Recipe escalation and managed-identity misuse map to UCP-05/RECIPE-02. Malicious containers remain APP-03, and portable secret handling remains APP-05. APP-06 retains namespace/gateway risks and links target credentials to RECIPE-05. Shared capacity maps to UCP-06/RECIPE-07. The Shared threats table preserves the previous local labels without defining duplicate threats.
 
 The shared recipe model covers OCI/Terraform execution. It replaces the old latest-version download and proposed-containerization account with the released behavior. The cryptography and secret-store sections distinguish current controls from portable API paths that still need review. The historical review does not approve this revision.
 

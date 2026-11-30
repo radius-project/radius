@@ -208,6 +208,21 @@ F1-F3 reach a backend with a shared identity. F5-F7 retrieve data using that ide
 
 ## Threats
 
+<!-- Preserve links to the previous local threat headings. -->
+<!-- markdownlint-disable MD033 -->
+<a id="dash-05-repeated-list-requests-exhaust-shared-capacity"></a>
+<a id="dash-06-credentials-or-shared-identity-hide-the-initiating-user"></a>
+<!-- markdownlint-enable MD033 -->
+
+### Shared threats
+
+The linked entries own the shared threats' impact, mitigation and status. Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults; Dashboard's guest auth and skipped certificate verification remain component-specific.
+
+| Canonical threat                                                                                                                                            | Dashboard context                                                                                                                                                                                                                  | Previous local label |
+|-------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------|
+| [UCP-06: Shared request capacity](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state) | F1/F3 requests can fan out into per-resource fetches at F5-F7, loading Backstage, UCP and RPs. Dashboard Pod memory settings are not per-user quotas; request limits in the pinned Backstage dependencies were not assessed.       | DASH-05              |
+| [UCP-07: Shared-identity attribution](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-07-shared-service-identities-weaken-attribution)                    | F5 uses one service account. Correlate backend/access logs with Kubernetes audit; whether they distinguish guest users and their retention were not checked in an installation. Credential theft is covered separately by DASH-02. | DASH-06              |
+
 ### DASH-01: An unintended user reaches guest-accessible data
 
 **Description:** An operator exposes F1/F3 beyond its intended trusted users, including through a forwarded port or ingress.
@@ -248,26 +263,6 @@ F1-F3 reach a backend with a shared identity. F5-F7 retrieve data using that ide
 
 **Status:** The render paths were not tested with hostile values. Script execution remains a conditional risk, not a confirmed rendering flaw.
 
-### DASH-05: Repeated list requests exhaust shared capacity
-
-**Description:** A reachable client repeats requests that enumerate groups and fetch individual resources.
-
-**Impact:** Backend, UCP and RP load; delayed service for legitimate users.
-
-**Mitigation:** Restrict access, monitor expensive routes, and apply resource/request limits at the appropriate boundary.
-
-**Status:** The API client can turn one list operation into multiple resource fetches. The chart sets Pod memory resources. Per-user request limits in the pinned Backstage dependencies were not assessed.
-
-### DASH-06: Credentials or shared identity hide the initiating user
-
-**Description:** A credential reader uses the service account, or an operator investigates guest-originated actions that all reach Kubernetes under the same identity.
-
-**Impact:** Broader API access and weak user attribution.
-
-**Mitigation:** Protect Pod/Secret/service-account access, minimize identity grants, and correlate backend logs with external access and Kubernetes audit records.
-
-**Status:** Kubernetes records the shared service-account identity. Whether backend/access logs can identify the originating user and how long they are retained were not checked in a running installation.
-
 ## Open Questions
 
 - What exact proxy routes and methods can each configured backend caller use in the pinned Backstage dependencies?
@@ -290,7 +285,7 @@ Review covers both pinned repositories. Security review is pending. No browser, 
 
 The [published Radius release manifest][manifest] records Dashboard image `ghcr.io/radius-project/dashboard:0.62.0`, digest `sha256:9ad5f18a465f5aac1406a81cd9c50a14fd4695eeca0ff0cd83bcf401d91ac643`, and source `b2b8934c2fb70724c48511cb606be244dcf20a79`. It also records chart/app version `0.62.0`. This is release metadata evidence, not an independent image rebuild.
 
-Old denial-of-service and metadata disclosure threats remain DASH-05/DASH-01. Service-account spoofing becomes DASH-02/DASH-06. Browser sniffing remains DASH-03. The old claims that localhost baseUrl hides the backend, no secrets/formats are involved, robust login is assumed, or read-only UI removes write risk are corrected. Prior Backstage audit work is not marked complete based on an old issue's status.
+The 2024 denial-of-service threat maps to UCP-06; metadata disclosure remains DASH-01. Service-account theft remains DASH-02, with shared attribution tracked as UCP-07. The Shared threats table preserves former labels DASH-05/DASH-06. Browser sniffing remains DASH-03 because browser TLS and API certificate verification need Dashboard-specific controls. The old claims that localhost baseUrl hides the backend, no secrets/formats are involved, robust login is assumed, or read-only UI removes write risk are corrected. Prior Backstage audit work is not marked complete based on an old issue's status.
 
 ## References
 

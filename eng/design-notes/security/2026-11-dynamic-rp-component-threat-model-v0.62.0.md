@@ -114,15 +114,22 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ## Threats
 
-### DYN-01: A reachable caller performs generic resource operations
+<!-- Preserve links to the previous local threat headings. -->
+<!-- markdownlint-disable MD033 -->
+<a id="dyn-01-a-reachable-caller-performs-generic-resource-operations"></a>
+<a id="dyn-07-hostile-inputs-or-retries-consume-shared-capacity"></a>
+<!-- markdownlint-enable MD033 -->
 
-**Description:** A workload uses the direct listener rather than an entry path with the operator's intended Kubernetes checks.
+### Shared threats
 
-**Impact:** Infrastructure actions under provider authority.
+The linked entries own the shared threats' impact, mitigation and status. Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults.
 
-**Mitigation:** Restrict control-plane reachability and privileged API grants; implement internal identity and authorization in future work.
-
-**Status:** NetworkPolicy is opt-in. The released RBAC modes are reserved. See the UCP model for shared defaults.
+| Canonical threat                                                                                                                                                   | Dynamic RP context                                                                                                                                                                                                         | Previous local label            |
+|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------|
+| [UCP-01: Direct API access](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-01-a-reachable-client-bypasses-the-intended-api-entry-path)                          | A reachable workload can submit generic operations at F2 without the intended Kubernetes entry checks.                                                                                                                     | DYN-01                          |
+| [UCP-06: Shared request capacity](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state)        | Expensive schemas/properties or repeated F2 operations amplify lookups and worker work. Worker settings, memory limits and the 24-hour operation timeout are not per-user quotas or limits on all parsing/execution costs. | DYN-07                          |
+| [RECIPE-03: Execution credential/file access](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-03-executable-content-reaches-process-credentials-and-files) | Plaintext at F8 enters the recipe process boundary. DYN-03 retains the distinct encryption-key and pending-ciphertext risk.                                                                                                | DYN-03, executable-content part |
+| [CLI-04: Graph/output disclosure](2026-11-cli-component-threat-model-v0.62.0.md#cli-04-graphs-parameters-or-diagnostics-disclose-secrets)                          | Live/modelled graph consumers must not assume every property is secret-free. DYN-06 retains the API read-redaction contract.                                                                                               | DYN-06, graph-consumer part     |
 
 ### DYN-02: A schema change weakens validation or sensitive-field protection
 
@@ -136,13 +143,13 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ### DYN-03: Key or execution-memory access exposes protected inputs
 
-**Description:** A principal reads keys plus pending records, controls the worker process, or observes plaintext at F8.
+**Description:** A principal reads encryption keys plus pending records or controls the worker process while it decrypts protected inputs. Access by executable recipes to plaintext at F8 is covered by RECIPE-03 in the Shared threats table.
 
 **Impact:** Disclosure of deployment secrets or credentials.
 
 **Mitigation:** Restrict key/record/Pod access, minimize plaintext lifetime, and constrain execution identities and diagnostics.
 
-**Status:** Authenticated field encryption and redaction are implemented on their named paths. Encryption does not isolate a recipe/provider from the process authority used to execute it.
+**Status:** Authenticated field encryption and redaction are implemented on their named paths. A principal that obtains the matching keys and ciphertext is outside that protection; recipe process isolation is assessed under RECIPE-03.
 
 ### DYN-04: Key loss or pruning makes pending work or backups unusable
 
@@ -156,7 +163,7 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ### DYN-05: Output handling stores or discloses an unexpected secret
 
-**Description:** A recipe/schema incorrectly labels sensitive output as an ordinary computed property, or a backing Secret is readable outside the intended application.
+**Description:** A recipe/schema incorrectly labels sensitive output as an ordinary computed property, or a backing Secret is readable outside the intended application. [RECIPE-08](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-08-outputs-and-diagnostics-disclose-secrets-or-obscure-actions) covers recipe output/error production; this entry covers Dynamic RP's schema-driven storage and materialization of that output.
 
 **Impact:** Secret disclosure through resource APIs, graphs, Kubernetes reads or external state.
 
@@ -166,23 +173,13 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ### DYN-06: Graph or list data bypasses assumed redaction
 
-**Description:** A consumer assumes every API version, resource type and graph field has the same secret-removal behavior.
+**Description:** A consumer assumes every API version, resource type and read path has the same secret-removal behavior. Graph-file and diagnostic disclosure is covered by CLI-04 in the Shared threats table.
 
 **Impact:** Sensitive metadata or author-supplied values can be copied into a display, file or archive.
 
-**Mitigation:** Keep schema-based API redaction and graph-specific sanitization, restrict consumers, and test each read surface.
+**Mitigation:** Keep schema-based API redaction, restrict API readers, and test each API version/type's read surfaces. Use CLI-04 for graph-consumer sanitization and artifact access.
 
-**Status:** GET/LIST use schema-based redaction. The [graph helper][graph] removes container environment maps for `Radius.Compute/containers` and leaves other resource types/properties unchanged. Other graph fields still need a secret-handling review.
-
-### DYN-07: Hostile inputs or retries consume shared capacity
-
-**Description:** A caller submits expensive schemas/properties or repeated operations that amplify lookup and worker work.
-
-**Impact:** Resource exhaustion and delays across applications.
-
-**Mitigation:** Restrict callers/publishers and apply request, worker, memory and infrastructure budgets.
-
-**Status:** Worker settings and chart memory limits exist. A 24-hour asynchronous operation timeout is not a per-user quota or a limit on all parsing/execution costs.
+**Status:** GET/LIST use schema-based redaction. This does not establish equivalent protection for every API version or type. The scoped [graph helper][graph] is described under CLI-04 rather than counted as a second graph threat here.
 
 ## Open Questions
 

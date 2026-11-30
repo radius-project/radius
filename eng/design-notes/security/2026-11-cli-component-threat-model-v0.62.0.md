@@ -110,6 +110,16 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 ## Threats
 
+### Shared threats
+
+Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for installed service defaults. The CLI's local files, executables and archive operations remain separate trust boundaries.
+
+| Canonical threat                                                                                                                                          | CLI context                                                                                                                                         |
+|-----------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
+| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)               | F4 uses the selected Radius connection. Installation content and direct Helm authority remain CLI-03, not a duplicate Radius API threat.            |
+| [DYN-04: Encryption-key lifetime](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-04-key-loss-or-pruning-makes-pending-work-or-backups-unusable) | A snapshot containing pending ciphertext needs the matching key versions. CLI-07 retains broader restore completeness and partial-failure handling. |
+| [RECIPE-04: Live Terraform state](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost)                          | Live backend access/integrity differs from readers or writers of the exported archive in CLI-05/CLI-06.                                             |
+
 ### CLI-01: Configuration selects the wrong target or identity
 
 **Description:** A local file writer or automation configuration changes F2 so a mutating command reaches an unintended cluster, scope or endpoint.
@@ -138,7 +148,7 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 **Mitigation:** Use an approved chart version and image source. Review overrides such as `global.imageRegistry` and `global.imageTag`, rendered service-account grants, and hook Jobs before installation. Give the installer only the cluster access needed for that installation.
 
-**Status:** The chart exposes those image overrides and defines the hook Jobs and service-account grants. The Bicep downloader lacks its own signature/checksum check. This review did not trace verification in every chart/image download path. The UCP and recipe models describe the separate limits of RBAC mode, NetworkPolicy and BuildKit settings.
+**Status:** The chart exposes those image overrides and defines the hook Jobs and service-account grants. CLI-02 owns the Bicep executable verification gap. This review did not trace verification in every chart/image download path. The UCP control matrix and recipe model describe the separate limits of RBAC mode, NetworkPolicy and BuildKit settings.
 
 ### CLI-04: Graphs, parameters or diagnostics disclose secrets
 
@@ -148,7 +158,7 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 **Mitigation:** Keep credentials out of graph properties and ordinary parameters. Use the resource type's documented secret field or reference; for core secret stores, see [APP-05](2026-11-applications-rp-component-threat-model-v0.62.0.md#app-05-stored-or-rendered-values-expose-secrets). Restrict file, log and CI artifact readers, and set a retention policy.
 
-**Status:** The [graph sanitizer][sanitizer] removes container environment maps for `Radius.Compute/containers`. Other properties, compiler messages, legacy API results and arbitrary parameter values were not all checked for secrets.
+**Status:** The [graph sanitizer][sanitizer] removes container environment maps for `Radius.Compute/containers` and leaves other resource types/properties unchanged. Other properties, compiler messages, legacy API results and arbitrary parameter values were not all checked for secrets. [DYN-06](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-06-graph-or-list-data-bypasses-assumed-redaction) owns Dynamic RP's API read-redaction contract.
 
 ### CLI-05: Archive readers obtain sensitive infrastructure state
 
@@ -172,7 +182,7 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 ### CLI-07: Restore completeness or key mismatch breaks recovery
 
-**Description:** F9 restores records without all required state, credentials or encryption key versions, or a restore step fails after state changes.
+**Description:** F9 restores records without all required state or credentials, or a restore step fails after state changes. The specific failure from missing/pruned encryption key versions is DYN-04 in the Shared threats table.
 
 **Impact:** Pending data cannot be decrypted, reconciliation fails, recovery is partial, or infrastructure is no longer tracked correctly.
 
