@@ -478,6 +478,7 @@ encryption:
     intervalDays: 90
 
     # Grace period in days for keeping old keys after expiration (default: 1 day)
-    # During this period, old encrypted data can still be decrypted
-    # Keys are removed after: expiresAt + gracePeriodDays
+    # Old keys can be removed after: expiresAt + gracePeriodDays
+    # Rotation always keeps the current and immediately previous key versions
+    # Ciphertext that still references a removed key cannot be decrypted
     gracePeriodDays: 1
