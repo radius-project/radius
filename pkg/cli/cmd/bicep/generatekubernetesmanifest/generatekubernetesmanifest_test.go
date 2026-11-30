@@ -76,8 +76,8 @@ func TestSecretReferenceManifestRealCompiler(t *testing.T) {
 	directory := t.TempDir()
 	templatePath := filepath.Join(directory, "app.bicep")
 	paramsPath := filepath.Join(directory, "app.bicepparam")
-	require.NoError(t, os.WriteFile(templatePath, []byte("@secure()\nparam password string\nparam application string\n"), 0600))
-	require.NoError(t, os.WriteFile(paramsPath, []byte("using './app.bicep'\nparam application = 'orders'\nparam password = externalInput('radius.secretKeyRef', {name:'credentials', key:'password'})\n"), 0600))
+	require.NoError(t, os.WriteFile(templatePath, []byte("@secure()\nparam password string\nparam application string\nparam omitted string?\nparam explicitNull string?\n"), 0600))
+	require.NoError(t, os.WriteFile(paramsPath, []byte("using './app.bicep'\nparam application = 'orders'\nparam explicitNull = null\nparam password = externalInput('radius.secretKeyRef', {name:'credentials', key:'password'})\n"), 0600))
 	compiler := &bicep.Impl{FileSystem: filesystem.NewOSFS(), Output: &output.MockOutput{}}
 	parser := bicep.ParameterParser{FileSystem: filesystem.NewOSFS()}
 	values, references, err := parser.ParseKubernetesInputs(compiler, "@"+paramsPath)

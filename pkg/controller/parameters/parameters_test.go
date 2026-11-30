@@ -62,7 +62,6 @@ func TestTranslate(t *testing.T) {
 		}},
 		{"unused definition", func(s string) string { return strings.ReplaceAll(s, `"opaque-42": {`, `"unused":null,"opaque-42": {`) }},
 		{"non-string literal", func(s string) string { return strings.ReplaceAll(s, `"value":"orders"`, `"value":42`) }},
-		{"null literal", func(s string) string { return strings.ReplaceAll(s, `"value":"orders"`, `"value":null`) }},
 		{"unknown binding", func(s string) string { return strings.ReplaceAll(s, `"value":"orders"`, `"reference":{}`) }},
 	}
 	for _, test := range tests {
@@ -87,6 +86,12 @@ func TestTranslate(t *testing.T) {
 		require.Equal(t, map[string]string{"application": "orders"}, values)
 		require.Equal(t, radapp.SecretKeyReference{Name: "credentials", Key: "password"}, references["password"].SecretKeyRef)
 	}
+	document, err := Parse([]byte(strings.ReplaceAll(compiledInputs, `"value":"orders"`, `"value": null `)))
+	require.NoError(t, err)
+	values, references, err := Translate(document)
+	require.NoError(t, err)
+	require.Empty(t, values)
+	require.Contains(t, references, "password")
 }
 
 func TestValidateReferenceTargets(t *testing.T) {
@@ -107,6 +112,8 @@ func TestValidateReferenceTargets(t *testing.T) {
 		{"null default", `{"type":"secureString","defaultValue":null}`, nil, true},
 		{"literal conflict", `{"type":"secureString"}`, map[string]string{"password": "unsafe"}, true},
 		{"required unbound", `{"type":"secureString"},"other":{"type":"string"}`, nil, true},
+		{"nullable unbound", `{"type":"secureString"},"other":{"type":"string","nullable":true}`, nil, false},
+		{"non-nullable unbound", `{"type":"secureString"},"other":{"type":"string","nullable":false}`, nil, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

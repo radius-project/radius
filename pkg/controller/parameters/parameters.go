@@ -66,8 +66,11 @@ func Translate(document Document) (map[string]string, map[string]radapp.Paramete
 			return nil, nil, fmt.Errorf("parameter %q must have exactly one value or expression", name)
 		}
 		if value, ok := binding["value"]; ok {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				continue
+			}
 			var literal string
-			if err := json.Unmarshal(value, &literal); err != nil || bytes.Equal(value, []byte("null")) {
+			if err := json.Unmarshal(value, &literal); err != nil {
 				return nil, nil, fmt.Errorf("parameter %q must be a string", name)
 			}
 			literals[name] = literal
@@ -171,13 +174,14 @@ func Validate(template string, literals map[string]string, references map[string
 	for name, raw := range document.Parameters {
 		var parameter struct {
 			DefaultValue json.RawMessage `json:"defaultValue"`
+			Nullable     bool            `json:"nullable"`
 		}
 		if err := json.Unmarshal(raw, &parameter); err != nil {
 			return fmt.Errorf("SecretInputInvalid: invalid parameter declaration")
 		}
 		_, literal := literals[name]
 		_, reference := references[name]
-		if parameter.DefaultValue == nil && !literal && !reference {
+		if parameter.DefaultValue == nil && !parameter.Nullable && !literal && !reference {
 			return fmt.Errorf("SecretInputInvalid: required parameter %q is unbound", name)
 		}
 	}
