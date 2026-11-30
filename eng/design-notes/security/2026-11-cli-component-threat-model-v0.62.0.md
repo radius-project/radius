@@ -118,11 +118,11 @@ This model defines CLI-owned threats, including those shared with other componen
 
 Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for installed service defaults. The CLI's local files, executables and archive operations remain separate trust boundaries.
 
-| Canonical threat                                                                                                                                          | CLI context                                                                                                                                         |
-|-----------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------|
-| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)               | F4 uses the selected Radius connection. Installation content and direct Helm authority remain CLI-03, not a duplicate Radius API threat.            |
-| [DYN-04: Encryption-key lifetime](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-04-key-loss-or-pruning-makes-pending-work-or-backups-unusable) | A snapshot containing pending ciphertext needs the matching key versions. CLI-07 retains broader restore completeness and partial-failure handling. |
-| [RECIPE-04: Live Terraform state](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost)                          | Live backend access/integrity differs from readers or writers of the exported archive in CLI-05/CLI-06.                                             |
+| Canonical threat                                                                                                                                          | CLI context                                                                                                                                                          |
+|-----------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| [UCP-05: Shared infrastructure authority](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-05-broad-api-access-becomes-broad-cloud-access)               | F4 uses the selected Radius connection. Installation content and direct Helm authority remain CLI-03, not a duplicate Radius API threat.                             |
+| [DYN-04: Encryption-key lifetime](2026-11-dynamic-rp-component-threat-model-v0.62.0.md#dyn-04-key-loss-or-pruning-makes-pending-work-or-backups-unusable) | A snapshot containing pending ciphertext needs the matching key versions. Recovery inventory and procedures are tracked in the runbook follow-up under Review Notes. |
+| [RECIPE-04: Live Terraform state](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost)                          | Live backend access/integrity differs from readers or writers of the exported archive in CLI-05/CLI-06.                                                              |
 
 ### CLI-01: Configuration selects the wrong target or identity
 
@@ -196,18 +196,6 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Status:** Local-path/type checks reject unsafe paths and non-regular extracted entries. OCI digests identify content, not the publisher or the operator's approved recovery point. Publisher-signature and snapshot-freshness checks were not found in the cited archive implementation.
 
-### CLI-07: Restore completeness or key mismatch breaks recovery
-
-**Severity:** H (High). Missing required state or a partially applied restore can prevent recovery and leave infrastructure untracked.
-
-**Description:** F9 restores records without all required state or credentials, or a restore step fails after state changes. The specific failure from missing/pruned encryption key versions is DYN-04 in the Shared threats table.
-
-**Impact:** Pending data cannot be decrypted, reconciliation fails, recovery is partial, or infrastructure is no longer tracked correctly.
-
-**Mitigation:** Maintain a recovery inventory for all providers/backends and keys, validate compatibility and rehearse recovery on an isolated target.
-
-**Status:** Startup coordinates scaling and attempts to restore replica counts after failure. Shutdown rejects an empty resource-group backup. The commands do not make a whole-cluster transaction or inventory external secrets/state for the operator.
-
 ### CLI-08: Shared archive operations lose history or exhaust resources
 
 **Severity:** M (Medium). Concurrent publishing or a large archive can lose snapshot updates or exhaust runner capacity without gaining additional authority.
@@ -223,18 +211,24 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ## Open Questions
 
 - Which installer/tool paths verify signed provenance versus only using a version or checksum?
-- Which records, Secrets, keys and external state backends must be restored together for each supported installation?
 - What cross-runner serialization and retention policy should archive publishers use?
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                             | Tracking  |
-|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Record the cluster/scope used by each mutating job and the writers of its config and executables. Verify that credentials cannot change resources outside that scope.                         | Untracked |
-| Operators   | Inventory the records, Secrets, key versions and backend state needed for recovery. Complete an isolated restore and verify a resource read and subsequent reconciliation.                    | Untracked |
-| Maintainers | Review each tool/chart verification path and define archive publisher, freshness and size checks. Complete when rejected artifacts have tests and accepted recovery points remain restorable. | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                             | Tracking                                                        |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
+| Operators   | Record the cluster/scope used by each mutating job and the writers of its config and executables. Verify that credentials cannot change resources outside that scope.                         | Untracked                                                       |
+| Maintainers | Document the recovery inventory, ordering, partial-failure handling and isolated restore checks in the operator runbook.                                                                      | [#13905](https://github.com/radius-project/radius/issues/13905) |
+| Maintainers | Review each tool/chart verification path and define archive publisher, freshness and size checks. Complete when rejected artifacts have tests and accepted recovery points remain restorable. | Untracked                                                       |
 
 ## Review Notes
+
+<!-- Preserve the earlier review link without keeping CLI-07 in the threat list. -->
+<!-- markdownlint-disable MD033 -->
+<a id="cli-07-restore-completeness-or-key-mismatch-breaks-recovery"></a>
+<!-- markdownlint-enable MD033 -->
+
+CLI-07 was removed from the threat list because recovery completeness belongs in an operator procedure. The [operator runbook follow-up](https://github.com/radius-project/radius/issues/13905) tracks the state, Secrets, keys and backend inventory, recovery ordering, partial-failure handling and isolated restore checks. DYN-04 remains the separate encryption-key lifetime threat; CLI-05/CLI-06 retain archive confidentiality and integrity risks.
 
 Security review is pending. No install, upgrade, backup, restore or executable download was run for runtime testing.
 
