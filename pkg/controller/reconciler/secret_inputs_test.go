@@ -20,9 +20,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	radapp "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/hashutil"
@@ -399,6 +402,105 @@ func TestSecretSubmissionUncertainFailsClosed(t *testing.T) {
 	require.NotContains(t, string(data), "resolved-secret-marker")
 	for len(events.Events) > 0 {
 		require.NotContains(t, <-events.Events, "resolved-secret-marker")
+	}
+}
+
+func TestSecretMissingSubmissionRecovery(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		for _, outcome := range []string{"retry", "delete", "transient"} {
+			t.Run(fmt.Sprintf("restarted=%t/%s", restarted, outcome), func(t *testing.T) {
+				deployment := referenceDeployment(t)
+				deployment.Status.AppliedInputRevision = "previous-success"
+				if restarted {
+					deployment.Status.Coordinator.Phase = coordinatorPutDispatching
+					deployment.Status.Coordinator.ResourceID = "/deployment"
+					deployment.Status.AttemptedInputRevision = "lost-attempt"
+				}
+				c := secretTestClient(t, deployment,
+					&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: secretReaderAccount, Namespace: "app"}},
+					&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "credentials", Namespace: "app"},
+						Data: map[string][]byte{"password": []byte("resolved-secret-marker")}})
+				puts := 0
+				code := http.StatusNotFound
+				if outcome == "transient" {
+					code = http.StatusServiceUnavailable
+				}
+				events := record.NewFakeRecorder(20)
+				r := &DeploymentTemplateReconciler{
+					Client: c, Scheme: c.Scheme(), Radius: NewMockRadiusClient(), EventRecorder: events,
+					SecretInputs: resolverForTest(c),
+					ResourceDeploymentsClient: &inputDeploymentClient{
+						put: func(context.Context, sdkclients.Deployment, string) error {
+							puts++
+							return errors.New("submission timeout resolved-secret-marker")
+						},
+						get: func(string) (sdkclients.ClientCreateOrUpdateResponse, error) {
+							return sdkclients.ClientCreateOrUpdateResponse{}, &azcore.ResponseError{
+								StatusCode: code, ErrorCode: "resolved-secret-marker",
+							}
+						},
+					},
+				}
+				coordinatorStep(t, r, deployment)
+				require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+				attempted := deployment.Status.AttemptedInputRevision
+				priorPuts := puts
+				coordinatorStep(t, r, deployment)
+				require.Equal(t, "previous-success", deployment.Status.AppliedInputRevision)
+				if outcome == "transient" {
+					require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+					require.NotNil(t, deployment.Status.Operation)
+				} else {
+					require.Equal(t, coordinatorRetryWaiting, deployment.Status.Coordinator.Phase)
+					require.Nil(t, deployment.Status.Operation)
+					require.NotNil(t, deployment.Status.Coordinator.RetryAfter)
+					data, err := json.Marshal(deployment.Status)
+					require.NoError(t, err)
+					require.NotContains(t, string(data), "resolved-secret-marker")
+					deployment.Status.Coordinator.RetryAfter = &metav1.Time{Time: time.Now().Add(-time.Minute)}
+					require.NoError(t, c.Status().Update(t.Context(), deployment))
+					if outcome == "delete" {
+						require.NoError(t, c.Delete(t.Context(), deployment))
+						_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
+						require.NoError(t, err)
+						require.Error(t, c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &radapp.DeploymentTemplate{}))
+						require.Equal(t, priorPuts, puts)
+					} else {
+						coordinatorStep(t, r, deployment)
+						require.Equal(t, priorPuts+1, puts)
+						require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+						require.Equal(t, "previous-success", deployment.Status.AppliedInputRevision)
+						if restarted {
+							require.NotEqual(t, attempted, deployment.Status.AttemptedInputRevision)
+						}
+					}
+				}
+				for len(events.Events) > 0 {
+					require.NotContains(t, <-events.Events, "resolved-secret-marker")
+				}
+			})
+		}
+	}
+}
+
+func TestPrunedReferencesFailBeforeDispatch(t *testing.T) {
+	for _, parameterType := range []string{"secureString", "string"} {
+		t.Run(parameterType, func(t *testing.T) {
+			deployment := referenceDeployment(t)
+			deployment.Spec.ParameterReferences = nil
+			deployment.Spec.Template = fmt.Sprintf(`{"parameters":{"password":{"type":%q}}}`, parameterType)
+			require.Empty(t, deployment.Status.AttemptedInputRevision)
+			c := secretTestClient(t, deployment)
+			r := &DeploymentTemplateReconciler{
+				Client: c, EventRecorder: record.NewFakeRecorder(10),
+				// No engine client is configured: any submission would panic.
+			}
+			coordinatorStep(t, r, deployment)
+			require.Equal(t, coordinatorRetryWaiting, deployment.Status.Coordinator.Phase)
+			require.Contains(t, deployment.Status.Coordinator.Message, `SecretInputInvalid: required parameter "password" is unbound`)
+			require.Nil(t, deployment.Status.Operation)
+			require.Empty(t, deployment.Status.Coordinator.ResourceID)
+		})
 	}
 }
 

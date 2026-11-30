@@ -135,6 +135,8 @@ func (r *SecretInputResolver) Resolve(ctx context.Context, deployment *radapp.De
 
 func safeDeploymentError(deployment *radapp.DeploymentTemplate, err error) error {
 	if err != nil && (len(deployment.Spec.ParameterReferences) != 0 || deployment.Status.AttemptedInputRevision != "") {
+		// Engine messages, codes, and targets can contain transformed inputs;
+		// scrubbing exact Secret values cannot establish that they are safe.
 		return fmt.Errorf("deployment operation failed; inspect restricted engine diagnostics and retry")
 	}
 	return err

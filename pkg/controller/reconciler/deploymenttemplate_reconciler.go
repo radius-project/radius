@@ -266,7 +266,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if err != nil {
 			return r.failCoordinator(ctx, owner, err)
 		}
-	} else if owner.Status.AttemptedInputRevision != "" {
+	} else {
 		if err := inputparameters.Validate(owner.Spec.Template, owner.Spec.Parameters, nil); err != nil {
 			return r.failCoordinator(ctx, owner, err)
 		}
@@ -438,6 +438,9 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 	if owner.Status.Operation.DeploymentID != "" {
 		resp, err := r.ResourceDeploymentsClient.Get(ctx, owner.Status.Operation.DeploymentID, sdkclients.DeploymentsClientAPIVersion)
 		if err != nil {
+			if clients.Is404Error(err) {
+				return r.failCoordinator(ctx, owner, err)
+			}
 			return r.operationReadFailed(ctx, owner, safeDeploymentError(owner, err))
 		}
 		if resp.Properties == nil || resp.Properties.ProvisioningState == nil {
