@@ -122,6 +122,8 @@ F1-F3 select executable content and authority. F4 uses the external template-dep
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 ### Shared threats
 
 This model defines recipe execution-owned threats, including those shared with other components. The table links to shared threats owned by other components.
@@ -137,6 +139,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### RECIPE-01: A publisher or mutable artifact changes infrastructure behavior
 
+**Severity:** H (High). A changed executable artifact can use the execution identity to alter infrastructure or disclose secrets.
+
 **Description:** A party able to change a selected recipe, module or provider source supplies different executable content at F2/F3.
 
 **Impact:** Arbitrary actions within execution identity permissions, disclosure of accessible secrets, or outage/cost.
@@ -146,6 +150,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** The engine resolves registered artifacts. This review did not assess signature verification or immutable reference support for every source kind. Publisher approval remains an operator policy.
 
 ### RECIPE-02: Valid parameters misuse shared infrastructure authority
+
+**Severity:** H (High). A resource author can use accepted parameters to cause cross-application changes within shared execution permissions.
 
 **Description:** A resource author selects values that cause the approved recipe to act outside the intended resource group, namespace or cloud scope.
 
@@ -157,6 +163,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### RECIPE-03: Executable content reaches process credentials and files
 
+**Severity:** H (High). Executable content shares RP container access to cloud, Kubernetes and registry credentials.
+
 **Description:** A malicious Terraform module/provider or image-build script reads the environment and files of the RP container where it runs.
 
 **Impact:** Cloud, Kubernetes or registry credential disclosure and lateral actions.
@@ -166,6 +174,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** The executor and image hook confirm the inherited environment and shared container file access listed above. Temporary working directories do not change those permissions. Bundled NetworkPolicies leave egress open. Actual credential use was not tested.
 
 ### RECIPE-04: State leaks, is replaced, or is lost
+
+**Severity:** H (High). Backend access or loss can disclose secrets, alter lifecycle actions or remove state needed for recovery.
 
 **Description:** A state-store reader/writer accesses F7 or an operator loses the backend data required for safe lifecycle operations.
 
@@ -177,6 +187,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### RECIPE-05: Target credentials redirect execution
 
+**Severity:** H (High). A target/backend configuration writer can redirect infrastructure operations or disclose credentials to an unintended endpoint.
+
 **Description:** A principal able to change the injected target kubeconfig or backend configuration redirects execution at F6/F7. The same target kubeconfig can redirect supported Applications RP rendering paths to an unintended workload cluster.
 
 **Impact:** Deployment to an unintended cluster or exposure of state/credentials to an unintended endpoint.
@@ -186,6 +198,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** External-target selection is opt-in and fail-closed on invalid injected configuration. It does not authorize the selected cluster for a given resource author.
 
 ### RECIPE-06: Image builds cross a stronger trust boundary than expected
+
+**Severity:** M (Medium). Opted-in builds share daemon capacity and supplied session data; RP credential access or a builder escape is not established.
 
 **Description:** A build source supplies hostile steps to the shared BuildKit daemon at F9. Unlike the script in RECIPE-03, those steps run inside the builder's execution environment.
 
@@ -197,6 +211,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### RECIPE-07: Concurrent execution exhausts shared capacity
 
+**Severity:** M (Medium). Expensive permitted executions consume shared workers, memory, disk and budget, delaying other operations.
+
 **Description:** Repeated or expensive recipes, provider downloads or image builds consume RP memory, disk, queue slots or infrastructure budget.
 
 **Impact:** Other resource operations are delayed or fail; costs increase.
@@ -206,6 +222,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** BuildKit `maxParallelism` defaults to one worker step. The chart separately sets `dynamicrp.buildkit.resources.limits.memory` to `4Gi`. These are shared worker/daemon limits, not per-user quotas or isolation between builds.
 
 ### RECIPE-08: Outputs and diagnostics disclose secrets or obscure actions
+
+**Severity:** H (High). Recipe output, errors or logs can expose emitted credentials to API or diagnostic readers.
 
 **Description:** A recipe emits a credential as an ordinary output/error or writes it to a log. The shared-identity attribution part previously included here is tracked only as UCP-07 in the Shared threats table.
 

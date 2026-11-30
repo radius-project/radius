@@ -220,6 +220,8 @@ F1-F2 are the normal aggregated path. F3 is a distinct network entry point and m
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 ### Shared threat index
 
 This model defines UCP-owned threats, including the shared threats listed below. Each other component hosts its own threats, including its shared threats, and links directly to threats owned by another component where they apply. Each shared threat has one ID and one full definition in its owner's model. Previous local IDs are not additional threats. The [shared default-control matrix](#shared-default-control-matrix) is the source for release-wide settings; a reference does not make an opt-in or proposed control active.
@@ -238,6 +240,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 ### UCP-01: A reachable client bypasses the intended API entry path
 
+**Severity:** H (High). A reachable workload can invoke privileged resource operations outside the intended Kubernetes entry checks.
+
 **Description:** A workload with network access sends requests directly to UCP or an RP instead of using F1-F2.
 
 **Impact:** The workload could invoke resource operations under Radius service authority without the Kubernetes API checks expected by the operator.
@@ -247,6 +251,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 **Status:** Policies are opt-in. Namespace and network access controls are operator duties. Internal authorization switches are reserved, not an active mitigation.
 
 ### UCP-02: Provider or plane configuration redirects privileged requests
+
+**Severity:** H (High). A configuration writer can redirect sensitive payloads or operations that use Radius-held cloud credentials.
 
 **Description:** A principal able to change provider registration, routing state, service discovery or connection configuration directs internal requests to an unintended endpoint. This covers UCP's F4-F5, an impersonating Applications RP, and redirection of a controller's Radius connection.
 
@@ -258,6 +264,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 ### UCP-03: Internal traffic is read or changed
 
+**Severity:** H (High). An actor on an internal network path can disclose deployment inputs or alter privileged resource operations.
+
 **Description:** An actor able to observe or alter an internal service network path reads or modifies HTTP traffic, including UCP's F4-F5 and Applications RP's F1. Captured requests may also be replayed against a reachable endpoint; the result depends on the operation and current resource state.
 
 **Impact:** Disclosure of deployment inputs and unauthorized or failed resource operations.
@@ -267,6 +275,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 **Status:** HTTP provider endpoints are the default. Network restrictions are optional and do not provide transport encryption. Packet capture does not necessarily require write access to `radius-system`.
 
 ### UCP-04: Store or credential access exposes authority beyond one application
+
+**Severity:** H (High). Store or credential access can expose cloud authority and alter shared resource or queue state.
 
 **Description:** A principal with access to F7 reads cloud credentials or changes resource/queue data used by workers.
 
@@ -278,6 +288,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 ### UCP-05: Broad API access becomes broad cloud access
 
+**Severity:** H (High). A permitted API caller can cause infrastructure changes or costs beyond the caller's intended scope.
+
 **Description:** A user granted Radius API access submits operations that exceed the authority the operator intended for that user. The caller can be the user directly, a controller acting on an object/source change, or a backend such as Dashboard acting with a shared service identity.
 
 **Impact:** Resource creation, deletion, or cost under a shared cloud identity.
@@ -288,6 +300,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 ### UCP-06: Expensive requests or auxiliary endpoints exhaust or disclose state
 
+**Severity:** M (Medium). Reachable clients can disrupt shared request capacity or read operational data; this scenario does not itself grant cloud authority.
+
 **Description:** A reachable client repeats list/deploy/poll requests, submits costly schema/property lookups or queues resource operations and retries. Frontend fan-out and RP workers amplify the work. Querying profiling/metrics surfaces can also consume capacity or disclose operational data.
 
 **Impact:** CPU/memory or queue pressure, delayed operations, and operational information disclosure.
@@ -297,6 +311,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 **Status:** Bundled policies are off by default. When enabled they allow the entire release namespace, not just approved collectors or operators. UCP's chart memory limit is `300Mi`; it is not a request quota. This review did not audit every route for throttling or test an installation's listener access.
 
 ### UCP-07: Shared service identities weaken attribution
+
+**Severity:** M (Medium). Missing user attribution weakens detection and incident investigation without independently granting access.
 
 **Description:** An operator cannot reliably connect F4-F8 actions to the original user when internal services act with their own credentials. Controller source/object authors, Dashboard guests and recipe initiators can all be hidden behind shared identities.
 

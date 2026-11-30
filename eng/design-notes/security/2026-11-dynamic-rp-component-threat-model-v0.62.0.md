@@ -114,6 +114,8 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 <!-- Preserve links to the previous local threat headings. -->
 <!-- markdownlint-disable MD033 -->
 <a id="dyn-01-a-reachable-caller-performs-generic-resource-operations"></a>
@@ -135,6 +137,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### DYN-02: A schema change weakens validation or sensitive-field protection
 
+**Severity:** H (High). A schema publisher can remove secret protection or change the contract governing privileged infrastructure inputs.
+
 **Description:** A schema publisher removes an annotation, supplies unsafe defaults or changes the shape governing F1-F4/F12.
 
 **Impact:** A secret can be treated as ordinary data, or infrastructure can receive inputs outside the intended contract.
@@ -144,6 +148,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** Validation and annotation-based protection are implemented. They depend on correct, trusted schemas and are not an independent authorization policy.
 
 ### DYN-03: Key or execution-memory access exposes protected inputs
+
+**Severity:** H (High). Matching key/ciphertext access or control of a decrypting worker can disclose deployment credentials.
 
 **Description:** A principal reads encryption keys plus pending records or controls the worker process while it decrypts protected inputs. Access by executable recipes to plaintext at F8 is covered by RECIPE-03 in the Shared threats table.
 
@@ -155,6 +161,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### DYN-04: Key loss or pruning makes pending work or backups unusable
 
+**Severity:** H (High). Loss of a required key version can make pending data or restored ciphertext permanently unreadable.
+
 **Description:** A required key version disappears before ciphertext at F5 or in a restored archive is consumed.
 
 **Impact:** Decryption fails and resource operations or recovery can fail.
@@ -165,6 +173,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### DYN-05: Output handling stores or discloses an unexpected secret
 
+**Severity:** H (High). A misclassified output or overexposed backing Secret can disclose credentials beyond the intended application.
+
 **Description:** A recipe/schema incorrectly labels sensitive output as an ordinary computed property, or a backing Secret is readable outside the intended application. [RECIPE-08](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-08-outputs-and-diagnostics-disclose-secrets-or-obscure-actions) covers recipe output/error production; this entry covers Dynamic RP's schema-driven storage and materialization of that output.
 
 **Impact:** Secret disclosure through resource APIs, graphs, Kubernetes reads or external state.
@@ -174,6 +184,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** Declared secret output materialization and owner references are implemented. They do not automatically classify every arbitrary computed value as sensitive.
 
 ### DYN-06: Graph or list data bypasses assumed redaction
+
+**Severity:** M (Medium). Authorized API readers can propagate sensitive metadata or author-supplied values outside the named redaction contract; a credential-redaction bypass is not established.
 
 **Description:** A consumer assumes every API version, resource type and read path has the same secret-removal behavior. Graph-file and diagnostic disclosure is covered by CLI-04 in the Shared threats table.
 

@@ -213,6 +213,8 @@ F1-F4 convert desired state into worker actions. F5-F8 cross privileged service 
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 <!-- Preserve links to the previous local threat headings. -->
 <!-- markdownlint-disable MD033 -->
 <a id="app-01-a-direct-or-spoofed-caller-submits-resource-operations"></a>
@@ -237,6 +239,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 ### APP-03: An application definition runs an untrusted workload
 
+**Severity:** M (Medium). A permitted author can affect workload resources; the stated access remains bounded by the admitted Pod identity and policy.
+
 **Description:** A permitted application author submits an untrusted image or manifest settings through F1, leading to F7. The resulting container executes application-supplied code; Radius does not determine that the code is safe.
 
 **Impact:** Code runs with the resulting Pod identity and its allowed access to secrets, network, CPU and memory. It can disclose accessible credentials, consume cluster capacity, or change resources its identity is permitted to manage.
@@ -247,6 +251,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 ### APP-05: Stored or rendered values expose secrets
 
+**Severity:** H (High). Access to retained application credentials can grant cloud or registry permissions.
+
 **Description:** A reader of F3/F5 application state, rendered workload data or RP diagnostics obtains sensitive application values. Shared control-plane credential access is [UCP-04](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-04-store-or-credential-access-exposes-authority-beyond-one-application); Terraform backend state is [RECIPE-04](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost).
 
 **Impact:** Application credential disclosure or use of cloud/registry permissions.
@@ -256,6 +262,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 **Status:** The core secret-store handler checks references and removes supplied secret values before saving its metadata. That finding applies to this handler, not every portable field. The portable API and diagnostic paths listed in Open Questions still need review.
 
 ### APP-06: Target selection or gateway settings cross an unintended boundary
+
+**Severity:** H (High). A configuration writer can cross an application namespace boundary or expose a workload without its intended access controls.
 
 **Description:** A configuration writer changes the application namespace or gateway settings used in F7/F9. Changes to the target kubeconfig are covered by [RECIPE-05](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-05-target-credentials-redirect-execution), including the RP's rendered-resource path.
 

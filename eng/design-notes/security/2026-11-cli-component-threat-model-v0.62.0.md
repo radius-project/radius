@@ -110,6 +110,8 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 ### Shared threats
 
 This model defines CLI-owned threats, including those shared with other components. The table links to shared threats owned by other components.
@@ -124,6 +126,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### CLI-01: Configuration selects the wrong target or identity
 
+**Severity:** H (High). Changed local or automation configuration can direct mutating or restore operations toward an unintended installation.
+
 **Description:** A local file writer or automation configuration changes F2 so a mutating command reaches an unintended cluster, scope or endpoint.
 
 **Impact:** Resource changes, credential disclosure to a wrong endpoint, or backup/restore of the wrong installation.
@@ -133,6 +137,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** Workspace and connection selection are implemented. They cannot establish operator intent from a valid but unintended configuration.
 
 ### CLI-02: A local or downloaded tool executes hostile code
+
+**Severity:** H (High). A substituted tool runs with workstation or CI-runner access to files and deployment credentials.
 
 **Description:** An actor changes a configured binary, executable override, authentication plugin or downloaded tool used in F3.
 
@@ -144,6 +150,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### CLI-03: Installation content without review obtains cluster authority
 
+**Severity:** H (High). Changed installation content can replace control-plane code or obtain elevated cluster permissions.
+
 **Description:** An operator installs a changed chart, image, hook or values set through F5.
 
 **Impact:** Elevated cluster access, exposed services, weakened policy, or replaced control-plane code.
@@ -153,6 +161,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** The chart exposes those image overrides and defines the hook Jobs and service-account grants. CLI-02 owns the Bicep executable verification gap. This review did not trace verification in every chart/image download path. The UCP control matrix and recipe model describe the separate limits of RBAC mode, NetworkPolicy and BuildKit settings.
 
 ### CLI-04: Graphs, parameters or diagnostics disclose secrets
+
+**Severity:** H (High). Artifact or diagnostic readers can obtain credentials retained in graph properties, parameters or tool output.
 
 **Description:** A reader obtains F10 output, generated graph files, CI logs or temporary inputs that include author-provided sensitive values.
 
@@ -164,6 +174,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### CLI-05: Archive readers obtain sensitive infrastructure state
 
+**Severity:** H (High). Access to an unencrypted archive can disclose secrets retained in database dumps or Terraform state.
+
 **Description:** A registry/local-file reader accesses database dumps or Terraform state at F6-F8.
 
 **Impact:** Disclosure of deployment data and any secrets retained in those formats.
@@ -173,6 +185,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** OCI authentication uses Docker credential-store integration and HTTPS by default; a plain-HTTP option exists for local registry use. The archive layer is compressed, not application-encrypted.
 
 ### CLI-06: An accepted archive contains malicious or stale state
+
+**Severity:** H (High). An archive publisher or incorrect snapshot selection can replace control-plane state and change later infrastructure operations.
 
 **Description:** A party able to publish the selected archive supplies validly packaged but malicious/outdated data, or automation selects the wrong snapshot for F9.
 
@@ -184,6 +198,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### CLI-07: Restore completeness or key mismatch breaks recovery
 
+**Severity:** H (High). Missing required state or a partially applied restore can prevent recovery and leave infrastructure untracked.
+
 **Description:** F9 restores records without all required state or credentials, or a restore step fails after state changes. The specific failure from missing/pruned encryption key versions is DYN-04 in the Shared threats table.
 
 **Impact:** Pending data cannot be decrypted, reconciliation fails, recovery is partial, or infrastructure is no longer tracked correctly.
@@ -193,6 +209,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 **Status:** Startup coordinates scaling and attempts to restore replica counts after failure. Shutdown rejects an empty resource-group backup. The commands do not make a whole-cluster transaction or inventory external secrets/state for the operator.
 
 ### CLI-08: Shared archive operations lose history or exhaust resources
+
+**Severity:** M (Medium). Concurrent publishing or a large archive can lose snapshot updates or exhaust runner capacity without gaining additional authority.
 
 **Description:** Separate writers update the same archive, or a large valid archive consumes workstation/runner capacity.
 

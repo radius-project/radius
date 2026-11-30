@@ -155,6 +155,8 @@ The controller communicates with Kubernetes to read watched objects, create name
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 <!-- Preserve links to the previous local threat headings. -->
 <!-- markdownlint-disable MD033 -->
 <a id="ctrl-01-a-narrow-object-write-causes-broad-deployment-actions"></a>
@@ -175,6 +177,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### CTRL-02: Source configuration targets another namespace or resource group
 
+**Severity:** H (High). An approved source contributor can direct controller authority toward a namespace or resource group outside the contributor's intended scope.
+
 **Description:** A contributor changes namespace/resource-group selections in the Flux configuration consumed at F5-F6.
 
 **Impact:** Desired state could be created in a scope that the contributor could not write directly, subject to controller and backend permissions.
@@ -184,6 +188,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** The reconciler selects targets and can create namespaces. This review did not trace every downstream check that could restrict those targets. Source-author-to-target authorization remains an open review item.
 
 ### CTRL-03: An artifact source is substituted
+
+**Severity:** H (High). Control of the trusted artifact status or producer can substitute deployment content executed under controller/backend authority.
 
 **Description:** A party able to change Flux artifact status or its trusted producer supplies a malicious archive and corresponding digest.
 
@@ -195,6 +201,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### CTRL-04: Downloads, extraction or compilation exhaust resources
 
+**Severity:** M (Medium). A permitted source writer can exhaust controller resources and delay shared reconciliation without gaining additional authority in this scenario.
+
 **Description:** A permitted source writer supplies a large or expensive artifact for F5-F6.
 
 **Impact:** Controller memory, disk or CPU exhaustion and delayed reconciliation for other applications.
@@ -205,6 +213,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### CTRL-05: Configuration or network changes spoof a dependency
 
+**Severity:** M (Medium). The scenario requires changes to protected Kubernetes connection or trust configuration and affects reconciliation data and availability.
+
 **Description:** An actor able to change the controller's Kubernetes API endpoint, credentials or certificate trust directs F4 toward an unintended API server. Radius-service redirection and internal HTTP traffic at F8 use UCP-02/UCP-03 in the Shared threats table.
 
 **Impact:** Template/parameter disclosure, false reconciliation results, or outage.
@@ -214,6 +224,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** Kubernetes client authentication/TLS applies to API-server calls. Changing this trust configuration is distinct from observing the internal HTTP paths in UCP-03.
 
 ### CTRL-06: Deployment data leaks through Kubernetes state or diagnostics
+
+**Severity:** H (High). A reader of generated state or diagnostics can obtain embedded deployment credentials when those values are present.
 
 **Description:** A reader of generated template objects, status, events, logs, or diagnostics obtains values supplied at F1/F5/F10.
 

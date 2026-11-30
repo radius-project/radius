@@ -208,6 +208,8 @@ F1-F3 reach a backend with a shared identity. F5-F7 retrieve data using that ide
 
 ## Threats
 
+**Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
+
 <!-- Preserve links to the previous local threat headings. -->
 <!-- markdownlint-disable MD033 -->
 <a id="dash-05-repeated-list-requests-exhaust-shared-capacity"></a>
@@ -227,6 +229,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### DASH-01: An unintended user reaches guest-accessible data
 
+**Severity:** M (Medium). A reachable guest can read application topology and metadata; this scenario does not establish access to credentials or write operations.
+
 **Description:** An operator exposes F1/F3 beyond its intended trusted users, including through a forwarded port or ingress.
 
 **Impact:** Resource, environment, schema and relationship information may be disclosed without an individual login. An attacker can use application dependencies and topology to select targets for a later attack.
@@ -236,6 +240,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** Dashboard and the supplied guest setup are enabled by default. Per-user production auth and authorization are operator configuration, not active default controls.
 
 ### DASH-02: A stolen backend credential grants broad Radius authority
+
+**Severity:** H (High). Possession of the backend token grants broad Radius operations through its wildcard Kubernetes role.
 
 **Description:** An attacker obtains the Dashboard service-account token and calls the Kubernetes API with it. The chart grants that identity wildcard verbs on wildcard `api.ucp.dev` resources, beyond the frontend's GET requests.
 
@@ -247,6 +253,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ### DASH-03: A network actor reads traffic or spoofs the Kubernetes endpoint
 
+**Severity:** H (High). Network interception or endpoint impersonation can expose API credentials or alter resource information.
+
 **Description:** A party able to observe the HTTP browser path or intercept F5 obtains or changes data. The overlay's skipped certificate verification weakens endpoint authentication.
 
 **Impact:** Metadata disclosure, altered displayed state, or exposure of credentials sent to a spoofed API endpoint.
@@ -256,6 +264,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Status:** Browser/backend HTTP and `skipTLSVerify: true` are source defaults. Remote TLS termination and verified API certificate trust require operator configuration.
 
 ### DASH-04: Stored resource data attacks the display boundary
+
+**Severity:** M (Medium). A resource author can supply misleading or oversized display data; script execution additionally requires an unverified rendering failure.
 
 **Description:** A resource author inserts hostile text, links or large content into data returned at F9.
 
