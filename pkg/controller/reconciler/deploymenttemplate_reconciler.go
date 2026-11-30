@@ -228,11 +228,11 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		if output.State != outputPendingDelete {
 			continue
 		}
-		dependency, err := isApplicationOrEnvironment(output.ID)
+		priority, err := outputDeletePriority(output.ID)
 		if err != nil {
 			return r.blockCoordinator(ctx, owner, err.Error())
 		}
-		if dependency && r.hasLeafOutputs(owner, output.ID) {
+		if priority > 0 && r.hasPriorDeleteOutputs(owner, output.ID, priority) {
 			continue
 		}
 		return r.dispatchDelete(ctx, owner, output.ID)
@@ -251,7 +251,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.dispatchPut(ctx, owner)
 	}
 	for _, output := range owner.Status.Coordinator.Outputs {
-		if output.State == outputCurrent {
+		if output.State == outputCurrent && isTrackedOutputResource(output.ID) {
 			if err := r.ensureTracker(ctx, owner, output.ID, children); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -352,6 +352,9 @@ func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *r
 	if err := r.saveCoordinator(ctx, owner); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := markOwnedResourcesDeploying(ctx, r.Client, owner); err != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to mark owned DeploymentResources as deploying.")
+	}
 	mutationContext := policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
 	poller, err := r.ResourceDeploymentsClient.CreateOrUpdate(mutationContext, sdkclients.Deployment{
 		Properties: &sdkclients.DeploymentProperties{
@@ -398,6 +401,9 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 		return r.operationReadFailed(ctx, owner, err)
 	}
 	if !poller.Done() {
+		if err := markOwnedResourcesDeploying(ctx, r.Client, owner); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to mark owned DeploymentResources as deploying.")
+		}
 		return r.again(), nil
 	}
 	resp, err := poller.Result(ctx)
@@ -409,9 +415,14 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 
 func (r *DeploymentTemplateReconciler) failedPutInventoryPending(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
 	// Azure pollers return a zero result on failure, not the deployment's partial inventory.
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
+	}
+	msg := sanitizeFailureMessage(err)
 	owner.Status.Coordinator.Phase = coordinatorPutInventoryPending
-	owner.Status.Coordinator.Message = err.Error()
+	owner.Status.Coordinator.Message = msg
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
+	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", msg)
 	return r.saveAndRequeue(ctx, owner)
 }
 
@@ -465,7 +476,15 @@ func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *r
 			}
 		}
 	}
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
+	}
 	state := owner.Status.Coordinator
+	if owner.DeletionTimestamp == nil {
+		state.Outputs = slices.DeleteFunc(state.Outputs, func(output radappiov1alpha3.DeploymentOutputStatus) bool {
+			return isCoreInfrastructureResource(output.ID) && !slices.ContainsFunc(outputs, func(id string) bool { return sameOutput(id, output.ID) })
+		})
+	}
 	for i := range state.Outputs {
 		state.Outputs[i].State = outputPendingDelete
 	}
@@ -766,13 +785,19 @@ func findOutput(owner *radappiov1alpha3.DeploymentTemplate, id string) *radappio
 	return nil
 }
 
-func (r *DeploymentTemplateReconciler) hasLeafOutputs(owner *radappiov1alpha3.DeploymentTemplate, except string) bool {
+func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1alpha3.DeploymentTemplate, except string, priority int) bool {
 	for _, output := range owner.Status.Coordinator.Outputs {
 		if sameOutput(output.ID, except) {
 			continue
 		}
-		dependency, err := isApplicationOrEnvironment(output.ID)
-		if err != nil || !dependency {
+		otherPriority, err := outputDeletePriority(output.ID)
+		if err != nil {
+			return true
+		}
+		if otherPriority == 0 {
+			return true
+		}
+		if output.State == outputPendingDelete && otherPriority < priority {
 			return true
 		}
 	}
@@ -805,6 +830,9 @@ func (r *DeploymentTemplateReconciler) saveAndRequeue(ctx context.Context, owner
 }
 
 func (r *DeploymentTemplateReconciler) blockCoordinator(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, message string) (ctrl.Result, error) {
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
+	}
 	owner.Status.Coordinator.Phase = coordinatorBlocked
 	owner.Status.Coordinator.Message = message
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
@@ -814,16 +842,91 @@ func (r *DeploymentTemplateReconciler) blockCoordinator(ctx context.Context, own
 }
 
 func (r *DeploymentTemplateReconciler) failCoordinator(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
+	}
+	msg := sanitizeFailureMessage(err)
+	alreadyRecorded := owner.Status.Coordinator.Phase == coordinatorPutInventoryPending && owner.Status.Coordinator.Message == msg
+	targetID := owner.Status.Coordinator.ResourceID
 	owner.Status.Coordinator.Phase = coordinatorRetryWaiting
 	owner.Status.Coordinator.RetryAfter = coordinatorDeadline(r.deleteRetryDelay())
-	owner.Status.Coordinator.Message = err.Error()
+	owner.Status.Coordinator.Message = msg
 	owner.Status.Operation = nil
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
-	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", err.Error())
+	if !alreadyRecorded {
+		r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", msg)
+	}
+	if targetID != "" {
+		if children, listErr := r.ownedTrackers(ctx, owner); listErr == nil {
+			for i := range children {
+				if sameOutput(children[i].Spec.Id, targetID) {
+					r.EventRecorder.Event(&children[i], corev1.EventTypeWarning, "ResourceError", msg)
+				}
+			}
+		}
+	}
 	if saveErr := r.saveCoordinator(ctx, owner); saveErr != nil {
 		return ctrl.Result{}, saveErr
 	}
 	return ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, nil
+}
+
+type armErrorDetail struct {
+	Code    string           `json:"code"`
+	Message string           `json:"message"`
+	Details []armErrorDetail `json:"details"`
+}
+
+type armErrorEnvelope struct {
+	Error *armErrorDetail `json:"error"`
+}
+
+func formatARMErrorDetail(d *armErrorDetail) string {
+	if d == nil {
+		return ""
+	}
+	base := strings.TrimSpace(d.Message)
+	if d.Code != "" && base != "" {
+		base = d.Code + ": " + base
+	} else if d.Code != "" {
+		base = d.Code
+	}
+	var details []string
+	for i := range d.Details {
+		if sub := formatARMErrorDetail(&d.Details[i]); sub != "" {
+			details = append(details, sub)
+		}
+	}
+	if len(details) > 0 {
+		if base != "" {
+			return fmt.Sprintf("%s (%s)", base, strings.Join(details, "; "))
+		}
+		return strings.Join(details, "; ")
+	}
+	return base
+}
+
+func sanitizeFailureMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	raw := err.Error()
+	if start := strings.Index(raw, "{"); start >= 0 {
+		if end := strings.LastIndex(raw, "}"); end > start {
+			var env armErrorEnvelope
+			if jsonErr := json.Unmarshal([]byte(raw[start:end+1]), &env); jsonErr == nil && env.Error != nil {
+				if formatted := formatARMErrorDetail(env.Error); formatted != "" {
+					raw = formatted
+				}
+			}
+		}
+	}
+	cleaned := strings.Join(strings.Fields(raw), " ")
+	const maxLen = 512
+	if len(cleaned) > maxLen {
+		cleaned = cleaned[:maxLen] + "..."
+	}
+	return cleaned
 }
 
 func coordinatorDeadline(delay time.Duration) *metav1.Time {
@@ -832,7 +935,7 @@ func coordinatorDeadline(delay time.Duration) *metav1.Time {
 }
 
 func (r *DeploymentTemplateReconciler) operationReadFailed(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
-	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", err.Error())
+	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", sanitizeFailureMessage(err))
 	// Preserve the token and phase; a polling failure is not a terminal operation failure.
 	return ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, nil
 }

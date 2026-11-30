@@ -973,3 +973,144 @@ func Test_DeploymentTemplateReconciler_SelfContainingNamespaceCleanup(t *testing
 	require.NotNil(t, ns.DeletionTimestamp, "template must not wait for its own namespace content deletion")
 	require.Empty(t, f.deployments.DeletedResourceIDs())
 }
+
+func Test_DeploymentTemplateReconciler_DeployingGenerationAndDisplayLabels(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	containerID := "/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/vote"
+	f.runningPut()
+	f.completePut(containerID)
+	f.ready()
+
+	child := f.tracker(containerID)
+	drReconciler := &DeploymentResourceReconciler{
+		Client:        f.client,
+		APIReader:     f.reader,
+		Scheme:        f.scheme,
+		EventRecorder: record.NewFakeRecorder(10),
+	}
+	_, err := drReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: k8sclient.ObjectKeyFromObject(child)})
+	require.NoError(t, err)
+
+	child = f.tracker(containerID)
+	require.Equal(t, map[string]string{
+		DeploymentResourceTypeLabel:   "Radius.Compute.containers",
+		DeploymentResourcePhraseLabel: "Ready",
+	}, child.Labels)
+
+	// Start deploying a new generation: owned DeploymentResource must get deploying-generation annotation
+	// and its display label must transition to Updating.
+	f.changeTemplate(`{"resources":[]}`)
+	owner := f.runningPut()
+	child = f.tracker(containerID)
+	require.Equal(t, "2", child.Annotations[DeploymentResourceDeployingAnnotation])
+
+	_, err = drReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: k8sclient.ObjectKeyFromObject(child)})
+	require.NoError(t, err)
+	child = f.tracker(containerID)
+	require.Equal(t, "Updating", child.Labels[DeploymentResourcePhraseLabel])
+
+	// Completing the deployment clears deploying-generation and restores Ready label.
+	f.completePut(containerID)
+	f.ready()
+	child = f.tracker(containerID)
+	_, hasDeploying := child.Annotations[DeploymentResourceDeployingAnnotation]
+	require.False(t, hasDeploying)
+
+	_, err = drReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: k8sclient.ObjectKeyFromObject(child)})
+	require.NoError(t, err)
+	child = f.tracker(containerID)
+	require.Equal(t, "Ready", child.Labels[DeploymentResourcePhraseLabel])
+
+	// Failing a deployment also clears deploying-generation.
+	f.changeTemplate(`{"resources":{"broken":{}}}`)
+	owner = f.runningPut()
+	child = f.tracker(containerID)
+	require.NotEmpty(t, child.Annotations[DeploymentResourceDeployingAnnotation])
+
+	f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+		state.Err = errors.New("recipe execution failed")
+	})
+	f.step()
+	child = f.tracker(containerID)
+	_, hasDeploying = child.Annotations[DeploymentResourceDeployingAnnotation]
+	require.False(t, hasDeploying, "failed deployment must clear deploying-generation annotation")
+}
+
+func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	const prefix = "/planes/radius/local/resourceGroups/test/providers/"
+	packID := prefix + "Radius.Core/recipePacks/pack"
+	voteID := prefix + "Radius.Compute/containers/vote"
+	envID := prefix + "Radius.Core/environments/env"
+	appID := prefix + "Radius.Core/applications/app"
+
+	f.runningPut()
+	f.completePut(packID, voteID, envID, appID)
+	owner := f.ready()
+	require.ElementsMatch(t, []string{packID, voteID, envID, appID}, owner.Status.OutputResources)
+
+	children := &radappiov1alpha3.DeploymentResourceList{}
+	require.NoError(t, f.client.List(t.Context(), children, k8sclient.InNamespace(f.key.Namespace)))
+	require.Len(t, children.Items, 1, "only tracked workload resources should get DeploymentResource CRs")
+	require.Equal(t, voteID, children.Items[0].Spec.Id)
+
+	// Deleting the DeploymentTemplate must delete tracked workload resources first,
+	// then Radius.Core/applications -> Radius.Core/environments -> Radius.Core/recipePacks.
+	require.NoError(t, f.client.Delete(t.Context(), owner))
+	var deleteOrder []string
+	for range 60 {
+		current := &radappiov1alpha3.DeploymentTemplate{}
+		err := f.client.Get(t.Context(), f.key, current)
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		require.NoError(t, err)
+		if current.Status.Operation != nil {
+			require.EqualValues(t, radappiov1alpha3.OperationKindDelete, current.Status.Operation.OperationKind)
+			deleteOrder = append(deleteOrder, current.Status.Coordinator.ResourceID)
+			f.deployments.CompleteOperation(current.Status.Operation.ResumeToken, nil)
+		}
+		f.step()
+	}
+	require.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, &radappiov1alpha3.DeploymentTemplate{})))
+	require.Equal(t, []string{voteID, appID, envID, packID}, deleteOrder)
+}
+
+func Test_DeploymentTemplateReconciler_FailureStatusAndWarningEvents(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	recorder := record.NewFakeRecorder(20)
+	owner := f.runningPut()
+
+	rawARMError := "PUT https://ucp.radius/deployments\n--------------------------------------------------------------------------------\nRESPONSE 400: 400 Bad Request\n--------------------------------------------------------------------------------\n" +
+		`{"error":{"code":"DeploymentFailed","message":"At least one resource deployment operation failed.","details":[{"code":"RecipeError","message":"failed to deploy PostgreSQL recipe"}]}}` +
+		"\n--------------------------------------------------------------------------------"
+	f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+		state.Err = errors.New(rawARMError)
+	})
+
+	r := &DeploymentTemplateReconciler{
+		Client:                    f.client,
+		APIReader:                 f.reader,
+		Scheme:                    f.scheme,
+		Radius:                    NewMockRadiusClient(),
+		ResourceDeploymentsClient: f.deployments,
+		EventRecorder:             recorder,
+	}
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: f.key})
+	require.NoError(t, err)
+
+	owner = f.owner()
+	expectedMsg := "DeploymentFailed: At least one resource deployment operation failed. (RecipeError: failed to deploy PostgreSQL recipe)"
+	require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseFailed, owner.Status.Phrase)
+	require.Equal(t, expectedMsg, owner.Status.Coordinator.Message)
+
+	select {
+	case ev := <-recorder.Events:
+		require.Contains(t, ev, "Warning ResourceError "+expectedMsg)
+	default:
+		t.Fatal("expected Warning ResourceError event on DeploymentTemplate when deployment fails before output resources exist")
+	}
+}
