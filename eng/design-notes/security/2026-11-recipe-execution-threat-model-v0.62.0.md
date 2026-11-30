@@ -124,6 +124,8 @@ F1-F3 select executable content and authority. F4 uses the external template-dep
 
 ### Shared threats
 
+This model defines recipe execution-owned threats, including those shared with other components. The table links to shared threats owned by other components.
+
 Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults. The entries below keep execution-specific causes and controls separate from the shared API risks.
 
 | Canonical threat                                                                                                                                                                                                                                                                                                                                                                                                                               | Recipe context                                                                                                                                                                           |

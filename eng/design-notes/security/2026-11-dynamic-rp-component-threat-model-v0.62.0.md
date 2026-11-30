@@ -122,6 +122,8 @@ F1 defines the protection rules for F2-F7. F8 is the handoff to executable infra
 
 ### Shared threats
 
+This model defines Dynamic RP-owned threats, including those shared with other components. The table links to shared threats owned by other components.
+
 The linked entries own the shared threats' impact, mitigation and status. Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults.
 
 | Canonical threat                                                                                                                                                   | Dynamic RP context                                                                                                                                                                                                         | Previous local label            |

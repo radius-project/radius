@@ -112,6 +112,8 @@ F1-F3 determine both executable input and target. F4-F5 use the user's selected 
 
 ### Shared threats
 
+This model defines CLI-owned threats, including those shared with other components. The table links to shared threats owned by other components.
+
 Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for installed service defaults. The CLI's local files, executables and archive operations remain separate trust boundaries.
 
 | Canonical threat                                                                                                                                          | CLI context                                                                                                                                         |

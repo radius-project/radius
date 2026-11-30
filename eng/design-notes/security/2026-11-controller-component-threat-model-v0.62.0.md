@@ -163,6 +163,8 @@ The controller communicates with Kubernetes to read watched objects, create name
 
 ### Shared threats
 
+This model defines controller-owned threats, including those shared with other components. The table links to shared threats owned by other components.
+
 The linked entries own the shared threats' impact, mitigation and status. Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#shared-default-control-matrix) for shared release defaults.
 
 | Canonical threat                                                                                                                                                                                                                                                                                | Controller context                                                                                                                                                                                           | Previous local label         |
