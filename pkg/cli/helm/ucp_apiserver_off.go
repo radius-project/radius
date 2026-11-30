@@ -93,6 +93,8 @@ type ucpOffLeftoverFound struct {
 	object *corev1.Secret
 	// unreadable is the kind and name of the cert-manager object rad may not read when state is ucpOffSecretUnchecked.
 	unreadable struct{ kind, name string }
+	// issuerSigns is set when the state is ucpOffSecretKeep because Issuer radius-apiserver-issuer signs from the Secret.
+	issuerSigns bool
 }
 
 // ReconcileUCPOffAPIServerTrust makes the Kubernetes API server trust UCP only through the CA of Secret ucp-cert once
@@ -400,6 +402,7 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 			return found, nil
 		}
 		if err != nil || signs {
+			found.issuerSigns = signs
 			return found, err
 		}
 	}

@@ -555,12 +555,18 @@ func Test_RadiusUninstallLeftovers_ResumesFailedCleanup(t *testing.T) {
 
 // When the radius-apiserver-ca Certificate is gone but a staged radius-apiserver-issuer that signs from the CA Secret
 // remains, one resumed uninstall deletes the Issuer and then the CA Secret, which holds a private key. An Issuer with
-// helm.sh/resource-policy: keep is not listed, so the CA Secret it signs from stays.
+// helm.sh/resource-policy: keep is not listed, so the CA Secret it signs from stays, even when the list deletes the CA
+// Certificate that writes it. An Issuer recreated after rad deleted the listed one stops the cleanup before the Secret.
 func Test_RadiusUninstallLeftovers_ListsCASecretOfListedIssuer(t *testing.T) {
 	tests := []struct {
 		name          string
 		annotations   map[string]string
+		certificate   bool
+		recreate      bool
 		wantLeftovers []string
+		wantErr       string
+		wantCAKept    bool
+		wantIssuer    bool
 	}{
 		{
 			name:          "staged Issuer",
@@ -570,6 +576,24 @@ func Test_RadiusUninstallLeftovers_ListsCASecretOfListedIssuer(t *testing.T) {
 			name:          "Issuer kept by resource policy",
 			annotations:   map[string]string{helmResourcePolicyAnnotation: "keep"},
 			wantLeftovers: []string{},
+			wantCAKept:    true,
+			wantIssuer:    true,
+		},
+		{
+			name:          "Issuer kept by resource policy, staged Certificate",
+			annotations:   map[string]string{helmResourcePolicyAnnotation: "keep"},
+			certificate:   true,
+			wantLeftovers: []string{"Certificate radius-system/" + ucpAPIServerCASecretName},
+			wantCAKept:    true,
+			wantIssuer:    true,
+		},
+		{
+			name:          "Issuer recreated after its delete",
+			recreate:      true,
+			wantLeftovers: []string{"Issuer radius-system/" + radiusAPIServerIssuerName, "Secret radius-system/" + ucpAPIServerCASecretName},
+			wantErr:       "signs from Secret radius-system/" + ucpAPIServerCASecretName + " again",
+			wantCAKept:    true,
+			wantIssuer:    true,
 		},
 	}
 	for _, tt := range tests {
@@ -579,7 +603,21 @@ func Test_RadiusUninstallLeftovers_ListsCASecretOfListedIssuer(t *testing.T) {
 			kubeClient := kubefake.NewSimpleClientset(ca)
 			issuer := stagedUCPAPIServerObject("Issuer", radiusAPIServerIssuerName, radiusReleaseName, tt.annotations)
 			require.NoError(t, unstructured.SetNestedField(issuer.Object, ucpAPIServerCASecretName, "spec", "ca", "secretName"))
-			dynamicClient := fakeCertManagerDynamicClient(nil, issuer)
+			objects := []runtime.Object{issuer}
+			if tt.certificate {
+				certificate := stagedUCPAPIServerObject("Certificate", ucpAPIServerCASecretName, radiusReleaseName, nil)
+				require.NoError(t, unstructured.SetNestedField(certificate.Object, ucpAPIServerCASecretName, "spec", "secretName"))
+				objects = append(objects, certificate)
+			}
+			dynamicClient := fakeCertManagerDynamicClient(nil, objects...)
+			if tt.recreate {
+				dynamicClient.PrependReactor("delete", "issuers", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					recreated := issuer.DeepCopy()
+					recreated.SetUID("uid-recreated")
+					require.NoError(t, dynamicClient.Tracker().Delete(certManagerIssuersResource, RadiusSystemNamespace, radiusAPIServerIssuerName))
+					return true, nil, dynamicClient.Tracker().Add(recreated)
+				})
+			}
 			impl := &Impl{
 				logger:                      func(string, ...any) {},
 				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
@@ -590,11 +628,19 @@ func Test_RadiusUninstallLeftovers_ListsCASecretOfListedIssuer(t *testing.T) {
 			leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
 			require.NoError(t, err)
 			require.Equal(t, tt.wantLeftovers, leftoverNames(leftovers))
-			require.NoError(t, impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers))
+			err = impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
 
 			_, err = kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerCASecretName, metav1.GetOptions{})
-			require.Equal(t, len(tt.wantLeftovers) == 0, err == nil, "CA Secret: %v", err)
-			require.Equal(t, len(tt.wantLeftovers) == 0, stageObjectExists(t, dynamicClient, certManagerIssuersResource, radiusAPIServerIssuerName))
+			require.Equal(t, tt.wantCAKept, err == nil, "CA Secret: %v", err)
+			require.Equal(t, tt.wantIssuer, stageObjectExists(t, dynamicClient, certManagerIssuersResource, radiusAPIServerIssuerName))
+			if tt.recreate {
+				return
+			}
 			leftovers, err = impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
 			require.NoError(t, err)
 			require.Empty(t, leftovers)

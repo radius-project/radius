@@ -155,9 +155,10 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 			i.warnReferencedUCPSecret(radiusNamespace, leftover.secret)
 			continue
 		}
-		// A Secret whose Certificate rad deletes with this list is a leftover once that delete succeeds.
+		// A Secret whose Certificate rad deletes with this list is a leftover once that delete succeeds, unless an Issuer
+		// that the list keeps still signs from it.
 		if found.object != nil && found.object.DeletionTimestamp == nil && (found.state == ucpOffSecretLeftover ||
-			(found.state == ucpOffSecretKeep && planned("Certificate", leftover.certificate) && ownsUCPOffSecret(found.object, leftover))) {
+			(found.state == ucpOffSecretKeep && !found.issuerSigns && planned("Certificate", leftover.certificate) && ownsUCPOffSecret(found.object, leftover))) {
 			if err := add("Secret", secretsResource, found.object); err != nil {
 				return nil, err
 			}
@@ -170,8 +171,9 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 // cluster where the Radius release is already gone. It deletes only leftovers, which RadiusUninstallLeftovers listed
 // and the user confirmed, each pinned to the uid and resourceVersion rad read for the list, so an object that changed
 // or was replaced since survives. It keeps, and warns about, a listed Secret that the live UCP pod template references
-// by then. It stops at the first object that changed and returns an error, because a listed Secret can depend on a
-// Certificate listed before it, and the cleanup is then incomplete, so the caller keeps cert-manager.
+// by then. It stops at the first object that changed, or at Secret radius-apiserver-ca when Issuer
+// radius-apiserver-issuer signs from it again, and returns an error, because a listed Secret can depend on a
+// Certificate or Issuer listed before it, and the cleanup is then incomplete, so the caller keeps cert-manager.
 func (i *Impl) DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext string, leftovers []UninstallLeftover) error {
 	kubeClient, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {
@@ -186,6 +188,18 @@ func (i *Impl) DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext s
 			}
 			if keep {
 				continue
+			}
+			// The list holds this CA Secret because it deletes the Issuer that signs from it first. Another Issuer of
+			// that name, created since, would sign from it again.
+			if leftover.Name == ucpAPIServerCASecretName {
+				signs, signErr := issuerSignsFromSecret(ctx, dynamicClient, leftover.Namespace, radiusAPIServerIssuerName, leftover.Name)
+				if signErr != nil {
+					return signErr
+				}
+				if signs {
+					return fmt.Errorf("Issuer %s/%s signs from %s again, so rad stopped before deleting the remaining objects. Run the command again to review them",
+						leftover.Namespace, radiusAPIServerIssuerName, leftover)
+				}
 			}
 			err = kubeClient.CoreV1().Secrets(leftover.Namespace).Delete(ctx, leftover.Name, options)
 		} else {
