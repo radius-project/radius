@@ -247,9 +247,9 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Impact:** Broad Radius operations under the Dashboard service account, potentially affecting infrastructure.
 
-**Mitigation:** Restrict access to the Pod and service-account token. Reduce the role to the resources and methods the Dashboard needs, after checking the backend plugin's requirements.
+**Mitigation:** Restrict access to the Pod and service-account token. Reduce the role to the Kubernetes resources and verbs the Dashboard needs, after checking the backend plugin's requirements.
 
-**Status:** The chart role confirms the token's broad authority. This scenario requires access to the token; guest access alone is not evidence that an attacker has it. Whether a guest can trigger writes through the Backstage proxy is a separate, untested question.
+**Status:** The chart role confirms the token's broad authority. This scenario requires access to the token; guest access alone is not evidence that an attacker has it. Role reduction is tracked in [#13911](https://github.com/radius-project/radius/issues/13911). The separate guest-to-backend authorization investigation is recorded in [restricted tracking](https://github.com/radius-project/internal-issues/issues/30).
 
 ### DASH-03: A network actor reads traffic or spoofs the Kubernetes endpoint
 
@@ -283,17 +283,18 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                        | Tracking  |
-|-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Keep guest access within the approved network or disable Dashboard. Before remote use, test that unauthorized users cannot read data and that both TLS paths verify the intended server. | Untracked |
-| Maintainers | List the Kubernetes plugin's required methods/resources and test guest access to proxy routes. Reduce the role where possible; record any writes that must remain and why.               | Untracked |
-| Operators   | Trace a browser request through backend/access logs to a Kubernetes audit record. Record which users remain indistinguishable and set an audit retention policy.                         | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                        | Tracking                                                                           |
+|-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------|
+| Operators   | Keep guest access within the approved network or disable Dashboard. Before remote use, test that unauthorized users cannot read data and that both TLS paths verify the intended server. | Untracked                                                                          |
+| Maintainers | Inventory the Kubernetes plugin's required resources and verbs. Reduce the role and test supported views and denied writes; justify every retained grant.                                | [#13911](https://github.com/radius-project/radius/issues/13911)                    |
+| Maintainers | Verify guest-to-backend authorization using the released image. Record affected versions, test conditions and any required remediation without publishing restricted findings here.      | [Restricted tracking](https://github.com/radius-project/internal-issues/issues/30) |
+| Operators   | Trace a browser request through backend/access logs to a Kubernetes audit record. Record which users remain indistinguishable and set an audit retention policy.                         | Untracked                                                                          |
 
 The original multi-user access guidance was tracked in [radius-project/dashboard#105](https://github.com/radius-project/dashboard/issues/105). It remains relevant to HTTPS, login and Backstage permissions. This revision does not infer completion from that historical link. Revisit the backend role when Radius authorization changes. The original [Backstage audit-log discussion](https://github.com/backstage/backstage/issues/23950) is also background, not evidence that this installation records individual guest users.
 
 ## Review Notes
 
-Review covers both pinned repositories. Security review is pending. No browser, cluster, proxy exploitation or dependency vulnerability tests were run.
+Review covers both pinned repositories. Security review is pending. Dashboard authorization test scope and findings are recorded in the restricted tracking linked above. No live-cluster or dependency vulnerability tests were run.
 
 The [published Radius release manifest][manifest] records Dashboard image `ghcr.io/radius-project/dashboard:0.62.0`, digest `sha256:9ad5f18a465f5aac1406a81cd9c50a14fd4695eeca0ff0cd83bcf401d91ac643`, and source `b2b8934c2fb70724c48511cb606be244dcf20a79`. It also records chart/app version `0.62.0`. This is release metadata evidence, not an independent image rebuild.
 
