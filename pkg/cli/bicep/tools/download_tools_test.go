@@ -17,6 +17,8 @@ limitations under the License.
 package tools
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -34,22 +36,27 @@ import (
 func TestDownloadToFolder(t *testing.T) {
 	t.Parallel()
 
+	const contents = "downloaded binary"
+	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
 	for _, tt := range []struct {
-		name      string
-		status    int
-		truncated bool
-		wantErr   string
+		name             string
+		status           int
+		truncated        bool
+		expectedChecksum string
+		wantErr          string
 	}{
-		{name: "success", status: http.StatusOK},
-		{name: "not found", status: http.StatusNotFound, wantErr: "404 Not Found"},
-		{name: "gateway timeout", status: http.StatusGatewayTimeout, wantErr: "504 Gateway Timeout"},
-		{name: "partial content", status: http.StatusPartialContent, wantErr: "206 Partial Content"},
-		{name: "interrupted download", status: http.StatusOK, truncated: true, wantErr: "unexpected EOF"},
+		{name: "success", status: http.StatusOK, expectedChecksum: checksum},
+		{name: "checksum mismatch", status: http.StatusOK, expectedChecksum: strings.Repeat("0", 64), wantErr: "checksum verification failed"},
+		{name: "missing checksum", status: http.StatusOK, wantErr: "no pinned SHA-256 checksum"},
+		{name: "malformed checksum", status: http.StatusOK, expectedChecksum: "invalid", wantErr: "checksum verification failed"},
+		{name: "not found", status: http.StatusNotFound, expectedChecksum: checksum, wantErr: "404 Not Found"},
+		{name: "gateway timeout", status: http.StatusGatewayTimeout, expectedChecksum: checksum, wantErr: "504 Gateway Timeout"},
+		{name: "partial content", status: http.StatusPartialContent, expectedChecksum: checksum, wantErr: "206 Partial Content"},
+		{name: "interrupted download", status: http.StatusOK, expectedChecksum: checksum, truncated: true, wantErr: "unexpected EOF"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			const contents = "downloaded binary"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tt.truncated {
 					w.Header().Set("Content-Length", fmt.Sprint(len(contents)+10))
@@ -71,7 +78,7 @@ func TestDownloadToFolder(t *testing.T) {
 						require.NoError(t, os.WriteFile(filename, []byte(previous), 0o755))
 					}
 
-					err := downloadToFolder(filename, server.URL)
+					err := downloadToFolder(filename, server.URL, tt.expectedChecksum)
 					if tt.wantErr == "" {
 						require.NoError(t, err)
 						actual, err := os.ReadFile(filename)
@@ -125,6 +132,7 @@ func TestBicepToolManifest(t *testing.T) {
 				asset, err := GetValidPlatform(currentOS, currentArch)
 				require.NoError(t, err)
 				require.Equal(t, entry.Asset, asset, "the installer and distributed CLI must download the same asset")
+				require.Equal(t, entry.Checksum, bicepChecksums[asset], "the build and distributed CLI must pin the same Bicep checksum")
 				values, err := tool.TemplateValues(platform, tool.Version)
 				require.NoError(t, err)
 				downloadURL, err := tooling.ExpandTemplate(tool.DownloadTemplate, values)
@@ -192,6 +200,11 @@ func TestGetValidPlatform(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.out, platform, "GetValidPlatform() got = %v, want %v", platform, tc.out)
+			if tc.err == nil {
+				checksum, err := hex.DecodeString(bicepChecksums[platform])
+				require.NoError(t, err)
+				require.Len(t, checksum, sha256.Size, "every supported platform must have a pinned SHA-256 checksum")
+			}
 		})
 	}
 }
