@@ -70,7 +70,7 @@ Secret access remains subject to Kubernetes RBAC and storage configuration. The 
 
 The controller reads CRDs and Flux status through Kubernetes clients, downloads and extracts source archives, parses YAML/JSON, and compiles Bicep. Radius resource IDs use a shared custom parser. Standard-format parsers do not establish that a syntactically valid deployment is authorized or inexpensive.
 
-[Archive fetcher construction][fetcher] supplies retries and digest handling but sets both maximum download and extraction sizes to unlimited. The chart's memory limits constrain the Pod, not the size of an accepted archive. These settings are relevant to resource exhaustion, not proof of an exploitable archive bug.
+[Archive fetcher construction][fetcher] supplies retries and digest handling. Archive byte limits are tracked separately in [#13906](https://github.com/radius-project/radius/issues/13906). The open fix PR [#13908](https://github.com/radius-project/radius/pull/13908) adds 100 MiB limits for stored downloads and cumulative extracted file sizes; those changes are not active in the v0.62.0 baseline.
 
 ### Clients
 
@@ -199,18 +199,6 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Status:** Digest checking is implemented through the fetcher. It does not authenticate a publisher independently of the trusted status/source path.
 
-### CTRL-04: Downloads, extraction or compilation exhaust resources
-
-**Severity:** M (Medium). A permitted source writer can exhaust controller resources and delay shared reconciliation without gaining additional authority in this scenario.
-
-**Description:** A permitted source writer supplies a large or expensive artifact for F5-F6.
-
-**Impact:** Controller memory, disk or CPU exhaustion and delayed reconciliation for other applications.
-
-**Mitigation:** Restrict approved source writers and review artifact contents. Set `controller.resources.requests.memory` and `controller.resources.limits.memory` for the expected workload. Download-byte, extracted-byte and compilation-time limits require further product work.
-
-**Status:** The [chart defaults][values] request `60Mi` of memory and limit the controller to `300Mi`. These Pod settings do not cap archive download or expansion size. The fetcher explicitly sets both size limits to unlimited and exposes no finite limit through this constructor. No malformed-archive exploit was tested.
-
 ### CTRL-05: Configuration or network changes spoof a dependency
 
 **Severity:** M (Medium). The scenario requires changes to protected Kubernetes connection or trust configuration and affects reconciliation data and availability.
@@ -238,7 +226,7 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ## Open Questions
 
 - Which target namespace/resource-group policies will operators require for Flux inputs?
-- What download, expansion and compile limits are acceptable for approved repositories?
+- What compilation-time limits are acceptable for approved repositories?
 - Which template fields and failure paths can reach logs, status, and events without redaction?
 
 ## Action Items
@@ -247,15 +235,22 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 |-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
 | Operators   | List approved CRD/source writers and target namespaces/resource groups. Verify that object grants and source review rules match that list.                                                                    | Untracked                                                                       |
 | Maintainers | Define permitted source-to-target mappings and add tests that reject disallowed targets.                                                                                                                      | [Private tracking](https://github.com/radius-project/internal-issues/issues/37) |
-| Maintainers | Define finite download, extraction and compile limits. Add tests that reject inputs over each approved limit.                                                                                                 | Untracked                                                                       |
+| Maintainers | Define compilation-time limits and test inputs that exceed the approved limits.                                                                                                                               | Untracked                                                                       |
 | Operators   | Restrict template/status/log readers and record a source revision, Kubernetes change and Radius operation for one deployment. Complete when the records can be joined without exposing secret values.         | Untracked                                                                       |
 | Maintainers | Review the original least-privilege, NetworkPolicy and non-root actions against the released controller Pod and role. Record required grants, allowed peers and process UID; test the accepted configuration. | Untracked                                                                       |
 
 ## Review Notes
 
+<!-- Preserve the earlier review link without keeping CTRL-04 in the threat list. -->
+<!-- markdownlint-disable MD033 -->
+<a id="ctrl-04-downloads-extraction-or-compilation-exhaust-resources"></a>
+<!-- markdownlint-enable MD033 -->
+
+CTRL-04 is removed from the threat list at the author's request. Archive byte-limit work is tracked in [#13906](https://github.com/radius-project/radius/issues/13906) and the open fix PR [#13908](https://github.com/radius-project/radius/pull/13908), outside the v0.62.0 baseline. These byte limits do not bound total network traffic, transfer time, compilation time or every other source-processing cost.
+
 Review covers the released source. No live controller tests were run. Security review is pending.
 
-The 2024 spoofed UCP/API-server threats map to UCP-02/UCP-03 and CTRL-05. The old webhook spoofing threat is retired because that webhook is not registered. Invalid-input denial of service remains CTRL-04. Secret disclosure remains CTRL-06 without assuming payloads contain no secrets. Kubernetes privilege delegation maps to UCP-05 and the distinct source-target checks in CTRL-02. CTRL-07 is now a local reference to UCP-07, not a separate attribution threat.
+The 2024 spoofed UCP/API-server threats map to UCP-02/UCP-03 and CTRL-05. The old webhook spoofing threat is retired because that webhook is not registered. The former CTRL-04 archive-size item is tracked in the separate follow-up above. Secret disclosure remains CTRL-06 without assuming payloads contain no secrets. Kubernetes privilege delegation maps to UCP-05 and the distinct source-target checks in CTRL-02. CTRL-07 is now a local reference to UCP-07, not a separate attribution threat.
 
 Old SHA-1 deployment-hash migration work does not apply to the removed reconcilers. The least-privilege, non-root and network-policy actions remain installation/source checks, not completed controls inferred from the age of the original model. The original PNGs are preserved but not reused as current diagrams.
 
@@ -270,7 +265,6 @@ Old SHA-1 deployment-hash migration work does not apply to the removed reconcile
 [service]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/controller/service.go
 [rbac]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/controller/rbac.yaml
 [deployment]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/controller/deployment.yaml
-[values]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/values.yaml
 [flux]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/controller/reconciler/flux_controller.go
 [fetcher]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/controller/reconciler/archivefetcher.go
 [template]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/controller/reconciler/deploymenttemplate_reconciler.go
