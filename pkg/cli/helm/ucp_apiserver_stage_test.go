@@ -1272,11 +1272,15 @@ func Test_deleteUCPOffLeftovers_UninstallFailsWhenCertificateForbidden(t *testin
 	before := c.secret(t, ucpAPIServerTLSSecretName)
 	require.NotNil(t, before)
 	require.True(t, ownsUCPOffSecret(before, ucpUninstallLeftoverSecrets[1]))
+	// Deny only ucp-cert, so rad reaches the Certificate of ucp-apiserver-tls after the radius-apiserver-ca checks.
 	c.dynamic.PrependReactor("get", "certificates", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		if action.(clienttesting.GetAction).GetName() != ucpAPIServerCertificateName {
+			return false, nil, nil
+		}
 		return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", errors.New("denied"))
 	})
 	err := c.impl(nil).deleteUCPOffLeftovers(t.Context(), "test-context", c.kube, c.dynamic, RadiusSystemNamespace, ucpUninstallLeftoverSecrets, true)
-	require.ErrorContains(t, err, "failed to read Certificate radius-system/")
+	require.ErrorContains(t, err, "failed to read Certificate radius-system/"+ucpAPIServerCertificateName)
 	after := c.secret(t, ucpAPIServerTLSSecretName)
 	require.NotNil(t, after, "uninstall must keep Secret %s when it cannot read its Certificate", ucpAPIServerTLSSecretName)
 	require.Equal(t, before.Data, after.Data)
