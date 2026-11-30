@@ -67,12 +67,21 @@ func (pp ParameterParser) ParseKubernetesInputs(compiler Interface, inputs ...st
 			if err != nil {
 				return nil, nil, err
 			}
-			values, refs, err := inputparameters.Translate(document)
+			// Literal overrides are merged before checking their final types.
+			// Expressions and reference conflicts must still be checked per input.
+			for name, binding := range document.Parameters {
+				if value, ok := binding["value"]; ok && len(binding) == 1 {
+					var literal any
+					if err := json.Unmarshal(value, &literal); err != nil {
+						return nil, nil, err
+					}
+					literals[name] = NewParameter(literal)
+					delete(document.Parameters, name)
+				}
+			}
+			_, refs, err := inputparameters.Translate(document)
 			if err != nil {
 				return nil, nil, err
-			}
-			for name, value := range values {
-				literals[name] = NewParameter(value)
 			}
 			inputReferences = refs
 		} else if err := pp.parseSingle(input, literals); err != nil {
@@ -93,6 +102,13 @@ func (pp ParameterParser) ParseKubernetesInputs(compiler Interface, inputs ...st
 			references[name] = reference
 		}
 		pp.mergeParameters(output, literals)
+	}
+	for name, binding := range output {
+		if value := binding["value"]; value != nil {
+			if _, ok := value.(string); !ok {
+				return nil, nil, fmt.Errorf("parameter %q must be a string", name)
+			}
+		}
 	}
 	return output, references, nil
 }

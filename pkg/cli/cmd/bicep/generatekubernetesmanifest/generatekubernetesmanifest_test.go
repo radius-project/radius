@@ -114,6 +114,40 @@ func Test_CommandValidation(t *testing.T) {
 	radcli.SharedCommandValidation(t, NewCommand)
 }
 
+func TestValidateLiteralOverrides(t *testing.T) {
+	directory := t.TempDir()
+	paramsPath := filepath.Join(directory, "params.json")
+	referencePath := filepath.Join(directory, "reference.json")
+	require.NoError(t, os.WriteFile(paramsPath, []byte(`{"parameters":{"p":{"value":42}}}`), 0600))
+	require.NoError(t, os.WriteFile(referencePath, []byte(`{"parameters":{"p":{"expression":"[externalInputs('opaque')]"}},"externalInputDefinitions":{"opaque":{"kind":"radius.secretKeyRef","config":{"name":"credentials","key":"password"}}}}`), 0600))
+	cases := []radcli.ValidateInput{
+		{
+			Name:          "later literal replaces non-string file value",
+			Input:         []string{"app.bicep", "-g", "default", "-p", "@" + paramsPath, "-p", "p=valid-string"},
+			ExpectedValid: true,
+			ValidateCallback: func(t *testing.T, r framework.Runner) {
+				require.Equal(t, map[string]map[string]any{"p": {"value": "valid-string"}}, r.(*Runner).Parameters)
+			},
+		},
+		{
+			Name:          "final non-string file value is rejected",
+			Input:         []string{"app.bicep", "-g", "default", "-p", "p=valid-string", "-p", "@" + paramsPath},
+			ExpectedValid: false,
+		},
+		{
+			Name:          "literal cannot replace reference",
+			Input:         []string{"app.bicep", "-g", "default", "-p", "@" + referencePath, "-p", "p=valid-string"},
+			ExpectedValid: false,
+		},
+		{
+			Name:          "reference cannot replace literal",
+			Input:         []string{"app.bicep", "-g", "default", "-p", "@" + paramsPath, "-p", "@" + referencePath},
+			ExpectedValid: false,
+		},
+	}
+	radcli.SharedValidateValidation(t, NewCommand, cases)
+}
+
 func Test_Validate(t *testing.T) {
 	testcases := []radcli.ValidateInput{
 		{
