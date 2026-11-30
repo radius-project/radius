@@ -179,6 +179,54 @@ Generic templates can provision arbitrary built-in or custom Kubernetes resource
 
 ## Change This Safely
 
+### Upgrading Before Enabling Secret References
+
+Helm does not upgrade CRDs under `crds/`, and the startup migration adds coordinator/provenance fields only, not the Secret-reference fields. Do not enable references through a normal Helm upgrade alone: an older schema can prune `spec.parameterReferences` before the controller receives the object. Use the CRDs and controller image from the same implementation revision. The following commands run from that revision's repository root and require `kubectl` and `jq`; select the affected cluster explicitly.
+
+1. Pause Flux, Argo CD, and other writers of DeploymentTemplates. Save existing templates and trackers in restricted storage and establish the outcome of in-flight operations before upgrading. Stop every controller instance; for the standard chart:
+
+   ```bash
+   CONTEXT=your-cluster
+   CONTROL_NAMESPACE=radius-system
+   NAMESPACE=your-application-namespace
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" scale deployment/controller --replicas=0
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" rollout status deployment/controller
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" wait --for=delete pod \
+     -l app.kubernetes.io/name=controller --timeout=120s
+   ```
+
+2. With the old controllers stopped, apply both generated CRDs. Do not delete/recreate the CRDs or clear existing status/finalizers. If server-side apply reports ownership conflicts, stop and have the platform administrator review the conflicting schema changes rather than forcing ownership.
+
+   ```bash
+   kubectl --context "$CONTEXT" apply --server-side --field-manager=radius-secret-input-upgrade \
+     -f deploy/Chart/crds/radius/radapp.io_deploymenttemplates.yaml \
+     -f deploy/Chart/crds/radius/radapp.io_deploymentresources.yaml
+   kubectl --context "$CONTEXT" wait --for=condition=Established --timeout=60s \
+     crd/deploymenttemplates.radapp.io crd/deploymentresources.radapp.io
+   ```
+
+3. Verify the served `v1alpha3` schemas before starting the new controller or applying reference-bound objects. The checks must exit successfully; `Established` alone does not establish that the new fields exist.
+
+   ```bash
+   kubectl --context "$CONTEXT" get crd deploymenttemplates.radapp.io -o json |
+     jq -e '.spec.versions[] | select(.name == "v1alpha3" and .served) |
+       .schema.openAPIV3Schema.properties as $p |
+       ($p.spec.properties.parameterReferences.additionalProperties.properties.secretKeyRef.properties as $r |
+         $r.name.type == "string" and $r.key.type == "string") and
+       $p.status.properties.attemptedInputRevision.type == "string" and
+       $p.status.properties.appliedInputRevision.type == "string" and
+       $p.status.properties.pendingSubmission.type == "string" and
+       $p.status.properties.coordinator.type == "object" and
+       $p.status.properties.operation.properties.deploymentId.type == "string"'
+   kubectl --context "$CONTEXT" get crd deploymentresources.radapp.io -o json |
+     jq -e '.spec.versions[] | select(.name == "v1alpha3" and .served) |
+       .schema.openAPIV3Schema.properties.status.properties as $p |
+       $p.operation.properties.deploymentId.type == "string" and
+       $p.provisionedResourceID.type == "string"'
+   ```
+
+4. Start only the matching new controller, with the standard single replica. Provision namespace-local Secrets, reader accounts, and RBAC before resuming writers. Apply a reference-bound manifest first with server-side dry run (`kubectl --context "$CONTEXT" -n "$NAMESPACE" apply --dry-run=server -f app.yaml -o yaml`) and confirm `spec.parameterReferences` survives unchanged. Reapply any manifests previously sent to an old schema; updating a CRD cannot restore pruned fields. Resume writers only after confirming the deployed template retains its references and the controller reports the expected input/deployment state. Do not put credential values into schema-verification commands.
+
 ### Recovering A Stalled Template
 
 There is no automatic reset command for `Blocked`. Restarting the controller or editing the template does not unblock it. Recovery is an administrator operation requiring status-subresource access and evidence about the original external request, not just the current existence of an output.
