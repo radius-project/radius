@@ -347,9 +347,9 @@ The options are equal for the other feature-spec requirements, because removals,
 
 **Consequences:**
 
-- Installing and upgrading the `radius-cmp` (`radius-bicep`) sidecar image is a manual, documented step that is the Argo CD admin's responsibility when installing or upgrading Radius, because `rad install kubernetes` and `rad upgrade kubernetes` do not touch the `argocd` namespace.
+- Installing and upgrading the `radius-cmp` (`radius-bicep`) sidecar image is a manual, documented step that is the Argo CD admin's responsibility when installing or upgrading Radius, because `rad install kubernetes`, `rad upgrade kubernetes`, and `rad init` (when installing or reinstalling Radius) do not touch the `argocd` namespace.
 - Following the standard pattern for Argo CD CMP sidecar plugins, admins upgrade the sidecar by bumping the pinned image tag or digest in their Argo CD Helm values (`repoServer.extraContainers`) or Kustomize patch alongside Radius control-plane upgrades.
-- `rad upgrade kubernetes` (and `rad install kubernetes`) as well as Radius release notes will print a reminder notice when a Radius release includes an Argo CD sidecar, compiler, or `DeploymentTemplate` schema/output change that requires updating the `radius-cmp` sidecar image.
+- `rad upgrade kubernetes`, `rad install kubernetes`, and `rad init` (when it installs or reinstalls Radius), as well as Radius release notes, will print a reminder notice when a Radius release includes an Argo CD sidecar, compiler, or `DeploymentTemplate` schema/output change that requires updating the `radius-cmp` sidecar image.
 - Radius owns the image's release and CVE patching (see [D5](#d5-how-the-sidecar-is-versioned)).
 
 **How we'll know it's right:** the snippets apply cleanly to the Argo CD Helm chart and the upstream install manifests in CI, survive an Argo CD upgrade, and regression tests verify that `DeploymentTemplate` output structure or compiler changes across versions do not cause unwanted Argo CD UI diffs, sync status churn (`OutOfSync`), or health check regressions.
@@ -469,8 +469,8 @@ Argo CD's built-in test runner (`go test ./util/lua/...`) automatically discover
 **Consequences:**
 
 - Each Radius release publishes a matching `radius-cmp` (`radius-bicep`) sidecar image containing the pinned `bicep` binary, `rad` CLI, and pre-fetched Radius Bicep extensions.
-- Because `rad upgrade kubernetes` / `rad install kubernetes` never modifies the `argocd` namespace, upgrading the `radius-cmp` sidecar image is the Argo CD admin's responsibility when upgrading Radius—admins bump the pinned image tag or digest in their Argo CD Helm values or Kustomize patch alongside control-plane upgrades, just as with other Argo CD CMP plugins.
-- Both `rad upgrade kubernetes` CLI output and Radius release notes will explicitly notify operators when a release requires updating the `radius-cmp` sidecar image or includes `DeploymentTemplate` schema/compiler changes.
+- Because `rad upgrade kubernetes`, `rad install kubernetes`, and `rad init` (when installing or reinstalling Radius) never modify the `argocd` namespace, upgrading the `radius-cmp` sidecar image is the Argo CD admin's responsibility when upgrading Radius—admins bump the pinned image tag or digest in their Argo CD Helm values or Kustomize patch alongside control-plane upgrades, just as with other Argo CD CMP plugins.
+- `rad upgrade kubernetes`, `rad install kubernetes`, and `rad init` (when installing or reinstalling Radius), as well as Radius release notes, will explicitly notify operators when a release requires updating the `radius-cmp` sidecar image or includes `DeploymentTemplate` schema/compiler changes.
 - The supported skew is still open; see [Radius CMP sidecar](#radius-cmp-sidecar-new-phase-1).
 
 **How we'll know it's right:** a deliberate version mismatch in a functional test fails with a clear message instead of a silent difference, and tests verify that `DeploymentTemplate` output structure or Bicep compiler changes across versions do not introduce unwanted Argo CD UI diffs, sync status churn (`OutOfSync`), or health check regressions.
@@ -590,7 +590,7 @@ No new commands. `rad bicep generate-kubernetes-manifest` is reused by the plugi
 - write to stdout (for example `--destination-file -`), because a CMP must print manifests to stdout
 - stamp the source revision and file paths as an annotation (for example a `--source-revision` flag; the plugin passes `ARGOCD_APP_REVISION`)
 
-In addition, `rad upgrade kubernetes` (and `rad install kubernetes`) will print a reminder notice for Argo CD users noting that `rad` does not modify the `argocd` namespace and that admins using the `radius-cmp` sidecar should update the sidecar image tag in their Argo CD installation to match the Radius control-plane version.
+In addition, `rad upgrade kubernetes`, `rad install kubernetes`, and `rad init` (when it installs or reinstalls Radius) will print a reminder notice for Argo CD users noting that `rad` does not modify the `argocd` namespace and that admins using the `radius-cmp` sidecar should update the sidecar image tag in their Argo CD installation to match the Radius control-plane version.
 
 ### Implementation Details
 
@@ -704,7 +704,7 @@ No Recipes changes. Recipe failures are surfaced through the new status conditio
 
 - No breaking changes for Flux users. Because the CRDs are shared, Flux users will also see the new status and parameter fields. Both are additive, and the shared parameter conversion fixes a silent drop on the Flux path.
 - The plugin requires Argo CD 2.8 or later (sidecar plugins). The CI fallback works with any Argo CD version that can apply a custom resource, and works today apart from the CLI fixes.
-- **Sidecar upgrades and compatibility:** because `rad install kubernetes` and `rad upgrade kubernetes` do not modify the `argocd` namespace, upgrading the `radius-cmp` sidecar image is the Argo CD admin's responsibility (by updating the pinned image tag or digest in their Argo CD Helm values or Kustomize patch alongside control-plane upgrades, following the standard Argo CD CMP sidecar pattern). `rad upgrade kubernetes` and Radius release notes will warn admins whenever a sidecar or `DeploymentTemplate` schema/compiler change requires updating the sidecar image.
+- **Sidecar upgrades and compatibility:** because `rad install kubernetes`, `rad upgrade kubernetes`, and `rad init` (when installing or reinstalling Radius) do not modify the `argocd` namespace, upgrading the `radius-cmp` sidecar image is the Argo CD admin's responsibility (by updating the pinned image tag or digest in their Argo CD Helm values or Kustomize patch alongside control-plane upgrades, following the standard Argo CD CMP sidecar pattern). `rad upgrade kubernetes`, `rad install kubernetes`, `rad init` (on install/reinstall), and Radius release notes will warn admins whenever a sidecar or `DeploymentTemplate` schema/compiler change requires updating the sidecar image.
 - Flux and Argo CD must not reconcile the same inputs. Using both on one `DeploymentTemplate` is documented as unsupported.
 - Older Argo CD versions without the upstream health checks need the `argocd-cm` snippet.
 
