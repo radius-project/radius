@@ -1098,6 +1098,23 @@ func Test_stageUCPAPIServerCA_TrustedCADeletesLeftoverTrust(t *testing.T) {
 		require.NoError(t, c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, radiusReleaseName, deployedMode(authz.ModeEnforce), authz.ModeEnforce, render))
 		requireForeignTrustSecretKept(t, c.kube)
 	})
+	// A delete that conflicts, or that a finalizer holds, leaves the active Secret, from which the chart would render
+	// the APIService with only the earlier CAs, so staging must stop before Helm.
+	t.Run("delete leaves it active", func(t *testing.T) {
+		c := newStageCluster(t, nil, false)
+		c.onUCP(t)
+		c.putTrustSecret(t, false)
+		stampTrustSecret(t, c.kube)
+		c.kube.PrependReactor("delete", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+			if action.(clienttesting.DeleteAction).GetName() != ucpAPIServerTrustSecretName {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), ucpAPIServerTrustSecretName, errors.New("changed"))
+		})
+		err := c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, radiusReleaseName, deployedMode(authz.ModeEnforce), authz.ModeEnforce, render)
+		require.ErrorContains(t, err, "Secret radius-system/radius-apiserver-trust still exists")
+		require.ErrorContains(t, err, "Helm has not changed Radius")
+	})
 }
 
 // cert-manager reissues a deleted ucp-apiserver-tls from radius-apiserver-ca at once while Certificate ucp-cert exists.

@@ -199,6 +199,18 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 			if err := i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace); err != nil {
 				return err
 			}
+			// deleteOwnedUCPAPIServerTrust only warns when the Secret changed under it, and a delete that a finalizer
+			// holds leaves it in place, so check that the chart can no longer render the APIService from it.
+			_, trust, err = readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+			if err != nil {
+				return err
+			}
+			if trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace) {
+				return fmt.Errorf("Secret %s/%s still exists with annotation %s=true, so the chart would make the API server trust only its earlier CAs instead of the CA UCP serves. "+
+					"Helm has not changed Radius. Run the command again once %s shows the Secret is gone",
+					radiusNamespace, ucpAPIServerTrustSecretName, allowDirectInjectionAnnotation,
+					kubectlCommand(kubeContext, radiusNamespace, "get secret "+ucpAPIServerTrustSecretName))
+			}
 		}
 		servingTLS, err := releaseUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace)
 		if err != nil {
