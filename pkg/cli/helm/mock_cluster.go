@@ -40,6 +40,45 @@ func (m *MockInterface) EXPECT() *MockInterfaceMockRecorder {
 	return m.recorder
 }
 
+// CertManagerInstalledByRad mocks base method.
+func (m *MockInterface) CertManagerInstalledByRad(kubeContext string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CertManagerInstalledByRad", kubeContext)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CertManagerInstalledByRad indicates an expected call of CertManagerInstalledByRad.
+func (mr *MockInterfaceMockRecorder) CertManagerInstalledByRad(kubeContext any) *MockInterfaceCertManagerInstalledByRadCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CertManagerInstalledByRad", reflect.TypeOf((*MockInterface)(nil).CertManagerInstalledByRad), kubeContext)
+	return &MockInterfaceCertManagerInstalledByRadCall{Call: call}
+}
+
+// MockInterfaceCertManagerInstalledByRadCall wrap *gomock.Call
+type MockInterfaceCertManagerInstalledByRadCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceCertManagerInstalledByRadCall) Return(arg0 bool, arg1 error) *MockInterfaceCertManagerInstalledByRadCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceCertManagerInstalledByRadCall) Do(f func(string) (bool, error)) *MockInterfaceCertManagerInstalledByRadCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceCertManagerInstalledByRadCall) DoAndReturn(f func(string) (bool, error)) *MockInterfaceCertManagerInstalledByRadCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // CheckContourUpgrade mocks base method.
 func (m *MockInterface) CheckContourUpgrade(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) (bool, error) {
 	m.ctrl.T.Helper()
@@ -114,6 +153,44 @@ func (c *MockInterfaceCheckRadiusInstallCall) Do(f func(string) (InstallState, e
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockInterfaceCheckRadiusInstallCall) DoAndReturn(f func(string) (InstallState, error)) *MockInterfaceCheckRadiusInstallCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// DeleteRadiusUninstallLeftovers mocks base method.
+func (m *MockInterface) DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext string, leftovers []UninstallLeftover) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteRadiusUninstallLeftovers", ctx, kubeContext, leftovers)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeleteRadiusUninstallLeftovers indicates an expected call of DeleteRadiusUninstallLeftovers.
+func (mr *MockInterfaceMockRecorder) DeleteRadiusUninstallLeftovers(ctx, kubeContext, leftovers any) *MockInterfaceDeleteRadiusUninstallLeftoversCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteRadiusUninstallLeftovers", reflect.TypeOf((*MockInterface)(nil).DeleteRadiusUninstallLeftovers), ctx, kubeContext, leftovers)
+	return &MockInterfaceDeleteRadiusUninstallLeftoversCall{Call: call}
+}
+
+// MockInterfaceDeleteRadiusUninstallLeftoversCall wrap *gomock.Call
+type MockInterfaceDeleteRadiusUninstallLeftoversCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceDeleteRadiusUninstallLeftoversCall) Return(arg0 error) *MockInterfaceDeleteRadiusUninstallLeftoversCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceDeleteRadiusUninstallLeftoversCall) Do(f func(context.Context, string, []UninstallLeftover) error) *MockInterfaceDeleteRadiusUninstallLeftoversCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceDeleteRadiusUninstallLeftoversCall) DoAndReturn(f func(context.Context, string, []UninstallLeftover) error) *MockInterfaceDeleteRadiusUninstallLeftoversCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -234,6 +311,45 @@ func (c *MockInterfaceInstallRadiusCall) DoAndReturn(f func(context.Context, Clu
 	return c
 }
 
+// RadiusUninstallLeftovers mocks base method.
+func (m *MockInterface) RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RadiusUninstallLeftovers", ctx, clusterOptions, kubeContext)
+	ret0, _ := ret[0].([]UninstallLeftover)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RadiusUninstallLeftovers indicates an expected call of RadiusUninstallLeftovers.
+func (mr *MockInterfaceMockRecorder) RadiusUninstallLeftovers(ctx, clusterOptions, kubeContext any) *MockInterfaceRadiusUninstallLeftoversCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RadiusUninstallLeftovers", reflect.TypeOf((*MockInterface)(nil).RadiusUninstallLeftovers), ctx, clusterOptions, kubeContext)
+	return &MockInterfaceRadiusUninstallLeftoversCall{Call: call}
+}
+
+// MockInterfaceRadiusUninstallLeftoversCall wrap *gomock.Call
+type MockInterfaceRadiusUninstallLeftoversCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceRadiusUninstallLeftoversCall) Return(arg0 []UninstallLeftover, arg1 error) *MockInterfaceRadiusUninstallLeftoversCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceRadiusUninstallLeftoversCall) Do(f func(context.Context, ClusterOptions, string) ([]UninstallLeftover, error)) *MockInterfaceRadiusUninstallLeftoversCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceRadiusUninstallLeftoversCall) DoAndReturn(f func(context.Context, ClusterOptions, string) ([]UninstallLeftover, error)) *MockInterfaceRadiusUninstallLeftoversCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // RollbackRadius mocks base method.
 func (m *MockInterface) RollbackRadius(ctx context.Context, kubeContext string) error {
 	m.ctrl.T.Helper()
@@ -306,6 +422,44 @@ func (c *MockInterfaceRollbackRadiusToRevisionCall) Do(f func(context.Context, s
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockInterfaceRollbackRadiusToRevisionCall) DoAndReturn(f func(context.Context, string, int) error) *MockInterfaceRollbackRadiusToRevisionCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// UninstallCertManager mocks base method.
+func (m *MockInterface) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UninstallCertManager", ctx, clusterOptions, kubeContext)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UninstallCertManager indicates an expected call of UninstallCertManager.
+func (mr *MockInterfaceMockRecorder) UninstallCertManager(ctx, clusterOptions, kubeContext any) *MockInterfaceUninstallCertManagerCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninstallCertManager", reflect.TypeOf((*MockInterface)(nil).UninstallCertManager), ctx, clusterOptions, kubeContext)
+	return &MockInterfaceUninstallCertManagerCall{Call: call}
+}
+
+// MockInterfaceUninstallCertManagerCall wrap *gomock.Call
+type MockInterfaceUninstallCertManagerCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceUninstallCertManagerCall) Return(arg0 error) *MockInterfaceUninstallCertManagerCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceUninstallCertManagerCall) Do(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallCertManagerCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceUninstallCertManagerCall) DoAndReturn(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallCertManagerCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

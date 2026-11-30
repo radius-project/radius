@@ -23,7 +23,8 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
-        checksum/authz-config: {{ include "radius.authz.mode" . | sha256sum }}
+        checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
+        checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -77,6 +78,11 @@ spec:
         - containerPort: 9443
           name: ucp
           protocol: TCP
+        {{- if ne (include "radius.authz.mode" .) "off" }}
+        - containerPort: 9444
+          name: internal
+          protocol: TCP
+        {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         - containerPort: {{ .Values.global.prometheus.port }}
           name: metrics
@@ -134,6 +140,9 @@ spec:
         - name: aws-fingerprint-key
           mountPath: /var/secrets/aws-fingerprint
           readOnly: true
+        {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "applications-rp" "dynamic-rp")) | trim }}{{ . | nindent 8 }}{{- end }}
       volumes:
         - name: config-volume
           configMap:
@@ -151,7 +160,7 @@ spec:
         {{- end }}
         - name: cert
           secret:
-            secretName: ucp-cert
+            secretName: {{ include "radius.ucp.apiServerSecretName" . }}
         {{- if .Values.global.rootCA.cert }}
         - name: {{ .Values.global.rootCA.volumeName }}
           secret:
@@ -172,3 +181,6 @@ spec:
             secretName: radius-aws-fingerprint-key
             defaultMode: 0444
             optional: true
+        {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "applications-rp" "dynamic-rp")) | trim }}{{ . | nindent 8 }}{{- end }}

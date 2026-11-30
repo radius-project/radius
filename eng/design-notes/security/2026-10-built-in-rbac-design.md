@@ -8,10 +8,10 @@ Radius has no built-in RBAC today. A caller that reaches the Radius API through 
 
 The companion [internal component authorization design](./2026-09-internal-component-authorization.md) assumes UCP already produces an authorization decision for a user's request. This design defines that decision:
 
-| This design (user-facing RBAC)                                                              | Internal design                                                                                                                                                                                                                  |
-|---------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Decides if a **user** can do an operation.                                                  | Prevents Radius's **own services** from skipping that decision or exceeding it.                                                                                                                                                  |
-| Roles, role assignments, `rad auth` commands, UCP request checks, and deployment preflight. | Service identities (mTLS), the execution record that carries an approval through a deployment, the data-access service, the credential broker, Kubernetes admission controls, and the service-to-service rollout (Off, Enforce). |
+| This design (user-facing RBAC)                                                                | Internal design                                                                                                                                                                                                                                            |
+|-----------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Decides if a **user** can do an operation.                                                    | Prevents Radius's **own services** from skipping that decision or exceeding it.                                                                                                                                                                            |
+| Roles, role assignments, `rad auth` commands, UCP request checks, and deployment preflight.   | Service identities (ServiceAccount tokens over TLS), the execution record that carries an approval through a deployment, the data-access service, the credential broker, Kubernetes admission controls, and the service-to-service rollout (Off, Enforce). |
 
 ## Key terms
 
@@ -143,8 +143,8 @@ flowchart LR
     DASH --> KAS
     GHA --> KAS
     KAS -- user and groups --> ID
-    CTRL -- mTLS --> ID
-    DE -- mTLS + execution record --> ID
+    CTRL -- TLS + token --> ID
+    DE -- TLS + token + execution record --> ID
     ID --> AZ
     AZ <--> PS
     PS <-- refresh --> DB
@@ -166,7 +166,7 @@ Alice is a member of `team-a-devs`. She runs `rad deploy app.bicep` to staging. 
     - Can Alice write this resource type in `team-a`? Yes, through `application-developer`.
     - Can Alice deploy to the referenced staging environment? Yes, through `environment-deployer` on staging.
 6. **All checks pass, so UCP writes an execution record (Internal).** The record lists the approved work: Alice as `subject`, the two resources as `targets`, staging as `environment`, and the deployment engine as `submitter`.
-7. **The deployment runs (Internal and RBAC).** Each create request carries the record ID. UCP confirms that the engine is the record's `submitter` and the record is active (Internal). UCP confirms that the resource is on the approved list (RBAC). UCP then forwards the request to the resource provider through mTLS. The provider checks only that UCP sent it.
+7. **The deployment runs (Internal and RBAC).** Each create request carries the record ID. UCP confirms that the engine is the record's `submitter` and the record is active (Internal). UCP confirms that the resource is on the approved list (RBAC). UCP then forwards the request to the resource provider over TLS with its ServiceAccount token. The provider checks only that UCP sent it.
 
 If Alice points at production, step 5 fails and Radius creates nothing.
 
@@ -469,7 +469,7 @@ Resource group lists are filtered the same way.
 1. **Submit.** UCP checks `Microsoft.Resources/deployments/write` on the resource group.
 2. **Expand.** The deployment engine processes the template's parameters, conditions, and loops. It produces the resources to create, with IDs and contents.
     - Some resources have names or references that depend on another resource's output. The engine knows that output only when the deployment runs. These are **deferred** resources. For them, the engine sends what it knows: resource type, scope, and known references. The scope is almost always a fixed resource group.
-3. **Preflight.** The engine sends the list to a new internal UCP endpoint, `POST /internal/authorization/preflight`, over mTLS. UCP checks each resource as its own request for the user who started the deployment.
+3. **Preflight.** The engine sends the list to a new internal UCP endpoint, `POST /internal/authorization/preflight`, over TLS with its ServiceAccount token. UCP checks each resource as its own request for the user who started the deployment.
     - For a deferred resource, UCP checks the permission at the known scope. Inheritance covers any name inside that scope. UCP saves that scope as a **bound**.
     - If the scope or an important reference is unknown, preflight fails with `AuthorizationIndeterminate` in `Enforce` mode. In `DryRun` mode, it logs only. Radius refuses the deployment instead of approving work it cannot check.
 4. **Decide.** If any check fails, UCP returns all failures together. The engine fails the deployment before it creates anything. The CLI shows each missing permission. If all checks pass, UCP writes the execution record with the approved list in `targets`, including bounds for deferred resources, and returns its ID.
@@ -628,9 +628,9 @@ The workflow identity becomes the bootstrap admin. Restored state cannot change 
 
 ##### Controllers and GitOps
 
-Controller deployments (`DeploymentTemplate` objects in `pkg/controller/reconciler/deploymenttemplate_reconciler.go` and objects that `pkg/controller/reconciler/flux_controller.go` creates) have no user request behind them. The controller uses its mTLS identity ([internal design](./2026-09-internal-component-authorization.md)) and acts for the object's namespace.
+Controller deployments (`DeploymentTemplate` objects in `pkg/controller/reconciler/deploymenttemplate_reconciler.go` and objects that `pkg/controller/reconciler/flux_controller.go` creates) have no user request behind them. The controller uses its ServiceAccount token over TLS ([internal design](./2026-09-internal-component-authorization.md)) and acts for the object's namespace.
 
-**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the mTLS-verified controller. Admins give it roles like any other principal:
+**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Admins give it roles like any other principal:
 
 ```console
 rad auth assignment create --role application-developer \
@@ -708,7 +708,7 @@ Actions: `whoAmI`, `checkAccess`, `explainAccess`, and `effectiveAccess` (see [C
 Other API changes:
 
 - Resource type registrations (`System.Resources/resourceProviders/resourceTypes`) get the optional `permissionSets` property.
-- A new internal operation, `POST /internal/authorization/preflight`, is available only on the internal mTLS endpoint from the [internal design](./2026-09-internal-component-authorization.md).
+- A new internal operation, `POST /internal/authorization/preflight`, is available only on the internal token-authenticated TLS endpoint from the [internal design](./2026-09-internal-component-authorization.md).
 
 **Error format.** Errors use the existing ARM error shape (`pkg/armrpc/api/v1/errorcodes.go`). Authorization errors add one `details` entry per failed check. `additionalInfo` has type `RadiusAuthorization` and contains `principal`, `permission`, `target`, and `source: "Radius"`. A deployment that fails preflight reports all of its problems at once.
 
@@ -812,7 +812,7 @@ Changes to `rad deploy`:
 **Controller:**
 
 - In `pkg/controller/reconciler/flux_controller.go`, add the `radapp.io/gitops-sources` namespace check before creating anything.
-- Send the namespace principal and Git source details to UCP on each request. Use the controller mTLS identity from the internal design, not today's `aztoken.AnonymousCredential` in `pkg/controller/reconciler/radius_client.go`.
+- Send the namespace principal and Git source details to UCP on each request. Use the controller ServiceAccount token over TLS from the internal design, not today's `aztoken.AnonymousCredential` in `pkg/controller/reconciler/radius_client.go`.
 - Show `AuthorizationFailed`, `LastAdministratorProtected`, and `ManagedByConflict` as a failed `Ready` condition and a Kubernetes event on the `DeploymentTemplate`.
 - Stop retries for access errors that cannot repair themselves until the object or access rules change.
 
@@ -932,21 +932,21 @@ Add under `deploy/Chart/templates`:
 
 ## Security
 
-| Threat                                                                 | How this design handles it                                                                                                                                                                      |
-|------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| A pod that can reach UCP sends fake identity headers                   | UCP reads identity headers only on connections with Kubernetes's verified client certificate (internal design).                                                                                 |
-| Someone skips UCP and calls a resource provider directly               | Internal design mTLS. `Enforce` cannot be enabled until each service enforces it.                                                                                                               |
-| A Radius service does more than the user's deployment was approved for | The execution record's preflight approved list. The internal design checks it at each hop, with database writes through the data-access service and cloud tokens through the credential broker. |
-| A user gives themselves more access                                    | No-giving-out-what-you-do-not-have, immutable assignments, and checks on each path, including GitOps and Bicep.                                                                                 |
-| An Access Administrator grants admin to someone they control           | Expected for that role. Confirmation, `highImpact` audit events, and alerts expose it.                                                                                                          |
-| Everyone gets locked out                                               | The keep-at-least-one-admin rule, bootstrap admins, and the recovery Secret.                                                                                                                    |
-| The recovery path is abused                                            | An admission policy limits the Secret to cluster admins. UCP ignores it if the policy is missing. The grant has a time limit, uses memory only, and is logged with alerts.                      |
-| Errors, lists, graphs, or access checks leak information               | UCP checks before lookup, filters lists without counts, hides graph nodes, and shows policy details only to callers that can read assignments.                                                  |
-| A removed user keeps access                                            | Changes apply within 30 seconds, and UCP revokes the user's active execution records. An out-of-date UCP instance refuses requests. Already-issued cloud tokens last until they expire.         |
-| A new type or action quietly grants access                             | Custom roles have no wildcards. Built-in roles change only in reviewed releases. Types join the application set only by opt-in.                                                                 |
-| The dashboard's shared account leaks data                              | It has no access by default. The supported path is per-user forwarding.                                                                                                                         |
-| Assignments copied from another cluster match the wrong people         | The issuer includes a cluster-specific trust domain.                                                                                                                                            |
-| Restored data replaces bootstrap admins                                | Restored data cannot change `Bootstrap` assignments or the mode.                                                                                                                                |
+| Threat                                                                   | How this design handles it                                                                                                                                                                        |
+|--------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| A pod that can reach UCP sends fake identity headers                     | UCP reads identity headers only on connections with Kubernetes's verified client certificate (internal design).                                                                                   |
+| Someone skips UCP and calls a resource provider directly                 | Internal design ServiceAccount-token authentication over TLS. `Enforce` cannot be enabled until each service enforces it.                                                                         |
+| A Radius service does more than the user's deployment was approved for   | The execution record's preflight approved list. The internal design checks it at each hop, with database writes through the data-access service and cloud tokens through the credential broker.   |
+| A user gives themselves more access                                      | No-giving-out-what-you-do-not-have, immutable assignments, and checks on each path, including GitOps and Bicep.                                                                                   |
+| An Access Administrator grants admin to someone they control             | Expected for that role. Confirmation, `highImpact` audit events, and alerts expose it.                                                                                                            |
+| Everyone gets locked out                                                 | The keep-at-least-one-admin rule, bootstrap admins, and the recovery Secret.                                                                                                                      |
+| The recovery path is abused                                              | An admission policy limits the Secret to cluster admins. UCP ignores it if the policy is missing. The grant has a time limit, uses memory only, and is logged with alerts.                        |
+| Errors, lists, graphs, or access checks leak information                 | UCP checks before lookup, filters lists without counts, hides graph nodes, and shows policy details only to callers that can read assignments.                                                    |
+| A removed user keeps access                                              | Changes apply within 30 seconds, and UCP revokes the user's active execution records. An out-of-date UCP instance refuses requests. Already-issued cloud tokens last until they expire.           |
+| A new type or action quietly grants access                               | Custom roles have no wildcards. Built-in roles change only in reviewed releases. Types join the application set only by opt-in.                                                                   |
+| The dashboard's shared account leaks data                                | It has no access by default. The supported path is per-user forwarding.                                                                                                                           |
+| Assignments copied from another cluster match the wrong people           | The issuer includes a cluster-specific trust domain.                                                                                                                                              |
+| Restored data replaces bootstrap admins                                  | Restored data cannot change `Bootstrap` assignments or the mode.                                                                                                                                  |
 
 **What Radius must trust.** Radius must trust UCP, the Kubernetes API server, your identity provider, and your Kubernetes cluster admins. Anyone who can change Secrets, Deployments, or the database in the Radius namespace can bypass Radius RBAC. Limit Kubernetes access to the Radius namespace and database access to the platform team.
 
@@ -1032,7 +1032,7 @@ Radius stores access changes but not access decisions. To see who attempted an a
 
 **Q: How should the dashboard identify users long-term?**
 
-Kubernetes impersonation works today but needs a powerful Kubernetes permission. An alternative is for UCP to accept an "on behalf of" user only from the dashboard's mTLS identity and check a token from an OIDC provider. That avoids impersonation but needs a second issuer. Decide with the dashboard design.
+Kubernetes impersonation works today but needs a powerful Kubernetes permission. An alternative is for UCP to accept an "on behalf of" user only from the dashboard authenticated by its ServiceAccount token over TLS and check a token from an OIDC provider. That avoids impersonation but needs a second issuer. Decide with the dashboard design.
 
 ## Alternatives considered
 
