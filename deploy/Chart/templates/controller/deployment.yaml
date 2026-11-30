@@ -25,7 +25,7 @@ spec:
         app.kubernetes.io/part-of: radius
       annotations:
         radius.io/profiler-enabled: {{ .Values.controller.profilerEnabled | default false | quote }}
-        checksum/authz-config: {{ include "radius.authz.checksumInput" . | sha256sum }}
+        checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
