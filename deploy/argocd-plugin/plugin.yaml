@@ -1,0 +1,55 @@
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+
+apiVersion: argoproj.io/v1alpha1
+kind: ConfigManagementPlugin
+metadata:
+  name: radius-bicep
+spec:
+  version: v1.0
+  discover:
+    fileName: "*.bicep"
+  generate:
+    command:
+      - radius-generate.sh
+  preserveFileMode: false
+  parameters:
+    static:
+      - name: resourceGroup
+        title: Radius Resource Group
+        tooltip: Target Radius resource group name (defaults to "default")
+        required: false
+        itemType: string
+      - name: parametersFile
+        title: Bicep Parameters File
+        tooltip: Relative path to a .parameters.json or .bicepparam file (auto-detected if <stem>.parameters.json or <stem>.bicepparam exists)
+        required: false
+        itemType: string
+      - name: bicepFiles
+        title: Ordered Bicep Files
+        tooltip: Comma-, space-, or newline-separated ordered list of .bicep files to compile with Argo CD sync-wave annotations (0, 1, ...)
+        required: false
+        itemType: string
+      - name: azureScope
+        title: Azure Scope
+        tooltip: Optional Azure deployment scope (for example /subscriptions/<id>/resourceGroups/<rg>)
+        required: false
+        itemType: string
+      - name: awsScope
+        title: AWS Scope
+        tooltip: Optional AWS deployment scope (for example /planes/aws/aws/accounts/<id>/regions/<region>)
+        required: false
+        itemType: string
