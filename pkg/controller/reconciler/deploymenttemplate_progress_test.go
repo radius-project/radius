@@ -69,6 +69,16 @@ func Test_markAndClearOwnedResourcesDeploying(t *testing.T) {
 	_, ok = annotation("other")
 	require.False(t, ok)
 
+	// When radapp.io/source-revision is set, markOwnedResourcesDeploying stamps the
+	// trimmed commit hash instead of the numeric Kubernetes generation.
+	dt.Annotations = map[string]string{
+		DeploymentTemplateSourceRevisionAnnotation: "  a1b2c3d4e5f6  ",
+	}
+	require.NoError(t, markOwnedResourcesDeploying(context.Background(), c, dt))
+	v, ok = annotation("vote")
+	require.True(t, ok)
+	require.Equal(t, "a1b2c3d4e5f6", v)
+
 	require.NoError(t, clearOwnedResourcesDeploying(context.Background(), c, dt))
 	_, ok = annotation("vote")
 	require.False(t, ok)

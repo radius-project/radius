@@ -1022,11 +1022,19 @@ func Test_DeploymentTemplateReconciler_DeployingGenerationAndDisplayLabels(t *te
 	child = f.tracker(containerID)
 	require.Equal(t, "Ready", child.Labels[DeploymentResourcePhraseLabel])
 
-	// Failing a deployment also clears deploying-generation.
-	f.changeTemplate(`{"resources":{"broken":{}}}`)
+	// Failing a deployment also clears deploying-generation; when radapp.io/source-revision
+	// is set on the DeploymentTemplate, deploying-generation carries that commit hash.
+	owner = f.owner()
+	owner.Annotations = map[string]string{
+		DeploymentTemplateSourceRevisionAnnotation: "deadbeef1234",
+	}
+	owner.Spec.Template = `{"resources":{"broken":{}}}`
+	owner.Generation++
+	require.NoError(t, f.client.Update(t.Context(), owner))
+
 	owner = f.runningPut()
 	child = f.tracker(containerID)
-	require.NotEmpty(t, child.Annotations[DeploymentResourceDeployingAnnotation])
+	require.Equal(t, "deadbeef1234", child.Annotations[DeploymentResourceDeployingAnnotation])
 
 	f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
 		state.Err = errors.New("recipe execution failed")

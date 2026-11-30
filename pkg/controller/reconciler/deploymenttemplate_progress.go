@@ -19,22 +19,34 @@ package reconciler
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 )
 
-// DeploymentResourceDeployingAnnotation is set on owned DeploymentResources while their
-// parent DeploymentTemplate is actively deploying a new generation. Health checks and
-// display-label sync treat an annotated resource as Updating/Progressing instead of
-// Ready from a previous generation.
-const DeploymentResourceDeployingAnnotation = "radapp.io/deploying-generation"
+const (
+	// DeploymentResourceDeployingAnnotation is set on owned DeploymentResources while their
+	// parent DeploymentTemplate is actively deploying a new generation. Health checks and
+	// display-label sync treat an annotated resource as Updating/Progressing instead of
+	// Ready from a previous generation.
+	DeploymentResourceDeployingAnnotation = "radapp.io/deploying-generation"
+
+	// DeploymentTemplateSourceRevisionAnnotation is an optional annotation on a
+	// DeploymentTemplate carrying the Git commit hash / source revision being deployed.
+	DeploymentTemplateSourceRevisionAnnotation = "radapp.io/source-revision"
+)
 
 // markOwnedResourcesDeploying stamps DeploymentResourceDeployingAnnotation with the
-// parent's current generation on every DeploymentResource owned by deploymentTemplate.
+// parent's source revision (from radapp.io/source-revision when present) or current
+// generation on every DeploymentResource owned by deploymentTemplate.
 func markOwnedResourcesDeploying(ctx context.Context, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate) error {
-	return setOwnedResourcesDeployingGeneration(ctx, c, deploymentTemplate, strconv.FormatInt(deploymentTemplate.Generation, 10))
+	rev := strings.TrimSpace(deploymentTemplate.Annotations[DeploymentTemplateSourceRevisionAnnotation])
+	if rev == "" {
+		rev = strconv.FormatInt(deploymentTemplate.Generation, 10)
+	}
+	return setOwnedResourcesDeployingGeneration(ctx, c, deploymentTemplate, rev)
 }
 
 // clearOwnedResourcesDeploying removes DeploymentResourceDeployingAnnotation from every
