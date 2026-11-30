@@ -45,6 +45,8 @@ The chart enables the [rotation CronJob][rotation] by default. Its [settings][va
 
 When more than two versions exist, the job drops an older version once its expiry is at least one day in the past. It always retains the current and immediately previous versions. Pruning happens only when the job runs, so these settings do not imply an exact 91-day retention period. The job patches the key Secret; it does not re-encrypt resource records.
 
+The [frontend][frontend] creates its field handler at startup. That handler keeps the encryption key it loaded then; it does not refresh the key for new requests after rotation. Decryption fetches the ciphertext's named version from the key provider. Once pruning removes the startup version, a still-running frontend can therefore accept new sensitive inputs that the worker cannot decrypt. This confirmed limitation is tracked in [#13910](https://github.com/radius-project/radius/issues/13910).
+
 **Does the component store secrets?**
 
 Yes. Sensitive PUT inputs are encrypted while awaiting the worker's consume/redact path. Plaintext is needed in memory for execution and can enter external deployment state. [Managed secret materialization][materializer] submits sensitive values to `Radius.Security/secrets`; the [secret loader][loader] later locates its backing Kubernetes Secret through recorded output resources.
@@ -163,13 +165,13 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** H (High). Loss of a required key version can make pending data or restored ciphertext permanently unreadable.
 
-**Description:** A required key version disappears before ciphertext at F5 or in a restored archive is consumed.
+**Description:** A required key version disappears before ciphertext at F5 or in a restored archive is consumed. A still-running frontend can also encrypt new requests with its cached startup key after pruning removes that version.
 
 **Impact:** Decryption fails and resource operations or recovery can fail.
 
-**Mitigation:** Preserve required key versions with matching recovery data; monitor pending work and rotation; validate recovery before removing keys.
+**Mitigation:** Preserve required key versions with matching recovery data; monitor frontend key versions, pending work and rotation; validate recovery before removing keys. Coordinate frontend refresh with key retention. Restarting a frontend does not recover old ciphertext without its matching key.
 
-**Status:** Version lookup, scheduled rotation and the pruning rule above are implemented. The job does not check pending operations or backups before pruning. This review did not establish the oldest key version needed by those records, so the safe recovery window remains unresolved.
+**Status:** The job does not check live writers, pending operations or backups before pruning. A local reproduction using the production handler, Kubernetes key provider, a fake Secret client and the chart's actual pruning filter confirmed that both old pending ciphertext and new requests from a stale frontend fail after their key is removed. Recreating the handler restores new encryption with the current key. Restoring the matching historical key store recovered the test ciphertext, so backup failure is conditional on missing required keys, not inevitable for every backup. The defect is tracked in [#13910](https://github.com/radius-project/radius/issues/13910); the safe retention and recovery policy remains unresolved. No live-cluster reproduction was run.
 
 ### DYN-05: Output handling stores or discloses an unexpected secret
 
@@ -203,11 +205,11 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                                     | Tracking  |
-|-------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Record who can change schemas/recipes, read encryption keys and read backing Secrets. Verify that each grant matches its intended role.                                                               | Untracked |
-| Maintainers | Identify the oldest key needed by pending operations and supported backups. Test recovery across rotation/pruning and define a retention policy that preserves every required version.                | Untracked |
-| Maintainers | Test malformed schemas, nested sensitive fields, execution failures and extra recipe secret outputs. Complete when expected API/graph output omits secrets and required backing values remain usable. | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                                                                        | Tracking                                                        |
+|-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
+| Operators   | Record who can change schemas/recipes, read encryption keys and read backing Secrets. Verify that each grant matches its intended role.                                                                                                  | Untracked                                                       |
+| Maintainers | Refresh frontend encryption keys across rotation and coordinate pruning with live writers, pending operations and supported recovery data. Test new requests without restarting the frontend and recovery with matching historical keys. | [#13910](https://github.com/radius-project/radius/issues/13910) |
+| Maintainers | Test malformed schemas, nested sensitive fields, execution failures and extra recipe secret outputs. Complete when expected API/graph output omits secrets and required backing values remain usable.                                    | Untracked                                                       |
 
 ## Review Notes
 
@@ -223,6 +225,7 @@ The cited source defines the filter order, read redaction, worker input handling
 - [UCP routing][ucp] and [Dynamic RP configuration][config].
 
 [routes]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/dynamicrp/frontend/routes.go
+[frontend]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/dynamicrp/frontend/service.go
 [filter]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/dynamicrp/frontend/encryptionfilter.go
 [get]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/dynamicrp/frontend/getresource.go
 [list]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/dynamicrp/frontend/listresources.go
