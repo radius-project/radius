@@ -185,7 +185,7 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Mitigation:** Treat approved source configuration as privileged, validate permitted targets through operator policy, and separate sources by trust group.
 
-**Status:** The reconciler selects targets and can create namespaces. This review did not trace every downstream check that could restrict those targets. Source-author-to-target authorization remains an open review item.
+**Status:** Follow-up is tracked through the [private security process](https://github.com/radius-project/internal-issues/issues/37). Investigation and remediation remain pending; this model does not claim that every downstream backend permits unintended access.
 
 ### CTRL-03: An artifact source is substituted
 
@@ -243,12 +243,13 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                                             | Tracking  |
-|-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | List approved CRD/source writers and target namespaces/resource groups. Verify that object grants and source review rules match that list.                                                                    | Untracked |
-| Maintainers | Define permitted source-to-target mappings and finite download, extraction and compile limits. Add tests that reject disallowed targets and inputs over each approved limit.                                  | Untracked |
-| Operators   | Restrict template/status/log readers and record a source revision, Kubernetes change and Radius operation for one deployment. Complete when the records can be joined without exposing secret values.         | Untracked |
-| Maintainers | Review the original least-privilege, NetworkPolicy and non-root actions against the released controller Pod and role. Record required grants, allowed peers and process UID; test the accepted configuration. | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                                             | Tracking                                                                        |
+|-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
+| Operators   | List approved CRD/source writers and target namespaces/resource groups. Verify that object grants and source review rules match that list.                                                                    | Untracked                                                                       |
+| Maintainers | Define permitted source-to-target mappings and add tests that reject disallowed targets.                                                                                                                      | [Private tracking](https://github.com/radius-project/internal-issues/issues/37) |
+| Maintainers | Define finite download, extraction and compile limits. Add tests that reject inputs over each approved limit.                                                                                                 | Untracked                                                                       |
+| Operators   | Restrict template/status/log readers and record a source revision, Kubernetes change and Radius operation for one deployment. Complete when the records can be joined without exposing secret values.         | Untracked                                                                       |
+| Maintainers | Review the original least-privilege, NetworkPolicy and non-root actions against the released controller Pod and role. Record required grants, allowed peers and process UID; test the accepted configuration. | Untracked                                                                       |
 
 ## Review Notes
 
