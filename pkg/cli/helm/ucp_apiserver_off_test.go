@@ -557,18 +557,18 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 		secret      string
 		certificate string
 		wantWarning string
-		// notWanted is guidance the warning must not give.
-		notWanted string
+		// referenced makes the live UCP pod template reference the Secret.
+		referenced bool
 	}{
 		{
-			// No Certificate radius-apiserver-ca exists, yet a kept Issuer may still sign from the Secret, so the
-			// warning must not suggest deleting it because no Certificate exists.
+			// No Certificate radius-apiserver-ca exists, yet a kept Issuer may still sign from the Secret, and rad checks
+			// the Certificate only after the Issuer, so the warning names both checks, the Issuer first.
 			name:        "Issuer, Certificate absent",
 			resource:    certManagerIssuersResource.Resource,
 			secret:      ucpAPIServerCASecretName,
 			certificate: ucpAPIServerCASecretName,
-			wantWarning: `cannot read Issuer radius-system/radius-apiserver-issuer. If kubectl --context "test-context" -n radius-system get issuer radius-apiserver-issuer finds no Issuer whose spec.ca.secretName is radius-apiserver-ca`,
-			notWanted:   "finds no Certificate",
+			wantWarning: `cannot read Issuer radius-system/radius-apiserver-issuer. If kubectl --context "test-context" -n radius-system get issuer radius-apiserver-issuer finds no Issuer whose spec.ca.secretName is radius-apiserver-ca ` +
+				`and kubectl --context "test-context" -n radius-system get certificate radius-apiserver-ca finds no Certificate, authorization off`,
 		},
 		{
 			name:        "Certificate",
@@ -577,11 +577,28 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 			certificate: ucpAPIServerCertificateName,
 			wantWarning: `cannot read Certificate radius-system/ucp-cert. If kubectl --context "test-context" -n radius-system get certificate ucp-cert finds no Certificate,`,
 		},
+		{
+			// A replacement UCP pod could not start without a Secret its pod template references, so the warning must
+			// not tell the user to delete it.
+			name:        "Issuer, Secret referenced",
+			resource:    certManagerIssuersResource.Resource,
+			secret:      ucpAPIServerCASecretName,
+			certificate: ucpAPIServerCASecretName,
+			referenced:  true,
+			wantWarning: "which the pod template of Deployment radius-system/ucp still references",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tt.secret, Namespace: RadiusSystemNamespace, Annotations: issuedSecretAnnotations(tt.certificate)}}
 			kubeClient := kubefake.NewSimpleClientset(secret)
+			if tt.referenced {
+				deployment := ucpDeployment(true)
+				deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "ca",
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: tt.secret}}}}
+				_, err := kubeClient.AppsV1().Deployments(RadiusSystemNamespace).Create(t.Context(), deployment, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
 			dynamicClient := fakeCertManagerDynamicClient(nil)
 			dynamicClient.PrependReactor("get", tt.resource, func(clienttesting.Action) (bool, runtime.Object, error) {
 				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "cert-manager.io", Resource: tt.resource}, "", fmt.Errorf("denied"))
@@ -596,8 +613,8 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 			require.Len(t, logs, 1)
 			require.Contains(t, logs[0], "Warning: rad did not delete Secret radius-system/"+tt.secret)
 			require.Contains(t, logs[0], tt.wantWarning)
-			if tt.notWanted != "" {
-				require.NotContains(t, logs[0], tt.notWanted)
+			if tt.referenced {
+				require.NotContains(t, logs[0], "delete secret")
 			}
 		})
 	}
