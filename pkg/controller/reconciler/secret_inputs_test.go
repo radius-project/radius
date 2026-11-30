@@ -179,6 +179,68 @@ type failingStatusClient struct {
 	failAt  int
 }
 
+type recordingInputClient struct {
+	*sdkclients.MockResourceDeploymentsClient
+	token string
+}
+
+func (c *recordingInputClient) CreateOrUpdate(ctx context.Context, deployment sdkclients.Deployment, id, version string) (sdkclients.Poller[sdkclients.ClientCreateOrUpdateResponse], error) {
+	poller, err := c.MockResourceDeploymentsClient.CreateOrUpdate(ctx, deployment, id, version)
+	if err != nil {
+		return nil, err
+	}
+	c.token, err = poller.ResumeToken()
+	return poller, err
+}
+
+func TestSecretSharedClientRecoveryLifecycle(t *testing.T) {
+	for _, terminal := range []armdeployments.ProvisioningState{armdeployments.ProvisioningStateSucceeded, armdeployments.ProvisioningStateFailed} {
+		t.Run(string(terminal), func(t *testing.T) {
+			deployment := referenceDeployment(t)
+			c := secretTestClient(t, deployment,
+				&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: secretReaderAccount, Namespace: "app"}},
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "credentials", Namespace: "app"}, Data: map[string][]byte{"password": []byte("resolved-secret-marker")}})
+			engine := &recordingInputClient{MockResourceDeploymentsClient: sdkclients.NewMockResourceDeploymentsClient()}
+			r := &DeploymentTemplateReconciler{
+				Client: c, Scheme: c.Scheme(), Radius: NewMockRadiusClient(), EventRecorder: record.NewFakeRecorder(20),
+				ResourceDeploymentsClient: engine, SecretInputs: resolverForTest(c),
+			}
+			coordinatorStep(t, r, deployment)
+			require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+			require.Empty(t, deployment.Status.Operation.ResumeToken)
+			attempted := deployment.Status.AttemptedInputRevision
+			response, err := engine.Get(t.Context(), deployment.Status.Operation.DeploymentID, sdkclients.DeploymentsClientAPIVersion)
+			require.NoError(t, err)
+			require.Equal(t, armdeployments.ProvisioningStateRunning, *response.Properties.ProvisioningState)
+			coordinatorStep(t, r, deployment)
+			require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+			id := "/planes/radius/local/resourceGroups/default/providers/Applications.Core/containers/output"
+			engine.CompleteOperation(engine.token, func(state *sdkclients.OperationState) {
+				response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
+				response.Properties.OutputResources = []*armdeployments.ResourceReference{{ID: &id}}
+				state.Value = response
+				if terminal == armdeployments.ProvisioningStateFailed {
+					state.Err = errors.New("restricted engine failure")
+				}
+			})
+			response, err = engine.Get(t.Context(), deployment.Status.Operation.DeploymentID, sdkclients.DeploymentsClientAPIVersion)
+			require.NoError(t, err)
+			require.Equal(t, terminal, *response.Properties.ProvisioningState)
+			coordinatorStep(t, r, deployment)
+			if terminal == armdeployments.ProvisioningStateSucceeded {
+				require.Equal(t, attempted, deployment.Status.AppliedInputRevision)
+				require.Equal(t, coordinatorIdle, deployment.Status.Coordinator.Phase)
+			} else {
+				require.Equal(t, coordinatorPutInventoryPending, deployment.Status.Coordinator.Phase)
+				coordinatorStep(t, r, deployment)
+				require.Equal(t, coordinatorRetryWaiting, deployment.Status.Coordinator.Phase)
+				require.Empty(t, deployment.Status.AppliedInputRevision)
+			}
+			require.Equal(t, []radapp.DeploymentOutputStatus{{ID: id, State: outputCurrent}}, deployment.Status.Coordinator.Outputs)
+		})
+	}
+}
+
 func (c *failingStatusClient) Status() client.SubResourceWriter {
 	return &failingStatusWriter{SubResourceWriter: c.Client.Status(), owner: c}
 }

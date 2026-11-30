@@ -29,7 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetDeploymentForRecovery(t *testing.T) {
+func TestGetForRecovery(t *testing.T) {
 	const resourceID = "/planes/radius/local/resourceGroups/default/providers/Microsoft.Resources/deployments/recovery"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodGet, r.Method)
@@ -46,7 +46,7 @@ func TestGetDeploymentForRecovery(t *testing.T) {
 		ARMClientOptions: &arm.ClientOptions{ClientOptions: policy.ClientOptions{InsecureAllowCredentialWithHTTP: true}},
 	})
 	require.NoError(t, err)
-	response, err := client.GetDeployment(t.Context(), resourceID, DeploymentsClientAPIVersion)
+	response, err := client.Get(t.Context(), resourceID, DeploymentsClientAPIVersion)
 	require.NoError(t, err)
 	require.Equal(t, armdeployments.ProvisioningStateSucceeded, *response.Properties.ProvisioningState)
 	require.Len(t, response.Properties.OutputResources, 1)
@@ -58,7 +58,7 @@ func TestGetDeploymentForRecovery(t *testing.T) {
 		ARMClientOptions: &arm.ClientOptions{ClientOptions: policy.ClientOptions{InsecureAllowCredentialWithHTTP: true}},
 	})
 	require.NoError(t, err)
-	_, err = client.GetDeployment(t.Context(), resourceID, DeploymentsClientAPIVersion)
+	_, err = client.Get(t.Context(), resourceID, DeploymentsClientAPIVersion)
 	var responseError *azcore.ResponseError
 	require.ErrorAs(t, err, &responseError)
 	require.Equal(t, http.StatusNotFound, responseError.StatusCode)
