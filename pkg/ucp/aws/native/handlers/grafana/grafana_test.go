@@ -55,7 +55,14 @@ func serviceAccount(name string) map[string]any {
 
 func newHandler() (*WorkspaceServiceAccount, *fakeAPI) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	return NewWorkspaceServiceAccount(api), api
+	return newTestHandler(api), api
+}
+
+// newTestHandler returns the handler with api, waiting no time between the lists that wait for a new service account.
+func newTestHandler(api API) *WorkspaceServiceAccount {
+	h := NewWorkspaceServiceAccount(api)
+	h.listEvery = 0
+	return h
 }
 
 func Test_Suite_WorkspaceServiceAccount(t *testing.T) {
@@ -66,7 +73,7 @@ func Test_Suite_WorkspaceServiceAccount(t *testing.T) {
 		Metadata:    readFile(t, "aws-grafana-workspaceserviceaccount.metadata.json"),
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return NewWorkspaceServiceAccount(newFakeAPI(store))
+			return newTestHandler(newFakeAPI(store))
 		},
 		Properties: properties,
 		// Every property is create-only, so a deploy of the same template is the only update.
@@ -261,19 +268,36 @@ func Test_WorkspaceServiceAccount_Find(t *testing.T) {
 }
 
 // Test_WorkspaceServiceAccount_ListLag checks what happens if AWS lists a new service account only after a while,
-// which its docs don't rule out. UCP takes a create AWS doesn't list as one that never reached AWS, and Find doesn't
-// see it either, so the create sent again fails because the name is taken. A later deploy finds it, and AWS never has
-// two.
+// which its docs don't rule out. A create's progress and Find list again for up to listReads lists, so a short delay
+// still finishes the create, and Find finds a lost one. After that UCP takes a create AWS doesn't list as one that
+// never reached AWS, and Find doesn't see it either, so the create sent again fails because the name is taken. A later
+// deploy finds it, and AWS never has two.
 func Test_WorkspaceServiceAccount_ListLag(t *testing.T) {
 	h, api := newHandler()
-	api.listLag = 2
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	api.listLag = listReads - 1
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("fast")})
+	require.NoError(t, err)
+	api.busy[workspace] = 0
+	found, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("fast")})
+	require.NoError(t, err)
+	require.Equal(t, id, found)
+
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("fast2")})
+	require.NoError(t, err)
+	api.busy[workspace] = 0
+	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	require.NoError(t, err)
+	require.True(t, p.Done)
+
+	// A service account AWS doesn't list within the listReads lists of the create's progress, or of Find.
+	api.listLag = 2*listReads + 2
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 	api.busy[workspace] = 0
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 
-	found, err := h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	found, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 	require.Empty(t, found)
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
@@ -282,7 +306,43 @@ func Test_WorkspaceServiceAccount_ListLag(t *testing.T) {
 	found, err = h.Find(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
 	require.NoError(t, err)
 	require.Equal(t, id, found)
-	require.Len(t, api.store.List(serviceAccountType), 1)
+	require.Len(t, api.store.List(serviceAccountType), 3)
+}
+
+// Test_WorkspaceServiceAccount_ListCanceled checks that a create's progress and Find, which list again while AWS
+// doesn't list a new service account, list nothing once the request is canceled, and return the cancellation.
+func Test_WorkspaceServiceAccount_ListCanceled(t *testing.T) {
+	h, api := newHandler()
+	api.listLag = listReads + 2
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	require.NoError(t, err)
+	api.busy[workspace] = 0
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	lists := api.calls["ListWorkspaceServiceAccounts"]
+	_, err = h.Progress(ctx, region, id, native.OperationCreate)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = h.Find(ctx, native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, lists, api.calls["ListWorkspaceServiceAccounts"])
+
+	// Canceled after the first list.
+	for _, call := range []func(ctx context.Context) error{
+		func(ctx context.Context) error {
+			_, err := h.Progress(ctx, region, id, native.OperationCreate)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, err := h.Find(ctx, native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+			return err
+		},
+	} {
+		ctx, cancel := context.WithCancel(t.Context())
+		api.onList = cancel
+		require.ErrorIs(t, call(ctx), context.Canceled)
+		cancel()
+	}
 }
 
 // Test_WorkspaceServiceAccount_Errors checks the errors AWS returns for a workspace that doesn't exist or doesn't
@@ -313,7 +373,7 @@ func Test_WorkspaceServiceAccount_Errors(t *testing.T) {
 	require.ErrorContains(t, err, "create down")
 
 	// A create AWS answers without an ID.
-	h = NewWorkspaceServiceAccount(noID{api})
+	h = newTestHandler(noID{api})
 	delete(api.errs, "CreateWorkspaceServiceAccount")
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("c")})
 	require.ErrorContains(t, err, "returned no ID")

@@ -252,13 +252,23 @@ func Test_ManagedInsightRule_FirstLook(t *testing.T) {
 }
 
 // Test_ManagedInsightRule_ListLag checks what happens if AWS lists a new rule only after a while, which its docs don't
-// rule out. UCP takes a create AWS doesn't list as one that never reached AWS, so the create fails asking for another
+// rule out. A create's progress reads again for up to listReads reads, so a short delay still finishes the create.
+// After that UCP takes a create AWS doesn't list as one that never reached AWS, so the create fails asking for another
 // deploy. That deploy finds the rule, or sends the create again, which AWS takes as the same rule, so AWS never has two.
 func Test_ManagedInsightRule_ListLag(t *testing.T) {
 	h, api := newRuleHandler()
-	api.createLag = 2
+	api.createLag = listReads - 1
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	require.NoError(t, err)
+	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
+	require.NoError(t, err)
+	require.True(t, p.Done)
+
+	// A rule AWS doesn't list within listReads reads.
+	h, api = newRuleHandler()
+	api.createLag = listReads + 2
 	properties := with(ruleTemplate(newConnections), map[string]any{"Tags": tags("team", "a")})
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
 	require.NoError(t, err)
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
@@ -318,10 +328,11 @@ func Test_ManagedInsightRule_ResponseFailures(t *testing.T) {
 }
 
 // Test_ManagedInsightRule_CreateDisabled checks a template that asks for a disabled rule. AWS makes a rule enabled, so
-// Create disables it once AWS lists it, and otherwise fails as partly applied, and the next deploy disables it.
+// Create disables it once AWS lists it, and when AWS still doesn't after findNew's reads, fails as partly applied, and
+// the next deploy disables it.
 func Test_ManagedInsightRule_CreateDisabled(t *testing.T) {
 	h, api := newRuleHandler()
-	api.createLag = 1
+	api.createLag = listReads
 	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
 	requireRuleFailure(t, err, native.OutcomePartial, "Deploy again to disable it")
@@ -332,7 +343,7 @@ func Test_ManagedInsightRule_CreateDisabled(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
 
-	// When AWS lists the rule at once, the create disables it.
+	// When AWS lists the rule within findNew's reads, the create disables it.
 	h, api = newRuleHandler()
 	properties = with(ruleTemplate(rejectedConnections), map[string]any{"State": ruleDisabled})
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
@@ -507,9 +518,10 @@ func Test_ManagedInsightRule_InvalidInputs(t *testing.T) {
 	requireRuleFailure(t, err, native.OutcomeRejected, "State must be")
 	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "x"}), native.OutcomeRejected, "is not the identifier")
 	id := createRule(t, h, ruleTemplate(newConnections))
+	lists := api.calls["ListManagedInsightRules"]
 	requireRuleFailure(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: map[string]any{"Tags": "x"}}), native.OutcomeRejected, "Tags must be")
 	require.Equal(t, 1, api.calls["PutManagedInsightRules"])
-	require.Equal(t, 1, api.calls["ListManagedInsightRules"], "only the create's wait read AWS")
+	require.Equal(t, lists, api.calls["ListManagedInsightRules"], "the update read nothing")
 
 	// The calls that set State.
 	disabled := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
@@ -762,6 +774,29 @@ func Test_ManagedInsightRule_ConfirmReadFails(t *testing.T) {
 	err = h.confirm(t.Context(), rule, "tag change", h.showsTags(t.Context(), region, ruleARNOf(newConnections), nil))
 	requireRuleFailure(t, err, native.OutcomeUnknown, "tags down")
 
+}
+
+// Test_ManagedInsightRule_CreateProgressCanceled checks that a create's progress, which reads again while AWS doesn't
+// list the new rule, reads nothing once the request is canceled, and returns the cancellation.
+func Test_ManagedInsightRule_CreateProgressCanceled(t *testing.T) {
+	h, api := newRuleHandler()
+	api.createLag = listReads + 2
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	lists := api.calls["ListManagedInsightRules"]
+	_, err = h.Progress(ctx, region, id, native.OperationCreate)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, lists, api.calls["ListManagedInsightRules"])
+
+	// Canceled after the first read.
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	api.onList = cancel
+	_, err = h.Progress(ctx, region, id, native.OperationCreate)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // Test_ManagedInsightRule_ConfirmCanceledBeforeRead checks that a request canceled before confirm starts reads nothing,

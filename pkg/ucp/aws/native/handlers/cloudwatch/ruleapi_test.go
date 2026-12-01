@@ -296,7 +296,7 @@ var ruleAPI = map[string]nativetest.Call{
 		},
 		Unclear: "What AWS does for a template the resource doesn't have, for a resource that doesn't exist, or past the quota: " +
 			"the fake reports a failure in the 200 response. How soon ListManagedInsightRules shows a new rule: the fake shows " +
-			"it at once, and Test_ManagedInsightRule_ListLag covers a lag. The ManagedRule page says tags also need cloudwatch:PutInsightRule and cloudwatch:TagResource, " +
+			"it after two reads, and Test_ManagedInsightRule_ListLag covers longer lags. The ManagedRule page says tags also need cloudwatch:PutInsightRule and cloudwatch:TagResource, " +
 			"so the schema asks for both.",
 	},
 	"ListManagedInsightRules": {
@@ -347,7 +347,7 @@ var ruleAPI = map[string]nativetest.Call{
 		Unclear: "What AWS returns for a resource that doesn't exist or has no managed rules, or one deleted after its rule " +
 			"was made: the fake fails with InvalidParameterValue, and keeps the rule. In what case State is: the fake can return it in lowercase, and the handler reads it in " +
 			"uppercase. How soon the list shows a created or deleted rule: the fake shows a deleted rule for two more reads, and a " +
-			"created one at once, or after two reads in Test_ManagedInsightRule_ListLag. The page size.",
+			"created one after two reads, or more in Test_ManagedInsightRule_ListLag. The page size.",
 	},
 	"EnableInsightRules": {
 		Doc:   apiReference + "API_EnableInsightRules.html",

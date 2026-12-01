@@ -174,19 +174,22 @@ var accountAPI = map[string]nativetest.Call{
 			{
 				Rule: "the list has every service account of the workspace, across pages",
 				Check: against(create("a"), idle, create("b"), idle, create("c"), idle, func(ctx context.Context, f *fakeAPI) error {
-					names, err := namesOf(ctx, f, workspace)
-					if err != nil {
-						return err
+					// AWS may list a new service account only after a while, so this lists again, as the handler does.
+					for range listReads {
+						names, err := namesOf(ctx, f, workspace)
+						if err != nil {
+							return err
+						}
+						if len(names) == 3 {
+							return nil
+						}
 					}
-					if len(names) != 3 {
-						return errors.New("the list doesn't have every service account")
-					}
-					return nil
+					return errors.New("the list doesn't have every service account")
 				}),
 			},
 		},
 		Unclear: "How soon the list shows a created or deleted service account: the fake shows a deleted one for two more " +
-			"lists, and a created one at once, or after two lists in Test_WorkspaceServiceAccount_ListLag. The page size." + busyNote,
+			"lists, and a created one after two lists, or more in Test_WorkspaceServiceAccount_ListLag. The page size." + busyNote,
 	},
 	"DeleteWorkspaceServiceAccount": {
 		Doc: apiReference + "API_DeleteWorkspaceServiceAccount.html",

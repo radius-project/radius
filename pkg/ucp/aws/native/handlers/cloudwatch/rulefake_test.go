@@ -103,9 +103,8 @@ type ghost struct {
 //     after its tags change, ListTagsForResource shows the old tags for tagLag more calls. Both are 1 by default, so the
 //     first read after a change never shows it.
 //   - A deleted rule stays in ListManagedInsightRules for ruleSettleReads reads of its resource's rules, though
-//     TagResource and the rule calls already see the change. With createLag set, a created rule stays out of the list
-//     for that many reads. It is off by default, because UCP takes a create AWS doesn't list as one that never reached
-//     AWS (see Test_ManagedInsightRule_ListLag).
+//     TagResource and the rule calls already see the change. A created rule stays out of the list for createLag
+//     reads, 2 by default, so the first reads after a create never show it (see Test_ManagedInsightRule_ListLag).
 //   - PutManagedInsightRules reports a rule it can't make, for a resource or template it doesn't have, or past the
 //     quota, as a failure in a 200 response, and so do the calls that take rule names for a name it doesn't have.
 //   - ListManagedInsightRules rejects a resource it has no templates for, or one in gone, as deleted, with
@@ -142,8 +141,10 @@ type fakeRuleAPI struct {
 	gone   map[string]bool
 	others map[string]bool
 
-	// calls counts the calls that reached the fake, by method.
-	calls map[string]int
+	// calls counts the calls that reached the fake, by method. onList, when set, runs at the start of every
+	// ListManagedInsightRules.
+	calls  map[string]int
+	onList func()
 
 	// errs maps a method name to an error the call returns instead of acting, and failures to a failure it reports in
 	// its response instead of acting.
@@ -158,17 +159,18 @@ var (
 
 func newFakeRuleAPI(store *awsfake.CloudControl) *fakeRuleAPI {
 	return &fakeRuleAPI{
-		store:    store,
-		pending:  map[string]int{},
-		ghosts:   map[string]*ghost{},
-		calls:    map[string]int{},
-		errs:     map[string]error{},
-		failures: map[string]types.PartialFailure{},
-		gone:     map[string]bool{},
-		others:   map[string]bool{},
-		stale:    map[string]*staleRule{},
-		stateLag: 1,
-		tagLag:   1,
+		store:     store,
+		pending:   map[string]int{},
+		ghosts:    map[string]*ghost{},
+		calls:     map[string]int{},
+		errs:      map[string]error{},
+		failures:  map[string]types.PartialFailure{},
+		gone:      map[string]bool{},
+		others:    map[string]bool{},
+		stale:     map[string]*staleRule{},
+		stateLag:  1,
+		tagLag:    1,
+		createLag: 2,
 	}
 }
 
@@ -434,6 +436,9 @@ func storedTags(p map[string]any) []types.Tag {
 func (f *fakeRuleAPI) ListManagedInsightRules(ctx context.Context, in *cloudwatch.ListManagedInsightRulesInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.ListManagedInsightRulesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onList != nil {
+		f.onList()
+	}
 	if err := f.begin("ListManagedInsightRules"); err != nil {
 		return nil, err
 	}

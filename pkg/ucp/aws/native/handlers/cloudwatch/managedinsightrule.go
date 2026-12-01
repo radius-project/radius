@@ -65,6 +65,11 @@ const (
 	confirmInterval = 2 * time.Second
 )
 
+// listReads is how many times a create's progress reads AWS's list, confirmInterval apart, before it takes a rule AWS
+// doesn't list as one the create never made. AWS doesn't say how soon it lists a new rule, so this covers a delay of
+// about 20 seconds.
+const listReads = 10
+
 // ruleTimeout is how long UCP waits for AWS to stop listing a deleted rule. AWS documents no delay, so this only
 // bounds a wait that should be short.
 const ruleTimeout = 10 * time.Minute
@@ -106,7 +111,8 @@ type ManagedInsightRule struct {
 	api      InsightRuleAPI
 	accounts AccountAPI
 
-	// confirmEvery is how long a create or an update waits between reads for a change it made.
+	// confirmEvery is how long a create or an update waits between reads for a change it made, or for AWS to list a
+	// new rule.
 	confirmEvery time.Duration
 }
 
@@ -374,7 +380,8 @@ func ruleFailures(action string, id ruleID, failures []types.PartialFailure) err
 
 // Create makes the rule with PutManagedInsightRules, with the template's tags. AWS makes a rule enabled, so for a
 // template whose State is DISABLED, Create then disables it, which needs the rule's name from AWS's list. When AWS
-// doesn't list the new rule yet, Create fails as partly applied, and the next deploy disables it.
+// still doesn't list the new rule after the reads of findNew, Create fails as partly applied, and the next deploy
+// disables it.
 func (h *ManagedInsightRule) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	id, ok, err := parseRule(request.Properties)
 	if err != nil {
@@ -480,9 +487,31 @@ func (h *ManagedInsightRule) showsTags(ctx context.Context, region string, ruleA
 	}
 }
 
+// findNew is find for a rule a create made, which AWS may list only after a while: while find returns ErrNotFound, it
+// reads again, up to listReads times, confirmEvery apart. It checks ctx before every read.
+func (h *ManagedInsightRule) findNew(ctx context.Context, region string, id ruleID) (*types.ManagedRuleState, error) {
+	for attempt := range listReads {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(h.confirmEvery):
+			}
+		}
+		// The timer can win the select after ctx is done, so ctx is checked here, before every read.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		state, err := h.find(ctx, region, id)
+		if !errors.Is(err, native.ErrNotFound) {
+			return state, err
+		}
+	}
+	return nil, native.ErrNotFound
+}
+
 // disableNew disables a rule Create just made.
 func (h *ManagedInsightRule) disableNew(ctx context.Context, region string, id ruleID) error {
-	state, err := h.find(ctx, region, id)
+	state, err := h.findNew(ctx, region, id)
 	if errors.Is(err, native.ErrNotFound) {
 		return errors.New("AWS doesn't list the new rule yet")
 	}
@@ -700,8 +729,8 @@ func (h *ManagedInsightRule) List(ctx context.Context, region string) ([]native.
 }
 
 // Progress reads AWS's list of the resource's managed rules. PutManagedInsightRules makes the rule before it returns,
-// so a create is done once AWS lists the rule, and fails with ErrNotFound when it doesn't, which is how UCP learns
-// that a create it lost never reached AWS. A delete is done once AWS doesn't list the rule, and, when AWS rejects the
+// so a create is done once AWS lists the rule. AWS may list a new rule only after a while, so a create reads again
+// (see findNew) before it fails with ErrNotFound, which is how UCP learns that a create it lost never reached AWS. A delete is done once AWS doesn't list the rule, and, when AWS rejects the
 // list, as Delete does, once the Region has no managed rule (see unlisted). An update's calls take effect when they
 // return.
 func (h *ManagedInsightRule) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
@@ -712,7 +741,11 @@ func (h *ManagedInsightRule) Progress(ctx context.Context, region string, identi
 	if err != nil {
 		return native.Progress{}, err
 	}
-	if _, err := h.find(ctx, region, id); err != nil {
+	read := h.find
+	if op == native.OperationCreate {
+		read = h.findNew
+	}
+	if _, err := read(ctx, region, id); err != nil {
 		if op == native.OperationDelete {
 			return native.Progress{}, deleteUnconfirmed(h.unlisted(ctx, region, id, err))
 		}

@@ -81,9 +81,9 @@ func login(name string) string {
 //
 //   - After a service account is created or deleted, the workspace is busy for the next call to it, which fails with
 //     ConflictException, as do calls while busy holds a count for it, such as while the workspace is updating.
-//   - A deleted service account stays in the list for settleReads lists of its workspace, and with listLag set, a
-//     created one stays out of it for that many. listLag is off by default, because UCP takes a create AWS doesn't
-//     list as one that never reached AWS (see Test_WorkspaceServiceAccount_ListLag).
+//   - A deleted service account stays in the list for settleReads lists of its workspace, and a created one stays out
+//     of it for listLag lists, 2 by default, so the first lists after a create never show it (see
+//     Test_WorkspaceServiceAccount_ListLag).
 //   - A name that gives the same login as another service account's, such as one that differs only in case or in spaces
 //     for dashes, is taken, as in Grafana, and a create with a taken name fails with ConflictException.
 type fakeAPI struct {
@@ -104,9 +104,10 @@ type fakeAPI struct {
 	nextID int
 
 	// calls counts the calls that reached the fake, by method, and errs maps a method name to an error the call
-	// returns instead of acting.
-	calls map[string]int
-	errs  map[string]error
+	// returns instead of acting. onList, when set, runs at the start of every ListWorkspaceServiceAccounts.
+	calls  map[string]int
+	errs   map[string]error
+	onList func()
 }
 
 // ghost is a deleted service account the list still shows.
@@ -123,6 +124,7 @@ func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 		busy:    map[string]int{},
 		pending: map[string]int{},
 		ghosts:  map[string]*ghost{},
+		listLag: 2,
 		nextID:  1,
 		calls:   map[string]int{},
 		errs:    map[string]error{},
@@ -239,6 +241,9 @@ func (f *fakeAPI) CreateWorkspaceServiceAccount(ctx context.Context, in *grafana
 func (f *fakeAPI) ListWorkspaceServiceAccounts(ctx context.Context, in *grafana.ListWorkspaceServiceAccountsInput, _ ...func(*grafana.Options)) (*grafana.ListWorkspaceServiceAccountsOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onList != nil {
+		f.onList()
+	}
 	if err := f.begin("ListWorkspaceServiceAccounts"); err != nil {
 		return nil, err
 	}
