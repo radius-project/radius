@@ -24,8 +24,9 @@
 #
 # Each mode runs in its own workflow job. Only push holds registry
 # credentials and only subjects feeds the signing job, and neither runs copa
-# or trivy, so a compromised patch tool can't publish or sign anything. Both
-# check the layout or digests they receive instead of trusting the patch job.
+# or trivy, so those tools never get a token that could write another tag or
+# package or sign an arbitrary digest. The patched content itself still comes
+# from copa, as any build output comes from its build tools.
 #
 # Usage:
 #   patch-release-images.sh images --images <a,b> --targets <file>
