@@ -287,6 +287,18 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Status:** All four settings are source defaults in v0.62.0. Role reduction is tracked in [#13911](https://github.com/radius-project/radius/issues/13911). Individual threats are DASH-01 through DASH-03; this entry records their combined default exposure. No end-to-end guest test was completed.
 
+### DASH-08: A web page in a user's browser sends cross-origin requests to the backend
+
+**Severity:** M (Medium). The path needs a victim browser that can reach the backend, and it is unverified. Impact grows to High if a guest request can reach write operations (see DASH-02).
+
+**Description:** A hostile web page in a browser that can reach the Dashboard backend (for example through a forwarded port or `localhost`) sends requests to it. Guest sign-in needs no credentials, so cross-site requests can carry a valid guest identity. The source config sets CORS to origin `http://localhost:3000`, methods `GET, HEAD, PATCH, POST, PUT, DELETE`, and `credentials: true` ([config][dash-app-config], lines 26-29); the overlay does not change it. CORS limits which pages may read responses; it does not stop a browser from sending a request, so it is not a CSRF defense. Nothing reviewed adds Origin or Host validation, so DNS rebinding is also untested.
+
+**Impact:** Read of topology and metadata by a hostile page; state-changing requests through the backend proxy if a guest can reach non-read methods.
+
+**Mitigation:** Restrict CORS origin, methods and credentials to what Dashboard needs. Add Origin/Host validation. Use a production auth provider that requires a user-held credential. Limit network reach with port-forward to a trusted workstation.
+
+**Status:** The CORS defaults above are source defaults. No cross-origin, CSRF or DNS-rebinding test was run. Investigation and fixes are tracked in [radius-project/dashboard#462](https://github.com/radius-project/dashboard/issues/462).
+
 ## Open Questions
 
 - What exact proxy routes and methods can each configured backend caller use in the pinned Backstage dependencies?
@@ -295,12 +307,13 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                        | Tracking                                                                           |
-|-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------|
-| Operators   | Keep guest access within the approved network or disable Dashboard. Before remote use, test that unauthorized users cannot read data and that both TLS paths verify the intended server. | Untracked                                                                          |
-| Maintainers | Inventory the Kubernetes plugin's required resources and verbs. Reduce the role and test supported views and denied writes; justify every retained grant.                                | [#13911](https://github.com/radius-project/radius/issues/13911)                    |
-| Maintainers | Verify guest-to-backend authorization using the released image. Record affected versions, test conditions and any required remediation without publishing restricted findings here.      | [Restricted tracking](https://github.com/radius-project/internal-issues/issues/30) |
-| Operators   | Trace a browser request through backend/access logs to a Kubernetes audit record. Record which users remain indistinguishable and set an audit retention policy.                         | Untracked                                                                          |
+| Owner       | Follow-up and completion criteria                                                                                                                                                                                                     | Tracking                                                                               |
+|-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|
+| Operators   | Keep guest access within the approved network or disable Dashboard. Before remote use, test that unauthorized users cannot read data and that both TLS paths verify the intended server.                                              | Untracked                                                                              |
+| Maintainers | Inventory the Kubernetes plugin's required resources and verbs. Reduce the role and test supported views and denied writes; justify every retained grant.                                                                             | [#13911](https://github.com/radius-project/radius/issues/13911)                        |
+| Maintainers | Verify guest-to-backend authorization using the released image. Record affected versions, test conditions and any required remediation without publishing restricted findings here.                                                   | [Restricted tracking](https://github.com/radius-project/internal-issues/issues/30)     |
+| Maintainers | Investigate cross-origin, CSRF and DNS-rebinding exposure of the backend with guest auth. Restrict CORS and add Origin/Host validation where tests show a gap. Complete when regression tests reject a cross-origin non-read request. | [radius-project/dashboard#462](https://github.com/radius-project/dashboard/issues/462) |
+| Operators   | Trace a browser request through backend/access logs to a Kubernetes audit record. Record which users remain indistinguishable and set an audit retention policy.                                                                      | Untracked                                                                              |
 
 The original multi-user access guidance was tracked in [radius-project/dashboard#105](https://github.com/radius-project/dashboard/issues/105). It remains relevant to HTTPS, login and Backstage permissions. This revision does not infer completion from that historical link. Revisit the backend role when Radius authorization changes. The original [Backstage audit-log discussion](https://github.com/backstage/backstage/issues/23950) is also background, not evidence that this installation records individual guest users.
 
@@ -327,3 +340,4 @@ The 2024 denial-of-service threat maps to UCP-06; metadata disclosure remains DA
 [rbac]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/dashboard/rbac.yaml
 [values]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/values.yaml
 [manifest]: https://github.com/radius-project/radius/releases/download/v0.62.0/release-manifest.json
+[dash-app-config]: https://github.com/radius-project/dashboard/blob/b2b8934c2fb70724c48511cb606be244dcf20a79/app-config.yaml
