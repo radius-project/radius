@@ -286,7 +286,7 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Mitigation:** Limit Secret, record, and queue access; restrict cloud IAM; prefer federation where appropriate; protect backups and database transport.
 
-**Status:** Secret-provider separation is implemented. IAM, Kubernetes grants and storage encryption are operator duties. Optional PostgreSQL transport is not encrypted by the default chart URL.
+**Status:** Secret-provider separation is implemented. IAM, Kubernetes grants and storage encryption are operator duties. Optional PostgreSQL transport is not encrypted by the default chart URL (`sslmode=disable` in the UCP, Applications RP and Dynamic RP chart ConfigMaps). The bundled database configures no server TLS. Making this configurable is tracked in [#13923](https://github.com/radius-project/radius/issues/13923).
 
 ### UCP-05: Broad API access becomes broad cloud access
 
@@ -349,12 +349,13 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                                               | Tracking  |
-|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Record allowed sources for API `9443`, metrics `9090` and profiler `6060`, plus Secret and cloud IAM grants. Test allowed and denied sources, including same-namespace callers, against the installed policies. | Untracked |
-| Maintainers | Define user and service identities and permission checks at each API entry path. Complete when tests reject an unauthorized direct caller and preserve authorized aggregated/internal calls.                    | Untracked |
-| Maintainers | Add authentication and encryption for UCP-to-DE requests and DE-to-UCP callbacks, and verify the DE rejects an untrusted UCP certificate. Complete when a test rejects a forged callback from another Pod.      | Untracked |
-| Maintainers | Select authenticated internal transport and optional database TLS settings. Add tests that reject an untrusted peer or server certificate and verify successful calls with the intended trust roots.            | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                                               | Tracking                                                        |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
+| Operators   | Record allowed sources for API `9443`, metrics `9090` and profiler `6060`, plus Secret and cloud IAM grants. Test allowed and denied sources, including same-namespace callers, against the installed policies. | Untracked                                                       |
+| Maintainers | Define user and service identities and permission checks at each API entry path. Complete when tests reject an unauthorized direct caller and preserve authorized aggregated/internal calls.                    | Untracked                                                       |
+| Maintainers | Add authentication and encryption for UCP-to-DE requests and DE-to-UCP callbacks, and verify the DE rejects an untrusted UCP certificate. Complete when a test rejects a forged callback from another Pod.      | Untracked                                                       |
+| Maintainers | Select authenticated internal transport and optional database TLS settings. Add tests that reject an untrusted peer or server certificate and verify successful calls with the intended trust roots.            | Untracked                                                       |
+| Maintainers | Make PostgreSQL `sslmode` a chart value, support `verify-full` with a CA, and add optional TLS to the bundled database. Complete when a chart test and a functional test connect with TLS.                      | [#13923](https://github.com/radius-project/radius/issues/13923) |
 
 These follow-ups propose work; they do not record completed controls. Their completion criteria have not been linked to current tracking issues.
 
