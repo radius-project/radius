@@ -186,7 +186,7 @@ sources stay pinned. Overlap and mode switching belong to the lifecycle.
 {{- end -}}
 {{- $caPEM := get $data "ca.crt" | default "" | b64dec -}}
 {{- if and $caPEM (or (not (contains "-----BEGIN CERTIFICATE-----" $caPEM)) (trim (regexReplaceAll "(?s)-----BEGIN CERTIFICATE-----\\r?\\n[A-Za-z0-9+/=\\r\\n]*-----END CERTIFICATE-----" $caPEM ""))) -}}
-{{- fail (printf "ca.crt of Secret %s/radius-apiserver-ca holds something other than PEM certificates, so the release will not trust it. Delete it with 'kubectl delete secret radius-apiserver-ca -n %s' so cert-manager issues it again, then run the command again" $root.Release.Namespace $root.Release.Namespace) -}}
+{{- fail (printf "ca.crt of Secret %s/radius-apiserver-ca holds something other than PEM certificates, so the release will not trust it. Preserve the Secret and its private key; repair ca.crt from the verified original signer certificate or restore the signer from backup, then run the command again" $root.Release.Namespace) -}}
 {{- end -}}
 {{- if or (ne $existing.type "kubernetes.io/tls")
   (ne (index $annotations "cert-manager.io/certificate-name") "radius-apiserver-ca")

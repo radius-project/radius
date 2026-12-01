@@ -745,8 +745,9 @@ func newCertManagerDynamicClient(kubeContext string) (dynamic.Interface, error) 
 }
 
 // foreignCertManagerResources lists cert-manager resources outside radiusNamespace. ClusterIssuers always count.
-// An Issuer in radiusNamespace also counts unless the Radius Helm release owns it: issuerRef lets an operator
-// select an Issuer there, and removing cert-manager would delete it with the CRD.
+// Issuers and Certificates in radiusNamespace also count unless the Radius Helm release owns them: issuerRef lets an
+// operator place them there, and removing cert-manager would delete them with the CRDs. Other kinds in radiusNamespace
+// count only when no controller owns them; owned ones descend from a Certificate that is counted or Radius-owned.
 func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, radiusNamespace, radiusReleaseName string) ([]string, error) {
 	var found []string
 	for _, gvr := range certManagerResources {
@@ -760,7 +761,14 @@ func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, 
 		for _, item := range list.Items {
 			switch ns := item.GetNamespace(); ns {
 			case radiusNamespace:
-				if item.GetKind() == "Issuer" && !helmOwned(&item, radiusNamespace, radiusReleaseName) {
+				var foreign bool
+				switch item.GetKind() {
+				case "Issuer", "Certificate":
+					foreign = !helmOwned(&item, radiusNamespace, radiusReleaseName)
+				default:
+					foreign = metav1.GetControllerOf(&item) == nil
+				}
+				if foreign {
 					found = append(found, ns+"/"+item.GetKind()+"/"+item.GetName())
 				}
 			case "":

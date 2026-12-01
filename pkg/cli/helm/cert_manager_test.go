@@ -1334,14 +1334,43 @@ func Test_UninstallCertManager(t *testing.T) {
 		{
 			name:          "rad-owned without foreign resources is removed",
 			release:       radOwned,
-			objects:       []runtime.Object{certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")},
+			objects:       []runtime.Object{radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert"))},
+			wantUninstall: true,
+		},
+		{
+			name:    "rad-owned with an operator Certificate in the Radius namespace is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")),
+				certManagerResource("Certificate", RadiusSystemNamespace, "operator-ca"),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/Certificate/operator-ca)",
+		},
+		{
+			name:    "rad-owned with an unowned CertificateRequest in the Radius namespace is kept",
+			release: radOwned,
+			objects: []runtime.Object{certManagerResource("CertificateRequest", RadiusSystemNamespace, "operator-request")},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/CertificateRequest/operator-request)",
+		},
+		{
+			name:    "rad-owned with a controlled CertificateRequest of a Radius Certificate is removed",
+			release: radOwned,
+			objects: []runtime.Object{
+				radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")),
+				func() runtime.Object {
+					u := certManagerResource("CertificateRequest", RadiusSystemNamespace, "radius-cert-1")
+					controller := true
+					u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "radius-cert", UID: "uid", Controller: &controller}})
+					return u
+				}(),
+			},
 			wantUninstall: true,
 		},
 		{
 			name:    "rad-owned with a foreign Certificate is kept",
 			release: radOwned,
 			objects: []runtime.Object{
-				certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert"),
+				radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")),
 				certManagerResource("Certificate", "app", "web-tls"),
 			},
 			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. app/Certificate/web-tls)",

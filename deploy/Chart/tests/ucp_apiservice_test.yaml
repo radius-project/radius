@@ -238,7 +238,7 @@ tests:
             ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCkFBQUEKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
     asserts:
       - failedTemplate:
-          errorPattern: "ca.crt of Secret radius-system/radius-apiserver-ca holds something other than PEM certificates"
+          errorPattern: "ca.crt of Secret radius-system/radius-apiserver-ca holds something other than PEM certificates, so the release will not trust it. Preserve the Secret and its private key; repair ca.crt from the verified original signer certificate or restore the signer from backup, then run the command again$"
 
   - it: refuses a radius-apiserver-ca whose ca.crt holds trailing text
     template: ucp/deployment.yaml

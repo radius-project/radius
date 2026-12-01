@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -36,11 +37,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/radius-project/radius/pkg/authz"
 )
@@ -106,7 +109,7 @@ func withoutUCPAPIService(impl *Impl) *Impl {
 
 func TestBYOFailedUpgradeRecovery(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "pending", "earlier-changed-attempt"} {
+		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice"} {
 			for _, action := range []string{"retry", "rollback"} {
 				t.Run(mode+"/"+state+"/"+action, func(t *testing.T) {
 					bundle := newTestCA(t, "operator").pem
@@ -154,8 +157,17 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 						history = append(history, &releasev1.Release{Version: 3, Config: copyValues(values), Manifest: manifest,
 							Chart: deployed.Chart, Info: &releasev1.Info{Status: releasecommon.StatusFailed}})
 					}
+					var apiService *unstructured.Unstructured
+					switch state {
+					case "foreign-apiservice":
+						apiService = ucpAPIService(base64.StdEncoding.EncodeToString(bundle), "True", "Passed")
+						setAnnotation(apiService, helmReleaseNamespaceAnnotation, "other")
+					case "rerouted-apiservice":
+						apiService = ucpAPIService(base64.StdEncoding.EncodeToString(bundle), "True", "Passed")
+						require.NoError(t, unstructured.SetNestedField(apiService.Object, "other", "spec", "service", "namespace"))
+					}
 					client := NewMockHelmClient(gomock.NewController(t))
-					impl := newStageCluster(t, nil, true).impl(client)
+					impl := newStageCluster(t, apiService, true).impl(client)
 					var err error
 					if action == "retry" {
 						client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
@@ -166,9 +178,14 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 					} else {
 						err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
 					}
-					if state == "unchanged" {
+					switch state {
+					case "unchanged":
 						require.ErrorContains(t, err, "recovery render reached")
-					} else {
+					case "foreign-apiservice", "rerouted-apiservice":
+						// Helm force-applies objects already in the release, so ownership is checked before rendering.
+						require.ErrorContains(t, err, "so rad will not change it")
+						require.NotContains(t, err.Error(), "recovery render reached")
+					default:
 						require.ErrorContains(t, err, "requires the certificate lifecycle")
 						require.NotContains(t, err.Error(), "recovery render reached")
 					}
@@ -253,14 +270,114 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 					})
 				}
 				target := resolveEffectiveChartValues(deployed.Chart.Values, nil, f.values)
-				require.NoError(t, checkSteadyBYOCertificates([]*releasev1.Release{deployed}, target))
+				steady, err := checkSteadyBYOCertificates([]*releasev1.Release{deployed}, target)
+				require.NoError(t, err)
+				require.Same(t, deployed, steady)
 				changed := *deployed
 				changed.Manifest = strings.ReplaceAll(manifest, base64.StdEncoding.EncodeToString(stored),
 					base64.StdEncoding.EncodeToString(newTestCA(t, "different").pem))
-				require.ErrorContains(t, checkSteadyBYOCertificates([]*releasev1.Release{&changed}, target), "requires the certificate lifecycle")
+				_, err = checkSteadyBYOCertificates([]*releasev1.Release{&changed}, target)
+				require.ErrorContains(t, err, "requires the certificate lifecycle")
 			})
 		}
 	}
+}
+
+// A steady BYO retry must apply the public trust and issuer that the history check validated, whatever chart renders it.
+func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
+	for _, mode := range []string{"caSecret", "issuerRef"} {
+		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec"} {
+			t.Run(mode+"/"+variant, func(t *testing.T) {
+				f := newCertificateChartFixture(t)
+				f.upgrade = true
+				ca := newTestCA(t, "operator")
+				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
+				certificates["mode"], certificates["caBundle"] = mode, string(ca.pem)
+				if mode == "caSecret" {
+					delete(certificates, "issuerRef")
+					certificates["caSecret"] = "operator-ca"
+				}
+				files, err := f.renderChart(t)
+				require.NoError(t, err)
+				var documents []string
+				for name, content := range files {
+					if strings.HasSuffix(name, ".yaml") {
+						documents = append(documents, content)
+					}
+				}
+				manifest := strings.Join(documents, "\n---\n")
+				deployed := &releasev1.Release{Version: 1, Config: copyValues(f.values), Manifest: manifest,
+					Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+				encoded := base64.StdEncoding.EncodeToString(ca.pem)
+				target := manifest
+				switch variant {
+				case "equivalent-pem":
+					target = strings.ReplaceAll(manifest, encoded,
+						base64.StdEncoding.EncodeToString([]byte(strings.TrimRight(string(ca.pem), "\n")+"\r\n")))
+				case "different-ca":
+					target = strings.ReplaceAll(manifest, encoded, base64.StdEncoding.EncodeToString(newTestCA(t, "other").pem))
+				case "different-apiservice-ca":
+					target = mutateRenderedObject(t, manifest, "APIService", ucpAPIServiceName, func(object map[string]any) {
+						object["spec"].(map[string]any)["caBundle"] = base64.StdEncoding.EncodeToString(newTestCA(t, "other").pem)
+					})
+				case "different-issuer":
+					target = mutateRenderedObject(t, manifest, "Certificate", ucpAPIServerCertificateName, func(object map[string]any) {
+						object["spec"].(map[string]any)["issuerRef"].(map[string]any)["name"] = "another-issuer"
+					})
+				case "different-issuer-spec":
+					if mode == "issuerRef" {
+						target = mutateRenderedObject(t, manifest, "Certificate", ucpAPIServerCertificateName, func(object map[string]any) {
+							object["spec"].(map[string]any)["issuerRef"].(map[string]any)["kind"] = "ClusterIssuer"
+						})
+					} else {
+						target = mutateRenderedObject(t, manifest, "Issuer", "radius-apiserver-issuer", func(object map[string]any) {
+							object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-ca"}}
+						})
+					}
+				}
+				client := NewMockHelmClient(gomock.NewController(t))
+				client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{deployed}, nil)
+				impl := newStageCluster(t, nil, true).impl(client)
+				err = impl.stageInstalledUCPAPIServerCA(t.Context(), NewDefaultClusterOptions(), "test", nil,
+					deployed.Chart.Values, f.values, nil, true, func(context.Context) (string, bool, error) {
+						return target, true, nil
+					})
+				if variant == "same" || variant == "equivalent-pem" {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, "use the certificate lifecycle")
+			})
+		}
+	}
+}
+
+// mutateRenderedObject returns manifest with change applied to the object of kind and name.
+func mutateRenderedObject(t *testing.T, manifest, kind, name string, change func(map[string]any)) string {
+	t.Helper()
+	var documents []string
+	found := false
+	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
+	for {
+		var object map[string]any
+		err := decoder.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		if object == nil {
+			continue
+		}
+		if object["kind"] == kind && nestedValue(object, "metadata", "name") == name {
+			change(object)
+			found = true
+		}
+		data, err := sigsyaml.Marshal(object)
+		require.NoError(t, err)
+		documents = append(documents, string(data))
+	}
+	require.True(t, found, "%s %s is not rendered", kind, name)
+	return strings.Join(documents, "\n---\n")
 }
 
 func Test_waitForUCPAPIService(t *testing.T) {
