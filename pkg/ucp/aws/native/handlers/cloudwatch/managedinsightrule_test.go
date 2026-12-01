@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -588,7 +590,104 @@ func Test_ManagedInsightRule_IsManaged(t *testing.T) {
 	require.True(t, isManaged(types.InsightRule{ManagedRule: aws.Bool(true)}))
 	require.True(t, isManaged(types.InsightRule{Schema: aws.String(managedSchema)}))
 	require.False(t, isManaged(types.InsightRule{Schema: aws.String(customSchema), ManagedRule: aws.Bool(false)}))
-	require.False(t, isManaged(types.InsightRule{Schema: aws.String("not json")}))
+	// AWS's API reference marks ManagedRule optional, so a rule only counts as one the caller made when AWS says so.
+	require.False(t, isManaged(types.InsightRule{Schema: aws.String("not json"), ManagedRule: aws.Bool(false)}))
+	require.False(t, isManaged(types.InsightRule{Schema: aws.String(customSchema)}))
+	require.True(t, isManaged(types.InsightRule{Schema: aws.String("not json")}))
+	require.True(t, isManaged(types.InsightRule{}))
+}
+
+// Test_ManagedInsightRule_DeleteProgressResourceDeleted checks a delete's progress after the rule's resource was
+// deleted, when AWS rejects the list of its managed rules: it is done once the Region has no managed rule, and fails
+// with an unknown outcome that says what to do while one may be this rule. A throttled list stays an error, so the
+// worker reads again, and so does one AWS failed.
+func Test_ManagedInsightRule_DeleteProgressResourceDeleted(t *testing.T) {
+	h, api := newRuleHandler()
+	id := createRule(t, h, ruleTemplate(newConnections))
+	require.NoError(t, h.Delete(t.Context(), region, id))
+	api.gone[endpointService] = true
+
+	_, err := h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.ErrorIs(t, err, native.ErrNotFound)
+
+	api.others["other-resource-rule"] = true
+	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	requireRuleFailure(t, err, native.OutcomeUnknown, "other-resource-rule")
+	require.NotErrorIs(t, err, native.ErrNotFound, "the rule may still exist")
+
+	calls := api.calls["DescribeInsightRules"]
+	throttled := &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
+	for _, listErr := range []error{throttled, errors.New("list down")} {
+		api.errs["ListManagedInsightRules"] = listErr
+		_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+		require.ErrorIs(t, err, listErr)
+		var failure *native.Failure
+		require.False(t, errors.As(err, &failure), "a read that failed for now ends nothing")
+	}
+	require.Equal(t, calls, api.calls["DescribeInsightRules"])
+
+	// Delete takes a throttled list the same way: no fallback, and AWS's error.
+	api.errs["ListManagedInsightRules"] = throttled
+	err = h.Delete(t.Context(), region, id)
+	require.ErrorContains(t, err, "slow down")
+	require.NotErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, calls, api.calls["DescribeInsightRules"])
+}
+
+// Test_ManagedInsightRule_IsThrottle checks that a throttle is told by AWS's code or by a 429 status, and that another
+// rejection isn't one.
+func Test_ManagedInsightRule_IsThrottle(t *testing.T) {
+	status := func(code int) error {
+		return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: code}}, Err: errors.New("rejected")}
+	}
+	require.True(t, isThrottle(status(http.StatusTooManyRequests)))
+	require.True(t, isThrottle(&smithy.GenericAPIError{Code: "Throttling"}))
+	require.False(t, isThrottle(status(http.StatusBadRequest)))
+	require.False(t, isThrottle(&smithy.GenericAPIError{Code: invalidValue}))
+}
+
+// Test_ManagedInsightRule_BareManagedRule checks that a managed rule DescribeInsightRules gives without ManagedRule,
+// which AWS's API reference marks optional, still counts as one that may be this rule, so a delete after the resource
+// was deleted never drops the record while it may exist.
+func Test_ManagedInsightRule_BareManagedRule(t *testing.T) {
+	h, api := newRuleHandler()
+	id := createRule(t, h, ruleTemplate(newConnections))
+	api.gone[endpointService] = true
+	api.bareManaged = true
+	api.others["other-resource-rule"] = true
+	_, err := api.DeleteInsightRules(t.Context(), &cloudwatch.DeleteInsightRulesInput{RuleNames: []string{ruleNameOf(newConnections)}})
+	require.NoError(t, err)
+
+	err = h.Delete(t.Context(), region, id)
+	requireRuleFailure(t, err, native.OutcomeRejected, "other-resource-rule")
+	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	requireRuleFailure(t, err, native.OutcomeUnknown, "other-resource-rule")
+}
+
+// Test_ManagedInsightRule_OmittedListFields checks a list that leaves out TemplateName or RuleName, which AWS's API
+// reference marks optional, for a template that has a rule. The handler can't tell whether that rule is this one, so
+// a read, a delete, and progress fail and keep the record, and never take the rule as gone.
+func Test_ManagedInsightRule_OmittedListFields(t *testing.T) {
+	for _, omit := range []string{"TemplateName", "RuleName"} {
+		t.Run(omit, func(t *testing.T) {
+			h, api := newRuleHandler()
+			id := createRule(t, h, ruleTemplate(newConnections))
+			api.omitTemplate, api.omitRuleName = omit == "TemplateName", omit == "RuleName"
+
+			_, err := h.Read(t.Context(), region, id)
+			require.ErrorContains(t, err, omit)
+			require.NotErrorIs(t, err, native.ErrNotFound)
+			for _, op := range []native.Operation{native.OperationCreate, native.OperationDelete} {
+				_, err = h.Progress(t.Context(), region, id, op)
+				require.ErrorContains(t, err, omit)
+				require.NotErrorIs(t, err, native.ErrNotFound)
+			}
+			err = h.Delete(t.Context(), region, id)
+			require.ErrorContains(t, err, omit)
+			require.NotErrorIs(t, err, native.ErrNotFound)
+			require.Len(t, api.store.List(managedInsightRuleType), 1)
+		})
+	}
 }
 
 // Test_ManagedInsightRule_CreateUnknownKeepsIdentifier checks that a create whose outcome is unknown, such as a lost

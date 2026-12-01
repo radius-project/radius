@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,9 +30,11 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/wI2L/jsondiff"
 
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
@@ -263,20 +266,33 @@ func desiredState(properties map[string]any) string {
 }
 
 // find returns the state of the rule: its name and whether it is enabled. It returns ErrNotFound when AWS lists the
-// template for the resource without a rule, which it does for a template no rule was made from.
+// template for the resource without a rule, which it does for a template no rule was made from. AWS's API reference
+// marks TemplateName and RuleName optional, so a rule listed without the one that ties it to this template, or
+// without its name, means find can't tell, and it fails instead of taking the rule as gone.
 func (h *ManagedInsightRule) find(ctx context.Context, region string, id ruleID) (*types.ManagedRuleState, error) {
 	input := &cloudwatch.ListManagedInsightRulesInput{ResourceARN: aws.String(id.resourceARN)}
+	var unresolved error
 	for {
 		page, err := h.api.ListManagedInsightRules(ctx, input, inRegion(region))
 		if err != nil {
 			return nil, awsapi.NotFound(err, notFoundCodes...)
 		}
 		for _, r := range page.ManagedRules {
-			if aws.ToString(r.TemplateName) == id.template && r.RuleState != nil && aws.ToString(r.RuleState.RuleName) != "" {
+			template := aws.ToString(r.TemplateName)
+			switch {
+			case r.RuleState == nil || (template != "" && template != id.template):
+			case template == "":
+				unresolved = fmt.Errorf("AWS listed a managed Contributor Insights rule of %q without its TemplateName, so Radius can't tell whether it is the rule of the template %q", id.resourceARN, id.template)
+			case aws.ToString(r.RuleState.RuleName) == "":
+				return nil, fmt.Errorf("AWS listed the managed Contributor Insights rule of the template %q for %q without its RuleName", id.template, id.resourceARN)
+			default:
 				return r.RuleState, nil
 			}
 		}
 		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) == "" {
+			if unresolved != nil {
+				return nil, unresolved
+			}
 			return nil, native.ErrNotFound
 		}
 	}
@@ -598,13 +614,14 @@ func (h *ManagedInsightRule) Delete(ctx context.Context, region string, identifi
 	return ruleFailures("delete", id, out.Failures)
 }
 
-// unlisted returns what a delete does when ListManagedInsightRules failed with err. For a rejection, such as for a
-// resource that was deleted, nothing AWS documents ties a rule to its resource or template, so the handler can't find
-// the rule. DescribeInsightRules lists every rule in the Region: when none is a managed rule, this one doesn't exist,
-// and unlisted returns ErrNotFound, so UCP removes the record. Otherwise it returns a client failure that names the
-// managed rules and says what to do. Any other error stays as it is.
+// unlisted returns what a delete, or its progress, does when ListManagedInsightRules failed with err. For a rejection,
+// such as for a resource that was deleted, nothing AWS documents ties a rule to its resource or template, so the
+// handler can't find the rule. DescribeInsightRules lists every rule in the Region: when none is a managed rule, this
+// one doesn't exist, and unlisted returns ErrNotFound, so UCP removes the record. Otherwise it returns a client failure
+// that names the managed rules and says what to do. Any other error, and a throttled list, stays as it is, so the
+// caller tries again.
 func (h *ManagedInsightRule) unlisted(ctx context.Context, region string, id ruleID, err error) error {
-	if errors.Is(err, native.ErrNotFound) || !isRejection(err) {
+	if errors.Is(err, native.ErrNotFound) || !isRejection(err) || isThrottle(err) {
 		return err
 	}
 	managed := []string{}
@@ -636,6 +653,17 @@ func (h *ManagedInsightRule) unlisted(ctx context.Context, region string, id rul
 	}
 }
 
+// deleteUnconfirmed returns err, from unlisted during a delete's progress. AWS accepted the delete, so a failure that
+// says the rule may still exist has an unknown outcome, not a rejected one.
+func deleteUnconfirmed(err error) error {
+	var failure *native.Failure
+	if errors.As(err, &failure) {
+		failure.Message = "AWS accepted the delete, but " + failure.Message
+		failure.Outcome = native.OutcomeUnknown
+	}
+	return err
+}
+
 // isRejection reports whether err is AWS's rejection of a call as the caller's fault, such as InvalidParameterValue.
 func isRejection(err error) bool {
 	var failure *native.Failure
@@ -645,12 +673,25 @@ func isRejection(err error) bool {
 	return ucp_aws.IsClientFault(err)
 }
 
-// isManaged reports whether DescribeInsightRules describes r as a managed rule: ManagedRule is true, or its schema is
-// the one AWS documents for managed rules.
+// isThrottle reports whether AWS rejected a call because it was throttled, which says nothing about the request.
+func isThrottle(err error) bool {
+	var response *smithyhttp.ResponseError
+	if errors.As(err, &response) && response.HTTPStatusCode() == http.StatusTooManyRequests {
+		return true
+	}
+	return retry.IsErrorThrottles(retry.DefaultThrottles).IsErrorThrottle(err) == aws.TrueTernary
+}
+
+// isManaged reports whether DescribeInsightRules describes r as a managed rule, or may: it isn't one only when
+// ManagedRule is false, or AWS leaves ManagedRule out, which its API reference allows, and gives the schema it
+// documents for rules a caller made.
 func isManaged(r types.InsightRule) bool {
 	var schema struct{ Name string }
 	_ = json.Unmarshal([]byte(aws.ToString(r.Schema)), &schema)
-	return aws.ToBool(r.ManagedRule) || schema.Name == "ServiceLogRule"
+	if aws.ToBool(r.ManagedRule) || schema.Name == "ServiceLogRule" {
+		return true
+	}
+	return r.ManagedRule == nil && schema.Name != "CloudWatchLogRule"
 }
 
 // List returns nothing, because AWS lists managed rules only by resource.
@@ -660,8 +701,9 @@ func (h *ManagedInsightRule) List(ctx context.Context, region string) ([]native.
 
 // Progress reads AWS's list of the resource's managed rules. PutManagedInsightRules makes the rule before it returns,
 // so a create is done once AWS lists the rule, and fails with ErrNotFound when it doesn't, which is how UCP learns
-// that a create it lost never reached AWS. A delete is done once AWS doesn't list the rule. An update's calls take
-// effect when they return.
+// that a create it lost never reached AWS. A delete is done once AWS doesn't list the rule, and, when AWS rejects the
+// list, as Delete does, once the Region has no managed rule (see unlisted). An update's calls take effect when they
+// return.
 func (h *ManagedInsightRule) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
@@ -671,6 +713,9 @@ func (h *ManagedInsightRule) Progress(ctx context.Context, region string, identi
 		return native.Progress{}, err
 	}
 	if _, err := h.find(ctx, region, id); err != nil {
+		if op == native.OperationDelete {
+			return native.Progress{}, deleteUnconfirmed(h.unlisted(ctx, region, id, err))
+		}
 		return native.Progress{}, err
 	}
 	if op == native.OperationCreate {

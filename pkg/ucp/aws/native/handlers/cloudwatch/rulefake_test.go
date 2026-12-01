@@ -125,6 +125,11 @@ type fakeRuleAPI struct {
 	// lowercase makes ListManagedInsightRules return a rule's state in lowercase.
 	lowercase bool
 
+	// AWS's API reference marks these response fields optional. omitTemplate makes ListManagedInsightRules leave out
+	// TemplateName for a template that has a rule, and omitRuleName the RuleName of a rule's state. bareManaged makes
+	// DescribeInsightRules leave out ManagedRule, and give a Schema the handler can't read, for managed rules in others.
+	omitTemplate, omitRuleName, bareManaged bool
+
 	// stale holds what reads still show of a rule after a change, by identifier. stateLag is how many lists of the
 	// rule's resource show its old state after it is enabled or disabled, and tagLag how many ListTagsForResource
 	// calls show its old tags after a tag change.
@@ -468,6 +473,15 @@ func (f *fakeRuleAPI) ListManagedInsightRules(ctx context.Context, in *cloudwatc
 			if strings.EqualFold(aws.ToString(state.State), ruleEnabled) {
 				d.ResourceARN = aws.String(resource)
 			}
+			if f.omitTemplate {
+				d.TemplateName = nil
+			}
+			if f.omitRuleName {
+				// A ghost's state is shared, so the copy leaves it as it is.
+				bare := *state
+				bare.RuleName = nil
+				d.RuleState = &bare
+			}
 		}
 		out.ManagedRules = append(out.ManagedRules, d)
 	}
@@ -553,6 +567,9 @@ func (f *fakeRuleAPI) DescribeInsightRules(ctx context.Context, in *cloudwatch.D
 		rule := types.InsightRule{Name: aws.String(name), State: aws.String(ruleEnabled), Schema: aws.String(customSchema), Definition: aws.String("{}")}
 		if f.others[name] {
 			rule.Schema, rule.ManagedRule = aws.String(managedSchema), aws.Bool(true)
+			if f.bareManaged {
+				rule.Schema, rule.ManagedRule = aws.String(""), nil
+			}
 		}
 		rules = append(rules, rule)
 	}
