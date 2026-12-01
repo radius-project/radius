@@ -337,8 +337,10 @@ host the API server certificate covers.
 {{- fail "de.internalAuth.apiServer must be a string" -}}
 {{- end -}}
 {{- $url := urlParse $endpoint -}}
-{{- if or (ne $url.scheme "https") (empty $url.host) (not (empty $url.userinfo)) (not (empty $url.query)) (not (empty $url.fragment)) (not (has $url.path (list "" "/"))) -}}
-{{- fail (printf "de.internalAuth.apiServer must be an https URL with only a host and optional port, got %q" $endpoint) -}}
+{{- $port := trimPrefix (ternary (printf "[%s]" $url.hostname) $url.hostname (contains ":" $url.hostname)) $url.host -}}
+{{- $validPort := or (empty $port) (and (regexMatch "^:[0-9]{1,5}$" $port) (lt 0 (atoi (trimPrefix ":" $port))) (le (atoi (trimPrefix ":" $port)) 65535)) -}}
+{{- if or (ne $url.scheme "https") (empty $url.hostname) (not $validPort) (not (empty $url.userinfo)) (not (empty $url.query)) (not (empty $url.fragment)) (not (has $url.path (list "" "/"))) -}}
+{{- fail "de.internalAuth.apiServer must be an https URL with only a host and optional port" -}}
 {{- end -}}
 {{- $endpoint -}}
 {{- end -}}

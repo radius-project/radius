@@ -1055,10 +1055,13 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 	require.Contains(t, external.authorities, "dynamic-rp:8082")
 	require.Contains(t, external.authorities, "dynamic-rp."+testNamespace+".svc:8082")
 
-	// A trailing dot names the same host on either side of the comparison.
-	for _, tc := range []struct{ configured, requested string }{
-		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082"},
-		{configured: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", requested: fqdn},
+	// A trailing dot names the same host on either side of the comparison, but the request
+	// dials the configured spelling: a rooted short name skips the resolver search list.
+	for _, tc := range []struct{ configured, requested, dialed string }{
+		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", dialed: fqdn},
+		{configured: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", requested: fqdn, dialed: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082"},
+		{configured: fqdn, requested: "dynamic-rp.:8082", dialed: "dynamic-rp:8082"},
+		{configured: fqdn, requested: "DYNAMIC-RP." + testNamespace + ".:8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
 	} {
 		t.Run(tc.requested, func(t *testing.T) {
 			recorder := &recordingTransport{}
@@ -1066,13 +1069,20 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 			require.NoError(t, err)
 			external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
 			reached := errors.New("reached the network")
-			external.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, reached }}
+			var dialed string
+			external.Transport = &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+				dialed = addr
+				return nil, reached
+			}}
 			req, err := http.NewRequest(http.MethodGet, "http://"+tc.requested+"/", nil)
 			require.NoError(t, err)
 			resp, err := rt.RoundTrip(req)
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
+			require.ErrorIs(t, err, reached)
+			require.Equal(t, tc.dialed, dialed)
+			require.Equal(t, "http://"+tc.requested+"/", req.URL.String(), "caller's request is unchanged")
 			require.ErrorIs(t, err, reached)
 		})
 	}

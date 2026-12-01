@@ -256,7 +256,19 @@ tests:
     template: de/deployment.yaml
     asserts:
       - failedTemplate:
-          errorMessage: de.internalAuth.apiServer must be an https URL with only a host and optional port, got "http://10.96.0.1:443"
+          errorMessage: de.internalAuth.apiServer must be an https URL with only a host and optional port
+
+  - it: rejects an API endpoint without a host
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.internalAuth.apiServer: https://:443
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    template: de/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: de.internalAuth.apiServer must be an https URL with only a host and optional port
 
   - it: retains reciprocal tokens and the version gate in managed dryRun
     set:

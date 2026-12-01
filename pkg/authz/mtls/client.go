@@ -89,7 +89,8 @@ func reloadContext() context.Context {
 // <options.TokenDirectory>/<receiver>/token as "Authorization: Bearer". The external provider
 // instead requires HTTP under operator encryption, without loading certificate material.
 // Both providers replace any Authorization header on the request. External HTTP
-// accepts only the configured authorities (host including port); an empty list denies all.
+// accepts only the configured authorities (host including port, compared without case or a
+// trailing dot) and dials the matching configured authority; an empty list denies all.
 func NewClientTransport(options authz.Options, receiver string, authorities ...string) (http.RoundTripper, error) {
 	if err := options.ValidateTLSProvider(); err != nil {
 		return nil, err
@@ -127,9 +128,9 @@ func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if req.URL.Scheme != "http" {
 		return rejectRequest(req, fmt.Errorf("external token transport requires http, got %q", req.URL.Scheme))
 	}
+	match := slices.IndexFunc(t.authorities, func(host string) bool { return normalizeAuthority(host) == normalizeAuthority(req.URL.Host) })
 	if req.URL.Hostname() == "" || req.URL.Opaque != "" || req.URL.User != nil ||
-		(req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host)) ||
-		!slices.ContainsFunc(t.authorities, func(host string) bool { return normalizeAuthority(host) == normalizeAuthority(req.URL.Host) }) {
+		(req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host)) || match < 0 {
 		return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
 	}
 	value, err := t.token.Token()
@@ -137,6 +138,12 @@ func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return rejectRequest(req, err)
 	}
 	req = req.WithContext(req.Context())
+	// Dial the configured spelling: a rooted short name ("svc.") skips the resolver search
+	// list that its configured relative form relies on, so it may name a different host.
+	u := *req.URL
+	u.Host = t.authorities[match]
+	req.URL = &u
+	req.Host = ""
 	req.Header = bearerHeader(req.Header, value)
 	return t.Transport.RoundTrip(req)
 }

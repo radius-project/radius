@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
@@ -1355,6 +1356,38 @@ func Test_Helm_CheckRadiusInstall_UsesAppVersion(t *testing.T) {
 // authorization off, and returns none, which deployedAuthzMode reads as a release with authorization off.
 func expectNoRadiusHistory(client *MockHelmClient) {
 	client.EXPECT().RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").Return(nil, nil).AnyTimes()
+}
+
+func TestRadiusActionModeValidatesEngineAPIServer(t *testing.T) {
+	selected := loadStageTestChart(t)
+	for _, tc := range []struct {
+		apiServer string
+		valid     bool
+	}{
+		{apiServer: "", valid: true},
+		{apiServer: "https://10.96.0.1:443", valid: true},
+		{apiServer: "https://[fd00::1]:6443", valid: true},
+		{apiServer: "https://kubernetes.default.svc", valid: true},
+		{apiServer: "http://10.96.0.1:443"},
+		{apiServer: "https://:443"},
+		{apiServer: "https://10.96.0.1:"},
+		{apiServer: "https://10.96.0.1:0"},
+		{apiServer: "https://10.96.0.1:70000"},
+	} {
+		t.Run(tc.apiServer, func(t *testing.T) {
+			values := map[string]any{
+				"global": map[string]any{"rbac": map[string]any{"enabled": true}},
+				"de":     map[string]any{"tag": "test-fixture", "internalAuth": map[string]any{"enabled": true, "apiServer": tc.apiServer}},
+			}
+			mode, err := radiusActionMode(selected, values, nil, ChartOptions{ReleaseName: radiusReleaseName, Namespace: RadiusSystemNamespace}, false)
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, authz.ModeEnforce, mode)
+				return
+			}
+			require.ErrorContains(t, err, "de.internalAuth.apiServer must be an https URL with only a host and optional port")
+		})
+	}
 }
 
 func TestRollbackRejectsUnsupportedEngineProviderBeforeTrustChanges(t *testing.T) {

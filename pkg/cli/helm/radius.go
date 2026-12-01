@@ -66,7 +66,8 @@ func radiusActionMode(selected *chart.Chart, current, stored map[string]any, opt
 		}
 		return resolveAuthzMode(selected.Values, stored, current)
 	}
-	// Use the chart's own mode and engine gates without running hooks, lookups or Secret templates.
+	// Use the chart's own mode, engine gate and engine API endpoint checks without running hooks,
+	// lookups or Secret templates.
 	c := &chart.Chart{Metadata: selected.Metadata}
 	for _, file := range selected.Templates {
 		if filepath.Ext(file.Name) == ".tpl" {
@@ -74,7 +75,7 @@ func radiusActionMode(selected *chart.Chart, current, stored map[string]any, opt
 		}
 	}
 	const name = "templates/action-mode"
-	c.Templates = append(c.Templates, &common.File{Name: name, Data: []byte(`{{- $_ := include "radius.de.internalAuth.enabled" . -}}{{ include "radius.authz.mode" . }}`)})
+	c.Templates = append(c.Templates, &common.File{Name: name, Data: []byte(`{{- if eq (include "radius.de.internalAuth.enabled" .) "true" -}}{{- $_ := include "radius.de.internalAuth.apiServer" . -}}{{- end -}}{{ include "radius.authz.mode" . }}`)})
 	result, err := engine.Render(c, common.Values{"Values": values, "Capabilities": common.DefaultCapabilities, "Release": map[string]any{"Name": options.ReleaseName, "Namespace": options.Namespace, "IsUpgrade": upgrade, "IsInstall": !upgrade}})
 	if err != nil {
 		return "", fmt.Errorf("resolve selected Radius chart authorization: %w", err)
