@@ -119,6 +119,9 @@ func Test_VpcEndpointAccess_RootARN(t *testing.T) {
 	api.rootARN = true
 	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
 	id := createAccess(t, h, properties)
+	listed, err := api.ListVpcEndpointAccess(t.Context(), &opensearch.ListVpcEndpointAccessInput{DomainName: aws.String("logs")})
+	require.NoError(t, err)
+	require.Equal(t, "arn:aws:iam::"+otherAccount+":root", aws.ToString(listed.AuthorizedPrincipalList[0].Principal), "the fake lists the root ARN")
 	read, err := h.Read(t.Context(), region, id)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"DomainName": "logs", "Account": otherAccount, "Principal": otherAccount, "PrincipalType": "AWS_ACCOUNT"}, read)

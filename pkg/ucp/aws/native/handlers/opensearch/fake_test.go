@@ -672,6 +672,9 @@ func (f *fakeAPI) AuthorizeVpcEndpointAccess(ctx context.Context, in *opensearch
 func (f *fakeAPI) authorizedPrincipal(id string) *types.AuthorizedPrincipal {
 	p := f.store.Resource(vpcEndpointAccessType, id)
 	out := &types.AuthorizedPrincipal{Principal: aws.String(p["Principal"].(string)), PrincipalType: types.PrincipalType(p["PrincipalType"].(string))}
+	if f.rootARN && out.PrincipalType == types.PrincipalTypeAwsAccount {
+		out.Principal = aws.String("arn:aws:iam::" + aws.ToString(out.Principal) + ":root")
+	}
 	// AWS documents AWS_ACCOUNT and AWS_SERVICE, but other AWS clients report that it returns "AWS Account" for an
 	// account, so the fake does too. A service may come back the same way, which documentedTypes switches on.
 	if !f.documentedTypes {
@@ -681,9 +684,6 @@ func (f *fakeAPI) authorizedPrincipal(id string) *types.AuthorizedPrincipal {
 		case types.PrincipalTypeAwsService:
 			out.PrincipalType = "AWS Service"
 		}
-	}
-	if f.rootARN && out.PrincipalType == types.PrincipalTypeAwsAccount {
-		out.Principal = aws.String("arn:aws:iam::" + aws.ToString(out.Principal) + ":root")
 	}
 	if o, ok := p["ServiceOptions"].(map[string]any); ok {
 		out.ServiceOptions = &types.ServiceOptions{SupportedRegions: []string{}}
