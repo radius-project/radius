@@ -257,8 +257,8 @@ func (emptyAPI) GetCustomDomainAssociation(context.Context, *redshiftserverless.
 	return &redshiftserverless.GetCustomDomainAssociationOutput{}, nil
 }
 
-// lostUpdate is an API whose UpdateEndpointAccess applies the change and then answers ConflictException, as an SDK
-// retry of an update whose first answer was lost gets from an endpoint the first attempt left MODIFYING.
+// lostUpdate is an API whose UpdateEndpointAccess applies the change and then answers ConflictException, as a later
+// attempt of an update whose first answer was lost gets from an endpoint the first attempt left MODIFYING.
 type lostUpdate struct {
 	*fakeAPI
 }

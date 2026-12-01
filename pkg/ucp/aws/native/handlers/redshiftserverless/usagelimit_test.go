@@ -346,21 +346,26 @@ func Test_UsageLimit_CreateSentOnce(t *testing.T) {
 	require.Greater(t, transport.count, 2, "other calls keep the SDK's retries")
 }
 
-// lostThenThrottled answers the first request with 500, as AWS does when it may have applied a call but its answer is
-// lost, and every later one with 400 ThrottlingException, and counts the requests.
+// lostThenThrottled answers the first call that changes AWS with 500, as AWS does when it may have applied a call
+// but its answer is lost, and every later one with 400 ThrottlingException, and counts them. It answers a read with
+// read.
 type lostThenThrottled struct {
 	mu    sync.Mutex
 	count int
+	read  string
 }
 
 func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
-	l.mu.Lock()
-	l.count++
-	first := l.count == 1
-	l.mu.Unlock()
-	status, body := http.StatusBadRequest, `{"__type":"ThrottlingException","message":"slow down"}`
-	if first {
-		status, body = http.StatusInternalServerError, `{"__type":"InternalServerException","message":"lost"}`
+	status, body := http.StatusOK, l.read
+	if target := req.Header.Get("X-Amz-Target"); !strings.Contains(target, ".Get") {
+		l.mu.Lock()
+		l.count++
+		first := l.count == 1
+		l.mu.Unlock()
+		status, body = http.StatusBadRequest, `{"__type":"ThrottlingException","message":"slow down"}`
+		if first {
+			status, body = http.StatusInternalServerError, `{"__type":"InternalServerException","message":"lost"}`
+		}
 	}
 	return &http.Response{
 		StatusCode: status,
@@ -370,42 +375,76 @@ func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
-// Test_CreateSentOnce checks that the SDK sends an endpoint or association create once. A retry of a create whose
-// answer was lost could get a 4xx such as ThrottlingException, and UCP would remove the record of a create AWS may
-// have applied. Sent once, the create's outcome stays unknown and keeps its identifier.
-func Test_CreateSentOnce(t *testing.T) {
+// changed returns the update request that changes property of current to value.
+func changed(t *testing.T, identifier string, current map[string]any, property string, value any) native.UpdateRequest {
+	return native.UpdateRequest{
+		Region:     region,
+		Identifier: identifier,
+		Current:    current,
+		Desired:    with(current, map[string]any{property: value}),
+		Patch:      patchOf(t, "/"+property, value),
+	}
+}
+
+// Test_ChangesSentOnce checks that the SDK sends an endpoint or association create, and every update, once. A retry
+// of a call whose answer was lost could get a 4xx such as ThrottlingException, and UCP would remove the record of a
+// create AWS may have applied, or drop the values of an update AWS may have applied. Sent once, the outcome stays
+// unknown, and a create keeps its identifier.
+func Test_ChangesSentOnce(t *testing.T) {
+	endpointRead := `{"endpoint":{"endpointName":"reads","endpointStatus":"ACTIVE","workgroupName":"analytics",` +
+		`"vpcSecurityGroups":[{"vpcSecurityGroupId":"sg-1"},{"vpcSecurityGroupId":"sg-3"}]}}`
 	tests := []struct {
-		name   string
-		create func(client *redshiftserverless.Client) (string, error)
-		want   string
+		name string
+		read string
+		call func(client *redshiftserverless.Client) (string, error)
+		want string
 	}{
 		{
-			name: "endpoint",
-			create: func(client *redshiftserverless.Client) (string, error) {
+			name: "endpoint create",
+			call: func(client *redshiftserverless.Client) (string, error) {
 				return NewEndpointAccess(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: ownEndpoint})
 			},
 			want: "reads",
 		},
 		{
-			name: "custom domain association",
-			create: func(client *redshiftserverless.Client) (string, error) {
+			name: "custom domain association create",
+			call: func(client *redshiftserverless.Client) (string, error) {
 				return NewCustomDomainAssociation(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: domain})
 			},
 			want: domainID,
 		},
+		{
+			name: "usage limit update",
+			call: func(client *redshiftserverless.Client) (string, error) {
+				return "", NewUsageLimit(client).Update(t.Context(), changed(t, "limit-1", limit, "Amount", float64(99)))
+			},
+		},
+		{
+			name: "endpoint update",
+			read: endpointRead,
+			call: func(client *redshiftserverless.Client) (string, error) {
+				return "", NewEndpointAccess(client).Update(t.Context(), changed(t, "reads", ownEndpoint, "VpcSecurityGroupIds", []any{"sg-2"}))
+			},
+		},
+		{
+			name: "custom domain association update",
+			call: func(client *redshiftserverless.Client) (string, error) {
+				return "", NewCustomDomainAssociation(client).Update(t.Context(), changed(t, domainID, domain, "CustomDomainCertificateArn", strings.Replace(testCertificate, "1111", "2222", 1)))
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			transport := &lostThenThrottled{}
+			transport := &lostThenThrottled{read: tt.read}
 			client := redshiftserverless.New(redshiftserverless.Options{
 				Region:      region,
 				Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""),
 				HTTPClient:  transport,
 			})
-			identifier, err := tt.create(client)
+			identifier, err := tt.call(client)
 			require.Error(t, err)
 			var failure *native.Failure
-			require.False(t, errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected, "the create may have reached AWS: %v", err)
+			require.False(t, errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected, "the call may have reached AWS: %v", err)
 			require.Equal(t, tt.want, identifier)
 			require.Equal(t, 1, transport.count)
 		})

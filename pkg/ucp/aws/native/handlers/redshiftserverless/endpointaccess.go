@@ -260,10 +260,10 @@ func (h *EndpointAccess) Update(ctx context.Context, request native.UpdateReques
 	_, err = h.api.UpdateEndpointAccess(ctx, &redshiftserverless.UpdateEndpointAccessInput{
 		EndpointName:        aws.String(request.Identifier),
 		VpcSecurityGroupIds: groups,
-	}, inRegion(request.Region))
+	}, inRegion(request.Region), noRetry)
 	if awsapi.HasCode(err, conflict) {
-		// AWS changes only an ACTIVE endpoint. An SDK retry after a lost response finds the endpoint MODIFYING to
-		// the groups the first attempt sent, so the update reached AWS.
+		// AWS changes only an ACTIVE endpoint. After an earlier attempt whose response was lost, AWS may still have
+		// the endpoint MODIFYING to the groups that attempt sent, so the update reached AWS.
 		e, getErr := h.get(ctx, request.Region, request.Identifier)
 		if getErr != nil {
 			return unconfirmed(err, getErr)

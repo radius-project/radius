@@ -314,7 +314,7 @@ func (h *UsageLimit) Update(ctx context.Context, request native.UpdateRequest) e
 	if !send {
 		return nil
 	}
-	_, err := h.api.UpdateUsageLimit(ctx, input, inRegion(request.Region))
+	_, err := h.api.UpdateUsageLimit(ctx, input, inRegion(request.Region), noRetry)
 	return rejected("The usage limit's workgroup", awsapi.NotFound(err, notFound))
 }
 

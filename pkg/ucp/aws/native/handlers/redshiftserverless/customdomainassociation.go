@@ -196,10 +196,10 @@ func (h *CustomDomainAssociation) Update(ctx context.Context, request native.Upd
 		WorkgroupName:              aws.String(workgroup),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(certificate),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region), noRetry)
 	if awsapi.HasCode(err, conflict) {
-		// An SDK retry after a lost response may find the workgroup busy with the first attempt, so the update reached
-		// AWS when the association already has the certificate.
+		// After an earlier attempt whose response was lost, the workgroup may still be busy with it, so the update
+		// reached AWS when the association already has the certificate.
 		current, getErr := h.get(ctx, request.Region, request.Identifier)
 		if getErr != nil {
 			return unconfirmed(err, getErr)
