@@ -86,6 +86,17 @@ func memberKind(s string) (types.MemberType, bool) {
 	return kind, slices.Contains(kind.Values(), kind)
 }
 
+// supportedKinds are the member types the handler serves: the ones AWS documents ListFolderMembers returning. AWS
+// also takes DATASOURCE and TOPIC members, but nothing documents that ListFolderMembers lists them, so UCP couldn't
+// confirm such a membership.
+var supportedKinds = []types.MemberType{types.MemberTypeDashboard, types.MemberTypeAnalysis, types.MemberTypeDataset}
+
+// supportedKind returns the member type s names, or false when the handler doesn't serve it.
+func supportedKind(s string) (types.MemberType, bool) {
+	kind := types.MemberType(s)
+	return kind, slices.Contains(supportedKinds, kind)
+}
+
 // parseMembership returns the membership the properties name. ok is false when they don't name all of it.
 func parseMembership(properties map[string]any) (id membershipID, ok bool, err error) {
 	if id.account, err = accountID(folderMembershipType, properties); err != nil {
@@ -100,9 +111,13 @@ func parseMembership(properties map[string]any) (id membershipID, ok bool, err e
 	kind, err := stringProperty(folderMembershipType, properties, "MemberType", func(s string) bool {
 		_, known := memberKind(s)
 		return known
-	}, fmt.Sprintf("one of %v", types.MemberType("").Values()))
+	}, fmt.Sprintf("one of %v", supportedKinds))
 	if err != nil {
 		return membershipID{}, false, err
+	}
+	if _, supported := supportedKind(kind); kind != "" && !supported {
+		return membershipID{}, false, invalid(folderMembershipType, "MemberType %s isn't supported yet: AWS documents ListFolderMembers, "+
+			"which Radius reads a folder's members with, only for %v", kind, supportedKinds)
 	}
 	id.kind = types.MemberType(kind)
 	return id, id.account != "" && id.folder != "" && id.kind != "" && id.member != "", nil
@@ -112,7 +127,7 @@ func parseMembership(properties map[string]any) (id membershipID, ok bool, err e
 func parseMembershipID(identifier string) (membershipID, error) {
 	parts := strings.Split(identifier, "|")
 	if len(parts) == 4 {
-		kind, known := memberKind(parts[2])
+		kind, known := supportedKind(parts[2])
 		id := membershipID{account: parts[0], folder: parts[1], kind: kind, member: parts[3]}
 		if known && accountPattern.MatchString(id.account) && validID(id.folder, maxIDLength) && validID(id.member, maxIDLength) {
 			return id, nil

@@ -202,11 +202,11 @@ func Test_FolderMembership_Pages(t *testing.T) {
 		{"MemberType": "ANALYSIS", "MemberId": "analysis-1"},
 		{"MemberType": "DASHBOARD", "MemberId": "dash-2"},
 		{"MemberType": "DATASET", "MemberId": "dataset-1"},
-		{"MemberType": "TOPIC", "MemberId": "topic-1"},
+		{"MemberType": "DATASET", "MemberId": "dash-1"},
 	} {
 		addTo(t, h, with(membershipTemplate(), member))
 	}
-	_, err := h.Read(t.Context(), region, account+"|sales|TOPIC|topic-1")
+	_, err := h.Read(t.Context(), region, account+"|sales|DATASET|dash-1")
 	require.NoError(t, err)
 
 	missing := with(membershipTemplate(), map[string]any{"FolderId": "missing"})
@@ -275,9 +275,9 @@ func Test_FolderMembership_Errors(t *testing.T) {
 func Test_FolderMembership_Request(t *testing.T) {
 	api := &membershipInputs{fakeAPI: newFakeAPI(awsfake.NewCloudControl())}
 	h := NewFolderMembership(api)
-	id := addTo(t, h, with(membershipTemplate(), map[string]any{"MemberType": "TOPIC", "MemberId": "topic-1"}))
+	id := addTo(t, h, with(membershipTemplate(), map[string]any{"MemberType": "ANALYSIS", "MemberId": "analysis-1"}))
 	require.NoError(t, h.Delete(t.Context(), region, id))
-	want := struct{ account, folder, kind, member string }{account, "sales", "TOPIC", "topic-1"}
+	want := struct{ account, folder, kind, member string }{account, "sales", "ANALYSIS", "analysis-1"}
 	require.Equal(t, want, api.created)
 	require.Equal(t, want, api.deleted)
 	require.NotEmpty(t, api.pageSizes)
@@ -322,4 +322,24 @@ func Test_FolderMembership_CreateKeepsIdentifier(t *testing.T) {
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
 	requireRejected(t, err)
 	require.Empty(t, id)
+}
+
+// Test_FolderMembership_UnsupportedTypes checks that data sources and topics get a 400 that says they aren't supported
+// yet, before any AWS call: AWS documents ListFolderMembers only for dashboards, analyses, and datasets, so UCP can't
+// confirm such a membership.
+func Test_FolderMembership_UnsupportedTypes(t *testing.T) {
+	h, api := newMembershipHandler()
+	for _, kind := range []string{"DATASOURCE", "TOPIC"} {
+		properties := with(membershipTemplate(), map[string]any{"MemberType": kind})
+		_, err := h.Identifier(properties)
+		requireRejected(t, err)
+		require.ErrorContains(t, err, "isn't supported yet")
+		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+		require.ErrorContains(t, err, "isn't supported yet")
+		identifier := account + "|sales|" + kind + "|x"
+		_, err = h.Read(t.Context(), region, identifier)
+		requireRejected(t, err)
+		requireRejected(t, h.Delete(t.Context(), region, identifier))
+	}
+	require.Empty(t, api.calls)
 }

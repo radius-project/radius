@@ -83,6 +83,8 @@ func runMembershipSuite(t *testing.T, configure func(*fakeAPI)) {
 		CreateOnlyChange: with(properties, map[string]any{"MemberId": "dash-2"}),
 		Invalid: []map[string]any{
 			with(properties, map[string]any{"MemberType": "REPORT"}),
+			with(properties, map[string]any{"MemberType": "DATASOURCE", "MemberId": "source-1"}),
+			with(properties, map[string]any{"MemberType": "TOPIC", "MemberId": "topic-1"}),
 			with(properties, map[string]any{"FolderId": "sales folder"}),
 			with(properties, map[string]any{"AwsAccountId": "1234"}),
 			with(properties, map[string]any{"MemberId": 7}),

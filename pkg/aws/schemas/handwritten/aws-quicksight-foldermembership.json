@@ -18,8 +18,8 @@
     },
     "MemberType": {
       "type": "string",
-      "description": "The type of the asset.",
-      "enum": ["DASHBOARD", "ANALYSIS", "DATASET", "DATASOURCE", "TOPIC"]
+      "description": "The type of the asset. DATASOURCE and TOPIC aren't supported yet, because AWS documents ListFolderMembers only for dashboards, analyses, and datasets.",
+      "enum": ["DASHBOARD", "ANALYSIS", "DATASET"]
     },
     "MemberId": {
       "type": "string",
