@@ -1736,6 +1736,13 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 			},
 			newCertManagerDynamicClient: pinnedDynamic(t),
 			newCertManagerStorageClient: pinnedStorage(t),
+			newRotationStore: func(kubeContext, namespace string) (*rotationStore, error) {
+				require.Equal(t, "prod west", kubeContext)
+				// The release is namespaced, so uninstall reaches Helm only when the namespace exists.
+				store := bootstrapStoreFixture(t)
+				_, err := store.kube.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, metav1.CreateOptions{})
+				return store, err
+			},
 		}
 		require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "", ownedCertManager(1)))
 	})

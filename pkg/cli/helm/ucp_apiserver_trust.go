@@ -195,11 +195,11 @@ func (i *Impl) deleteUCPAPIServerTrust(ctx context.Context, kubeContext, radiusN
 	return i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace)
 }
 
-// keepReferencedUCPSecret reports whether rad must keep Secret secretName because the pod template of the live ucp
-// Deployment references it, as ucpReferencesSecret decides, and then warns that rad kept it. A replacement UCP pod
-// could not start without that Secret, so every path that deletes a Secret rad owns checks it first.
+// keepReferencedUCPSecret reports whether rad must keep Secret secretName because the pod template of a live workload
+// references it, as workloadsReferenceSecret decides, and then warns that rad kept it. A replacement pod could not
+// start without that Secret, so every path that deletes a Secret rad owns checks it first.
 func (i *Impl) keepReferencedUCPSecret(ctx context.Context, kubeClient kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
-	referenced, err := ucpReferencesSecret(ctx, kubeClient, radiusNamespace, secretName)
+	referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, secretName)
 	if err != nil || !referenced {
 		return false, err
 	}
@@ -208,12 +208,12 @@ func (i *Impl) keepReferencedUCPSecret(ctx context.Context, kubeClient kubernete
 }
 
 func (i *Impl) warnReferencedUCPSecret(radiusNamespace, secretName string) {
-	i.logInfo("Warning: rad did not delete Secret %s/%s, which the pod template of Deployment %s/ucp still references. Run the command again to delete it once nothing references it",
+	i.logInfo("Warning: rad did not delete Secret %s/%s, which the pod template of a Deployment, StatefulSet or DaemonSet in %s still references. Run the command again to delete it once nothing references it",
 		radiusNamespace, secretName, radiusNamespace)
 }
 
 // deleteOwnedUCPAPIServerTrust deletes the trust Secret if rad owns it, as ownsUCPAPIServerTrust decides, pinned to
-// the uid and resourceVersion rad read. It keeps a Secret that rad does not own, that the live UCP pod template
+// the uid and resourceVersion rad read. It keeps a Secret that rad does not own, that a live workload pod template
 // references, or that changed or was recreated after rad read it, and warns about it.
 func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, radiusNamespace string) error {
 	ctx = withUCPMutationGuard(ctx, i.ucpMutationGuard)
@@ -676,19 +676,41 @@ func ucpAPIServerTrustSource(radiusNamespace string) string {
 	return radiusNamespace + "/" + ucpAPIServerTrustSecretName
 }
 
-func ucpReferencesSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
-	deployment, err := client.AppsV1().Deployments(radiusNamespace).Get(ctx, "ucp", metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
+// workloadsReferenceSecret reports whether the pod template of a live Deployment, StatefulSet or DaemonSet in
+// radiusNamespace references secretName. A pod can only use a Secret of its own namespace, and authorization on mounts
+// receiver Secrets into several Radius workloads besides ucp, so rad checks every workload there.
+func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
+	deployments, err := client.AppsV1().Deployments(radiusNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return false, fmt.Errorf("failed to read Deployment %s/ucp: %w", radiusNamespace, err)
+		return false, fmt.Errorf("failed to list Deployments in %s: %w", radiusNamespace, err)
 	}
-	return deployment.DeletionTimestamp == nil && podTemplateReferencesSecret(deployment, secretName), nil
+	for _, workload := range deployments.Items {
+		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
+			return true, nil
+		}
+	}
+	statefulSets, err := client.AppsV1().StatefulSets(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list StatefulSets in %s: %w", radiusNamespace, err)
+	}
+	for _, workload := range statefulSets.Items {
+		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
+			return true, nil
+		}
+	}
+	daemonSets, err := client.AppsV1().DaemonSets(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list DaemonSets in %s: %w", radiusNamespace, err)
+	}
+	for _, workload := range daemonSets.Items {
+		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-func podTemplateReferencesSecret(deployment *appsv1.Deployment, secretName string) bool {
-	spec := deployment.Spec.Template.Spec
+func podSpecReferencesSecret(spec *corev1.PodSpec, secretName string) bool {
 	for _, pull := range spec.ImagePullSecrets {
 		if pull.Name == secretName {
 			return true

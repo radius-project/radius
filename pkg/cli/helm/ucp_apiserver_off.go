@@ -96,8 +96,8 @@ const (
 	// ucpOffSecretUnchecked: cert-manager issued the Secret for the release, but rad may not read the cert-manager
 	// Issuer or Certificate that would show whether authorization on still uses it, so it keeps it.
 	ucpOffSecretUnchecked
-	// ucpOffSecretReferenced: the Secret would be a leftover, but the live UCP pod template references it, so rad keeps
-	// it and warns.
+	// ucpOffSecretReferenced: the Secret would be a leftover, but a live workload pod template references it, so rad
+	// keeps it and warns.
 	ucpOffSecretReferenced
 	// ucpOffSecretUnmarked: the Secret would be a leftover, but cert-manager's certificate-name annotation names only
 	// its producer, and neither this release's markers nor its Helm metadata show that the release owns it. rad keeps it
@@ -386,17 +386,17 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 		return found, nil
 	}
 	if !ownsUCPOffSecret(secret, leftover) {
-		// rad keeps a Secret it does not own either way, and warns only when the live UCP pod template does not use it.
-		referenced, err := ucpReferencesSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
+		// rad keeps a Secret it does not own either way, and warns only when no live workload pod template uses it.
+		referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
 		if err == nil && !referenced {
 			found.state = ucpOffSecretForeign
 		}
 		return found, err
 	}
 	// unchecked keeps a Secret whose cert-manager objects rad may not read. The warning for it names what rad could
-	// not read, so a Secret that the live UCP pod template references is ucpOffSecretReferenced instead.
+	// not read, so a Secret that a live workload references is ucpOffSecretReferenced instead.
 	unchecked := func(unreadable string) (ucpOffLeftoverFound, error) {
-		referenced, err := ucpReferencesSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
+		referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
 		if err != nil {
 			return found, err
 		}
@@ -451,9 +451,9 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 			return found, err
 		}
 	}
-	// A Secret that the live UCP pod template still references, in a volume, a container environment or as an image
+	// A Secret that a live workload pod template still references, in a volume, a container environment or as an image
 	// pull Secret, stays: a replacement pod could not start without it.
-	referenced, err := ucpReferencesSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
+	referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
 	if err != nil {
 		return found, err
 	}

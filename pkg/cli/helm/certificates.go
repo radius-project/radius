@@ -598,10 +598,17 @@ func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options ClusterO
 	if err != nil {
 		return nil, nil, err
 	}
-	if target.Mode != "selfSigned" {
-		if target.steady, err = checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
-			return nil, nil, err
+	if target.mode == authz.ModeOff {
+		if target.Mode != "selfSigned" {
+			if _, err := checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
+				return nil, nil, err
+			}
 		}
+		return target, plan, nil
+	}
+	// Apply the transition policy of the upgrade, without the writes it makes for a target with authorization off.
+	if err := i.checkCertificateTransition(ctx, options, kubeContext, history, target); err != nil {
+		return nil, nil, err
 	}
 	return target, plan, nil
 }

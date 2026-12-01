@@ -42,7 +42,9 @@ func TestRotationLifecycleGuards(t *testing.T) {
 	}{
 		{"install", func(ctx context.Context) error { return impl.InstallRadius(ctx, options, "test-context") }},
 		{"upgrade", func(ctx context.Context) error { return impl.UpgradeRadius(ctx, options, "test-context") }},
-		{"uninstall", func(ctx context.Context) error { return impl.UninstallRadius(ctx, options, "", CertManagerRelease{}) }},
+		{"uninstall", func(ctx context.Context) error {
+			return impl.UninstallRadius(ctx, options, "test-context", CertManagerRelease{})
+		}},
 		{"rollback", func(ctx context.Context) error { return impl.RollbackRadius(ctx, "") }},
 		{"revision rollback", func(ctx context.Context) error { return impl.RollbackRadiusToRevision(ctx, "", 1) }},
 		{"preflight", func(ctx context.Context) error { return impl.CheckRadiusCertificates(ctx, options, "") }},

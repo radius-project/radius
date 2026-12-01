@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/output"
 	corerpv20231001 "github.com/radius-project/radius/pkg/corerp/api/v20231001preview"
 	"github.com/spf13/cobra"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -62,6 +63,7 @@ type cleanupPlan struct {
 	CertManager         helm.CertManagerRelease
 	Environments        []environmentCleanup
 	Namespaces          []string
+	NamespaceUIDs       map[string]types.UID
 	ProtectedNamespaces []string
 	CRDs                []string
 	APIServices         []string
@@ -154,6 +156,13 @@ func (r *Runner) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.Purge {
+		// Pin the namespaces the user confirms, so the purge never deletes a namespace that replaced one of them.
+		plan.NamespaceUIDs, err = r.Kubernetes.NamespaceUIDs(ctx, r.KubeContext, plan.Namespaces)
+		if err != nil {
+			return err
+		}
+	}
 
 	r.describeCleanupPlan(plan)
 	confirmed, err := r.confirm("Continue uninstalling Radius?")
@@ -165,9 +174,16 @@ func (r *Runner) Run(ctx context.Context) error {
 		return nil
 	}
 
+	options := helm.NewDefaultClusterOptions()
+	options.Purge = r.Purge
 	if r.Purge {
 		// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
 		if _, err := r.checkCertManagerUninstall(plan.CertManager); err != nil {
+			return err
+		}
+		// A certificate lifecycle can also start during the prompt. Run the read-only guards of UninstallRadius
+		// before deleting environments, which UninstallRadius cannot restore when it refuses.
+		if err := r.Helm.CheckRadiusUninstall(ctx, options, r.KubeContext, plan.CertManager); err != nil {
 			return err
 		}
 		if plan.EnvDiscoveryFailed {
@@ -178,8 +194,6 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	options := helm.NewDefaultClusterOptions()
-	options.Purge = r.Purge
 	// UninstallRadius removes only the cert-manager release the user confirmed.
 	err = r.Helm.UninstallRadius(ctx, options, r.KubeContext, plan.CertManager)
 	if err != nil {
@@ -253,9 +267,10 @@ func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
 	r.Output.LogInfo("Waiting for resource deletions to finish...")
 
 	return r.Kubernetes.PerformRadiusCleanup(ctx, r.KubeContext, kubernetes.CleanupPlan{
-		Namespaces:  plan.Namespaces,
-		APIServices: plan.APIServices,
-		CRDs:        plan.CRDs,
+		Namespaces:    plan.Namespaces,
+		NamespaceUIDs: plan.NamespaceUIDs,
+		APIServices:   plan.APIServices,
+		CRDs:          plan.CRDs,
 	})
 }
 

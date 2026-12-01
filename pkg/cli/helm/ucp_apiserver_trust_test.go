@@ -560,6 +560,39 @@ func Test_deleteUCPAPIServerTrust_KeepsReferencedSecret(t *testing.T) {
 	}
 }
 
+// Radius workloads other than ucp mount receiver Secrets that rad cleans up, so rad keeps a Secret that any live
+// Deployment, StatefulSet or DaemonSet in the namespace references.
+func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
+	const secretName = "applications-rp-spiffe"
+	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "svid", VolumeSource: corev1.VolumeSource{
+		Secret: &corev1.SecretVolumeSource{SecretName: secretName},
+	}}}}}
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: RadiusSystemNamespace}
+	}
+	deleting := meta("applications-rp")
+	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	tests := []struct {
+		name       string
+		workload   runtime.Object
+		referenced bool
+	}{
+		{name: "Deployment", workload: &appsv1.Deployment{ObjectMeta: meta("applications-rp"), Spec: appsv1.DeploymentSpec{Template: template}}, referenced: true},
+		{name: "StatefulSet", workload: &appsv1.StatefulSet{ObjectMeta: meta("applications-rp"), Spec: appsv1.StatefulSetSpec{Template: template}}, referenced: true},
+		{name: "DaemonSet", workload: &appsv1.DaemonSet{ObjectMeta: meta("applications-rp"), Spec: appsv1.DaemonSetSpec{Template: template}}, referenced: true},
+		{name: "deleting Deployment", workload: &appsv1.Deployment{ObjectMeta: deleting, Spec: appsv1.DeploymentSpec{Template: template}}},
+		{name: "other namespace", workload: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "applications-rp", Namespace: "other"}, Spec: appsv1.DeploymentSpec{Template: template}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), tt.workload)
+			referenced, err := workloadsReferenceSecret(t.Context(), kubeClient, RadiusSystemNamespace, secretName)
+			require.NoError(t, err)
+			require.Equal(t, tt.referenced, referenced)
+		})
+	}
+}
+
 // At the end of the upgrade overlap rad still points the APIService at radius-apiserver-ca when UCP references the
 // trust Secret, and deletes the Secret on a later run once nothing does.
 func Test_reconcileUCPAPIServerTrust_KeepsReferencedTrustSecret(t *testing.T) {

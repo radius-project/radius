@@ -1236,6 +1236,12 @@ func (i *Impl) checkBeforeCertificateDependencies(ctx context.Context, options C
 	if target.mode == authz.ModeOff {
 		return i.clearAggregationInjection(ctx, kubeContext, options.Radius.Namespace, options.Radius.ReleaseName)
 	}
+	return i.checkCertificateTransition(ctx, options, kubeContext, history, target)
+}
+
+// checkCertificateTransition is the read-only certificate transition policy for a target with authorization on, which
+// both the upgrade and its standalone preflight apply to the same history.
+func (i *Impl) checkCertificateTransition(ctx context.Context, options ClusterOptions, kubeContext string, history []*releasev1.Release, target *certificateTarget) error {
 	if target.Mode != "selfSigned" {
 		// checkSteadyBYOTarget checks the live APIService and rendered trust against the steady revision.
 		steady, err := checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace)

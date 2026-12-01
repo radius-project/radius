@@ -254,6 +254,10 @@ type Interface interface {
 	// InstallRadius installs Radius on the cluster, based on the specified Kubernetes context.
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
+	// CheckRadiusUninstall runs the read-only guards that UninstallRadius runs before it changes the cluster. Callers
+	// run it after confirmation and before any destructive step of their own, such as deleting environments.
+	// confirmed is the cert-manager release that the user confirmed, as for UninstallRadius.
+	CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) error
 	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
 	// certManager is the rad-owned cert-manager release that the user confirmed, as returned by
 	// CertManagerInstalledByRad; the zero value keeps cert-manager. UninstallRadius refuses to remove any other
@@ -576,24 +580,14 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	if err != nil {
 		return err
 	}
-	certManager, err := i.certManagerUninstallCandidate(ctx, clusterOptions.CertManager.ChartOptions, kubeContext)
+	certManager, err := i.checkRadiusUninstall(ctx, clusterOptions, kubeContext, confirmed)
 	if err != nil {
 		return err
 	}
-	// The release can change while the user confirms the uninstall. Remove only the revision the user confirmed, and
-	// refuse before changing the cluster if it changed.
-	if certManager.Revision > 0 {
-		switch {
-		case confirmed.Revision <= 0:
-			i.logInfo("Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, %s.%s",
-				retryRadCommand(kubeContext), UnnamedContextGuidance(kubeContext))
-			certManager = CertManagerRelease{}
-		case certManager != confirmed:
-			return certManagerRevisionChangedError(clusterOptions.CertManager.ChartOptions, kubeContext, confirmed, certManager)
-		}
-	}
-	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "uninstall", nil); err != nil {
-		return err
+	if certManager.Revision > 0 && confirmed.Revision <= 0 {
+		i.logInfo("Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, %s.%s",
+			retryRadCommand(kubeContext), UnnamedContextGuidance(kubeContext))
+		certManager = CertManagerRelease{}
 	}
 	// Helm's uninstall does not take ctx, so stop here if the caller canceled.
 	if err := ctx.Err(); err != nil {
@@ -618,6 +612,36 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 		}
 	}
 	return nil
+}
+
+// CheckRadiusUninstall runs the read-only guards of UninstallRadius without changing the cluster.
+// confirmed is the cert-manager release that the user confirmed, as for UninstallRadius.
+func (i *Impl) CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
+	_, err = i.checkRadiusUninstall(ctx, clusterOptions, kubeContext, confirmed)
+	return err
+}
+
+// checkRadiusUninstall is the shared read-only uninstall preflight. It rejects a pending rad-owned cert-manager
+// release, a rad-owned release that is no longer the confirmed release, and any unfinished certificate bootstrap or
+// CA rotation, and returns the rad-owned cert-manager release, if any. kubeContext must already be resolved.
+func (i *Impl) checkRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) (CertManagerRelease, error) {
+	certManager, err := i.certManagerUninstallCandidate(ctx, clusterOptions.CertManager.ChartOptions, kubeContext)
+	if err != nil {
+		return CertManagerRelease{}, err
+	}
+	// The release can change while the user confirms the uninstall. Refuse before changing the cluster if the
+	// confirmed release changed.
+	if certManager.Revision > 0 && confirmed.Revision > 0 && certManager != confirmed {
+		return CertManagerRelease{}, certManagerRevisionChangedError(clusterOptions.CertManager.ChartOptions, kubeContext, confirmed, certManager)
+	}
+	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "uninstall", nil); err != nil {
+		return CertManagerRelease{}, err
+	}
+	return certManager, nil
 }
 
 // RadiusRemovedError reports a failed conditional delete after release removal

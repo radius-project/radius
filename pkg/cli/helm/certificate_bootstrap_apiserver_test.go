@@ -193,6 +193,14 @@ func TestBootstrapNativeInstallPublishesBeforeServingVerification(t *testing.T) 
 	installed, err := impl.CheckRadiusInstall("test")
 	require.NoError(t, err)
 	require.True(t, installed.RadiusBootstrapPending)
+	// The uninstall preflight refuses an unfinished bootstrap without writing, so rad uninstall --purge stops before it
+	// deletes environments.
+	pendingJournal, _, err := readInitialCertificateJournal(ctx, s)
+	require.NoError(t, err)
+	require.ErrorContains(t, impl.CheckRadiusUninstall(ctx, options, "test", CertManagerRelease{}), "finish the initial certificate installation")
+	checkedJournal, _, err := readInitialCertificateJournal(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, pendingJournal.ResourceVersion, checkedJournal.ResourceVersion)
 	options.RadiusInstalled, options.Radius.Reinstall, options.RadiusReleaseValues = true, false, recorded.Config
 	require.ErrorContains(t, impl.InstallRadius(ctx, options, "test"), "--reinstall")
 	options.Radius.Reinstall = true

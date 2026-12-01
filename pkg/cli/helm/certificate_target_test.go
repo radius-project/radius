@@ -148,9 +148,12 @@ spec:
 	mock := NewMockHelmClient(gomock.NewController(t))
 	mock.EXPECT().LoadChart("chart").Return(c, nil)
 	opts.RadiusReleaseChart = c
-	expectRadiusBaseline(t, mock, opts)
-	impl := &Impl{Helm: mock, newRotationStore: emptyRotationTestStore, contourCluster: &fakeContourCluster{}}
-	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected-context"), "external TLS provider cannot project")
+	// A preflight from Off refuses before the render, as the upgrade does, so start from authorization on.
+	preflightOpts := opts
+	preflightOpts.RadiusReleaseValues = authzOnValues
+	expectRadiusBaseline(t, mock, preflightOpts)
+	impl := newStageCluster(t, nil, true).impl(mock)
+	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), preflightOpts, "selected-context"), "external TLS provider cannot project")
 	for _, action := range []string{"upgrade", "reinstall"} {
 		t.Run(action, func(t *testing.T) {
 			opts := opts
@@ -206,15 +209,38 @@ func TestExternalProviderOperatorTargetClusterSecret(t *testing.T) {
 	opts.Radius.ChartPath = "chart"
 	opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external",
 		"global.targetCluster.enabled=true", "global.targetCluster.secretName=platform-spiffe"}
+	opts.RadiusReleaseValues = authzOnValues
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, client, opts)
 	// UpgradeRadius still requires cert-manager for an external provider, so preflight checks it read-only.
 	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound)
-	kube, ext := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, CertManagerChartDefaultVersion, "")}).clients()
-	impl := &Impl{Helm: client, newRotationStore: emptyRotationTestStore, contourCluster: &fakeContourCluster{},
-		newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil }}
+	impl := newStageCluster(t, nil, true).impl(client)
 	require.NoError(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"))
+}
+
+// The preflight applies the upgrade's transition policy: rad refuses a selfSigned Off to Enforce upgrade before any
+// write, so its preflight must refuse it too, without writing anything.
+func TestSelfSignedOffToEnforcePreflightMatchesUpgrade(t *testing.T) {
+	c := certificateTestChart(t)
+	opts := NewDefaultClusterOptions()
+	opts.Radius.ChartPath = "chart"
+	opts.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().LoadChart("chart").Return(c, nil)
+	expectRadiusBaseline(t, client, opts)
+	cluster := newStageCluster(t, nil, true)
+	impl := cluster.impl(client)
+	require.ErrorIs(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	require.Empty(t, cluster.clusterWrites())
+
+	opts.Contour.Disabled, opts.RadiusInstalled = true, true
+	upgradeClient := NewMockHelmClient(gomock.NewController(t))
+	upgradeClient.EXPECT().LoadChart("chart").Return(c, nil)
+	expectRadiusBaseline(t, upgradeClient, opts)
+	upgradeCluster := newStageCluster(t, nil, true)
+	require.ErrorIs(t, upgradeCluster.impl(upgradeClient).UpgradeRadius(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	require.Empty(t, upgradeCluster.clusterWrites())
 }
 
 func TestExternalProviderReservedReceiver(t *testing.T) {
@@ -240,10 +266,11 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath = "chart"
 			opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external"}
+			opts.RadiusReleaseValues = authzOnValues
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(c, nil)
 			expectRadiusBaseline(t, client, opts)
-			impl := &Impl{Helm: client, newRotationStore: emptyRotationTestStore, contourCluster: &fakeContourCluster{}}
+			impl := newStageCluster(t, nil, true).impl(client)
 			if tc.want != "" {
 				require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), tc.want)
 				return
