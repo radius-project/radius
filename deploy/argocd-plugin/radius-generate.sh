@@ -86,29 +86,14 @@ ensure_bicepconfig() {
     fi
 }
 
-# resolve_parameters_file determines the parameters file for a given .bicep file:
-# 1. Explicit parametersFile plugin parameter (must exist if specified)
-# 2. <dir>/<stem>.parameters.json (if present)
-# 3. <dir>/<stem>.bicepparam (if present)
+# resolve_parameters_file auto-detects the parameters file alongside a given .bicep file:
+# 1. <dir>/<stem>.parameters.json (if present)
+# 2. <dir>/<stem>.bicepparam (if present)
 resolve_parameters_file() {
     local bicep_file="$1"
-    local explicit_param_file="$2"
     local dir stem
     dir="$(dirname "${bicep_file}")"
     stem="$(basename "${bicep_file}" .bicep)"
-
-    if [[ -n "${explicit_param_file}" ]]; then
-        if [[ -f "${explicit_param_file}" ]]; then
-            printf '%s' "${explicit_param_file}"
-            return 0
-        fi
-        if [[ "${dir}" != "." && -f "${dir}/${explicit_param_file}" ]]; then
-            printf '%s' "${dir}/${explicit_param_file}"
-            return 0
-        fi
-        echo "Error: specified parametersFile '${explicit_param_file}' not found" >&2
-        return 1
-    fi
 
     local json_candidate="${dir}/${stem}.parameters.json"
     local bicepparam_candidate="${dir}/${stem}.bicepparam"
@@ -157,9 +142,8 @@ main() {
         exit 1
     fi
 
-    local resource_group parameters_file bicep_files_raw
+    local resource_group bicep_files_raw
     resource_group="$(get_param "default" PARAM_RESOURCEGROUP ARGOCD_ENV_PARAM_RESOURCEGROUP ARGOCD_ENV_RESOURCE_GROUP ARGOCD_ENV_RESOURCEGROUP)"
-    parameters_file="$(get_param "" PARAM_PARAMETERSFILE ARGOCD_ENV_PARAM_PARAMETERSFILE ARGOCD_ENV_PARAMETERS_FILE ARGOCD_ENV_PARAMETERSFILE)"
     bicep_files_raw="$(get_param "" PARAM_BICEPFILES ARGOCD_ENV_PARAM_BICEPFILES ARGOCD_ENV_BICEP_FILES ARGOCD_ENV_BICEPFILES)"
 
     local app_name="${ARGOCD_APP_NAME:-}"
@@ -214,7 +198,7 @@ main() {
     local bicep_file param_file manifest
     for bicep_file in "${bicep_files[@]}"; do
         ensure_bicepconfig "${bicep_file}"
-        param_file="$(resolve_parameters_file "${bicep_file}" "${parameters_file}")"
+        param_file="$(resolve_parameters_file "${bicep_file}")"
 
         local -a cmd_args=(
             bicep generate-kubernetes-manifest "${bicep_file}"

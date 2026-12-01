@@ -197,11 +197,11 @@ test_static_manifests() {
     grep -Fq 'name: radius-bicep' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-bicep name"
     grep -Fq 'fileName: "*.bicep"' "${PLUGIN_YAML}" || fail "plugin.yaml missing *.bicep discover rule"
     grep -Fq -- '- radius-generate.sh' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-generate.sh command"
-    for param in resourceGroup parametersFile bicepFiles; do
+    for param in resourceGroup bicepFiles; do
         grep -Fq "name: ${param}" "${PLUGIN_YAML}" || fail "plugin.yaml missing parameter ${param}"
     done
-    if grep -Eq 'azureScope|awsScope' "${PLUGIN_YAML}"; then
-        fail "plugin.yaml must not expose azureScope or awsScope"
+    if grep -Eq 'name: (parametersFile|azureScope|awsScope)' "${PLUGIN_YAML}"; then
+        fail "plugin.yaml must only expose resourceGroup and bicepFiles"
     fi
 
     grep -Fq 'USER 999' "${DOCKERFILE}" || fail "Dockerfile must run as non-root uid 999"
@@ -275,7 +275,7 @@ EXPECTED
 }
 
 # ---------------------------------------------------------------------------
-# Test 3: Parameter file auto-detection (.parameters.json, .bicepparam) and explicit override
+# Test 3: Parameter file auto-detection (.parameters.json and .bicepparam)
 # ---------------------------------------------------------------------------
 test_parameter_matching() {
     local workdir="${TEST_ROOT}/params"
@@ -304,19 +304,7 @@ test_parameter_matching() {
                 "${GENERATE_SCRIPT}"
     )"
     assert_contains "${out_json}" "fromFile: service.parameters.json" "auto-detected .parameters.json precedence"
-
-    # Explicit parametersFile overrides auto-detection.
-    printf '{}\n' >"${workdir}/staging.parameters.json"
-    local out_explicit
-    out_explicit="$(
-        cd "${workdir}" &&
-            env -i PATH="${PATH}" \
-                RAD_BIN="${MOCK_RAD}" \
-                PARAM_PARAMETERSFILE="staging.parameters.json" \
-                "${GENERATE_SCRIPT}"
-    )"
-    assert_contains "${out_explicit}" "fromFile: staging.parameters.json" "explicit parametersFile"
-    pass "parameter file resolution (.bicepparam, .parameters.json, explicit parametersFile)"
+    pass "parameter file auto-detection (.bicepparam and .parameters.json)"
 }
 
 # ---------------------------------------------------------------------------
@@ -463,18 +451,11 @@ test_error_handling() {
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5c)"
     assert_contains "$(cat "${stderr_file}")" "bicep file 'missing.bicep' listed in bicepFiles does not exist" "error message for missing bicepFiles entry"
 
-    # 5d. Non-existent explicit parametersFile
-    if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="a.bicep" PARAM_PARAMETERSFILE="nonexistent.bicepparam" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
-        fail "expected failure when explicit parametersFile does not exist"
-    fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5d)"
-    assert_contains "$(cat "${stderr_file}")" "specified parametersFile 'nonexistent.bicepparam' not found" "error message for missing parametersFile"
-
-    # 5e. Missing rad binary
+    # 5d. Missing rad binary
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="/nonexistent/rad" PARAM_BICEPFILES="a.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when rad binary is missing"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5e)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5d)"
     assert_contains "$(cat "${stderr_file}")" "binary not found in PATH" "error message for missing rad binary"
 
     pass "error handling and clean stdout on failure"

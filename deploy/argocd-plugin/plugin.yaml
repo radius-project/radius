@@ -17,11 +17,15 @@
 # Radius Bicep Argo CD Config Management Plugin (radius-bicep)
 #
 # Usage in an Argo CD Application:
+# - Parameter files (convention): for each <stem>.bicep file, the plugin
+#   automatically detects <stem>.parameters.json or <stem>.bicepparam in the
+#   same directory (for example, app.bicepparam or app.parameters.json alongside
+#   app.bicep). If both exist, <stem>.parameters.json takes precedence.
 # - Single .bicep file: auto-discovered when spec.source.path contains one .bicep
-#   file (no spec.source.plugin block needed). Any matching <stem>.parameters.json
-#   or <stem>.bicepparam alongside <stem>.bicep is picked up automatically.
-# - Multiple .bicep files or custom options: configure spec.source.plugin on the
-#   Argo CD Application, for example:
+#   file (no spec.source.plugin block needed when deploying to the "default"
+#   Radius resource group).
+# - Multiple .bicep files or custom resource group: configure spec.source.plugin
+#   on the Argo CD Application, for example:
 #
 #   spec:
 #     source:
@@ -35,8 +39,6 @@
 #             string: my-rg
 #           - name: bicepFiles
 #             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
-#           - name: parametersFile
-#             string: app.prod.bicepparam
 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
@@ -57,13 +59,6 @@ spec:
       - name: resourceGroup
         title: Radius Resource Group
         tooltip: Target Radius resource group name (defaults to "default")
-        required: false
-        itemType: string
-      # Explicit .bicepparam or .parameters.json file path (relative to spec.source.path).
-      # Optional when <stem>.parameters.json or <stem>.bicepparam sits alongside <stem>.bicep.
-      - name: parametersFile
-        title: Bicep Parameters File
-        tooltip: Relative path to a .parameters.json or .bicepparam file (auto-detected if <stem>.parameters.json or <stem>.bicepparam exists)
         required: false
         itemType: string
       # Required when spec.source.path contains more than one .bicep file.
