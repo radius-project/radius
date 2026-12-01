@@ -192,6 +192,11 @@ func (i *Impl) stageInstalledUCPAPIServerCA(ctx context.Context, options Cluster
 	if err != nil {
 		return err
 	}
+	values := resolveEffectiveChartValues(chartDefaults, storedValues, userValues)
+	return i.stageCertificateTarget(ctx, options, kubeContext, helmConf, values, mode, upgrade, render)
+}
+
+func (i *Impl) stageCertificateTarget(ctx context.Context, options ClusterOptions, kubeContext string, helmConf *helm.Configuration, values map[string]any, mode authz.Mode, upgrade bool, render renderRadiusManifest) error {
 	deployed := func() (authz.Mode, error) {
 		if !upgrade {
 			return authz.ModeOff, nil
@@ -205,10 +210,10 @@ func (i *Impl) stageInstalledUCPAPIServerCA(ctx context.Context, options Cluster
 		}
 		return deployedAuthzMode(history)
 	}
-	values := resolveEffectiveChartValues(chartDefaults, storedValues, userValues)
 	if mode != authz.ModeOff && byoCertificateMode(values) != "" {
 		var history []*releasev1.Release
 		if upgrade {
+			var err error
 			history, err = i.radiusReleaseHistory(helmConf, options.Radius.ReleaseName)
 			if err != nil {
 				return err
@@ -607,8 +612,16 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 		return nil, err
 	}
 	previous := resolveEffectiveChartValues(deployed.Chart.Values, nil, deployed.Config)
-	certificates := nestedValue(previous, "global", "rbac", "certificates")
-	if mode == authz.ModeOff || !reflect.DeepEqual(certificates, nestedValue(target, "global", "rbac", "certificates")) {
+	// set-file can store a trailing newline; compare settings as the chart pins them.
+	normalized := func(values map[string]any) map[string]any {
+		settings := copyValues(certificateValues(values))
+		if text, ok := settings["caBundle"].(string); ok {
+			settings["caBundle"] = strings.TrimSpace(text)
+		}
+		return settings
+	}
+	certificates := normalized(previous)
+	if mode == authz.ModeOff || !reflect.DeepEqual(certificates, normalized(target)) {
 		return nil, refuse
 	}
 	source, err := releaseNamespaceSecret(deployed.Manifest, ucpAPIServerTrustSecretName, releaseNamespace)
@@ -633,7 +646,7 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 			return nil, refuse
 		}
 		values := resolveEffectiveChartValues(revision.Chart.Values, nil, revision.Config)
-		if !reflect.DeepEqual(certificates, nestedValue(values, "global", "rbac", "certificates")) {
+		if !reflect.DeepEqual(certificates, normalized(values)) {
 			return nil, refuse
 		}
 		attempted, err := releaseNamespaceSecret(revision.Manifest, ucpAPIServerTrustSecretName, releaseNamespace)
@@ -718,7 +731,7 @@ func (i *Impl) waitForRolledBackUCPAPIService(ctx context.Context, kubeContext, 
 // stageRolledBackUCPAPIServerCA stages UCP's API server certificate for revision of history before rad rolls Radius
 // back to it, from what that rollback renders. When that revision serves UCP with authorization on, it first checks
 // that cert-manager can issue and inject radius-apiserver-ca, as an install or upgrade does.
-func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, radiusNamespace string, history []*releasev1.Release, revision int) error {
+func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, radiusNamespace string, conf *helm.Configuration, history []*releasev1.Release, revision int) error {
 	target := releaseRevision(history, revision)
 	if target == nil {
 		return nil
@@ -742,33 +755,82 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 		}
 		mode = servingAuthzMode(kind, mode)
 	}
-	if mode != authz.ModeOff {
-		values := resolveEffectiveChartValues(target.Chart.Values, nil, target.Config)
-		byo := byoCertificateMode(values) != ""
-		var steady *releasev1.Release
-		if byo {
-			if steady, err = checkSteadyBYOCertificates(history, values, radiusNamespace); err != nil {
+	values := resolveEffectiveChartValues(target.Chart.Values, nil, target.Config)
+	latest := latestRevision(history)
+	deployed := lastDeployedRevision(history)
+	byo := mode != authz.ModeOff && byoCertificateMode(values) != ""
+	var steady *releasev1.Release
+	if byo {
+		if steady, err = checkSteadyBYOCertificates(history, values, radiusNamespace); err != nil {
+			return err
+		}
+	}
+	for _, observed := range []*releasev1.Release{latest, deployed} {
+		if observed == nil || observed.Chart == nil {
+			continue
+		}
+		previous := resolveEffectiveChartValues(observed.Chart.Values, nil, observed.Config)
+		if byoCertificateMode(previous) != "" {
+			if err := unchangedCertificateSelection(previous, values); err != nil {
 				return err
 			}
+			if mode == authz.ModeOff {
+				return fmt.Errorf("turning off established BYO certificates requires the certificate lifecycle")
+			}
 		}
+	}
+	if mode != authz.ModeOff {
 		if err := i.checkInstalledCertManagerReady(ctx, kubeContext, radiusNamespace); err != nil {
 			return err
 		}
-		if byo {
-			if err := i.checkBYOUCPAPIService(ctx, kubeContext, radiusNamespace, radiusReleaseName); err != nil {
-				return err
+	}
+	render := i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision)
+	var plan *certificatePlan
+	if byo {
+		if err := i.checkBYOUCPAPIService(ctx, kubeContext, radiusNamespace, radiusReleaseName); err != nil {
+			return err
+		}
+		opts := NewDefaultClusterOptions()
+		opts.Radius.Namespace, opts.RadiusInstalled = radiusNamespace, true
+		var selected *certificateTarget
+		selected, plan, err = i.prepareCertificateTargetForBaseline(ctx, opts, target.Chart, copyValues(target.Config), kubeContext, values)
+		if err != nil {
+			return err
+		}
+		render = renderOnce(render)
+		if err := checkRenderedBYO(ctx, render, steady, values, radiusNamespace); err != nil {
+			return err
+		}
+		if err := selected.checkActionRender(ctx, render); err != nil {
+			return err
+		}
+	} else {
+		render = renderOnce(render)
+		selected := &certificateTarget{Provider: stringValue(nestedValue(values, "global", "rbac", "tls", "provider")), mode: mode}
+		if err := selected.resolveReservedReceivers(target.Chart, values); err != nil {
+			return err
+		}
+		if err := selected.checkProviderRender(ctx, render); err != nil {
+			return err
+		}
+		from := func() (authz.Mode, error) {
+			if latest == nil || latest.Info == nil || latest.Info.Status != releasecommon.StatusDeployed {
+				return deployedAuthzMode(history)
 			}
-			return checkRenderedBYO(ctx, i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision), steady, values, radiusNamespace)
+			return releaseServedAuthzMode(latest, radiusNamespace)
+		}
+		if err := i.stageUCPAPIServerCA(ctx, kubeContext, radiusNamespace, radiusReleaseName, from, mode, render); err != nil {
+			return err
 		}
 	}
-	deployed := func() (authz.Mode, error) {
-		latest := latestRevision(history)
-		if latest == nil || latest.Info == nil || latest.Info.Status != releasecommon.StatusDeployed {
-			return deployedAuthzMode(history)
-		}
-		return releaseServedAuthzMode(latest, radiusNamespace)
+	current, err := i.Helm.RunHelmHistory(conf, radiusReleaseName)
+	if err != nil {
+		return fmt.Errorf("recheck Radius rollback history: %w", err)
 	}
-	return i.stageUCPAPIServerCA(ctx, kubeContext, radiusNamespace, radiusReleaseName, deployed, mode, i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision))
+	if !reflect.DeepEqual(latest, latestRevision(current)) || !reflect.DeepEqual(deployed, lastDeployedRevision(current)) || !reflect.DeepEqual(target, releaseRevision(current, revision)) {
+		return fmt.Errorf("Radius history changed since rollback preflight; retry the operation")
+	}
+	return plan.recheckSigningSecret(ctx)
 }
 
 // deployedAuthzMode returns the mode in which the newest revision of history serves UCP's API server, which is the
@@ -860,6 +922,15 @@ func manifestObjects(manifest string) (manifestObjectSet, error) {
 		}
 		object := &unstructured.Unstructured{Object: document}
 		objects[manifestObjectKey(object.GroupVersionKind().Group, object.GetKind(), object.GetName())] = true
+		if object.GroupVersionKind().Group == "cert-manager.io" && object.GetKind() == "Certificate" {
+			name, _, err := unstructured.NestedString(document, "spec", "secretName")
+			if err != nil {
+				return nil, err
+			}
+			if name != "" {
+				objects[manifestObjectKey("", "IssuedSecret", name)] = true
+			}
+		}
 	}
 }
 
