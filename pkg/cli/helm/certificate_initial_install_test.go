@@ -347,6 +347,47 @@ func TestFreshBootstrapPreservesRetainedServingSecret(t *testing.T) {
 	}
 }
 
+func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, record, data, want string
+		foreign                            bool
+	}{
+		{name: "radius conflict", provider: "radius", record: "external", want: "records TLS provider"},
+		{name: "external conflict", provider: "external", record: "radius", want: "records TLS provider"},
+		{name: "foreign", provider: "radius", record: "radius", foreign: true, want: "foreign ownership"},
+		{name: "unestablished", provider: "radius", data: "authorization:\n  mode: enforce\n", want: "records TLS provider"},
+		{name: "same provider", provider: "external", record: "external"},
+		{name: "legacy off", provider: "radius", data: "storageProvider: {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "issuerRef", tc.provider)
+			config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ucp-config", Namespace: b.store.namespace,
+				UID: "leftover", ResourceVersion: "1", Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+				Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release,
+					helmReleaseNamespaceAnnotation: b.store.namespace}},
+				Data: map[string]string{"ucp-config.yaml": tc.data}}
+			if tc.record != "" {
+				config.Annotations["radius.io/tls-provider"] = tc.record
+			}
+			if tc.foreign {
+				config.Annotations[helmReleaseNameAnnotation] = "another"
+			}
+			_, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Create(t.Context(), config, metav1.CreateOptions{})
+			require.NoError(t, err)
+			err = b.run(t.Context())
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+			_, _, err = readInitialCertificateJournal(t.Context(), b.store)
+			require.True(t, apierrors.IsNotFound(err), "fresh bootstrap wrote its journal: %v", err)
+			_, err = b.store.kube.CoreV1().Secrets(b.store.namespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "fresh bootstrap published trust: %v", err)
+		})
+	}
+}
+
 func TestInitialCertificateControllerFixtureExecution(t *testing.T) {
 	for _, mode := range []string{"selfSigned", "caSecret", "issuerRef"} {
 		for _, provider := range []string{"radius", "external"} {

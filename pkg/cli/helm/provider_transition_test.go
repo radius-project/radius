@@ -151,11 +151,12 @@ func certManagerLookupOnly(t *testing.T) HelmClient {
 func providerEntryCalls(i *Impl) map[string]func(context.Context) error {
 	options := NewDefaultClusterOptions()
 	return map[string]func(context.Context) error{
-		"install":           func(ctx context.Context) error { return i.InstallRadius(ctx, options, "") },
-		"upgrade":           func(ctx context.Context) error { return i.UpgradeRadius(ctx, options, "") },
-		"uninstall":         func(ctx context.Context) error { return i.UninstallRadius(ctx, options, "", CertManagerRelease{}) },
-		"rollback":          func(ctx context.Context) error { return i.RollbackRadius(ctx, "") },
-		"rollback revision": func(ctx context.Context) error { return i.RollbackRadiusToRevision(ctx, "", 1) },
+		"install":             func(ctx context.Context) error { return i.InstallRadius(ctx, options, "") },
+		"upgrade":             func(ctx context.Context) error { return i.UpgradeRadius(ctx, options, "") },
+		"uninstall":           func(ctx context.Context) error { return i.UninstallRadius(ctx, options, "", CertManagerRelease{}) },
+		"uninstall preflight": func(ctx context.Context) error { return i.CheckRadiusUninstall(ctx, options, "", CertManagerRelease{}) },
+		"rollback":            func(ctx context.Context) error { return i.RollbackRadius(ctx, "") },
+		"rollback revision":   func(ctx context.Context) error { return i.RollbackRadiusToRevision(ctx, "", 1) },
 	}
 }
 
@@ -208,20 +209,34 @@ func TestProviderJournalPinnedSchema(t *testing.T) {
 	}
 }
 
+// providerJournalGuardErrors maps rejected journal states to the guard's own
+// error so an unrelated lease or initialization failure cannot satisfy a test.
+var providerJournalGuardErrors = map[string]string{
+	`{"version":1,"phase":"stopping"}`: "legacy or unsupported provider journal",
+	`{"version":1,"phase":"complete"}`: "legacy or unsupported provider journal",
+	`{"version":2,"phase":"complete"}`: "invalid provider transition identity",
+	"{":                                "invalid provider transition journal JSON",
+}
+
 func TestProviderJournalPublicEntriesBeforeWrites(t *testing.T) {
 	for _, raw := range []string{`{"version":1,"phase":"complete"}`, `{"version":2,"phase":"complete"}`, "{"} {
 		cm := providerJournalFixture(t)
 		cm.Data[identityProviderStateKey] = raw
-		kube := fake.NewClientset(cm)
-		store := &rotationStore{kube: kube, namespace: cm.Namespace, release: radiusReleaseName}
 		for name := range providerEntryCalls(&Impl{}) {
 			t.Run(name+"/"+raw, func(t *testing.T) {
+				kube := fake.NewClientset(cm)
+				store := &rotationStore{kube: kube, namespace: cm.Namespace, release: radiusReleaseName}
 				impl := &Impl{Helm: certManagerLookupOnly(t), newRotationStore: func(string, string) (*rotationStore, error) { return store, nil }}
-				require.Error(t, providerEntryCalls(impl)[name](t.Context()))
+				require.ErrorContains(t, providerEntryCalls(impl)[name](t.Context()), providerJournalGuardErrors[raw])
+				read := false
+				for _, action := range kube.Actions() {
+					require.Equal(t, "get", action.GetVerb())
+					if get, ok := action.(ktesting.GetAction); ok && get.GetResource().Resource == "configmaps" && get.GetName() == identityProviderJournal {
+						read = true
+					}
+				}
+				require.True(t, read, "entry point did not read the provider journal")
 			})
-		}
-		for _, action := range kube.Actions() {
-			require.Equal(t, "get", action.GetVerb())
 		}
 	}
 	// Ordinary operation guards accepted full completed-v2 input before this

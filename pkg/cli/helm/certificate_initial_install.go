@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -423,6 +424,9 @@ func (b *initialCertificateInstaller) checkFresh(ctx context.Context) error {
 	if err := b.checkFreshServingSecret(ctx); err != nil {
 		return err
 	}
+	if err := b.checkFreshProviderRecord(ctx); err != nil {
+		return err
+	}
 	for _, entry := range []struct {
 		resource schema.GroupVersionResource
 		names    []string
@@ -463,6 +467,47 @@ func (b *initialCertificateInstaller) checkFresh(ctx context.Context) error {
 		return errors.New("fresh bootstrap cannot adopt existing internal public trust")
 	}
 	return ctx.Err()
+}
+
+// checkFreshProviderRecord applies the chart's live ucp-config provider guard
+// (templates/global/provider-transition.yaml) before bootstrap writes, so a
+// conflicting leftover record cannot fail the Helm render after trust is
+// published. An active record without an explicit provider is rejected rather
+// than inferred.
+func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Context) error {
+	config, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, "ucp-config", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if config.UID == "" || config.ResourceVersion == "" || config.DeletionTimestamp != nil || len(config.OwnerReferences) != 0 ||
+		config.Labels[helmManagedByLabel] != helmManagedByValue ||
+		config.Annotations[helmReleaseNameAnnotation] != b.store.release ||
+		config.Annotations[helmReleaseNamespaceAnnotation] != b.store.namespace {
+		return errors.New("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity")
+	}
+	provider, found := config.Annotations["radius.io/tls-provider"]
+	if !found {
+		var settings map[string]any
+		raw := config.Data["ucp-config.yaml"]
+		if raw == "" || yaml.Unmarshal([]byte(raw), &settings) != nil || len(settings) == 0 {
+			return errors.New("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config")
+		}
+		authorization, active := settings["authorization"]
+		if !active {
+			// Older Off configurations carried no provider constraint.
+			return nil
+		}
+		if fields, ok := authorization.(map[string]any); ok {
+			provider, _ = fields["tlsProvider"].(string)
+		}
+	}
+	if provider != b.state.Provider {
+		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config that records TLS provider %q; the selected provider is %q", provider, b.state.Provider)
+	}
+	return nil
 }
 
 func (b *initialCertificateInstaller) checkFreshServingSecret(ctx context.Context) error {

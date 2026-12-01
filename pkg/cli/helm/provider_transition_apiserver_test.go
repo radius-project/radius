@@ -53,7 +53,8 @@ func TestProviderJournalNativePublicEntries(t *testing.T) {
 		require.NoError(t, err)
 		for name := range providerEntryCalls(&Impl{}) {
 			t.Run(name+"/"+raw, func(t *testing.T) {
-				require.Error(t, providerEntryCalls(&Impl{Helm: certManagerLookupOnly(t)})[name](t.Context()))
+				// The held Lease would also refuse writers; require the journal guard to stop the entry first.
+				require.ErrorContains(t, providerEntryCalls(&Impl{Helm: certManagerLookupOnly(t)})[name](t.Context()), providerJournalGuardErrors[raw])
 			})
 		}
 		retained, err := kube.CoreV1().ConfigMaps(cm.Namespace).Get(ctx, cm.Name, metav1.GetOptions{})
