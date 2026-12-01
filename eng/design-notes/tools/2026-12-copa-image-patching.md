@@ -25,7 +25,7 @@ Goals:
 - Fix OS package CVEs in a released image without a new Radius release.
 - Optionally fix Go module CVEs in a released image, when a scanner flags them.
 - Publish patched images that a user can verify were built by the Radius repo.
-- Never publish a patched image that still has a fixable HIGH or CRITICAL finding.
+- Never publish a patched image that still has a fixable HIGH or CRITICAL finding in the packages the run patches.
 
 Non-goals:
 
@@ -51,10 +51,10 @@ A second job in the same workflow then signs each pushed image with GitHub's bui
 gh attestation verify oci://ghcr.io/radius-project/applications-rp:<version>-patched --repo radius-project/radius
 ```
 
-A user installs the patched images with the release's own chart:
+A user installs the patched images with the `rad` CLI from the same release, which installs that release's chart. `--reinstall` replaces the images on a cluster that already runs Radius:
 
 ```bash
-rad install kubernetes --set rp.tag=<version>-patched --set dynamicrp.tag=<version>-patched --set bicep.tag=<version>-patched
+rad install kubernetes --reinstall --set rp.tag=<version>-patched --set dynamicrp.tag=<version>-patched --set bicep.tag=<version>-patched
 ```
 
 ### Go modules (opt-in)
@@ -77,7 +77,7 @@ Nothing is pushed unless the patched image passes the second scan, so most failu
 
 - Done locally on 0.62.0: copa patched all three images on all three platforms, with and without Go patching. With Go patching, Trivy found nothing at any severity afterward. Without it, every Alpine package finding with a fix available is fixed. The patched images keep the same user and entrypoint, and the binaries start.
 - Done locally: installed 0.62.0 on a throwaway k3d cluster with only the three patched images swapped in. Deployed a Radius.* app with Bicep recipes, a user-defined type with a Terraform recipe, an Applications.Core app, and a GitOps deployment that runs the patched Bicep image. All worked, with no errors from either resource provider.
-- Before merging: run the workflow against `ghcr.io/radius-project/dev` and verify the signature.
+- Before merging: run the workflow from a fork. The push and signing steps only run in the Radius repo, so a fork run patches and scans every platform without publishing anything. The signature is checked on the first real run after merge.
 
 ## Open questions
 
