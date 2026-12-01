@@ -17,6 +17,7 @@ limitations under the License.
 package ses
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -52,6 +53,21 @@ func Test_SamePolicy(t *testing.T) {
 		})
 	}
 
+	t.Run("a root ARN in another partition", func(t *testing.T) {
+		// SES rejects a principal in another partition, so the template's policy must be sent, not counted as the
+		// one SES has.
+		for _, partition := range []string{"aws-cn", "aws-us-gov"} {
+			other := strings.Replace(base, "arn:aws:iam::", "arn:"+partition+":iam::", 1)
+			require.False(t, samePolicy(other, base), partition)
+		}
+	})
+	t.Run("an account ID for the root ARN of the identity's partition", func(t *testing.T) {
+		stored := strings.ReplaceAll(base, "arn:aws:", "arn:aws-cn:")
+		template := strings.Replace(stored, "arn:aws-cn:iam::111122223333:root", "111122223333", 1)
+		require.True(t, samePolicy(template, stored))
+		otherRoot := strings.Replace(stored, "arn:aws-cn:iam::", "arn:aws:iam::", 1)
+		require.False(t, samePolicy(template, otherRoot), "an account ID is the root ARN of the identity's partition")
+	})
 	t.Run("no Version for 2008-10-17", func(t *testing.T) {
 		require.True(t, samePolicy(`{"Statement":[]}`, `{"Version":"2008-10-17","Statement":[]}`))
 	})
