@@ -1,0 +1,13 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentResource
+metadata:
+  name: old-worker
+  namespace: voting-argo
+  labels:
+    radapp.io/resource-type: Radius.Compute.containers
+    radapp.io/phrase: Deleted
+spec:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/old-worker
+status:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/old-worker
+  phrase: Deleted

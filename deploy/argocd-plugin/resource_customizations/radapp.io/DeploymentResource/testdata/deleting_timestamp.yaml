@@ -1,0 +1,14 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentResource
+metadata:
+  name: old-worker
+  namespace: voting-argo
+  deletionTimestamp: "2026-10-01T12:00:00Z"
+  labels:
+    radapp.io/resource-type: Radius.Compute.containers
+    radapp.io/phrase: Ready
+spec:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/old-worker
+status:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/old-worker
+  phrase: Ready

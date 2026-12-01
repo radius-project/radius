@@ -1,0 +1,18 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentTemplate
+metadata:
+  name: example-voting-app
+  namespace: voting-argo
+  generation: 2
+  annotations:
+    radapp.io/source-revision: 918612f4c8b1234567890abcdef1234567890abc
+spec:
+  template: "{}"
+status:
+  observedGeneration: 1
+  phrase: Ready
+  coordinator:
+    phase: Idle
+    outputs:
+      - id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/vote
+        state: Current

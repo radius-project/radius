@@ -1,0 +1,13 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentResource
+metadata:
+  name: db
+  namespace: voting-argo
+  labels:
+    radapp.io/resource-type: Radius.Data.redisCaches
+    radapp.io/phrase: Failed
+spec:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Data/redisCaches/db
+status:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Data/redisCaches/db
+  phrase: Failed

@@ -1,0 +1,15 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentTemplate
+metadata:
+  name: example-voting-app
+  namespace: voting-argo
+  generation: 2
+  annotations:
+    radapp.io/source-revision: 918612f
+spec:
+  template: "{}"
+status:
+  observedGeneration: 2
+  phrase: Deleting
+  coordinator:
+    phase: DeleteRunning

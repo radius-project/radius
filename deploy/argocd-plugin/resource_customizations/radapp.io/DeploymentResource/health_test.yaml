@@ -1,0 +1,29 @@
+tests:
+  - healthStatus:
+      status: Progressing
+      message: Waiting for Radius
+    inputPath: testdata/no_status.yaml
+  - healthStatus:
+      status: Healthy
+      message: Output provisioned (not runtime health)
+    inputPath: testdata/ready.yaml
+  - healthStatus:
+      status: Progressing
+      message: Deploying revision 918612f
+    inputPath: testdata/deploying_revision.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Cleanup in progress: removed from the desired template"
+    inputPath: testdata/deleting_phrase.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Cleanup in progress: removed from the desired template"
+    inputPath: testdata/deleted_phrase.yaml
+  - healthStatus:
+      status: Progressing
+      message: "Cleanup in progress: removed from the desired template"
+    inputPath: testdata/deleting_timestamp.yaml
+  - healthStatus:
+      status: Degraded
+      message: Radius operation failed
+    inputPath: testdata/failed.yaml

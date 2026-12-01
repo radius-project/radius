@@ -1,0 +1,13 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentResource
+metadata:
+  name: vote
+  namespace: voting-argo
+  labels:
+    radapp.io/resource-type: Radius.Compute.containers
+    radapp.io/phrase: Ready
+spec:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/vote
+status:
+  id: /planes/radius/local/resourceGroups/voting-argo/providers/Radius.Compute/containers/vote
+  phrase: Ready

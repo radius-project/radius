@@ -1,0 +1,10 @@
+apiVersion: radapp.io/v1alpha3
+kind: DeploymentTemplate
+metadata:
+  name: example-voting-app
+  namespace: voting-argo
+  generation: 1
+  annotations:
+    radapp.io/source-revision: 918612f4c8b1234567890abcdef1234567890abc
+spec:
+  template: "{}"

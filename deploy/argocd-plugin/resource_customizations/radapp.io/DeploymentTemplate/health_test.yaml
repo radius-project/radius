@@ -1,0 +1,37 @@
+tests:
+  - healthStatus:
+      status: Progressing
+      message: Waiting for Radius to pick up this revision
+    inputPath: testdata/no_status.yaml
+  - healthStatus:
+      status: Progressing
+      message: Waiting for Radius to pick up this revision
+    inputPath: testdata/observed_generation_behind.yaml
+  - healthStatus:
+      status: Progressing
+      message: Deploying revision 918612f
+    inputPath: testdata/updating.yaml
+  - healthStatus:
+      status: Progressing
+      message: Cleaning up removed resources (918612f)
+    inputPath: testdata/ready_pending_cleanup.yaml
+  - healthStatus:
+      status: Healthy
+      message: "Ready (918612f): 3 outputs provisioned"
+    inputPath: testdata/ready.yaml
+  - healthStatus:
+      status: Healthy
+      message: "Ready (generation 2): 2 outputs provisioned"
+    inputPath: testdata/ready_fallback_generation_and_outputs.yaml
+  - healthStatus:
+      status: Degraded
+      message: "Failed (918612f): DeploymentFailed: recipe 'redis' failed to execute"
+    inputPath: testdata/failed.yaml
+  - healthStatus:
+      status: Progressing
+      message: Deleting Radius deployment template
+    inputPath: testdata/deleting_phrase.yaml
+  - healthStatus:
+      status: Progressing
+      message: Deleting Radius deployment template
+    inputPath: testdata/deleting_timestamp.yaml
