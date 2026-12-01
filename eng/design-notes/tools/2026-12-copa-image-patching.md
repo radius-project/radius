@@ -57,6 +57,8 @@ A user installs the patched images with the `rad` CLI from the same release, whi
 rad install kubernetes --reinstall --set rp.tag=<version>-patched --set dynamicrp.tag=<version>-patched --set bicep.tag=<version>-patched
 ```
 
+Patched tags are a stopgap. Once a newer patch release of the same minor version ships, users should move to it and drop the patched tags. `rad install` picks the newest patch chart of its minor version, so after that release the chart would no longer match the patched images.
+
 ### Go modules (opt-in)
 
 If a scanner flags Go modules, the maintainer or on-call engineer turns on Go patching. Copa then also rebuilds the Radius binaries from the release's own source tag with only the vulnerable modules bumped. Many runs won't need this: scanners don't all flag the same Go findings, and some report only OS packages for these images. Go findings also often affect parts of a module the Radius binaries don't use. It's off by default because it's an experimental copa feature and takes about 25 minutes, mostly for arm/v7.
