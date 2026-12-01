@@ -80,14 +80,17 @@ The deployment engine is configured via environment variables:
 
 | Variable | Purpose | Example |
 | --- | --- | --- |
-| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3` |
+| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system.svc:443/apis/api.ucp.dev/v1alpha3` |
 | `ASPNETCORE_URLS` | Listening URL | `http://+:6443` |
 | `ARM_AUTH_METHOD` | Authentication method | `UCPCredential` |
 | `SKIP_ARM` | Skip Azure ARM integration | `true` / `false` |
 | `kubernetes` | Enable Kubernetes mode | `true` |
 
-In production the `RADIUSBACKENDURL` points to the UCP service inside the
-cluster (`https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3`). In
+In production the `RADIUSBACKENDURL` points to the UCP service in the release
+namespace, a name in the certificate UCP serves:
+`https://ucp.<namespace>.svc:443/apis/api.ucp.dev/v1alpha3` when
+`global.rbac` turns authorization on, and
+`https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` when it is off. In
 development, debug scripts/manifests set it to host-reachable UCP endpoints
 such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker
 debug) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3`
@@ -281,6 +284,12 @@ executes the recipe by:
 5. Polling until the deployment completes
 6. Garbage-collecting output resources that are no longer needed from previous deployments
 
+If recipe execution fails after submission, the Bicep driver uses a final, explicit owned-resource inventory from polling when available. Otherwise, including an unknown submission outcome, it reads the deployment's inventory with `ResourceDeploymentsClient.Get`. The recipe engine and resource controller retain these resource IDs alongside any previous output resources, while reporting the original deployment error. If a later image-build hook or garbage collection fails, known resource IDs from the successful deployment are also retained. Failed template outputs are not used as connection values or secrets.
+
+If that inventory is missing, invalid, or not yet final, Radius saves the deployment ID in `status.pendingRecipeDeployments`. Deletion must recover a final, explicit `outputResources` list for each pending deployment before it deletes output resources or removes the Radius resource. A missing or null list is not an empty inventory. This requires a deployment engine that reports partial owned-resource inventory for failed and canceled deployments; older engines leave deletion blocked rather than reporting false success.
+
+PUT retries preserve stored cleanup state. During deletion, Radius saves each recovered inventory and clears its pending deployment ID before it deletes infrastructure. If a later delete step fails, the next attempt uses the saved resource IDs without reading that deployment again.
+
 ## Component Interaction Diagram
 
 ```mermaid
@@ -461,14 +470,12 @@ and flow through the system as follows:
 
 1. **User configures an environment** — When a user runs `rad init`, interactive
    prompts collect Azure credentials (subscription ID, resource group) and/or
-   AWS credentials (account ID, region). These are converted into scope strings
-   by `CreateEnvProviders()` in
-   [pkg/cli/cmd/utils.go](../../pkg/cli/cmd/utils.go):
+   AWS credentials (account ID, region). `CreateEnvironment()` in
+   [pkg/cli/cmd/radinit/environment.go](../../pkg/cli/cmd/radinit/environment.go)
+   stores these values in the `Providers` field of the `Radius.Core`
+   **Environment** resource. They map to the following scope strings:
    - Azure: `/subscriptions/{sub-id}/resourceGroups/{rg}`
    - AWS: `/planes/aws/aws/accounts/{account-id}/regions/{region}`
-
-   The scopes are stored as part of the `Providers` field on the Radius
-  **Environment** resource.
 
 2. **CLI reads providers from the environment** — At deploy time, the `rad
    deploy` runner fetches the environment resource and extracts the provider
@@ -505,18 +512,25 @@ There are three places where a `ProviderConfig` is constructed:
    [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go) calls
    `NewDefaultProviderConfig()` to set the Radius and deployments scopes, then
    optionally adds Azure and AWS scopes based on the user's workspace
-   configuration.
+   configuration. The AWS provider also gets an `owner`
+   (`deploy;<resource group ID>;<application ID>;<environment ID>`), which UCP
+   uses to check that only the owner of an AWS alias changes it.
 
 2. **Bicep recipe driver** — `newProviderConfig()` in
    [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go)
    builds a config using the recipe's environment provider settings (Azure
-   subscription/resource group, AWS account/region).
+   subscription/resource group, AWS account/region). The AWS provider also
+   gets an `owner` (`recipe;<application ID>;<environment ID>;<resource ID>`).
+   The driver sends the same owner in the `X-Radius-Resource-Owner` header when
+   it deletes the recipe's AWS output resources.
 
 3. **DeploymentTemplate reconciler** —
    [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go)
    reads the provider config from the `DeploymentTemplate` CRD's
    `spec.providerConfig` field, which is populated by whoever creates the
-   Kubernetes custom resource.
+   Kubernetes custom resource. `rad bicep generate-kubernetes-manifest
+   --aws-scope` builds it with `GenerateProviderConfig()`, which gives the AWS
+   provider the owner `deploy;<resource group ID>;;`.
 
 In all cases the `ProviderConfig` travels as part of the PUT request body to
 the deployment engine, which reads it to determine the scope prefix for each

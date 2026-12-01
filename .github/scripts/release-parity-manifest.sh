@@ -28,8 +28,11 @@ TARGETS_FILE="${RELEASE_PARITY_TARGETS:-${DEFAULT_TARGETS}}"
 OBSERVED_AT="${RELEASE_PARITY_OBSERVED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 IMAGE_DATA_DIR="${RELEASE_PARITY_IMAGE_DATA_DIR:-}"
 RUNTIME_ASSET="${RELEASE_PARITY_RUNTIME_ASSET:-}"
+STAGED="${RELEASE_PARITY_STAGED:-false}"
 VERSION=""
 OUTPUT_PATH=""
+PLAN_FILE=""
+GHCR_BICEP="false"
 TEMP_DIR=""
 
 cleanup() {
@@ -41,7 +44,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-    echo "Usage: $0 --version <version> --output <path>"
+    echo "Usage: $0 --version <version> --output <path> [--plan-file <json>]"
 }
 
 fail() {
@@ -51,6 +54,45 @@ fail() {
 
 require_command() {
     command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
+}
+
+# Only a confirmed missing file on an already resolved release source is absence.
+read_source_file() {
+    local repository="$1" source="$2" path="$3" output="$4"
+    local error="${TEMP_DIR}/source-read-error"
+    if gh api -H 'Accept: application/vnd.github.raw+json' \
+        "/repos/${repository}/contents/${path}?ref=${source}" \
+        >"${output}" 2>"${error}"; then
+        return 0
+    fi
+    cat "${error}" >&2
+    if grep -Eq '^gh: .* \(HTTP 404\)$' "${error}"; then
+        return 4
+    fi
+    return 1
+}
+
+resolve_source_targets() {
+    local repository="$1" source="$2" tag="$3" status
+    TARGETS_FILE="${TEMP_DIR}/source-targets.json"
+    if read_source_file "${repository}" "${source}" \
+        ".github/release-parity/targets.json" "${TARGETS_FILE}"; then
+        return
+    else
+        status=$?
+    fi
+    [[ "${status}" == 4 && "${STAGED}" == false ]] ||
+        fail "could not read required source targets"
+    # A release with an approved plan must never fall back to a legacy contract.
+    if read_source_file "${repository}" "${source}" \
+        ".github/release-plans/${tag}.yaml" "${TEMP_DIR}/source-plan.yaml"; then
+        fail "approved release plan exists but source targets are missing"
+    else
+        status=$?
+    fi
+    [[ "${status}" == 4 ]] || fail "could not determine historical release contract"
+    cp "${SCRIPT_DIR}/../release-parity/legacy-targets.json" "${TARGETS_FILE}"
+    echo "Using frozen legacy inventory: ${tag} has no source targets or release plan." >&2
 }
 
 require_any_command() {
@@ -201,7 +243,7 @@ collect_cli_assets() {
     local release_json="$1"
     local source_commit="$2"
     local output_path="$3"
-    local assets_dir="${TEMP_DIR}/assets"
+    local assets_dir="${RELEASE_PARITY_ASSETS_DIR:-${TEMP_DIR}/assets}"
     local entries_file="${TEMP_DIR}/cli-entries.jsonl"
     local asset
     local name
@@ -239,6 +281,7 @@ collect_cli_assets() {
         --argjson expected "${expected_assets}" \
         --argjson sboms "${expected_sboms}" '
         ($expected + $sboms + [
+            "bicep-extension-lock.json",
             "bicep-image-digests.json",
             "bicep-image-intent.json",
             "core-release-lock.json",
@@ -248,6 +291,7 @@ collect_cli_assets() {
             "production-image-intent.json",
             "release-cli-oci.json",
             "release-image-digests.json",
+            "release-manifest.json",
             "testrp-image-digests.json",
             "testrp-image-intent.json"
         ]) | sort
@@ -390,7 +434,7 @@ collect_release_notes() {
     jq -j '.body // ""' "${release_json}" >"${body_path}"
     prerelease="$(jq -r '.prerelease' "${release_json}")"
 
-    if [[ "${prerelease}" == "true" ]]; then
+    if [[ "${prerelease}" == "true" && "${STAGED}" != "true" ]]; then
         if grep -q 'Release notes generated using configuration' "${body_path}"; then
             source_type="github-generated"
         else
@@ -404,7 +448,7 @@ collect_release_notes() {
             "/repos/${repository}/contents/${repository_path}?ref=${source_commit}" \
             >"${source_path}"
         source_sha="$(sha256_file "${source_path}")"
-        if cmp -s "${body_path}" "${source_path}"; then
+        if [[ "$(<"${body_path}")" == "$(<"${source_path}")" ]]; then
             matches_source="true"
         fi
     fi
@@ -534,6 +578,9 @@ collect_images() {
         category="$(jq -r '.category' <<<"${target}")"
         radius_build="$(jq -r '.radiusBuild' <<<"${target}")"
         reference="${registry}/${name}:${channel}"
+        if [[ "${STAGED}" == "true" ]]; then
+            reference="${registry}/${name}:${VERSION}"
+        fi
         raw_path="${TEMP_DIR}/image-${name}-raw.json"
         normalized_path="${TEMP_DIR}/image-${name}.json"
         expected_platforms="$(
@@ -697,6 +744,11 @@ collect_oci_artifacts() {
     local reference
     local descriptor_path
     local manifest_path
+    local digest
+
+    if [[ "${GHCR_BICEP}" == "true" ]]; then
+        channel="${VERSION}"
+    fi
 
     : >"${entries_file}"
     while IFS= read -r target; do
@@ -704,12 +756,24 @@ collect_oci_artifacts() {
         repository="$(jq -r '.repository' <<<"${target}")"
         expected_type="$(jq -r '.artifactType' <<<"${target}")"
         reference="${repository}:${channel}"
+        if [[ "${STAGED}" == "true" ]]; then
+            reference="${repository}:${VERSION}"
+        fi
         descriptor_path="${TEMP_DIR}/${name}-descriptor.json"
         manifest_path="${TEMP_DIR}/${name}-manifest.json"
 
         oras manifest fetch --descriptor "${reference}" \
             >"${descriptor_path}"
-        oras manifest fetch "${reference}" >"${manifest_path}"
+        if [[ "${GHCR_BICEP}" == "true" ]]; then
+            digest="$(jq -er '.digest' "${descriptor_path}")"
+            [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+                fail "invalid manifest digest for ${reference}"
+            oras manifest fetch "${repository}@${digest}" >"${manifest_path}"
+            [[ "sha256:$(sha256_file "${manifest_path}")" == "${digest}" ]] ||
+                fail "manifest content digest mismatch for ${reference}"
+        else
+            oras manifest fetch "${reference}" >"${manifest_path}"
+        fi
         jq -e --arg expected "${expected_type}" \
             '.artifactType == $expected' "${manifest_path}" >/dev/null ||
             fail "unexpected artifact type for ${reference}"
@@ -746,6 +810,7 @@ main() {
     local helm_json
     local sibling_repositories_json
     local oci_artifacts_json
+    local sboms_json release_id name
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -755,6 +820,10 @@ main() {
                 ;;
             --output)
                 OUTPUT_PATH="${2:-}"
+                shift 2
+                ;;
+            --plan-file)
+                PLAN_FILE="${2:-}"
                 shift 2
                 ;;
             -h | --help)
@@ -783,6 +852,8 @@ main() {
     require_command yq
     [[ -f "${TARGETS_FILE}" ]] || fail "targets file not found: ${TARGETS_FILE}"
     validate_semver "${VERSION}"
+    [[ "${STAGED}" == "true" || "${STAGED}" == "false" ]] ||
+        fail "RELEASE_PARITY_STAGED must be true or false"
 
     TEMP_DIR="$(mktemp -d)"
     repository="$(jq -r '.repository' "${TARGETS_FILE}")"
@@ -795,19 +866,73 @@ main() {
     helm_json="${TEMP_DIR}/helm.json"
     sibling_repositories_json="${TEMP_DIR}/sibling-repositories.json"
     oci_artifacts_json="${TEMP_DIR}/oci-artifacts.json"
+    sboms_json="${TEMP_DIR}/sboms.json"
+    printf '[]\n' >"${sboms_json}"
 
-    gh api "/repos/${repository}/releases/tags/${tag}" >"${release_json}"
-    jq -e '.draft == false' "${release_json}" >/dev/null ||
-        fail "release ${tag} is still a draft"
+    if [[ "${STAGED}" == "true" ]]; then
+        release_id="$(gh release view "${tag}" --repo "${repository}" \
+            --json databaseId --jq '.databaseId')"
+        [[ "${release_id}" =~ ^[0-9]+$ ]] || fail "release ID is invalid"
+        gh api "/repos/${repository}/releases/${release_id}" >"${release_json}"
+    else
+        gh api "/repos/${repository}/releases/tags/${tag}" >"${release_json}"
+    fi
+    if [[ "${STAGED}" != "true" ]]; then
+        jq -e '.draft == false' "${release_json}" >/dev/null ||
+            fail "release ${tag} is still a draft"
+    fi
     source_commit="$(resolve_tag_commit "${repository}" "${tag}")"
+
+    # Default inspection follows the release's committed contract, not main.
+    # Explicit historical fixtures remain available through RELEASE_PARITY_TARGETS.
+    if [[ -z "${RELEASE_PARITY_TARGETS:-}" ]]; then
+        resolve_source_targets "${repository}" "${source_commit}" "${tag}"
+        jq -e --arg repository "${repository}" \
+            '.repository == $repository' "${TARGETS_FILE}" >/dev/null ||
+            fail "source targets have an unexpected repository"
+        if [[ -z "${PLAN_FILE}" ]] && jq -e 'has("bicepExtensionsContract")' "${TARGETS_FILE}" >/dev/null; then
+            PLAN_FILE="${TEMP_DIR}/source-plan.json"
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+                "/repos/${repository}/contents/.github/release-plans/${tag}.yaml?ref=${source_commit}" |
+                yq -o=json '.' >"${PLAN_FILE}"
+        fi
+    fi
+
+    if jq -e 'has("bicepExtensionsContract")' "${TARGETS_FILE}" >/dev/null; then
+        [[ -f "${PLAN_FILE}" ]] || fail "approved JSON --plan-file is required"
+        require_command node
+        jq -e --arg tag "${tag}" --slurpfile targets "${TARGETS_FILE}" \
+            '.version == $tag and .expectedOutputs == $targets[0]' \
+            "${PLAN_FILE}" >/dev/null || fail "approved Bicep plan differs from targets"
+        node "${SCRIPT_DIR}/release-bicep-extensions.mjs" targets \
+            "${PLAN_FILE}" "${source_commit}" >/dev/null
+        GHCR_BICEP="true"
+    else
+        jq -e 'all(.ociArtifacts[]; .repository | startswith("biceptypes.azurecr.io/"))' \
+            "${TARGETS_FILE}" >/dev/null ||
+            fail "non-ACR Bicep targets require an approved contract selector"
+        if [[ -n "${PLAN_FILE}" ]]; then
+            jq -e --slurpfile targets "${TARGETS_FILE}" \
+                '.expectedOutputs == $targets[0]' "${PLAN_FILE}" >/dev/null ||
+                fail "approved plan differs from targets"
+        fi
+    fi
 
     collect_cli_assets "${release_json}" "${source_commit}" \
         "${cli_assets_json}"
+    if [[ "${STAGED}" == "true" ]]; then
+        while IFS= read -r name; do
+            jq -n --arg name "${name}" --arg sha256 "$(sha256_file \
+                "${RELEASE_PARITY_ASSETS_DIR:-${TEMP_DIR}/assets}/${name}")" \
+                '{name:$name,sha256:$sha256}'
+        done < <(jq -r '.cliAssets[].name + ".sbom.json"' "${TARGETS_FILE}") |
+            jq -s 'sort_by(.name)' >"${sboms_json}"
+    fi
     collect_release_notes "${repository}" "${release_json}" \
         "${source_commit}" "${release_notes_json}"
 
     runtime_asset="${RUNTIME_ASSET:-$(host_runtime_asset)}"
-    runtime_binary_path="${TEMP_DIR}/assets/${runtime_asset}"
+    runtime_binary_path="${RELEASE_PARITY_ASSETS_DIR:-${TEMP_DIR}/assets}/${runtime_asset}"
     [[ -f "${runtime_binary_path}" ]] ||
         fail "${runtime_asset} is required for runtime metadata"
     chmod +x "${runtime_binary_path}"
@@ -825,6 +950,13 @@ main() {
     collect_sibling_repositories "${tag}" "${sibling_repositories_json}"
     collect_oci_artifacts "${channel}" "${oci_artifacts_json}"
 
+    if [[ "${GHCR_BICEP}" == "true" ]]; then
+        node "${SCRIPT_DIR}/release-bicep-extensions.mjs" verify \
+            "${PLAN_FILE}" "${source_commit}" \
+            "${RELEASE_PARITY_ASSETS_DIR:-${TEMP_DIR}/assets}/bicep-extension-lock.json" \
+            "${oci_artifacts_json}"
+    fi
+
     mkdir -p "$(dirname "${OUTPUT_PATH}")"
     jq -S -n \
         --arg observed_at "${OBSERVED_AT}" \
@@ -835,10 +967,12 @@ main() {
         --arg title "$(jq -r '.name // ""' "${release_json}")" \
         --arg published_at "$(jq -r '.published_at // ""' "${release_json}")" \
         --arg html_url "$(jq -r '.html_url // ""' "${release_json}")" \
+        --argjson draft "$(jq -r '.draft' "${release_json}")" \
         --argjson prerelease "$(jq -r '.prerelease' "${release_json}")" \
         --slurpfile notes "${release_notes_json}" \
         --slurpfile assets "${cli_assets_json}" \
         --slurpfile runtime "${runtime_version_json}" \
+        --slurpfile sboms "${sboms_json}" \
         --slurpfile images "${images_json}" \
         --slurpfile helm "${helm_json}" \
         --slurpfile repositories "${sibling_repositories_json}" \
@@ -854,12 +988,13 @@ main() {
                 title: $title,
                 publishedAt: $published_at,
                 htmlUrl: $html_url,
-                draft: false,
+                draft: $draft,
                 prerelease: $prerelease,
                 notes: $notes[0]
             },
             cli: {
                 assets: $assets[0],
+                sboms: $sboms[0],
                 runtimeVersion: $runtime[0]
             },
             images: $images[0],
@@ -869,8 +1004,17 @@ main() {
                 ociArtifacts: $oci_artifacts[0]
             }
         }' >"${OUTPUT_PATH}"
+    if [[ "${GHCR_BICEP}" == "true" ]]; then
+        jq --slurpfile lock \
+            "${RELEASE_PARITY_ASSETS_DIR:-${TEMP_DIR}/assets}/bicep-extension-lock.json" \
+            '.downstream.bicepExtensionLock = $lock[0]' \
+            "${OUTPUT_PATH}" >"${TEMP_DIR}/locked-manifest.json"
+        mv "${TEMP_DIR}/locked-manifest.json" "${OUTPUT_PATH}"
+    fi
 
     echo "Wrote release parity manifest to ${OUTPUT_PATH}"
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

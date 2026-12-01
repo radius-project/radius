@@ -1,75 +1,350 @@
-# Running Radius functional tests
+# Run functional tests locally
 
 ## Purpose
 
-Functional tests (also called end-to-end tests) interact with real hosting environments (Kubernetes), deploy real applications and resources, and cover realistic user scenarios. They verify, for example, that a Radius Environment can be created successfully and that the Bicep templates of sample applications can be deployed to it. This page is for contributors validating a change against a real cluster; for the full set of test tiers and when to run each, start at the [test matrix overview](./README.md).
+Use this guide to build Radius from your checkout and run the non-cloud functional tests in local k3d clusters. The test runner creates its own Kubernetes clusters, Radius configuration, container registry, and test fixtures. It does not use your current Kubernetes context or Radius workspace.
 
-The tests live under `./test/functional-portable`. They use product functionality - the Radius CLI configuration and your local KubeConfig - to detect settings, so the local setup resembles a real user scenario.
+You do not need a cloud account, GitHub personal access token, or external container registry.
 
 ## Prerequisites
 
-1. Place `rad` on your path.
-2. Make sure `bicep` is downloaded (`rad bicep download`).
-3. Make sure your [local dev environment is set up](../contributing-code-debugging/radius-os-processes-debugging.md).
-4. Log into your GitHub account and [generate a PAT](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
-5. Log in to the container registry of your GitHub organization:
+Use Debian/Ubuntu Linux (including Windows with WSL 2) or macOS, on an `amd64` or `arm64` processor. Linux certificate setup uses `update-ca-certificates` and `/usr/local/share/ca-certificates`; other Linux distributions are not supported by this runner.
 
-   ```sh
+The runner builds `rad` for the host and Linux service images for the Docker daemon's architecture. An arm64 Docker daemon must also support amd64 container emulation because the published dashboard and some test fixtures are amd64-only. Setup checks this before building images or changing host trust.
+
+Install these tools and make sure each command is available on `PATH`:
+
+- Docker
+- Git
+- Go
+- A C compiler for the Go tests (GCC on Linux or Xcode Command Line Tools on macOS)
+- GNU Make
+- k3d
+- kubectl
+- Helm
+- OpenSSL 1.1.1 or later
+- jq
+- zip
+- envsubst (provided by gettext)
+- curl 7.71.0 or later
+- Flux CLI 2.6.4
+- [yq v4](https://github.com/mikefarah/yq) for Bicep type generation
+- Node.js and Corepack (see the [code-generation prerequisites](../contributing-code-prerequisites/README.md#install-code-generation-tools))
+
+Start Docker before running the tests. The test runner installs the repository-pinned Bicep and Dapr CLIs. It adds the temporary registry CA to the host trust store without overriding `SSL_CERT_FILE`, preserving public HTTPS trust and any caller-supplied CA bundle.
+
+The test runner also requires:
+
+- `sudo` access to trust a temporary registry certificate and add `radius-local-registry` to `/etc/hosts`.
+- Free TCP ports 5443, 6550-6556, and 30080.
+- Sufficient CPU and memory to run up to seven k3d clusters concurrently. Use the selected-group workflow below on resource-constrained machines.
+- On Linux, at least 1024 inotify instances per user. Check the current value with `sysctl fs.inotify.max_user_instances`.
+
+### Windows and WSL
+
+Run the workflow inside a Debian/Ubuntu WSL 2 distribution, not PowerShell, Command Prompt, or Git Bash. Install Linux versions of Go and the other tools for the distribution's architecture (`amd64` or `arm64`); do not use Windows executables from the shared Windows `PATH`.
+
+Run Docker Engine inside the WSL distribution. The runner changes the distribution's Linux certificate trust and hosts file; it does not configure Windows or a separate Docker Desktop VM's certificate trust. Use a checkout on the WSL Linux filesystem for better build performance.
+
+### Arm64 container emulation
+
+On an arm64 Docker daemon, this compatibility check must succeed:
+
+```bash
+docker run --rm --platform linux/amd64 alpine:3.24.2 /bin/true
+```
+
+For an arm64 Linux Docker Engine, an administrator can register amd64 QEMU emulation with the following command. It changes the Docker host's binary-format handlers and requires a trusted daemon:
+
+```bash
+docker run --privileged --rm \
+  tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+  --install amd64
+```
+
+Rerun the compatibility check afterward. Registration may need repeating after the Docker host or WSL VM restarts. The runner does not register emulators or change these host settings automatically.
+
+### macOS tool selection
+
+Use Docker Desktop with Linux containers. On Apple Silicon, enable support for running `linux/amd64` containers and verify it with the compatibility check above. Radius service images are built natively for the Docker daemon, while `rad` is built for your Mac's native architecture.
+
+If you use Homebrew, make GNU Make, OpenSSL, curl, and envsubst available under the command names used by the runner:
+
+```bash
+brew install make openssl@3 curl gettext
+export PATH="$(brew --prefix make)/libexec/gnubin:$(brew --prefix openssl@3)/bin:$(brew --prefix curl)/bin:$(brew --prefix gettext)/bin:$PATH"
+```
+
+Check `make --version`, `openssl version`, `curl --version`, and `envsubst --version` before continuing. Apple's bundled OpenSSL-compatible tool may not support the certificate-generation flags used by this workflow.
+
+## Steps
+
+### 1. Generate the Radius Bicep extension
+
+From the repository root, run:
+
+```bash
+make generate-bicep-types
+```
+
+This command creates the Bicep extension used to compile the test templates against the resource types in your checkout.
+
+### 2. Run all local non-cloud functional tests
+
+Run:
+
+```bash
+make test-functional-local-noncloud
+```
+
+This target:
+
+1. Builds the `rad` CLI for your host and Radius Linux container images for the Docker daemon's architecture (`amd64` or `arm64`) from your checkout.
+2. Creates a local container registry and a k3d cluster.
+3. Installs Radius and deploys `test/infra/radius/legacy-test-environment.bicep`, selecting its full `Applications.Core` environment ID directly in the isolated workspace configuration. This keeps legacy tests independent of the `Radius.Core`-only `rad env` commands. Then installs Flux, Git HTTP, and Dapr concurrently with recipe publishing. Publishes Bicep recipes with at most four workers; other callers of the publisher remain serial unless they set `BICEP_RECIPE_PUBLISH_PARALLELISM` to 2, 3, or 4. Waits for every fixture to be ready, restores and verifies the local Bicep extensions, and copies the validated cache into independent worker caches before parallel template compilation.
+4. Runs the UCP group first, preserving the custom-provider discovery coverage in Core RP, then runs the other seven standard groups through three concurrent, sequential worker lanes. Each group has its own HOME, Radius configuration, Bicep extension cache, and container-log directory. Core RP retains ten parallel test slots; other standard groups use five.
+5. Concurrently runs Dynamic RP, database, multicluster, statestore, and upgrade groups in separate clusters. Dynamic RP uses five parallel test slots and serializes shared provider/type registration; the other isolated groups retain one slot each. Dynamic RP's custom provider metadata is kept out of the standard cluster so it cannot interfere with provider-discovery tests.
+
+Each setup refreshes the retained samples checkout from its `edge` branch and archives previous test reports and container logs before starting a new run. The full lifecycle controls concurrency independently of Make's parallel settings. Manually selected groups still run sequentially, even when your Make settings request parallel execution. All deletion and post-delete checks remain enabled.
+
+Do not start another local functional test run at the same time. Fixture publication and test execution each hold the shared Bicep fixture lock and temporarily configure Bicep to use the extensions published from your checkout. Both phases drain their workers before restoring the original files and releasing the lock, including on failure or interruption.
+
+### 3. Clean up
+
+After reviewing the results, remove the clusters, registry, trusted certificate, and `/etc/hosts` entry:
+
+```bash
+make test-functional-local-noncloud-cleanup
+```
+
+The command retains logs and test configuration under `dist/local-functional/`. `make test-functional-noncloud-cleanup` is an alias for the same cleanup.
+
+### Run fewer tests
+
+Use this workflow only when you do not need the complete test suite.
+
+First generate the Bicep extension and create the standard test environment:
+
+```bash
+make generate-bicep-types
+bash build/scripts/local-functional.sh setup
+```
+
+Run one standard test group by passing its Make target:
+
+```bash
+bash build/scripts/local-functional.sh test test-functional-corerp-noncloud
+```
+
+Run one test by passing Go test options through Make:
+
+```bash
+bash build/scripts/local-functional.sh test test-functional-cli-noncloud \
+  GOTEST_OPTS='-count=1 -run Test_CLI_version'
+```
+
+Run one group that needs a separate cluster:
+
+```bash
+bash build/scripts/local-functional.sh isolated database
+```
+
+Replace `database` with `multicluster`, `statestore`, `upgrade`, or `dynamicrp` as needed. Manually selected isolated groups are serialized; do not launch separate runner commands concurrently.
+
+## Verification
+
+The complete test run succeeds when `make test-functional-local-noncloud` exits with status 0.
+
+Test output and per-group gotestsum JSON files are stored under `dist/local-functional/results/`. During the full lifecycle, each worker writes a separate `.log` file there; the runner prints these logs after the workers finish and fails if any worker failed. Container logs are stored under `dist/local-functional/container_logs/`, with separate subdirectories for full-lifecycle groups.
+
+The results and container-log directories contain diagnostics only for the current setup. Previous reports and logs are retained together under `dist/local-functional/results-history/run.*/`, in `results/` and `container_logs/` respectively; do not use those archived files to determine whether the current run passed.
+
+Before cleanup, confirm that Radius is running in the standard test cluster:
+
+```bash
+bash build/scripts/local-functional.sh exec kubectl get pods -n radius-system
+```
+
+After cleanup, the command prints:
+
+```text
+Infrastructure removed; logs and isolated CLI configuration remain in dist/local-functional.
+```
+
+For manually selected groups, each package prints `ok` or a successful `gotestsum` summary. A successful end-to-end group creates its expected Radius resources, verifies their state, and removes them according to the selected cleanup mode.
+
+Run `make test-local-functional-runner` to check the runner's amd64/arm64 platform and emulation preflight, image architecture selection, bounded Gateway API discovery readiness, explicit legacy environment deployment and selection, fixture locking/restoration, diagnostics rotation, bounded full-lifecycle concurrency, worker failure propagation, serial selected-group execution, and cleanup using mocked infrastructure commands. These regression checks also run as part of `make test` and do not require Docker, Kubernetes, or sudo access.
+
+Run `make test-docker-build` to verify the default amd64 and explicit amd64/arm64 Make image recipes without Docker or Go builds. These checks also run as part of `make test`.
+
+Run `make test-publish-recipes` to check serial and bounded concurrent recipe publishing, module-file exclusion, failure propagation, and worker draining without a registry. These checks also run as part of `make test`.
+
+## Troubleshooting
+
+### Arm64 setup fails its amd64 compatibility check
+
+Read the Docker error printed before the runner's emulation message. Resolve image-pull or daemon connectivity errors first. An `exec format error` means the Docker host cannot execute the amd64 probe; enable emulation as described in [Arm64 container emulation](#arm64-container-emulation), then retry. Do not just set `DOCKER_DEFAULT_PLATFORM`: that selects images but does not install an emulator.
+
+### Existing test infrastructure
+
+Setup stops instead of replacing an existing test cluster or registry. Remove the previous test infrastructure, then start the test run again:
+
+```bash
+make test-functional-local-noncloud-cleanup
+make test-functional-local-noncloud
+```
+
+### Linux inotify limit is too low
+
+If setup reports that `fs.inotify.max_user_instances` is below 1024, raise it for the current boot:
+
+```bash
+sudo sysctl -w fs.inotify.max_user_instances=1024
+```
+
+An exhausted inotify limit can leave the Kubernetes API server running without a registered node.
+
+### An isolated test group failed
+
+The runner keeps a failed isolated cluster for inspection. Select the failed group and run a command against its cluster:
+
+```bash
+LOCAL_FUNCTIONAL_SUITE=database \
+  bash build/scripts/local-functional.sh exec kubectl get pods -A
+```
+
+Replace `database` with `multicluster`, `statestore`, `upgrade`, or `dynamicrp`.
+
+Retry the matching test target against the retained cluster:
+
+```bash
+LOCAL_FUNCTIONAL_SUITE=database \
+  bash build/scripts/local-functional.sh test test-functional-database-noncloud
+```
+
+### A complete test run failed
+
+Review `dist/local-functional/results/` and `dist/local-functional/container_logs/`. Run cleanup before starting another complete test run because failed tests can leave resources and provider registrations behind.
+
+### Gateway API discovery is not ready after installation
+
+Newly installed Gateway API resources may not appear immediately in Kubernetes API discovery. The runner refreshes discovery and waits up to three minutes for both GatewayClass and Gateway resource types before checking the Contour gateway. If that wait fails, inspect the Gateway API CRDs and the Radius installation in the retained cluster; authentication and API connection errors fail immediately rather than being retried as missing resources.
+
+### Bicep reports that a local extension has not been restored
+
+`BCP190` for `br:radius-local-registry:5443/radius:<tag>` or `br:radius-local-registry:5443/testresources:<tag>` is a local extension-cache error, not a deployed-resource failure. The runner restores both extensions serially in the selected suite's isolated HOME and verifies a template with `--no-restore` before launching the tests. This avoids relying on concurrent builds to populate a shared cold cache.
+
+The runner uses its existing certificate-covered `radius-local-registry` alias for Bicep extension and recipe publication and consumption. With OCI enabled in the root config, native Bicep publication treats `localhost` as HTTP; using the alias keeps the TLS-only registry working without disabling certificate validation. Docker image pushes and the HTTPS readiness probe retain their localhost endpoints.
+
+Temporary test configs also enable OCI and read the public AWS extension from `br:ghcr.io/radius-project/bicep-types-aws:edge`. Radius and `testresources` continue to use the locally built extensions; recipe/image registries and caller-provided configs restored after the run are unchanged.
+
+If this preparation fails, inspect the restore/build error and confirm that the setup completed and the local registry is running. Tests do not start after a failed extension preparation. Keep the same checkout commit between setup and test commands, because the published extension tags are derived from that commit.
+
+### An older runner left a fixture lock
+
+If the runner reports `Another local functional test run owns the Bicep fixtures`, first confirm that no local functional test run is still active. An older version of the runner used an empty file at `dist/local-functional/test.lock`; the current version uses a directory containing its owner's process ID.
+
+Only when no test run is active, remove the legacy file if it exists:
+
+```bash
+if test -f dist/local-functional/test.lock; then
+  rm dist/local-functional/test.lock
+fi
+```
+
+Do not remove an active runner's lock directory. Clean up and restart the complete run as described above.
+
+## Functional test reference
+
+The local workflow above is the recommended path for running all non-cloud functional tests. The following reference material covers manual environments, individual Make targets, cleanup behavior, and CI.
+
+### Existing environment or cloud tests
+
+To run functional tests against an existing environment:
+
+1. Place `rad` on your path.
+2. Download Bicep with `rad bicep download`.
+3. Complete the [local development environment setup](../contributing-code-debugging/radius-os-processes-debugging.md).
+4. For tests that publish packages to GHCR, create a GitHub personal access token and log in to your organization's registry:
+
+   ```bash
    export CR_PAT=<your_pat>
-   echo $CR_PAT | docker login ghcr.io -u <your_username> --password-stdin
+   echo "${CR_PAT}" | docker login ghcr.io -u <your_username> --password-stdin
    ```
 
-6. Publish the Bicep test recipes: `BICEP_RECIPE_REGISTRY=<registry-name> make publish-test-bicep-recipes`.
-7. Publish the Terraform test recipes: `make publish-test-terraform-recipes`.
-8. Change the visibility of the published packages to `public`.
+5. Publish the Bicep test recipes:
 
-> ⚠️ The tests assume the Kubernetes namespace in use is `default`. If your environment is set up differently you will see test failures.
->
-> ⚠️ If you set environment variables for functional tests you may need to restart VS Code or other editors for them to take effect.
+   ```bash
+   BICEP_RECIPE_REGISTRY=<registry-name> make publish-test-bicep-recipes
+   ```
+
+6. Publish the Terraform test recipes:
+
+   ```bash
+   make publish-test-terraform-recipes
+   ```
+
+   The publisher uses Bash, `zip`, and `kubectl`; Python is not required for recipe publishing. Run `make test-publish-recipes` to check both recipe publishers without a registry or cluster (`zip` and `unzip` are required).
+
+   Set `TF_RECIPE_MODULE_SERVER_URL` to the URL that test deployments can reach. CI and the local runner use `http://tf-module-server.radius-test-tf-module-server.svc.cluster.local`; direct local tests default to `http://localhost:8999`.
+
+7. Make packages published for the tests publicly readable.
+
+The tests assume the current Kubernetes namespace is `default`.
 
 ### Local Bicep registry trust
 
-Bicep v0.43 and later reject registry hosts outside their trusted allowlist. When using the secure local registry setup from `functional-test-noncloud.yaml`, explicitly trust its two hostnames: `localhost` for setup and extension restore, and `radius-registry` for the CLI recipe-publishing tests. Scope the variable to the commands that need it:
+Bicep rejects registry hosts outside its trusted allowlist. For the secure local registry used by `functional-test-noncloud.yaml`, trust `localhost` and `radius-registry` only for the commands that need them:
 
-```sh
+```bash
 BICEP_TRUSTED_REGISTRIES=localhost,radius-registry \
   BICEP_RECIPE_REGISTRY=localhost:5000 make publish-test-bicep-recipes
 BICEP_TRUSTED_REGISTRIES=localhost,radius-registry \
   BICEP_RECIPE_REGISTRY=radius-registry:5000 make test-functional-cli-noncloud
 ```
 
-Use bare hostnames, without `br:`, ports, or paths, and add only registries you own or trust. The non-cloud CI test job sets this variable for both direct Bicep commands and `rad` subprocesses; the installer does not set global registry trust. Keep the existing HTTPS, hostname resolution, and CA certificate setup: registry trust does not bypass TLS or certificate verification. ACR hosts remain trusted by default and continue using Azure credentials, including when `ociEnabled` is enabled.
+Use bare hostnames without `br:`, ports, or paths. Registry trust does not bypass TLS or certificate verification.
 
-Keep `ociEnabled` unset or `false` for the existing HTTPS `localhost` registry. Bicep v0.46.1's generic OCI transport automatically uses plain HTTP for loopback hosts; adding hostname trust alone does not change the transport.
+### Run tests against an existing environment
 
-## Steps
+To provision Azure resources and run the cloud-capable Core RP, Messaging RP, Dapr RP, and Datastores RP groups:
 
-### Run the tests locally
-
-Run:
-
-```sh
-./test/executeFunctionalTest.sh <resourcegroup_name>
+```bash
+./test/executeFunctionalTest.sh <resource-group-name>
 ```
 
-When you run locally with this configuration, the tests use your locally selected Radius Environment and your local copy of `rad`. `executeFunctionalTest.sh` creates the Azure resources, exports the values used by the tests, and runs:
+To run a group directly, call its Make target:
 
-```sh
-make test-functional-corerp
-make test-functional-msgrp
-make test-functional-daprrp
-make test-functional-datastoresrp
+```bash
+make test-functional-corerp-noncloud
+make test-functional-all-noncloud
 ```
 
-To run a single group directly, call its `make` target — for example `make test-functional-corerp-noncloud` for the non-cloud Core RP tests, or `make test-functional-all-noncloud` for the standard non-cloud groups. The groups (`ucp`, `kubernetes`, `corerp`, `cli`, `msgrp`, `daprrp`, `datastoresrp`, `dynamicrp`, `samples`, `upgrade`, `multicluster`, `database`, and `statestore`) and the variants each group supports are defined in [`build/test.mk`](../../../../build/test.mk).
+The supported groups, including `authz`, and variants are defined in [`build/test.mk`](../../../../build/test.mk).
 
-You can also run or debug individual tests from VS Code.
+The `authz` group (`make test-functional-authz-noncloud`) covers internal component authorization. Its startup-log smoke test reads the installed Helm values and checks that every Radius component logs the matching `authz mode=<mode>`. This check requires startup messages to remain available in the current pod logs; use a fresh installation because log rotation can remove those messages from long-running pods. The `authz-noncloud` CI leg installs Radius with `--set global.rbac.dryRun=true` so the test checks a non-default mode; to reproduce that locally, run `rad install kubernetes --reinstall --set global.rbac.dryRun=true` before the tests. The leg then switches the same installation to enforce with `rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" --set global.rbac.dryRun=false --set global.rbac.enabled=true` and reruns the internal authentication boundary tests and `Test_ApplicationsCoreRegression`, with `AUTHZ_EXPECTED_MODE=enforce`. Use the same chart and `rad` installer for both modes: reinstall preserves stored image and registry values and retains the `rad` server-side apply field manager; switching with the Helm CLI causes ownership conflicts. Deployment-engine-based tests are not rerun in enforce.
 
-`Test_ConfigurationStore_Manual`, `Test_ConfigurationStore_Recipe`, and `Test_DaprPubSubBroker_Manual` deploy their Redis dependencies first, then wait up to three minutes for `redis-cli PING` through the Redis Service to return `PONG` before deploying the Dapr-enabled consumer. The check runs in the Redis container using Kubernetes pod exec; the test identity needs permission to list pods and create `pods/exec` requests in the test namespace. The recipe test uses the application namespace `dcs-recipe`, not the environment namespace `default-dcs-recipe`.
+#### Applications.Core regression suite
+
+`Test_ApplicationsCoreRegression` runs automatically in the Core RP jobs through the shared `corerp.RunRegression` entry point. Add direct API resource regressions there, not to workflow selectors. Its secretStore cases cover create, GET redaction, PATCH, listSecrets, deletion, repeat deletion, recreation, explicit references, application/environment-derived namespaces, and namespace overrides. Backing Secret UID and state assertions distinguish owned, adopted, labeled, replaced, shared, and missing Secrets. A protected-looking name in an ordinary namespace must remain usable; the ordinary dry-run job's zero-would-deny gate remains unchanged. Standalone secretStore `properties.environment` is not currently honored; environment-derived coverage goes through an application.
+
+Run the suite against the current disposable installation and workspace:
+
+```bash
+make test-functional-corerp-noncloud GOTEST_OPTS='-count=1 -run ^Test_ApplicationsCoreRegression$$'
+```
+
+The `authz` group runs the same suite in the installed mode, and CI reruns it after switching to enforce, so ordinary secretStore use is checked under enforcement. Admission denials for protected control-plane references are covered by unit tests.
+
+`Test_SecretStores_Upgrade` runs in the isolated `upgrade-noncloud` job. It installs the released **0.62.0 chart and binaries**, creates a record, upgrades in place to the candidate chart and images, and verifies read/update/delete/recreate behavior and retention of the pre-upgrade Secret. The baseline intentionally predates UID ownership; do not replace it with a version-renamed candidate chart. This test uninstalls Radius and requires a disposable cluster. It also requires network access to the released chart and images. Run it with `make test-functional-upgrade-noncloud GOTEST_OPTS='-count=1 -run ^Test_SecretStores_Upgrade$$'`.
+
+The deterministic UID-precondition race runs separately in `make test`: `TestDeleteRadiusSecret_UIDPreconditionAPIServer` replaces a Secret between the controller's GET and DELETE against an isolated real API server. It verifies the conflict, retryable Radius record, and preservation of the replacement on retry. For a targeted run, set `KUBEBUILDER_ASSETS` using `go tool setup-envtest use -p path '1.30.*'` and run `go test ./pkg/corerp/frontend/controller/secretstores -run '^TestDeleteRadiusSecret_UIDPreconditionAPIServer$' -count=1`.
+
+Tests that use the rogue client helper (`test/rogue`) run a pod from the `rogue-client` image, which is built from source like `magpiego` and `testrp` and resolved from `DOCKER_REGISTRY` and `REL_VERSION`. It is never published to `ghcr.io/radius-project`: `make docker-build` and `make docker-push` include it, but the GoReleaser publish configuration excludes it, so it exists only in CI and local registries. To use it locally, build and push it to a registry your cluster can pull from, for example `make docker-build-rogue-client docker-push-rogue-client DOCKER_REGISTRY=<registry> DOCKER_TAG_VERSION=<tag>`, then run the tests with the same `DOCKER_REGISTRY` and `REL_VERSION=<tag>`.
 
 ### Run a special test group
 
-The aggregate `make test-functional-all-noncloud` target intentionally excludes these isolated groups:
+`make test-functional-all-noncloud` excludes these isolated groups:
 
 | Target                                       | Requirements and behavior                                                                                                                          |
 |----------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -78,32 +353,56 @@ The aggregate `make test-functional-all-noncloud` target intentionally excludes 
 | `make test-functional-statestore-noncloud`   | Destructive lifecycle test that installs, purges, and reinstalls Radius. Run it only on a dedicated cluster.                                       |
 | `make test-functional-upgrade-noncloud`      | Exercises the Radius upgrade path, including `rad upgrade kubernetes`, and performs its own install/upgrade lifecycle.                             |
 
-The multicluster, database, statestore, and upgrade groups run as isolated CI legs in `functional-test-noncloud.yaml`; do not run them against a shared development cluster. The upgrade tests uninstall the existing Radius release before installing and upgrading their own release.
+The local runner provisions dedicated clusters for these groups. When running them manually, do not use a shared development cluster.
 
-For database tests, install Radius with the PostgreSQL-backed control plane first:
+The upgrade group includes `Test_RadUpgradeFromReleasedVersion`, which downloads the published v0.62.0 CLI for the host platform, verifies its release SHA-256 checksum, installs its actual chart and images, and upgrades to the build under test. It requires access to GitHub release assets and the published Helm chart and images. Before installing the baseline, it removes the two controller CRDs left by earlier installs, refusing to proceed if either still has instances; use a dedicated cluster. This covers the SSA-installed `RollingUpdate` to `Recreate` migration, release status, Deployment identity, and controller readiness. Keep the baseline pinned to a release with the old strategy while this compatibility path is supported. `Test_RadUpgradeKubernetes` separately exercises flags and value preservation using copies of the current chart with changed version metadata; those copies do not provide released-version compatibility coverage.
 
-```bash
-rad install kubernetes --set database.enabled=true
-```
+For database tests, install Radius into a fresh cluster with `--set database.enabled=true`.
 
-Running `make test-functional-database-noncloud` against a default (API server-backed) install fails, because the tests check that the PostgreSQL StatefulSet is present before asserting anything else.
+For multicluster tests, create a `target-kubeconfig` Secret in `radius-system`, install Radius with `global.targetCluster.enabled=true`, and set `RADIUS_TEST_EXTERNAL_KUBECONFIG` to the host-side kubeconfig.
 
-Use a cluster that has never had a default install. The tests also assert that the API server store holds no objects, which is how they prove the resource providers actually switched to PostgreSQL rather than only running it alongside. Switching providers does not migrate or delete rows already written to the API server store, so a cluster that was previously installed without `database.enabled=true` keeps those objects and fails that assertion even when the PostgreSQL-backed control plane is healthy. CI creates a fresh cluster for every run.
+#### Exercise persisted-hash compatibility during an upgrade
 
-For multicluster tests, create the namespace and Secret before installing Radius. The kubeconfig stored in the Secret must use an API-server address reachable from the Radius pods:
+[`Test_HashCompatibilityUpgrade`](../../../../test/functional-portable/upgrade/hash_compatibility_test.go) is an opt-in, destructive scenario within the isolated upgrade group. Supply distinct baseline and candidate control-plane images, accessible to the dedicated cluster, and keep the repository's development chart unchanged:
 
 ```bash
-kubectl create namespace radius-system --dry-run=client -o yaml | kubectl apply -f -
-kubectl create secret generic target-kubeconfig \
-  --namespace radius-system \
-  --from-file=kubeconfig=<pod-reachable-external-kubeconfig>
+RADIUS_HASH_BASELINE_REGISTRY=<baseline-registry> \
+RADIUS_HASH_BASELINE_TAG=<baseline-tag> \
+DOCKER_REGISTRY=<candidate-registry> \
+REL_VERSION=<candidate-tag> \
+make test-functional-upgrade-noncloud \
+  GOTEST_OPTS='-count=1 -run ^Test_HashCompatibilityUpgrade$'
 ```
 
-Install Radius with `global.targetCluster.enabled=true`, then set `RADIUS_TEST_EXTERNAL_KUBECONFIG` to the host-side kubeconfig that the test process uses to assert where resources were created.
+Both baseline variables are required; omitting both skips this scenario, and providing an incomplete or identical baseline/candidate pair fails before installation. Use the normal custom-build workflow to prepare the images. Preserve the baseline source revision and image digests with the run's evidence. Set `DE_IMAGE` and `DE_TAG` together when using a custom registry, as for the other upgrade tests. `RADIUS_HASH_WORKLOAD_IMAGE` can override the default Alpine test workload with an image that provides `/bin/sh` and `sleep`.
+
+The test installs its own small Terraform module server using the existing module-server manifest. Its Terraform fixture uses the built-in `terraform_data` resource, so no cloud account or external Terraform provider is required. It pauses only the Radius control-plane Deployments while preparing test-owned legacy datastore, tracking, and Terraform-state identities, restores the baseline, then performs a real image upgrade with version preflight enabled. After the upgrade it waits up to 10 minutes for every component to record a completed SHA-256 migration in the `radius-sha256-migration` ConfigMap. The scenario checks workload pod/template/ReplicaSet/restart identities, that each legacy record was moved to its current name exactly once, that the Terraform state moved with its lineage and managed-resource identity and left its legacy lock held, that the workload kept its secret hash and gained the recorded `radapp.io/secret-hash-sha256` annotation, writes during rollout, no-op and intentional updates, and deletion.
+
+This is historical-format fixture coverage using actual baseline and candidate binaries. It does not establish the safety of mixed writers when one binary understands only SHA-1. A release-to-release claim still needs real release artifacts and a supported incremental version route; do not obtain it by inventing chart versions or disabling preflight.
+
+### Check for authorization dry-run would-deny logs
+
+When authorization-related paths change, and in every full run, CI runs the `corerp`, `dynamicrp`, `kubernetes`, and `ucp` non-cloud groups a second time with Radius installed with `--set global.rbac.dryRun=true`, then fails the leg if any component logged that an authorization check would deny a request (`authzWouldDeny=true`). Under enforcement those requests would be rejected, so this catches false positives before enforcement is turned on. To run the same check locally, install Radius with the dry run enabled, run the tests, then check the current kube context:
+
+```bash
+rad install kubernetes --set global.rbac.dryRun=true
+make test-functional-corerp-noncloud
+make authz-would-deny-check
+```
+
+The check reads current and previous container logs from every pod in `radius-system`. Set `AUTHZ_NAMESPACE` to read another namespace, or pass extra arguments with `AUTHZ_WOULD_DENY_ARGS`, such as `AUTHZ_WOULD_DENY_ARGS="--cluster --logs-dir ./dist/authz-logs"` to also scan saved logs. Known would-deny lines that are tracked by an issue can be listed in [`.github/scripts/authz-would-deny-allowlist.txt`](../../../../.github/scripts/authz-would-deny-allowlist.txt); each entry must start with the issue reference.
+
+CI wraps the entire functional-test command with [`.github/scripts/run-with-authz-logs.sh`](../../../../.github/scripts/run-with-authz-logs.sh), which requires Bash (including macOS Bash 3.2), `jq`, `kubectl`, and Perl. It watches pods from the initial inventory's resource version, follows each container incarnation, and retains logs for replaced pods until the command finishes. Perl bounds each raw watch object to 16 MiB before `jq` parses it, including incomplete objects. The collector uses a separate directory containing only `radius-system` logs; the test-owned `dist/container_logs` streams can stop when their first test ends and are not reliable gate evidence. Collection failures, including an interrupted watch, fail the job. CI requires the collector's `complete` marker before scanning its files and uploads the files even on failure. The collector's process-level tests remain in Python and run alongside the gate's shell tests with `make test-authz-would-deny-check`. To collect the same evidence locally, use a new directory for each run:
+
+```bash
+AUTHZ_LOG_DIR=./dist/authz-logs-run1 \
+  bash .github/scripts/run-with-authz-logs.sh make test-functional-corerp-noncloud
+make authz-would-deny-check AUTHZ_WOULD_DENY_ARGS="--collector-dir ./dist/authz-logs-run1"
+```
+
+The Make target also passes `--require-dry-run`: it requires startup logs reporting `authz mode=dryRun` from `ucp`, `applications-rp`, `dynamic-rp`, and `controller`, checking every current replica. With `--collector-dir DIR`, the check requires the collector's `complete` marker and reads startup evidence only from `<pod>.<uid>.<container>.<restart>.log` files matching the live pod UID and container restart count. This preserves startup evidence after kubelet log rotation without accepting logs from replaced pods or earlier container restarts. All retained collector logs are still scanned for would-deny lines, including replaced pods. Without `--collector-dir`, startup verification reads live container logs; arbitrary `--logs-dir` files and previous-container logs cannot substitute for startup evidence. Missing components, missing matching collector files or startup messages, and other modes fail the check. Pod-listing failures, unreadable current or previous logs, file traversal/read errors, and empty saved-log directories also fail rather than reporting a clean run. An allowlist cannot bypass these errors. To scan saved logs without accessing a cluster or verifying startup modes, invoke the script directly with `--logs-dir DIR`.
 
 ### Configure test execution
-
-The Make targets accept these environment variables:
 
 | Variable                          | Purpose                                                                                                                                                                |
 |-----------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -111,80 +410,42 @@ The Make targets accept these environment variables:
 | `DE_IMAGE`, `DE_TAG`              | Select the Deployment Engine repository and tag for every test-owned upgrade-test install and upgrade. Set both together or leave both empty to retain chart defaults. |
 | `RADIUS_TEST_EXTERNAL_KUBECONFIG` | Points multicluster tests at the external workload cluster.                                                                                                            |
 | `TF_RECIPE_MODULE_SERVER_URL`     | Overrides the Terraform recipe module server URL.                                                                                                                      |
-| `RADIUS_TEST_FAST_CLEANUP`        | Selects standard or fast cleanup as described below.                                                                                                                   |
+| `RADIUS_TEST_FAST_CLEANUP`        | Selects standard or fast cleanup.                                                                                                                                      |
 
-The upgrade test's DE selection is independent of `DOCKER_REGISTRY` and `REL_VERSION`, which select the Radius component images. To test a candidate DE with separately built Radius images on a dedicated cluster, use reachable, already-published image references:
-
-```bash
-DOCKER_REGISTRY=ghcr.io/my-org/radius REL_VERSION=radius-candidate \
-DE_IMAGE=ghcr.io/my-org/deployment-engine DE_TAG=de-candidate \
-make test-functional-upgrade-noncloud
-```
-
-Supplying only `DE_IMAGE` or only `DE_TAG` fails before the test accesses Kubernetes or uninstalls Radius. Set the missing value or unset both variables. The test verifies the live DE image after each install, the upgrades, and release recovery, and logs the runtime image and resolved `ImageID` when available. A candidate image falling back to the chart default fails verification; a preflight hook rejecting an upgrade remains an allowed outcome. Without candidate inputs, the test leaves chart defaults unchanged and checks that the running pods match the installed Deployment.
-
-The `rad upgrade kubernetes` test installs from the in-repo chart and then upgrades to temporary copies of it versioned `0.60.0`, `0.61.0`, and `0.61.1`, so its preflight version checks compare real versions. It pins every image, so set `RADIUS_REGISTRY_CERT_FILE` to the registry CA certificate when the Radius images come from a registry that uses a private CA.
+Set `RADIUS_REGISTRY_CERT_FILE` when Radius images come from a registry that uses a private CA.
 
 ### Control test cleanup
 
-Functional tests support two cleanup modes, selected with the `RADIUS_TEST_FAST_CLEANUP` environment variable:
+- **Standard cleanup** is the default for local development. It waits for resource deletion and surfaces failures.
+- **Fast cleanup** is the default in CI. It starts deletion without waiting and relies on removal of the per-run cluster and cloud resource group.
 
-- **Standard cleanup** (default for local development): waits for each resource to be fully deleted before proceeding, logs the deletion process, and shows retries for resources stuck in "Updating". Best for debugging cleanup issues.
-- **Fast cleanup** (default for CI, including the cloud suites): initiates deletions in the background without waiting, which avoids deletion timeouts and dramatically reduces run time. It **skips post-delete verification and ignores deletion errors**, and relies on the per-run cluster and Azure resource group being deleted afterward. CI enables it with `RADIUS_TEST_FAST_CLEANUP=true`.
-
-```bash
-# Enable fast cleanup (useful for local testing with unique resource names)
-export RADIUS_TEST_FAST_CLEANUP=true
-go test ./test/functional-portable/corerp/noncloud/resources
-
-# Disable fast cleanup for debugging (default for local development)
-export RADIUS_TEST_FAST_CLEANUP=false
-go test ./test/functional-portable/corerp/noncloud/resources
-```
-
-> ⚠️ **Important**: Fast cleanup discards deletion errors, so a teardown bug stays invisible in any suite that runs with it enabled. The long-running test runs against a persistent cluster with standard cleanup, which is where such bugs surface.
+Set `RADIUS_TEST_FAST_CLEANUP=true` only for disposable environments. Do not use fast cleanup to validate teardown behavior because it intentionally ignores deletion errors.
 
 ### Resource deletion order
 
-Tests declare the resources they expect in `RPResources`, and the framework deletes them in dependency order rather than declaration order: applications first, then application-scoped resources, then environments, and finally recipe packs. Declaration order is preserved within each of those groups.
+Tests delete applications, application-scoped resources, environments, and recipe packs in that order. Recipe-backed resources must be deleted before their environment or recipe pack because deletion loads environment configuration.
 
-This ordering matters because deleting an application cascades into the resources it owns, and a recipe-backed resource loads its environment configuration to run the recipe's delete. Removing the environment or recipe pack first makes that delete fail with an `Internal` error wrapping a `NotFound` on the environment.
+### Run or debug tests in VS Code
 
-### See log output in VS Code
-
-Some tests take a few minutes because they interact with cloud resources. Configure VS Code to show verbose output so you can follow progress. Open `settings.json` with **Preferences: Open Settings (JSON)** and set:
-
-```json
-{
-    "go.testTimeout": "60m",
-    "go.testFlags": [
-        "-v"
-    ]
-}
-```
-
-### Use Codelens (VS Code)
-
-VS Code starts a child process when you use a `run test`/`debug test` Codelens action. That process may not resolve `rad` correctly. Specify environment variables for Codelens in `settings.json`:
-
-```json
-{
-    "go.testEnvVars": {
-        "RAD_PATH": "${workspaceFolder}/dist/linux_amd64/release"
-    }
-}
-```
-
-![Screenshot of VS Code Codelens UI](./vscode_debug_test.png)
+Set `go.testTimeout` to `60m` and add `-v` to `go.testFlags`. Set `RAD_PATH` in `go.testEnvVars` when CodeLens cannot resolve the locally built CLI.
 
 ### How the tests run in CI
 
-These tests run automatically for every PR via the `functional-test-noncloud.yaml` and `functional-test-cloud.yaml` GitHub workflows. We do not run them for commits to `main` or for tags, since a failure could block the build. For each PR, CI:
+The `functional-test-noncloud.yaml` and `functional-test-cloud.yaml` workflows build Radius, publish test assets, create isolated infrastructure, run each selected group, capture diagnostics, and remove the test infrastructure.
 
-- Builds Radius and publishes the test assets.
-- For each group of tests: creates a Kubernetes cluster, installs the build, runs the tests, and deletes any cloud resources that were created.
+For PRs targeting `main` or `features/*` and the `main` merge queue, changes matching the `authz` paths in [`.github/workflows/__changes.yml`](../../../../.github/workflows/__changes.yml) run all 18 non-cloud jobs. Unrelated changes run 10, omitting `daprrp-noncloud`, `datastoresrp-noncloud`, `msgrp-noncloud`, `authz-noncloud`, and the four dry-run variants. Missing change-detection results retain all jobs. Cloud coverage is unchanged.
 
-Separate scheduled jobs (`purge-azure-test-resources.yaml` and `purge-aws-test-resources.yaml`) delete cloud resources left behind when a run is cancelled or times out.
+Default jobs test existing behavior with authorization off; `corerp-noncloud` also verifies each component's startup mode. Ordinary groups cover Off and DryRun. The dedicated authorization job additionally reruns the shared Applications.Core regression suite and selected internal authentication boundaries in Enforce, not the deployment-engine-based resource-provider tests or user-facing RBAC. Relevant controller, model, conversion, shared helper, and regression-suite changes are included in the `authz` path filter. Preserve explicit both-disabled coverage when user-facing RBAC lands.
+
+The Dapr Redis-helper unit tests still run on every PR through `make test-dapr-helpers`. `make test` checks the legacy suites' inventory so new tests require a coverage decision.
+
+Scheduled runs (01:00, 13:00, and 19:00 UTC), release PRs, deployment-engine dispatches, and manual runs retain full coverage. Manual runs lack a comparison base, so even `test-profile: pr` runs all jobs. Regressions outside the `authz` paths may escape reduced PR coverage until a scheduled run. Local Make targets still run their complete groups.
+
+The scheduled purge workflows remove cloud resources left by cancelled or timed-out runs. The `long-running-azure.yaml` workflow uses published Radius artifacts while running diagnostics from the `main` workflow checkout.
+
+Download the `all_container_logs` artifact to investigate a run. Treat downloaded logs as potentially sensitive.
+
+Run `make test-cluster-diagnostics` to test the diagnostic scripts without accessing a cluster.
 
 ### Diagnose Terraform provider failures
 
@@ -198,9 +459,11 @@ To collect the same summary locally, use a Linux host with Bash, `kubectl`, `jq`
 
 ### Diagnose long-running Azure test failures
 
-The scheduled `long-running-azure.yaml` workflow uses a published release for the CLI, control plane, and test source. Its diagnostics scripts run from the workflow checkout on `main`, so diagnostic improvements do not require a new Radius release.
+The scheduled `long-running-azure.yaml` workflow uses a published release for the CLI, control plane, and test source. Releases do not publish test images, so the workflow builds the Magpie test image from that test source and pushes it to the functional-test registry under a run-specific `test-` tag. Its diagnostics scripts run from the workflow checkout on `main`, so diagnostic improvements do not require a new Radius release.
 
-The LRT setup script [`.github/scripts/manage-radius-installation.sh`](../../../../.github/scripts/manage-radius-installation.sh) defines the required Helm overrides in `REQUIRED_CHART_VALUES`, shared by fresh installs, upgrades, and existing same-version IRSA reconciliation. Keep LRT-specific configuration in that array rather than changing global chart defaults or using `kubectl set resources`, which can cause field-ownership conflicts on later upgrades.
+LRT excludes only `Test_AuthzMode_LoggedByEveryComponent` from authorization coverage because persistent pods can outlive startup-log retention ([#13558](https://github.com/radius-project/radius/issues/13558)). Before running the cloud and non-cloud aggregates, it checks rollout readiness for `ucp`, `applications-rp`, `dynamic-rp`, and `controller` in `radius-system`, with a 120-second rollout timeout per deployment and diagnostics enabled. Each deployment must also have at least one ready replica; a completed rollout scaled to zero does not pass. A readiness failure stops the run without restarting pods. Other authorization tests remain selected, and fresh-install CI still requires the startup-mode message. These readiness checks do not verify the effective authorization mode; LRT no longer performs that startup-log assertion.
+
+The LRT setup script [`.github/scripts/manage-radius-installation.sh`](../../../../.github/scripts/manage-radius-installation.sh) defines the required Helm overrides in `REQUIRED_CHART_VALUES`, shared by fresh installs, upgrades, and existing same-version reconciliation. These include a `1Gi` memory limit for `dynamic-rp` to avoid Terraform AWS provider startup stalls caused by memory reclaim. For matching versions, setup checks both AWS IRSA token volumes and the `dynamic-rp` memory limit, reconciles missing or outdated settings through a Helm upgrade, and verifies both settings afterward. Keep LRT-specific configuration in that array rather than changing global chart defaults or using `kubectl set resources`, which can cause field-ownership conflicts on later upgrades.
 
 Download the `all_container_logs` artifact from a successful or failed run. Alongside the released test harness's logs, it contains:
 
@@ -235,7 +498,7 @@ Run `make test-cluster-diagnostics` to exercise collection, limits, failures, co
 
 The cloud CI workflows - `functional-test-cloud.yaml`, the long-running test `long-running-azure.yaml` ("LRT"), and the two scheduled purge jobs - authenticate to Azure and AWS with **federated identity only**. No static cloud secrets (service-principal passwords or AWS access keys) are stored in GitHub; every credential is a short-lived token minted from an OIDC trust. Two distinct trusts are in play:
 
-- **Runner -> cloud.** The GitHub Actions runner gets tokens from GitHub's OIDC provider (`token.actions.githubusercontent.com`), and Azure CLI / `aws-actions/configure-aws-credentials` exchange them for short-lived credentials that the test and purge code use to verify and delete cloud resources. Every such job sets `permissions: id-token: write`. The cloud functional workflow uses [`.github/scripts/azure-oidc-login.mjs`](../../../../.github/scripts/azure-oidc-login.mjs) for Azure login. Both jobs load this script in a separate checkout from `github.repository` at `github.sha`, so older PR branches do not need to contain it. Builds and tests still use the PR checkout. It retries only GitHub token request timeouts, selected connection errors, and HTTP 408, 429, 500, 502, 503, and 504 responses, with at most three requests, a 30-second limit per request, and two- and four-second delays. Permission, certificate, invalid-response, Azure login, and subscription errors fail without retry. Each job clears the Azure CLI account cache after cleanup. Run `make test-azure-oidc-login` to check this path locally without cloud access.
+- **Runner -> cloud.** The GitHub Actions runner gets tokens from GitHub's OIDC provider (`token.actions.githubusercontent.com`), and Azure CLI / `aws-actions/configure-aws-credentials` exchange them for short-lived credentials that the test and purge code use to verify and delete cloud resources. Every such job sets `permissions: id-token: write`. The cloud functional workflow uses [`.github/scripts/azure-oidc-login.mjs`](../../../../.github/scripts/azure-oidc-login.mjs) for Azure login. The Test ACR uploader loads this script from `github.repository` at `needs.setup.outputs.TRUSTED_SHA`; candidate test jobs load it from `github.repository` at `github.sha`. Both use a separate helper checkout, so older PR branches do not need to contain it. The build job runs candidate code without Azure login; the trusted uploader does not execute candidate code. The helper retries only GitHub token request timeouts, selected connection errors, and HTTP 408, 429, 500, 502, 503, and 504 responses, with at most three requests, a 30-second limit per request, and two- and four-second delays. Permission, certificate, invalid-response, Azure login, and subscription errors fail without retry. Each Azure-authenticated job clears the Azure CLI account cache after cleanup. Run `make test-azure-oidc-login` to check this path locally without cloud access.
 - **Radius control plane -> cloud.** The Radius pods (service accounts `ucp`, `applications-rp`, and `dynamic-rp` in `radius-system`) assume a cloud identity through the *cluster's own* OIDC issuer - Azure Workload Identity on Azure, IRSA on AWS - using a projected service-account token (audience `sts.amazonaws.com` for AWS). Radius reads the target identity from the credential registered with `rad credential register azure wi` and `rad credential register aws irsa`; enabling it requires installing the chart with `--set global.azureWorkloadIdentity.enabled=true` and `--set global.aws.irsa.enabled=true` (the LRT does this in [`.github/scripts/manage-radius-installation.sh`](../../../../.github/scripts/manage-radius-installation.sh)).
 
 The identities are carried in repository secrets rather than in the workflow files:
@@ -263,8 +526,6 @@ The GitHub Actions role allows 5400-second sessions, and the LRT workflow reques
 
 `Test_TerraformRecipe_AzureResourceGroup` in `test/functional-portable/corerp/cloud/resources` checks both the registered Azure provider and a custom provider alias. The custom case loads the tenant from a secret store, loads the client ID through `envSecrets`, and enables OIDC through `env`. Invalid environment defaults ensure the explicit provider fields and secret-backed environment value must take effect. It uses the registered Azure workload identity and replaces the skipped PostgreSQL provider test; no database or fixed readiness delay is needed. The custom case uses a separate fixture, `corerp-resources-terraform-azurerg-custom-provider.bicep`, so neither fixture needs conditional resources.
 
-The custom case is skipped until [#13299](https://github.com/radius-project/radius/issues/13299) is fixed. Radius runs `terraform get` before it adds aliased providers, so modules that declare `configuration_aliases` fail to download. Remove the skip as part of that fix.
-
 Both cases keep their Kubernetes state Secret until normal Terraform destroy completes. The Terraform driver does not record Azure scope IDs, such as resource groups, as output resources, so the test uses the Azure SDK instead. It checks that the Azure resource group exists after deployment and that both the group and state Secret are absent after deletion, even when `RADIUS_TEST_FAST_CLEANUP=true`. SDK fallback cleanup runs only after those checks and cannot turn a failed destroy into a passing test.
 
 Use the normal cloud-suite setup, including `AZURE_SUBSCRIPTION_ID`, the Terraform module server, and the same Entra service principal for the runner and Radius pods. The custom case reads `AZURE_SP_TESTS_TENANTID` and `AZURE_SP_TESTS_APPID`, or the service-principal identity from `az account show`. Publish both `azure-rg` and `azure-rg-custom-provider` with `make publish-test-terraform-recipes`, then run:
@@ -284,7 +545,7 @@ Each backend test creates two independent states, updates only the first resourc
 
 These tests always perform synchronous destruction and state-removal checks, even when CI sets `RADIUS_TEST_FAST_CLEANUP=true`. Unique, test-owned backend storage is deleted only afterward by bounded cleanup callbacks; cleanup failures fail the test. The S3 test creates an unversioned private state bucket and two empty recipe-managed buckets. The Azure test creates a Standard LRS storage account in the CI-owned resource group, a private container with shared-key authentication disabled, and two empty recipe-managed resource groups. Do not run against production accounts or subscriptions. Process termination can interrupt cleanup; use the test's unique `tfbackend-` names (`tfauth-` for the guard regressions below) and `radiustest=terraform-cloud-backend` cloud tags to investigate leftovers.
 
-Azure setup has independent **10-minute ARM provisioning** and **10-minute Blob permission-propagation** budgets; provisioning does not consume the propagation allowance. The readiness probe writes and immediately deletes a temporary `radius-readiness-probe` blob rather than reading container metadata: blob writes are DataActions that the runner's subscription Contributor role does not grant, so a metadata read would succeed before the Storage Blob Data Contributor assignment had propagated and the suite's first real write would then fail. Only that probe retries expected authorization-propagation 403 responses, transient DNS/network failures, and SDK-retryable HTTP 408/429/500/502/503/504 responses. Permanent authentication, certificate and other HTTP failures stop immediately. Cancellation is preserved, and timeout diagnostics report the last error category/status without raw response bodies or tokens.
+Azure setup has independent **10-minute ARM provisioning** and **10-minute Blob permission-propagation** budgets; provisioning does not consume the propagation allowance. The readiness probe writes a temporary `radius-readiness-probe` blob, reads that blob's properties, and deletes it. Blob reads and writes are DataActions that the runner's subscription Contributor role does not grant; reading container metadata does not check those permissions. Terraform reads blob properties before it locks state, and that read can return 403 even after a write succeeds. The probe must complete all three operations before setup proceeds. Only that probe retries expected authorization-propagation 403 responses, transient DNS/network failures, and SDK-retryable HTTP 408/429/500/502/503/504 responses. It uses `pkg/retry` at five-second intervals within the propagation budget. Permanent authentication, certificate and other HTTP failures stop immediately. Cancellation is preserved, and timeout diagnostics report the last error category/status without raw response bodies or tokens.
 
 Normal Radius PUT/DELETE operations have a separate **15-minute** limit to allow cold Terraform binary/provider downloads; S3 SDK setup and individual cleanup callbacks remain bounded at **5 minutes**. A timed-out PUT can still be `Updating` server-side, so Radius cleanup retries 409 conflicts within its cleanup budget instead of force-deleting metadata under an active Terraform operation. Persistent conflicts and SDK fallback cleanup failures remain test failures. CI's existing **30-minute Go suite** and **35-minute test-step** ceilings are unchanged: stage limits are ceilings, not guaranteed time reservations, and multiple cold stages can exceed that shared suite budget. The dedicated command below allows 60 minutes for cold-start diagnosis; measure authorized live CI timings before deciding whether a separately budgeted cloud-backend lane is needed. Do not expand unrelated suites or treat timeout/cleanup failures as successful coverage.
 
@@ -322,19 +583,13 @@ terraform fmt -check test/testrecipes/test-terraform-recipes/backend-s3 test/tes
 
 If setup fails with Azure authorization errors, verify the documented shared principal and CI role assignments rather than bypassing the failure with a skip or enabling account keys. If a recipe changes, republish its zip before rerunning. Local compilation and helper tests do not demonstrate working cloud authentication; only the live checks do.
 
-## Verification
+### Existing-environment troubleshooting
 
-- Each group prints `ok` (or the `gotestsum` summary) per package and `go test` exits non-zero on any failure.
-- A successful run creates a Radius Environment, deploys the sample applications, asserts on their state, and then cleans up the resources it created.
-
-## Troubleshooting
-
-- **You changed a recipe.** Re-run the *publish test recipe* prerequisite step so the cluster uses your updated recipe.
-- **Tests cannot pull a package.** Confirm the packages published to your organization have their visibility set to `public`.
-- **Bicep reports that a local registry is not trusted.** Set `BICEP_TRUSTED_REGISTRIES` for the publishing and test commands as described in [Local Bicep registry trust](#local-bicep-registry-trust). A certificate error is separate; fix the local CA setup rather than disabling verification.
-- **You changed the `rad` CLI.** Copy the rebuilt `rad` to your path (or set `RAD_PATH` for Codelens) so the tests use your new binary.
-- **Environment variables seem ignored.** Restart VS Code or your editor so newly set variables take effect.
-- **Many tests fail immediately.** Confirm the Kubernetes namespace in use is `default`.
-- **A staged Dapr test fails waiting for Redis.** Read the readiness error's last observation and the Redis pod logs. A running pod alone does not prove Redis accepts connections. Check the Redis Service endpoints and pod-exec permissions; the consumer is intentionally not deployed if this prerequisite fails.
-- **LRT AWS tests fail with `AccessDenied` on `AssumeRoleWithWebIdentity`.** Confirm the latest `modules/20-functional-tests`, `modules/21-functional-tests-aws`, and `modules/30-functional-tests-github` layers from `radius-project/wellknown` were applied in order. Verify the AKS issuer appears in the AWS layer's `oidc_issuers` output and the current `FUNC_TEST_RAD_IRSA_ROLE` secret matches its `irsa_role_arn` output.
-- **A special test group is skipped or fails during setup.** Confirm that you met the isolated-cluster requirements in [Run a special test group](#run-a-special-test-group).
+- **You changed a recipe.** Republish the Bicep or Terraform test recipes so the cluster uses the updated content.
+- **A Terraform recipe test cannot find its module.** Run `make publish-test-terraform-recipes` against the test cluster and set `TF_RECIPE_MODULE_SERVER_URL` to the module-server URL reachable from the deployment.
+- **Tests cannot pull a package.** Confirm packages published to your organization are publicly readable.
+- **Bicep reports that a local registry is not trusted.** Set `BICEP_TRUSTED_REGISTRIES` as described in [Local Bicep registry trust](#local-bicep-registry-trust). Fix certificate errors in the local CA setup rather than disabling verification.
+- **You changed the `rad` CLI.** Put the rebuilt binary on `PATH`, or set `RAD_PATH` for CodeLens.
+- **Many tests fail immediately.** Confirm the active Kubernetes namespace is `default`.
+- **A special test group fails during setup.** Confirm the cluster meets the requirements in [Run a special test group](#run-a-special-test-group).
+- **Long-running AWS tests fail with `AccessDenied` on `AssumeRoleWithWebIdentity`.** Confirm the three `radius-project/wellknown` functional-test layers were applied in order and that the current `FUNC_TEST_RAD_IRSA_ROLE` secret matches the generated role ARN.

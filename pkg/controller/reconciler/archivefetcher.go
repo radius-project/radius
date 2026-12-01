@@ -1,6 +1,8 @@
 package reconciler
 
 import (
+	"context"
+
 	"github.com/fluxcd/pkg/http/fetch"
 	"github.com/fluxcd/pkg/tar"
 )
@@ -10,8 +12,8 @@ import (
 func NewArchiveFetcher() ArchiveFetcher {
 	archiveFetcher := fetch.New(
 		fetch.WithRetries(GitRepositoryHttpRetryCount),
-		fetch.WithMaxDownloadSize(tar.UnlimitedUntarSize),
-		fetch.WithUntar(tar.WithMaxUntarSize(tar.UnlimitedUntarSize)),
+		fetch.WithMaxDownloadSize(tar.DefaultMaxUntarSize),
+		fetch.WithUntar(tar.WithMaxUntarSize(tar.DefaultMaxUntarSize)),
 		fetch.WithLogger(nil),
 	)
 
@@ -29,5 +31,5 @@ type ArchiveFetcherImpl struct {
 }
 
 func (a *ArchiveFetcherImpl) Fetch(archiveURL string, digest string, dir string) error {
-	return a.inner.Fetch(archiveURL, digest, dir)
+	return a.inner.FetchWithContext(context.Background(), archiveURL, digest, dir)
 }

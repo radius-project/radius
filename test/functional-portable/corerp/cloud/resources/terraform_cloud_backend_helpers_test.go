@@ -34,9 +34,63 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
+	backoff "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTerraformCloudAzureReadinessProbe(t *testing.T) {
+	for i, method := range []string{http.MethodPut, http.MethodHead, http.MethodDelete} {
+		t.Run("permission propagation on "+method, func(t *testing.T) {
+			t.Parallel()
+			var requests []string
+			denied := false
+			exists := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				if r.Method == method && !denied {
+					denied = true
+					w.Header().Set("x-ms-error-code", "AuthorizationPermissionMismatch")
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				switch r.Method {
+				case http.MethodPut:
+					exists = true
+					w.WriteHeader(http.StatusCreated)
+				case http.MethodHead:
+					if !exists {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					w.WriteHeader(http.StatusOK)
+				case http.MethodDelete:
+					exists = false
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+			client, err := azblob.NewClientWithNoCredential(server.URL, &azblob.ClientOptions{
+				Retry: policy.RetryOptions{MaxRetries: -1},
+			})
+			require.NoError(t, err)
+			err = probeAzureBlobAccess(t.Context(), client, "tfstate")
+			require.True(t, bloberror.HasCode(err, bloberror.AuthorizationPermissionMismatch), "probe must not pass before %s access is ready", method)
+			firstRequests := len(requests)
+			require.NoError(t, probeAzureBlobAccess(t.Context(), client, "tfstate"))
+			path := " /tfstate/" + azureReadinessProbeKey
+			expected := []string{http.MethodPut + path, http.MethodHead + path, http.MethodDelete + path}
+			require.Equal(t, expected, requests[firstRequests:])
+			require.Equal(t, expected[:i+1], requests[:firstRequests], "stop at the denied operation")
+			require.False(t, exists, "successful readiness must remove the probe blob")
+		})
+	}
+}
 
 func TestTerraformCloudAzureReadinessErrors(t *testing.T) {
 	type readinessCase struct {
@@ -371,6 +425,72 @@ func TestTerraformCloudAzureFederatedAssertion(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "HTTP 403")
 		require.NotContains(t, err.Error(), "do-not-log")
+	})
+
+	t.Run("transient failures are retried", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = io.WriteString(w, `{"value":"fresh-token"}`)
+		}))
+		defer server.Close()
+
+		assertion, err := azureFederatedAssertionWithBackoff(t.Context(), server.URL, "request-token",
+			backoff.WithMaxRetries(2, backoff.NewConstant(time.Millisecond)))
+		require.NoError(t, err)
+		require.Equal(t, "fresh-token", assertion)
+		require.Equal(t, 3, calls)
+	})
+
+	t.Run("the credential retries twice with 2 and 4 second waits", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer server.Close()
+
+		start := time.Now()
+		_, err := azureFederatedAssertion(t.Context(), server.URL, "request-token")
+		require.ErrorContains(t, err, "HTTP 503")
+		require.Equal(t, 3, calls)
+		require.GreaterOrEqual(t, time.Since(start), 6*time.Second)
+	})
+
+	t.Run("retries stop after two", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+
+		_, err := azureFederatedAssertionWithBackoff(t.Context(), server.URL, "request-token",
+			backoff.WithMaxRetries(2, backoff.NewConstant(time.Millisecond)))
+		require.ErrorContains(t, err, "HTTP 502")
+		require.Equal(t, 3, calls)
+	})
+
+	t.Run("permanent failures are not retried", func(t *testing.T) {
+		t.Parallel()
+		var calls int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer server.Close()
+
+		_, err := azureFederatedAssertionWithBackoff(t.Context(), server.URL, "request-token",
+			backoff.WithMaxRetries(2, backoff.NewConstant(time.Millisecond)))
+		require.ErrorContains(t, err, "HTTP 403")
+		require.Equal(t, 1, calls)
 	})
 
 	t.Run("an empty token is rejected", func(t *testing.T) {

@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,6 +35,9 @@ import (
 const (
 	HeartbeatInterval = 10 * time.Second
 )
+
+// Provider and type registration both rewrite a shared location map without an ETag.
+var resourceRegistrationLock sync.Mutex
 
 type CLI struct {
 	T                *testing.T
@@ -240,7 +244,6 @@ type ShowOptions struct {
 	Workspace   string // The workspace name
 	Output      string // Output format (json, table, plain-text)
 	Application string // Application name (for resource show)
-	Preview     bool   // Use the preview API surface (--preview)
 }
 
 // DeleteOptions provides configuration for delete commands
@@ -256,7 +259,7 @@ type CreateOptions struct {
 	Group       string // Resource group name (--group)
 	Workspace   string // Workspace name (--workspace)
 	Environment string // Environment name (--environment)
-	Namespace   string // Kubernetes namespace (--namespace, for env create)
+	Namespace   string // Kubernetes namespace (--kubernetes-namespace, for env create)
 	Context     string // Kubernetes context (--context, for workspace create)
 	Force       bool   // Overwrite if exists (--force, for workspace create)
 	Output      string // Output format (--output)
@@ -285,9 +288,6 @@ func (cli *CLI) ApplicationShow(ctx context.Context, applicationName string, opt
 		}
 		if opt.Output != "" {
 			args = append(args, "--output", opt.Output)
-		}
-		if opt.Preview {
-			args = append(args, "--preview")
 		}
 	}
 
@@ -324,18 +324,6 @@ func (cli *CLI) EnvShow(ctx context.Context, environmentName string, opts ...Sho
 }
 
 // ApplicationDelete deletes the specified application deployed by Radius and returns an error if one occurs.
-func (cli *CLI) ApplicationDelete(ctx context.Context, applicationName string) error {
-	command := "application"
-
-	args := []string{
-		command,
-		"delete",
-		"--yes",
-		"-a", applicationName,
-	}
-	_, err := cli.RunCommand(ctx, args)
-	return err
-}
 
 // EnvCreate runs the command to create an environment with the given name.
 // The options parameter is optional and allows specifying namespace, group, workspace, and output format.
@@ -350,7 +338,7 @@ func (cli *CLI) EnvCreate(ctx context.Context, environmentName string, opts ...C
 	if len(opts) > 0 {
 		opt := opts[0]
 		if opt.Namespace != "" {
-			args = append(args, "--namespace", opt.Namespace)
+			args = append(args, "--kubernetes-namespace", opt.Namespace)
 		}
 		if opt.Group != "" {
 			args = append(args, "--group", opt.Group)
@@ -445,17 +433,6 @@ func (cli *CLI) ResourceList(ctx context.Context, resourceType string, applicati
 	return cli.RunCommand(ctx, args)
 }
 
-// ResourceListInResourceGroup runs the "resource list --group" command to list all resources in a specific resource group
-// and returns the output as a string, returning an error if the command fails.
-func (cli *CLI) ResourceListInResourceGroup(ctx context.Context, groupName string) (string, error) {
-	args := []string{
-		"resource",
-		"list",
-		"--group", groupName,
-	}
-	return cli.RunCommand(ctx, args)
-}
-
 // GroupCreate creates a resource group with the given name.
 // The options parameter is optional and allows specifying workspace and output format.
 func (cli *CLI) GroupCreate(ctx context.Context, groupName string, opts ...CreateOptions) error {
@@ -527,9 +504,8 @@ func (cli *CLI) GroupShow(ctx context.Context, groupName string) (string, error)
 	return cli.RunCommand(ctx, args)
 }
 
-// ResourceLogs runs the CLI command to get the logs of a resource in an application. When preview is
-// true the "--preview" flag is added so the command operates against the preview resource types.
-func (cli *CLI) ResourceLogs(ctx context.Context, resourceType string, applicationName string, resourceName string, preview bool) (string, error) {
+// ResourceLogs runs the CLI command to get the logs of a resource in an application.
+func (cli *CLI) ResourceLogs(ctx context.Context, resourceType string, applicationName string, resourceName string) (string, error) {
 	args := []string{
 		"resource",
 		"logs",
@@ -537,15 +513,11 @@ func (cli *CLI) ResourceLogs(ctx context.Context, resourceType string, applicati
 		resourceType,
 		resourceName,
 	}
-	if preview {
-		args = append(args, "--preview")
-	}
 	return cli.RunCommand(ctx, args)
 }
 
-// ResourceExpose runs a command to expose a resource from an application on a given port. When preview
-// is true the "--preview" flag is added so the command operates against the preview resource types.
-func (cli *CLI) ResourceExpose(ctx context.Context, resourceType string, applicationName string, resourceName string, localPort int, remotePort int, preview bool) (string, error) {
+// ResourceExpose runs a command to expose a resource from an application on a given port.
+func (cli *CLI) ResourceExpose(ctx context.Context, resourceType string, applicationName string, resourceName string, localPort int, remotePort int) (string, error) {
 	args := []string{
 		"resource",
 		"expose",
@@ -554,9 +526,6 @@ func (cli *CLI) ResourceExpose(ctx context.Context, resourceType string, applica
 		resourceName,
 		"--port", fmt.Sprintf("%d", localPort),
 		"--remote-port", fmt.Sprintf("%d", remotePort),
-	}
-	if preview {
-		args = append(args, "--preview")
 	}
 	return cli.RunCommand(ctx, args)
 }
@@ -588,14 +557,13 @@ func (cli *CLI) RecipePackShow(ctx context.Context, recipepackName, groupName st
 	return cli.RunCommand(ctx, args)
 }
 
-// EnvironmentCreatePreview runs the "env create" command for the specified environment name and returns the output as a string, returning
+// EnvironmentCreatePreview runs "env create" for a Radius.Core environment and returns the output as a string, returning
 // an error if the command fails.
 func (cli *CLI) EnvironmentCreatePreview(ctx context.Context, environmentName, groupName, kubernetesNamespace string) (string, error) {
 	args := []string{
 		"env",
 		"create",
 		environmentName,
-		"--preview",
 	}
 
 	if kubernetesNamespace != "" {
@@ -615,7 +583,6 @@ func (cli *CLI) EnvironmentListPreview(ctx context.Context, groupName string) (s
 	args := []string{
 		"env",
 		"list",
-		"--preview",
 	}
 
 	if groupName != "" {
@@ -625,7 +592,7 @@ func (cli *CLI) EnvironmentListPreview(ctx context.Context, groupName string) (s
 	return cli.RunCommand(ctx, args)
 }
 
-// EnvironmentUpdatePreview runs the "env update --preview" command for the specified environment name
+// EnvironmentUpdatePreview runs the "env update" command for the specified environment name
 // and returns the output as a string, returning an error if the command fails.
 // Optional parameters groupName, recipePack, and kubernetesNamespace are applied when non-empty.
 func (cli *CLI) EnvironmentUpdatePreview(ctx context.Context, environmentName, groupName, recipePack, kubernetesNamespace string) (string, error) {
@@ -633,7 +600,6 @@ func (cli *CLI) EnvironmentUpdatePreview(ctx context.Context, environmentName, g
 		"env",
 		"update",
 		environmentName,
-		"--preview",
 	}
 
 	if recipePack != "" {
@@ -658,7 +624,6 @@ func (cli *CLI) EnvironmentShowPreview(ctx context.Context, environmentName, gro
 		"env",
 		"show",
 		environmentName,
-		"--preview",
 	}
 
 	if groupName != "" {
@@ -668,14 +633,13 @@ func (cli *CLI) EnvironmentShowPreview(ctx context.Context, environmentName, gro
 	return cli.RunCommand(ctx, args)
 }
 
-// EnvironmentDeletePreview runs the "env delete" command with the --preview flag for the specified environment name
+// EnvironmentDeletePreview runs the "env delete" command for the specified Radius.Core environment name
 // and returns the output as a string, returning an error if the command fails.
 func (cli *CLI) EnvironmentDeletePreview(ctx context.Context, environmentName, groupName string) (string, error) {
 	args := []string{
 		"env",
 		"delete",
 		environmentName,
-		"--preview",
 		"--yes",
 	}
 
@@ -686,14 +650,13 @@ func (cli *CLI) EnvironmentDeletePreview(ctx context.Context, environmentName, g
 	return cli.RunCommand(ctx, args)
 }
 
-// ApplicationDeletePreview runs the "application delete" command with the --preview flag for the specified application name
+// ApplicationDelete runs the "application delete" command for the specified Radius.Core application name
 // and returns the output as a string, returning an error if the command fails.
-func (cli *CLI) ApplicationDeletePreview(ctx context.Context, applicationName, groupName string) (string, error) {
+func (cli *CLI) ApplicationDelete(ctx context.Context, applicationName, groupName string) (string, error) {
 	args := []string{
 		"application",
 		"delete",
 		"-a", applicationName,
-		"--preview",
 		"--yes",
 	}
 
@@ -752,6 +715,9 @@ func (cli *CLI) BicepPublish(ctx context.Context, file, target string) (string, 
 // ResourceProviderCreate runs a command to create or update a resource provider and it's associated resource types from a manifest file.
 // It returns the output string or an error if the command fails.
 func (cli *CLI) ResourceProviderCreate(ctx context.Context, manifestFilePath string) (string, error) {
+	resourceRegistrationLock.Lock()
+	defer resourceRegistrationLock.Unlock()
+
 	args := []string{
 		"resource-provider",
 		"create",
@@ -764,6 +730,9 @@ func (cli *CLI) ResourceProviderCreate(ctx context.Context, manifestFilePath str
 // ResourceTypeCreate runs a command to create or update a resource type.
 // It returns the output string or an error if the command fails.
 func (cli *CLI) ResourceTypeCreate(ctx context.Context, resourceTypeName string, manifestFilePath string) (string, error) {
+	resourceRegistrationLock.Lock()
+	defer resourceRegistrationLock.Unlock()
+
 	args := []string{
 		"resource-type",
 		"create",

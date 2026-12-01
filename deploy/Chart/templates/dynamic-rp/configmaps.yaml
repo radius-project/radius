@@ -17,7 +17,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://dynamic_rp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/dynamic_rp?sslmode=disable"
+        url: "{{ include "radius.database.url" (dict "ctx" . "name" "dynamic_rp") }}"
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -49,11 +49,15 @@ data:
     workerServer:
       maxOperationConcurrency: 10
       maxOperationRetryCount: 2
-    ucp:
-      kind: kubernetes
+      {{- with dig "workerServer" "dequeueInterval" "" .Values.dynamicrp }}
+      dequeueInterval: {{ . | quote }}
+      {{- end }}
+    {{- include "radius.authz.ucpConnection" . | nindent 4 }}
     logging:
       level: "info"
       json: true
+
+    {{- with include "radius.authz.serverConfig" . | trim }}{{ . | nindent 4 }}{{- end }}
     {{- if and .Values.global.zipkin .Values.global.zipkin.url }}
     tracerProvider:
       enabled: true

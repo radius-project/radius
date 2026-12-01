@@ -25,12 +25,16 @@ spec:
         {{- if eq .Values.global.azureWorkloadIdentity.enabled true }}
         azure.workload.identity/use: "true"
         {{- end }}
-      {{- if eq .Values.global.prometheus.enabled true }}
       annotations:
+        checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
+        {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
+        checksum/database-url: {{ include "radius.database.url" (dict "ctx" . "name" "applications_rp") | sha256sum }}
+        {{- end }}
+        {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
         prometheus.io/scrape: "{{ .Values.global.prometheus.enabled }}"
-      {{- end }}
+        {{- end }}
     spec:
       serviceAccountName: applications-rp
       {{- if .Values.global.imagePullSecrets }}
@@ -166,7 +170,7 @@ spec:
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: database-secret
+              name: {{ include "radius.database.secretName" . | quote }}
               key: POSTGRES_PASSWORD
         {{- end }}
         - name: SKIP_ARM
@@ -220,6 +224,9 @@ spec:
           readOnly: true
         {{- end }}
         {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
+        {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
         {{- if .Values.rp.resources }}
         resources:{{ toYaml .Values.rp.resources | nindent 10 }}
         {{- end }}
@@ -227,6 +234,9 @@ spec:
         - name: config-volume
           configMap:
             name: applications-rp-config
+        {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "applications-rp") | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
         {{- if eq .Values.global.aws.irsa.enabled true }}
         - name: aws-iam-token
           projected:

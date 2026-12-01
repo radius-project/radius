@@ -11,6 +11,8 @@ global:
 
   # Configure global.imagePullSecrets for pulling images from private registries.
   # Secrets must be manually created in the namespace.
+  # With authorization on, a name must not be a receiver's SPIFFE Secret (ucp-spiffe,
+  # applications-rp-spiffe, or dynamic-rp-spiffe), which cert-manager writes.
   # Example:
   # imagePullSecrets:
   #   - name: myregistrykey
@@ -20,8 +22,12 @@ global:
   # Otherwise, Radius containers use the default root CA provided by base OS image.
   rootCA:
     cert: ""
+    # With authorization on, must not be a Secret that holds an authorization private key
+    # (<receiver>-spiffe, radius-ca, radius-apiserver-ca, ucp-apiserver-tls).
     secretName: "root-ca-cert"
+    # Must not be a pod volume name the authorization settings add (spiffe, radius-ca, token-<receiver>).
     volumeName: "root-ca-vol"
+    # Must not be an authorization mount path (/var/run/radius/spiffe, /var/run/radius/ca, /var/run/radius/tokens/<receiver>).
     mountPath: "/tmp/sslcerts"
     # SSL_CERT_DIR is used to override the default root CA location.
     # Dotnet runtime and Go use this environment variable to load the root CA.
@@ -69,7 +75,7 @@ global:
     # (pkg/recipes/terraform/install.go::downloadAndInstallTerraform)
     # pins to that version, so the pre-mounted binary must match or
     # recipes will see behavior differences between cold and warm starts.
-    version: "1.16.5"
+    version: "1.17.2"
     # URL for downloading Terraform binary. Leave empty to download the
     # version specified by `version` from releases.hashicorp.com. Provide
     # a complete direct download URL to override (e.g., for air-gapped or
@@ -96,9 +102,96 @@ global:
   # example a CI workflow that mints and refreshes the kubeconfig.
   targetCluster:
     enabled: false
+    # With authorization on, must not be a Secret that holds an authorization private key (see global.rootCA.secretName).
     secretName: "target-kubeconfig"
     secretKey: "kubeconfig"
+    # With authorization on, neither this path nor mountPath/secretKey may be an authorization
+    # mount path in applications-rp or dynamic-rp: /var/run/radius/spiffe, /var/run/radius/ca, or
+    # /var/run/radius/tokens/ucp.
     mountPath: "/etc/radius/target-kubeconfig"
+
+  # Configure internal component authorization. Both settings are disabled by default.
+  # The settings map to the authorization mode every Radius service reads:
+  #   enabled=false, dryRun=false -> off (default)
+  #   dryRun=true                 -> dryRun (denials will be logged, not rejected)
+  #   enabled=true                -> enforce (denials will be rejected)
+  # Setting both enabled=true and dryRun=true fails installation: the dry run is a
+  # preflight check for an installation that is not yet enforcing.
+  # Non-off modes issue server certificates and require cert-manager >=1.20.0.
+  # Pod Security Admission labels also apply to environment and application namespaces:
+  #   off     -> no labels (default)
+  #   dryRun  -> pod-security.kubernetes.io/warn and /audit (violations warned, not rejected)
+  #   enforce -> pod-security.kubernetes.io/enforce, /warn and /audit (violations rejected)
+  # Radius never overwrites a pod-security label that is already set on a namespace and
+  # never labels the namespace Radius is installed in.
+  # On Kubernetes 1.30+, a ValidatingAdmissionPolicy (radius-control-plane-isolation) checks
+  # application workloads in the namespace Radius is installed in: using a control-plane
+  # service account or Secret, or running there at all, is warned and audited (dryRun) or
+  # rejected with AdmissionPolicyDenied (enforce). Not rendered when the mode is off.
+  # Applications RP also rejects environments and applications in that namespace, and output
+  # resources there that reference a control-plane Secret (dryRun: logged; enforce: rejected).
+  # In dryRun and enforce, callers send a projected ServiceAccount token to the receiver over TLS;
+  # the resource providers and controller call UCP on internal port 9444. UCP's aggregated API
+  # port 9443 serves Certificate "ucp-cert" from its own CA (see certificates). Probes and
+  # metrics stay plain.
+  # Example: rad install kubernetes --set global.rbac.dryRun=true
+  rbac:
+    # Enforce internal component authorization: require a valid ServiceAccount token from an
+    # allowed caller and reject unauthorized callers.
+    # Also enforce Pod Security labels on environment and application namespaces.
+    enabled: false
+    # Log what authorization checks would deny without rejecting requests. Servers accept both
+    # TLS and plain HTTP, and need the mounted server certificate files.
+    # Also warn/audit Pod Security violations on environment and application namespaces.
+    dryRun: false
+    # Pod Security Standards level for the labels: "baseline" or "restricted".
+    podSecurityLevel: baseline
+    admission:
+      # Usernames whose requests the admission policy checks. Empty defaults to
+      # ["system:serviceaccount:<release namespace>:applications-rp"], which renders
+      # Applications.Core containers; only objects with the radapp.io/resource-type label match.
+      # TODO(D7): default to the application-template identity once the broker issues it.
+      applicationIdentities: []
+    # CAs and issuers for Radius server certificates. Rendered only when the authorization mode
+    # is not off, and require cert-manager >=1.20.0.
+    # rad install/upgrade manages this prerequisite; plain Helm users must install it first.
+    # In selfSigned mode, the only mode supported today, two separate Radius-owned CAs are created
+    # in the release namespace, and cert-manager's default approver approves requests for both:
+    # - Radius CA: Certificate and Secret "radius-ca" and Issuer "radius-ca-issuer". It signs only
+    #   the "<receiver>-spiffe" server certificates (see spiffe).
+    # - API server CA: Certificate and Secret "radius-apiserver-ca" and Issuer
+    #   "radius-apiserver-issuer". It signs only UCP's aggregated API certificate
+    #   (Certificate "ucp-cert", Secret "ucp-apiserver-tls", SAN ucp.<namespace>.svc, 24 hours,
+    #   renewed at 16 hours). cert-manager's cainjector copies ca.crt of Secret
+    #   "radius-apiserver-ca", the self-signed CA certificate, into the v1alpha3.api.ucp.dev
+    #   APIService caBundle and follows each renewal of the CA (the cainjector must run with
+    #   APIService injection enabled and watch this namespace); no Radius component trusts it.
+    #   While UCP moves from an earlier CA, such as the Helm-generated ucp-ca, rad
+    #   install/upgrade/rollback keeps both trusted through Secret "radius-apiserver-trust", then
+    #   deletes that Secret, points the APIService at "radius-apiserver-ca", and waits until the
+    #   APIService is Available.
+    certificates:
+      # Where the Radius CA comes from. Only selfSigned is supported today: cert-manager
+      # creates Radius-owned CAs as described above, with ECDSA P-256 keys. caSecret and issuerRef
+      # (bring your own CA or issuer) are rejected until they are implemented; when they are, the
+      # operator's CA or issuer is used where applicable, including for UCP's aggregated API
+      # certificate, and must support the required DNS and SPIFFE URI identities.
+      mode: selfSigned
+    # SPIFFE server certificates and caller tokens for internal calls. Rendered only when the
+    # authorization mode is not off. ucp, applications-rp, and dynamic-rp each get Certificate
+    # "<receiver>-spiffe" from Issuer "radius-ca-issuer", stored in Secret "<receiver>-spiffe" and
+    # mounted read-only at /var/run/radius/spiffe (tls.crt, tls.key). Its only SAN is the SPIFFE ID
+    # spiffe://<trustDomain>/ns/<namespace>/sa/<receiver>. Keys are ECDSA P-256; certificates last
+    # 24h, renew 8h before expiry, and get a new key on each renewal. Callers mount 10-minute
+    # projected ServiceAccount tokens at /var/run/radius/tokens/<receiver>/token, with the
+    # receiver's name as the audience. Receivers verify each caller's token offline; callers verify
+    # the receiver's SPIFFE ID before sending a token. ucp, applications-rp, dynamic-rp, and
+    # controller also project only key ca.crt of Secret "radius-ca" to /var/run/radius/ca (never
+    # tls.key) as their Radius CA bundle; bicep-de mounts neither credential.
+    spiffe:
+      # SPIFFE trust domain of the Radius server certificates: lowercase letters, digits, '.', '-'
+      # and '_', at most 255 characters. Rendering fails for any other value when the mode is not off.
+      trustDomain: radius.internal
 
 controller:
   image: controller
@@ -122,9 +215,16 @@ de:
       memory: "300Mi"
 
 ucp:
+  # Stable issuer for users/groups verified through this cluster's front proxy.
+  # Choose a distinct trust domain when policies distinguish multiple clusters.
+  kubernetesIssuer: kubernetes:local
   image: ucpd
   # Default tag uses Chart AppVersion.
   # tag: latest
+  workerServer:
+    # How long the async worker waits before polling again after finding its queue empty,
+    # such as "2s". Empty keeps the 200ms default. See the chart README.
+    dequeueInterval: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.
@@ -136,6 +236,10 @@ dynamicrp:
   image: dynamic-rp
   # Default tag uses Chart AppVersion.
   # tag: latest
+  workerServer:
+    # How long the async worker waits before polling again after finding its queue empty,
+    # such as "2s". Empty keeps the 200ms default. See the chart README.
+    dequeueInterval: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.
@@ -160,7 +264,7 @@ dynamicrp:
     # Default install (this disabled) is PSA-baseline-compatible.
     enabled: false
     # Pinned rootless BuildKit image.
-    image: moby/buildkit:v0.34.0-rootless
+    image: moby/buildkit:v0.35.0-rootless
     # Limit concurrent OCI worker steps across all builds sharing the
     # BuildKit sidecar. Increase only after profiling representative cold
     # builds and sizing the resources below with sufficient headroom.
@@ -184,6 +288,10 @@ rp:
   image: applications-rp
   # Default tag uses Chart AppVersion.
   # tag: latest
+  workerServer:
+    # How long the async worker waits before polling again after finding its queue empty,
+    # such as "2s". Empty keeps the 200ms default. See the chart README.
+    dequeueInterval: ""
   publicEndpointOverride: ""
   resources:
     requests:
@@ -216,7 +324,19 @@ dashboard:
       memory: "300Mi"
 
 database:
-  enabled: false # Enable the Postgres database install
+  enabled: false # Enable PostgreSQL storage. Installs an in-cluster server unless database.external.host is set.
+  # Connect to an existing PostgreSQL server instead of installing one in-cluster. The server must already
+  # have the ucp, applications_rp, and dynamic_rp users and databases with the resources table; see
+  # deploy/init-db/init-external-db.sh.
+  external:
+    host: ""
+    port: 5432
+    # verify-full checks the server certificate against the image's public CAs (and global.rootCA).
+    # For a server with a private CA, configure global.rootCA or use require.
+    sslmode: "verify-full"
+    # Name of an existing Secret in the release namespace with a POSTGRES_PASSWORD key holding the
+    # resource provider users' password. The password is placed in a connection URL, so it must be URL-safe.
+    existingSecret: ""
   postgres_user: "radius"
   # Pulled directly from Docker Hub: the registry mirror does not publish a pinned
   # postgres tag, only ':latest'. Using the upstream image keeps the version deterministic.

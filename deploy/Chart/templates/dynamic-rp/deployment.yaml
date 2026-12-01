@@ -25,8 +25,11 @@ spec:
         {{- if eq .Values.global.azureWorkloadIdentity.enabled true }}
         azure.workload.identity/use: "true"
         {{- end }}
-      {{- if or (eq .Values.global.prometheus.enabled true) .Values.dynamicrp.buildkit.enabled }}
       annotations:
+        checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
+        {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
+        checksum/database-url: {{ include "radius.database.url" (dict "ctx" . "name" "dynamic_rp") | sha256sum }}
+        {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -40,7 +43,6 @@ spec:
         # in v1.30. Older clusters use the (now deprecated) annotation.
         container.apparmor.security.beta.kubernetes.io/buildkitd: unconfined
         {{- end }}
-      {{- end }}
     spec:
       serviceAccountName: dynamic-rp
       {{- if .Values.global.imagePullSecrets }}
@@ -220,7 +222,7 @@ spec:
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: database-secret
+              name: {{ include "radius.database.secretName" . | quote }}
               key: POSTGRES_PASSWORD
         {{- end }}
         - name: SKIP_ARM
@@ -255,6 +257,9 @@ spec:
         volumeMounts:
         - name: config-volume
           mountPath: /etc/config
+        {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
         {{- if eq .Values.global.aws.irsa.enabled true }}
         - name: aws-iam-token
           mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
@@ -366,6 +371,9 @@ spec:
         - name: config-volume
           configMap:
             name: dynamic-rp-config
+        {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "dynamic-rp") | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
         {{- if eq .Values.global.aws.irsa.enabled true }}
         - name: aws-iam-token
           projected:

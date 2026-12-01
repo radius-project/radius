@@ -19,13 +19,13 @@
 # explicitly with --rcfile.
 SHELLCHECK_RCFILE := ./.github/linters/.shellcheckrc
 
-# Paths excluded from shell linting, as an extended-regex matched against the
-# repo-relative script path. .specify/ holds third-party Spec Kit tooling that is
-# generated and not maintained in this repository.
-SHELLCHECK_EXCLUDE_RE := ^\.specify/
+# Windows architectures for lint-go-windows. The repo has no architecture-specific
+# Go files, so amd64 alone covers Windows-only compile and vet errors. Set
+# WINDOWS_VET_ARCHS="amd64 arm64" to check both.
+WINDOWS_VET_ARCHS ?= amd64
 
 .PHONY: lint
-lint: lint-go lint-shell spellcheck format-check ## Runs all linters (Go, shell, spelling, and formatting).
+lint: lint-go lint-go-windows lint-shell spellcheck format-check ## Runs all linters (Go, shell, spelling, and formatting).
 
 .PHONY: lint-go
 lint-go: ## Runs golangci-lint
@@ -39,6 +39,15 @@ lint-go: ## Runs golangci-lint
 	@golangci-lint version
 	@golangci-lint run --timeout 10m
 
+# Unit tests run on Linux only, so this catches Go code and tests that do not
+# compile or vet on Windows. Files tagged //go:build !windows are excluded.
+.PHONY: lint-go-windows
+lint-go-windows: ## Compiles and vets Go code, including tests, for Windows (GOOS=windows)
+	@for arch in $(WINDOWS_VET_ARCHS); do \
+		echo "$(ARROW) Running go vet for windows/$$arch..."; \
+		GOOS=windows GOARCH=$$arch go vet ./... || exit 1; \
+	done
+
 .PHONY: lint-shell
 lint-shell: ## Runs shellcheck static analysis on all tracked shell scripts.
 	@command -v shellcheck >/dev/null 2>&1 || { \
@@ -46,7 +55,7 @@ lint-shell: ## Runs shellcheck static analysis on all tracked shell scripts.
 		exit 1; \
 	}
 	@echo "$(ARROW) Running shellcheck..."
-	@files=$$(git ls-files '*.sh' | grep -vE '$(SHELLCHECK_EXCLUDE_RE)'); \
+	@files=$$(git ls-files '*.sh'); \
 	if [ -z "$$files" ]; then \
 		echo "No shell scripts to lint."; \
 	else \

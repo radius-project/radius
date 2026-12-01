@@ -26,6 +26,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/armrpc/builder"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/metrics/metricsservice"
 	"github.com/radius-project/radius/pkg/components/profiler/profilerservice"
 	"github.com/radius-project/radius/pkg/components/trace/traceservice"
@@ -60,6 +61,8 @@ var rootCmd = &cobra.Command{
 		}
 		defer flush()
 
+		authz.LogMode(logger, options.Config.Authorization)
+
 		// Must set the logger before using controller-runtime.
 		runtimelog.SetLogger(logger)
 
@@ -86,6 +89,10 @@ var rootCmd = &cobra.Command{
 			server.NewAPIService(options, builders),
 			server.NewAsyncWorker(options, builders),
 		)
+
+		if !options.Config.SHA256Migration.Disabled {
+			services = append(services, server.NewHashMigrationService(options))
+		}
 
 		host := &hosting.Host{
 			Services: services,

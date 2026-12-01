@@ -52,6 +52,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      deployments: read
     steps:
       - name: Checkout main with release history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +72,7 @@ jobs:
       - name: Create release App token
         if: github.repository == 'radius-project/radius'
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -88,18 +89,14 @@ jobs:
         with:
           bot-slug-name: ${{ steps.app-token.outputs.app-slug }}
 
-      # The Deployment Engine repository is private and belongs to azure-octo,
-      # so neither GITHUB_TOKEN nor the release App can read its tags. The
-      # publisher App is the cross-organization identity; its installation
-      # must include deployment-engine with Contents read.
       - name: Create Deployment Engine read token
         if: github.repository == 'radius-project/radius'
         id: de-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.RADIUS_PUBLISHER_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RADIUS_PUBLISHER_BOT_PRIVATE_KEY }}
-          owner: azure-octo
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
           repositories: deployment-engine
           permission-metadata: read
           permission-contents: read
@@ -107,8 +104,8 @@ jobs:
       - name: Validate release prerequisites
         id: preflight
         env:
+          REQUIRE_BICEP_RECIPES: ${{ inputs.release-type == 'final' }}
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          DE_TOKEN: ${{ steps.de-token.outputs.token || github.token }}
           RELEASE_TYPE: ${{ inputs.release-type }}
           CHANNEL: ${{ inputs.channel }}
         run: |
@@ -126,10 +123,16 @@ jobs:
           git rev-parse --verify --quiet "${release_ref}^{commit}" \
             >/dev/null || release_ref=HEAD
           bash ./.github/scripts/verify-release-build-contract.sh \
-            "${release_ref}"
+            "${release_ref}" --require-sibling-releases --require-current-bicep --require-current-engine \
+            --expected-targets .github/release-parity/targets.json
 
-          GH_TOKEN="${DE_TOKEN}" \
-            bash ./.github/scripts/verify-deployment-engine-tag.sh "${version}"
+          # A final promotes the channel's last release candidate.
+          release_candidate=""
+          if [[ "${RELEASE_TYPE}" == "final" ]]; then
+            release_candidate="$(CHANNEL="${CHANNEL}" yq -r \
+              '.supported[] | select(.channel == strenv(CHANNEL)) | .version' \
+              versions.yaml)"
+          fi
 
           existing="$(
             gh pr list --repo "${GITHUB_REPOSITORY}" --state open \
@@ -171,7 +174,65 @@ jobs:
             echo "existing-head=${existing_head}"
             echo "version=${version}"
             echo "branch=${branch}"
+            echo "release-candidate=${release_candidate}"
           } >> "${GITHUB_OUTPUT}"
+
+      # A final ships the Deployment Engine commit that its last RC locked. The
+      # RC tag in the Deployment Engine repository can move; the GitHub-verified
+      # lock on the RC's Radius tag cannot.
+      - name: Read release candidate Deployment Engine lock
+        if: inputs.release-type == 'final'
+        id: rc-lock
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_MODE: release-candidate
+          INPUT_VERSION: ${{ steps.preflight.outputs.version }}
+          INPUT_RELEASE_CANDIDATE: ${{ steps.preflight.outputs.release-candidate }}
+        with:
+          script: |
+            const { default: script } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/reconcile-release-controller-lock.mjs`)
+            await script({context, github, core})
+
+      # The controller creates an absent Deployment Engine tag after approval:
+      # at main for an RC or patch, and for a final at the commit its last RC
+      # locked. Check that plan, or an existing tag, before the pull request.
+      - name: Verify or plan Deployment Engine tag
+        env:
+          GH_TOKEN: ${{ steps.de-token.outputs.token || github.token }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+          RELEASE_TYPE: ${{ inputs.release-type }}
+          RELEASE_CANDIDATE: ${{ steps.preflight.outputs.release-candidate }}
+          RC_DE_COMMIT: ${{ steps.rc-lock.outputs.de-source-commit }}
+        run: |
+          args=(--allow-absent main "${VERSION}")
+          if [[ "${RELEASE_TYPE}" == "final" ]]; then
+            args=(--allow-absent "${RELEASE_CANDIDATE}" "${VERSION}"
+              "${RC_DE_COMMIT:?the release candidate lock has no commit}")
+          fi
+          bash ./.github/scripts/verify-deployment-engine-tag.sh --require-publisher "${args[@]}"
+
+      - name: Freeze final Bicep recipe source
+        if: inputs.release-type == 'final'
+        id: recipe-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+          EXISTING: ${{ steps.preflight.outputs.existing }}
+          EXISTING_HEAD: ${{ steps.preflight.outputs.existing-head }}
+        run: |
+          if [[ "${EXISTING}" == false ]]; then
+            commit="$(gh api repos/radius-project/resource-types-contrib/git/ref/heads/main --jq .object.sha)"
+          else
+            [[ "${EXISTING_HEAD}" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "Cannot identify the existing final plan." >&2
+              exit 1
+            }
+            prior="${RUNNER_TEMP}/existing-final-plan.yaml"
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/${GITHUB_REPOSITORY}/contents/.github/release-plans/${VERSION}.yaml?ref=${EXISTING_HEAD}" >"${prior}"
+            commit="$(bash .github/scripts/resolve-recipe-source.sh "${prior}")"
+          fi
+          echo "commit=${commit}" >>"${GITHUB_OUTPUT}"
 
       - name: Read curated notes from existing release pull request
         if: >-
@@ -188,16 +249,13 @@ jobs:
             --jq .content | tr -d '\n' | base64 --decode > "${output}"
 
       - name: Collect selected backports
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          CHANNEL: ${{ inputs.channel }}
-          EXPLICIT_PRS: ${{ inputs.backport-pr-numbers }}
-        run: |
-          bash ./.github/scripts/collect-release-backports.sh \
-            --repository "${GITHUB_REPOSITORY}" \
-            --channel "${CHANNEL}" \
-            --explicit-prs "${EXPLICIT_PRS}" \
-            --output "${RUNNER_TEMP}/release-backports.json"
+        uses: radius-project/.github/.github/actions/release-backport@7ac45fd6568840927049680d60bb5e9853e67838
+        with:
+          operation: collect
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          channel: ${{ inputs.channel }}
+          explicit-prs: ${{ inputs.backport-pr-numbers }}
+          output-file: ${{ runner.temp }}/release-backports.json
 
       - name: Capture sibling repository commits
         env:
@@ -213,7 +271,6 @@ jobs:
           inputs.backport-pr-numbers != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          BACKPORT_PRS: ${{ inputs.backport-pr-numbers }}
           CHANNEL: ${{ inputs.channel }}
         run: |
           release_branch="refs/remotes/origin/release/${CHANNEL}"
@@ -226,16 +283,15 @@ jobs:
           gh label create "${label}" --repo "${GITHUB_REPOSITORY}" \
             --color 5319E7 --description "Backport to release/${CHANNEL}" \
             --force
-          IFS=',' read -r -a pull_requests <<< "${BACKPORT_PRS}"
-          for pull_request in "${pull_requests[@]}"; do
-            pull_request="${pull_request//[[:space:]]/}"
+          while IFS= read -r pull_request; do
             gh pr edit "${pull_request}" --repo "${GITHUB_REPOSITORY}" \
               --add-label "${label}"
-          done
+          done < <(jq -r '.[].source_pr' "${RUNNER_TEMP}/release-backports.json")
 
       - name: Prepare release changes and plan
         id: prepare
         env:
+          RECIPE_SOURCE_COMMIT: ${{ steps.recipe-source.outputs.commit }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           GITHUB_REPO: ${{ github.repository }}
           RELEASE_TYPE: ${{ inputs.release-type }}
@@ -268,6 +324,19 @@ jobs:
             echo "Release state changed after preflight." >&2
             exit 1
           }
+          yq -o=json '.' "${output_dir}/release-plan.yaml" >"${output_dir}/plan.json"
+
+      - name: Require validated RC coordination before a final
+        if: inputs.release-type == 'final'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_MODE: check-rc
+          INPUT_PLAN_FILE: ${{ runner.temp }}/release-preparation/plan.json
+        with:
+          retries: 5
+          script: |
+            const { default: coordinate } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/coordinate-release.mjs`)
+            await coordinate({ github, context, core })
 
       - name: Preserve curated release note sections
         if: >-
@@ -295,7 +364,7 @@ jobs:
       - name: Create or update release pull request
         if: github.repository == 'radius-project/radius'
         id: create-pr
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ steps.app-token.outputs.token }}
           branch: ${{ steps.prepare.outputs.branch }}

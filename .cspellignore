@@ -1,6 +1,6 @@
 AAD
+Abdulrahim
 ACA
-ACIRuntimeProperties
 ADDENDUMS
 AKS
 APIM
@@ -154,6 +154,7 @@ ExecHealthProbeProperties
 ExtenderListSecretResponse
 ExtenderProperties
 ExtenderResource
+FIPS
 Fairfax
 Fargate
 FindSecretIDs
@@ -292,6 +293,7 @@ OutputResource
 PATs
 POC
 POSIX
+Priya
 PRs
 PUBLICHOSTNAMEORIP
 PVCs
@@ -375,6 +377,7 @@ SARIF
 SBOMs
 SDKs
 SKUs
+SLSA
 SMIL
 SNI
 SNS
@@ -402,6 +405,7 @@ Sidekiq
 SignalR
 Snyk
 SPIFFE
+SPIFFEID
 SplitNamespace
 SqlDatabase
 SqlDatabaseListSecretsResult
@@ -560,6 +564,7 @@ buildctl
 buildkitd
 buildx
 caBundle
+cainjector
 camelCased
 cancelled
 carte
@@ -618,6 +623,8 @@ crd
 createdAt
 createdBy
 createdByType
+crradfunctest
+crradfunctestl
 crypto
 cryptographic
 cryptographically
@@ -700,6 +707,7 @@ env
 envSecrets
 envVariables
 environmentVariables
+envsubst
 envtest
 etag
 etcd
@@ -737,7 +745,6 @@ getMeterMust
 getResourceIdentitySchemas
 getgraph
 gh
-ghaction
 ghcr
 github
 gitignore
@@ -798,6 +805,7 @@ inheritence
 init
 initContainer
 initialDelaySeconds
+inotify
 inmemory
 integrations
 integrators
@@ -820,6 +828,7 @@ jsonResponse
 jsondiff
 judgement
 jwt
+keyid
 keyspace
 keyvault
 kube
@@ -984,6 +993,7 @@ persistentVolumes
 pfx
 pgvector
 pgvector's
+pg_trgm
 pkgs
 plaidResource
 plainHTTP
@@ -1119,6 +1129,7 @@ roleARN
 rollout
 rollouts
 rootca
+rootfs
 roundtrips
 rp
 rpc
@@ -1164,11 +1175,11 @@ skuName
 snok
 someString
 spanId
-speckit
 sql
 sqlDatabases
 sqldatabases
 sqlite
+squote
 src
 sslPassthrough
 stateStores
@@ -1267,6 +1278,7 @@ unvalidated
 upc
 upgradeable
 upmerge
+upmerges
 upsert
 upserts
 upvote
@@ -1340,6 +1352,7 @@ rolname
 dbregistrykey
 sumdb
 jqlang
+ltrimstr
 tfrg
 dessant
 dkdkkdkfkkd

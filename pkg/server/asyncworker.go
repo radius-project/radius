@@ -68,6 +68,9 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 		if w.options.Config.WorkerServer.MaxOperationRetryCount != nil {
 			workerOptions.MaxOperationRetryCount = *w.options.Config.WorkerServer.MaxOperationRetryCount
 		}
+		if w.options.Config.WorkerServer.DequeueInterval != nil {
+			workerOptions.DequeueIntervalDuration = *w.options.Config.WorkerServer.DequeueInterval
+		}
 	}
 
 	queueProvider := queueprovider.New(w.options.Config.QueueProvider)
@@ -157,7 +160,7 @@ func (w *AsyncWorker) Run(ctx context.Context) error {
 					// silently deploying to the control-plane cluster.
 					return deployment.NewFailedDeploymentProcessor(err)
 				}
-				return deployment.NewDeploymentProcessor(appModel, w.DatabaseClient, clients.RuntimeClient, clients.ClientSet)
+				return deployment.NewDeploymentProcessor(appModel, w.DatabaseClient, clients.RuntimeClient, clients.ClientSet, k8s.RuntimeClient, w.options.Config.Authorization)
 			},
 		}
 

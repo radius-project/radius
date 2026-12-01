@@ -17,7 +17,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://applications_rp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/applications_rp?sslmode=disable"
+        url: "{{ include "radius.database.url" (dict "ctx" . "name" "applications_rp") }}"
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -47,11 +47,24 @@ data:
     workerServer:
       maxOperationConcurrency: 10
       maxOperationRetryCount: 2
-    ucp:
-      kind: kubernetes
+      {{- with dig "workerServer" "dequeueInterval" "" .Values.rp }}
+      dequeueInterval: {{ . | quote }}
+      {{- end }}
+    {{- include "radius.authz.ucpConnection" . | nindent 4 }}
     logging:
       level: "info"
       json: true
+
+    {{- $authzMode := include "radius.authz.mode" . }}
+    {{- $podSecurityLevel := include "radius.authz.podSecurityLevel" . }}
+    {{- if ne $authzMode "off" }}
+    authorization:
+      mode: {{ $authzMode | quote }}
+      podSecurityLevel: {{ $podSecurityLevel | quote }}
+      controlPlaneNamespace: {{ .Release.Namespace | quote }}
+      controlPlaneSecrets: {{ include "radius.authz.controlPlaneSecrets" . }}
+      {{- include "radius.authz.identityConfig" . | nindent 6 }}
+    {{- end }}
     {{- if and .Values.global.zipkin .Values.global.zipkin.url }}
     tracerProvider:
       enabled: true
