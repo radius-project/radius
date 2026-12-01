@@ -57,12 +57,13 @@ var (
 // property is create-only, and UCP rejects a change with 400 before any AWS call. The identifier is known before the
 // create, so a lost create is found by it.
 type PackageAssociation struct {
-	api PackageAPI
+	api  PackageAPI
+	wait pkgPause
 }
 
 // NewPackageAssociation returns the handler for OpenSearch Service package associations.
 func NewPackageAssociation(api PackageAPI) *PackageAssociation {
-	return &PackageAssociation{api: api}
+	return &PackageAssociation{api: api, wait: pkgSleep}
 }
 
 // TypeName returns AWS::OpenSearchService::PackageAssociation.
@@ -347,9 +348,24 @@ func (h *PackageAssociation) Progress(ctx context.Context, region string, identi
 	if err != nil {
 		return native.Progress{}, err
 	}
-	d, err := h.find(ctx, region, id)
+	var d *types.DomainPackageDetails
+	read := func() (bool, error) {
+		d, err = h.find(ctx, region, id)
+		if errors.Is(err, native.ErrNotFound) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	if op == native.OperationCreate {
+		_, err = untilListed(ctx, h.wait, read)
+	} else {
+		_, err = read()
+	}
 	if err != nil {
 		return native.Progress{}, err
+	}
+	if d == nil {
+		return native.Progress{}, native.ErrNotFound
 	}
 	status := string(d.DomainPackageStatus)
 	details := ""

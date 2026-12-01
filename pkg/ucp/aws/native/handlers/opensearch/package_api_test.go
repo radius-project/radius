@@ -377,7 +377,9 @@ var packageAPI = map[string]nativetest.Call{
 		Unclear: "What a filter by ID or name that matches nothing returns: other AWS clients take a ValidationException " +
 			"\"Package not found\" as not found, so the fake answers with it instead of an empty list. " +
 			"Whether the list has packages AWS owns, such as optional plugins, and packages other accounts share: the fake " +
-			"has an AWS plugin. Whether AWS reports a deleted package as DELETED, and for how long: the fake does for two " +
+			"has an AWS plugin. How soon AWS lists a package it made: the shared suite leaves one out for three reads, and the " +
+			"handler reads for about 20 seconds before it takes one as not made. Whether AWS reports a deleted package as DELETED, " +
+			"and for how long: the fake does for two " +
 			"reads. Whether a filter value's * and ? are wildcards: the fake matches values exactly. The page size: the fake " +
 			"returns two packages a page." + pkgConstraintNote,
 	},
@@ -735,6 +737,7 @@ var associationAPI = map[string]nativetest.Call{
 					}),
 			},
 		},
-		Unclear: "The page size: the fake returns two packages a page.",
+		Unclear: "How soon AWS lists an association it made: the shared suite leaves one out for three reads, and the handler " +
+			"reads for about 20 seconds before it takes one as not made. The page size: the fake returns two packages a page.",
 	},
 }

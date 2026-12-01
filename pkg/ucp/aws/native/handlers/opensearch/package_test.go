@@ -79,7 +79,9 @@ func Test_Suite_Package(t *testing.T) {
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			api := newPkgFake(store)
-			return NewPackage(api, api)
+			// AWS may not list a package it just made, which the lost-create cases must still find.
+			api.listLag = 3
+			return pkgWithoutWait(NewPackage(api, api))
 		},
 		IdentifierProperty: "PackageID",
 		WriteOnly:          []string{"PackageSource", "PackageConfiguration", "PackageEncryptionOptions", "PackageVendingOptions"},
@@ -119,7 +121,9 @@ func Test_Suite_PackageAssociation(t *testing.T) {
 		Metadata:    readSchemaFile(t, "aws-opensearchservice-packageassociation.metadata.json"),
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return NewPackageAssociation(newPkgFake(store))
+			api := newPkgFake(store)
+			api.listLag = 3
+			return pkgWithoutWait(NewPackageAssociation(api))
 		},
 		Properties: properties,
 		Identifier: "logs|F111111111",
@@ -148,7 +152,7 @@ func Test_Suite_PackageAssociation(t *testing.T) {
 
 func newPackageHandler() (*Package, *pkgFake) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	return NewPackage(api, api), api
+	return pkgWithoutWait(NewPackage(api, api)), api
 }
 
 // pkgWait polls the progress of op until it is done, and fails the test if it never is.
@@ -333,7 +337,7 @@ func Test_Package_UpdateDescription(t *testing.T) {
 	api.echoOptional = true
 	id := createPackage(t, h, dictionaryTemplate())
 	updates := &updateInputs{pkgFake: api}
-	h = NewPackage(updates, updates)
+	h = pkgWithoutWait(NewPackage(updates, updates))
 
 	require.Nil(t, updatePackage(t, h, packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageDescription": "Synonyms 2"}))).Failure)
 	require.Equal(t, "synonyms.txt", aws.ToString(updates.inputs[0].PackageSource.S3Key))
@@ -390,7 +394,7 @@ func Test_Package_Busy(t *testing.T) {
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	pkgWait(t, h, id, native.OperationCreate)
 
-	associations := NewPackageAssociation(api)
+	associations := pkgWithoutWait(NewPackageAssociation(api))
 	association := createAssociation(t, associations, map[string]any{"DomainName": "logs", "PackageID": id})
 	requirePkgConflict(t, h.Delete(t.Context(), pkgRegion, id), "dependsOn")
 	require.NoError(t, associations.Delete(t.Context(), pkgRegion, association))
@@ -529,9 +533,9 @@ func (o *pkgOddAnswers) DescribePackages(ctx context.Context, in *opensearch.Des
 
 func Test_Package_OddAnswers(t *testing.T) {
 	api := newPkgFake(awsfake.NewCloudControl())
-	id := createPackage(t, NewPackage(api, api), dictionaryTemplate())
+	id := createPackage(t, pkgWithoutWait(NewPackage(api, api)), dictionaryTemplate())
 	o := &pkgOddAnswers{pkgFake: api, status: types.PackageStatusDeleteFailed}
-	h := NewPackage(o, o)
+	h := pkgWithoutWait(NewPackage(o, o))
 
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: dictionaryTemplate()})
 	require.ErrorContains(t, err, "returned no ID")
@@ -552,7 +556,7 @@ func Test_Package_OddAnswers(t *testing.T) {
 
 	// Packages AWS returns that the filter didn't ask for are left out.
 	o.status, o.noFilter = "", true
-	other := createPackage(t, NewPackage(api, api), withProps(dictionaryTemplate(), map[string]any{"PackageName": "dictionary-2"}))
+	other := createPackage(t, pkgWithoutWait(NewPackage(api, api)), withProps(dictionaryTemplate(), map[string]any{"PackageName": "dictionary-2"}))
 	read, err := h.Read(t.Context(), pkgRegion, other)
 	require.NoError(t, err)
 	require.Equal(t, other, read["PackageID"])
@@ -660,7 +664,7 @@ func Test_Package_FindAccountFails(t *testing.T) {
 	_, err := h.Find(t.Context(), request)
 	require.ErrorContains(t, err, "expired credentials")
 
-	_, err = NewPackage(api, noAccount{}).Find(t.Context(), request)
+	_, err = pkgWithoutWait(NewPackage(api, noAccount{})).Find(t.Context(), request)
 	require.ErrorContains(t, err, "no account ID")
 }
 
