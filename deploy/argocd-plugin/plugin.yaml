@@ -13,6 +13,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ------------------------------------------------------------
+#
+# Radius Bicep Argo CD Config Management Plugin (radius-bicep)
+#
+# Usage in an Argo CD Application:
+# - Single .bicep file: auto-discovered when spec.source.path contains one .bicep
+#   file (no spec.source.plugin block needed). Any matching <stem>.parameters.json
+#   or <stem>.bicepparam alongside <stem>.bicep is picked up automatically.
+# - Multiple .bicep files or custom options: configure spec.source.plugin on the
+#   Argo CD Application, for example:
+#
+#   spec:
+#     source:
+#       repoURL: https://github.com/example/my-app.git
+#       targetRevision: main
+#       path: deploy
+#       plugin:
+#         name: radius-bicep
+#         parameters:
+#           - name: resourceGroup
+#             string: my-rg
+#           - name: bicepFiles
+#             string: env.bicep, app.bicep
+#           - name: parametersFile
+#             string: app.prod.bicepparam
+#           - name: azureScope
+#             string: /subscriptions/<sub-id>/resourceGroups/<az-rg>
+#           - name: awsScope
+#             string: /planes/aws/aws/accounts/<account-id>/regions/<region>
 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
@@ -20,6 +48,7 @@ metadata:
   name: radius-bicep
 spec:
   version: v1.0
+  # Auto-discovers directories containing .bicep files.
   discover:
     fileName: "*.bicep"
   generate:
@@ -28,28 +57,36 @@ spec:
   preserveFileMode: false
   parameters:
     static:
+      # Target Radius resource group (defaults to "default").
       - name: resourceGroup
         title: Radius Resource Group
         tooltip: Target Radius resource group name (defaults to "default")
         required: false
         itemType: string
+      # Explicit .bicepparam or .parameters.json file path (relative to spec.source.path).
+      # Optional when <stem>.parameters.json or <stem>.bicepparam sits alongside <stem>.bicep.
       - name: parametersFile
         title: Bicep Parameters File
         tooltip: Relative path to a .parameters.json or .bicepparam file (auto-detected if <stem>.parameters.json or <stem>.bicepparam exists)
         required: false
         itemType: string
+      # Required when spec.source.path contains more than one .bicep file.
+      # Compiles files in the listed order and annotates them with argocd.argoproj.io/sync-wave ("0", "1", ...).
       - name: bicepFiles
         title: Ordered Bicep Files
         tooltip: Comma-, space-, or newline-separated ordered list of .bicep files to compile with Argo CD sync-wave annotations (0, 1, ...)
         required: false
         itemType: string
+      # Optional Azure deployment scope for Azure resources.
       - name: azureScope
         title: Azure Scope
         tooltip: Optional Azure deployment scope (for example /subscriptions/<id>/resourceGroups/<rg>)
         required: false
         itemType: string
+      # Optional AWS deployment scope for AWS resources.
       - name: awsScope
         title: AWS Scope
         tooltip: Optional AWS deployment scope (for example /planes/aws/aws/accounts/<id>/regions/<region>)
         required: false
         itemType: string
+
