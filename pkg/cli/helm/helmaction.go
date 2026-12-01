@@ -92,7 +92,7 @@ func newChartPullBackoff() goretry.Backoff {
 }
 
 // Helm's HTTP getter returns status failures as plain errors, not typed errors.
-var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch https?://\S+ : (408|429|500|502|503|504)( .*)?$`)
+var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch (https?://\S+) : (408|429|500|502|503|504|618)( .*)?$`)
 
 // ChartOptions describes the options for a Helm chart.
 type ChartOptions struct {
@@ -290,7 +290,8 @@ func isTransientHelmChartError(err error) bool {
 	}
 
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if transientHelmHTTPError.MatchString(cause.Error()) {
+		match := transientHelmHTTPError.FindStringSubmatch(cause.Error())
+		if match != nil && (match[2] != "618" || githubReleaseAssetURL.MatchString(match[1])) {
 			return true
 		}
 	}
@@ -522,6 +523,10 @@ func reportRetries(b goretry.Backoff, report func()) goretry.Backoff {
 	})
 }
 
+// newChartPullTransport returns Helm's default registry transport for one chart pull attempt. Tests replace it to send
+// requests to a fake registry.
+var newChartPullTransport = func() http.RoundTripper { return registry.NewTransport(false) }
+
 // newChartPullRegistryClient returns a registry client for one attempt to pull a chart from an OCI registry.
 // Each of its requests times out after requestTimeout, and all of them end at the attempt's deadline.
 // It keeps Helm's default transport, which retries some failed requests, and Helm's credential handling. Like
@@ -531,7 +536,7 @@ func newChartPullRegistryClient(requestTimeout time.Duration, deadline time.Time
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptHTTPClient(&http.Client{
 			Transport: &deadlineTransport{
-				next:     registry.NewTransport(false),
+				next:     newChartPullTransport(),
 				deadline: deadline,
 			},
 			Timeout: requestTimeout,

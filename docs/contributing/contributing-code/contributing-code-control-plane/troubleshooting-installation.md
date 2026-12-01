@@ -48,6 +48,8 @@ Each request times out after 30 seconds. A download that fails with a temporary 
 Downloading the contour chart failed (attempt 1), retrying: Get "https://...": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
 ```
 
+GitHub release asset requests include a unique query value on each attempt to avoid cached redirects with expired download tokens (`618 jwt:expired`). An HTTP 618 response from a GitHub release asset is retried within the same limits. Other chart URLs, including signed CDN URLs, are not changed.
+
 When the retries run out, or the error isn't temporary, the command stops with `error downloading helm chart from the registry` followed by the last error. A timeout or connection error means that the machine can't reach the chart host, so check its network, proxy, and firewall settings. A `401` or `403` response points at the registry credentials. For a `403` from `ghcr.io`, the command reports `received 403 unauthorized` instead and suggests running `docker logout ghcr.io`.
 
 On a network that can't reach the chart hosts, download the charts on a machine that can, copy them over, and install from the local files. For the Contour chart, use the version that `ContourChartDefaultVersion` sets in [`pkg/cli/helm/contour.go`](../../../../pkg/cli/helm/contour.go):
