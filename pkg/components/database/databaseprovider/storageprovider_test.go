@@ -19,6 +19,7 @@ package databaseprovider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -406,6 +407,74 @@ func Test_azureTokenBeforeConnect_Error(t *testing.T) {
 
 	require.ErrorContains(t, err, "token request failed")
 	require.Empty(t, config.Password)
+}
+
+type sequenceTokenCredential struct {
+	calls int
+}
+
+func (c *sequenceTokenCredential) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	c.calls++
+	return azcore.AccessToken{Token: fmt.Sprintf("entra-token-%d", c.calls)}, nil
+}
+
+func Test_newPostgreSQLPoolConfig_TokenPerConnection(t *testing.T) {
+	isolatePostgresEnv(t)
+
+	credential := &sequenceTokenCredential{}
+	config, err := newPostgreSQLPoolConfig(PostgreSQLOptions{
+		URL:      "postgresql://radius-identity@pg.example.com:5432/ucp?sslmode=verify-full",
+		AuthMode: PostgreSQLAuthAzure,
+	}, func(PostgreSQLAzureOptions) (azcore.TokenCredential, error) {
+		return credential, nil
+	})
+	require.NoError(t, err)
+
+	// pgxpool passes each new connection its own copy of ConnConfig.
+	first := config.ConnConfig.Copy()
+	second := config.ConnConfig.Copy()
+	require.NoError(t, config.BeforeConnect(t.Context(), first))
+	require.NoError(t, config.BeforeConnect(t.Context(), second))
+
+	require.Equal(t, "entra-token-1", first.Password)
+	require.Equal(t, "entra-token-2", second.Password)
+	require.Empty(t, config.ConnConfig.Password)
+}
+
+// blockingTokenCredential returns only when its context ends.
+type blockingTokenCredential struct{}
+
+func (blockingTokenCredential) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	<-ctx.Done()
+	return azcore.AccessToken{}, ctx.Err()
+}
+
+func Test_azureTokenBeforeConnect_ContextEnds(t *testing.T) {
+	tests := []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+		expect  error
+	}{
+		{name: "token timeout", timeout: 10 * time.Millisecond, expect: context.DeadlineExceeded},
+		{name: "caller cancels", timeout: time.Minute, cancel: true, expect: context.Canceled},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tt.cancel {
+				cancel()
+			}
+			config := &pgx.ConnConfig{}
+
+			err := azureTokenBeforeConnect(blockingTokenCredential{}, tt.timeout)(ctx, config)
+
+			require.ErrorIs(t, err, tt.expect)
+			require.Empty(t, config.Password)
+		})
+	}
 }
 
 type deadlineTokenCredential struct {

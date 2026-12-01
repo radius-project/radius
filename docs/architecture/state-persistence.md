@@ -315,6 +315,15 @@ from the environment, and reads `AZURE_CLIENT_ID` when `clientId` is not set.
 `managedIdentity` uses the host's system-assigned identity, or the
 user-assigned identity named by `clientId`.
 
+This mode has these requirements and limits:
+
+- Tokens are requested for the Azure public cloud only; sovereign clouds aren't
+  supported.
+- The server must have Microsoft Entra authentication enabled, and the role in
+  the URL must already exist, be mapped to the identity, and have access to the
+  database and its `resources` table. Radius doesn't create the role.
+- The Helm chart doesn't expose these settings yet.
+
 #### 3. In-Memory (`inmemory.Client`)
 
 **Package:** `pkg/components/database/inmemory`
