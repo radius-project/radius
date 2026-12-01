@@ -17,7 +17,6 @@ limitations under the License.
 package reconciler
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -95,10 +94,10 @@ func Test_syncDisplayLabels(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dr).Build()
 
-			require.NoError(t, syncDisplayLabels(context.Background(), c, dr))
+			require.NoError(t, syncDisplayLabels(t.Context(), c, dr))
 
 			got := &radappiov1alpha3.DeploymentResource{}
-			require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(dr), got))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(dr), got))
 			require.Equal(t, tt.expected, got.Labels)
 		})
 	}

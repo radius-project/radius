@@ -17,7 +17,6 @@ limitations under the License.
 package reconciler
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -57,12 +56,12 @@ func Test_markAndClearOwnedResourcesDeploying(t *testing.T) {
 
 	annotation := func(name string) (string, bool) {
 		got := &radappiov1alpha3.DeploymentResource{}
-		require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: name}, got))
+		require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: name}, got))
 		v, ok := got.Annotations[DeploymentResourceDeployingAnnotation]
 		return v, ok
 	}
 
-	require.NoError(t, markOwnedResourcesDeploying(context.Background(), c, dt))
+	require.NoError(t, markOwnedResourcesDeploying(t.Context(), c, dt))
 	v, ok := annotation("vote")
 	require.True(t, ok)
 	require.Equal(t, "3", v)
@@ -74,12 +73,12 @@ func Test_markAndClearOwnedResourcesDeploying(t *testing.T) {
 	dt.Annotations = map[string]string{
 		DeploymentTemplateSourceRevisionAnnotation: "  a1b2c3d4e5f6  ",
 	}
-	require.NoError(t, markOwnedResourcesDeploying(context.Background(), c, dt))
+	require.NoError(t, markOwnedResourcesDeploying(t.Context(), c, dt))
 	v, ok = annotation("vote")
 	require.True(t, ok)
 	require.Equal(t, "a1b2c3d4e5f6", v)
 
-	require.NoError(t, clearOwnedResourcesDeploying(context.Background(), c, dt))
+	require.NoError(t, clearOwnedResourcesDeploying(t.Context(), c, dt))
 	_, ok = annotation("vote")
 	require.False(t, ok)
 }

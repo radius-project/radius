@@ -1001,7 +1001,7 @@ func Test_DeploymentTemplateReconciler_DeployingGenerationAndDisplayLabels(t *te
 	// Start deploying a new generation: owned DeploymentResource must get deploying-generation annotation
 	// and its display label must transition to Updating.
 	f.changeTemplate(`{"resources":[]}`)
-	owner := f.runningPut()
+	f.runningPut()
 	child = f.tracker(containerID)
 	require.Equal(t, "2", child.Annotations[DeploymentResourceDeployingAnnotation])
 
@@ -1024,7 +1024,7 @@ func Test_DeploymentTemplateReconciler_DeployingGenerationAndDisplayLabels(t *te
 
 	// Failing a deployment also clears deploying-generation; when radapp.io/source-revision
 	// is set on the DeploymentTemplate, deploying-generation carries that commit hash.
-	owner = f.owner()
+	owner := f.owner()
 	owner.Annotations = map[string]string{
 		DeploymentTemplateSourceRevisionAnnotation: "deadbeef1234",
 	}

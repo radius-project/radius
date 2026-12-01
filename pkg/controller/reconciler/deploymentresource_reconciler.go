@@ -266,14 +266,6 @@ func resourceWithinScope(resourceID, scope string) (bool, error) {
 	return strings.EqualFold(strings.TrimRight(id.RootScope(), "/"), strings.TrimRight(scope, "/")), nil
 }
 
-func isApplicationOrEnvironment(outputID string) (bool, error) {
-	id, err := resources.ParseResource(outputID)
-	if err != nil {
-		return false, err
-	}
-	return strings.EqualFold(id.Type(), "Applications.Core/applications") || strings.EqualFold(id.Type(), "Applications.Core/environments"), nil
-}
-
 // SetupWithManager registers passive tracker status maintenance.
 func (r *DeploymentResourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(&radappiov1alpha3.DeploymentResource{}).Complete(r)

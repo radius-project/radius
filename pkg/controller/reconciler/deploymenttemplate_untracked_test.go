@@ -17,7 +17,6 @@ limitations under the License.
 package reconciler
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -125,7 +124,7 @@ func Test_deleteUntrackedResources_ResolvesAPIVersionAndOrdersDeletes(t *testing
 		ResourceDeploymentsClient: deploymentsClient,
 	}
 
-	err = r.deleteUntrackedResources(context.Background(), nil, []string{packID, voteID, envID, appID})
+	err = r.deleteUntrackedResources(t.Context(), nil, []string{packID, voteID, envID, appID})
 	require.NoError(t, err)
 	require.Equal(t, []string{appID, envID, packID}, deletedOrder)
 	for _, id := range []string{appID, envID, packID} {
