@@ -2,8 +2,8 @@
   "source": "recorded",
   "inputs": {
     "RADIUS_REC_CHIME_MISSING_VOICE_CONNECTOR_ID": "abcdefghijklmnopqrstuv",
-    "RADIUS_REC_CHIME_NO_TERMINATION_VOICE_CONNECTOR_ID": "dwpslhrwzxb0nq50534gpy",
-    "RADIUS_REC_CHIME_VOICE_CONNECTOR_ID": "cmrbtlxxiwfwnx3lpcbjcc"
+    "RADIUS_REC_CHIME_NO_TERMINATION_VOICE_CONNECTOR_ID": "frowrhnwv52ylxhvcq4qg4",
+    "RADIUS_REC_CHIME_VOICE_CONNECTOR_ID": "gla6szd13cf2lrqptuebmp"
   },
   "interactions": [
     {
@@ -15,7 +15,7 @@
         "Content-Type": "application/json",
         "X-Amzn-Errortype": "NotFoundException:"
       },
-      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find VoiceConnector for abcdefghijklmnopqrstuv\",\"RequestId\":\"2954f12e-5a9f-4878-b4a1-1cd8fbca3b10\"}"
+      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find VoiceConnector for abcdefghijklmnopqrstuv\",\"RequestId\":\"f98b93ee-6884-402e-b398-38fdd7d05f6d\"}"
     },
     {
       "service": "Chime SDK Voice",
@@ -25,7 +25,7 @@
         "Content-Type": "application/json",
         "X-Amzn-Errortype": "NotFoundException:"
       },
-      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find VoiceConnector for abcdefghijklmnopqrstuv\",\"RequestId\":\"09a14b0e-e13c-405a-9f0b-e1c7938acb34\"}"
+      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find VoiceConnector for abcdefghijklmnopqrstuv\",\"RequestId\":\"cecd3f2c-74f8-463c-8723-598cc8933cc6\"}"
     },
     {
       "service": "Chime SDK Voice",
@@ -36,18 +36,7 @@
         "Content-Type": "application/json",
         "X-Amzn-Errortype": "NotFoundException:"
       },
-      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find Voice Connector: 'abcdefghijklmnopqrstuv'\",\"RequestId\":\"7719bf41-4418-42b5-9d06-a6315809d87f\"}"
-    },
-    {
-      "service": "Chime SDK Voice",
-      "operation": "PutVoiceConnectorTerminationCredentials",
-      "request": "{\"Credentials\":[{\"Password\":\"xxxxxxxxxxxxxxxxxxxxxxxxxx\",\"Username\":\"radius-rec-1\"}]}",
-      "status": 400,
-      "headers": {
-        "Content-Type": "application/json",
-        "X-Amzn-Errortype": "ValidationException:"
-      },
-      "body": "{\"message\":\"1 validation error detected: Value 'BAD_ID' at 'voiceConnectorId' failed to satisfy constraint: Member must satisfy regular expression pattern: ([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\"}"
+      "body": "{\"Code\":\"NotFound\",\"Message\":\"Could not find Voice Connector: 'abcdefghijklmnopqrstuv'\",\"RequestId\":\"ae29bd5e-2185-437f-be5b-bb7bee0c7e62\"}"
     },
     {
       "service": "Chime SDK Voice",
@@ -68,7 +57,16 @@
         "Content-Type": "application/json",
         "X-Amzn-Errortype": "BadRequestException:"
       },
-      "body": "{\"Code\":\"BadRequest\",\"Message\":\"Could not put termination credentials for non-existing termination. Request voice connector id is 'dwpslhrwzxb0nq50534gpy'\",\"RequestId\":\"484959c2-6732-4490-ac07-e233cdedf8d7\"}"
+      "body": "{\"Code\":\"BadRequest\",\"Message\":\"Could not put termination credentials for non-existing termination. Request voice connector id is 'frowrhnwv52ylxhvcq4qg4'\",\"RequestId\":\"2e89814a-2381-4a17-9c05-017fc955f8be\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "ListVoiceConnectorTerminationCredentials",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Usernames\":[]}"
     },
     {
       "service": "Chime SDK Voice",
@@ -79,7 +77,23 @@
         "Content-Type": "application/json",
         "X-Amzn-Errortype": "BadRequestException:"
       },
-      "body": "{\"Code\":\"BadRequest\",\"Message\":\"Exceeded allowable TerminationCredential limits: 10; Current total numbers of TerminationCredential are: 0; Numbers of new TerminationCredential to add are: 11;\",\"RequestId\":\"4ac33393-d289-4822-91fd-c4a40c26cdfe\"}"
+      "body": "{\"Code\":\"BadRequest\",\"Message\":\"Exceeded allowable TerminationCredential limits: 10; Current total numbers of TerminationCredential are: 0; Numbers of new TerminationCredential to add are: 11;\",\"RequestId\":\"31670a0b-092d-4ff5-b439-ecd2b4993322\"}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "ListVoiceConnectorTerminationCredentials",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Usernames\":[]}"
+    },
+    {
+      "service": "Chime SDK Voice",
+      "operation": "DeleteVoiceConnectorTerminationCredentials",
+      "request": "{\"Usernames\":[\"radius-rec-absent\"]}",
+      "status": 204,
+      "body": ""
     },
     {
       "service": "Chime SDK Voice",

@@ -56,8 +56,9 @@ var (
 //
 // A Put adds the usernames it doesn't have and sets the password of those it has, so UCP finds a lost create by
 // sending it again. AWS lists only usernames, never passwords, and usernames that differ only by case are different
-// credentials. Passwords are write-only: UCP sends one only when its fingerprint changed, and the handler keeps them
-// out of every error it returns.
+// credentials. Passwords are write-only, and the handler keeps them out of every error it returns. UCP fingerprints
+// the whole Credentials array, so a deploy that changes any credential sends every password the template sets, and a
+// deploy that changes none sends none.
 type TerminationCredentials struct {
 	api  API
 	wait pause
@@ -122,8 +123,8 @@ func usernamesOf(sets ...map[string]any) []string {
 // credential without a username, or a username listed twice, which a Put takes once with either password.
 func template(properties map[string]any) (string, []credential, error) {
 	vc := awsapi.String(properties, voiceConnectorIDProperty)
-	if vc == "" || strings.Contains(vc, "|") {
-		return "", nil, rejected("set %s to the ID of a Voice Connector", voiceConnectorIDProperty)
+	if !voiceConnectorIDPattern.MatchString(vc) {
+		return "", nil, rejected("set %s to the ID of a Voice Connector: 21 or 22 lowercase letters and digits, or a UUID", voiceConnectorIDProperty)
 	}
 	list, _ := properties[credentialsProperty].([]any)
 	if len(list) == 0 {
@@ -243,7 +244,7 @@ func (h *TerminationCredentials) ReadScoped(ctx context.Context, region string, 
 }
 
 // put sets the credentials on the Voice Connector, in one call, and waits until a list shows their usernames. AWS
-// rejected the Put when the error is a native.Failure whose outcome is rejected, and accepted it otherwise.
+// applied none of the Put when the error is a native.Failure whose outcome is rejected.
 func (h *TerminationCredentials) put(ctx context.Context, region string, vc string, credentials []credential) error {
 	input := &chimesdkvoice.PutVoiceConnectorTerminationCredentialsInput{VoiceConnectorId: aws.String(vc)}
 	for _, c := range credentials {
@@ -258,15 +259,16 @@ func (h *TerminationCredentials) put(ctx context.Context, region string, vc stri
 }
 
 // withoutPasswords returns err, from a Put of credentials, as a failure whose message has none of their passwords,
-// because AWS's message can repeat a value it was sent, and UCP shows and logs the message. A failure AWS answered
-// with a 4xx status, or as a client fault, applied none of the Put.
+// because AWS's message can repeat a value it was sent, and UCP shows and logs the message. AWS's API reference doesn't
+// say a Put that fails applies none of its credentials, so the outcome is unknown, and UCP keeps the record. The one
+// exception is a Voice Connector AWS doesn't have, which can hold no credentials.
 func withoutPasswords(err error, credentials []credential) error {
 	failure := &native.Failure{Message: redact(err.Error(), credentials), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeUnknown}
 	var answered *native.Failure
 	if errors.As(awsapi.Rejected(err), &answered) {
 		failure.ClientError = answered.ClientError
 	}
-	if failure.ClientError {
+	if awsapi.HasCode(err, notFoundCode) {
 		failure.Outcome = native.OutcomeRejected
 	}
 	return failure
@@ -324,7 +326,8 @@ func (h *TerminationCredentials) remove(ctx context.Context, region string, vc s
 }
 
 // Create sets the template's credentials on the Voice Connector and returns the identifier. AWS rejects the Put when
-// the Voice Connector has no termination settings, or would then have more than 10 credentials.
+// the Voice Connector has no termination settings, or would then have more than 10 credentials. Unless AWS has no
+// such Voice Connector, a failed Put may have applied some credentials, so Create returns the identifier with it.
 //
 // Before a delete, UCP sends a lost create again without write-only values, so with no passwords. The identifier
 // depends only on the client token, so Create then returns it without a call, and the delete removes the usernames the
@@ -353,8 +356,8 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 }
 
 // Update deletes the usernames the template no longer lists, then sets the credentials AWS doesn't list and those
-// whose password UCP sends, because its fingerprint changed. A failure of the delete is rejected, so the record keeps
-// every username it may still have to delete. A failure of the Put after the delete is partly applied.
+// whose password UCP sends. A failure of the delete is rejected, so the record keeps every username it may still have
+// to delete; deleting one AWS no longer has succeeds. A failure of the Put after the delete is partly applied.
 func (h *TerminationCredentials) Update(ctx context.Context, request native.UpdateRequest) error {
 	vc, err := voiceConnectorOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {

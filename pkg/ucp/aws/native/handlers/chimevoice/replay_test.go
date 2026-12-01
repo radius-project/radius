@@ -78,10 +78,13 @@ func Test_Replay_TerminationCredentials(t *testing.T) {
 	}.Run(t)
 }
 
-// Test_Replay_Errors checks how the handler reports AWS's errors, recorded from real calls: a Voice Connector AWS
-// doesn't have, an ID outside the pattern of AWS's API model, which the SDK reads without a fault, a Voice Connector
-// without termination settings, and more than 10 credentials. Each is a request AWS rejected and applied none of, and
-// a read or delete on a Voice Connector AWS doesn't have means AWS has no such resource.
+// Test_Replay_Errors checks how the handler reports AWS's errors, recorded from real calls. A Put on a Voice Connector
+// AWS doesn't have applied nothing, because no such Voice Connector can hold credentials, and a read or delete on one
+// means AWS has no such resource. An ID outside the pattern of AWS's API model is rejected before any call, and a read
+// by it gets AWS's ValidationException, which the SDK reads without a fault. AWS's API reference doesn't say a Put that
+// fails applies none of its credentials, so a Voice Connector without termination settings, and more than 10
+// credentials, leave the outcome unknown; the lists after them record that AWS applied none in these cases. Deleting
+// a username the Voice Connector doesn't have succeeds.
 func Test_Replay_Errors(t *testing.T) {
 	s, h := replay(t, "testdata/errors.json")
 	vc := s.Input(voiceConnectorInput)
@@ -93,31 +96,35 @@ func Test_Replay_Errors(t *testing.T) {
 		_, err := h.Create(ctx, native.CreateRequest{Region: awsreplay.Region, Properties: properties, ClientToken: token})
 		return err
 	}
-	requireRejected := func(err error, code string) {
+	requireFailed := func(err error, outcome native.Outcome, code string) {
 		t.Helper()
-		message := requireFailure(t, err, native.OutcomeRejected, true)
+		message := requireFailure(t, err, outcome, true)
 		require.Contains(t, message, code)
 		for _, p := range pw {
 			require.NotContains(t, message, p)
 		}
 	}
 
-	requireRejected(create(creds(missing, "radius-rec-1", pw[0])), notFoundCode)
+	requireFailed(create(creds(missing, "radius-rec-1", pw[0])), native.OutcomeRejected, notFoundCode)
 	_, err := h.Read(ctx, awsreplay.Region, missing+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.ErrorIs(t, h.DeleteScoped(ctx, awsreplay.Region, missing+"|x", []map[string]any{creds(missing, "radius-rec-1", "")}), native.ErrNotFound)
 
-	requireRejected(create(creds("BAD_ID", "radius-rec-1", pw[0])), validationCode)
+	requireFailed(create(creds("BAD_ID", "radius-rec-1", pw[0])), native.OutcomeRejected, voiceConnectorIDProperty)
 	_, err = h.Read(ctx, awsreplay.Region, "BAD_ID|x")
 	requireReadError(t, err, validationCode)
 
-	requireRejected(create(creds(noTermination, "radius-rec-1", pw[0])), badRequestCode)
+	requireFailed(create(creds(noTermination, "radius-rec-1", pw[0])), native.OutcomeUnknown, badRequestCode)
+	_, err = h.Read(ctx, awsreplay.Region, noTermination+"|x")
+	require.ErrorIs(t, err, native.ErrNotFound, "AWS applied none of this Put")
 
 	pairs := []string{}
 	for i, p := range pw {
 		pairs = append(pairs, fmt.Sprintf("radius-rec-%d", i), p)
 	}
-	requireRejected(create(creds(vc, pairs...)), badRequestCode)
+	requireFailed(create(creds(vc, pairs...)), native.OutcomeUnknown, badRequestCode)
 	_, err = h.Read(ctx, awsreplay.Region, vc+"|x")
-	require.ErrorIs(t, err, native.ErrNotFound, "AWS applied none of the rejected Put")
+	require.ErrorIs(t, err, native.ErrNotFound, "AWS applied none of this Put")
+
+	require.NoError(t, h.DeleteScoped(ctx, awsreplay.Region, vc+"|x", []map[string]any{creds(vc, "radius-rec-absent", "")}))
 }

@@ -66,15 +66,14 @@ func read(identifier string, vc string, usernames ...string) map[string]any {
 	return map[string]any{"Id": identifier, voiceConnectorIDProperty: vc, credentialsProperty: list}
 }
 
-func Test_Suite_TerminationCredentials(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
-		TypeName:    credentialsType,
-		Schema:      readFile(t, "aws-chime-voiceconnectorterminationcredentials.json"),
-		Metadata:    readFile(t, "aws-chime-voiceconnectorterminationcredentials.metadata.json"),
-		HandWritten: true,
-		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return newTracked(store)
-		},
+// credentialsSuite returns the shared suite's settings for the handler, which newHandler returns.
+func credentialsSuite(t *testing.T, newHandler func(store *awsfake.CloudControl) native.Handler) nativetest.Suite {
+	return nativetest.Suite{
+		TypeName:           credentialsType,
+		Schema:             readFile(t, "aws-chime-voiceconnectorterminationcredentials.json"),
+		Metadata:           readFile(t, "aws-chime-voiceconnectorterminationcredentials.metadata.json"),
+		HandWritten:        true,
+		NewHandler:         newHandler,
 		IdentifierProperty: "Id",
 		WriteOnly:          []string{"Credentials/*/Password"},
 		Properties:         creds(testVC, "ana", "secret-ana", "bo", "secret-bo"),
@@ -108,7 +107,13 @@ func Test_Suite_TerminationCredentials(t *testing.T) {
 				return slices.Contains(newFakeAPI(store).usernames(vc), outsider)
 			}
 		},
-	})
+	}
+}
+
+func Test_Suite_TerminationCredentials(t *testing.T) {
+	nativetest.Run(t, credentialsSuite(t, func(store *awsfake.CloudControl) native.Handler {
+		return newTracked(store)
+	}))
 }
 
 func Test_ListAndProgress(t *testing.T) {

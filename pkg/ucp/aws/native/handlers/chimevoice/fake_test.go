@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -60,9 +59,6 @@ const (
 	staleReads = 2
 )
 
-// voiceConnectorIDPattern is the form of a Voice Connector ID AWS takes, from its ValidationException.
-var voiceConnectorIDPattern = regexp.MustCompile(`^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
-
 // stale is what lists of a Voice Connector's usernames return for a while after a Put or a delete changed them:
 // before, for reads more lists, while AWS still has after.
 type stale struct {
@@ -89,6 +85,9 @@ type fakeAPI struct {
 	current string
 	calls   []string
 	stale   map[string]*stale
+
+	// puts lists, for each Put that reached the fake, the usernames it sent, in order.
+	puts [][]string
 
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
@@ -275,6 +274,11 @@ func (f *fakeAPI) PutVoiceConnectorTerminationCredentials(ctx context.Context, i
 	if err := f.begin("PutVoiceConnectorTerminationCredentials"); err != nil {
 		return nil, err
 	}
+	sent := []string{}
+	for _, c := range in.Credentials {
+		sent = append(sent, aws.ToString(c.Username))
+	}
+	f.puts = append(f.puts, sent)
 	if err := voiceConnector(in.VoiceConnectorId, "PutVoiceConnectorTerminationCredentialsInput"); err != nil {
 		return nil, err
 	}

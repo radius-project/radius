@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
@@ -45,6 +46,9 @@ const (
 	confirmReads = 20
 	confirmPause = 500 * time.Millisecond
 )
+
+// voiceConnectorIDPattern is the form of a Voice Connector ID AWS takes, from its ValidationException.
+var voiceConnectorIDPattern = regexp.MustCompile(`^([a-z0-9]{21,22}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
 
 // API is the part of the Amazon Chime SDK Voice client the handler uses.
 type API interface {

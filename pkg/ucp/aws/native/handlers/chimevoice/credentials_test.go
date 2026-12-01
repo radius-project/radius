@@ -28,6 +28,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 // requireFailure requires err to be a native.Failure with the outcome, caused by the request when client is true, and
@@ -41,8 +42,9 @@ func requireFailure(t *testing.T, err error, outcome native.Outcome, client bool
 	return failure.Message
 }
 
-// withoutPassword returns the credentials of a template with the password of each username in names left out, as UCP
-// leaves out a password whose fingerprint didn't change.
+// withoutPassword returns the credentials of a template with the password of each username in names left out, as
+// UCP leaves out passwords it doesn't send. UCP fingerprints the whole Credentials array, so a deploy sends every
+// password or none (see Test_Deploy_PasswordsSent); the handler's tests also cover a mix, which it handles the same.
 func withoutPassword(properties map[string]any, names ...string) map[string]any {
 	list := []any{}
 	for _, item := range properties[credentialsProperty].([]any) {
@@ -65,8 +67,8 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// update returns the update UCP sends to go from current to desired, sending only the passwords of the usernames in
-// sent.
+// update returns an update from current to desired that sends only the passwords of the usernames in sent. It builds
+// the patch by hand; Test_Deploy_PasswordsSent checks the patch UCP builds.
 func update(t *testing.T, identifier string, current map[string]any, desired map[string]any, sent ...string) native.UpdateRequest {
 	t.Helper()
 	unsent := []string{}
@@ -94,13 +96,14 @@ func Test_Identifier(t *testing.T) {
 	require.Empty(t, id, "the identifier holds a name UCP generates from the client token")
 
 	for name, properties := range map[string]map[string]any{
-		"no Voice Connector":        creds("", "ana", "secret-ana"),
-		"a Voice Connector with |":  creds("abc|def", "ana", "secret-ana"),
-		"no credentials":            creds(testVC),
-		"no username":               creds(testVC, "", "secret-ana"),
-		"no password":               creds(testVC, "ana", ""),
-		"a username listed twice":   creds(testVC, "ana", "secret-ana", "ana", "secret-other"),
-		"a credential not a object": {voiceConnectorIDProperty: testVC, credentialsProperty: []any{"ana"}},
+		"no Voice Connector":                    creds("", "ana", "secret-ana"),
+		"a Voice Connector with |":              creds("abc|def", "ana", "secret-ana"),
+		"a Voice Connector ID AWS doesn't take": creds("BAD_ID", "ana", "secret-ana"),
+		"no credentials":                        creds(testVC),
+		"no username":                           creds(testVC, "", "secret-ana"),
+		"no password":                           creds(testVC, "ana", ""),
+		"a username listed twice":               creds(testVC, "ana", "secret-ana", "ana", "secret-other"),
+		"a credential not a object":             {voiceConnectorIDProperty: testVC, credentialsProperty: []any{"ana"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := h.Identifier(properties)
@@ -153,14 +156,38 @@ func Test_Create(t *testing.T) {
 		require.Empty(t, h.api.calls)
 	})
 
-	for name, vc := range map[string]string{"no termination settings": noTerminationVC, "no such Voice Connector": missingVC} {
-		t.Run(name, func(t *testing.T) {
-			h := newTracked(awsfake.NewCloudControl())
-			got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(vc, "ana", "secret-ana"), ClientToken: token})
-			requireFailure(t, err, native.OutcomeRejected, true)
-			require.Empty(t, got)
-		})
-	}
+	t.Run("no such Voice Connector", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(missingVC, "ana", "secret-ana"), ClientToken: token})
+		requireFailure(t, err, native.OutcomeRejected, true)
+		require.Empty(t, got, "a Voice Connector AWS doesn't have holds no credentials")
+	})
+
+	t.Run("a Voice Connector ID AWS doesn't take", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds("BAD_ID", "ana", "secret-ana"), ClientToken: token})
+		requireFailure(t, err, native.OutcomeRejected, true)
+		require.Empty(t, got)
+		require.Empty(t, h.api.calls, "rejected before any call")
+	})
+
+	// AWS's API reference doesn't say a Put that fails applies none of its credentials, so the outcome of any other
+	// client error is unknown, and the create keeps the identifier.
+	t.Run("no termination settings", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(noTerminationVC, "ana", "secret-ana"), ClientToken: token})
+		requireFailure(t, err, native.OutcomeUnknown, true)
+		require.Equal(t, noTerminationVC+"|"+native.GenerateName(token), got)
+	})
+
+	t.Run("a client error after AWS applied part of the Put", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		h.api.failer.FailOn(0, badRequest("Could not put termination credentials"), true)
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		requireFailure(t, err, native.OutcomeUnknown, true)
+		require.Equal(t, identifier, got)
+		require.Equal(t, []string{"ana"}, h.api.usernames(testVC))
+	})
 
 	t.Run("more than 10 credentials", func(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
@@ -169,7 +196,7 @@ func Test_Create(t *testing.T) {
 			pairs = append(pairs, name, "secret-"+name)
 		}
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, pairs...), ClientToken: token})
-		message := requireFailure(t, err, native.OutcomeRejected, true)
+		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Contains(t, message, "limits: 10")
 	})
 
@@ -177,7 +204,7 @@ func Test_Create(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = invalid("Value 'secret-ana' at 'credentials.1.member.password' failed to satisfy constraint")
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
-		message := requireFailure(t, err, native.OutcomeRejected, true)
+		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.NotContains(t, message, "secret-ana")
 		require.Contains(t, message, "credentials.1.member.password")
 	})
@@ -186,7 +213,7 @@ func Test_Create(t *testing.T) {
 		h := newTracked(awsfake.NewCloudControl())
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = invalid("Values 'prefix-RemainingSIPSecret42', 'abcXYZ', and 'prefix' were rejected")
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "prefix", "bo", "prefix-RemainingSIPSecret42", "cy", "abc", "di", "cXYZ"), ClientToken: token})
-		message := requireFailure(t, err, native.OutcomeRejected, true)
+		message := requireFailure(t, err, native.OutcomeUnknown, true)
 		require.Equal(t, "Values '***', '***', and '***' were rejected", message[len(message)-len("Values '***', '***', and '***' were rejected"):])
 		for _, part := range []string{"prefix", "Remaining", "Secret42", "abc", "XYZ"} {
 			require.NotContains(t, message, part)
@@ -319,14 +346,23 @@ func Test_Update(t *testing.T) {
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
 	})
 
-	t.Run("a Put AWS rejects after a delete is partly applied", func(t *testing.T) {
-		h, identifier := setup(t)
-		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
-		require.NoError(t, err)
-		h.api.calls = nil
-		h.api.errs["PutVoiceConnectorTerminationCredentials"] = badRequest("no")
-		err = h.Update(ctx, update(t, identifier, read(identifier, testVC, "bo", "cy"), creds(testVC, "di", "secret-di"), "di"))
-		requireFailure(t, err, native.OutcomePartial, true)
+	t.Run("a Put after a delete", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			err     error
+			outcome native.Outcome
+		}{
+			{"finds no Voice Connector, so only the delete applied", notFoundError("Could not find VoiceConnector"), native.OutcomePartial},
+			{"fails with a client error, which may have applied part of it", badRequest("no"), native.OutcomeUnknown},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h, identifier := setup(t)
+				h.api.errs["PutVoiceConnectorTerminationCredentials"] = tc.err
+				err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "cy", "secret-cy"), "cy"))
+				requireFailure(t, err, tc.outcome, true)
+				require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials", "PutVoiceConnectorTerminationCredentials"}, puts(h))
+			})
+		}
 	})
 
 	t.Run("a delete no list shows is unknown, not rejected", func(t *testing.T) {
@@ -349,11 +385,11 @@ func Test_Update(t *testing.T) {
 		requireFailure(t, err, native.OutcomeUnknown, false)
 	})
 
-	t.Run("a Put AWS rejects alone is rejected", func(t *testing.T) {
+	t.Run("a Put that fails with a client error alone is unknown", func(t *testing.T) {
 		h, identifier := setup(t)
 		h.api.errs["PutVoiceConnectorTerminationCredentials"] = badRequest("no")
 		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "ana", "secret-ana-2", "bo", "secret-bo"), "ana", "bo"))
-		requireFailure(t, err, native.OutcomeRejected, true)
+		requireFailure(t, err, native.OutcomeUnknown, true)
 	})
 
 	t.Run("a template without a password", func(t *testing.T) {
@@ -492,4 +528,60 @@ func Test_Settle(t *testing.T) {
 		sleep(ctx, time.Hour)
 		sleep(t.Context(), time.Millisecond)
 	})
+}
+
+// Test_Deploy_PasswordsSent deploys through UCP, with its real patch and fingerprints. UCP fingerprints the whole
+// Credentials array, so a deploy that changes any credential sends every password the template sets, and the Put sets
+// them all again. A deploy that changes nothing sends nothing.
+func Test_Deploy_PasswordsSent(t *testing.T) {
+	var h *tracked
+	d := nativetest.NewDeployment(t, credentialsSuite(t, func(store *awsfake.CloudControl) native.Handler {
+		h = newTracked(store)
+		return h
+	}))
+	puts := func() [][]string {
+		out := h.api.puts
+		h.api.puts = nil
+		return out
+	}
+
+	d.Deploy(creds(testVC, "ana", "secret-ana", "bo", "secret-bo"))
+	require.Equal(t, [][]string{{"ana", "bo"}}, puts(), "the create sends both")
+
+	d.Deploy(creds(testVC, "ana", "secret-ana", "bo", "secret-bo"))
+	require.Empty(t, puts(), "an unchanged deploy sends nothing")
+
+	d.Deploy(creds(testVC, "ana", "secret-ana-2", "bo", "secret-bo"))
+	require.Equal(t, [][]string{{"ana", "bo"}}, puts(), "a changed password sends bo's unchanged one too")
+	require.Equal(t, "secret-ana-2", h.api.password(testVC, "ana"))
+	require.Equal(t, "secret-bo", h.api.password(testVC, "bo"))
+
+	d.Deploy(creds(testVC, "ana", "secret-ana-2", "bo", "secret-bo", "cy", "secret-cy"))
+	require.Equal(t, [][]string{{"ana", "bo", "cy"}}, puts(), "a new credential sends the others too")
+
+	d.Deploy(creds(testVC, "ana", "secret-ana-2", "bo", "secret-bo", "cy", "secret-cy"))
+	require.Empty(t, puts())
+
+	d.Deploy(creds(testVC, "bo", "secret-bo", "cy", "secret-cy"))
+	require.Equal(t, [][]string{{"bo", "cy"}}, puts(), "a removal deletes ana and sends the rest")
+	require.Equal(t, []string{"bo", "cy"}, h.api.usernames(testVC))
+}
+
+// Test_Deploy_PutErrorKeepsTracking deploys through UCP a first create whose Put AWS answers with a client error after
+// it applied a credential. AWS's API reference doesn't say a Put that fails applies none of its credentials, so UCP
+// keeps the record, and a deploy after it finishes the create.
+func Test_Deploy_PutErrorKeepsTracking(t *testing.T) {
+	var h *tracked
+	d := nativetest.NewDeployment(t, credentialsSuite(t, func(store *awsfake.CloudControl) native.Handler {
+		h = newTracked(store)
+		return h
+	}))
+	h.api.failer.FailOn(0, badRequest("Could not put termination credentials"), true)
+	status, identifier := d.Put(creds(testVC, "ana", "secret-ana"))
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, []string{"ana"}, h.api.usernames(testVC), "AWS applied the credential")
+	require.NotEmpty(t, identifier, "UCP keeps the record, so it still tracks the credential")
+
+	d.Deploy(creds(testVC, "ana", "secret-ana"))
+	require.Equal(t, "secret-ana", h.api.password(testVC, "ana"))
 }
