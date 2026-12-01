@@ -179,7 +179,15 @@ func (h *Microvm) Read(ctx context.Context, region string, identifier string) (m
 	if gone(out.State) {
 		return nil, fmt.Errorf("%w: the Lambda MicroVM %q is %s", native.ErrNotFound, identifier, out.State)
 	}
-	return propertiesOf(out), nil
+	properties := propertiesOf(out)
+	// The connector lists are optional in the response, and a MicroVM run without them has none, so a list AWS leaves
+	// out reads as [], the same as one it returns empty. A template that sets [] then redeploys with no change.
+	for _, name := range []string{"IngressNetworkConnectors", "EgressNetworkConnectors"} {
+		if _, ok := properties[name]; !ok {
+			properties[name] = []any{}
+		}
+	}
+	return properties, nil
 }
 
 // propertiesOf returns the properties of m, with the image's ARN as ImageIdentifier. Values AWS doesn't return are

@@ -89,6 +89,9 @@ type fakeAPI struct {
 	// failNext makes the next MicroVM the fake runs terminate before it is RUNNING, as one that fails to start.
 	failNext bool
 
+	// omitEmpty leaves an empty connector list out of a response, as the connector fields are optional in it.
+	omitEmpty bool
+
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
 }
@@ -266,8 +269,8 @@ func (f *fakeAPI) describe(id string) *lambdamicrovms.GetMicrovmOutput {
 			*field = aws.String(v)
 		}
 	}
-	out.IngressNetworkConnectors = stringList(stored["IngressNetworkConnectors"])
-	out.EgressNetworkConnectors = stringList(stored["EgressNetworkConnectors"])
+	out.IngressNetworkConnectors = f.connectors(stored["IngressNetworkConnectors"])
+	out.EgressNetworkConnectors = f.connectors(stored["EgressNetworkConnectors"])
 	if p, ok := stored["IdlePolicy"].(map[string]any); ok {
 		out.IdlePolicy = &types.IdlePolicy{
 			AutoResumeEnabled:        aws.Bool(p["AutoResumeEnabled"] == true),
@@ -279,6 +282,16 @@ func (f *fakeAPI) describe(id string) *lambdamicrovms.GetMicrovmOutput {
 		out.MaximumDurationInSeconds = aws.Int32(number(v))
 	}
 	return out
+}
+
+// connectors returns a stored connector list as a response has it: nil when none is stored, or when it is empty and
+// the fake leaves empty lists out.
+func (f *fakeAPI) connectors(v any) []string {
+	list := stringList(v)
+	if f.omitEmpty && len(list) == 0 {
+		return nil
+	}
+	return list
 }
 
 // stringList returns a stored list of strings, or nil when none is stored.

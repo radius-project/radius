@@ -62,6 +62,16 @@ func newHandler() (*Microvm, *fakeAPI) {
 }
 
 func Test_Suite_Microvm(t *testing.T) {
+	runSuite(t, false)
+}
+
+// Test_Suite_Microvm_OmittedEmptyLists runs the suite against responses that leave empty connector lists out, which
+// GetMicrovm may do because the fields are optional. The template sets EgressNetworkConnectors to [].
+func Test_Suite_Microvm_OmittedEmptyLists(t *testing.T) {
+	runSuite(t, true)
+}
+
+func runSuite(t *testing.T, omitEmpty bool) {
 	// AWS reports the image by its ARN. Test_ImageTransform covers a template that names it by its name.
 	properties := webApp(map[string]any{"ImageIdentifier": imageArn})
 	nativetest.Run(t, nativetest.Suite{
@@ -70,7 +80,9 @@ func Test_Suite_Microvm(t *testing.T) {
 		Metadata:    readFile(t, "aws-lambda-microvm.metadata.json"),
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			return NewMicrovm(newFakeAPI(store))
+			api := newFakeAPI(store)
+			api.omitEmpty = omitEmpty
+			return NewMicrovm(api)
 		},
 		IdentifierProperty: "MicrovmId",
 		WriteOnly:          []string{"Logging", "RunHookPayload"},
@@ -102,6 +114,7 @@ func Test_Identifier(t *testing.T) {
 	id, err = h.Identifier(map[string]any{"MicrovmId": firstID})
 	require.NoError(t, err)
 	require.Equal(t, firstID, id, "`existing` names the MicroVM")
+
 }
 
 // Test_ValueTypes checks that a value of the wrong type is rejected before any AWS call, instead of being sent as an
@@ -309,24 +322,27 @@ func Test_List(t *testing.T) {
 	require.ErrorContains(t, err, "ThrottlingException")
 }
 
-// Test_EmptyConnectors checks that a template that sets an empty connector list redeploys with no change: Read
-// reports AWS's empty list, so it matches, and a template that leaves the list out still matches too.
+// Test_EmptyConnectors checks that a template that sets an empty connector list redeploys with no change, whether
+// GetMicrovm returns the empty list or leaves it out, and that a template that leaves the list out still matches too.
 func Test_EmptyConnectors(t *testing.T) {
 	schema := []byte(readFile(t, "aws-lambda-microvm.json"))
-	for _, name := range []string{"IngressNetworkConnectors", "EgressNetworkConnectors"} {
-		for _, template := range []map[string]any{webApp(map[string]any{name: []any{}}), awsapi.Without(webApp(nil), name)} {
-			h, _ := newHandler()
-			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: "token"})
-			require.NoError(t, err)
-			read, err := h.Read(t.Context(), region, id)
-			require.NoError(t, err)
-			current, err := json.Marshal(read)
-			require.NoError(t, err)
-			desired, err := json.Marshal(awsapi.Without(template, "Logging", "RunHookPayload"))
-			require.NoError(t, err)
-			patch, err := awsoperations.GeneratePatchWithOptions(current, desired, schema, awsoperations.PatchOptions{})
-			require.NoError(t, err)
-			require.Empty(t, patch, "%s %v", name, template[name])
+	for _, omitEmpty := range []bool{false, true} {
+		for _, name := range []string{"IngressNetworkConnectors", "EgressNetworkConnectors"} {
+			for _, template := range []map[string]any{webApp(map[string]any{name: []any{}}), awsapi.Without(webApp(nil), name)} {
+				h, api := newHandler()
+				api.omitEmpty = omitEmpty
+				id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template, ClientToken: "token"})
+				require.NoError(t, err)
+				read, err := h.Read(t.Context(), region, id)
+				require.NoError(t, err)
+				current, err := json.Marshal(read)
+				require.NoError(t, err)
+				desired, err := json.Marshal(awsapi.Without(template, "Logging", "RunHookPayload"))
+				require.NoError(t, err)
+				patch, err := awsoperations.GeneratePatchWithOptions(current, desired, schema, awsoperations.PatchOptions{})
+				require.NoError(t, err)
+				require.Empty(t, patch, "%s %v, omitted when empty: %t", name, template[name], omitEmpty)
+			}
 		}
 	}
 }
