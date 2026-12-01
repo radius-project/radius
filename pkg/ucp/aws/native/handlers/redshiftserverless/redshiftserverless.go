@@ -64,7 +64,9 @@ type API interface {
 
 var inRegion = awsapi.InRegion[redshiftserverless.Options]
 
-// noRetry makes the SDK send a call once, for a create AWS would make twice if it got it twice.
+// noRetry makes the SDK send a create once. A retry could make a second resource, and a retry of a create whose
+// response was lost could get a 4xx, such as ThrottlingException, which would report a create AWS may have applied as
+// rejected, and UCP would remove its record.
 func noRetry(o *redshiftserverless.Options) {
 	o.RetryMaxAttempts = 1
 }

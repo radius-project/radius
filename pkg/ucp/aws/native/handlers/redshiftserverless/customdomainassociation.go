@@ -156,11 +156,11 @@ func (h *CustomDomainAssociation) Create(ctx context.Context, request native.Cre
 		WorkgroupName:              aws.String(workgroup),
 		CustomDomainName:           aws.String(domain),
 		CustomDomainCertificateArn: aws.String(awsapi.String(request.Properties, "CustomDomainCertificateArn")),
-	}, inRegion(request.Region))
+	}, inRegion(request.Region), noRetry)
 	if awsapi.HasCode(err, conflict) {
 		// UCP reads AWS by the identifier before it creates an association, so one AWS has now may be the one an
-		// earlier attempt of this create made, such as when the SDK retried a call whose response was lost. The
-		// outcome is then unknown, so UCP keeps the record and the next deploy finds it.
+		// earlier attempt of this create made, such as one whose response was lost. The outcome is then unknown, so
+		// UCP keeps the record and the next deploy finds it.
 		_, getErr := h.get(ctx, request.Region, identifier)
 		switch {
 		case getErr == nil:

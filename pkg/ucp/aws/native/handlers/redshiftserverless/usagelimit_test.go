@@ -345,3 +345,69 @@ func Test_UsageLimit_CreateSentOnce(t *testing.T) {
 	require.Error(t, err)
 	require.Greater(t, transport.count, 2, "other calls keep the SDK's retries")
 }
+
+// lostThenThrottled answers the first request with 500, as AWS does when it may have applied a call but its answer is
+// lost, and every later one with 400 ThrottlingException, and counts the requests.
+type lostThenThrottled struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
+	l.mu.Lock()
+	l.count++
+	first := l.count == 1
+	l.mu.Unlock()
+	status, body := http.StatusBadRequest, `{"__type":"ThrottlingException","message":"slow down"}`
+	if first {
+		status, body = http.StatusInternalServerError, `{"__type":"InternalServerException","message":"lost"}`
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/x-amz-json-1.1"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+// Test_CreateSentOnce checks that the SDK sends an endpoint or association create once. A retry of a create whose
+// answer was lost could get a 4xx such as ThrottlingException, and UCP would remove the record of a create AWS may
+// have applied. Sent once, the create's outcome stays unknown and keeps its identifier.
+func Test_CreateSentOnce(t *testing.T) {
+	tests := []struct {
+		name   string
+		create func(client *redshiftserverless.Client) (string, error)
+		want   string
+	}{
+		{
+			name: "endpoint",
+			create: func(client *redshiftserverless.Client) (string, error) {
+				return NewEndpointAccess(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: ownEndpoint})
+			},
+			want: "reads",
+		},
+		{
+			name: "custom domain association",
+			create: func(client *redshiftserverless.Client) (string, error) {
+				return NewCustomDomainAssociation(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: domain})
+			},
+			want: domainID,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &lostThenThrottled{}
+			client := redshiftserverless.New(redshiftserverless.Options{
+				Region:      region,
+				Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""),
+				HTTPClient:  transport,
+			})
+			identifier, err := tt.create(client)
+			require.Error(t, err)
+			var failure *native.Failure
+			require.False(t, errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected, "the create may have reached AWS: %v", err)
+			require.Equal(t, tt.want, identifier)
+			require.Equal(t, 1, transport.count)
+		})
+	}
+}

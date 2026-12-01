@@ -518,7 +518,8 @@ var endpointAPI = map[string]nativetest.Call{
 			"account must grant the caller's account access, but not which error AWS returns without it; the fake returns " +
 			"AccessDeniedException, which the page lists. The call takes no " +
 			"idempotency token: the handler reads the endpoint by its name before it creates one, and reports \"already " +
-			"exists\" as an unknown outcome, because an SDK retry of a create whose response was lost gets it.",
+			"exists\" as an unknown outcome, because an earlier attempt whose response was lost may have made it. The SDK " +
+			"sends the create once, so a 4xx such as ThrottlingException comes from the only attempt.",
 	},
 	"GetEndpointAccess": {
 		Doc: apiReference + "API_GetEndpointAccess.html",

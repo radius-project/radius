@@ -215,7 +215,7 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 	if owner := awsapi.String(p, "OwnerAccount"); owner != "" {
 		input.OwnerAccount = aws.String(owner)
 	}
-	_, err := h.api.CreateEndpointAccess(ctx, input, inRegion(request.Region))
+	_, err := h.api.CreateEndpointAccess(ctx, input, inRegion(request.Region), noRetry)
 	if err != nil {
 		return created(name, endpointCreateError(awsapi.String(p, "WorkgroupName"), err))
 	}
@@ -224,7 +224,7 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 
 // endpointCreateError returns the error of a create AWS rejected. AWS answers a name another endpoint has with
 // ValidationException ("already exists"). UCP reads AWS by the name before it creates an endpoint, so that endpoint
-// may be the one an earlier attempt of this create made, such as when the SDK retried a call whose response was lost.
+// may be the one an earlier attempt of this create made, such as one whose response was lost.
 // The outcome is then unknown, so UCP keeps the record and the next deploy finds the endpoint by its name.
 func endpointCreateError(workgroup string, err error) error {
 	if awsapi.HasCode(err, validation) && strings.Contains(err.Error(), "already exists") {
