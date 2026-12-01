@@ -68,6 +68,8 @@ Outbound provider URLs in the chart use HTTP. Requests to Kubernetes and cloud A
 
 The [configuration][config] enables metrics and profiling. The [profiler service][profiler] binds to all interfaces on its configured port. The UCP Service exposes only the API port; that does not prevent direct Pod access to the other listeners.
 
+Default profiling exposure is tracked separately in [#13881](https://github.com/radius-project/radius/pull/13881), which disables profiling by default for UCP, Applications RP, Dynamic RP and controller. That PR is open and outside the v0.62.0 baseline. It does not disable metrics; explicitly enabled profiling still requires restricted access.
+
 ### Implementation Details
 
 #### UCP Container runs as Non-Root
@@ -298,15 +300,20 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Status:** Operator controls are required. The presence of authorization mode and decision types does not implement resource-level permission checks.
 
-### UCP-06: Expensive requests or auxiliary endpoints exhaust or disclose state
+<!-- Preserve links from earlier reviews and the other component models. -->
+<!-- markdownlint-disable MD033 -->
+<a id="ucp-06-expensive-requests-or-auxiliary-endpoints-exhaust-or-disclose-state"></a>
+<!-- markdownlint-enable MD033 -->
+
+### UCP-06: Expensive requests or metrics access exhaust or disclose state
 
 **Severity:** M (Medium). Reachable clients can disrupt shared request capacity or read operational data; this scenario does not itself grant cloud authority.
 
-**Description:** A reachable client repeats list/deploy/poll requests, submits costly schema/property lookups or queues resource operations and retries. Frontend fan-out and RP workers amplify the work. Querying profiling/metrics surfaces can also consume capacity or disclose operational data.
+**Description:** A reachable client repeats list/deploy/poll requests, submits costly schema/property lookups or queues resource operations and retries. Frontend fan-out and RP workers amplify the work. Querying metrics can also consume capacity or disclose operational data.
 
 **Impact:** CPU/memory or queue pressure, delayed operations, and operational information disclosure.
 
-**Mitigation:** Restrict callers and expensive routes, monitor queues/retries, and configure shared worker concurrency and memory budgets. Restrict UCP Pod ports `9443`, `9090` and `6060` to the callers listed above; use each RP's configured listener for its ingress rules. For bundled ingress rules, set `networkPolicies.enabled` and `networkPolicies.controlPlaneCIDRs` with an enforcing CNI. Use an operator-managed policy set for narrower peer/collector access; it must replace the broad same-namespace allow, since additional allow rules cannot remove that access. Per-user API throttling would require a separate control.
+**Mitigation:** Restrict callers and expensive routes, monitor queues/retries, and configure shared worker concurrency and memory budgets. Restrict UCP Pod ports `9443` and `9090` to the callers listed above; use each RP's configured listener for its ingress rules. For bundled ingress rules, set `networkPolicies.enabled` and `networkPolicies.controlPlaneCIDRs` with an enforcing CNI. Use an operator-managed policy set for narrower peer/collector access; it must replace the broad same-namespace allow, since additional allow rules cannot remove that access. Per-user API throttling would require a separate control.
 
 **Status:** Bundled policies are off by default. When enabled they allow the entire release namespace, not just approved collectors or operators. UCP's chart memory limit is `300Mi`; it is not a request quota. This review did not audit every route for throttling or test an installation's listener access.
 
@@ -343,6 +350,8 @@ The original model linked [#8080](https://github.com/radius-project/radius/pull/
 ## Review Notes
 
 Review covers the cited release source and published metadata. Security review is pending. No live infrastructure or exploit tests were run. Installation-specific access and audit checks remain open.
+
+The profiling-exposure part of UCP-06 is removed from the threat list at the author's request and linked to the open fix PR [#13881](https://github.com/radius-project/radius/pull/13881). The release description above remains unchanged: the proposed default-off setting has not shipped in the v0.62.0 baseline. Shared request capacity and metrics exposure remain in UCP-06 because that PR does not address them.
 
 The original model records reviews on 5 and 15 November 2024. Those dates describe the original document, not approval of this versioned update.
 
