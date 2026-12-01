@@ -73,6 +73,7 @@
         "cloudwatch:PutManagedInsightRules",
         "cloudwatch:ListManagedInsightRules",
         "cloudwatch:DisableInsightRules",
+        "cloudwatch:DescribeInsightRules",
         "cloudwatch:ListTagsForResource",
         "cloudwatch:PutInsightRule",
         "cloudwatch:TagResource",
@@ -92,6 +93,7 @@
         "cloudwatch:ListTagsForResource",
         "cloudwatch:EnableInsightRules",
         "cloudwatch:DisableInsightRules",
+        "cloudwatch:DescribeInsightRules",
         "cloudwatch:TagResource",
         "cloudwatch:UntagResource",
         "sts:GetCallerIdentity"
