@@ -205,13 +205,13 @@ flowchart LR
     Other -.->|"F3: direct access if reachable"| U
     U -->|"F4: HTTP requests / results"| RP
     U -->|"F5: HTTP deployment request"| DE
-    DE -->|"F6: callback"| U
+    DE -->|"F6: HTTPS callback"| U
     U -->|"F7: service identity"| Store
     U -->|"F7: credential read/write"| Secret
     U -->|"F8: cloud identity"| Cloud
 ```
 
-F1-F2 are the normal aggregated path. F3 is a distinct network entry point and must not inherit F1's authorization assumptions. F4-F6 carry resource payloads and operation data. F7 stores state and retrieves credentials. F8 converts Radius authority into cloud actions.
+F1-F2 are the normal aggregated path. F3 is a distinct network entry point and must not inherit F1's authorization assumptions. F4-F6 carry resource payloads and operation data; UCP-08 covers F5-F6. F7 stores state and retrieves credentials. F8 converts Radius authority into cloud actions.
 
 1. **The user deploys a template:** `rad deploy app.bicep` compiles the file to ARM JSON and submits it using the configured connection. Normal Kubernetes connections use the aggregated API path.
 2. **UCP forwards the template:** The deployment request goes to the configured Deployment Engine endpoint.
@@ -329,6 +329,18 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Status:** UCP emits logs/traces. Whether external audit records retain the original user and how long those records survive were not checked in a running installation.
 
+### UCP-08: A workload spoofs or alters the Deployment Engine exchange
+
+**Severity:** H (High). A reachable workload that submits forged deployment requests or resource callbacks can drive operations under Radius service authority.
+
+**Description:** UCP sends deployment requests to the Deployment Engine (DE) over HTTP (F5). The DE listens on plain HTTP port `6443` ([DE chart][de]), so a workload on the Pod network path can read or change those requests, or send forged ones directly to the DE. The DE calls back into UCP at `https://ucp.radius-system:443` (F6). The released chart sets HTTPS for this callback. TLS on that call protects it on the wire only if the DE verifies the UCP certificate, and this review did not confirm that. The UCP listener does not identify the caller as the DE, so any workload that reaches UCP can send the same callback requests (see UCP-01). DE internals stay out of scope.
+
+**Impact:** Disclosure of deployment inputs; forged or altered resource operations and status results; actions under Radius-held cloud credentials.
+
+**Mitigation:** Restrict ingress to the DE and UCP Pods with an enforcing CNI and operator-managed policies. Limit who can run workloads in the release namespace. Authenticated internal transport (mutual TLS or a signed service credential for DE-to-UCP and UCP-to-DE calls) is proposed and not released.
+
+**Status:** HTTP to the DE is the default. The callback uses HTTPS, but caller authentication and DE certificate verification are unverified. Bundled NetworkPolicies are opt-in and allow all same-namespace ingress. No live test was run.
+
 ## Open Questions
 
 - What network and Kubernetes grants does each supported production installation actually apply?
@@ -341,6 +353,7 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 |-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
 | Operators   | Record allowed sources for API `9443`, metrics `9090` and profiler `6060`, plus Secret and cloud IAM grants. Test allowed and denied sources, including same-namespace callers, against the installed policies. | Untracked |
 | Maintainers | Define user and service identities and permission checks at each API entry path. Complete when tests reject an unauthorized direct caller and preserve authorized aggregated/internal calls.                    | Untracked |
+| Maintainers | Add authentication and encryption for UCP-to-DE requests and DE-to-UCP callbacks, and verify the DE rejects an untrusted UCP certificate. Complete when a test rejects a forged callback from another Pod.      | Untracked |
 | Maintainers | Select authenticated internal transport and optional database TLS settings. Add tests that reject an untrusted peer or server certificate and verify successful calls with the intended trust roots.            | Untracked |
 
 These follow-ups propose work; they do not record completed controls. Their completion criteria have not been linked to current tracking issues.
@@ -362,12 +375,13 @@ The [release lock][lock] records the core image source SHA; the [release manifes
 ## References
 
 - [Release v0.62.0](https://github.com/radius-project/radius/releases/tag/v0.62.0).
-- [UCP configuration][config], [APIService TLS][apiservice], [HTTP server][server], and [chart defaults][values].
+- [UCP configuration][config], [DE chart][de], [APIService TLS][apiservice], [HTTP server][server], and [chart defaults][values].
 - [NetworkPolicies][network], [storage provider factory][providers], [credential registration][credentials], and [hash helpers][hashes].
 - [Storage implementations][storefactory], [secret implementations][secretfactory], [queue implementations][queuefactory], and [non-root image][image].
 - [Queue identifiers][queueclient], [API-server record names][storeclient], [tracked-resource names][trackednames], [ETags][etags], and [AWS credential registration][awscredentials].
 
 [config]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/ucp/configmaps.yaml
+[de]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/de/deployment.yaml
 [apiservice]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/ucp/apiservice.yaml
 [server]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/ucp/frontend/api/server.go
 [service]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/ucp/service.yaml
