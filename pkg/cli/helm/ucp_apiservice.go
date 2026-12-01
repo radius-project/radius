@@ -237,7 +237,8 @@ func (i *Impl) checkBYOUCPAPIService(ctx context.Context, kubeContext, radiusNam
 // checkRenderedBYO checks the action-specific server render, not an offline install of the chart, against steady,
 // the deployed revision whose public trust checkSteadyBYOCertificates validated. A local or different chart version
 // must not change the CA that the trust Secret, ConfigMap radius-mtls-ca and APIService publish, nor the issuer of any
-// Certificate or Issuer the deployed revision rendered. Equivalent PEM encodings of the same certificates are allowed.
+// Certificate or Issuer the deployed revision rendered, nor add a cert-manager object the deployed revision lacks.
+// Equivalent PEM encodings of the same certificates are allowed.
 func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *releasev1.Release, radiusNamespace string) error {
 	manifest, ok, err := render(ctx)
 	if err != nil || !ok {
@@ -289,9 +290,13 @@ func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *
 		return changed
 	}
 	for key, object := range target {
-		before := previous[key]
-		if before == nil || object.GroupVersionKind().Group != "cert-manager.io" {
+		if object.GroupVersionKind().Group != "cert-manager.io" {
 			continue
+		}
+		// A cert-manager object the deployed revision lacks has no validated issuer to compare against.
+		before := previous[key]
+		if before == nil {
+			return changed
 		}
 		field := "issuerRef"
 		if object.GetKind() != "Certificate" {

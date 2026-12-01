@@ -286,7 +286,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 // A steady BYO retry must apply the public trust and issuer that the history check validated, whatever chart renders it.
 func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec"} {
+		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate"} {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
@@ -334,6 +334,10 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 							object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-ca"}}
 						})
 					}
+				case "new-certificate":
+					// A cert-manager object new in the target has no deployed issuer to compare against.
+					target = manifest + "\n---\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: radius-new\n  namespace: radius-system\n" +
+						"spec:\n  secretName: radius-new\n  issuerRef:\n    name: another-issuer\n    kind: ClusterIssuer\n"
 				}
 				client := NewMockHelmClient(gomock.NewController(t))
 				client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{deployed}, nil)
