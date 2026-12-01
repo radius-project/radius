@@ -96,6 +96,9 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return r.initializeCoordinator(ctx, owner)
 	}
 	if owner.Status.Coordinator.Phase == coordinatorBlocked {
+		if err := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); err != nil {
+			return ctrl.Result{}, err
+		}
 		// Do not replay an ambiguous DELETE against a subsequently recreated output.
 		return ctrl.Result{}, nil
 	}
@@ -110,6 +113,11 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		seen[outputIdentity(output.ID)] = true
 		if _, err := resources.ParseResource(output.ID); err != nil {
 			return r.blockCoordinator(ctx, owner, fmt.Sprintf("invalid inventory identity: %v", err))
+		}
+	}
+	if owner.Status.Coordinator.Phase != coordinatorPutDispatching && owner.Status.Coordinator.Phase != coordinatorPutRunning {
+		if err := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 	switch owner.Status.Coordinator.Phase {
@@ -352,7 +360,7 @@ func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *r
 	if err := r.saveCoordinator(ctx, owner); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := markOwnedResourcesDeploying(ctx, r.Client, owner); err != nil {
+	if err := markOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to mark owned DeploymentResources as deploying.")
 	}
 	mutationContext := policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
@@ -401,7 +409,7 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 		return r.operationReadFailed(ctx, owner, err)
 	}
 	if !poller.Done() {
-		if err := markOwnedResourcesDeploying(ctx, r.Client, owner); err != nil {
+		if err := markOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); err != nil {
 			ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to mark owned DeploymentResources as deploying.")
 		}
 		return r.again(), nil
@@ -415,15 +423,18 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 
 func (r *DeploymentTemplateReconciler) failedPutInventoryPending(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
 	// Azure pollers return a zero result on failure, not the deployment's partial inventory.
-	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
-	}
 	msg := sanitizeFailureMessage(err)
 	owner.Status.Coordinator.Phase = coordinatorPutInventoryPending
 	owner.Status.Coordinator.Message = msg
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
 	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "ResourceError", msg)
-	return r.saveAndRequeue(ctx, owner)
+	if saveErr := r.saveCoordinator(ctx, owner); saveErr != nil {
+		return ctrl.Result{}, saveErr
+	}
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); clearErr != nil {
+		return ctrl.Result{}, clearErr
+	}
+	return r.again(), nil
 }
 
 func (r *DeploymentTemplateReconciler) recoverFailedPutInventory(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
@@ -476,16 +487,12 @@ func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *r
 			}
 		}
 	}
-	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
-	}
 	state := owner.Status.Coordinator
-	if owner.DeletionTimestamp == nil {
-		state.Outputs = slices.DeleteFunc(state.Outputs, func(output radappiov1alpha3.DeploymentOutputStatus) bool {
-			return isCoreInfrastructureResource(output.ID) && !slices.ContainsFunc(outputs, func(id string) bool { return sameOutput(id, output.ID) })
-		})
-	}
 	for i := range state.Outputs {
+		if owner.DeletionTimestamp == nil && isCoreInfrastructureResource(state.Outputs[i].ID) {
+			state.Outputs[i].State = outputCurrent
+			continue
+		}
 		state.Outputs[i].State = outputPendingDelete
 	}
 	for _, id := range outputs {
@@ -502,7 +509,13 @@ func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *r
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
 	state.Phase, state.ResourceID, state.Message = coordinatorIdle, "", ""
 	state.RetryAfter = nil
-	return r.saveAndRequeue(ctx, owner)
+	if err := r.saveCoordinator(ctx, owner); err != nil {
+		return ctrl.Result{}, err
+	}
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); clearErr != nil {
+		return ctrl.Result{}, clearErr
+	}
+	return r.again(), nil
 }
 
 func (r *DeploymentTemplateReconciler) dispatchDelete(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, outputID string) (ctrl.Result, error) {
@@ -830,21 +843,21 @@ func (r *DeploymentTemplateReconciler) saveAndRequeue(ctx context.Context, owner
 }
 
 func (r *DeploymentTemplateReconciler) blockCoordinator(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, message string) (ctrl.Result, error) {
-	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
-	}
 	owner.Status.Coordinator.Phase = coordinatorBlocked
 	owner.Status.Coordinator.Message = message
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
 	r.EventRecorder.Event(owner, corev1.EventTypeWarning, "OperationOutcomeUnknown", message)
 	ucplog.FromContextOrDiscard(ctx).Error(fmt.Errorf("%s", message), "Template lifecycle requires operator recovery")
-	return ctrl.Result{}, r.saveCoordinator(ctx, owner)
+	if saveErr := r.saveCoordinator(ctx, owner); saveErr != nil {
+		return ctrl.Result{}, saveErr
+	}
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); clearErr != nil {
+		return ctrl.Result{}, clearErr
+	}
+	return ctrl.Result{}, nil
 }
 
 func (r *DeploymentTemplateReconciler) failCoordinator(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
-	if clearErr := clearOwnedResourcesDeploying(ctx, r.Client, owner); clearErr != nil {
-		ucplog.FromContextOrDiscard(ctx).Error(clearErr, "Failed to clear deploying annotation on owned DeploymentResources.")
-	}
 	msg := sanitizeFailureMessage(err)
 	alreadyRecorded := owner.Status.Coordinator.Phase == coordinatorPutInventoryPending && owner.Status.Coordinator.Message == msg
 	targetID := owner.Status.Coordinator.ResourceID
@@ -867,6 +880,9 @@ func (r *DeploymentTemplateReconciler) failCoordinator(ctx context.Context, owne
 	}
 	if saveErr := r.saveCoordinator(ctx, owner); saveErr != nil {
 		return ctrl.Result{}, saveErr
+	}
+	if clearErr := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); clearErr != nil {
+		return ctrl.Result{}, clearErr
 	}
 	return ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, nil
 }

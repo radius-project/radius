@@ -1064,8 +1064,18 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 	require.Len(t, children.Items, 1, "only tracked workload resources should get DeploymentResource CRs")
 	require.Equal(t, voteID, children.Items[0].Spec.Id)
 
+	// A mid-life template update that omits Radius.Core/* resources must NOT delete them on update,
+	// and must still retain them in coordinator inventory so template deletion cleans them up.
+	f.changeTemplate(`{"resources":["vote-only"]}`)
+	f.runningPut()
+	f.completePut(voteID)
+	owner = f.ready()
+	require.Equal(t, []string{voteID}, owner.Status.OutputResources)
+	require.Empty(t, f.deployments.DeletedResourceIDs(), "mid-life template update must not delete omitted Radius.Core/* resources")
+
 	// Deleting the DeploymentTemplate must delete tracked workload resources first,
-	// then Radius.Core/applications -> Radius.Core/environments -> Radius.Core/recipePacks.
+	// then Radius.Core/applications -> Radius.Core/environments -> Radius.Core/recipePacks
+	// (including those omitted from the later template update).
 	require.NoError(t, f.client.Delete(t.Context(), owner))
 	var deleteOrder []string
 	for range 60 {
@@ -1084,6 +1094,121 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 	}
 	require.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, &radappiov1alpha3.DeploymentTemplate{})))
 	require.Equal(t, []string{voteID, appID, envID, packID}, deleteOrder)
+}
+
+func Test_DeploymentTemplateReconciler_RetriesClearingDeployingAnnotationOnFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retries after completePut patch failure", func(t *testing.T) {
+		t.Parallel()
+		f := newTemplateReconcileFixture(t)
+		containerID := "/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/vote"
+
+		f.runningPut()
+		f.completePut(containerID)
+		f.ready()
+
+		f.changeTemplate(`{"resources":["v2"]}`)
+		owner := f.runningPut()
+		child := f.tracker(containerID)
+		require.Equal(t, "2", child.Annotations[DeploymentResourceDeployingAnnotation])
+
+		f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+			state.Value = sdkclients.ClientCreateOrUpdateResponse{
+				Properties: &armdeployments.DeploymentPropertiesExtended{
+					OutputResources: []*armdeployments.ResourceReference{{ID: new(containerID)}},
+				},
+			}
+		})
+
+		failPatch := true
+		wrappedClient := interceptor.NewClient(f.client, interceptor.Funcs{
+			Patch: func(ctx context.Context, c k8sclient.WithWatch, obj k8sclient.Object, patch k8sclient.Patch, opts ...k8sclient.PatchOption) error {
+				if _, isDR := obj.(*radappiov1alpha3.DeploymentResource); isDR && failPatch {
+					return errors.New("transient apiserver conflict clearing deploying annotation")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := &DeploymentTemplateReconciler{
+			Client:                    wrappedClient,
+			APIReader:                 f.reader,
+			Scheme:                    f.scheme,
+			Radius:                    NewMockRadiusClient(),
+			ResourceDeploymentsClient: f.deployments,
+			EventRecorder:             record.NewFakeRecorder(20),
+		}
+
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: f.key})
+		require.ErrorContains(t, err, "transient apiserver conflict")
+		// Coordinator phase is already durably saved as Idle, while child still has deploying-generation.
+		require.Equal(t, coordinatorIdle, f.owner().Status.Coordinator.Phase)
+		require.Equal(t, "2", f.tracker(containerID).Annotations[DeploymentResourceDeployingAnnotation])
+
+		// Subsequent reconcile retries clearing deploying-generation and succeeds.
+		failPatch = false
+		_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: f.key})
+		require.NoError(t, err)
+		_, hasDeploying := f.tracker(containerID).Annotations[DeploymentResourceDeployingAnnotation]
+		require.False(t, hasDeploying)
+	})
+
+	t.Run("retries after terminal failure and blocked transitions", func(t *testing.T) {
+		t.Parallel()
+		f := newTemplateReconcileFixture(t)
+		containerID := "/planes/radius/local/resourceGroups/test/providers/Radius.Compute/containers/vote"
+
+		f.runningPut()
+		f.completePut(containerID)
+		f.ready()
+
+		// Start a second PUT so Phase is PutRunning and child has deploying-generation=2,
+		// then fail the operation so pollPut transitions to PutInventoryPending -> RetryWaiting.
+		f.changeTemplate(`{"resources":["broken"]}`)
+		owner := f.runningPut()
+		require.Equal(t, "2", f.tracker(containerID).Annotations[DeploymentResourceDeployingAnnotation])
+
+		f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+			state.Err = errors.New("recipe execution failed")
+			state.Value = sdkclients.ClientCreateOrUpdateResponse{
+				Properties: &armdeployments.DeploymentPropertiesExtended{
+					OutputResources: []*armdeployments.ResourceReference{},
+				},
+			}
+		})
+
+		failPatch := true
+		wrappedClient := interceptor.NewClient(f.client, interceptor.Funcs{
+			Patch: func(ctx context.Context, c k8sclient.WithWatch, obj k8sclient.Object, patch k8sclient.Patch, opts ...k8sclient.PatchOption) error {
+				if _, isDR := obj.(*radappiov1alpha3.DeploymentResource); isDR && failPatch {
+					return errors.New("transient apiserver conflict on failure cleanup")
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		r := &DeploymentTemplateReconciler{
+			Client:                    wrappedClient,
+			APIReader:                 f.reader,
+			Scheme:                    f.scheme,
+			Radius:                    NewMockRadiusClient(),
+			ResourceDeploymentsClient: f.deployments,
+			EventRecorder:             record.NewFakeRecorder(20),
+		}
+
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: f.key})
+		require.ErrorContains(t, err, "transient apiserver conflict on failure cleanup")
+		require.Equal(t, coordinatorPutInventoryPending, f.owner().Status.Coordinator.Phase)
+		require.Equal(t, "2", f.tracker(containerID).Annotations[DeploymentResourceDeployingAnnotation])
+
+		// Next reconcile retries clearing deploying-generation and advances to RetryWaiting.
+		failPatch = false
+		res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: f.key})
+		require.NoError(t, err)
+		require.Positive(t, res.RequeueAfter)
+		require.Equal(t, coordinatorRetryWaiting, f.owner().Status.Coordinator.Phase)
+		_, hasDeploying := f.tracker(containerID).Annotations[DeploymentResourceDeployingAnnotation]
+		require.False(t, hasDeploying)
+	})
 }
 
 func Test_DeploymentTemplateReconciler_FailureStatusAndWarningEvents(t *testing.T) {

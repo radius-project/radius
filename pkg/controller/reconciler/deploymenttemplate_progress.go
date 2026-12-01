@@ -41,25 +41,28 @@ const (
 // markOwnedResourcesDeploying stamps DeploymentResourceDeployingAnnotation with the
 // parent's source revision (from radapp.io/source-revision when present) or current
 // generation on every DeploymentResource owned by deploymentTemplate.
-func markOwnedResourcesDeploying(ctx context.Context, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate) error {
+func markOwnedResourcesDeploying(ctx context.Context, reader client.Reader, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate) error {
 	rev := strings.TrimSpace(deploymentTemplate.Annotations[DeploymentTemplateSourceRevisionAnnotation])
 	if rev == "" {
 		rev = strconv.FormatInt(deploymentTemplate.Generation, 10)
 	}
-	return setOwnedResourcesDeployingGeneration(ctx, c, deploymentTemplate, rev)
+	return setOwnedResourcesDeployingGeneration(ctx, reader, c, deploymentTemplate, rev)
 }
 
 // clearOwnedResourcesDeploying removes DeploymentResourceDeployingAnnotation from every
 // DeploymentResource owned by deploymentTemplate.
-func clearOwnedResourcesDeploying(ctx context.Context, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate) error {
-	return setOwnedResourcesDeployingGeneration(ctx, c, deploymentTemplate, "")
+func clearOwnedResourcesDeploying(ctx context.Context, reader client.Reader, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate) error {
+	return setOwnedResourcesDeployingGeneration(ctx, reader, c, deploymentTemplate, "")
 }
 
 // setOwnedResourcesDeployingGeneration sets or clears DeploymentResourceDeployingAnnotation
 // on every non-deleting DeploymentResource owned by deploymentTemplate.
-func setOwnedResourcesDeployingGeneration(ctx context.Context, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate, value string) error {
+func setOwnedResourcesDeployingGeneration(ctx context.Context, reader client.Reader, c client.Client, deploymentTemplate *radappiov1alpha3.DeploymentTemplate, value string) error {
+	if reader == nil {
+		reader = c
+	}
 	list := &radappiov1alpha3.DeploymentResourceList{}
-	if err := c.List(ctx, list, client.InNamespace(deploymentTemplate.Namespace)); err != nil {
+	if err := reader.List(ctx, list, client.InNamespace(deploymentTemplate.Namespace)); err != nil {
 		return err
 	}
 	for i := range list.Items {
