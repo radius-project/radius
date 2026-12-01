@@ -430,13 +430,14 @@ func Test_Package_Find(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, id, found)
 
-	// AWS's own plugin with the name isn't a dictionary, and isn't this account's plugin either.
+	// AWS's own plugin with the name isn't a dictionary. With the same type and engine version, its owner isn't an
+	// account ID, so Find can't tell whether it is the lost create, and neither takes it nor reports none.
 	found, err = find(withProps(withoutSource(dictionaryTemplate()), map[string]any{"PackageName": "analysis-icu"}))
 	require.NoError(t, err)
 	require.Empty(t, found)
 	found, err = find(map[string]any{"PackageName": "analysis-icu", "PackageType": "ZIP-PLUGIN", "EngineVersion": "OpenSearch_2.15"})
-	require.NoError(t, err)
-	require.Empty(t, found, "a lost create never takes a package another owner has")
+	requirePkgUnresolvedOwner(t, err, "G333333333")
+	require.Empty(t, found, "a lost create never takes a package another owner may have")
 
 	plugin := map[string]any{"PackageName": "plugin", "PackageType": "ZIP-PLUGIN", "PackageSource": source("plugin.zip")}
 	first := createPackage(t, h, withProps(plugin, map[string]any{"EngineVersion": "OpenSearch_2.15"}))

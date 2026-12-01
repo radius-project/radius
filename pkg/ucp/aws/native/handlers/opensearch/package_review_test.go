@@ -122,6 +122,62 @@ func Test_Package_FindMismatchKeepsNoID(t *testing.T) {
 	requirePkgRejectedBefore(t, err, "other PrerequisitePackageIDList")
 }
 
+// requirePkgUnresolvedOwner checks that err says Radius can't tell who owns the package id, and is neither a rejected
+// failure nor not found, so UCP keeps the record of a lost create instead of taking it as never made.
+func requirePkgUnresolvedOwner(t *testing.T, err error, id string) {
+	t.Helper()
+	require.ErrorContains(t, err, "can't tell")
+	require.ErrorContains(t, err, id)
+	require.NotErrorIs(t, err, native.ErrNotFound)
+	var failure *native.Failure
+	if errors.As(err, &failure) {
+		require.NotEqual(t, native.OutcomeRejected, failure.Outcome)
+	}
+}
+
+// Test_Package_FindOwner checks that Find takes a package as another owner's only when PackageOwner is another
+// account ID. AWS doesn't document PackageOwner's format and marks it optional, so a package without one, or with
+// another form, is unresolved: Find fails, and a DELETE after a lost create keeps the record instead of leaving the
+// package in AWS.
+func Test_Package_FindOwner(t *testing.T) {
+	for name, tc := range map[string]struct {
+		owner any
+		found bool
+	}{
+		"own account":        {owner: pkgAccount, found: true},
+		"another account":    {owner: "210987654321"},
+		"missing":            {owner: nil},
+		"empty":              {owner: ""},
+		"another form":       {owner: "arn:aws:iam::" + pkgAccount + ":root"},
+		"account-like token": {owner: "12345678901"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, api := newPackageHandler()
+			id := createPackage(t, h, dictionaryTemplate())
+			p := api.store.Resource(packageType, id)
+			if tc.owner == nil {
+				delete(p, "PackageOwner")
+			} else {
+				p["PackageOwner"] = tc.owner
+			}
+			api.store.Put(packageType, id, p)
+			template := withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})
+			found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: template})
+			switch {
+			case tc.found:
+				require.NoError(t, err)
+				require.Equal(t, id, found)
+			case tc.owner == "210987654321":
+				require.NoError(t, err)
+				require.Empty(t, found)
+			default:
+				requirePkgUnresolvedOwner(t, err, id)
+				require.Empty(t, found)
+			}
+		})
+	}
+}
+
 // Test_Package_UpdateAfterOutsideUpdate checks that an update whose package someone else updated after UCP saved its
 // state still imports the template's file, and waits for its own version, instead of taking the other one as its own.
 func Test_Package_UpdateAfterOutsideUpdate(t *testing.T) {

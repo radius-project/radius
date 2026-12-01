@@ -54,8 +54,10 @@ var (
 var (
 	// packageNamePattern, packageIDPattern, and engineVersionPattern are the documented patterns of PackageName,
 	// PackageID, and EngineVersion.
-	packageNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9\-]+$`)
-	packageIDPattern     = regexp.MustCompile(`^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`)
+	packageNamePattern = regexp.MustCompile(`^[a-z][a-z0-9\-]+$`)
+	packageIDPattern   = regexp.MustCompile(`^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`)
+	// accountIDPattern is an AWS account ID, the only form of PackageOwner Find trusts as another owner.
+	accountIDPattern     = regexp.MustCompile(`^[0-9]{12}$`)
 	engineVersionPattern = regexp.MustCompile(`^Elasticsearch_[0-9]{1}\.[0-9]{1,2}$|^OpenSearch_[0-9]{1,2}\.[0-9]{1,2}$`)
 
 	// licenseFilepathPattern is the documented pattern of LicenseFilepath without its look-aheads, which reject "..";
@@ -339,8 +341,10 @@ func (h *Package) Create(ctx context.Context, request native.CreateRequest) (str
 // Find returns the package a lost create made: the one the current account owns with the template's name, type, and
 // engine version, when the template sets one. AWS keeps names unique, except that the docs have a plugin keep its
 // name across engine versions. DescribePackages also returns AWS's own packages and packages other accounts share, so
-// Find leaves out every package whose PackageOwner isn't the account. request.Properties have no write-only values,
-// so Find can't compare PackageVendingOptions or PackageConfiguration.
+// Find leaves out every package whose PackageOwner is another account ID. AWS doesn't document PackageOwner's format
+// and marks it optional, so a matching package without one, or with another form, fails Find: it may be the lost
+// create, and a DELETE that took "" as none would remove the record and leave the package. request.Properties have
+// no write-only values, so Find can't compare PackageVendingOptions or PackageConfiguration.
 //
 // If AWS doesn't list a package it made moments ago, a DELETE after a lost create finds nothing, and UCP removes only
 // the record. Find can't send the create to learn whether AWS has the name, as it does for an outbound connection,
@@ -379,7 +383,18 @@ func (h *Package) Find(ctx context.Context, request native.CreateRequest) (strin
 		if account == "" {
 			return "", fmt.Errorf("STS returned no account ID for the AWS credentials, so Radius can't tell which OpenSearch Service packages the account owns")
 		}
-		matches = slices.DeleteFunc(matches, func(p types.PackageDetails) bool { return aws.ToString(p.PackageOwner) != account })
+		matches = slices.DeleteFunc(matches, func(p types.PackageDetails) bool {
+			owner := aws.ToString(p.PackageOwner)
+			return owner != account && accountIDPattern.MatchString(owner)
+		})
+		for _, p := range matches {
+			if aws.ToString(p.PackageOwner) != account {
+				return "", &native.Failure{Message: fmt.Sprintf("AWS has the OpenSearch Service package %q with the template's name, type, and engine version, "+
+					"but Radius can't tell whether the account owns it, because AWS reports its PackageOwner as %q, not an account ID. It may be the "+
+					"package of a create whose response was lost, so Radius keeps the resource. Delete the package in AWS if it is this resource's, "+
+					"or use another PackageName", aws.ToString(p.PackageID), aws.ToString(p.PackageOwner))}
+			}
+		}
 	}
 	switch len(matches) {
 	case 0:

@@ -562,8 +562,9 @@ var packageAPI = map[string]nativetest.Call{
 				}),
 			},
 		},
-		Unclear: "The OpenSearch docs don't say what PackageOwner holds: the fake reports the account ID for the account's " +
-			"packages and AWS for AWS's, and the handler takes only packages whose owner is the account ID.",
+		Unclear: "The OpenSearch docs don't say what PackageOwner holds, and mark it optional: the fake reports the account ID for " +
+			"the account's packages and AWS for AWS's. The handler takes a package whose owner is the account ID, leaves out one " +
+			"whose owner is another account ID, and fails on any other owner, or none, because that package may be the lost create.",
 	},
 }
 
