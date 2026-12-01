@@ -56,12 +56,13 @@ var (
 // joined with "|". AWS has no call that changes an authorization, so every property is create-only, and UCP rejects a
 // change with 400 before any AWS call. The identifier is known before the create, so a lost create is found by it.
 type VpcEndpointAccess struct {
-	api API
+	api  API
+	wait pause
 }
 
 // NewVpcEndpointAccess returns the handler for OpenSearch Service VPC endpoint access.
 func NewVpcEndpointAccess(api API) *VpcEndpointAccess {
-	return &VpcEndpointAccess{api: api}
+	return &VpcEndpointAccess{api: api, wait: sleep}
 }
 
 // TypeName returns AWS::OpenSearchService::VpcEndpointAccess.
@@ -296,9 +297,10 @@ func sameServiceOptions(id accessID, want *types.ServiceOptions, got *types.Serv
 	}
 }
 
-// Create authorizes the principal. AWS lists an authorization as soon as it makes it, so Create reads the domain's
-// list first and sends nothing when the principal is already there with the template's options, such as after a
-// create whose response was lost.
+// Create authorizes the principal. Create reads the domain's list first and sends nothing when the principal is
+// already there with the template's options, such as after a create whose response was lost. A lost create that AWS
+// doesn't list yet is found by Progress, which UCP calls first and which reads again for a while (see
+// createProgress).
 func (h *VpcEndpointAccess) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	id, ok, err := parseAccess(request.Properties)
 	if err != nil {
@@ -370,8 +372,9 @@ func (h *VpcEndpointAccess) List(ctx context.Context, region string) ([]native.R
 	return nil, nil
 }
 
-// Progress reads the domain's list. A create is done once the principal is listed, and a delete once it isn't, when
-// Progress returns ErrNotFound. An update changes nothing.
+// Progress reads the domain's list. A create is done once the principal is listed, reading again for a while when it
+// isn't yet (see createProgress), and a delete once it isn't, when Progress returns ErrNotFound. An update changes
+// nothing.
 func (h *VpcEndpointAccess) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
@@ -380,11 +383,16 @@ func (h *VpcEndpointAccess) Progress(ctx context.Context, region string, identif
 	if err != nil {
 		return native.Progress{}, err
 	}
+	if op == native.OperationCreate {
+		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
+			if _, err := h.find(ctx, region, id); err != nil {
+				return native.Progress{}, err
+			}
+			return native.Progress{Done: true, State: "listed"}, nil
+		})
+	}
 	if _, err := h.find(ctx, region, id); err != nil {
 		return native.Progress{}, err
-	}
-	if op == native.OperationCreate {
-		return native.Progress{Done: true, State: "listed"}, nil
 	}
 	return native.Progress{State: "listed", Waiting: "not listed"}, nil
 }

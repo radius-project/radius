@@ -36,7 +36,7 @@ import (
 
 func newEndpointHandler() (*VpcEndpoint, *fakeAPI) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	return NewVpcEndpoint(api, api), api
+	return endpointHandler(api, api), api
 }
 
 // wait polls the progress of op until it is done, and fails the test if it never is.
@@ -252,18 +252,18 @@ func (f fixedGroups) DescribeSecurityGroups(context.Context, *awsec2.DescribeSec
 // nothing.
 func Test_VpcEndpoint_DefaultGroupNotFound(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	id := createEndpointWith(t, NewVpcEndpoint(api, api), endpointTemplate(list("subnet-a"), list("sg-web")), "a")
+	id := createEndpointWith(t, endpointHandler(api, api), endpointTemplate(list("subnet-a"), list("sg-web")), "a")
 	for _, ec2 := range []fixedGroups{
 		{},
 		{groups: []ec2types.SecurityGroup{{GroupId: aws.String("sg-1")}, {GroupId: aws.String("sg-2")}}},
 		{err: errors.New("denied")},
 	} {
-		h := NewVpcEndpoint(api, ec2)
+		h := endpointHandler(api, ec2)
 		require.Error(t, h.Update(t.Context(), updateRequest(t, h, id, endpointTemplate(list("subnet-a"), nil))))
 	}
 	require.Zero(t, api.calls["UpdateVpcEndpoint"])
 
-	_, err := NewVpcEndpoint(api, api).defaultSecurityGroup(t.Context(), region, "")
+	_, err := endpointHandler(api, api).defaultSecurityGroup(t.Context(), region, "")
 	require.ErrorContains(t, err, "no VPC")
 }
 
@@ -317,7 +317,7 @@ func Test_VpcEndpoint_Describe(t *testing.T) {
 		{out: &opensearch.DescribeVpcEndpointsOutput{VpcEndpointErrors: []types.VpcEndpointError{{VpcEndpointId: aws.String(id), ErrorCode: types.VpcEndpointErrorCodeServerError, ErrorMessage: aws.String("boom")}}}, want: "boom"},
 		{out: &opensearch.DescribeVpcEndpointsOutput{VpcEndpointErrors: []types.VpcEndpointError{{VpcEndpointId: aws.String("aos-other"), ErrorCode: types.VpcEndpointErrorCodeEndpointNotFound}}}, want: "returned nothing"},
 	} {
-		h := NewVpcEndpoint(describeOnly{out: tc.out}, nil)
+		h := endpointHandler(describeOnly{out: tc.out}, nil)
 		_, err := h.Read(t.Context(), region, id)
 		if tc.want == "" {
 			require.ErrorIs(t, err, native.ErrNotFound)
@@ -437,9 +437,9 @@ func (o *odd) DescribeVpcEndpoints(ctx context.Context, in *opensearch.DescribeV
 
 func Test_VpcEndpoint_OddAnswers(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	id := createEndpointWith(t, NewVpcEndpoint(api, api), endpointTemplate(list("subnet-a"), nil), "a")
+	id := createEndpointWith(t, endpointHandler(api, api), endpointTemplate(list("subnet-a"), nil), "a")
 	o := &odd{fakeAPI: api}
-	h := NewVpcEndpoint(o, api)
+	h := endpointHandler(o, api)
 
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "b"})
 	require.ErrorContains(t, err, "returned no ID")
@@ -470,11 +470,11 @@ func requireRejectedBefore(t *testing.T, err error, cause string) {
 // reported as rejected, so UCP doesn't count the update's values as possibly applied.
 func Test_VpcEndpoint_FailsBeforeChange(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	h := NewVpcEndpoint(api, api)
+	h := endpointHandler(api, api)
 	id := createEndpointWith(t, h, endpointTemplate(list("subnet-a"), list("sg-web")), "a")
 	removeGroups := updateRequest(t, h, id, endpointTemplate(list("subnet-a"), nil))
 
-	requireRejectedBefore(t, NewVpcEndpoint(api, fixedGroups{err: errors.New("ec2 down")}).Update(t.Context(), removeGroups), "ec2 down")
+	requireRejectedBefore(t, endpointHandler(api, fixedGroups{err: errors.New("ec2 down")}).Update(t.Context(), removeGroups), "ec2 down")
 	api.errs["DescribeVpcEndpoints"] = errors.New("describe down")
 	requireRejectedBefore(t, h.Update(t.Context(), removeGroups), "describe down")
 	requireRejectedBefore(t, h.Delete(t.Context(), region, id), "describe down")
@@ -498,8 +498,8 @@ func (s serverErrors) DescribeVpcEndpoints(_ context.Context, in *opensearch.Des
 // describe it.
 func Test_VpcEndpoint_ListServerError(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	createEndpointWith(t, NewVpcEndpoint(api, api), endpointTemplate(list("subnet-a"), nil), "a")
-	_, err := NewVpcEndpoint(serverErrors{api}, api).List(t.Context(), region)
+	createEndpointWith(t, endpointHandler(api, api), endpointTemplate(list("subnet-a"), nil), "a")
+	_, err := endpointHandler(serverErrors{api}, api).List(t.Context(), region)
 	require.ErrorContains(t, err, "try later")
 }
 
@@ -574,14 +574,14 @@ func (o *optionsOf) RevokeVpcEndpointAccess(ctx context.Context, in *opensearch.
 // UCP would read that as a change AWS rejected and drop the values AWS has.
 func Test_SendOnce(t *testing.T) {
 	api := &optionsOf{fakeAPI: newFakeAPI(awsfake.NewCloudControl()), options: map[string]opensearch.Options{}}
-	endpoints := NewVpcEndpoint(api, api.fakeAPI)
+	endpoints := endpointHandler(api, api.fakeAPI)
 	id := createEndpointWith(t, endpoints, endpointTemplate(list("subnet-a"), nil), "a")
 	require.NoError(t, endpoints.Update(t.Context(), updateRequest(t, endpoints, id, endpointTemplate(list("subnet-b"), nil))))
 	wait(t, endpoints, id, native.OperationUpdate)
 	require.NoError(t, endpoints.Delete(t.Context(), region, id))
 	wait(t, endpoints, id, native.OperationDelete)
 
-	access := NewVpcEndpointAccess(api)
+	access := accessHandler(api)
 	accessID, err := access.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DomainName": "logs", "Account": otherAccount}})
 	require.NoError(t, err)
 	require.NoError(t, access.Delete(t.Context(), region, accessID))

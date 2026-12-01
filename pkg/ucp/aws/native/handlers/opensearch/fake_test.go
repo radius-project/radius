@@ -163,6 +163,11 @@ type fakeAPI struct {
 	omitType bool
 	unnamed  bool
 
+	// lag is how many reads after a create still don't show the new endpoint or authorization, and hidden counts
+	// down the reads left for each. AWS doesn't say how soon its lists and describes show a create.
+	lag    int
+	hidden map[string]int
+
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
 
@@ -183,6 +188,7 @@ func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 		tokens:     map[string]tokenUse{},
 		processing: map[string]int{},
 		failing:    map[string]bool{},
+		hidden:     map[string]int{},
 		calls:      map[string]int{},
 		errs:       map[string]error{},
 	}
@@ -206,6 +212,15 @@ func (f *fakeAPI) change(apply func() error) error {
 		return err
 	}
 	return f.failer.After()
+}
+
+// hide reports whether a read doesn't show the new resource id yet, and counts the read.
+func (f *fakeAPI) hide(id string) bool {
+	if f.hidden[id] <= 0 {
+		return false
+	}
+	f.hidden[id]--
+	return true
 }
 
 // tick passes time for the domains processing a change of their own.
@@ -398,6 +413,7 @@ func (f *fakeAPI) CreateVpcEndpoint(ctx context.Context, in *opensearch.CreateVp
 		}
 		f.store.Put(vpcEndpointType, id, properties)
 		f.status[id] = types.VpcEndpointStatusCreating
+		f.hidden[id] = f.lag
 		if in.ClientToken != nil {
 			f.tokens[key] = tokenUse{request: request, id: id}
 		}
@@ -465,7 +481,7 @@ func (f *fakeAPI) DescribeVpcEndpoints(ctx context.Context, in *opensearch.Descr
 	f.tick()
 	out := &opensearch.DescribeVpcEndpointsOutput{VpcEndpoints: []types.VpcEndpoint{}, VpcEndpointErrors: []types.VpcEndpointError{}}
 	for _, id := range in.VpcEndpointIds {
-		if f.store.Resource(vpcEndpointType, id) == nil {
+		if f.store.Resource(vpcEndpointType, id) == nil || f.hide(id) {
 			out.VpcEndpointErrors = append(out.VpcEndpointErrors, types.VpcEndpointError{
 				VpcEndpointId: aws.String(id), ErrorCode: types.VpcEndpointErrorCodeEndpointNotFound, ErrorMessage: aws.String("not found"),
 			})
@@ -582,6 +598,9 @@ func (f *fakeAPI) ListVpcEndpoints(ctx context.Context, in *opensearch.ListVpcEn
 	f.tick()
 	summaries := []types.VpcEndpointSummary{}
 	for _, id := range f.store.List(vpcEndpointType) {
+		if f.hide(id) {
+			continue
+		}
 		e := f.endpoint(id)
 		summaries = append(summaries, types.VpcEndpointSummary{VpcEndpointId: e.VpcEndpointId, DomainArn: e.DomainArn, VpcEndpointOwner: e.VpcEndpointOwner, Status: e.Status})
 	}
@@ -666,6 +685,7 @@ func (f *fakeAPI) AuthorizeVpcEndpointAccess(ctx context.Context, in *opensearch
 	}
 	if err := f.change(func() error {
 		f.store.Put(vpcEndpointAccessType, id, properties)
+		f.hidden[id] = f.lag
 		return nil
 	}); err != nil {
 		return nil, err
@@ -749,7 +769,9 @@ func (f *fakeAPI) ListVpcEndpointAccess(ctx context.Context, in *opensearch.List
 		list = append(list, types.AuthorizedPrincipal{PrincipalType: "AWS Account"})
 	}
 	for _, id := range f.principals(name) {
-		list = append(list, *f.authorizedPrincipal(id))
+		if !f.hide(id) {
+			list = append(list, *f.authorizedPrincipal(id))
+		}
 	}
 	items, next := page(list, in.NextToken)
 	return &opensearch.ListVpcEndpointAccessOutput{AuthorizedPrincipalList: items, NextToken: next}, nil
