@@ -21,8 +21,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -357,9 +359,23 @@ func findChartInRepoURL(pull *helm.Pull, chartName string, getters getter.Provid
 	return chartURL, nil
 }
 
+var githubReleaseAssetURL = regexp.MustCompile(`^https://github\.com/[^/?#]+/[^/?#]+/releases/download/[^/?#]+/[^?#\s]+`)
+
 // downloadChart downloads the chart archive at chartURL to the pull's destination directory with the given
 // getters. It matches what Pull.Run does for a chart URL when the chart isn't verified or unpacked.
 func downloadChart(pull *helm.Pull, chartURL string, getters getter.Providers) (string, error) {
+	if githubReleaseAssetURL.MatchString(chartURL) {
+		u, err := url.Parse(chartURL)
+		if err != nil {
+			return "", err
+		}
+		// Avoid cached GitHub redirects that contain expired CDN tokens.
+		query := u.Query()
+		query.Set("_radius_download", rand.Text())
+		u.RawQuery = query.Encode()
+		chartURL = u.String()
+	}
+
 	var out strings.Builder
 	chartDownloader := downloader.ChartDownloader{
 		Out:     &out,
