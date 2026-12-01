@@ -389,6 +389,6 @@ var aliasAPI = map[string]nativetest.Call{
 			},
 		},
 		Unclear: "Whether AWS always returns TemplateVersionNumber and Arn, which TemplateAlias marks optional: the " +
-			"handler's suite also runs without them." + addNote,
+			"handler's suite also runs without Arn, and a read without the version never confirms a change." + addNote,
 	},
 }

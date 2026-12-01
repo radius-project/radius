@@ -186,11 +186,17 @@ func Test_TemplateAlias_DeleteLeavesAlias(t *testing.T) {
 	require.Len(t, api.store.List(templateAliasType), 1)
 }
 
-// Test_TemplateAlias_EmptyAnswer checks that an answer without the alias reads as not found instead of failing.
+// Test_TemplateAlias_EmptyAnswer checks that an answer without the alias, which AWS's API reference allows, fails the
+// read instead of reporting the alias gone.
 func Test_TemplateAlias_EmptyAnswer(t *testing.T) {
 	h := NewTemplateAlias(emptyDescribe{newFakeAPI(awsfake.NewCloudControl())})
+	h.wait = noWait
 	_, err := h.Read(t.Context(), region, account+"|report|live")
-	require.ErrorIs(t, err, native.ErrNotFound)
+	require.ErrorContains(t, err, "without the alias")
+	require.NotErrorIs(t, err, native.ErrNotFound, "an answer that leaves out the alias doesn't show it is gone")
+	_, err = h.Progress(t.Context(), region, account+"|report|live", native.OperationCreate)
+	require.NotErrorIs(t, err, native.ErrNotFound, "UCP would send the create again")
+	require.Error(t, err)
 }
 
 // emptyDescribe answers DescribeTemplateAlias without an alias.
@@ -294,4 +300,17 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3)
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, context.Canceled.Error())
+}
+
+// Test_TemplateAlias_VersionNotConfirmed checks that a read without the alias's optional TemplateVersionNumber doesn't
+// confirm an update: it fails with an unknown outcome that says AWS didn't return the version.
+func Test_TemplateAlias_VersionNotConfirmed(t *testing.T) {
+	h, api := newAliasHandler()
+	id := makeAlias(t, h, aliasTemplate())
+	api.noVersion = true
+	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.Contains(t, failure.Message, "without its TemplateVersionNumber")
 }

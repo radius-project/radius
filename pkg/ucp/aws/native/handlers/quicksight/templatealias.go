@@ -151,7 +151,9 @@ func (h *TemplateAlias) describe(ctx context.Context, region string, id aliasID)
 		return nil, awsapi.NotFound(err, "ResourceNotFoundException")
 	}
 	if out.TemplateAlias == nil {
-		return nil, native.ErrNotFound
+		// AWS's API reference marks the field optional. An answer without it doesn't show the alias is gone, so the
+		// read fails rather than make UCP send a create again or drop the record.
+		return nil, fmt.Errorf("%s: AWS answered DescribeTemplateAlias for %q without the alias", templateAliasType, id)
 	}
 	return out.TemplateAlias, nil
 }
@@ -211,9 +213,10 @@ func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, ve
 // confirm reads the alias until it shows version, for up to confirmReads reads. AWS accepted the change, but until a
 // read shows it, the next deploy could read the previous version and keep it. So when no read shows it, confirm
 // returns a failure whose outcome is unknown, and the next deploy sends the template's version again. A read without
-// a version, which AWS's TemplateAlias allows, shows nothing to compare, so it counts as showing it.
+// a version, which AWS's TemplateAlias allows, shows nothing, so it never confirms the change.
 func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, version int64) error {
 	var err error
+	versionless := false
 	for i := range confirmReads {
 		if i > 0 {
 			h.wait(ctx, confirmPause)
@@ -223,14 +226,18 @@ func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, 
 			break
 		}
 		var alias *types.TemplateAlias
-		if alias, err = h.describe(ctx, region, id); err == nil && (alias.TemplateVersionNumber == nil || *alias.TemplateVersionNumber == version) {
+		if alias, err = h.describe(ctx, region, id); err == nil && alias.TemplateVersionNumber != nil && *alias.TemplateVersionNumber == version {
 			return nil
 		}
+		versionless = err == nil && alias.TemplateVersionNumber == nil
 	}
 	message := fmt.Sprintf("%s: AWS accepted pointing the alias %q to version %d, but no read showed it within %s, so UCP can't tell what AWS has. Deploy again.",
 		templateAliasType, id, version, confirmReads*confirmPause)
-	if err != nil {
+	switch {
+	case err != nil:
 		message += " The last read failed: " + err.Error()
+	case versionless:
+		message += " AWS returned the alias without its TemplateVersionNumber."
 	}
 	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
 }

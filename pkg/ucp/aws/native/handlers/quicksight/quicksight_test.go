@@ -101,20 +101,16 @@ func Test_Suite_TemplateAlias(t *testing.T) {
 	runAliasSuite(t, nil)
 }
 
-// Test_Suite_TemplateAliasSparse runs the suite against AWS answers that leave out the alias's optional
-// TemplateVersionNumber and Arn, which the API reference allows.
+// Test_Suite_TemplateAliasSparse runs the suite against AWS answers that leave out the alias's optional Arn, which the
+// API reference allows. An answer without the optional TemplateVersionNumber can't confirm a change, so that is checked
+// in Test_TemplateAlias_VersionNotConfirmed and Test_TemplateAlias_SparseAnswer instead.
 func Test_Suite_TemplateAliasSparse(t *testing.T) {
-	runAliasSuite(t, func(f *fakeAPI) { f.noVersion, f.noAliasArn = true, true })
+	runAliasSuite(t, func(f *fakeAPI) { f.noAliasArn = true })
 }
 
-// runAliasSuite runs the suite with a fake configure changes, when it is set. Without a record, a read of a fake that
-// leaves out the version can't return it.
+// runAliasSuite runs the suite with a fake configure changes, when it is set.
 func runAliasSuite(t *testing.T, configure func(*fakeAPI)) {
 	properties := aliasTemplate()
-	var unrecorded []string
-	if configure != nil {
-		unrecorded = []string{"TemplateVersionNumber"}
-	}
 	nativetest.Run(t, nativetest.Suite{
 		TypeName:    templateAliasType,
 		Schema:      readFile(t, "aws-quicksight-templatealias.json"),
@@ -129,7 +125,6 @@ func runAliasSuite(t *testing.T, configure func(*fakeAPI)) {
 			h.wait = noWait
 			return h
 		},
-		Unrecorded:       unrecorded,
 		Properties:       properties,
 		Identifier:       strings.Join([]string{account, "report", "live"}, "|"),
 		Changed:          with(properties, map[string]any{"TemplateVersionNumber": float64(3)}),

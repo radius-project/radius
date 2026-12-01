@@ -204,11 +204,6 @@ type Suite struct {
 	// fails with 400, so a deploy then gets 400 and removes the record.
 	CreateFails bool
 
-	// Unrecorded are the top-level properties of Properties the handler leaves out of a read when UCP has no record of
-	// the resource (native.RecordReader), such as a value AWS's answer may not include. `existing` doesn't require
-	// them.
-	Unrecorded []string
-
 	// API records each AWS call the handler makes, by the name of its AWS SDK client method, such as
 	// CreateDBCluster: the call's page in AWS's API reference and the rules AWS documents for it, which the fake must
 	// enforce. It is nil for a handler that makes no AWS SDK calls, such as nativefake's.
@@ -762,11 +757,7 @@ func (s Suite) existing(t *testing.T) {
 
 	resp := h.existingResponse()
 	require.Equal(t, http.StatusOK, resp.status, resp.raw)
-	want := s.readable(s.Properties)
-	for _, name := range s.Unrecorded {
-		delete(want, name)
-	}
-	requireSubset(t, want, resp.properties())
+	requireSubset(t, s.readable(s.Properties), resp.properties())
 
 	// Recipes read an `existing` output resource again by the last segment of its ID, so the ID must give back the
 	// identifier.
@@ -778,7 +769,7 @@ func (s Suite) existing(t *testing.T) {
 	resp = h.getWithPost(map[string]any{"name": parsed.Name()})
 	h.headers = nil
 	require.Equal(t, http.StatusOK, resp.status, resp.raw)
-	requireSubset(t, want, resp.properties())
+	requireSubset(t, s.readable(s.Properties), resp.properties())
 	require.Equal(t, id, resp.body["id"])
 }
 
