@@ -145,7 +145,7 @@ Run the focused checks without registry credentials:
 
 ```bash
 make install-yq
-PATH="${YQ_INSTALL_DIR:-$HOME/.local/bin}:$PATH" node --test .github/scripts/bicep-types.test.mjs .github/scripts/monitor-remote-workflow_test.mjs
+PATH="${YQ_INSTALL_DIR:-$HOME/.local/bin}:$PATH" node --test .github/scripts/bicep-types.test.mjs
 actionlint .github/workflows/build-main.yaml .github/workflows/__publish-bicep-types.yaml
 ```
 
@@ -195,7 +195,7 @@ Remaining production ACR references are intentional and must be classified befor
 
 The final retirement PR follows consumer rollout. First establish required canonical version/channel/RC/digest coverage and a CLI/container release that uses it, update supported external consumers, and finish unpublished legacy and transitional mirror-dependent releases. Public `edge` alone is insufficient. Preserve already-published plans, release branches, locks, receipts and read-only reconciliation; stopping publication does not authorize deleting ACR data or shared credentials.
 
-The final layer retains GHCR native digest, source, retry and public-access checks; paired locks, AWS evidence, attestation, staged installation, post-approval rechecks and channel/latest eligibility remain required. Published historical resume authenticates the exact Radius tag/source, retained verified release manifest and existing AWS tag before inspecting the old workflow contract. It preserves downstream recovery but never recreates the AWS tag or regenerates missing published AWS evidence. Unsupported old contracts fail explicitly. The source retirements precede the private receiver guard; no new identity system or global credential gate is introduced.
+The final layer retains GHCR native digest, source, retry and public-access checks; paired locks, AWS evidence, attestation, staged installation, post-approval rechecks and channel/latest eligibility remain required. Published resume authenticates the exact Radius tag/source, retained verified release manifest and existing AWS tag, then requires the same GHCR-only Bicep and transferred Deployment Engine contract as a new release, so a tagged workflow that still uses the retired `azure-octo/radius-publisher` or its App cannot resume. It never recreates the AWS tag or regenerates missing published AWS evidence. Unsupported old contracts fail explicitly. The source retirements precede the private receiver guard; no new identity system or global credential gate is introduced.
 
 ## Verification
 

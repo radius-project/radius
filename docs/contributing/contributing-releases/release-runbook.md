@@ -106,8 +106,10 @@ gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-
 **Resume a failed or interrupted release:** fix the reported cause, then use [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main`. Prefer the exact command in the failed summary. Otherwise replace both example inputs below with that summary's version and full source SHA:
 
 ```bash
-gh workflow run resume-release.yaml --repo radius-project/radius --ref main -f version=v0.62.0-rc.1 -f source-commit="<source-commit-from-summary>"
+gh workflow run resume-release.yaml --repo radius-project/radius --ref main -f version=v0.63.0-rc.1 -f source-commit="<source-commit-from-summary>"
 ```
+
+Resume requires the current GHCR-only Bicep and Deployment Engine release contract, including for published releases. A release whose tagged workflows still use the retired `azure-octo/radius-publisher` cannot resume.
 
 For a frozen first RC, use the resolved release commit from the summary. Before resolution, use the merged metadata PR commit; replaying that same approval identity reuses the original resolved commit. Legacy first RCs and existing-channel releases retain their original release PR squash or metadata-backport commit. **Never substitute the raw product cutoff or current branch tip.** Resume preserves matching tags and locked digests; approvals may be required again.
 
