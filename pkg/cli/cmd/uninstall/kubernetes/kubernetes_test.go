@@ -791,7 +791,11 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+			certManagerChecks := 1
+			if tt.wantDelete {
+				certManagerChecks = 2 // rad checks again after confirmation, before deleting
+			}
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil).Times(certManagerChecks)
 			found := leftovers
 			if tt.leftoversErr != nil {
 				found = nil
@@ -855,7 +859,7 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
 	helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil)
 	helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(nil)
-	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil).Times(2)
 
 	require.NoError(t, newRunner().Run(ctx))
 }
@@ -901,6 +905,35 @@ func Test_Run_Purge_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
 		Purge:       true,
 	}
 	// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+	require.ErrorIs(t, runner.Run(ctx), pending)
+}
+
+// A Helm operation can start on cert-manager while the user confirms the resumed cleanup of a previous uninstall. The
+// recheck must stop the command before it deletes the leftover objects.
+func Test_Run_NotInstalled_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 3 is pending-upgrade")}
+	leftovers := []helm.UninstallLeftover{{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(true, nil),
+		client.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(false, pending),
+	)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  kubernetes.NewMockInterface(ctrl),
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+	}
+	// Strict mocks fail the test on any DeleteRadiusUninstallLeftovers or UninstallCertManager call.
 	require.ErrorIs(t, runner.Run(ctx), pending)
 }
 

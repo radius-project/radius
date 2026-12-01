@@ -826,6 +826,7 @@ func Test_CertManagerPendingRelease_PinsImplicitContext(t *testing.T) {
 	err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
 	require.ErrorContains(t, err, `HELM_DRIVER=secret helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
 	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+	require.ErrorContains(t, err, `in PowerShell run $env:HELM_DRIVER="secret" first, or in cmd.exe run set HELM_DRIVER=secret first`)
 	require.ErrorContains(t, err, `kubectl --context "prod west"`)
 	require.NotContains(t, err.Error(), "decoy")
 	require.Equal(t, servers["decoy"], helmRESTConfig(t, "").Host, "ambient context really changed")
@@ -1579,6 +1580,28 @@ func Test_UninstallRadius_CertManagerBecamePending(t *testing.T) {
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
 	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
+}
+
+// A cert-manager revision can settle while Radius and Contour are removed. rad must not remove a release revision it
+// did not check before uninstalling Radius.
+func Test_UninstallRadius_CertManagerRevisionChanged(t *testing.T) {
+	t.Parallel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	checked := &releasev1.Release{Labels: radManagedByLabels(), Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+	upgraded := &releasev1.Release{Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+	gomock.InOrder(
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(checked, nil),
+		client.EXPECT().RunHelmUninstall(gomock.Any(), radiusReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
+		client.EXPECT().RunHelmUninstall(gomock.Any(), contourReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(upgraded, nil).MinTimes(1),
+	)
+	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
+		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context")
+	var removed *RadiusRemovedError
+	require.ErrorAs(t, err, &removed)
+	require.ErrorContains(t, err, "changed from revision 1 to 2 while rad checked it")
+	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
 }
 
 func Test_foreignCertManagerResources_MissingTypeDoesNotHideOtherTypes(t *testing.T) {

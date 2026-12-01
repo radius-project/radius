@@ -605,18 +605,17 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 	if !radOwnsCertManagerRelease(rel) {
 		recovery += " This release is not owned by rad; coordinate recovery with the installation's operator rather than taking ownership."
 	}
-	retry := "retry the same rad command"
+	retry := retryRadCommand(kubeContext)
 	if kubeContext == "" {
-		recovery += " No named kubeconfig context was selected; before running any suggested command, explicitly select and verify the cluster that rad inspected."
-	} else {
-		retry += " with --kubecontext " + QuoteFlagValue(kubeContext)
+		recovery += " " + unnamedContextWarning
 	}
 
 	return &PendingCertManagerReleaseError{clierrors.Message("cert-manager Helm release %q in namespace %q (%s), revision %d is %s. "+
 		"A Helm operation may still be running; wait for it to finish and retry. Pending status alone does not prove that the operation was interrupted. "+
 		"Before recovery, confirm that no Helm operation is active. Inspect the release with %s and %s, and inspect its workloads with %s. "+
 		"Check other workloads' certificates and issuers with %s. %s "+
-		"rad reads Helm release history from Secrets, so run the helm commands with HELM_DRIVER=secret. "+
+		"rad reads Helm release history from Secrets, so run the helm commands with HELM_DRIVER=secret; "+
+		"the commands set it with POSIX shell syntax, so in PowerShell run $env:HELM_DRIVER=\"secret\" first, or in cmd.exe run set HELM_DRIVER=secret first, and omit the HELM_DRIVER=secret prefix. "+
 		"Back up release history, issuer keys and certificate Secrets before recovery. "+
 		"Do not uninstall cert-manager or delete its CRDs or Helm release Secrets as a shortcut: this can destroy certificates used by other workloads or orphan resources. "+
 		"After the operator resolves the pending state, %s. rad has not changed the cert-manager release.",
@@ -626,6 +625,16 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 		kubectlCommand(kubeContext, options.Namespace, "get deployments,jobs,pods"),
 		kubectlCommand(kubeContext, "", "get certificates,certificaterequests,issuers,clusterissuers,orders.acme.cert-manager.io,challenges.acme.cert-manager.io -A"),
 		recovery, retry)}
+}
+
+const unnamedContextWarning = "No named kubeconfig context was selected; before running any suggested command, explicitly select and verify the cluster that rad inspected."
+
+// retryRadCommand tells the operator to retry rad against the cluster that kubeContext selects.
+func retryRadCommand(kubeContext string) string {
+	if kubeContext == "" {
+		return "retry the same rad command"
+	}
+	return "retry the same rad command with --kubecontext " + QuoteFlagValue(kubeContext)
 }
 
 // secretDriverHelmCommand returns a helm command that reads the same release storage as rad, whatever HELM_DRIVER
@@ -715,12 +724,20 @@ func (i *Impl) certManagerUninstallCandidate(options ChartOptions, kubeContext s
 }
 
 // uninstallCertManager refuses an owned pending release. It skips foreign releases, releases used by other
-// workloads, and releases whose ownership or use cannot be checked.
-func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions, kubeContext string) error {
+// workloads, and releases whose ownership or use cannot be checked. A non-nil expected is the release that the caller
+// checked earlier; uninstallCertManager refuses to remove any other revision.
+func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions, kubeContext string, expected *releasev1.Release) error {
 	chartOptions := options.CertManager.ChartOptions
-	checked, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
-	if err != nil || checked == nil {
+	current, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
+	if err != nil || current == nil {
 		return err
+	}
+	checked := current
+	if expected != nil {
+		checked = expected
+	}
+	if current.Version != checked.Version {
+		return certManagerRevisionChangedError(chartOptions, kubeContext, checked.Version, current.Version)
 	}
 	newClient := i.newCertManagerDynamicClient
 	if newClient == nil {
@@ -740,15 +757,24 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 		return nil
 	}
 	// Another Helm operation can start while rad lists resources, so check the release again right before removing it.
-	current, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
+	current, err = i.certManagerUninstallCandidate(chartOptions, kubeContext)
 	if err != nil || current == nil {
 		return err
 	}
 	if current.Version != checked.Version {
-		return fmt.Errorf("cert-manager Helm release %q in namespace %q changed from revision %d to %d while rad checked it; rad has not changed it. Retry the uninstall",
-			chartOptions.ReleaseName, chartOptions.Namespace, checked.Version, current.Version)
+		return certManagerRevisionChangedError(chartOptions, kubeContext, checked.Version, current.Version)
 	}
 	return i.uninstallHelmRelease("cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
+}
+
+func certManagerRevisionChangedError(options ChartOptions, kubeContext string, checked, current int) error {
+	message := fmt.Sprintf("cert-manager Helm release %q in namespace %q changed from revision %d to %d while rad checked it; rad has not changed it. "+
+		"Confirm that no Helm operation is active, then %s.",
+		options.ReleaseName, options.Namespace, checked, current, retryRadCommand(kubeContext))
+	if kubeContext == "" {
+		message += " " + unnamedContextWarning
+	}
+	return errors.New(message)
 }
 
 // UninstallCertManager removes cert-manager on its own, with the same ownership and other-workload checks
@@ -758,7 +784,7 @@ func (i *Impl) UninstallCertManager(ctx context.Context, clusterOptions ClusterO
 	if err != nil {
 		return err
 	}
-	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
+	return i.uninstallCertManager(ctx, clusterOptions, kubeContext, nil)
 }
 
 // buildCertManagerValues installs the CRDs with the release and removes them on uninstall, so a later

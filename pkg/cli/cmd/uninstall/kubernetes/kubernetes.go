@@ -281,6 +281,10 @@ func (r *Runner) resumeRadiusUninstall(ctx context.Context) (bool, error) {
 		r.Output.LogInfo("Uninstall cancelled.")
 		return false, nil
 	}
+	// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
+	if _, err := r.checkCertManagerUninstall(); err != nil {
+		return false, err
+	}
 	if err := r.Helm.DeleteRadiusUninstallLeftovers(ctx, r.KubeContext, leftovers); err != nil {
 		return false, err
 	}

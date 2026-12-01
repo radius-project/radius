@@ -458,9 +458,10 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 		return err
 	}
 
-	// Recheck ownership and status: another Helm operation could have started while Radius was being removed.
+	// Recheck ownership, status and revision: another Helm operation could have started or finished while Radius was
+	// being removed.
 	if certManager != nil {
-		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext); err != nil {
+		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext, certManager); err != nil {
 			return &RadiusRemovedError{Err: err}
 		}
 	}
