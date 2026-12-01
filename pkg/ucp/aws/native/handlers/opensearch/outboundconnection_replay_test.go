@@ -35,7 +35,7 @@ func connReplayTemplate(s *awsreplay.Session) map[string]any {
 	return map[string]any{
 		"ConnectionAlias":      "archive",
 		"LocalDomainInfo":      connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_DOMAIN"), "", ""),
-		"RemoteDomainInfo":     connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN"), "", ""),
+		"RemoteDomainInfo":     connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN"), awsreplay.Account, ""),
 		"ConnectionMode":       "DIRECT",
 		"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
 	}
@@ -74,7 +74,7 @@ func Test_Replay_OutboundConnectionErrors(t *testing.T) {
 	requireConnRejected(t, err, "LimitExceededException")
 
 	request.Properties = maps.Clone(request.Properties)
-	request.Properties["RemoteDomainInfo"] = connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN"), "", "us-wst-2")
+	request.Properties["RemoteDomainInfo"] = connDomainProperty(s.Input("RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN"), awsreplay.Account, "us-wst-2")
 	_, err = h.Create(t.Context(), request)
 	requireConnRejected(t, err, "ValidationException")
 

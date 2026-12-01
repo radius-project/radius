@@ -273,7 +273,7 @@ func storedConnection(id string, in *opensearch.CreateOutboundConnectionInput) m
 	if mode == "" {
 		mode = types.ConnectionModeDirect
 	}
-	skip := types.SkipUnavailableStatusDisabled
+	skip := types.SkipUnavailableStatusEnabled
 	properties := map[string]any{}
 	if p := in.ConnectionProperties; p != nil {
 		if p.CrossClusterSearch != nil && p.CrossClusterSearch.SkipUnavailable != "" {
@@ -335,6 +335,9 @@ func (f *connFake) CreateOutboundConnection(ctx context.Context, in *opensearch.
 	if err := checkInfo(in.RemoteDomainInfo, "RemoteDomainInfo"); err != nil {
 		return nil, err
 	}
+	if in.RemoteDomainInfo.AWSDomainInformation.OwnerId == nil {
+		return nil, connFault("ValidationException", "1 validation error detected: Value null at 'remoteDomainInfo.aWSDomainInformation.ownerId' failed to satisfy constraint: Member must not be null")
+	}
 	if in.ConnectionMode != "" && !slices.Contains(in.ConnectionMode.Values(), in.ConnectionMode) {
 		return nil, connFault(connValidationCode, "ConnectionMode %q isn't a valid value", in.ConnectionMode)
 	}
@@ -393,28 +396,6 @@ func (f *connFake) connection(id string) *types.OutboundConnection {
 		panic(err)
 	}
 	c.ConnectionId = aws.String(id)
-	// The docs mark every field of a connection optional, so AWS may leave out what it defaults: a domain's owner and
-	// Region when they are the caller's, the DIRECT mode, a DISABLED SkipUnavailable, and the endpoint.
-	for _, d := range []*types.DomainInformationContainer{c.LocalDomainInfo, c.RemoteDomainInfo} {
-		if d == nil || d.AWSDomainInformation == nil {
-			continue
-		}
-		if i := d.AWSDomainInformation; aws.ToString(i.OwnerId) == connAccount && aws.ToString(i.Region) == connRegion {
-			i.OwnerId, i.Region = nil, nil
-		}
-	}
-	if c.ConnectionMode == types.ConnectionModeDirect {
-		c.ConnectionMode = ""
-	}
-	if p := c.ConnectionProperties; p != nil {
-		p.Endpoint = nil
-		if p.CrossClusterSearch != nil && p.CrossClusterSearch.SkipUnavailable == types.SkipUnavailableStatusDisabled {
-			p.CrossClusterSearch = nil
-		}
-		if p.CrossClusterSearch == nil {
-			c.ConnectionProperties = nil
-		}
-	}
 	c.ConnectionStatus = &types.OutboundConnectionStatus{StatusCode: f.statusOf(id)}
 	if c.ConnectionStatus.StatusCode == types.OutboundConnectionStatusCodeValidationFailed {
 		c.ConnectionStatus.Message = aws.String("Domains don't meet the requirements of cross-cluster search")

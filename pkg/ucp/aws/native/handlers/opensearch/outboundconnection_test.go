@@ -66,7 +66,7 @@ func connTemplate(changes map[string]any) map[string]any {
 	out := map[string]any{
 		"ConnectionAlias":  "archive",
 		"LocalDomainInfo":  connDomainProperty("logs", "", ""),
-		"RemoteDomainInfo": connDomainProperty("archive", "", ""),
+		"RemoteDomainInfo": connDomainProperty("archive", connAccount, ""),
 	}
 	maps.Copy(out, changes)
 	return out
@@ -77,7 +77,7 @@ func connCreateInput(edits ...func(*opensearch.CreateOutboundConnectionInput)) *
 	in := &opensearch.CreateOutboundConnectionInput{
 		ConnectionAlias:  aws.String("archive"),
 		LocalDomainInfo:  &types.DomainInformationContainer{AWSDomainInformation: &types.AWSDomainInformation{DomainName: aws.String("logs")}},
-		RemoteDomainInfo: &types.DomainInformationContainer{AWSDomainInformation: &types.AWSDomainInformation{DomainName: aws.String("archive")}},
+		RemoteDomainInfo: &types.DomainInformationContainer{AWSDomainInformation: &types.AWSDomainInformation{DomainName: aws.String("archive"), OwnerId: aws.String(connAccount)}},
 	}
 	for _, edit := range edits {
 		edit(in)
@@ -199,6 +199,34 @@ var connAPI = map[string]nativetest.Call{
 				Code: connValidationCode,
 			},
 			{
+				Rule: "AWS requires the destination domain's OwnerId, though the API reference marks it optional, as a live run showed",
+				Break: connAgainst(connCreate(func(in *opensearch.CreateOutboundConnectionInput) {
+					in.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil
+				})),
+				Code: "ValidationException",
+			},
+			{
+				Rule: "AWS fills in what a create leaves out: the DIRECT mode, an ENABLED SkipUnavailable, and both domains' owners and Regions, " +
+					"and returns every value, as a live run showed",
+				Check: connAgainst(connCreate(), func(ctx context.Context, f *connFake) error {
+					out, err := f.CreateOutboundConnection(ctx, connCreateInput(func(in *opensearch.CreateOutboundConnectionInput) {
+						in.ConnectionAlias = aws.String("archive2")
+						in.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String("metrics")
+					}))
+					if err != nil {
+						return err
+					}
+					local, remote := out.LocalDomainInfo.AWSDomainInformation, out.RemoteDomainInfo.AWSDomainInformation
+					if out.ConnectionMode != types.ConnectionModeDirect || out.ConnectionProperties == nil || out.ConnectionProperties.CrossClusterSearch == nil ||
+						out.ConnectionProperties.CrossClusterSearch.SkipUnavailable != types.SkipUnavailableStatusEnabled ||
+						aws.ToString(local.OwnerId) != connAccount || aws.ToString(local.Region) != connRegion ||
+						aws.ToString(remote.OwnerId) != connAccount || aws.ToString(remote.Region) != connRegion {
+						return fmt.Errorf("got %+v, %+v, %+v", out.ConnectionMode, local, remote)
+					}
+					return nil
+				}),
+			},
+			{
 				Rule:  "ConnectionMode is DIRECT or VPC_ENDPOINT",
 				Break: connAgainst(connCreate(func(in *opensearch.CreateOutboundConnectionInput) { in.ConnectionMode = "PEERING" })),
 				Code:  connValidationCode,
@@ -276,7 +304,7 @@ var connAPI = map[string]nativetest.Call{
 				Check: connAgainst(
 					connCreate(func(in *opensearch.CreateOutboundConnectionInput) {
 						in.LocalDomainInfo.AWSDomainInformation.DomainName = aws.String("legacy")
-						in.RemoteDomainInfo.AWSDomainInformation = &types.AWSDomainInformation{DomainName: aws.String("far-legacy"), Region: aws.String("us-east-1")}
+						in.RemoteDomainInfo.AWSDomainInformation = &types.AWSDomainInformation{DomainName: aws.String("far-legacy"), OwnerId: aws.String(connAccount), Region: aws.String("us-east-1")}
 					}),
 					connStatuses(connFirstID, "", types.OutboundConnectionStatusCodeValidating, types.OutboundConnectionStatusCodeValidationFailed),
 				),
@@ -287,7 +315,7 @@ var connAPI = map[string]nativetest.Call{
 				Check: connAgainst(
 					connCreate(func(in *opensearch.CreateOutboundConnectionInput) {
 						in.LocalDomainInfo.AWSDomainInformation.DomainName = aws.String("es710")
-						in.RemoteDomainInfo.AWSDomainInformation = &types.AWSDomainInformation{DomainName: aws.String("far-legacy"), Region: aws.String("us-east-1")}
+						in.RemoteDomainInfo.AWSDomainInformation = &types.AWSDomainInformation{DomainName: aws.String("far-legacy"), OwnerId: aws.String(connAccount), Region: aws.String("us-east-1")}
 					}),
 					connStatuses(connFirstID, "", types.OutboundConnectionStatusCodeValidating, types.OutboundConnectionStatusCodeValidationFailed),
 				),
@@ -443,6 +471,8 @@ func connSuite(t *testing.T) nativetest.Suite {
 			connTemplate(map[string]any{"ConnectionAlias": "1archive"}),
 			connTemplate(map[string]any{"LocalDomainInfo": connDomainProperty("Logs", "", "")}),
 			connTemplate(map[string]any{"RemoteDomainInfo": connDomainProperty("archive", "12345", "")}),
+			// AWS requires the destination's owner, though its API reference marks it optional.
+			connTemplate(map[string]any{"RemoteDomainInfo": connDomainProperty("archive", "", "")}),
 			connTemplate(map[string]any{"RemoteDomainInfo": map[string]any{"DomainName": "archive"}}),
 			connTemplate(map[string]any{"ConnectionMode": "PEERING"}),
 			connTemplate(map[string]any{"ConnectionProperties": map[string]any{"Endpoint": "https://archive/"}}),
@@ -551,7 +581,7 @@ func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 func Test_OutboundConnection_CreateFails(t *testing.T) {
 	t.Run("validation failed", func(t *testing.T) {
 		h, _ := newConnHandler()
-		id, err := h.Create(t.Context(), connRequest(connTemplate(map[string]any{"RemoteDomainInfo": connDomainProperty("plain", "", "")})))
+		id, err := h.Create(t.Context(), connRequest(connTemplate(map[string]any{"RemoteDomainInfo": connDomainProperty("plain", connAccount, "")})))
 		require.NoError(t, err)
 		p, _ := connWaitCreate(t, h, id)
 		require.NotNil(t, p.Failure)
@@ -741,7 +771,7 @@ func Test_OutboundConnection_Find(t *testing.T) {
 			require.Equal(t, "cc-outside00001", found)
 		}
 		// A destination in another Region or account is another connection, so Find sends its create.
-		for _, remote := range []map[string]any{connDomainProperty("archive", "", "us-east-1"), connDomainProperty("archive", connOtherAccount, "")} {
+		for _, remote := range []map[string]any{connDomainProperty("archive", connAccount, "us-east-1"), connDomainProperty("archive", connOtherAccount, "")} {
 			found, err := h.Find(t.Context(), connRequest(connTemplate(map[string]any{"RemoteDomainInfo": remote})))
 			require.NoError(t, err)
 			require.NotEqual(t, "cc-outside00001", found)
@@ -759,7 +789,7 @@ func Test_OutboundConnection_Find(t *testing.T) {
 		for name, properties := range map[string]map[string]any{
 			"ConnectionMode": connTemplate(map[string]any{"ConnectionMode": "VPC_ENDPOINT"}),
 			"SkipUnavailable": connTemplate(map[string]any{
-				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
+				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
 			}),
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -780,7 +810,7 @@ func Test_OutboundConnection_Find(t *testing.T) {
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
 		found, err := h.Find(t.Context(), connRequest(connTemplate(map[string]any{
 			"ConnectionMode":       "DIRECT",
-			"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
+			"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
 		})))
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
@@ -874,7 +904,7 @@ func Test_OutboundConnection_Invalid(t *testing.T) {
 
 	for name, properties := range map[string]map[string]any{
 		"invalid alias":          connTemplate(map[string]any{"ConnectionAlias": "a"}),
-		"missing alias":          {"LocalDomainInfo": connDomainProperty("logs", "", ""), "RemoteDomainInfo": connDomainProperty("archive", "", "")},
+		"missing alias":          {"LocalDomainInfo": connDomainProperty("logs", "", ""), "RemoteDomainInfo": connDomainProperty("archive", connAccount, "")},
 		"source in other Region": connTemplate(map[string]any{"LocalDomainInfo": connDomainProperty("logs", "", "us-east-1")}),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1055,8 +1085,8 @@ func Test_OutboundConnection_OddAnswers(t *testing.T) {
 		connections: []types.OutboundConnection{{ConnectionId: aws.String(connFirstID), ConnectionAlias: aws.String("archive")}},
 	}, connAccountStub{})
 	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
-	require.NoError(t, err)
-	require.Equal(t, "cc-000000000002", found, "a connection without domains never matches")
+	require.ErrorContains(t, err, "can't tell", "a connection without domains may be the template's")
+	require.Empty(t, found)
 	p, err := h.Progress(t.Context(), connRegion, connFirstID, native.OperationCreate)
 	require.NoError(t, err)
 	require.False(t, p.Done)
@@ -1102,75 +1132,55 @@ func (connAccountStub) GetCallerIdentity(ctx context.Context, in *sts.GetCallerI
 // Test_OutboundConnection_Endpoint checks that Find doesn't compare the endpoint, which AWS may leave out or return in
 // its own form, so the schema makes it write-only.
 func Test_OutboundConnection_Endpoint(t *testing.T) {
-	stored := func(endpoint *string) []types.OutboundConnection {
-		return []types.OutboundConnection{{
-			ConnectionId:         aws.String(connFirstID),
-			ConnectionAlias:      aws.String("archive"),
-			ConnectionStatus:     &types.OutboundConnectionStatus{StatusCode: types.OutboundConnectionStatusCodeActive},
-			LocalDomainInfo:      connCreateInput().LocalDomainInfo,
-			RemoteDomainInfo:     connCreateInput().RemoteDomainInfo,
-			ConnectionMode:       types.ConnectionModeVpcEndpoint,
-			ConnectionProperties: &types.ConnectionProperties{Endpoint: endpoint},
-		}}
-	}
 	request := connRequest(connTemplate(map[string]any{
 		"ConnectionMode":       "VPC_ENDPOINT",
 		"ConnectionProperties": map[string]any{"Endpoint": "archive.example.com"},
 	}))
-	found, err := NewOutboundConnection(&connStub{connections: stored(nil)}, connAccountStub{}).Find(t.Context(), request)
-	require.NoError(t, err)
-	require.Equal(t, connFirstID, found)
-
-	found, err = NewOutboundConnection(&connStub{connections: stored(aws.String("vpc-archive.us-west-2.es.amazonaws.com"))}, connAccountStub{}).Find(t.Context(), request)
-	require.NoError(t, err)
-	require.Equal(t, connFirstID, found, "AWS may return its own form of the endpoint")
+	for _, endpoint := range []*string{nil, aws.String("vpc-archive.us-west-2.es.amazonaws.com")} {
+		listed := connListed(func(c *types.OutboundConnection) {
+			c.ConnectionMode = types.ConnectionModeVpcEndpoint
+			c.ConnectionProperties.Endpoint = endpoint
+		})
+		found, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, connAccountStub{}).Find(t.Context(), request)
+		require.NoError(t, err)
+		require.Equal(t, "cc-outside00001", found)
+	}
 }
 
-// Test_OutboundConnection_Defaults checks that Read fills in what AWS leaves out with AWS's defaults, asking STS for
-// the account only when AWS leaves out the source domain's owner, and that an STS failure fails the read.
-func Test_OutboundConnection_Defaults(t *testing.T) {
-	// bare returns a connection with only what AWS must return, new each time, because Read fills it in.
-	bare := func() types.OutboundConnection {
-		return types.OutboundConnection{
-			ConnectionId:     aws.String(connFirstID),
-			ConnectionAlias:  aws.String("archive"),
-			ConnectionStatus: &types.OutboundConnectionStatus{StatusCode: types.OutboundConnectionStatusCodeActive},
-			LocalDomainInfo:  connCreateInput().LocalDomainInfo,
-			RemoteDomainInfo: connCreateInput().RemoteDomainInfo,
-		}
-	}
+// Test_OutboundConnection_ReadAsListed checks that Read returns what AWS lists, filling in nothing AWS leaves out, and
+// that only a search for a template that leaves out the source domain's owner asks STS for the account.
+func Test_OutboundConnection_ReadAsListed(t *testing.T) {
+	listed := connListed(func(c *types.OutboundConnection) {
+		c.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil
+		c.ConnectionMode = ""
+		c.ConnectionProperties = nil
+	})
 	accounts := &connCountingAccounts{}
-	got, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{bare()}}, accounts).Read(t.Context(), connRegion, connFirstID)
+	h := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
+	got, err := h.Read(t.Context(), connRegion, "cc-outside00001")
 	require.NoError(t, err)
-	require.Equal(t, 1, accounts.calls)
-	require.Equal(t, connDomainProperty("logs", connAccount, connRegion), got["LocalDomainInfo"])
-	require.Equal(t, connDomainProperty("archive", connAccount, connRegion), got["RemoteDomainInfo"])
-	require.Equal(t, "DIRECT", got["ConnectionMode"])
-	require.Equal(t, map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}}, got["ConnectionProperties"])
-
-	// A destination of another owner keeps its owner and Region, and a source with its owner needs no STS call.
-	full := bare()
-	full.LocalDomainInfo = connCreateInput(func(in *opensearch.CreateOutboundConnectionInput) {
-		in.LocalDomainInfo.AWSDomainInformation.OwnerId = aws.String(connAccount)
-	}).LocalDomainInfo
-	full.RemoteDomainInfo = connCreateInput(func(in *opensearch.CreateOutboundConnectionInput) {
-		in.RemoteDomainInfo.AWSDomainInformation = &types.AWSDomainInformation{DomainName: aws.String("shared"), OwnerId: aws.String(connOtherAccount), Region: aws.String("us-east-1")}
-	}).RemoteDomainInfo
-	accounts = &connCountingAccounts{}
-	got, err = NewOutboundConnection(&connStub{connections: []types.OutboundConnection{full}}, accounts).Read(t.Context(), connRegion, connFirstID)
-	require.NoError(t, err)
+	require.Equal(t, map[string]any{"AWSDomainInformation": map[string]any{"DomainName": "archive", "Region": connRegion}}, got["RemoteDomainInfo"])
+	require.NotContains(t, got, "ConnectionMode")
+	require.NotContains(t, got, "ConnectionProperties")
 	require.Zero(t, accounts.calls)
-	require.Equal(t, connDomainProperty("shared", connOtherAccount, "us-east-1"), got["RemoteDomainInfo"])
-	require.Equal(t, connDomainProperty("logs", connAccount, connRegion), got["LocalDomainInfo"])
+
+	_, err = h.Find(t.Context(), connRequest(connTemplate(map[string]any{"LocalDomainInfo": connDomainProperty("logs", connAccount, "")})))
+	require.ErrorContains(t, err, "can't tell")
+	require.Zero(t, accounts.calls, "the template names the source domain's owner")
+
+	_, err = h.Find(t.Context(), connRequest(connTemplate(nil)))
+	require.ErrorContains(t, err, "can't tell")
+	require.Equal(t, 1, accounts.calls)
 
 	for name, accounts := range map[string]*connCountingAccounts{
 		"STS fails":      {err: errors.New("expired token")},
 		"STS no account": {empty: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{bare()}}, accounts).Read(t.Context(), connRegion, connFirstID)
+			_, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{connListed(nil)}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
 			require.Error(t, err)
-			require.False(t, errors.Is(err, native.ErrNotFound))
+			var failure *native.Failure
+			require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
 		})
 	}
 }
@@ -1188,4 +1198,155 @@ func (c *connCountingAccounts) GetCallerIdentity(ctx context.Context, in *sts.Ge
 		return &sts.GetCallerIdentityOutput{}, c.err
 	}
 	return &sts.GetCallerIdentityOutput{Account: aws.String(connAccount)}, nil
+}
+
+// connCountingStub is an API that lists connections and counts the creates sent, each of which AWS accepts.
+type connCountingStub struct {
+	connections []types.OutboundConnection
+	creates     int
+}
+
+func (s *connCountingStub) CreateOutboundConnection(ctx context.Context, in *opensearch.CreateOutboundConnectionInput, _ ...func(*opensearch.Options)) (*opensearch.CreateOutboundConnectionOutput, error) {
+	s.creates++
+	return &opensearch.CreateOutboundConnectionOutput{ConnectionId: aws.String("cc-new0000001")}, nil
+}
+
+func (s *connCountingStub) DescribeOutboundConnections(ctx context.Context, in *opensearch.DescribeOutboundConnectionsInput, _ ...func(*opensearch.Options)) (*opensearch.DescribeOutboundConnectionsOutput, error) {
+	return &opensearch.DescribeOutboundConnectionsOutput{Connections: s.connections}, nil
+}
+
+func (s *connCountingStub) DeleteOutboundConnection(ctx context.Context, in *opensearch.DeleteOutboundConnectionInput, _ ...func(*opensearch.Options)) (*opensearch.DeleteOutboundConnectionOutput, error) {
+	return &opensearch.DeleteOutboundConnectionOutput{}, nil
+}
+
+// connListed returns a connection named archive from logs to archive, both in the caller's account and Region, as
+// AWS would list it with every value set, after edit.
+func connListed(edit func(c *types.OutboundConnection)) types.OutboundConnection {
+	domain := func(name string) *types.DomainInformationContainer {
+		return &types.DomainInformationContainer{AWSDomainInformation: &types.AWSDomainInformation{
+			DomainName: aws.String(name), OwnerId: aws.String(connAccount), Region: aws.String(connRegion),
+		}}
+	}
+	c := types.OutboundConnection{
+		ConnectionId:         aws.String("cc-outside00001"),
+		ConnectionAlias:      aws.String("archive"),
+		ConnectionMode:       types.ConnectionModeDirect,
+		ConnectionProperties: &types.ConnectionProperties{CrossClusterSearch: &types.CrossClusterSearchConnectionProperties{SkipUnavailable: types.SkipUnavailableStatusDisabled}},
+		ConnectionStatus:     &types.OutboundConnectionStatus{StatusCode: types.OutboundConnectionStatusCodeActive},
+		LocalDomainInfo:      domain("logs"),
+		RemoteDomainInfo:     domain("archive"),
+	}
+	if edit != nil {
+		edit(&c)
+	}
+	return c
+}
+
+// Test_OutboundConnection_OmittedIdentity checks that a value AWS leaves out of a listed connection is never filled
+// in to match the template, and never taken as a different value either. The docs mark every field optional without
+// saying what an omitted one means, so Find and a create AWS rejects as a duplicate fail with the connection named,
+// send nothing, and keep the record, rather than adopt a connection that may not be the template's, or send a create
+// for one that may already exist.
+func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
+	// The template names the destination in the caller's account, as a template that leaves the owner out does.
+	template := connTemplate(map[string]any{"RemoteDomainInfo": connDomainProperty("archive", connAccount, "")})
+	tests := map[string]func(c *types.OutboundConnection){
+		// Nicole's probe on #13837: the destination may be in another account, which AWS leaves out.
+		"destination owner":  func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil },
+		"destination Region": func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.Region = nil },
+		"source owner":       func(c *types.OutboundConnection) { c.LocalDomainInfo.AWSDomainInformation.OwnerId = nil },
+		"source Region":      func(c *types.OutboundConnection) { c.LocalDomainInfo.AWSDomainInformation.Region = aws.String("") },
+		"destination name":   func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.DomainName = nil },
+		"destination":        func(c *types.OutboundConnection) { c.RemoteDomainInfo = nil },
+		"alias":              func(c *types.OutboundConnection) { c.ConnectionAlias = nil },
+		"status":             func(c *types.OutboundConnection) { c.ConnectionStatus = nil },
+	}
+	for name, edit := range tests {
+		t.Run(name, func(t *testing.T) {
+			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
+			h := NewOutboundConnection(stub, connAccountStub{})
+			found, err := h.Find(t.Context(), connRequest(template))
+			require.ErrorContains(t, err, "cc-outside00001")
+			require.ErrorContains(t, err, "can't tell")
+			require.Empty(t, found)
+			require.Zero(t, stub.creates, "nothing is sent while a listed connection may be the template's")
+		})
+	}
+
+	t.Run("create AWS rejects as a duplicate", func(t *testing.T) {
+		stub := &connFailingCreate{connCountingStub: connCountingStub{connections: []types.OutboundConnection{
+			connListed(func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil }),
+		}}}
+		_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+		require.ErrorContains(t, err, "can't tell")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS rejected the create")
+	})
+
+	t.Run("a value AWS returns that differs is another connection", func(t *testing.T) {
+		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) {
+			c.RemoteDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
+		})}}
+		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(template))
+		require.NoError(t, err)
+		require.Equal(t, "cc-new0000001", found)
+		require.Equal(t, 1, stub.creates)
+	})
+
+	t.Run("a create AWS rejects for another connection with the alias", func(t *testing.T) {
+		stub := &connFailingCreate{connCountingStub: connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) {
+			c.LocalDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
+			c.RemoteDomainInfo = nil
+		})}}}
+		_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+		requireConnRejected(t, err, `cc-outside00001 (ACTIVE, to "")`)
+	})
+
+	t.Run("every value set matches", func(t *testing.T) {
+		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(nil)}}
+		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(nil)))
+		require.NoError(t, err)
+		require.Equal(t, "cc-outside00001", found)
+		require.Zero(t, stub.creates)
+	})
+
+	for name, edit := range map[string]func(c *types.OutboundConnection){
+		"mode":             func(c *types.OutboundConnection) { c.ConnectionMode = "" },
+		"skip unavailable": func(c *types.OutboundConnection) { c.ConnectionProperties = nil },
+	} {
+		t.Run("settings: "+name, func(t *testing.T) {
+			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
+			found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(map[string]any{
+				"ConnectionMode":       "DIRECT",
+				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
+			})))
+			require.ErrorContains(t, err, "can't tell")
+			require.Empty(t, found)
+		})
+	}
+}
+
+// connFailingCreate is a connCountingStub whose create AWS rejects as a duplicate.
+type connFailingCreate struct {
+	connCountingStub
+}
+
+func (s *connFailingCreate) CreateOutboundConnection(ctx context.Context, in *opensearch.CreateOutboundConnectionInput, _ ...func(*opensearch.Options)) (*opensearch.CreateOutboundConnectionOutput, error) {
+	s.creates++
+	return nil, connFault("ResourceAlreadyExistsException", "already exists")
+}
+
+// Test_OutboundConnection_UnnamedConnection checks that a connection AWS lists without its ID keeps Read, Delete, and
+// Progress from reporting the connection gone: the docs mark ConnectionId optional, and it may be this one.
+func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
+	stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) { c.ConnectionId = nil })}}
+	h := NewOutboundConnection(stub, connAccountStub{})
+	_, err := h.Read(t.Context(), connRegion, connFirstID)
+	require.ErrorContains(t, err, "without an ID")
+	require.False(t, errors.Is(err, native.ErrNotFound))
+	_, err = h.Progress(t.Context(), connRegion, connFirstID, native.OperationDelete)
+	require.False(t, errors.Is(err, native.ErrNotFound), "a delete isn't done while the connection may be listed")
+	require.Error(t, err)
+	require.False(t, errors.Is(h.Delete(t.Context(), connRegion, connFirstID), native.ErrNotFound))
 }

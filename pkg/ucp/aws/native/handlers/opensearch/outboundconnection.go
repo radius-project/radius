@@ -192,6 +192,10 @@ func parseConnection(properties map[string]any) (connectionTemplate, error) {
 		if c.remote, err = parseConnectionDomain(value, "RemoteDomainInfo"); err != nil {
 			return c, err
 		}
+		// AWS answers ValidationException without it, though its API reference marks it optional.
+		if c.remote.owner == "" {
+			return c, invalid(outboundConnectionType, "RemoteDomainInfo.AWSDomainInformation.OwnerId must be the ID of the AWS account that owns the destination domain")
+		}
 	}
 	mode, err := connectionString(properties, "ConnectionMode", "ConnectionMode")
 	if err != nil {
@@ -265,9 +269,9 @@ func (h *OutboundConnection) Identifier(properties map[string]any) (string, erro
 	return id, checkConnectionID(id)
 }
 
-// connections returns every outbound connection of the caller's domains in the region, with the values AWS defaults
-// filled in (see withDefaults). DescribeOutboundConnections takes filters, but AWS's API reference doesn't name them,
-// so the handler reads every page and matches itself.
+// connections returns every outbound connection of the caller's domains in the region, as AWS returns them.
+// DescribeOutboundConnections takes filters, but AWS's API reference doesn't name them, so the handler reads every
+// page and matches itself.
 func (h *OutboundConnection) connections(ctx context.Context, region string) ([]types.OutboundConnection, error) {
 	out := []types.OutboundConnection{}
 	input := &opensearch.DescribeOutboundConnectionsInput{}
@@ -278,66 +282,9 @@ func (h *OutboundConnection) connections(ctx context.Context, region string) ([]
 		}
 		out = append(out, page.Connections...)
 		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) == "" {
-			break
+			return out, nil
 		}
 	}
-	return h.withDefaults(ctx, region, out)
-}
-
-// withDefaults fills in the values the docs let AWS leave out of a connection, which every field is: the source
-// domain's owner, the current account, and its Region, the request's; the destination domain's owner and Region,
-// which default to the source domain's; the DIRECT mode; and a DISABLED SkipUnavailable. A template that sets one of
-// them then matches what AWS has, so an unchanged deploy changes nothing. It asks STS for the account only when a
-// connection leaves the owner out.
-func (h *OutboundConnection) withDefaults(ctx context.Context, region string, all []types.OutboundConnection) ([]types.OutboundConnection, error) {
-	account := ""
-	for i := range all {
-		c := &all[i]
-		local, remote := connectionInfo(c.LocalDomainInfo), connectionInfo(c.RemoteDomainInfo)
-		if local == nil || remote == nil {
-			continue
-		}
-		if aws.ToString(local.OwnerId) == "" {
-			if account == "" {
-				out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, connSTSInRegion(region))
-				if err != nil {
-					return nil, err
-				}
-				if account = aws.ToString(out.Account); account == "" {
-					return nil, fmt.Errorf("STS returned no account ID for the AWS credentials, so Radius can't tell which account owns the OpenSearch Service outbound connection %q", aws.ToString(c.ConnectionId))
-				}
-			}
-			local.OwnerId = aws.String(account)
-		}
-		if aws.ToString(local.Region) == "" {
-			local.Region = aws.String(region)
-		}
-		if aws.ToString(remote.OwnerId) == "" {
-			remote.OwnerId = local.OwnerId
-		}
-		if aws.ToString(remote.Region) == "" {
-			remote.Region = local.Region
-		}
-		if c.ConnectionMode == "" {
-			c.ConnectionMode = types.ConnectionModeDirect
-		}
-		if c.ConnectionProperties == nil {
-			c.ConnectionProperties = &types.ConnectionProperties{}
-		}
-		if s := c.ConnectionProperties.CrossClusterSearch; s == nil || s.SkipUnavailable == "" {
-			c.ConnectionProperties.CrossClusterSearch = &types.CrossClusterSearchConnectionProperties{SkipUnavailable: types.SkipUnavailableStatusDisabled}
-		}
-	}
-	return all, nil
-}
-
-// connectionInfo returns the domain a LocalDomainInfo or RemoteDomainInfo holds, or nil when AWS leaves out its name,
-// which the handler can't fill in.
-func connectionInfo(c *types.DomainInformationContainer) *types.AWSDomainInformation {
-	if c == nil || c.AWSDomainInformation == nil || aws.ToString(c.AWSDomainInformation.DomainName) == "" {
-		return nil
-	}
-	return c.AWSDomainInformation
 }
 
 // connection returns the connection with the identifier, in any status, or ErrNotFound when AWS doesn't list it.
@@ -349,10 +296,18 @@ func (h *OutboundConnection) connection(ctx context.Context, region string, iden
 	if err != nil {
 		return nil, err
 	}
+	unnamed := 0
 	for i := range all {
-		if aws.ToString(all[i].ConnectionId) == identifier {
+		switch aws.ToString(all[i].ConnectionId) {
+		case identifier:
 			return &all[i], nil
+		case "":
+			unnamed++
 		}
+	}
+	// The docs mark ConnectionId optional. A connection AWS lists without it may be this one, so it isn't gone.
+	if unnamed > 0 {
+		return nil, fmt.Errorf("AWS listed %d OpenSearch Service outbound connections without an ID, so Radius can't tell whether %q is still there", unnamed, identifier)
 	}
 	return nil, native.ErrNotFound
 }
@@ -392,53 +347,127 @@ func connectionDomainOf(c *types.DomainInformationContainer) connectionDomain {
 	return connectionDomain{name: aws.ToString(i.DomainName), owner: aws.ToString(i.OwnerId), region: aws.ToString(i.Region)}
 }
 
-// sameConnectionDomain reports whether AWS's domain got is the template's want. A value the template leaves out is the default
-// def: the source domain's owner and Region, where the source domain is in the caller's account and Region.
-func sameConnectionDomain(want connectionDomain, got connectionDomain, def connectionDomain) bool {
-	owner, region := want.owner, want.region
-	if owner == "" {
-		owner = def.owner
+// matchResult is whether a connection AWS lists is the one a template's create would make.
+type matchResult int
+
+const (
+	isMatch matchResult = iota
+	notMatch
+	// mayMatch means every value AWS returns is the template's, but AWS leaves out one the comparison needs. The docs
+	// mark every field of a connection optional and don't say what an omitted one means, so Radius can't tell.
+	mayMatch
+)
+
+// matchValue compares a value AWS returns, nil when it leaves the value out, with the template's.
+func matchValue(got *string, want string) matchResult {
+	switch {
+	case aws.ToString(got) == "":
+		return mayMatch
+	case *got != want:
+		return notMatch
 	}
-	if region == "" {
-		region = def.region
-	}
-	return got.name == want.name && got.owner == owner && got.region == region
+	return isMatch
 }
 
-// matches reports whether AWS's connection c is one the template's create would make in region: the same source
-// domain, alias, and destination domain. The other values are compared by sameSettings.
-func (t connectionTemplate) matches(c *types.OutboundConnection, region string) bool {
-	local := connectionDomainOf(c.LocalDomainInfo)
-	// Every connection AWS lists is from a domain of the caller, so the source domain's owner is the caller.
-	def := connectionDomain{owner: local.owner, region: region}
-	return aws.ToString(c.ConnectionAlias) == t.alias && sameConnectionDomain(t.local, local, def) && sameConnectionDomain(t.remote, connectionDomainOf(c.RemoteDomainInfo), def)
+// combine returns notMatch when any result is notMatch, and otherwise mayMatch when any is mayMatch.
+func combine(results ...matchResult) matchResult {
+	out := isMatch
+	for _, r := range results {
+		if r == notMatch {
+			return notMatch
+		}
+		if r == mayMatch {
+			out = mayMatch
+		}
+	}
+	return out
 }
 
-// sameSettings returns a rejected client failure when the connection has another value than one the template sets,
-// so a create never takes another connection as the template's.
+// matchDomain compares a LocalDomainInfo or RemoteDomainInfo AWS returns with the domain want, whose owner and
+// Region are set.
+func matchDomain(got *types.DomainInformationContainer, want connectionDomain) matchResult {
+	var i types.AWSDomainInformation
+	if got != nil && got.AWSDomainInformation != nil {
+		i = *got.AWSDomainInformation
+	}
+	return combine(matchValue(i.DomainName, want.name), matchValue(i.OwnerId, want.owner), matchValue(i.Region, want.region))
+}
+
+// resolved returns the template with the values it leaves out set to what CreateOutboundConnection uses for them: the
+// source domain is in account, the caller's, and region, the request's, and the destination domain is in the source
+// domain's Region. The destination's owner is required.
+func (t connectionTemplate) resolved(account string, region string) connectionTemplate {
+	if t.local.owner == "" {
+		t.local.owner = account
+	}
+	if t.local.region == "" {
+		t.local.region = region
+	}
+	if t.remote.region == "" {
+		t.remote.region = t.local.region
+	}
+	return t
+}
+
+// match compares AWS's connection c with the resolved template t: the source domain, alias, and destination domain.
+// The other values are compared by sameSettings.
+func (t connectionTemplate) match(c *types.OutboundConnection) matchResult {
+	return combine(matchValue(c.ConnectionAlias, t.alias), matchDomain(c.LocalDomainInfo, t.local), matchDomain(c.RemoteDomainInfo, t.remote))
+}
+
+// sameSettings returns an error when the connection may have another value than one the template sets, so a create
+// never takes another connection as the template's: a rejected client failure when AWS returns another value, and an
+// unresolved failure when AWS leaves one out.
 func (t connectionTemplate) sameSettings(c *types.OutboundConnection) error {
-	different := []string{}
-	if t.mode != "" && c.ConnectionMode != t.mode {
-		different = append(different, "ConnectionMode")
-	}
 	var props types.ConnectionProperties
 	if c.ConnectionProperties != nil {
 		props = *c.ConnectionProperties
 	}
+	var search types.CrossClusterSearchConnectionProperties
+	if props.CrossClusterSearch != nil {
+		search = *props.CrossClusterSearch
+	}
+	different, omitted := []string{}, []string{}
+	compare := func(name string, want string, got string) {
+		switch {
+		case want == "":
+		case got == "":
+			omitted = append(omitted, name)
+		case got != want:
+			different = append(different, name)
+		}
+	}
+	compare("ConnectionMode", string(t.mode), string(c.ConnectionMode))
 	// Endpoint isn't compared: AWS may leave it out, or return its own form of the destination's endpoint, so the
 	// schema makes it write-only.
-	if t.skipUnavailable != "" && (props.CrossClusterSearch == nil || props.CrossClusterSearch.SkipUnavailable != t.skipUnavailable) {
-		different = append(different, "ConnectionProperties.CrossClusterSearch.SkipUnavailable")
+	compare("ConnectionProperties.CrossClusterSearch.SkipUnavailable", string(t.skipUnavailable), string(search.SkipUnavailable))
+	if len(different) > 0 {
+		return &native.Failure{
+			Message: fmt.Sprintf("%s: the source domain %q already has the connection %q (%s) named %q to the domain %q, with another %s than the template's. "+
+				"Set the template's values to match, or delete that connection first",
+				outboundConnectionType, t.local.name, aws.ToString(c.ConnectionId), connectionStatusOf(c), t.alias, t.remote.name, strings.Join(different, ", ")),
+			ClientError: true,
+			Outcome:     native.OutcomeRejected,
+		}
 	}
-	if len(different) == 0 {
-		return nil
+	if len(omitted) > 0 {
+		return t.unresolved([]types.OutboundConnection{*c}, strings.Join(omitted, ", "), native.OutcomeUnknown)
+	}
+	return nil
+}
+
+// unresolved returns the failure of a search that can't tell whether the connections are the template's, because AWS
+// leaves out what, so Radius changed nothing and keeps the resource's record.
+func (t connectionTemplate) unresolved(connections []types.OutboundConnection, what string, outcome native.Outcome) error {
+	ids := []string{}
+	for _, c := range connections {
+		ids = append(ids, fmt.Sprintf("%q", aws.ToString(c.ConnectionId)))
 	}
 	return &native.Failure{
-		Message: fmt.Sprintf("%s: the source domain %q already has the connection %q (%s) named %q to the domain %q, with another %s than the template's. "+
-			"Set the template's values to match, or delete that connection first",
-			outboundConnectionType, t.local.name, aws.ToString(c.ConnectionId), connectionStatusOf(c), t.alias, t.remote.name, strings.Join(different, ", ")),
-		ClientError: true,
-		Outcome:     native.OutcomeRejected,
+		Message: fmt.Sprintf("%s: AWS lists the outbound connection %s without %s, so Radius can't tell whether it is the connection named %q from the domain %q to the domain %q "+
+			"that this resource created. Radius changed nothing and kept the resource. If that connection isn't this resource's, delete it in AWS, then deploy or delete again",
+			outboundConnectionType, strings.Join(ids, ", "), what, t.alias, t.local.name, t.remote.name),
+		Outcome: outcome,
 	}
 }
 
@@ -453,30 +482,56 @@ var failedConnectionStatuses = []types.OutboundConnectionStatusCode{
 type connectionSearch struct {
 	// live and failed are the connections that match the template, by status. others are the connections of the
 	// source domain that hold the alias in any other way, such as to another destination domain, or while AWS is
-	// deleting them.
-	live, failed, others []types.OutboundConnection
+	// deleting them. unknown are the connections that may match, because AWS leaves out a value the match needs.
+	live, failed, others, unknown []types.OutboundConnection
 }
 
-// search returns the source domain's connections that hold the template's alias, except those AWS deleted.
+// search returns the source domain's connections that hold the template's alias, or may, except those AWS deleted.
+// It asks STS for the caller's account only when the template leaves out the source domain's owner and AWS lists a
+// connection.
 func (h *OutboundConnection) search(ctx context.Context, region string, t connectionTemplate) (connectionSearch, error) {
 	all, err := h.connections(ctx, region)
-	if err != nil {
+	if err != nil || len(all) == 0 {
 		return connectionSearch{}, err
 	}
+	account := ""
+	if t.local.owner == "" {
+		out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, connSTSInRegion(region))
+		if err != nil {
+			return connectionSearch{}, err
+		}
+		if account = aws.ToString(out.Account); account == "" {
+			return connectionSearch{}, fmt.Errorf("STS returned no account ID for the AWS credentials, so Radius can't tell which account owns the OpenSearch Service domain %q", t.local.name)
+		}
+	}
+	want := t.resolved(account, region)
 	var s connectionSearch
 	for _, c := range all {
 		status := connectionStatusOf(&c)
-		switch {
-		case status == types.OutboundConnectionStatusCodeDeleted:
-		case slices.Contains(liveConnectionStatuses, status) && t.matches(&c, region):
+		if status == types.OutboundConnectionStatusCodeDeleted {
+			continue
+		}
+		switch r := want.match(&c); {
+		case r == mayMatch, r == isMatch && status == "":
+			s.unknown = append(s.unknown, c)
+		case r == isMatch && slices.Contains(liveConnectionStatuses, status):
 			s.live = append(s.live, c)
-		case slices.Contains(failedConnectionStatuses, status) && t.matches(&c, region):
+		case r == isMatch && slices.Contains(failedConnectionStatuses, status):
 			s.failed = append(s.failed, c)
 		case aws.ToString(c.ConnectionAlias) == t.alias && connectionDomainOf(c.LocalDomainInfo).name == t.local.name:
 			s.others = append(s.others, c)
 		}
 	}
 	return s, nil
+}
+
+// pick returns the ID of the only connection the search found that matches the template, live or failed, or "" when
+// there is none. It fails when AWS lists a connection that may match, because it leaves out a value the match needs.
+func (t connectionTemplate) pick(s connectionSearch) (string, error) {
+	if len(s.unknown) > 0 {
+		return "", t.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status", native.OutcomeUnknown)
+	}
+	return t.one(slices.Concat(s.live, s.failed))
 }
 
 // Find returns the ID of the connection from the template's source domain with its alias to its destination domain,
@@ -497,7 +552,7 @@ func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequ
 	if err != nil {
 		return "", err
 	}
-	if id, err := t.one(slices.Concat(s.live, s.failed)); id != "" || err != nil {
+	if id, err := t.pick(s); id != "" || err != nil {
 		return id, err
 	}
 	id, sendErr := h.send(ctx, request.Region, t)
@@ -507,8 +562,8 @@ func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequ
 	if s, err = h.search(ctx, request.Region, t); err != nil {
 		return "", err
 	}
-	if found := slices.Concat(s.live, s.failed); len(found) > 0 {
-		return t.one(found)
+	if len(s.unknown)+len(s.live)+len(s.failed) > 0 {
+		return t.pick(s)
 	}
 	return "", t.duplicate(s, sendErr)
 }
@@ -602,6 +657,9 @@ func (h *OutboundConnection) send(ctx context.Context, region string, t connecti
 // live connection that matches the template is a conflict: an earlier attempt of this create may have made it, and
 // the next deploy finds it.
 func (t connectionTemplate) duplicate(s connectionSearch, cause error) error {
+	if len(s.unknown) > 0 {
+		return t.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status", native.OutcomeRejected)
+	}
 	if len(s.live) > 0 {
 		id, err := t.one(slices.Concat(s.live, s.failed))
 		if err != nil {
