@@ -228,13 +228,15 @@ func TestDeploymentEngineRegisteredDownstream(t *testing.T) {
 	ctx := t.Context()
 	opts := &ucp.Options{Config: &ucp.Config{}, DatabaseProvider: databaseprovider.FromMemory()}
 	opts.Config.Initialization.ManifestDirectory = "../../../../deploy/manifest/built-in-providers/self-hosted"
-	require.NoError(t, initializer.NewService(opts).Run(ctx))
 	db, err := opts.DatabaseProvider.GetClient(ctx)
 	require.NoError(t, err)
 	id := resources.MustParse("/planes/radius/local/providers/Microsoft.Resources/deployments/test")
+
+	// Gate-off installs keep the address earlier releases registered, so NO_PROXY entries still match.
+	require.NoError(t, initializer.NewService(opts).Run(ctx))
 	target, err := resourcegroups.ValidateResourceType(ctx, db, id, "global", "2022-09-01")
 	require.NoError(t, err)
-	require.NotNil(t, target)
+	require.Equal(t, "http://bicep-de.radius-system:6443", target.String())
 
 	ca, caKey, caPEM := engineTestCertificate(t, "", nil, nil)
 	dir, _ := engineTestMaterial(t, engineHost, ca, caKey, caPEM)
@@ -273,7 +275,7 @@ func TestDeploymentEngineRegisteredDownstream(t *testing.T) {
 			local.Proxy = nil
 			local.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 				switch addr {
-				case "bicep-de:6443", "bicep-de." + namespace + ":6443", engineHost + ":6443":
+				case engineHost + ":6443":
 					return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
 				default:
 					return nil, fmt.Errorf("unexpected dispatch destination: %s", addr)
@@ -290,6 +292,14 @@ func TestDeploymentEngineRegisteredDownstream(t *testing.T) {
 			opts.Config.Initialization.Planes = []ucp.Plane{{ID: "/planes/radius/local", Properties: ucp.PlaneProperties{
 				ResourceProviders: map[string]string{"Microsoft.Resources": scheme + "://" + engineHost + ":6443"},
 			}}}
+			t.Cleanup(func() {
+				opts.Config.Routing.AuthenticateDeploymentEngine = false
+				opts.Config.Initialization.Planes = nil
+			})
+			require.NoError(t, initializer.NewService(opts).Run(ctx))
+			target, err := resourcegroups.ValidateResourceType(ctx, db, id, "global", "2022-09-01")
+			require.NoError(t, err)
+			require.Equal(t, scheme+"://"+engineHost+":6443", target.String())
 			transport, err := ucp.NewDownstreamTransport(opts.Config)
 			require.NoError(t, err)
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target.String(), nil)

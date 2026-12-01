@@ -827,7 +827,7 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				require.NoError(t, err)
 				// The off checksum hashes only the mode; other modes also hash the rest of the authorization settings,
 				// so the dryRun value is the one deploy/Chart/tests/config_checksum_test.yaml expects.
-				wantChecksum := map[string]string{"dryRun": "d9643bf00a90d8c4b341cad7aca3a41df70fff650151eae7a5efb4ee9b373ddc"}
+				wantChecksum := map[string]string{"dryRun": "a8235814f5d8f0ba57e9a9251d3ae650ea7f7fcb8cd2ba0a6717c49a05aa66e2"}
 				if tt.want == "off" {
 					sum := sha256.Sum256([]byte(tt.want))
 					wantChecksum["off"] = hex.EncodeToString(sum[:])

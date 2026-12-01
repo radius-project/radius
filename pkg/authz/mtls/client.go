@@ -114,6 +114,8 @@ type externalTransport struct {
 	*http.Transport
 	token       *tokenFile
 	authorities []string
+	// targets, when set, holds the authority to dial for each entry of authorities.
+	targets []string
 }
 
 // rejectRequest releases the body when the request never reaches the underlying transport.
@@ -142,6 +144,9 @@ func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	// list that its configured relative form relies on, so it may name a different host.
 	u := *req.URL
 	u.Host = t.authorities[match]
+	if t.targets != nil {
+		u.Host = t.targets[match]
+	}
 	req.URL = &u
 	req.Host = ""
 	req.Header = bearerHeader(req.Header, value)
@@ -189,8 +194,9 @@ func (c *trackedConn) Close() error {
 
 func newClientTransport(options authz.Options, receiver string) (*clientTransport, error) {
 	mode := options.EffectiveMode()
-	if options.CertificateDirectory == "" || options.TokenDirectory == "" || options.Namespace == "" {
-		return nil, fmt.Errorf("authorization mode %q requires certificateDirectory, tokenDirectory, and namespace", mode)
+	// A client verifies servers against the CA bundle; only receivers need a server certificate.
+	if options.EffectiveCADirectory() == "" || options.TokenDirectory == "" || options.Namespace == "" {
+		return nil, fmt.Errorf("authorization mode %q requires caDirectory or certificateDirectory, tokenDirectory, and namespace", mode)
 	}
 	if receiver == "" {
 		return nil, errors.New("receiver is required")
@@ -473,6 +479,7 @@ func (f *tokenFile) Token() (string, error) {
 // The external provider requires HTTP and never silently downgrades HTTPS. A component matches by any
 // of its DNS names: <component>, <component>.<namespace>, <component>.<namespace>.svc, or
 // <component>.<namespace>.svc.<cluster domain>, compared without case and without a trailing dot.
+// With the external provider, a request for any alias of a configured endpoint dials that endpoint.
 func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, components []string, endpoints ...string) (http.RoundTripper, error) {
 	if err := options.ValidateTLSProvider(); err != nil {
 		return nil, err
@@ -484,7 +491,7 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 	secure := map[string]http.RoundTripper{}
 	for _, c := range components {
 		aliases := []string{c, c + "." + options.Namespace, c + "." + options.Namespace + ".svc"}
-		var authorities []string
+		var authorities, targets []string
 		if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
 			for _, endpoint := range endpoints {
 				u, err := url.Parse(endpoint)
@@ -492,18 +499,24 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 					continue
 				}
 				authorities = append(authorities, u.Host)
+				targets = append(targets, u.Host)
 				for _, alias := range aliases {
 					host := alias
 					if u.Port() != "" {
 						host = net.JoinHostPort(alias, u.Port())
 					}
+					// A short alias resolves through the search list and may name another host.
 					authorities = append(authorities, host)
+					targets = append(targets, u.Host)
 				}
 			}
 		}
 		transport, err := NewClientTransport(options, c, authorities...)
 		if err != nil {
 			return nil, err
+		}
+		if external, ok := transport.(*externalTransport); ok {
+			external.targets = targets
 		}
 
 		secure[c] = transport

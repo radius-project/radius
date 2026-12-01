@@ -332,10 +332,15 @@ host the API server certificate covers.
 */}}
 {{- define "radius.de.internalAuth.apiServer" -}}
 {{- $settings := .Values.de.internalAuth | default dict -}}
-{{- $endpoint := $settings.apiServer | default "https://kubernetes.default.svc:443" -}}
-{{- if not (kindIs "string" $endpoint) -}}
+{{- $endpoint := "" -}}
+{{- if hasKey $settings "apiServer" -}}
+{{- $endpoint = $settings.apiServer -}}
+{{- end -}}
+{{- /* Check the type first: default would replace false or 0 with the built-in URL. */ -}}
+{{- if and (not (kindIs "invalid" $endpoint)) (not (kindIs "string" $endpoint)) -}}
 {{- fail "de.internalAuth.apiServer must be a string" -}}
 {{- end -}}
+{{- $endpoint = $endpoint | default "https://kubernetes.default.svc:443" -}}
 {{- $url := urlParse $endpoint -}}
 {{- $port := trimPrefix (ternary (printf "[%s]" $url.hostname) $url.hostname (contains ":" $url.hostname)) $url.host -}}
 {{- $validPort := or (empty $port) (and (regexMatch "^:[0-9]{1,5}$" $port) (lt 0 (atoi (trimPrefix ":" $port))) (le (atoi (trimPrefix ":" $port)) 65535)) -}}
@@ -413,7 +418,12 @@ annotation, so changing any of them rolls the pods.
 {{- $mode := include "radius.authz.mode" . -}}
 {{- $config := $mode -}}
 {{- if ne $mode "off" -}}
-{{- $config = list $mode (include "radius.authz.podSecurityLevel" .) (include "radius.authz.identityConfig" .) (include "radius.authz.controlPlaneSecrets" .) (include "radius.de.internalAuth.enabled" .) | join "\n" -}}
+{{- $parts := list $mode (include "radius.authz.podSecurityLevel" .) (include "radius.authz.identityConfig" .) (include "radius.authz.controlPlaneSecrets" .) -}}
+{{- /* Hash the engine gate only when on, so a gate-off upgrade keeps the earlier checksum. */ -}}
+{{- if eq (include "radius.de.internalAuth.enabled" .) "true" -}}
+{{- $parts = append $parts "true" -}}
+{{- end -}}
+{{- $config = $parts | join "\n" -}}
 {{- end -}}
 {{- $config | sha256sum -}}
 {{- end -}}

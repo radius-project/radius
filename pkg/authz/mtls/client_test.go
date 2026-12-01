@@ -222,6 +222,16 @@ func TestTokenTransportRejectClosesBody(t *testing.T) {
 	}
 }
 
+// TestNewClientTransport_ClientOnly checks that a caller without a server certificate needs only
+// the CA directory.
+func TestNewClientTransport_ClientOnly(t *testing.T) {
+	ca := newCA(t)
+	options := clientOptions(t, ca.pem, authz.ModeEnforce)
+	options.CertificateDirectory = ""
+	_, err := NewClientTransport(options, "ucp")
+	require.NoError(t, err)
+}
+
 func TestNewClientTransport_ConfigErrors(t *testing.T) {
 	ca := newCA(t)
 	valid := clientOptions(t, ca.pem, authz.ModeEnforce)
@@ -232,9 +242,9 @@ func TestNewClientTransport_ConfigErrors(t *testing.T) {
 		receiver string
 		want     string
 	}{
-		{name: "missing certificate directory", modify: func(o *authz.Options) { o.CertificateDirectory = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
-		{name: "missing token directory", modify: func(o *authz.Options) { o.TokenDirectory = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
-		{name: "missing namespace", modify: func(o *authz.Options) { o.Namespace = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing CA directory", modify: func(o *authz.Options) { o.CertificateDirectory, o.CADirectory = "", "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing token directory", modify: func(o *authz.Options) { o.TokenDirectory = "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing namespace", modify: func(o *authz.Options) { o.Namespace = "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
 		{name: "missing receiver", receiver: "-", want: "receiver is required"},
 		{name: "no CA bundle", modify: func(o *authz.Options) { o.CertificateDirectory, o.CADirectory = t.TempDir(), "" }, want: "failed to load CA bundle"},
 		{name: "no CA bundle in CA directory", modify: func(o *authz.Options) { o.CADirectory = t.TempDir() }, want: "failed to load CA bundle"},
@@ -1056,12 +1066,15 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 	require.Contains(t, external.authorities, "dynamic-rp."+testNamespace+".svc:8082")
 
 	// A trailing dot names the same host on either side of the comparison, but the request
-	// dials the configured spelling: a rooted short name skips the resolver search list.
+	// dials the configured endpoint, never a short or rooted alias.
 	for _, tc := range []struct{ configured, requested, dialed string }{
 		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", dialed: fqdn},
 		{configured: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", requested: fqdn, dialed: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082"},
-		{configured: fqdn, requested: "dynamic-rp.:8082", dialed: "dynamic-rp:8082"},
-		{configured: fqdn, requested: "DYNAMIC-RP." + testNamespace + ".:8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
+		{configured: fqdn, requested: "dynamic-rp.:8082", dialed: fqdn},
+		{configured: fqdn, requested: "DYNAMIC-RP." + testNamespace + ".:8082", dialed: fqdn},
+		// A short alias may resolve elsewhere through the search list, so it dials the configured endpoint.
+		{configured: fqdn, requested: "dynamic-rp:8082", dialed: fqdn},
+		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc:8082", dialed: fqdn},
 	} {
 		t.Run(tc.requested, func(t *testing.T) {
 			recorder := &recordingTransport{}
@@ -1083,7 +1096,6 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 			require.ErrorIs(t, err, reached)
 			require.Equal(t, tc.dialed, dialed)
 			require.Equal(t, "http://"+tc.requested+"/", req.URL.String(), "caller's request is unchanged")
-			require.ErrorIs(t, err, reached)
 		})
 	}
 }
