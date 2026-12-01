@@ -23,7 +23,6 @@ COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/rad /usr/local/bin/rad
 COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/bicep/bicep /usr/local/bin/bicep
 
 # Copy CMP plugin configuration, generation entrypoint, and fallback Bicep config.
-COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/README.md /home/argocd/cmp-server/README.md
 COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/plugin.yaml /home/argocd/cmp-server/config/plugin.yaml
 COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/radius-generate.sh /usr/local/bin/radius-generate.sh
 COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/prefetch/bicepconfig.json /bicepconfig.json
