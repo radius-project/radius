@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -308,4 +310,63 @@ func Test_Suite_PackageEmptyDescription(t *testing.T) {
 		Changed:            withProps(properties, map[string]any{"PackageDescription": "Synonyms"}),
 		API:                packageAPI,
 	})
+}
+
+// Test_Package_LengthsCountCharacters checks that the handler and the fake count characters, not UTF-8 bytes, against
+// the documented length limits, as Smithy's length trait does, using a two-byte character at each limit.
+func Test_Package_LengthsCountCharacters(t *testing.T) {
+	limits := map[string]struct {
+		limit int
+		set   func(properties map[string]any, value string)
+	}{
+		"PackageDescription": {1024, func(p map[string]any, v string) { p["PackageDescription"] = v }},
+		"S3Key": {1024, func(p map[string]any, v string) {
+			p["PackageSource"] = map[string]any{"S3BucketName": pkgBucket, "S3Key": v}
+		}},
+		"S3BucketName": {63, func(p map[string]any, v string) {
+			p["PackageSource"] = map[string]any{"S3BucketName": v, "S3Key": "synonyms.txt"}
+		}},
+		"KmsKeyIdentifier": {500, func(p map[string]any, v string) {
+			p["PackageEncryptionOptions"] = map[string]any{"EncryptionEnabled": true, "KmsKeyIdentifier": v}
+		}},
+	}
+	for name, l := range limits {
+		t.Run(name, func(t *testing.T) {
+			h, api := newPackageHandler()
+			at := withProps(dictionaryTemplate(), nil)
+			l.set(at, strings.Repeat("é", l.limit))
+			// The fake has no S3 object with such a name, so only the create call is checked, not the import.
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: at})
+			require.NoError(t, err)
+
+			over := withProps(dictionaryTemplate(), map[string]any{"PackageName": "other"})
+			l.set(over, strings.Repeat("é", l.limit+1))
+			_, err = h.Create(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: over})
+			requirePkgRejectedBefore(t, err, name)
+
+			in, err := packageInput(withProps(over, nil))
+			require.Error(t, err)
+			require.Nil(t, in)
+			sdk := &opensearch.CreatePackageInput{}
+			require.NoError(t, awsapi.Decode(over, sdk))
+			_, err = api.CreatePackage(t.Context(), sdk)
+			require.ErrorContains(t, err, name, "the fake rejects it as AWS does")
+		})
+	}
+
+	api := newPkgFake(awsfake.NewCloudControl())
+	h := NewPackage(api, api)
+	id := createPackage(t, h, dictionaryTemplate())
+	for n, wantErr := range map[int]bool{160: false, 161: true} {
+		_, err := api.UpdatePackage(t.Context(), &opensearch.UpdatePackageInput{
+			PackageID: aws.String(id), CommitMessage: aws.String(strings.Repeat("é", n)),
+			PackageSource: &types.PackageSource{S3BucketName: aws.String(pkgBucket), S3Key: aws.String("synonyms-2.txt")},
+		})
+		if wantErr {
+			require.ErrorContains(t, err, "CommitMessage")
+		} else {
+			require.NoError(t, err)
+			require.NoError(t, settlePackages(t.Context(), api))
+		}
+	}
 }

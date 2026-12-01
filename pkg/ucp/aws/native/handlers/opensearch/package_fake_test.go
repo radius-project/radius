@@ -381,10 +381,10 @@ func checkSource(source *types.PackageSource) error {
 	if source == nil {
 		return pkgFault(pkgValidationCode, "PackageSource is required")
 	}
-	if b := aws.ToString(source.S3BucketName); len(b) < 3 || len(b) > 63 {
+	if b := chars(source.S3BucketName); b < 3 || b > 63 {
 		return pkgFault(pkgValidationCode, "S3BucketName must be 3 to 63 characters")
 	}
-	if k := aws.ToString(source.S3Key); k == "" || len(k) > 1024 {
+	if k := chars(source.S3Key); k < 1 || k > 1024 {
 		return pkgFault(pkgValidationCode, "S3Key must be 1 to 1024 characters")
 	}
 	return nil
@@ -393,7 +393,7 @@ func checkSource(source *types.PackageSource) error {
 // checkOptions checks the configuration and encryption options of a create or update against their documented
 // constraints.
 func checkOptions(config *types.PackageConfiguration, encryption *types.PackageEncryptionOptions, description *string) error {
-	if len(aws.ToString(description)) > 1024 {
+	if chars(description) > 1024 {
 		return pkgFault(pkgValidationCode, "PackageDescription must be at most 1024 characters")
 	}
 	if c := config; c != nil {
@@ -409,7 +409,7 @@ func checkOptions(config *types.PackageConfiguration, encryption *types.PackageE
 		if o.EncryptionEnabled == nil {
 			return pkgFault(pkgValidationCode, "EncryptionEnabled is required")
 		}
-		if key := aws.ToString(o.KmsKeyIdentifier); o.KmsKeyIdentifier != nil && (key == "" || len(key) > 500) {
+		if key := chars(o.KmsKeyIdentifier); o.KmsKeyIdentifier != nil && (key < 1 || key > 500) {
 			return pkgFault(pkgValidationCode, "KmsKeyIdentifier must be 1 to 500 characters")
 		}
 	}
@@ -612,7 +612,7 @@ func (f *pkgFake) UpdatePackage(ctx context.Context, in *opensearch.UpdatePackag
 	if err := checkSource(in.PackageSource); err != nil {
 		return nil, err
 	}
-	if len(aws.ToString(in.CommitMessage)) > 160 {
+	if chars(in.CommitMessage) > 160 {
 		return nil, pkgFault(pkgValidationCode, "CommitMessage must be at most 160 characters")
 	}
 	if err := checkOptions(in.PackageConfiguration, in.PackageEncryptionOptions, in.PackageDescription); err != nil {

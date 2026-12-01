@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -172,8 +173,8 @@ func packageInput(properties map[string]any) (*opensearch.CreatePackageInput, er
 	if !slices.Contains(in.PackageType.Values(), in.PackageType) {
 		return nil, invalid(packageType, "PackageType must be one of %v", in.PackageType.Values())
 	}
-	if s := in.PackageSource; s != nil && (len(aws.ToString(s.S3BucketName)) < 3 || len(aws.ToString(s.S3BucketName)) > 63 ||
-		aws.ToString(s.S3Key) == "" || len(aws.ToString(s.S3Key)) > 1024) {
+	if s := in.PackageSource; s != nil && (chars(s.S3BucketName) < 3 || chars(s.S3BucketName) > 63 ||
+		chars(s.S3Key) < 1 || chars(s.S3Key) > 1024) {
 		return nil, errSource
 	}
 	if in.EngineVersion != nil {
@@ -184,7 +185,7 @@ func packageInput(properties map[string]any) (*opensearch.CreatePackageInput, er
 			return nil, invalid(packageType, "EngineVersion must be OpenSearch_X.Y or Elasticsearch_X.Y")
 		}
 	}
-	if len(aws.ToString(in.PackageDescription)) > 1024 {
+	if chars(in.PackageDescription) > 1024 {
 		return nil, invalid(packageType, "PackageDescription must be at most 1024 characters")
 	}
 	if err := checkPackageConfiguration(in.PackageConfiguration); err != nil {
@@ -197,6 +198,12 @@ func packageInput(properties map[string]any) (*opensearch.CreatePackageInput, er
 		return nil, invalid(packageType, "PackageVendingOptions must set VendingEnabled")
 	}
 	return in, nil
+}
+
+// chars returns the number of characters in s, as AWS counts them against a length limit: Unicode code points, not
+// UTF-8 bytes.
+func chars(s *string) int {
+	return utf8.RuneCountInString(aws.ToString(s))
 }
 
 // checkPackageConfiguration returns a client failure for a configuration AWS would reject.
@@ -222,7 +229,7 @@ func checkEncryptionOptions(o *types.PackageEncryptionOptions) error {
 	if o.EncryptionEnabled == nil {
 		return invalid(packageType, "PackageEncryptionOptions must set EncryptionEnabled")
 	}
-	if key := o.KmsKeyIdentifier; key != nil && (*key == "" || len(*key) > 500) {
+	if key := o.KmsKeyIdentifier; key != nil && (chars(key) < 1 || chars(key) > 500) {
 		return invalid(packageType, "PackageEncryptionOptions.KmsKeyIdentifier must be 1 to 500 characters")
 	}
 	return nil
