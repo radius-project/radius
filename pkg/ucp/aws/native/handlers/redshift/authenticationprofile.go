@@ -55,8 +55,9 @@ var (
 	profileName = regexp.MustCompile(`^[a-zA-Z0-9-]{1,63}$`)
 )
 
-// profileOnce makes the SDK send a call once. A create whose response is lost may have made the profile, and the
-// SDK's retry would get AuthenticationProfileAlreadyExistsFault, which reads as a create AWS rejected.
+// profileOnce makes the SDK send a call that changes a profile once. A call whose response is lost may have taken
+// effect, and a retry's answer, such as AuthenticationProfileAlreadyExistsFault or Throttling, would then read as a
+// call AWS rejected.
 func profileOnce(o *redshift.Options) {
 	o.RetryMaxAttempts = 1
 }
@@ -262,13 +263,13 @@ func (h *AuthenticationProfile) Update(ctx context.Context, request native.Updat
 	_, err = h.api.ModifyAuthenticationProfile(ctx, &redshift.ModifyAuthenticationProfileInput{
 		AuthenticationProfileName:    aws.String(request.Identifier),
 		AuthenticationProfileContent: aws.String(content),
-	}, profileRegion(request.Region))
+	}, profileRegion(request.Region), profileOnce)
 	return awsapi.Rejected(awsapi.NotFound(err, profileNotFound))
 }
 
 // Delete deletes the profile.
 func (h *AuthenticationProfile) Delete(ctx context.Context, region string, identifier string) error {
-	_, err := h.api.DeleteAuthenticationProfile(ctx, &redshift.DeleteAuthenticationProfileInput{AuthenticationProfileName: aws.String(identifier)}, profileRegion(region))
+	_, err := h.api.DeleteAuthenticationProfile(ctx, &redshift.DeleteAuthenticationProfileInput{AuthenticationProfileName: aws.String(identifier)}, profileRegion(region), profileOnce)
 	return awsapi.Rejected(awsapi.NotFound(err, profileNotFound))
 }
 

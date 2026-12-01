@@ -17,14 +17,20 @@ limitations under the License.
 package redshift
 
 import (
+	"context"
 	"errors"
+	"io"
 	"maps"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
 	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
@@ -186,15 +192,6 @@ func Test_PartnerIntegration_Errors(t *testing.T) {
 	require.Error(t, err, "AWS lists integrations only per cluster")
 }
 
-// Test_PartnerIntegration_LostResponse checks the calls the SDK may send again after a lost response: AWS answers a
-// second AddPartner with success, and a second DeletePartner with PartnerNotFound, which finishes the delete.
-func Test_PartnerIntegration_LostResponse(t *testing.T) {
-	cfg, calls := firstResponseLost(t, partnerNotFound)
-	err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Delete(t.Context(), partnerTestRegion, partnerTestID)
-	require.ErrorIs(t, err, native.ErrNotFound)
-	require.Equal(t, 2, *calls)
-}
-
 // Test_PartnerIntegration_CreateLostResponse checks that an add AWS may have applied, whose response was lost, returns
 // the integration's identifier with the unknown outcome, so UCP and a recording's cleanup know what AWS may have.
 func Test_PartnerIntegration_CreateLostResponse(t *testing.T) {
@@ -202,4 +199,82 @@ func Test_PartnerIntegration_CreateLostResponse(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, errors.As(err, new(*native.Failure)), "a lost response is an unknown outcome")
 	require.Equal(t, partnerTestID, id)
+}
+
+// appliedThenThrottled returns an AWS config whose first call AWS applies but answers with a server error, and whose
+// later calls AWS throttles with HTTP 400, as Redshift does. calls counts the calls sent.
+func appliedThenThrottled() (aws.Config, *int) {
+	calls := 0
+	transport := roundTripper(func(req *http.Request) (*http.Response, error) {
+		calls++
+		status, code := http.StatusBadRequest, "Throttling"
+		if calls == 1 {
+			status, code = http.StatusInternalServerError, "InternalFailure"
+		}
+		body := `<ErrorResponse><Error><Type>Sender</Type><Code>` + code + `</Code><Message>m</Message></Error><RequestId>1</RequestId></ErrorResponse>`
+		return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"text/xml"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+	return aws.Config{
+		Region:      partnerTestRegion,
+		Credentials: credentials.NewStaticCredentialsProvider("AKIATEST", "test", ""),
+		HTTPClient:  &http.Client{Transport: transport},
+	}, &calls
+}
+
+// Test_PartnerIntegration_AppliedThenThrottled checks that an add AWS may have applied is never reported as rejected,
+// even when the SDK would retry it and AWS would throttle the retry. A rejected first create removes UCP's record,
+// which would leave an integration AWS made unmanaged.
+func Test_PartnerIntegration_AppliedThenThrottled(t *testing.T) {
+	cfg, calls := appliedThenThrottled()
+	id, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(t.Context(), native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+	require.Error(t, err)
+	var failure *native.Failure
+	require.False(t, errors.As(err, &failure), "AWS may have applied the add, so the outcome is unknown, not %v", failure)
+	require.Equal(t, partnerTestID, id, "UCP keeps the identifier, so a later deploy or delete finds the integration")
+	require.Equal(t, 1, *calls, "the SDK doesn't send an add again")
+}
+
+// Test_ChangesSentOnce checks every call that changes AWS: when AWS may have applied it, and a retry would be
+// throttled, the call is sent once and its outcome is unknown, never rejected. A rejected first create removes UCP's
+// record of what AWS made, and a rejected update or delete reports a failure for a change AWS applied.
+func Test_ChangesSentOnce(t *testing.T) {
+	profileUpdate := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AuthenticationProfileContent", Value: `{"a":"2"}`}}
+	for name, call := range map[string]func(ctx context.Context, cfg aws.Config) error{
+		"AddPartner": func(ctx context.Context, cfg aws.Config) error {
+			_, err := NewPartnerIntegration(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Region: partnerTestRegion, Properties: partnerProps(nil)})
+			return err
+		},
+		"DeletePartner": func(ctx context.Context, cfg aws.Config) error {
+			return NewPartnerIntegration(redshift.NewFromConfig(cfg)).Delete(ctx, partnerTestRegion, partnerTestID)
+		},
+		"CreateAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
+			_, err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Create(ctx, native.CreateRequest{Region: profileTestRegion, Properties: profileProps("odbc", `{"a":"1"}`)})
+			return err
+		},
+		"ModifyAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
+			return NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Update(ctx, native.UpdateRequest{
+				Region: profileTestRegion, Identifier: "odbc", Desired: profileProps("odbc", `{"a":"2"}`), Patch: profileUpdate,
+			})
+		},
+		"DeleteAuthenticationProfile": func(ctx context.Context, cfg aws.Config) error {
+			return NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Delete(ctx, profileTestRegion, "odbc")
+		},
+		"RegisterNamespace": func(ctx context.Context, cfg aws.Config) error {
+			_, err := NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Create(ctx, native.CreateRequest{Region: registrationTestRegion, Properties: provisionedRegistration("warehouse", registrationConsumer)})
+			return err
+		},
+		"DeregisterNamespace": func(ctx context.Context, cfg aws.Config) error {
+			return NewNamespaceRegistration(redshift.NewFromConfig(cfg), nil).Delete(ctx, registrationTestRegion, "warehouse|"+registrationConsumer)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, calls := appliedThenThrottled()
+			err := call(t.Context(), cfg)
+			require.Error(t, err)
+			var failure *native.Failure
+			require.False(t, errors.As(err, &failure), "AWS may have applied the call, so the outcome is unknown, not %v", failure)
+			require.False(t, errors.Is(err, native.ErrNotFound))
+			require.Equal(t, 1, *calls, "the SDK doesn't send the call again")
+		})
+	}
 }

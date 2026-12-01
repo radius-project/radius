@@ -231,12 +231,3 @@ func Test_AuthenticationProfile_LostResponse(t *testing.T) {
 	require.Equal(t, 1, *calls, "the SDK doesn't send a create again")
 	require.Equal(t, "odbc", id, "AWS may have made the profile, so Create returns its identifier")
 }
-
-// Test_AuthenticationProfile_LostDelete checks that a delete the SDK sends again after a lost response, which AWS
-// answers with AuthenticationProfileNotFoundFault, finishes the delete.
-func Test_AuthenticationProfile_LostDelete(t *testing.T) {
-	cfg, calls := firstResponseLost(t, profileNotFound)
-	err := NewAuthenticationProfile(redshift.NewFromConfig(cfg)).Delete(t.Context(), profileTestRegion, "odbc")
-	require.ErrorIs(t, err, native.ErrNotFound)
-	require.Equal(t, 2, *calls)
-}

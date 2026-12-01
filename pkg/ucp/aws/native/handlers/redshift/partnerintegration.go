@@ -60,6 +60,12 @@ var (
 	}
 )
 
+// partnerOnce makes the SDK send a call once. An add or delete whose response is lost may have taken effect, and a
+// retry's answer, such as Throttling, would then read as a call AWS rejected.
+func partnerOnce(o *redshift.Options) {
+	o.RetryMaxAttempts = 1
+}
+
 const (
 	// partnerClusterNotFound is the code of a cluster AWS doesn't have, and partnerNotFound of a partner integration
 	// or a partner it doesn't have.
@@ -214,7 +220,7 @@ func (h *PartnerIntegration) Create(ctx context.Context, request native.CreateRe
 		ClusterIdentifier: aws.String(values[1]),
 		DatabaseName:      aws.String(values[2]),
 		PartnerName:       aws.String(values[3]),
-	}, partnerRegion(request.Region))
+	}, partnerRegion(request.Region), partnerOnce)
 	if err = awsapi.Rejected(err); err != nil {
 		// AWS may have added the integration when it didn't reject the call, such as when the response was lost.
 		var failure *native.Failure
@@ -244,7 +250,7 @@ func (h *PartnerIntegration) Delete(ctx context.Context, region string, identifi
 		ClusterIdentifier: aws.String(p.cluster),
 		DatabaseName:      aws.String(p.database),
 		PartnerName:       aws.String(p.name),
-	}, partnerRegion(region))
+	}, partnerRegion(region), partnerOnce)
 	return awsapi.Rejected(awsapi.NotFound(err, partnerNotFound, partnerClusterNotFound))
 }
 
