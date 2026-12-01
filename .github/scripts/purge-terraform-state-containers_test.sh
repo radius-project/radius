@@ -86,6 +86,17 @@ run_purge "honors MAX_AGE_SECONDS" MAX_AGE_SECONDS=$((30 * 24 * 60 * 60))
 ((status == 0)) || fail "unexpected failure: $(cat "${WORK_DIR}/output")"
 [[ -z "$(deleted)" ]] || fail "deleted inside a 30 day window: $(deleted)"
 
+# NEW is 3 hours old at this time. Read as octal, 021600 is 9088 seconds, which would
+# delete NEW, and the padded epoch is not valid octal at all.
+run_purge "reads zero-padded values as decimal" MAX_AGE_SECONDS=021600 PURGE_NOW_EPOCH=0$((NOW - 3 * 60 * 60 + 1))
+((status == 0)) || fail "unexpected failure: $(cat "${WORK_DIR}/output")"
+[[ "$(deleted)" == "${OLD_FRACTION} " ]] || fail "deleted with a zero-padded window: $(deleted)"
+
+# Octal rejects 08 outright.
+run_purge "accepts zero-padded digits octal rejects" MAX_AGE_SECONDS=08
+((status == 0)) || fail "unexpected failure: $(cat "${WORK_DIR}/output")"
+[[ "$(deleted)" == "${OLD} ${OLD_FRACTION} ${NEW} " ]] || fail "deleted with an 8 second window: $(deleted)"
+
 run_purge "skips when not configured" TEST_TERRAFORM_STATE_RESOURCE_GROUP= TEST_TERRAFORM_STATE_STORAGE_ACCOUNT=
 ((status == 0)) || fail "unconfigured purge must succeed"
 [[ ! -s "${WORK_DIR}/calls" ]] || fail "unconfigured purge must not call Azure"

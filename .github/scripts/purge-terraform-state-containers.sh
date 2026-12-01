@@ -12,8 +12,8 @@ set -euo pipefail
 readonly CONTAINER_PATTERN='^tfstate-[0-9a-f]{20}$'
 readonly RESOURCE_GROUP="${TEST_TERRAFORM_STATE_RESOURCE_GROUP:-}"
 readonly STORAGE_ACCOUNT="${TEST_TERRAFORM_STATE_STORAGE_ACCOUNT:-}"
-readonly MAX_AGE_SECONDS="${MAX_AGE_SECONDS:-21600}"
-readonly NOW_EPOCH="${PURGE_NOW_EPOCH:-$(date +%s)}"
+MAX_AGE_SECONDS="${MAX_AGE_SECONDS:-21600}"
+NOW_EPOCH="${PURGE_NOW_EPOCH:-$(date +%s)}"
 readonly SUMMARY_FILE="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 fail() {
@@ -36,7 +36,9 @@ fi
     fail "TEST_TERRAFORM_STATE_STORAGE_ACCOUNT must be 3 to 24 lowercase letters and digits."
 [[ "${MAX_AGE_SECONDS}" =~ ^[0-9]+$ && "${NOW_EPOCH}" =~ ^[0-9]+$ ]] ||
     fail "MAX_AGE_SECONDS and PURGE_NOW_EPOCH must be whole seconds."
-
+# 10# keeps a zero-padded value decimal; Bash arithmetic reads a leading 0 as octal.
+readonly MAX_AGE_SECONDS=$((10#${MAX_AGE_SECONDS}))
+readonly NOW_EPOCH=$((10#${NOW_EPOCH}))
 readonly CUTOFF_EPOCH=$((NOW_EPOCH - MAX_AGE_SECONDS))
 
 containers="$(az storage container-rm list \
