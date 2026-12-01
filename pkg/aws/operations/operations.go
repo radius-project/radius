@@ -208,7 +208,7 @@ func GeneratePatch(currentState []byte, desiredState []byte, schema []byte) (jso
 // array the schema marks "insertionOrder": false is compared ignoring order, and a property with a supported
 // "propertyTransform" is compared through it. An empty object AWS reports is kept unless the template sets values
 // inside it. An empty list or "" in the template where AWS reports nothing is unchanged when the last deploy set the
-// same value, because a native handler's read leaves out empty lists and strings.
+// same value, or at a create-only path, because a native handler's read leaves out empty lists and strings.
 //
 // A property in the current state that the desired state does not set is kept, because AWS or someone else may have
 // set it, unless it is in opts.Removed: Radius set it in the last deploy, so the patch clears it. Inside list items,
@@ -275,17 +275,21 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 	// use AWS's value so the patch leaves it alone. Equivalent is used only where Radius knows what it owns (see
 	// PatchOptions.LastApplied). Elsewhere the template's value is sent, unless the type fails instead.
 	uncertain := []string{}
+	createOnly := PropertyPaths(resourceTypeSchema.CreateOnlyProperties)
+	emptied := []string{}
 	for k, v := range flattenedDesiredStateObject {
 		current, ok := flattenedCurrentStateObject[k]
-		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && owned != nil && !opts.unresolvedAt(k) && ownsSame(owned, k, v) {
+		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
+			((owned != nil && ownsSame(owned, k, v)) || underAny(k, createOnly)) {
 			// AWS reports nothing, and a read may leave out an empty list or string, such as a native handler's read
 			// of Tags or a Description. The last deploy set the same value, so leave AWS's value as it is. Without a
 			// record, such as on a take-over, the template's value is sent, because AWS may not have reported values
-			// it has.
+			// it has, except at a create-only path: an update can't change it, so sending it can only fail.
 			if ok {
 				flattenedDesiredStateObject[k] = current
 			} else {
 				delete(flattenedDesiredStateObject, k)
+				emptied = append(emptied, k)
 			}
 			continue
 		}
@@ -384,6 +388,21 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 			// tools like Terraform and CloudFormation, where unmentioned properties
 			// are left unchanged.
 			flattenedDesiredStateObject[k] = v
+		}
+	}
+
+	// The template still sets the object that held an empty value left out above. When nothing else is left under it,
+	// but AWS has values there the template removes, keep it as an empty object, so the patch removes only those
+	// values, not the object.
+	for _, k := range emptied {
+		// Keys escape "/" inside segments, so the last "/" separates the parent.
+		i := strings.LastIndex(k, "/")
+		if i < 0 {
+			continue
+		}
+		parent := k[:i]
+		if _, set := flattenedDesiredStateObject[parent]; !set && !hasPathUnder(flattenedDesiredStateObject, parent) && hasPathUnder(flattenedCurrentStateObject, parent) {
+			flattenedDesiredStateObject[parent] = map[string]any{}
 		}
 	}
 

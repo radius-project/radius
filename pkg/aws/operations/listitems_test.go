@@ -446,6 +446,54 @@ func Test_GeneratePatchWithOptions_EmptyList(t *testing.T) {
 			desired:     map[string]any{"Rules": []any{map[string]any{"Name": "a", "Names": []any{}}}},
 			want:        []string{"add /Rules/0/Names"},
 		},
+		{
+			name:    "a create-only list with no record",
+			schema:  `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
+			current: map[string]any{"Name": "d"},
+			desired: map[string]any{"Name": "d", "Dimensions": []any{}},
+		},
+		{
+			name:        "a create-only list the last deploy didn't set",
+			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
+			lastApplied: map[string]any{"Name": "d"},
+			current:     map[string]any{"Name": "d"},
+			desired:     map[string]any{"Name": "d", "Dimensions": []any{}},
+		},
+		{
+			name:    "a list inside a create-only object with no record",
+			schema:  `{"properties": {}, "createOnlyProperties": ["/properties/Detector"]}`,
+			current: map[string]any{"Detector": map[string]any{"Name": "d"}},
+			desired: map[string]any{"Detector": map[string]any{"Name": "d", "Dimensions": []any{}}},
+		},
+		{
+			name:    "a create-only list with no record where AWS has items",
+			schema:  `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
+			current: map[string]any{"Dimensions": []any{"x"}},
+			desired: map[string]any{"Dimensions": []any{}},
+			want:    []string{"remove /Dimensions/0"},
+		},
+		{
+			name:        "a create-only list at an unresolved path",
+			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
+			lastApplied: map[string]any{},
+			unresolved:  []string{"Dimensions"},
+			current:     map[string]any{},
+			desired:     map[string]any{"Dimensions": []any{}},
+			want:        []string{"add /Dimensions"},
+		},
+		{
+			name:        "the template drops a value next to an empty list",
+			lastApplied: map[string]any{"Config": map[string]any{"Names": []any{}, "Mode": "a"}},
+			current:     map[string]any{"Config": map[string]any{"Mode": "a"}},
+			desired:     map[string]any{"Config": map[string]any{"Names": []any{}}},
+			want:        []string{"remove /Config/Mode"},
+		},
+		{
+			name:        "AWS leaves out an object of only empty lists",
+			lastApplied: map[string]any{"Config": map[string]any{"Names": []any{}}},
+			current:     map[string]any{},
+			desired:     map[string]any{"Config": map[string]any{"Names": []any{}}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -604,6 +652,33 @@ func Test_GeneratePatchWithOptions_EmptyString(t *testing.T) {
 			current:     map[string]any{"Rules": []any{map[string]any{"Name": "a", "Note": "d"}}},
 			desired:     map[string]any{"Rules": []any{map[string]any{"Name": "a", "Note": ""}}},
 			want:        []string{"replace /Rules/0/Note"},
+		},
+		{
+			name:    "a create-only string with no record",
+			schema:  `{"properties": {}, "createOnlyProperties": ["/properties/KmsKeyId"]}`,
+			current: map[string]any{"Name": "d"},
+			desired: map[string]any{"Name": "d", "KmsKeyId": ""},
+		},
+		{
+			name:    "a non-create-only string with no record",
+			schema:  `{"properties": {}, "createOnlyProperties": ["/properties/KmsKeyId"]}`,
+			current: map[string]any{"Name": "d"},
+			desired: map[string]any{"Name": "d", "Description": ""},
+			want:    []string{"add /Description"},
+		},
+		{
+			name:        "the template drops a value next to an empty string",
+			lastApplied: map[string]any{"Config": map[string]any{"Desc": "", "Mode": "a"}},
+			current:     map[string]any{"Config": map[string]any{"Mode": "a"}},
+			desired:     map[string]any{"Config": map[string]any{"Desc": ""}},
+			want:        []string{"remove /Config/Mode"},
+		},
+		{
+			name:        "the template drops a value next to an empty string, two levels down",
+			lastApplied: map[string]any{"Outer": map[string]any{"Config": map[string]any{"Desc": "", "Mode": "a"}}},
+			current:     map[string]any{"Outer": map[string]any{"Config": map[string]any{"Mode": "a"}}},
+			desired:     map[string]any{"Outer": map[string]any{"Config": map[string]any{"Desc": ""}}},
+			want:        []string{"remove /Outer/Config/Mode"},
 		},
 	}
 	for _, tt := range tests {

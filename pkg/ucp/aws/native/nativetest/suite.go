@@ -251,6 +251,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("redeploy with an empty list", func(t *testing.T) { s.emptyValues(t, "array", []any{}) })
 	t.Run("redeploy with an empty string", func(t *testing.T) { s.emptyValues(t, "string", "") })
 	t.Run("change a string to empty and back", s.emptyStringChanges)
+	t.Run("add an empty create-only value", s.addEmptyCreateOnly)
 	t.Run("remove and add tags", s.tagChanges)
 	t.Run("deleted outside Radius", func(t *testing.T) { s.deletedOutsideRadius(t) })
 	t.Run("removed property", func(t *testing.T) { s.removedProperty(t) })
@@ -454,6 +455,49 @@ func (s Suite) emptyStringChanges(t *testing.T) {
 			h.deploy(normalizeValue(s.Properties).(map[string]any))
 			require.Contains(t, h.handler.reset(), "Update", "the string changed from empty, so the deploy sends an update")
 			require.Equal(t, value, h.readAt(path), "AWS has the template's value")
+		})
+	}
+}
+
+// addEmptyCreateOnly deploys Properties without each create-only list or string, then with it set to empty. AWS
+// reports nothing there, and an update can't change a create-only value, so the deploy must only read AWS. A deploy
+// that fails without the value, or a value AWS fills in, is skipped.
+func (s Suite) addEmptyCreateOnly(t *testing.T) {
+	var schema struct {
+		CreateOnly []string `json:"createOnlyProperties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(s.Schema), &schema))
+	empties := map[string]any{}
+	paths := [][]string{}
+	for jsonType, empty := range map[string]any{"array": []any{}, "string": ""} {
+		for _, path := range propertyPaths(t, s.Schema, s.Properties, jsonType) {
+			p := "/properties/" + strings.Join(path, "/")
+			if slices.ContainsFunc(schema.CreateOnly, func(fixed string) bool { return p == fixed || strings.HasPrefix(p, fixed+"/") }) {
+				empties[strings.Join(path, "/")] = empty
+				paths = append(paths, path)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		t.Skip("the type has no create-only list or string")
+	}
+	for _, path := range paths {
+		t.Run(strings.Join(path, "/"), func(t *testing.T) {
+			h := s.newHarness(t)
+			properties := normalizeValue(s.Properties).(map[string]any)
+			removeAt(properties, path)
+			if failure := h.tryDeploy(properties); failure != "" {
+				t.Skipf("the deploy without the value fails: %s", failure)
+			}
+			if value := h.readAt(path); !isEmpty(value) {
+				t.Skipf("AWS reports %v", value)
+			}
+
+			setAt(properties, path, empties[strings.Join(path, "/")])
+			h.handler.reset()
+			resp := h.put(properties)
+			require.Equal(t, http.StatusOK, resp.status, resp.raw)
+			require.Equal(t, []string{"Read"}, h.handler.reset(), "AWS has no value, so the deploy only reads AWS")
 		})
 	}
 }
