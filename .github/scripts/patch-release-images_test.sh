@@ -43,6 +43,7 @@ setup() {
     mkdir -p "${TEST_ROOT}/bin"
     export CALLS="${TEST_ROOT}/calls.log"
     export PUSHED_DIGEST_FILE="${TEST_ROOT}/pushed-digest"
+    export GITHUB_STEP_SUMMARY="${TEST_ROOT}/summary.md"
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
@@ -70,19 +71,25 @@ done
 mkdir -p "${dir}/blobs/sha256"
 echo '{"imageLayoutVersion":"1.0.0"}' > "${dir}/oci-layout"
 platforms="${COPA_PLATFORMS:-linux/amd64 linux/arm64 linux/arm/v7}"
+# Platforms copa leaves unchanged keep their buildx attestation manifest.
 jq -n --arg p "${platforms}" '{schemaVersion: 2,
   mediaType: "application/vnd.oci.image.index.v1+json",
-  manifests: [$p | split(" ")[] | split("/") as $s | {
+  manifests: ([$p | split(" ")[] | split("/") as $s | {
     mediaType: "application/vnd.oci.image.manifest.v1+json",
     digest: "sha256:bbbb", size: 1,
     platform: ({os: $s[0], architecture: $s[1]}
-      + (if $s[2] then {variant: $s[2]} else {} end))}]}' > "${dir}/index.json"
+      + (if $s[2] then {variant: $s[2]} else {} end))}]
+    + [{mediaType: "application/vnd.oci.image.manifest.v1+json",
+      digest: "sha256:dddd", size: 1,
+      annotations: {"vnd.docker.reference.type": "attestation-manifest"},
+      platform: {os: "unknown", architecture: "unknown"}}])}' > "${dir}/index.json"
 EOF
 
     cat > "${TEST_ROOT}/bin/trivy" << 'EOF'
 #!/bin/bash
 set -euo pipefail
 echo "trivy $*" >> "${CALLS}"
+args=" $* "
 input=""
 output=""
 while [[ $# -gt 0 ]]; do
@@ -93,6 +100,10 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 if [[ -n "${output}" ]]; then echo '{}' > "${output}"; exit 0; fi
+if [[ "${args}" == *" library "* ]]; then
+  echo '{"Results":[{"Vulnerabilities":[{"PkgName":"golang.org/x/net","InstalledVersion":"v0.61.0","FixedVersion":"0.62.0","VulnerabilityID":"CVE-0000-0001","Severity":"HIGH"}]}]}'
+  exit 0
+fi
 platform="$(jq -r '.manifests[0].platform
   | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' "${input}/index.json")"
 [[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
@@ -170,7 +181,7 @@ test_patch_rejects_invalid_versions() {
 
 test_patch_pushes_scanned_image_and_records_subject() {
     setup
-    run_patch > /dev/null
+    run_patch --go-patching true > /dev/null
     if grep -q "oras cp" "${CALLS}"; then
         fail_test "patch mode must not push"
     fi
@@ -178,13 +189,13 @@ test_patch_pushes_scanned_image_and_records_subject() {
 
     grep -q "copa COPA_EXPERIMENTAL=1 patch --image ghcr.io/radius-project/dynamic-rp:0.62.0@${SOURCE_DIGEST}" "${CALLS}" ||
         fail_test "copa must patch the release index by digest"
-    grep -q -- "--pkg-types os,library --library-patch-level minor --go-vcs-url https://github.com/radius-project/radius@v0.62.0" "${CALLS}" ||
+    grep -q -- "--pkg-types os,library --library-patch-level minor --toolchain-patch-level patch --go-vcs-url https://github.com/radius-project/radius@v0.62.0" "${CALLS}" ||
         fail_test "Go patching flags missing"
     grep -q -- "--addr buildx://radius-builder" "${CALLS}" || fail_test "builder not passed"
     [[ "$(grep -c -- "--image-src remote --platform" "${CALLS}")" == "3" ]] ||
         fail_test "expected one source report per platform"
-    [[ "$(grep -c -- "--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1" "${CALLS}")" == "3" ]] ||
-        fail_test "expected one gate scan per platform"
+    [[ "$(grep -c -- "--pkg-types os,library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1" "${CALLS}")" == "3" ]] ||
+        fail_test "expected one OS and Go gate scan per platform"
     grep -q "oras cp --from-oci-layout ${TEST_ROOT}/work/oci:0.62.0-patched ghcr.io/radius-project/dynamic-rp:0.62.0-patched" "${CALLS}" ||
         fail_test "patched image must be pushed to the -patched tag"
     if grep -q "oras cp .*dynamic-rp:0.62.0$" "${CALLS}"; then
@@ -197,13 +208,19 @@ test_patch_pushes_scanned_image_and_records_subject() {
         fail_test "unexpected subject: $(cat "${TEST_ROOT}/subjects.txt")"
 }
 
-test_patch_without_go_patching_uses_default_copa() {
+test_patch_defaults_to_os_only() {
     setup
-    run_patch --go-patching false > /dev/null
+    run_patch > /dev/null
     grep -q "copa COPA_EXPERIMENTAL= patch" "${CALLS}" || fail_test "copa must run without experimental mode"
-    if grep -q -- "--pkg-types" "${CALLS}"; then
-        fail_test "Go patching flags must be omitted"
+    if grep "^copa" "${CALLS}" | grep -q -- "--pkg-types"; then
+        fail_test "Go patching flags must be omitted by default"
     fi
+    [[ "$(grep -c -- "--pkg-types os --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1" "${CALLS}")" == "3" ]] ||
+        fail_test "expected one OS-only gate scan per platform"
+    [[ "$(grep -c -- "--pkg-types library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0" "${CALLS}")" == "3" ]] ||
+        fail_test "expected Go findings to be listed without failing"
+    [[ "$(grep -c "golang.org/x/net | v0.61.0 | 0.62.0 | CVE-0000-0001" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+        fail_test "expected unpatched Go findings in the job summary"
 }
 
 test_patch_does_not_push_when_scan_fails() {

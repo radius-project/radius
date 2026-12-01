@@ -48,7 +48,7 @@ IMAGE=""
 TARGETS_FILE=""
 WORK_DIR=""
 BUILDER=""
-GO_PATCHING="true"
+GO_PATCHING="false"
 SUBJECTS_OUTPUT=""
 
 fail() {
@@ -161,8 +161,11 @@ check_layout_platforms() {
     local expected="$2"
     local actual
 
-    actual="$(jq -r '.manifests[].platform
-        | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' \
+    # Platforms copa leaves unchanged keep their buildx attestation manifest,
+    # listed as unknown/unknown.
+    actual="$(jq -r '.manifests[]
+        | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest")
+        | .platform | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' \
         "${layout}/index.json" | sort)"
     if [[ "${actual}" != "$(sort <<< "${expected}")" ]]; then
         fail "patched layout platforms do not match the release:
@@ -173,21 +176,57 @@ ${actual}"
     fi
 }
 
+# Lists fixable HIGH or CRITICAL Go findings that an OS-only run leaves in
+# place, in the log and the job summary, without failing the run.
+report_unpatched_go() {
+    local scan_dir="$1"
+    local platform="$2"
+    local findings
+
+    findings="$(trivy image --quiet --input "${scan_dir}" --pkg-types library \
+        --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format json |
+        jq -r '[.Results[]?.Vulnerabilities[]?
+            | "| \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) | \(.VulnerabilityID) | \(.Severity) |"]
+            | unique | .[]')"
+    [[ -n "${findings}" ]] || return 0
+    echo "Not patched (Go patching is off) in ${IMAGE} ${platform}:"
+    echo "${findings}"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        {
+            echo "### ${IMAGE} ${platform}: Go findings not patched"
+            echo
+            echo "| Package | Installed | Fixed | ID | Severity |"
+            echo "| ------- | --------- | ----- | -- | -------- |"
+            echo "${findings}"
+            echo
+        } >> "${GITHUB_STEP_SUMMARY}"
+    fi
+}
+
+# Fails on fixable HIGH or CRITICAL findings in the package types that were
+# patched. Without Go patching, Go findings are listed but do not fail the run.
 scan_platforms() {
     local layout="$1"
     local platforms="$2"
     local platform
     local scan_dir
+    local gated_types="os"
     local -a failed=()
 
+    if [[ "${GO_PATCHING}" == "true" ]]; then
+        gated_types="os,library"
+    fi
     while IFS= read -r platform; do
         scan_dir="${WORK_DIR}/scan/${platform//\//-}"
         single_platform_layout "${layout}" "${platform}" "${scan_dir}"
-        echo "Scanning ${IMAGE} ${platform} for fixable HIGH and CRITICAL findings"
-        if ! trivy image --quiet --input "${scan_dir}" \
+        echo "Scanning ${IMAGE} ${platform} (${gated_types}) for fixable HIGH and CRITICAL findings"
+        if ! trivy image --quiet --input "${scan_dir}" --pkg-types "${gated_types}" \
             --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
             --format table; then
             failed+=("${platform}")
+        fi
+        if [[ "${GO_PATCHING}" != "true" ]]; then
+            report_unpatched_go "${scan_dir}" "${platform}"
         fi
     done <<< "${platforms}"
     if [[ ${#failed[@]} -gt 0 ]]; then
@@ -270,11 +309,13 @@ patch_image() {
         copa_args+=(--addr "buildx://${BUILDER}")
     fi
     if [[ "${GO_PATCHING}" == "true" ]]; then
-        # Minor upgrades are needed because some Go fixes, such as
-        # golang.org/x/net, ship only in a newer minor version.
+        # Minor module upgrades are needed because some Go fixes, such as
+        # golang.org/x/net, ship only in a newer minor version. The toolchain
+        # stays on the release's Go minor version for standard library fixes.
         copa_args+=(
             --pkg-types "os,library"
             --library-patch-level minor
+            --toolchain-patch-level patch
             --go-vcs-url "https://github.com/radius-project/radius@v${VERSION}"
         )
         COPA_EXPERIMENTAL=1 copa patch "${copa_args[@]}"

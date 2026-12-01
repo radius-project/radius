@@ -36,9 +36,9 @@ on:
         type: string
         default: bicep,applications-rp,dynamic-rp
       go-patching:
-        description: Rebuild Go binaries with fixed Go modules and standard library (copa experimental).
+        description: Experimental. Also rebuild Go binaries with fixed Go modules and the latest Go patch release.
         type: boolean
-        default: true
+        default: false
 
 permissions: {}
 
