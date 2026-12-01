@@ -99,6 +99,10 @@ env:
   BICEP_TYPES_REGISTRY: ghcr.io/radius-project
   # bicep-types ACR url for uploading test Radius Bicep types
   TEST_BICEP_TYPES_REGISTRY: ${{ vars.TEST_BICEP_TYPES_REGISTRY }}
+  # Long-lived storage account for Terraform cloud backend state (#13545). Set both or neither;
+  # without them Test_TerraformCloudBackend_AzureRM creates a per-run account.
+  TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
+  TEST_TERRAFORM_STATE_STORAGE_ACCOUNT: ${{ vars.TEST_TERRAFORM_STATE_STORAGE_ACCOUNT }}
   # Kubernetes client QPS and Burst settings for high-concurrency CI environments
   RADIUS_QPS_AND_BURST: "800"
 
