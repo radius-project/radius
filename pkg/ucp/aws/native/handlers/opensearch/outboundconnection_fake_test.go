@@ -117,7 +117,8 @@ var (
 //   - A new connection is left out of lagReads reads, then stays VALIDATING for connSettleReads reads. A valid
 //     one is then PENDING_ACCEPTANCE until the destination domain's owner accepts or rejects it, even for a domain of
 //     the caller. An accepted one is APPROVED and PROVISIONING before it is ACTIVE.
-//   - A create is a duplicate only when a live connection has the same source domain, alias, and destination domain.
+//   - A create is checked against the connections AWS lists, between the same domains with the same mode, as a live
+//     run showed (see CreateOutboundConnection), so it doesn't see a connection AWS is still making.
 //   - While a domain is processing a change of its own, or a connection is moving on its own, a create from the
 //     domain or a delete of the connection is rejected with connBusyCode.
 //   - A deleted connection is DELETING for connSettleReads reads, then listed as DELETED from then on.
@@ -227,14 +228,6 @@ func connDomainValues(p map[string]any, name string) (owner, region, domain stri
 		region = connRegion
 	}
 	return owner, region, domain
-}
-
-// connKey returns the source domain, alias, and destination domain of a stored connection.
-func connKey(p map[string]any) string {
-	lo, lr, ln := connDomainValues(p, "LocalDomainInfo")
-	ro, rr, rn := connDomainValues(p, "RemoteDomainInfo")
-	alias, _ := p["ConnectionAlias"].(string)
-	return connDomainKey(lo, lr, ln) + "|" + alias + "|" + connDomainKey(ro, rr, rn)
 }
 
 // checkInfo checks a domain's information against AWSDomainInformation's documented constraints.
@@ -352,7 +345,6 @@ func (f *connFake) CreateOutboundConnection(ctx context.Context, in *opensearch.
 	f.nextID++
 	id := fmt.Sprintf("cc-%012d", f.nextID)
 	properties := storedConnection(id, in)
-	key := connKey(properties)
 	lo, lr, ln := connDomainValues(properties, "LocalDomainInfo")
 	if f.processing[connDomainKey(lo, lr, ln)] > 0 {
 		return nil, connFault(connBusyCode, "the domain %q is processing a change", ln)
@@ -360,8 +352,14 @@ func (f *connFake) CreateOutboundConnection(ctx context.Context, in *opensearch.
 	outgoing := 0
 	for _, other := range f.store.List(outboundConnectionType) {
 		p := f.store.Resource(outboundConnectionType, other)
-		if slices.Contains(liveConnectionStatuses, f.statusOf(other)) && connKey(p) == key {
-			return nil, connFault("ResourceAlreadyExistsException", "the connection %q already exists", other)
+		// AWS keeps one connection between two domains in each mode. It answers a create for one it has with that
+		// connection when the alias is the same, in any status, and rejects it otherwise. It doesn't see one it is
+		// still making, so two of the same create sent together make two connections, as a live run showed.
+		if f.visible(other) && connPair(p) == connPair(properties) {
+			if p["ConnectionAlias"] != properties["ConnectionAlias"] {
+				return nil, connFault("ResourceAlreadyExistsException", "Cross cluster search connection between domains with alias %q and mode %q already exist!", p["ConnectionAlias"], p["ConnectionMode"])
+			}
+			return connCreated(f.connection(other)), nil
 		}
 		if olo, olr, oln := connDomainValues(p, "LocalDomainInfo"); connDomainKey(olo, olr, oln) == connDomainKey(lo, lr, ln) {
 			outgoing++
@@ -373,7 +371,11 @@ func (f *connFake) CreateOutboundConnection(ctx context.Context, in *opensearch.
 	f.store.Put(outboundConnectionType, id, properties)
 	f.status[id] = types.OutboundConnectionStatusCodeValidating
 	f.created[id] = f.read
-	c := f.connection(id)
+	return connCreated(f.connection(id)), nil
+}
+
+// connCreated returns the connection as CreateOutboundConnection answers with it.
+func connCreated(c *types.OutboundConnection) *opensearch.CreateOutboundConnectionOutput {
 	return &opensearch.CreateOutboundConnectionOutput{
 		ConnectionId:         c.ConnectionId,
 		ConnectionAlias:      c.ConnectionAlias,
@@ -382,7 +384,28 @@ func (f *connFake) CreateOutboundConnection(ctx context.Context, in *opensearch.
 		ConnectionStatus:     c.ConnectionStatus,
 		LocalDomainInfo:      c.LocalDomainInfo,
 		RemoteDomainInfo:     c.RemoteDomainInfo,
-	}, nil
+	}
+}
+
+// visible reports whether AWS lists the connection, and sees it when it checks a create: it isn't deleted, and isn't
+// one AWS made within the last lagReads reads.
+func (f *connFake) visible(id string) bool {
+	if _, gone := f.deleted[id]; gone {
+		return false
+	}
+	made, ok := f.created[id]
+	return !ok || f.read > made+f.lagReads
+}
+
+// connPair returns the source domain, destination domain, and mode of a stored connection, which AWS keeps unique.
+func connPair(p map[string]any) string {
+	lo, lr, ln := connDomainValues(p, "LocalDomainInfo")
+	ro, rr, rn := connDomainValues(p, "RemoteDomainInfo")
+	mode, _ := p["ConnectionMode"].(string)
+	if mode == "" {
+		mode = string(types.ConnectionModeDirect)
+	}
+	return connDomainKey(lo, lr, ln) + "|" + connDomainKey(ro, rr, rn) + "|" + mode
 }
 
 // connection returns the connection as AWS returns it.
@@ -505,6 +528,10 @@ func (f *connFake) DescribeOutboundConnections(ctx context.Context, in *opensear
 	return out, nil
 }
 
+// connStateRefused is the message AWS answered, with ValidationException, to a delete of a VALIDATING connection in a
+// live run.
+const connStateRefused = "Invalid operation DeleteOutboundConnection. Operation not allowed when the connection state is [VALIDATING, PROVISIONING]"
+
 func (f *connFake) DeleteOutboundConnection(ctx context.Context, in *opensearch.DeleteOutboundConnectionInput, _ ...func(*opensearch.Options)) (*opensearch.DeleteOutboundConnectionOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -520,7 +547,7 @@ func (f *connFake) DeleteOutboundConnection(ctx context.Context, in *opensearch.
 		return nil, connFault("ResourceNotFoundException", "the connection %q doesn't exist", id)
 	}
 	if status := f.statusOf(id); connectionSettling(status) || status == types.OutboundConnectionStatusCodeDeleting {
-		return nil, connFault("UnknownError", "the connection %q is %s", id, status)
+		return nil, connFault("ValidationException", connStateRefused)
 	}
 	if lo, lr, ln := connDomainValues(p, "LocalDomainInfo"); f.processing[connDomainKey(lo, lr, ln)] > 0 {
 		return nil, connFault(connBusyCode, "the domain %q is processing a change", ln)

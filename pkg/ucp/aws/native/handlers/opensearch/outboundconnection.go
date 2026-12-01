@@ -23,11 +23,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -75,21 +77,47 @@ var liveConnectionStatuses = []types.OutboundConnectionStatusCode{
 	types.OutboundConnectionStatusCodeActive,
 }
 
+// findReads and findInterval are how many times, and how far apart, Find lists the connections before it reports
+// none, because AWS may not list a connection it made moments ago. A live run saw one listed within a second.
+const (
+	findReads    = 10
+	findInterval = 2 * time.Second
+)
+
 // OutboundConnection serves AWS::OpenSearchService::OutboundConnection: a cross-cluster connection from a source
 // domain in the caller's account and Region to a destination domain. Its identifier, ConnectionId, is the ID AWS
 // assigns. AWS has no call that changes a connection, so every property is create-only, and UCP rejects a change with
-// 400 before any AWS call. The create takes no idempotency token, so a lost create is found by the source domain, the
-// alias, and the destination domain, and AWS rejects a second connection with the same values, which Find relies on
-// when AWS doesn't list the connection yet.
+// 400 before any AWS call.
+//
+// The create takes no idempotency token, and AWS doesn't reject a create sent again: a live run showed it returns
+// the connection it already has between the same domains with the same alias and mode, rejects one with another alias
+// with ResourceAlreadyExistsException, and makes two connections for two of the same create sent together. So Create
+// fails when AWS lists a connection between the same domains with the same mode, or answers with one it listed, and a
+// lost create is found by the source domain, the alias, and the destination domain, with Find never sending a create.
 type OutboundConnection struct {
 	api      ConnectionAPI
 	accounts ConnectionAccountAPI
+
+	// pause waits d, or until ctx ends, between Find's reads. Tests replace it.
+	pause func(ctx context.Context, d time.Duration) error
 }
 
 // NewOutboundConnection returns the handler for OpenSearch Service outbound connections. accounts gives the current
-// account, for a connection whose source domain's owner AWS leaves out.
+// account, for a template that leaves out the source domain's owner.
 func NewOutboundConnection(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
-	return &OutboundConnection{api: api, accounts: accounts}
+	return &OutboundConnection{api: api, accounts: accounts, pause: sleep}
+}
+
+// sleep waits d, or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // TypeName returns AWS::OpenSearchService::OutboundConnection.
@@ -338,15 +366,6 @@ func (h *OutboundConnection) Read(ctx context.Context, region string, identifier
 	return connectionProperties(c)
 }
 
-// connectionDomainOf returns the domain of a LocalDomainInfo or RemoteDomainInfo AWS returns, with "" for values it leaves out.
-func connectionDomainOf(c *types.DomainInformationContainer) connectionDomain {
-	if c == nil || c.AWSDomainInformation == nil {
-		return connectionDomain{}
-	}
-	i := c.AWSDomainInformation
-	return connectionDomain{name: aws.ToString(i.DomainName), owner: aws.ToString(i.OwnerId), region: aws.ToString(i.Region)}
-}
-
 // matchResult is whether a connection AWS lists is the one a template's create would make.
 type matchResult int
 
@@ -394,8 +413,9 @@ func matchDomain(got *types.DomainInformationContainer, want connectionDomain) m
 }
 
 // resolved returns the template with the values it leaves out set to what CreateOutboundConnection uses for them: the
-// source domain is in account, the caller's, and region, the request's, and the destination domain is in the source
-// domain's Region. The destination's owner is required.
+// source domain is in account, the caller's, and region, the request's; the destination domain is in the source
+// domain's Region; the mode is DIRECT; and SkipUnavailable is ENABLED, as a live run showed. The destination's owner
+// is required.
 func (t connectionTemplate) resolved(account string, region string) connectionTemplate {
 	if t.local.owner == "" {
 		t.local.owner = account
@@ -406,18 +426,32 @@ func (t connectionTemplate) resolved(account string, region string) connectionTe
 	if t.remote.region == "" {
 		t.remote.region = t.local.region
 	}
+	if t.mode == "" {
+		t.mode = types.ConnectionModeDirect
+	}
+	if t.skipUnavailable == "" {
+		t.skipUnavailable = types.SkipUnavailableStatusEnabled
+	}
 	return t
 }
 
-// match compares AWS's connection c with the resolved template t: the source domain, alias, and destination domain.
-// The other values are compared by sameSettings.
+// match compares AWS's connection c with the resolved template t by what names the template's connection: the source
+// domain, alias, and destination domain. The other values are compared by sameSettings.
 func (t connectionTemplate) match(c *types.OutboundConnection) matchResult {
 	return combine(matchValue(c.ConnectionAlias, t.alias), matchDomain(c.LocalDomainInfo, t.local), matchDomain(c.RemoteDomainInfo, t.remote))
 }
 
-// sameSettings returns an error when the connection may have another value than one the template sets, so a create
-// never takes another connection as the template's: a rejected client failure when AWS returns another value, and an
-// unresolved failure when AWS leaves one out.
+// occupies compares AWS's connection c with the resolved template t by what AWS keeps unique, as a live run showed:
+// the source domain, the destination domain, and the mode. AWS doesn't make a second connection with these values,
+// whatever its alias.
+func (t connectionTemplate) occupies(c *types.OutboundConnection) matchResult {
+	mode := string(c.ConnectionMode)
+	return combine(matchDomain(c.LocalDomainInfo, t.local), matchDomain(c.RemoteDomainInfo, t.remote), matchValue(&mode, string(t.mode)))
+}
+
+// sameSettings returns an error when the connection may have another value than the resolved template t, so a
+// search never takes another connection as the template's: a rejected client failure when AWS returns another value,
+// and an unresolved failure when AWS leaves one out.
 func (t connectionTemplate) sameSettings(c *types.OutboundConnection) error {
 	var props types.ConnectionProperties
 	if c.ConnectionProperties != nil {
@@ -430,7 +464,6 @@ func (t connectionTemplate) sameSettings(c *types.OutboundConnection) error {
 	different, omitted := []string{}, []string{}
 	compare := func(name string, want string, got string) {
 		switch {
-		case want == "":
 		case got == "":
 			omitted = append(omitted, name)
 		case got != want:
@@ -451,24 +484,29 @@ func (t connectionTemplate) sameSettings(c *types.OutboundConnection) error {
 		}
 	}
 	if len(omitted) > 0 {
-		return t.unresolved([]types.OutboundConnection{*c}, strings.Join(omitted, ", "), native.OutcomeUnknown)
+		return t.unresolved([]types.OutboundConnection{*c}, strings.Join(omitted, ", "))
 	}
 	return nil
 }
 
 // unresolved returns the failure of a search that can't tell whether the connections are the template's, because AWS
 // leaves out what, so Radius changed nothing and keeps the resource's record.
-func (t connectionTemplate) unresolved(connections []types.OutboundConnection, what string, outcome native.Outcome) error {
+func (t connectionTemplate) unresolved(connections []types.OutboundConnection, what string) error {
+	return &native.Failure{
+		Message: fmt.Sprintf("%s: AWS lists the outbound connection %s without %s, so Radius can't tell whether it is the connection named %q from the domain %q to the domain %q "+
+			"that this resource created. Radius changed nothing and kept the resource. If that connection isn't this resource's, delete it in AWS, then deploy or delete again",
+			outboundConnectionType, connectionIDs(connections), what, t.alias, t.local.name, t.remote.name),
+		Outcome: native.OutcomeUnknown,
+	}
+}
+
+// connectionIDs returns the IDs of the connections, quoted and joined with commas.
+func connectionIDs(connections []types.OutboundConnection) string {
 	ids := []string{}
 	for _, c := range connections {
 		ids = append(ids, fmt.Sprintf("%q", aws.ToString(c.ConnectionId)))
 	}
-	return &native.Failure{
-		Message: fmt.Sprintf("%s: AWS lists the outbound connection %s without %s, so Radius can't tell whether it is the connection named %q from the domain %q to the domain %q "+
-			"that this resource created. Radius changed nothing and kept the resource. If that connection isn't this resource's, delete it in AWS, then deploy or delete again",
-			outboundConnectionType, strings.Join(ids, ", "), what, t.alias, t.local.name, t.remote.name),
-		Outcome: outcome,
-	}
+	return strings.Join(ids, ", ")
 }
 
 // failedConnectionStatuses lists the statuses of a connection that failed, which AWS keeps listing.
@@ -478,24 +516,33 @@ var failedConnectionStatuses = []types.OutboundConnectionStatusCode{
 	types.OutboundConnectionStatusCodeRejected,
 }
 
-// connectionSearch is what a search of the source domain's connections found.
+// connectionSearch is what a list of the account's connections found for a template.
 type connectionSearch struct {
-	// live and failed are the connections that match the template, by status. others are the connections of the
-	// source domain that hold the alias in any other way, such as to another destination domain, or while AWS is
-	// deleting them. unknown are the connections that may match, because AWS leaves out a value the match needs.
-	live, failed, others, unknown []types.OutboundConnection
+	// want is the template, resolved.
+	want connectionTemplate
+
+	// found are the connections that match the template, live or failed. unknown are the connections that may
+	// match, because AWS leaves out a value the match needs, or their status.
+	found, unknown []types.OutboundConnection
+
+	// held are the connections AWS lists between the same domains with the same mode, whatever their alias or
+	// status, except DELETED, and connections that may be, because AWS leaves out a value the comparison needs.
+	held []types.OutboundConnection
+
+	// listed holds the ID of every connection AWS lists.
+	listed map[string]bool
 }
 
-// search returns the source domain's connections that hold the template's alias, or may, except those AWS deleted.
-// It asks STS for the caller's account only when the template leaves out the source domain's owner and AWS lists a
-// connection.
+// search lists the account's connections and compares each with the template. It asks STS for the caller's account
+// only when the template leaves out the source domain's owner and AWS lists a connection.
 func (h *OutboundConnection) search(ctx context.Context, region string, t connectionTemplate) (connectionSearch, error) {
 	all, err := h.connections(ctx, region)
-	if err != nil || len(all) == 0 {
+	if err != nil {
 		return connectionSearch{}, err
 	}
+	s := connectionSearch{listed: map[string]bool{}}
 	account := ""
-	if t.local.owner == "" {
+	if t.local.owner == "" && len(all) > 0 {
 		out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, connSTSInRegion(region))
 		if err != nil {
 			return connectionSearch{}, err
@@ -504,68 +551,62 @@ func (h *OutboundConnection) search(ctx context.Context, region string, t connec
 			return connectionSearch{}, fmt.Errorf("STS returned no account ID for the AWS credentials, so Radius can't tell which account owns the OpenSearch Service domain %q", t.local.name)
 		}
 	}
-	want := t.resolved(account, region)
-	var s connectionSearch
+	s.want = t.resolved(account, region)
 	for _, c := range all {
+		s.listed[aws.ToString(c.ConnectionId)] = true
 		status := connectionStatusOf(&c)
 		if status == types.OutboundConnectionStatusCodeDeleted {
 			continue
 		}
-		switch r := want.match(&c); {
+		if s.want.occupies(&c) != notMatch {
+			s.held = append(s.held, c)
+		}
+		switch r := s.want.match(&c); {
 		case r == mayMatch, r == isMatch && status == "":
 			s.unknown = append(s.unknown, c)
-		case r == isMatch && slices.Contains(liveConnectionStatuses, status):
-			s.live = append(s.live, c)
-		case r == isMatch && slices.Contains(failedConnectionStatuses, status):
-			s.failed = append(s.failed, c)
-		case aws.ToString(c.ConnectionAlias) == t.alias && connectionDomainOf(c.LocalDomainInfo).name == t.local.name:
-			s.others = append(s.others, c)
+		case r == isMatch && (slices.Contains(liveConnectionStatuses, status) || slices.Contains(failedConnectionStatuses, status)):
+			s.found = append(s.found, c)
 		}
 	}
 	return s, nil
 }
 
-// pick returns the ID of the only connection the search found that matches the template, live or failed, or "" when
-// there is none. It fails when AWS lists a connection that may match, because it leaves out a value the match needs.
-func (t connectionTemplate) pick(s connectionSearch) (string, error) {
-	if len(s.unknown) > 0 {
-		return "", t.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status", native.OutcomeUnknown)
-	}
-	return t.one(slices.Concat(s.live, s.failed))
-}
-
 // Find returns the ID of the connection from the template's source domain with its alias to its destination domain,
-// live or failed. AWS keeps a connection that failed, so a delete after a lost create removes it. It fails when more
-// than one matches, because any of them could be the lost create's, or the one that matches has another value the
-// template sets.
+// live or failed, or "" when AWS lists none. AWS keeps a connection that failed, so a delete after a lost create
+// removes it. It fails when more than one matches, because any of them could be the lost create's, when the one that
+// matches has another value than the template's, and when AWS lists a connection without a value the match needs.
 //
-// AWS may not list a connection it made moments ago, and a DELETE that took "" as no connection would drop the
-// record and leave it in AWS. So when AWS lists none, Find sends the create, as a create sent again would be for a
-// type that takes a token. AWS makes the connection when it has none, and Find returns it, so a delete removes it.
-// Otherwise AWS rejects it as a duplicate, and Find fails with a conflict until AWS lists the connection.
+// AWS may not list a connection it made moments ago, and a DELETE that took "" as no connection would drop the record
+// and leave the connection in AWS, so Find lists the connections findReads times, findInterval apart, before it
+// reports none. It never sends a create.
 func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	t, err := parseConnectionRequest(request.Properties, request.Region)
 	if err != nil {
 		return "", err
 	}
-	s, err := h.search(ctx, request.Region, t)
-	if err != nil {
-		return "", err
+	for read := range findReads {
+		if read > 0 {
+			if err := h.pause(ctx, findInterval); err != nil {
+				return "", err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		s, err := h.search(ctx, request.Region, t)
+		if err != nil {
+			return "", err
+		}
+		// The source domain's owner, once STS gave it, so the next reads don't ask again.
+		t.local.owner = s.want.local.owner
+		if len(s.unknown) > 0 {
+			return "", s.want.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status")
+		}
+		if len(s.found) > 0 {
+			return s.want.one(s.found)
+		}
 	}
-	if id, err := t.pick(s); id != "" || err != nil {
-		return id, err
-	}
-	id, sendErr := h.send(ctx, request.Region, t)
-	if !awsapi.HasCode(sendErr, "ResourceAlreadyExistsException") {
-		return id, sendErr
-	}
-	if s, err = h.search(ctx, request.Region, t); err != nil {
-		return "", err
-	}
-	if len(s.unknown)+len(s.live)+len(s.failed) > 0 {
-		return t.pick(s)
-	}
-	return "", t.duplicate(s, sendErr)
+	return "", nil
 }
 
 // one returns the ID of the only connection in found, or "" when found is empty. It returns no ID with an error,
@@ -597,28 +638,57 @@ func connectionBusy(what string, cause error) error {
 	return &native.Failure{Message: message, ClientError: true, Conflict: true, Outcome: native.OutcomeRejected}
 }
 
-// Create creates the connection. AWS rejects a second connection from the source domain with the same alias, such as
-// one a lost create made, with ResourceAlreadyExistsException. Create then reports what AWS has, and never returns
-// that connection, because UCP takes a created identifier as the record's without checking that no other alias
-// manages it. After a lost create, the next deploy finds it with Find, which UCP checks.
+// Create creates the connection. AWS doesn't make a second connection between the same domains with the same mode:
+// it returns the one it has, or rejects the create. So Create lists the connections first and sends nothing when AWS
+// lists one between the same domains with the same mode, or may, and fails when AWS answers with a connection it had
+// already listed. UCP then answers 409 and changes nothing: if an earlier attempt of this create made the connection,
+// the next deploy finds it with Find, whose answer UCP checks no other resource manages.
 func (h *OutboundConnection) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	t, err := parseConnectionRequest(request.Properties, request.Region)
 	if err != nil {
 		return "", err
 	}
+	s, err := h.search(ctx, request.Region, t)
+	if err != nil {
+		return "", beforeChange(err)
+	}
+	if len(s.held) > 0 {
+		return "", s.want.held(s.held, nil)
+	}
 	id, err := h.send(ctx, request.Region, t)
-	if !awsapi.HasCode(err, "ResourceAlreadyExistsException") {
-		return id, err
+	switch {
+	case awsapi.HasCode(err, "ResourceAlreadyExistsException"):
+		after, searchErr := h.search(ctx, request.Region, t)
+		if searchErr != nil {
+			return "", beforeChange(searchErr)
+		}
+		return "", after.want.held(after.held, err)
+	case err != nil:
+		return "", err
+	case s.listed[id]:
+		return "", s.want.held([]types.OutboundConnection{{ConnectionId: aws.String(id)}}, nil)
 	}
-	s, searchErr := h.search(ctx, request.Region, t)
-	if searchErr != nil {
-		return "", beforeChange(searchErr)
-	}
-	return "", t.duplicate(s, err)
+	return id, nil
 }
 
-// send sends the create of the connection and returns its ID. It returns AWS's ResourceAlreadyExistsException as it
-// is, for the caller to handle.
+// held returns the conflict of a create AWS didn't make, or that Radius didn't send, because AWS has, or may have,
+// the connections between the template's domains with its mode. cause is AWS's error, or nil. AWS changed nothing.
+func (t connectionTemplate) held(connections []types.OutboundConnection, cause error) error {
+	what := "the connection " + connectionIDs(connections)
+	if len(connections) == 0 {
+		what = "a connection it doesn't list yet"
+	}
+	message := fmt.Sprintf("%s: AWS already has %s from the domain %q to the domain %q with the mode %s, or may, and keeps one connection between two domains in each mode. "+
+		"Radius created nothing. If an earlier deploy of this resource made it, deploy again to take it. Otherwise another resource manages it, or it was made outside Radius: "+
+		"delete it, or connect other domains",
+		outboundConnectionType, what, t.local.name, t.remote.name, t.mode)
+	if cause != nil {
+		message += ": " + cause.Error()
+	}
+	return &native.Failure{Message: message, ClientError: true, Conflict: true, Outcome: native.OutcomeRejected}
+}
+
+// send sends the create of the connection and returns its ID.
 func (h *OutboundConnection) send(ctx context.Context, region string, t connectionTemplate) (string, error) {
 	input := &opensearch.CreateOutboundConnectionInput{
 		ConnectionAlias:  aws.String(t.alias),
@@ -636,7 +706,7 @@ func (h *OutboundConnection) send(ctx context.Context, region string, t connecti
 		}
 	}
 	// The call takes no token, so the SDK must not send it again on its own: after a response lost on the way back,
-	// a retry would get ResourceAlreadyExistsException, which reads as a create AWS rejected.
+	// a retry would get the connection the first call made, which Create would take as one AWS already had.
 	out, err := h.api.CreateOutboundConnection(ctx, input, inRegion(region), func(o *opensearch.Options) { o.RetryMaxAttempts = 1 })
 	switch {
 	case awsapi.HasCode(err, "ResourceAlreadyExistsException"):
@@ -650,44 +720,6 @@ func (h *OutboundConnection) send(ctx context.Context, region string, t connecti
 		return "", fmt.Errorf("AWS created an OpenSearch Service outbound connection from %q but returned no ID", t.local.name)
 	}
 	return aws.ToString(out.ConnectionId), nil
-}
-
-// duplicate returns the error of a create AWS rejected with cause, because the source domain already has a
-// connection with the alias, given what a search found after it. AWS changed nothing, so every error is rejected. A
-// live connection that matches the template is a conflict: an earlier attempt of this create may have made it, and
-// the next deploy finds it.
-func (t connectionTemplate) duplicate(s connectionSearch, cause error) error {
-	if len(s.unknown) > 0 {
-		return t.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status", native.OutcomeRejected)
-	}
-	if len(s.live) > 0 {
-		id, err := t.one(slices.Concat(s.live, s.failed))
-		if err != nil {
-			return beforeChange(err)
-		}
-		return &native.Failure{
-			Message: fmt.Sprintf("%s: AWS already has the connection %q named %q from the domain %q to the domain %q. If an earlier deploy of this resource made it, "+
-				"deploy again to take it. Otherwise another resource manages it, or it was made outside Radius: use another ConnectionAlias, or delete that connection first",
-				outboundConnectionType, id, t.alias, t.local.name, t.remote.name),
-			ClientError: true,
-			Conflict:    true,
-			Outcome:     native.OutcomeRejected,
-		}
-	}
-	if held := slices.Concat(s.failed, s.others); len(held) > 0 {
-		names := []string{}
-		for _, c := range held {
-			names = append(names, fmt.Sprintf("%s (%s, to %q)", aws.ToString(c.ConnectionId), connectionStatusOf(&c), connectionDomainOf(c.RemoteDomainInfo).name))
-		}
-		return &native.Failure{
-			Message: fmt.Sprintf("%s: the source domain %q already has a connection named %q that AWS doesn't let this create reuse: %s. Use another ConnectionAlias, or delete that connection first: %s",
-				outboundConnectionType, t.local.name, t.alias, strings.Join(names, ", "), cause.Error()),
-			ClientError: true,
-			Outcome:     native.OutcomeRejected,
-		}
-	}
-	// AWS may not list a connection it made moments ago, such as one a lost create made.
-	return connectionBusy(fmt.Sprintf("the connection named %q from the domain %q, which AWS reports exists but doesn't list yet", t.alias, t.local.name), cause)
 }
 
 // sdk returns the domain as the AWS SDK takes it.
@@ -734,12 +766,20 @@ func (h *OutboundConnection) Delete(ctx context.Context, region string, identifi
 		return connectionBusy(fmt.Sprintf("the outbound connection %q (%s)", identifier, status), nil)
 	}
 	_, err = h.api.DeleteOutboundConnection(ctx, &opensearch.DeleteOutboundConnectionInput{ConnectionId: aws.String(identifier)}, inRegion(region))
-	// AWS is known to answer UnknownError for a connection it is still validating or provisioning, which it may have
-	// moved to since the read.
-	if awsapi.HasCode(err, "ConflictException", "UnknownError") {
+	// The connection may have moved to a status AWS can't delete it in since the read. A live run got
+	// ValidationException for a VALIDATING connection, and another AWS client says UnknownError.
+	if awsapi.HasCode(err, "ConflictException", "UnknownError") || connectionStateRefused(err) {
 		return connectionBusy(fmt.Sprintf("the outbound connection %q or its domain", identifier), err)
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "ResourceNotFoundException"))
+}
+
+// connectionStateRefused reports whether err is AWS's answer to a delete of a connection in a status it can't delete
+// it in, such as VALIDATING: a ValidationException that names the connection state.
+func connectionStateRefused(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "ValidationException" &&
+		strings.Contains(apiErr.ErrorMessage(), "Operation not allowed when the connection state is")
 }
 
 // List returns every connection in the region except those AWS is deleting or deleted.

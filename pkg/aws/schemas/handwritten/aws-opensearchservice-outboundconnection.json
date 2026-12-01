@@ -1,6 +1,6 @@
 {
   "typeName": "AWS::OpenSearchService::OutboundConnection",
-  "description": "A cross-cluster connection from a source OpenSearch Service domain in this account and Region to a destination domain, made with CreateOutboundConnection. AWS has no call that changes a connection, so every property is create-only. The create is done once AWS has validated the connection: a connection to a domain of another owner then waits for that owner to accept it, which Radius doesn't wait for. ConnectionStatus shows where it is. The alias must be unique on the source domain, because queries name the destination domain by it, as alias:index. A delete of a resource whose create may have reached AWS, but that AWS doesn't list, sends the create again so it can delete what AWS has, so delete needs es:CreateOutboundConnection. When AWS leaves out a value a search needs, such as a domain's owner, Radius can't tell whether a connection is the template's, so it changes nothing and keeps the resource. ConnectionProperties.Endpoint is write-only, because AWS may leave it out or return it in its own form.",
+  "description": "A cross-cluster connection from a source OpenSearch Service domain in this account and Region to a destination domain, made with CreateOutboundConnection. AWS has no call that changes a connection, so every property is create-only. The create is done once AWS has validated the connection: a connection to a domain of another owner then waits for that owner to accept it, which Radius doesn't wait for. ConnectionStatus shows where it is. AWS keeps one connection between two domains in each mode, whatever its alias, so a create fails with 409 and sends nothing when AWS lists one, in any status but DELETED. A delete of a resource whose create may have reached AWS lists the connections for about 20 seconds before it takes the resource as gone, and never sends a create. When AWS leaves out a value a search needs, such as a domain's owner, Radius can't tell whether a connection is the template's, so it changes nothing and keeps the resource. ConnectionProperties.Endpoint is write-only, because AWS may leave it out or return it in its own form.",
   "definitions": {
     "AWSDomainInformation": {
       "type": "object",
@@ -201,7 +201,6 @@
     "delete": {
       "permissions": [
         "es:DeleteOutboundConnection",
-        "es:CreateOutboundConnection",
         "es:DescribeOutboundConnections",
         "sts:GetCallerIdentity"
       ]

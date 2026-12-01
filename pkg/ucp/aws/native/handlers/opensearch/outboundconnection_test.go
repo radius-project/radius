@@ -24,6 +24,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -156,6 +157,12 @@ func connDescribe(ctx context.Context, f *connFake, id string) (*types.OutboundC
 	}
 }
 
+// connList lists the connections once, as a read that moves AWS on.
+func connList(ctx context.Context, f *connFake) error {
+	_, err := connDescribe(ctx, f, "")
+	return err
+}
+
 func connDelete(id string) connCall {
 	return func(ctx context.Context, f *connFake) error {
 		_, err := f.DeleteOutboundConnection(ctx, &opensearch.DeleteOutboundConnectionInput{ConnectionId: aws.String(id)})
@@ -254,7 +261,7 @@ var connAPI = map[string]nativetest.Call{
 					f := newConnFake(store)
 					for i := range connMaxOutgoing + 1 {
 						if _, err := f.CreateOutboundConnection(ctx, connCreateInput(func(in *opensearch.CreateOutboundConnectionInput) {
-							in.ConnectionAlias = aws.String(fmt.Sprintf("archive%d", i))
+							in.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String(fmt.Sprintf("remote%d", i))
 						})); err != nil {
 							return err
 						}
@@ -264,9 +271,53 @@ var connAPI = map[string]nativetest.Call{
 				Code: "LimitExceededException",
 			},
 			{
-				Rule:  "AWS rejects a connection that already exists",
-				Break: connAgainst(connCreate(), connCreate()),
-				Code:  "ResourceAlreadyExistsException",
+				Rule: "AWS rejects a connection with another alias between the same domains with the same mode, as a live run showed",
+				Break: connAgainst(connCreate(), connList, connList, connCreate(func(in *opensearch.CreateOutboundConnectionInput) {
+					in.ConnectionAlias = aws.String("archive2")
+				})),
+				Code: "ResourceAlreadyExistsException",
+			},
+			{
+				Rule: "AWS answers a create it already made, with the same alias, with that connection, in any status but DELETED, as most live runs showed",
+				Check: connAgainst(connCreate(), connList, connList, func(ctx context.Context, f *connFake) error {
+					for _, status := range []types.OutboundConnectionStatusCode{types.OutboundConnectionStatusCodePendingAcceptance, types.OutboundConnectionStatusCodeRejected} {
+						f.status[connFirstID] = status
+						out, err := f.CreateOutboundConnection(ctx, connCreateInput(func(in *opensearch.CreateOutboundConnectionInput) {
+							in.ConnectionMode = types.ConnectionModeDirect
+						}))
+						if err != nil || aws.ToString(out.ConnectionId) != connFirstID {
+							return fmt.Errorf("%s: got %v, %v", status, out, err)
+						}
+					}
+					return nil
+				}),
+			},
+			{
+				Rule: "AWS makes a second connection for the same create while it is still making the first, as a live run showed",
+				Check: connAgainst(func(ctx context.Context, f *connFake) error {
+					first, err := f.CreateOutboundConnection(ctx, connCreateInput())
+					if err != nil {
+						return err
+					}
+					second, err := f.CreateOutboundConnection(ctx, connCreateInput())
+					if err != nil || aws.ToString(second.ConnectionId) == aws.ToString(first.ConnectionId) {
+						return fmt.Errorf("got %v, %v", second, err)
+					}
+					return nil
+				}),
+			},
+			{
+				Rule: "After a connection is DELETED, the same create makes a new one, as a live run showed",
+				Check: connAgainst(connCreate(), connList, connList, func(ctx context.Context, f *connFake) error {
+					f.status[connFirstID] = types.OutboundConnectionStatusCodePendingAcceptance
+					return nil
+				}, connDelete(connFirstID), connList, connList, connList, func(ctx context.Context, f *connFake) error {
+					out, err := f.CreateOutboundConnection(ctx, connCreateInput())
+					if err != nil || aws.ToString(out.ConnectionId) == connFirstID {
+						return fmt.Errorf("got %v, %v", out, err)
+					}
+					return nil
+				}),
 			},
 			{
 				Rule: "A new connection is VALIDATING, then PENDING_ACCEPTANCE until the destination domain's owner accepts it, then ACTIVE",
@@ -331,12 +382,14 @@ var connAPI = map[string]nativetest.Call{
 				),
 			},
 		},
-		Unclear: "The page lists ResourceAlreadyExistsException but not which values make a duplicate, and the docs don't say whether a " +
-			"DELETED, REJECTED, or VALIDATION_FAILED connection keeps its alias. The fake rejects a duplicate only when a live " +
-			"connection has the same source domain, alias, and destination domain. The docs don't say what OwnerId and Region " +
-			"default to; the fake uses the caller's account and Region. They don't say whether AWS lists a new connection at once, " +
-			"or takes the call while the source domain is processing a change; the fake leaves a new connection out of the first " +
-			"read, and rejects the call then with ConflictException." + connConstraintNote,
+		Unclear: "The page lists ResourceAlreadyExistsException but not which values make a duplicate. A live run in one account " +
+			"showed the key is the source domain, the destination domain, and the mode, and the fake follows it: a create with " +
+			"another alias got the exception every time, also while the other connection was DELETING. The same create sent " +
+			"again mostly got the connection AWS had, as the fake answers, but twice made a second one, once 10 seconds after " +
+			"the first; the handler never sends a create while AWS lists one between the domains. The runs didn't " +
+			"cover a connection to another account, a VPC_ENDPOINT connection, a VALIDATION_FAILED one, or how long AWS " +
+			"takes to see a connection it is making; the fake sees one once it lists it. The docs don't say whether AWS takes the " +
+			"call while the source domain is processing a change; the fake rejects it then with ConflictException." + connConstraintNote,
 	},
 	"DescribeOutboundConnections": {
 		Doc: connAPIReference + "API_DescribeOutboundConnections.html",
@@ -396,10 +449,10 @@ var connAPI = map[string]nativetest.Call{
 				Code:  connValidationCode,
 			},
 			{
-				Rule:  "AWS answers UnknownError to a delete of a connection it is still validating or provisioning",
+				Rule:  "AWS answers ValidationException to a delete of a connection it is still validating, as a live run showed",
 				Doc:   connGuide,
 				Break: connAgainst(connCreate(), connDelete(connFirstID)),
-				Code:  "UnknownError",
+				Code:  "ValidationException",
 			},
 			{
 				Rule:  "AWS rejects a delete of a connection that doesn't exist with ResourceNotFoundException",
@@ -407,8 +460,9 @@ var connAPI = map[string]nativetest.Call{
 				Code:  "ResourceNotFoundException",
 			},
 		},
-		Unclear: "The docs don't say what AWS answers to a delete of a connection it is still validating or provisioning; " +
-			"another AWS client says UnknownError, which the fake returns, also for rejecting and deleting. They don't say " +
+		Unclear: "The docs don't say what AWS answers to a delete of a connection it is still validating or provisioning. " +
+			"A live run got ValidationException for a VALIDATING one, naming VALIDATING and PROVISIONING, and another AWS client " +
+			"says UnknownError; the fake answers the first, also for approved, rejecting, and deleting ones. They don't say " +
 			"whether AWS deletes one whose source domain is processing a change; the fake rejects the call then with ConflictException. " +
 			"They don't say what a delete of a DELETED connection does; the fake answers ResourceNotFoundException." + connConstraintNote,
 	},
@@ -452,7 +506,7 @@ func connSuite(t *testing.T) nativetest.Suite {
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			f := newConnFake(store)
-			return NewOutboundConnection(f, f)
+			return newConnTestHandler(f, f)
 		},
 		IdentifierProperty: "ConnectionId",
 		WriteOnly:          []string{"ConnectionProperties/Endpoint"},
@@ -489,7 +543,7 @@ func Test_Suite_OutboundConnection(t *testing.T) {
 // newConnHandler returns a handler and its fake, backed by a new store.
 func newConnHandler() (*OutboundConnection, *connFake) {
 	f := newConnFake(awsfake.NewCloudControl())
-	return NewOutboundConnection(f, f), f
+	return newConnTestHandler(f, f), f
 }
 
 func connRequest(properties map[string]any) native.CreateRequest {
@@ -632,83 +686,98 @@ func requireConnDeleted(t *testing.T, h *OutboundConnection, id string) {
 	require.ErrorIs(t, err, native.ErrNotFound, "a deleted connection is gone, not lagging")
 }
 
-// Test_OutboundConnection_ResendFindsLostCreate loses a create's response while AWS doesn't list the connection yet.
-// Create sent again gets AWS's duplicate rejection and returns a conflict, never the connection, because UCP doesn't
-// check who manages an identifier Create returns. Find, which UCP checks, also gets the duplicate rejection, so it
-// fails with a conflict instead of reporting no connection, and finds the connection once AWS lists it.
-func Test_OutboundConnection_ResendFindsLostCreate(t *testing.T) {
+// Test_OutboundConnection_FindWaitsForLostCreate loses a create's response while AWS doesn't list the connection yet.
+// Find sends nothing, and lists the connections again until AWS lists it. Create then sends nothing either, and fails
+// with a conflict naming it, because UCP doesn't check who manages an identifier Create returns.
+func Test_OutboundConnection_FindWaitsForLostCreate(t *testing.T) {
 	for name, properties := range map[string]map[string]any{
 		"same template": connTemplate(nil),
 		"defaults set": connTemplate(map[string]any{
-			"LocalDomainInfo":  connDomainProperty("logs", connAccount, connRegion),
-			"RemoteDomainInfo": connDomainProperty("archive", connAccount, connRegion),
+			"LocalDomainInfo":      connDomainProperty("logs", connAccount, connRegion),
+			"RemoteDomainInfo":     connDomainProperty("archive", connAccount, connRegion),
+			"ConnectionMode":       "DIRECT",
+			"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, f := newConnHandler()
-			// Create's search, then Find's two searches, don't see the connection, and the next read does.
-			f.lagReads = 3
+			pauses := connCountPauses(h)
+			f.lagReads = 4
 			_, err := f.CreateOutboundConnection(t.Context(), connCreateInput())
 			require.NoError(t, err)
 			request := connRequest(properties)
 
-			id, err := h.Create(t.Context(), request)
-			requireConnConflict(t, err, "doesn't list yet")
-			require.Empty(t, id)
-
 			found, err := h.Find(t.Context(), request)
-			requireConnConflict(t, err, "doesn't list yet")
-			require.Empty(t, found, "a DELETE must not take this as no connection")
-			require.Equal(t, 3, f.calls["CreateOutboundConnection"])
-			require.Len(t, f.store.List(outboundConnectionType), 1)
-
-			found, err = h.Find(t.Context(), request)
 			require.NoError(t, err)
 			require.Equal(t, connFirstID, found)
-			require.Equal(t, 3, f.calls["CreateOutboundConnection"], "Find sends nothing once AWS lists the connection")
+			require.Equal(t, 1, f.calls["CreateOutboundConnection"], "Find sends no create")
+			require.Equal(t, 5, f.calls["DescribeOutboundConnections"])
+			require.Equal(t, []time.Duration{findInterval, findInterval, findInterval, findInterval}, *pauses)
 
-			id, err = h.Create(t.Context(), request)
+			id, err := h.Create(t.Context(), request)
 			requireConnConflict(t, err, "deploy again to take it")
 			require.Contains(t, err.Error(), connFirstID)
 			require.Empty(t, id)
+			require.Equal(t, 1, f.calls["CreateOutboundConnection"], "Create sends nothing once AWS lists the connection")
 		})
 	}
 }
 
-// Test_OutboundConnection_FindSendsCreate checks that Find, when AWS lists no connection, sends the create, and
-// returns the connection AWS makes, so a delete of a record whose create never reached AWS removes what it makes.
-func Test_OutboundConnection_FindSendsCreate(t *testing.T) {
+// Test_OutboundConnection_FindSendsNothing checks that Find, when AWS lists no connection, never sends a create, and
+// lists the connections findReads times, findInterval apart, before it reports none. It stops when the context ends.
+func Test_OutboundConnection_FindSendsNothing(t *testing.T) {
 	h, f := newConnHandler()
+	pauses := connCountPauses(h)
 	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
 	require.NoError(t, err)
-	require.Equal(t, connFirstID, found)
-	require.Equal(t, 1, f.calls["CreateOutboundConnection"])
+	require.Empty(t, found)
+	require.Zero(t, f.calls["CreateOutboundConnection"])
+	require.Equal(t, findReads, f.calls["DescribeOutboundConnections"])
+	require.Len(t, *pauses, findReads-1)
 
-	t.Run("busy", func(t *testing.T) {
+	t.Run("context ends while waiting", func(t *testing.T) {
 		h, f := newConnHandler()
-		f.processing[connDomainKey(connAccount, connRegion, "logs")] = 5
-		found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
-		requireConnConflict(t, err, "dependsOn")
-		require.Empty(t, found)
+		ctx, cancel := context.WithCancel(t.Context())
+		waits := 0
+		h.pause = func(ctx context.Context, d time.Duration) error {
+			if waits++; waits == 3 {
+				cancel()
+			}
+			return nil
+		}
+		_, err := h.Find(ctx, connRequest(connTemplate(nil)))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 3, f.calls["DescribeOutboundConnections"], "Find checks the context before each read")
 	})
-	t.Run("alias held by another connection", func(t *testing.T) {
+	t.Run("pause fails", func(t *testing.T) {
 		h, f := newConnHandler()
-		f.hold = true
-		connPut(f, "cc-outside00001", map[string]any{"RemoteDomainInfo": connDomainProperty("metrics", connAccount, connRegion)}, types.OutboundConnectionStatusCodeActive)
-		f.errs["CreateOutboundConnection"] = connFault("ResourceAlreadyExistsException", "already exists")
-		found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
-		requireConnRejected(t, err, "cc-outside00001")
-		require.Empty(t, found)
+		h.pause = func(ctx context.Context, d time.Duration) error { return context.DeadlineExceeded }
+		_, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, 1, f.calls["DescribeOutboundConnections"])
 	})
-	t.Run("list fails after the duplicate", func(t *testing.T) {
+	t.Run("context already ended", func(t *testing.T) {
+		h, f := newConnHandler()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := h.Find(ctx, connRequest(connTemplate(nil)))
+		require.ErrorIs(t, err, context.Canceled)
+		require.Zero(t, f.calls["DescribeOutboundConnections"])
+	})
+	t.Run("list fails on a later read", func(t *testing.T) {
 		_, f := newConnHandler()
-		f.lagReads = 4
-		_, err := f.CreateOutboundConnection(t.Context(), connCreateInput())
-		require.NoError(t, err)
 		describe := 0
 		stub := &connFailingList{connFake: f, failAt: 2, count: &describe}
-		_, err = NewOutboundConnection(stub, stub).Find(t.Context(), connRequest(connTemplate(nil)))
+		_, err := newConnTestHandler(stub, stub).Find(t.Context(), connRequest(connTemplate(nil)))
 		require.ErrorContains(t, err, "connection reset")
+		var failure *native.Failure
+		require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
+	})
+	t.Run("sleep waits", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, sleep(ctx, time.Hour), context.Canceled)
+		require.NoError(t, sleep(t.Context(), time.Millisecond))
 	})
 }
 
@@ -726,32 +795,84 @@ func (c *connFailingList) DescribeOutboundConnections(ctx context.Context, in *o
 	return c.connFake.DescribeOutboundConnections(ctx, in, optFns...)
 }
 
-// Test_OutboundConnection_DuplicateOfAnother checks that a create AWS rejects because the source domain has another
-// connection with the alias is rejected, naming that connection, and isn't taken as the template's.
-func Test_OutboundConnection_DuplicateOfAnother(t *testing.T) {
+// Test_OutboundConnection_CreateHeld checks that Create sends nothing, and fails with a conflict naming the
+// connection, when AWS lists one between the template's domains with its mode, whatever its alias or status but
+// DELETED, or one that may be. AWS would answer the create with it, or reject the create.
+func Test_OutboundConnection_CreateHeld(t *testing.T) {
 	tests := []struct {
 		name   string
 		stored map[string]any
 		status types.OutboundConnectionStatusCode
 	}{
-		{name: "another destination", stored: map[string]any{"RemoteDomainInfo": connDomainProperty("metrics", connAccount, connRegion)}, status: types.OutboundConnectionStatusCodeActive},
-		{name: "another owner of the destination", stored: map[string]any{"RemoteDomainInfo": connDomainProperty("archive", connOtherAccount, connRegion)}, status: types.OutboundConnectionStatusCodeActive},
+		{name: "another alias", stored: map[string]any{"ConnectionAlias": "other"}, status: types.OutboundConnectionStatusCodeActive},
+		{name: "same alias", status: types.OutboundConnectionStatusCodePendingAcceptance},
+		{name: "validating", status: types.OutboundConnectionStatusCodeValidating},
 		{name: "deleting", status: types.OutboundConnectionStatusCodeDeleting},
 		{name: "rejected", status: types.OutboundConnectionStatusCodeRejected},
-		{name: "rejected, to another destination", stored: map[string]any{"RemoteDomainInfo": connDomainProperty("metrics", connAccount, connRegion)}, status: types.OutboundConnectionStatusCodeRejected},
+		{name: "validation failed", stored: map[string]any{"ConnectionAlias": "other"}, status: types.OutboundConnectionStatusCodeValidationFailed},
+		{name: "destination owner and Region set", stored: map[string]any{"RemoteDomainInfo": connDomainProperty("archive", connAccount, connRegion)}, status: types.OutboundConnectionStatusCodeActive},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, f := newConnHandler()
 			f.hold = true
 			connPut(f, "cc-outside00001", tt.stored, tt.status)
-
-			// AWS may count it as a duplicate, which the docs don't rule out.
-			f.errs["CreateOutboundConnection"] = connFault("ResourceAlreadyExistsException", "already exists")
 			_, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
-			requireConnRejected(t, err, "cc-outside00001 ("+string(tt.status))
+			requireConnConflict(t, err, `"cc-outside00001"`)
+			require.Zero(t, f.calls["CreateOutboundConnection"])
 		})
 	}
+
+	for name, stored := range map[string]map[string]any{
+		"another destination":               {"RemoteDomainInfo": connDomainProperty("metrics", connAccount, connRegion)},
+		"another owner of the destination":  {"RemoteDomainInfo": connDomainProperty("archive", connOtherAccount, connRegion)},
+		"another Region of the destination": {"RemoteDomainInfo": connDomainProperty("archive", connAccount, "us-east-1")},
+		"another mode":                      {"ConnectionMode": "VPC_ENDPOINT"},
+	} {
+		t.Run("not held: "+name, func(t *testing.T) {
+			h, f := newConnHandler()
+			f.hold = true
+			connPut(f, "cc-outside00001", stored, types.OutboundConnectionStatusCodeActive)
+			id, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
+			require.NoError(t, err)
+			require.NotEqual(t, "cc-outside00001", id)
+			require.Equal(t, 1, f.calls["CreateOutboundConnection"])
+		})
+	}
+	t.Run("not held: deleted", func(t *testing.T) {
+		h, f := newConnHandler()
+		f.deleted["cc-outside00001"] = storedConnection("cc-outside00001", connCreateInput())
+		id, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
+		require.NoError(t, err)
+		require.NotEqual(t, "cc-outside00001", id)
+	})
+
+	t.Run("AWS rejects it as a duplicate", func(t *testing.T) {
+		h, f := newConnHandler()
+		f.hold = true
+		f.errs["CreateOutboundConnection"] = connFault("ResourceAlreadyExistsException", "already exists")
+		_, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
+		requireConnConflict(t, err, "a connection it doesn't list yet")
+		require.ErrorContains(t, err, "already exists")
+		require.Equal(t, 1, f.calls["CreateOutboundConnection"])
+
+		f.errs["DescribeOutboundConnections"] = connFault("ThrottlingException", "slow down")
+		f.calls["DescribeOutboundConnections"] = 0
+		_, err = h.Create(t.Context(), connRequest(connTemplate(nil)))
+		requireConnRejected(t, err, "slow down")
+	})
+
+	t.Run("AWS answers with a connection it listed", func(t *testing.T) {
+		stub := &connStub{
+			create: &opensearch.CreateOutboundConnectionOutput{ConnectionId: aws.String("cc-outside00001")},
+			connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) {
+				c.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String("metrics")
+			})},
+		}
+		id, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
+		requireConnConflict(t, err, `"cc-outside00001"`)
+		require.Empty(t, id, "UCP doesn't check who manages an identifier Create returns")
+	})
 }
 
 // Test_OutboundConnection_Find checks which connections Find takes as the template's.
@@ -770,12 +891,13 @@ func Test_OutboundConnection_Find(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "cc-outside00001", found)
 		}
-		// A destination in another Region or account is another connection, so Find sends its create.
+		// A destination in another Region or account is another connection, so Find reports none, and sends nothing.
 		for _, remote := range []map[string]any{connDomainProperty("archive", connAccount, "us-east-1"), connDomainProperty("archive", connOtherAccount, "")} {
 			found, err := h.Find(t.Context(), connRequest(connTemplate(map[string]any{"RemoteDomainInfo": remote})))
 			require.NoError(t, err)
-			require.NotEqual(t, "cc-outside00001", found)
+			require.Empty(t, found)
 		}
+		require.Zero(t, f.calls["CreateOutboundConnection"])
 	})
 	t.Run("more than one", func(t *testing.T) {
 		h, f := newConnHandler()
@@ -799,9 +921,10 @@ func Test_OutboundConnection_Find(t *testing.T) {
 				requireConnRejected(t, err, name)
 				require.Empty(t, found, "UCP keeps an identifier Find returns with an error")
 
+				// AWS keeps one connection between two domains in each mode, so only another mode may be created.
 				f.errs["CreateOutboundConnection"] = connFault("ResourceAlreadyExistsException", "already exists")
 				_, err = h.Create(t.Context(), connRequest(properties))
-				requireConnRejected(t, err, name)
+				requireConnConflict(t, err, "created nothing")
 			})
 		}
 	})
@@ -845,13 +968,9 @@ func Test_OutboundConnection_Find(t *testing.T) {
 				require.ErrorContains(t, err, "cc-outside00002")
 				require.Empty(t, found)
 
-				f.errs["CreateOutboundConnection"] = connFault("ResourceAlreadyExistsException", "already exists")
 				_, err = h.Create(t.Context(), connRequest(connTemplate(nil)))
-				require.ErrorContains(t, err, "cc-outside00001")
-				require.ErrorContains(t, err, "cc-outside00002")
-				var failure *native.Failure
-				require.ErrorAs(t, err, &failure)
-				require.Equal(t, native.OutcomeUnknown, failure.Outcome, "UCP keeps the record, since either could be its own")
+				requireConnConflict(t, err, `"cc-outside00001", "cc-outside00002"`)
+				require.Zero(t, f.calls["CreateOutboundConnection"])
 			})
 		}
 		h, f := newConnHandler()
@@ -864,9 +983,11 @@ func Test_OutboundConnection_Find(t *testing.T) {
 	t.Run("deleted", func(t *testing.T) {
 		h, f := newConnHandler()
 		f.deleted["cc-outside00001"] = storedConnection("cc-outside00001", connCreateInput())
-		s, err := h.search(t.Context(), connRegion, connectionTemplate{alias: "archive", local: connectionDomain{name: "logs"}})
+		s, err := h.search(t.Context(), connRegion, connectionTemplate{alias: "archive", local: connectionDomain{name: "logs"}, remote: connectionDomain{name: "archive"}})
 		require.NoError(t, err)
-		require.Equal(t, connectionSearch{}, s, "a DELETED connection holds nothing")
+		require.Empty(t, s.found, "a DELETED connection holds nothing")
+		require.Empty(t, s.unknown)
+		require.Empty(t, s.held)
 	})
 	t.Run("list fails", func(t *testing.T) {
 		h, f := newConnHandler()
@@ -992,10 +1113,23 @@ func Test_OutboundConnection_Delete(t *testing.T) {
 		require.Zero(t, f.calls["DeleteOutboundConnection"])
 	})
 	t.Run("moved on since the read", func(t *testing.T) {
+		// UnknownError is what another AWS client says AWS answers. The second is what AWS answered a live run.
+		for _, fault := range []error{
+			connFault("UnknownError", "the connection is PROVISIONING"),
+			connFault("ValidationException", connStateRefused),
+		} {
+			h, f := newConnHandler()
+			connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
+			f.errs["DeleteOutboundConnection"] = fault
+			requireConnConflict(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), "PROVISIONING")
+		}
 		h, f := newConnHandler()
 		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeActive)
-		f.errs["DeleteOutboundConnection"] = connFault("UnknownError", "the connection is PROVISIONING")
-		requireConnConflict(t, h.Delete(t.Context(), connRegion, "cc-outside00001"), "PROVISIONING")
+		f.errs["DeleteOutboundConnection"] = connFault("ValidationException", "1 validation error detected")
+		err := h.Delete(t.Context(), connRegion, "cc-outside00001")
+		require.ErrorContains(t, err, "1 validation error")
+		var failure *native.Failure
+		require.False(t, errors.As(err, &failure) && failure.Conflict, "another ValidationException isn't a conflict")
 	})
 	t.Run("other error", func(t *testing.T) {
 		h, f := newConnHandler()
@@ -1076,11 +1210,11 @@ func (s *connStub) DeleteOutboundConnection(ctx context.Context, in *opensearch.
 // Test_OutboundConnection_OddAnswers checks answers AWS's docs allow but the fake never gives: a create with no ID,
 // and a connection without a status or domains, which never matches a template and is never done.
 func Test_OutboundConnection_OddAnswers(t *testing.T) {
-	h := NewOutboundConnection(&connStub{create: &opensearch.CreateOutboundConnectionOutput{}}, connAccountStub{})
+	h := newConnTestHandler(&connStub{create: &opensearch.CreateOutboundConnectionOutput{}}, connAccountStub{})
 	_, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
 	require.ErrorContains(t, err, "returned no ID")
 
-	h = NewOutboundConnection(&connStub{
+	h = newConnTestHandler(&connStub{
 		create:      &opensearch.CreateOutboundConnectionOutput{ConnectionId: aws.String("cc-000000000002")},
 		connections: []types.OutboundConnection{{ConnectionId: aws.String(connFirstID), ConnectionAlias: aws.String("archive")}},
 	}, connAccountStub{})
@@ -1091,7 +1225,7 @@ func Test_OutboundConnection_OddAnswers(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, p.Done)
 
-	h = NewOutboundConnection(&connStub{err: connFault("AccessDeniedException", "denied")}, connAccountStub{})
+	h = newConnTestHandler(&connStub{err: connFault("AccessDeniedException", "denied")}, connAccountStub{})
 	_, err = h.Progress(t.Context(), connRegion, connFirstID, native.OperationCreate)
 	require.ErrorContains(t, err, "denied")
 	require.False(t, errors.Is(err, native.ErrNotFound))
@@ -1116,7 +1250,7 @@ func (s *connOptionsStub) CreateOutboundConnection(ctx context.Context, in *open
 // create AWS rejected, and UCP would drop the record of the connection.
 func Test_OutboundConnection_CreateNoRetry(t *testing.T) {
 	stub := &connOptionsStub{}
-	_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
+	_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
 	require.NoError(t, err)
 	require.Equal(t, 1, stub.options.RetryMaxAttempts)
 	require.Equal(t, connRegion, stub.options.Region)
@@ -1141,7 +1275,7 @@ func Test_OutboundConnection_Endpoint(t *testing.T) {
 			c.ConnectionMode = types.ConnectionModeVpcEndpoint
 			c.ConnectionProperties.Endpoint = endpoint
 		})
-		found, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, connAccountStub{}).Find(t.Context(), request)
+		found, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{listed}}, connAccountStub{}).Find(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
 	}
@@ -1156,7 +1290,7 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 		c.ConnectionProperties = nil
 	})
 	accounts := &connCountingAccounts{}
-	h := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
+	h := newConnTestHandler(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
 	got, err := h.Read(t.Context(), connRegion, "cc-outside00001")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"AWSDomainInformation": map[string]any{"DomainName": "archive", "Region": connRegion}}, got["RemoteDomainInfo"])
@@ -1172,12 +1306,22 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 	require.ErrorContains(t, err, "can't tell")
 	require.Equal(t, 1, accounts.calls)
 
+	// Find asks STS once, though it lists the connections findReads times.
+	accounts = &connCountingAccounts{}
+	other := connListed(func(c *types.OutboundConnection) {
+		c.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String("metrics")
+	})
+	found, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{other}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
+	require.NoError(t, err)
+	require.Empty(t, found)
+	require.Equal(t, 1, accounts.calls)
+
 	for name, accounts := range map[string]*connCountingAccounts{
 		"STS fails":      {err: errors.New("expired token")},
 		"STS no account": {empty: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{connListed(nil)}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
+			_, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{connListed(nil)}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
 			require.Error(t, err)
 			var failure *native.Failure
 			require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
@@ -1231,7 +1375,7 @@ func connListed(edit func(c *types.OutboundConnection)) types.OutboundConnection
 		ConnectionId:         aws.String("cc-outside00001"),
 		ConnectionAlias:      aws.String("archive"),
 		ConnectionMode:       types.ConnectionModeDirect,
-		ConnectionProperties: &types.ConnectionProperties{CrossClusterSearch: &types.CrossClusterSearchConnectionProperties{SkipUnavailable: types.SkipUnavailableStatusDisabled}},
+		ConnectionProperties: &types.ConnectionProperties{CrossClusterSearch: &types.CrossClusterSearchConnectionProperties{SkipUnavailable: types.SkipUnavailableStatusEnabled}},
 		ConnectionStatus:     &types.OutboundConnectionStatus{StatusCode: types.OutboundConnectionStatusCodeActive},
 		LocalDomainInfo:      domain("logs"),
 		RemoteDomainInfo:     domain("archive"),
@@ -1264,7 +1408,7 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 	for name, edit := range tests {
 		t.Run(name, func(t *testing.T) {
 			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
-			h := NewOutboundConnection(stub, connAccountStub{})
+			h := newConnTestHandler(stub, connAccountStub{})
 			found, err := h.Find(t.Context(), connRequest(template))
 			require.ErrorContains(t, err, "cc-outside00001")
 			require.ErrorContains(t, err, "can't tell")
@@ -1273,25 +1417,27 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 		})
 	}
 
-	t.Run("create AWS rejects as a duplicate", func(t *testing.T) {
-		stub := &connFailingCreate{connCountingStub: connCountingStub{connections: []types.OutboundConnection{
-			connListed(func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil }),
-		}}}
-		_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
-		require.ErrorContains(t, err, "can't tell")
-		var failure *native.Failure
-		require.ErrorAs(t, err, &failure)
-		require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS rejected the create")
+	t.Run("create while one may hold the domains", func(t *testing.T) {
+		for name, edit := range map[string]func(c *types.OutboundConnection){
+			"destination owner": func(c *types.OutboundConnection) { c.RemoteDomainInfo.AWSDomainInformation.OwnerId = nil },
+			"mode":              func(c *types.OutboundConnection) { c.ConnectionMode = "" },
+			"source Region":     func(c *types.OutboundConnection) { c.LocalDomainInfo.AWSDomainInformation.Region = nil },
+		} {
+			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
+			_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+			requireConnConflict(t, err, `"cc-outside00001"`)
+			require.Zero(t, stub.creates, name)
+		}
 	})
 
 	t.Run("a value AWS returns that differs is another connection", func(t *testing.T) {
 		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) {
 			c.RemoteDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
 		})}}
-		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(template))
+		found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(template))
 		require.NoError(t, err)
-		require.Equal(t, "cc-new0000001", found)
-		require.Equal(t, 1, stub.creates)
+		require.Empty(t, found)
+		require.Zero(t, stub.creates)
 	})
 
 	t.Run("a create AWS rejects for another connection with the alias", func(t *testing.T) {
@@ -1299,13 +1445,14 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 			c.LocalDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
 			c.RemoteDomainInfo = nil
 		})}}}
-		_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
-		requireConnRejected(t, err, `cc-outside00001 (ACTIVE, to "")`)
+		_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+		requireConnConflict(t, err, "a connection it doesn't list yet")
+		require.Equal(t, 1, stub.creates)
 	})
 
 	t.Run("every value set matches", func(t *testing.T) {
 		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(nil)}}
-		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(nil)))
+		found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(nil)))
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
 		require.Zero(t, stub.creates)
@@ -1317,9 +1464,9 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 	} {
 		t.Run("settings: "+name, func(t *testing.T) {
 			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
-			found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(map[string]any{
+			found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(map[string]any{
 				"ConnectionMode":       "DIRECT",
-				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
+				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
 			})))
 			require.ErrorContains(t, err, "can't tell")
 			require.Empty(t, found)
@@ -1341,7 +1488,7 @@ func (s *connFailingCreate) CreateOutboundConnection(ctx context.Context, in *op
 // Progress from reporting the connection gone: the docs mark ConnectionId optional, and it may be this one.
 func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) { c.ConnectionId = nil })}}
-	h := NewOutboundConnection(stub, connAccountStub{})
+	h := newConnTestHandler(stub, connAccountStub{})
 	_, err := h.Read(t.Context(), connRegion, connFirstID)
 	require.ErrorContains(t, err, "without an ID")
 	require.False(t, errors.Is(err, native.ErrNotFound))
@@ -1349,4 +1496,21 @@ func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	require.False(t, errors.Is(err, native.ErrNotFound), "a delete isn't done while the connection may be listed")
 	require.Error(t, err)
 	require.False(t, errors.Is(h.Delete(t.Context(), connRegion, connFirstID), native.ErrNotFound))
+}
+
+// connCountPauses makes h record Find's pauses instead of waiting, and returns them.
+func connCountPauses(h *OutboundConnection) *[]time.Duration {
+	pauses := &[]time.Duration{}
+	h.pause = func(ctx context.Context, d time.Duration) error {
+		*pauses = append(*pauses, d)
+		return ctx.Err()
+	}
+	return pauses
+}
+
+// newConnTestHandler returns the handler with api and accounts, whose Find doesn't wait between reads.
+func newConnTestHandler(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
+	h := NewOutboundConnection(api, accounts)
+	h.pause = func(ctx context.Context, d time.Duration) error { return ctx.Err() }
+	return h
 }
