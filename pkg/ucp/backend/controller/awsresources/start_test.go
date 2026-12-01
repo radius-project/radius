@@ -804,6 +804,34 @@ func Test_SendStart_WaitsWithoutSaving(t *testing.T) {
 	require.Zero(t, saves.Load())
 }
 
+// Test_SendStart_RenewedAsItEnds renews the other delivery's claim between this delivery's read that finds the claim
+// stale and its save that fails the operation, so this one watches the renewed claim again before it fails it.
+func Test_SendStart_RenewedAsItEnds(t *testing.T) {
+	f := newStartFixture(t, records.OperationCreate)
+	stepClock(t, records.StaleAfter)
+	rec, etag, err := f.store.Get(t.Context(), f.id)
+	require.NoError(t, err)
+	rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "other-worker"
+	_, err = f.store.Save(t.Context(), rec, etag)
+	require.NoError(t, err)
+
+	db := newSaveFails(f.db, 0)
+	// The first read finds the claim, and the second is the one before the save that fails the operation.
+	db.at, db.beforeRead = 2, func() {
+		rec, etag, err := f.store.Get(t.Context(), f.id)
+		require.NoError(t, err)
+		rec.Properties.StartRenewal++
+		_, err = f.store.Save(t.Context(), rec, etag)
+		require.NoError(t, err)
+	}
+	_, result, err := f.send(t.Context(), db, records.OperationCreate)
+	require.NoError(t, err)
+	require.Contains(t, result.Error.Message, "can't tell whether AWS took it")
+	require.Greater(t, db.reads.Load(), int32(3), "it read the renewed claim again")
+	require.Empty(t, f.fake.Calls())
+	require.False(t, records.IsWaiting(f.record()))
+}
+
 // Test_SendStart_ClaimAfterLostRace saves the record between this delivery's read and save, so the save that claims the
 // call loses the race and is tried again. The retry claims the call and sends it.
 func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
@@ -992,20 +1020,97 @@ func Test_SendStart_Lease(t *testing.T) {
 		held := holdCreate(f)
 		go func() {
 			<-held.entered
-			rec, etag, err := f.store.Get(t.Context(), f.id)
-			if err == nil {
-				rec.Properties.StartHolder = "other-worker"
-				_, err = f.store.Save(t.Context(), rec, etag)
-			}
-			if err != nil {
-				t.Error(err)
-			}
+			takeClaim(t, f, "other-worker")
 		}()
-		rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		rec, result, err := f.send(ctx, f.db, records.OperationCreate)
 		require.NoError(t, err)
 		require.Nil(t, rec)
 		require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
 		require.Empty(t, f.fake.Calls(), "the call never reached AWS")
 		require.Equal(t, "other-worker", f.record().Properties.StartHolder)
 	})
+}
+
+// takeClaim saves holder as the claim's holder, as another worker that took it, trying again when a renewal saves the
+// record first.
+func takeClaim(t *testing.T, f *startFixture, holder string) {
+	for {
+		rec, etag, err := f.store.Get(t.Context(), f.id)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		rec.Properties.StartHolder = holder
+		_, err = f.store.Save(t.Context(), rec, etag)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			if err != nil {
+				t.Error(err)
+			}
+			return
+		}
+	}
+}
+
+// claimHolders is a data store that keeps the holder of each claim saved.
+type claimHolders struct {
+	database.Client
+	mu      *sync.Mutex
+	holders *[]string
+}
+
+func (d claimHolders) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	rec := &datamodel.AWSResource{}
+	if err := obj.As(rec); err == nil && rec.Properties.StartState == records.StartSending && rec.Properties.StartRenewal == 0 {
+		d.mu.Lock()
+		*d.holders = append(*d.holders, rec.Properties.StartHolder)
+		d.mu.Unlock()
+	}
+	return d.Client.Save(ctx, obj, options...)
+}
+
+// Test_SendStart_HolderPerClaim checks that each claim of an operation has its own holder, so a worker that watched
+// the claim of an attempt AWS didn't take never takes a later claim for the same one.
+func Test_SendStart_HolderPerClaim(t *testing.T) {
+	f := newStartFixture(t, records.OperationCreate)
+	f.fake.SetBusy(1)
+	holders := []string{}
+	db := claimHolders{Client: f.db, mu: &sync.Mutex{}, holders: &holders}
+	rec, _, err := f.send(t.Context(), db, records.OperationCreate)
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	require.Len(t, holders, 2)
+	require.NotEqual(t, holders[0], holders[1])
+}
+
+// failedAfterTakeover is a handler whose Create fails after another worker took the claim.
+type failedAfterTakeover struct {
+	*nativefake.Handler
+	f *startFixture
+}
+
+func (h failedAfterTakeover) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	takeClaim(h.f.t, h.f, "other-worker")
+	return "", errors.New("the service failed")
+}
+
+// Test_SendStart_FailedAfterTakeover checks that a sender whose call fails after another worker took its claim leaves
+// the operation to that worker, instead of reporting it succeeded.
+func Test_SendStart_FailedAfterTakeover(t *testing.T) {
+	for _, lease := range []time.Duration{time.Hour, 0} {
+		t.Run(lease.String(), func(t *testing.T) {
+			f := newStartFixture(t, records.OperationCreate)
+			// A lease of 0 ends the claim before the call returns.
+			claimTiming(t, time.Hour, lease)
+			f.handler = failedAfterTakeover{Handler: f.fake, f: f}
+			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			require.NoError(t, err)
+			require.Nil(t, rec)
+			require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
+			kept := f.record()
+			require.Equal(t, "other-worker", kept.Properties.StartHolder, "the other worker's claim stays")
+			require.Equal(t, records.StartSending, kept.Properties.StartState)
+		})
+	}
 }

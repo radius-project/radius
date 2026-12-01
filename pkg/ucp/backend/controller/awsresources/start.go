@@ -74,7 +74,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 	typeName := resources_aws.ToAWSResourceType(id)
 	t := c.clients.Native.Lookup(typeName)
 	region := id.FindScope(resources_aws.ScopeRegions)
-	holder := uuid.New().String()
+	var holder string
 	var timeout time.Duration
 	if t != nil {
 		timeout = t.Handler.Options().ReadyTimeout
@@ -109,6 +109,9 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 				return nil, result, nil
 			}
 		default:
+			// Each claim gets its own holder, so a worker that watched an earlier claim of this operation never takes a
+			// later one for the same claim.
+			holder = uuid.New().String()
 			claimedAt = time.Now()
 			rec, err = saveStart(ctx, store, id, request.OperationID, claimMark{state: records.StartWaiting}, func(rec *datamodel.AWSResource) {
 				rec.Properties.StartState = records.StartSending
@@ -166,8 +169,11 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			return nil, ctrl.Result{}, fmt.Errorf("stopped sending the %s of the AWS resource %q: %w", strings.ToLower(op), id.Name(), ctx.Err())
 		case err != nil && !errors.As(err, &notReady) && claim == claimEnded:
 			message := fmt.Sprintf("UCP stopped sending the %s of the AWS resource %q, because it couldn't keep its claim on the call, so it can't tell whether AWS took it. Deploy again to continue.", strings.ToLower(op), id.Name())
-			result, _ := endClaim(ctx, store, id, request, op, mine, native.OutcomeUnknown, created, v1.ErrorDetails{Code: v1.CodeInternal, Message: message})
-			return nil, result, nil
+			if result, changed := endClaim(ctx, store, id, request, op, mine, native.OutcomeUnknown, created, v1.ErrorDetails{Code: v1.CodeInternal, Message: message}); !changed {
+				return nil, result, nil
+			}
+			// Another worker took the claim, so it settles the operation.
+			return nil, supersededOrFinished(ctx, store, id, request), nil
 		case err == nil:
 			rec, err = saveStart(ctx, store, id, request.OperationID, mine, func(rec *datamodel.AWSResource) {
 				records.ClearStart(rec)
@@ -206,8 +212,10 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			}
 			return nil, ctrl.Result{}, nil
 		default:
-			result, _ := endClaim(ctx, store, id, request, op, mine, records.OutcomeOf(err), created, startError(err))
-			return nil, result, nil
+			if result, changed := endClaim(ctx, store, id, request, op, mine, records.OutcomeOf(err), created, startError(err)); !changed {
+				return nil, result, nil
+			}
+			return nil, supersededOrFinished(ctx, store, id, request), nil
 		}
 
 		if err := sleep(ctx, interval); err != nil {
