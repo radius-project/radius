@@ -190,6 +190,29 @@ func Test_Helm_UninstallRadius_ReleaseNotFound(t *testing.T) {
 	require.NoError(t, err) // ErrReleaseNotFound should be swallowed
 }
 
+func Test_Helm_InstallRadius_ReinstallWithoutObservedReleaseFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockHelmClient := NewMockHelmClient(ctrl)
+	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
+	options := NewDefaultClusterOptions()
+	options.Contour.Disabled = true
+	options.Radius.Reinstall = true
+
+	mockHelmClient.EXPECT().
+		RunHelmPull(gomock.Any(), fmt.Sprintf("%s/%s", options.Radius.ChartRepo, options.Radius.ReleaseName)).
+		DoAndReturn(func(pullopts []helm.PullOpt, chartRef string) (string, error) {
+			pull := helm.NewPull(pullopts...)
+			require.NoError(t, os.WriteFile(filepath.Join(pull.DestDir, "Chart.yaml"), []byte("name: radius\nversion: 0.1.0"), 0644))
+			return "Pulled", nil
+		}).Times(1)
+	existing := &releasev1.Release{Name: options.Radius.ReleaseName, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.1.0"}}}
+	mockHelmClient.EXPECT().LoadChart(gomock.Any()).Return(&chart.Chart{Metadata: &chart.Metadata{Name: "radius", Version: "0.1.0"}}, nil).Times(1)
+	mockHelmClient.EXPECT().RunHelmGet(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").Return(existing, nil).Times(1)
+
+	err := impl.InstallRadius(t.Context(), options, "test-context")
+	require.ErrorContains(t, err, "was not reinstalled")
+}
+
 func Test_Helm_CheckRadiusInstall(t *testing.T) {
 	t.Parallel()
 

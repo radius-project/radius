@@ -382,6 +382,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	installed := clusterOptions.RadiusInstalled || clusterOptions.RadiusReleaseValues != nil
 	// A release appearing after fresh-install preflight has not passed the installed
 	// history checks. Do not let --reinstall upgrade it as a side effect.
+	reinstallRequested := clusterOptions.Radius.Reinstall
 	clusterOptions.Radius.Reinstall = installed && clusterOptions.Radius.Reinstall
 	target, plan, err := i.prepareOrdinaryCertificates(ctx, clusterOptions, radiusHelmChart, radiusHelmConf, radiusValues, kubeContext, installed)
 	if err != nil {
@@ -440,6 +441,11 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	applied, appliedRelease, err := helmAction.applyHelmChartRelease(kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
 	if err != nil {
 		return fmt.Errorf("failed to apply Radius Helm chart, err: %w", err)
+	}
+	if !applied && reinstallRequested {
+		// Without an observed installed release, the checks above validated a fresh install, so the existing release
+		// was left unchanged. Report that instead of claiming the reinstall succeeded.
+		return fmt.Errorf("Radius release %s in namespace %s was not reinstalled because the install was prepared for a cluster without Radius; set ClusterOptions.RadiusInstalled and RadiusReleaseValues from the installed release and retry", clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace)
 	}
 	// When Helm left an installed release unchanged, the authorization mode of radiusValues did not take effect, so
 	// there is no APIService change to wait for or reconcile.
@@ -753,6 +759,10 @@ func (i *Impl) GetLatestRadiusVersion(ctx context.Context) (string, error) {
 
 // RollbackRadius rolls back the Radius installation to the previous revision.
 func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	clusterOptions := NewDefaultClusterOptions()
 
 	// Initialize helm configuration
@@ -871,6 +881,10 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 
 // RollbackRadiusToRevision rolls back the Radius installation to a specific revision.
 func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string, revision int) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	clusterOptions := NewDefaultClusterOptions()
 
 	// Initialize helm configuration

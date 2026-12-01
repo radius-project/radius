@@ -450,6 +450,10 @@ func (i *Impl) prepareCertificateSelection(ctx context.Context, options ClusterO
 	if err := validateCASecretName(secretName); err != nil {
 		return nil, err
 	}
+	// The chart rejects this combination; check it before the public settings are normalized and the name is dropped.
+	if ref, ok := settings["issuerRef"].(map[string]any); ok && stringValue(ref["name"]) != "" {
+		return nil, fmt.Errorf("caSecret must not specify issuerRef.name; an external issuer requires certificate mode issuerRef")
+	}
 	if deployed != nil {
 		if err := unchangedCertificateReference(deployed, merged); err != nil {
 			return nil, fmt.Errorf("the installed chart selects different certificate settings: %w", err)
@@ -741,6 +745,10 @@ func (i *Impl) ensureSelectedCertManager(ctx context.Context, target *certificat
 
 // CheckRadiusCertificates validates the upgrade's certificate settings without creating Secrets.
 func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	chart, configuration, current, err := prepareRadiusChart(ctx, NewHelmAction(i.Helm), options.Radius, kubeContext)
 	if err != nil {
 		return err
@@ -761,7 +769,9 @@ func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptio
 	if err := target.checkActionRender(ctx, render); err != nil {
 		return err
 	}
-	if target.Mode == "caSecret" && target.mode != authz.ModeOff {
+	// issuerRef already checked the installed cert-manager above. Other active modes use the read-only form of the
+	// dependency check UpgradeRadius runs, so a pending or unusable cert-manager fails here too.
+	if target.Mode != "issuerRef" && target.mode != authz.ModeOff {
 		return i.prepareCertManager(ctx, options, kubeContext, certManagerUpgradePreflight, nil)
 	}
 	return nil

@@ -423,6 +423,8 @@ func TestPrepareSelectedCertificates(t *testing.T) {
 		{name: "reset rejected", installed: true, stored: caReleaseValues("operator-ca", cert), reset: true, err: "cannot discard stored"},
 		{name: "mode switch rejected", installed: true, stored: caReleaseValues("operator-ca", cert), current: map[string]any{"global": map[string]any{"rbac": map[string]any{"certificates": map[string]any{"mode": "selfSigned", "caBundle": nil, "caSecret": nil}}}}, err: "mode changes"},
 		{name: "enable CA on installed selfSigned rejected", installed: true, options: CertificateOptions{CASecret: "operator-ca"}, err: "require global.rbac"},
+		{name: "default empty issuer name accepted", installed: true, stored: caReleaseValues("operator-ca", cert), current: map[string]any{"global": map[string]any{"rbac": map[string]any{"certificates": map[string]any{"issuerRef": map[string]any{"name": ""}}}}}},
+		{name: "issuer name override rejected", installed: true, stored: caReleaseValues("operator-ca", cert), current: map[string]any{"global": map[string]any{"rbac": map[string]any{"certificates": map[string]any{"issuerRef": map[string]any{"name": "other-issuer"}}}}}, err: "must not specify issuerRef.name"},
 		{name: "new Secret upgrade rejected", installed: true, stored: caReleaseValues("operator-ca", cert), options: CertificateOptions{CASecret: "another-ca"}, err: "changing the signing Secret"},
 		{name: "trust replacement rejected", installed: true, stored: caReleaseValues("operator-ca", cert), current: caReleaseValues("operator-ca", otherCert), err: "changing trust"},
 		{name: "Secret rotated out of band rejected", installed: true, stored: caReleaseValues("operator-ca", otherCert), err: "changing trust"},

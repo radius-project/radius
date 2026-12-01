@@ -300,6 +300,9 @@ func Test_CertificateClients_UseSelectedKubeconfig(t *testing.T) {
 	for _, client := range clients {
 		for _, scenario := range []string{"default home", "isolated config", "merged explicit context", "malformed config", "missing config", "unknown context", "no current context"} {
 			t.Run(client.name+"/"+scenario, func(t *testing.T) {
+				// Inside a pod, client-go would fall back to the service account for an empty or unselected kubeconfig.
+				t.Setenv("KUBERNETES_SERVICE_HOST", "")
+				t.Setenv("KUBERNETES_SERVICE_PORT", "")
 				target := k8sutil.NewForbiddenAPIServer(t)
 				decoy := k8sutil.NewForbiddenAPIServer(t)
 				var selected string

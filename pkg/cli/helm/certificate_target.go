@@ -84,6 +84,7 @@ type certificatePublicSource struct {
 func (t *certificateTarget) checkRenderedSelection(manifest string) error {
 	const cm = "cert-manager.io/v1"
 	objects := map[string]map[string]any{}
+	var apiServices []*unstructured.Unstructured
 	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
 		var obj unstructured.Unstructured
@@ -92,6 +93,10 @@ func (t *certificateTarget) checkRenderedSelection(manifest string) error {
 				break
 			}
 			return err
+		}
+		if obj.GetKind() == "APIService" && obj.GetName() == ucpAPIServiceName {
+			apiServices = append(apiServices, &obj)
+			continue
 		}
 		if ns := obj.GetNamespace(); ns != "" && ns != t.namespace {
 			continue
@@ -111,6 +116,14 @@ func (t *certificateTarget) checkRenderedSelection(manifest string) error {
 	_, off := objects[manifestObjectKey("v1", "Secret", ucpAPIServerCertificateName)]
 	if selfSigned || off || objects[manifestObjectKey("v1", "Secret", ucpAPIServerTrustSecretName)] == nil {
 		return fmt.Errorf("selected chart does not render BYO public aggregation trust; use the certificate lifecycle")
+	}
+	// The post-apply readiness check rejects an APIService that does not consume the trust Secret, so reject it before
+	// Helm applies it. cert-manager injects the CA bundle later, so the rendered bundle is not checked.
+	if len(apiServices) != 1 {
+		return fmt.Errorf("selected chart must render exactly one APIService %s, found %d", ucpAPIServiceName, len(apiServices))
+	}
+	if problem := ucpAPIServiceContractProblem(apiServices[0], t.namespace); problem != "" {
+		return fmt.Errorf("rendered APIService %s cannot use the selected BYO trust: %s", ucpAPIServiceName, problem)
 	}
 	for plane, selection := range t.Planes {
 		leaves := []string{ucpAPIServerCertificateName}

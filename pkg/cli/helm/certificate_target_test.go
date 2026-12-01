@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
@@ -199,7 +200,11 @@ func TestExternalProviderOperatorTargetClusterSecret(t *testing.T) {
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, client, opts)
-	impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
+	// UpgradeRadius still requires cert-manager for an external provider, so preflight checks it read-only.
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound)
+	kube, ext := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, CertManagerChartDefaultVersion, "")}).clients()
+	impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{},
+		newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil }}
 	require.NoError(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"))
 }
 
@@ -258,6 +263,10 @@ func TestBYOActionMatchesPreparedTarget(t *testing.T) {
 		{"preflight", fmt.Sprintf("ca.crt: %q", ca), fmt.Sprintf("ca.crt: %q", other), "selected internal CA"},
 		{"preflight", "    name: radius-ca-issuer", "    name: alternate-ca", "selected internal issuer"},
 		{"preflight", `secretName: "operator-ca"`, `secretName: "other-ca"`, "signing Secret"},
+		{"preflight", "cert-manager.io/inject-ca-from-secret:", "example.com/not-injected:", "injection source"},
+		{"upgrade", "cert-manager.io/inject-ca-from-secret:", "example.com/not-injected:", "injection source"},
+		{"preflight", "    name: ucp\n", "    name: other\n", "does not route"},
+		{"preflight", "  version: v1alpha3", "  version: v1alpha3\n  insecureSkipTLSVerify: true", "does not verify"},
 	} {
 		t.Run(tc.action+"/"+tc.want, func(t *testing.T) {
 			values := issuerReleaseValues(ca)
@@ -379,6 +388,64 @@ func TestRollbackCertificateObservations(t *testing.T) {
 	}
 }
 
+// An implicit context is resolved before rollback reads history, so a later current-context switch cannot point the
+// signing Secret, cert-manager or render clients at a different cluster from the history rad validated.
+func TestRollbackPinsImplicitContext(t *testing.T) {
+	ca, key, _ := testSigningCA(t, nil, nil, nil, nil)
+	servers := map[string]string{"prod west": "https://prod.example.test", "decoy": "https://decoy.example.test"}
+	for _, revision := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revision=%t", revision), func(t *testing.T) {
+			configPath := k8sutil.IsolateKubeconfig(t)
+			k8sutil.WriteKubeconfig(t, configPath, "prod west", servers)
+			history := byoHistory(t, caReleaseValues("operator-ca", ca))
+			client := NewMockHelmClient(gomock.NewController(t))
+			cluster := newStageCluster(t, nil, false)
+			impl := cluster.impl(client)
+			keys := fake.NewClientset(caTLSSecret("operator-ca", ca, key))
+			requirePinned := func(kubeContext string) { require.Equal(t, "prod west", kubeContext) }
+			impl.newCertificateClient = func(kubeContext string) (kubernetes.Interface, error) {
+				requirePinned(kubeContext)
+				return keys, nil
+			}
+			newCertManagerClients := impl.newCertManagerClients
+			impl.newCertManagerClients = func(kubeContext string) (kubernetes.Interface, apiextclient.Interface, error) {
+				requirePinned(kubeContext)
+				return newCertManagerClients(kubeContext)
+			}
+			impl.contourCluster = &pinnedRenderCluster{require: requirePinned}
+			first := true
+			client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).DoAndReturn(func(config *helm.Configuration, _ string) ([]*releasev1.Release, error) {
+				checked, err := config.RESTClientGetter.ToRESTConfig()
+				require.NoError(t, err)
+				require.Equal(t, servers["prod west"], checked.Host)
+				if first {
+					first = false
+					k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
+				}
+				return history, nil
+			}).MinTimes(1)
+			client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(errors.New("dispatched"))
+			var err error
+			if revision {
+				err = impl.RollbackRadiusToRevision(t.Context(), "", 1)
+			} else {
+				err = impl.RollbackRadius(t.Context(), "")
+			}
+			require.ErrorContains(t, err, "dispatched")
+		})
+	}
+}
+
+type pinnedRenderCluster struct {
+	fakeContourCluster
+	require func(string)
+}
+
+func (c *pinnedRenderCluster) RenderConfiguration(context, namespace string) (*helm.Configuration, error) {
+	c.require(context)
+	return c.fakeContourCluster.RenderConfiguration(context, namespace)
+}
+
 func TestExternalIssuerDependencyParity(t *testing.T) {
 	ca, _, _ := testSigningCA(t, nil, nil, nil, nil)
 	for _, unsupported := range []bool{false, true} {
@@ -475,6 +542,35 @@ func TestPreflightRendersSelfSignedUpgrade(t *testing.T) {
 	expectRadiusBaseline(t, client, opts)
 	impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
 	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected-context"), "invalid upgrade manifest")
+}
+
+// Self-signed preflight runs the same read-only cert-manager checks as BYO, so a cert-manager revision that blocks the
+// upgrade also fails --preflight-only.
+func TestPreflightSelfSignedCertManagerPending(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			opts := NewDefaultClusterOptions()
+			opts.Radius.ChartPath, opts.RadiusInstalled = "chart", true
+			if enabled {
+				opts.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+			}
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().LoadChart("chart").Return(certificateTestChart(t), nil)
+			expectRadiusBaseline(t, client, opts)
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+				Name: certManagerReleaseName, Namespace: CertManagerNamespace, Labels: radManagedByLabels(), Version: 2,
+				Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
+			}, nil).MaxTimes(1)
+			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
+			err := impl.CheckRadiusCertificates(t.Context(), opts, "selected")
+			if !enabled {
+				require.NoError(t, err)
+				return
+			}
+			var pending *PendingCertManagerReleaseError
+			require.ErrorAs(t, err, &pending)
+		})
+	}
 }
 
 func TestCertificateTargetUsesChartTrustDomain(t *testing.T) {
