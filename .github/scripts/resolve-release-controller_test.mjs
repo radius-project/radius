@@ -90,7 +90,7 @@ test("absent and draft releases reject selector-free approved plans against actu
   }
 });
 
-test("published historical sources retain validation and recovery; unpublished sources require GHCR-only writers", async (t) => {
+test("published sources retain recovery evidence, and every source requires current GHCR and Deployment Engine writers", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "approved-build-contract-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const state of [
@@ -101,6 +101,7 @@ test("published historical sources retain validation and recovery; unpublished s
     "wrong tag",
     "wrong AWS tag",
     "missing manifest",
+    "wrong engine image",
     "wrong manifest",
     "unsupported workflow"
   ]) {
@@ -130,6 +131,16 @@ test("published historical sources retain validation and recovery; unpublished s
       sourceSha: state === "wrong manifest" ? backportCommit : sourceCommit,
       channel: plan.channel,
       releaseType: plan.releaseType,
+      observed: {
+        imageLocks: [
+          {
+            name: "deployment-engine",
+            sourceSha: backportCommit,
+            reference: `ghcr.io/radius-project/deployment-engine:${state === "wrong engine image" ? "latest" : version.slice(1)}`,
+            digest: `sha256:${"a".repeat(64)}`
+          }
+        ]
+      },
       checks: Object.fromEntries(
         mandatoryChecks.map((name) => [name, "verified"])
       )
@@ -194,6 +205,11 @@ test("published historical sources retain validation and recovery; unpublished s
       assert.ok(args.includes("--require-sibling-releases"));
       assert.ok(!args.includes("--frozen-first-rc"));
       assert.ok(args.includes("--expected-targets"));
+      assert.equal(
+        args.includes("--require-current-coordination"),
+        ["draft", "absent"].includes(state),
+        "only unpublished sources need the current docs/samples coordinator"
+      );
       assert.deepEqual(
         JSON.parse(
           await readFile(args[args.indexOf("--expected-targets") + 1], "utf8")
@@ -201,11 +217,10 @@ test("published historical sources retain validation and recovery; unpublished s
         plan.expectedOutputs
       );
       calls.push("build-contract");
-      if (["draft", "absent"].includes(state)) {
-        assert.ok(args.includes("--require-current-bicep"));
+      assert.ok(args.includes("--require-current-bicep"));
+      assert.ok(args.includes("--require-current-engine"));
+      if (["draft", "absent"].includes(state))
         throw new Error("requires the retired Bicep ACR writer");
-      }
-      assert.ok(!args.includes("--require-current-bicep"));
       if (state === "unsupported workflow")
         throw new Error("does not enforce the publication gate");
       return "";
@@ -214,6 +229,8 @@ test("published historical sources retain validation and recovery; unpublished s
     if (state === "published") {
       await promise;
       assert.equal(outputs.published, "true");
+      assert.equal(outputs["de-source-commit"], backportCommit);
+      assert.equal(outputs["de-digest"], `sha256:${"a".repeat(64)}`);
       assert.deepEqual(calls, [
         "releases",
         "radius",

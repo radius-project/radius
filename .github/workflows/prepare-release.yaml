@@ -76,7 +76,7 @@ jobs:
       - name: Create release App token
         if: github.repository == 'radius-project/radius'
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -93,18 +93,14 @@ jobs:
         with:
           bot-slug-name: ${{ steps.app-token.outputs.app-slug }}
 
-      # The Deployment Engine repository is private and belongs to azure-octo,
-      # so neither GITHUB_TOKEN nor the release App can read its tags. The
-      # publisher App is the cross-organization identity; its installation
-      # must include deployment-engine with Contents read.
       - name: Create Deployment Engine read token
         if: github.repository == 'radius-project/radius'
         id: de-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.RADIUS_PUBLISHER_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RADIUS_PUBLISHER_BOT_PRIVATE_KEY }}
-          owner: azure-octo
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
           repositories: deployment-engine
           permission-metadata: read
           permission-contents: read
@@ -190,7 +186,9 @@ jobs:
             targets="${output_dir}/frozen-targets.json"
             yq -o=json '.expectedOutputs' "${plan}" > "${targets}"
           fi
-          args=("${product_commit}" --require-sibling-releases --require-current-bicep --expected-targets "${targets}")
+          args=("${product_commit}" --require-sibling-releases
+            --require-current-bicep --require-current-engine
+            --require-current-coordination --expected-targets "${targets}")
           if [[ "${version}" == "v${CHANNEL}.0-rc.1" ]]; then
             args+=(--frozen-first-rc)
           fi
@@ -239,7 +237,7 @@ jobs:
             args=(--allow-absent "${RELEASE_CANDIDATE}" "${VERSION}"
               "${RC_DE_COMMIT:?the release candidate lock has no commit}")
           fi
-          bash ./.github/scripts/verify-deployment-engine-tag.sh "${args[@]}"
+          bash ./.github/scripts/verify-deployment-engine-tag.sh --require-publisher "${args[@]}"
 
       - name: Freeze final Bicep recipe source
         if: inputs.release-type == 'final'
@@ -325,10 +323,34 @@ jobs:
               --add-label "${label}"
           done < <(jq -r '.[].source_pr' "${RUNNER_TEMP}/release-backports.json")
 
+      - name: Read validated docs and samples snapshots
+        if: inputs.release-type == 'final'
+        id: content-snapshots
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_MODE: read-rc
+          VERSION: ${{ steps.preflight.outputs.version }}
+          RELEASE_CANDIDATE: ${{ steps.preflight.outputs.release-candidate }}
+        with:
+          retries: 5
+          script: |
+            const { writeFile } = await import("node:fs/promises")
+            const planFile = `${process.env.RUNNER_TEMP}/release-candidate-plan.json`
+            await writeFile(planFile, JSON.stringify({
+              version: process.env.VERSION,
+              releaseType: "final",
+              previousVersion: process.env.RELEASE_CANDIDATE
+            }))
+            process.env.INPUT_PLAN_FILE = planFile
+            const { default: coordinate } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/coordinate-release.mjs`)
+            await coordinate({ github, context, core })
+
       - name: Prepare release changes and plan
         id: prepare
         env:
           RECIPE_SOURCE_COMMIT: ${{ steps.recipe-source.outputs.commit }}
+          DOCS_SOURCE_COMMIT: ${{ steps.content-snapshots.outputs.docs-commit }}
+          SAMPLES_SOURCE_COMMIT: ${{ steps.content-snapshots.outputs.samples-commit }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           GITHUB_REPO: ${{ github.repository }}
           RELEASE_TYPE: ${{ inputs.release-type }}
@@ -382,6 +404,7 @@ jobs:
         if: inputs.release-type == 'final'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          # Also checks that the plan pins the RC's validated snapshots.
           INPUT_MODE: check-rc
           INPUT_PLAN_FILE: ${{ runner.temp }}/release-preparation/plan.json
         with:

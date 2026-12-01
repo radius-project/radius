@@ -92,7 +92,7 @@ func newChartPullBackoff() goretry.Backoff {
 }
 
 // Helm's HTTP getter returns status failures as plain errors, not typed errors.
-var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch https?://\S+ : (408|429|500|502|503|504)( .*)?$`)
+var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch (https?://\S+) : (408|429|500|502|503|504|618)( .*)?$`)
 
 // ChartOptions describes the options for a Helm chart.
 type ChartOptions struct {
@@ -290,7 +290,8 @@ func isTransientHelmChartError(err error) bool {
 	}
 
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if transientHelmHTTPError.MatchString(cause.Error()) {
+		match := transientHelmHTTPError.FindStringSubmatch(cause.Error())
+		if match != nil && (match[2] != "618" || githubReleaseAssetURL.MatchString(match[1])) {
 			return true
 		}
 	}
@@ -308,27 +309,36 @@ func isTransientHelmStatus(status int) bool {
 }
 
 func (helmAction *HelmActionImpl) ApplyHelmChart(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) error {
+	_, _, err := helmAction.applyHelmChartRelease(kubeContext, helmChart, helmConf, options, vals)
+	return err
+}
+
+// applyHelmChartRelease is ApplyHelmChart that also reports whether Helm applied the chart, which it does not when
+// the chart is installed and Reinstall is not set, and returns the release Helm applied, or nil when it applied none.
+func (helmAction *HelmActionImpl) applyHelmChartRelease(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
 	chartInstalled, _, err := helmAction.QueryRelease(kubeContext, options.ReleaseName, options.Namespace)
 	if err != nil {
-		return fmt.Errorf("failed to query Helm release, err: %w", err)
+		return false, nil, fmt.Errorf("failed to query Helm release, err: %w", err)
 	}
 
 	if !chartInstalled {
-		_, err = helmAction.HelmClient.RunHelmInstall(helmConf, helmChart, vals, options.ReleaseName, options.Namespace, options.Wait, options.Timeout, nil)
+		rel, err := helmAction.HelmClient.RunHelmInstall(helmConf, helmChart, vals, options.ReleaseName, options.Namespace, options.Wait, options.Timeout, nil)
 		if err != nil {
-			return fmt.Errorf("failed to run Helm install, err: %w", err)
+			return false, nil, fmt.Errorf("failed to run Helm install, err: %w", err)
 		}
-	} else if options.Reinstall {
-		// Reinstall path is used during `rad install kubernetes --reinstall`. Preserve the
-		// previously-stored user values by default (ResetThenReuseValues) so that re-runs
-		// don't silently revert non-default settings.
-		_, err = helmAction.HelmClient.RunHelmUpgrade(helmConf, helmChart, vals, options.ReleaseName, options.Namespace, options.Wait, true, options.Timeout)
-		if err != nil {
-			return fmt.Errorf("failed to run Helm upgrade, err: %w", err)
-		}
+		return true, rel, nil
 	}
-
-	return nil
+	if !options.Reinstall {
+		return false, nil, nil
+	}
+	// Reinstall path is used during `rad install kubernetes --reinstall`. Preserve the
+	// previously-stored user values by default (ResetThenReuseValues) so that re-runs
+	// don't silently revert non-default settings.
+	rel, err := helmAction.HelmClient.RunHelmUpgrade(helmConf, helmChart, vals, options.ReleaseName, options.Namespace, options.Wait, true, options.Timeout)
+	if err != nil {
+		return false, nil, fmt.Errorf("failed to run Helm upgrade, err: %w", err)
+	}
+	return true, rel, nil
 }
 
 func (helmAction *HelmActionImpl) QueryRelease(kubeContext, releaseName, namespace string) (bool, string, error) {
@@ -513,6 +523,10 @@ func reportRetries(b goretry.Backoff, report func()) goretry.Backoff {
 	})
 }
 
+// newChartPullTransport returns Helm's default registry transport for one chart pull attempt. Tests replace it to send
+// requests to a fake registry.
+var newChartPullTransport = func() http.RoundTripper { return registry.NewTransport(false) }
+
 // newChartPullRegistryClient returns a registry client for one attempt to pull a chart from an OCI registry.
 // Each of its requests times out after requestTimeout, and all of them end at the attempt's deadline.
 // It keeps Helm's default transport, which retries some failed requests, and Helm's credential handling. Like
@@ -522,7 +536,7 @@ func newChartPullRegistryClient(requestTimeout time.Duration, deadline time.Time
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptHTTPClient(&http.Client{
 			Transport: &deadlineTransport{
-				next:     registry.NewTransport(false),
+				next:     newChartPullTransport(),
 				deadline: deadline,
 			},
 			Timeout: requestTimeout,

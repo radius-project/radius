@@ -158,7 +158,7 @@ test("read-only preflight never creates a source before approval", async () => {
 
 test("rejects the wrong App before any source mutation", async () => {
   const f = fixture();
-  f.core.inputs.APP_SLUG = "radius-publisher";
+  f.core.inputs.APP_SLUG = "other-app";
   await assert.rejects(f.run(), /Only the radius-release App/);
   assert.equal(f.state.creates, 0);
   assert.equal(f.state.mutations.length, 0);
