@@ -620,10 +620,8 @@ func Test_startError(t *testing.T) {
 	require.True(t, failure.Throttled)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS throttled the change, so it changed nothing")
 
-	throttledRead := &smithy.OperationError{ServiceID: "EC2", OperationName: "DescribeInstances", Err: &awsretry.MaxAttemptsError{Attempt: 2, Err: answer(http.StatusServiceUnavailable, "RequestLimitExceeded")}}
-	require.ErrorAs(t, startError(throttledRead), &failure)
-	require.True(t, failure.Throttled)
-	require.Equal(t, native.OutcomeRejected, failure.Outcome, "a read changed nothing, however the SDK retried it")
+	throttledRead := &smithy.OperationError{ServiceID: "EC2", OperationName: "DescribeInstances", Err: answer(http.StatusServiceUnavailable, "RequestLimitExceeded")}
+	require.Same(t, error(throttledRead), startError(throttledRead), "a read may check a change the start call made, so it can't show AWS changed nothing")
 	require.NoError(t, startError(nil))
 }
 

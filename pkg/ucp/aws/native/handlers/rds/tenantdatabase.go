@@ -411,7 +411,7 @@ func (h *TenantDatabase) DeleteWithToken(ctx context.Context, region string, ide
 		case describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound):
 			return unconfirmed("delete", err, describeErr)
 		case describeErr != nil:
-			return describeErr
+			return awsapi.RejectedRead(describeErr)
 		case deleting(current):
 			return nil
 		}

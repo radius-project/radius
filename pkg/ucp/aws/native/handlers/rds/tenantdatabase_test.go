@@ -359,6 +359,17 @@ func Test_TenantDatabase_Delete(t *testing.T) {
 		require.ErrorContains(t, h.DeleteWithToken(t.Context(), region, tenantID, "snap-one"), "Throttling", "without a retry, the read's error is returned")
 	})
 
+	t.Run("a check read denied after its own SDK retry is AWS's answer", func(t *testing.T) {
+		h, api := newTenant(t, tenant)
+		api.errs["DeleteTenantDatabase"] = fault("InvalidDBInstanceState")
+		h.api = deniedReread{API: api, reads: new(int)}
+		err := h.DeleteWithToken(t.Context(), region, tenantID, "snap-one")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.ClientError, "the read changed nothing, so its retry doesn't make the delete's outcome unknown")
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	})
+
 	t.Run("the instance's only tenant database can't be deleted", func(t *testing.T) {
 		h, api := newTenant(t, tenant)
 		instance := api.store.Resource(instanceType, "app-cdb")
@@ -403,6 +414,23 @@ func (d throttledReread) DescribeTenantDatabases(ctx context.Context, in *rds.De
 	*d.reads++
 	if *d.reads > 1 {
 		return nil, throttling()
+	}
+	return d.API.DescribeTenantDatabases(ctx, in, opts...)
+}
+
+// deniedReread denies every read after the handler's first, with a 403 the SDK got on a retry.
+type deniedReread struct {
+	API
+	reads *int
+}
+
+func (d deniedReread) DescribeTenantDatabases(ctx context.Context, in *rds.DescribeTenantDatabasesInput, opts ...func(*rds.Options)) (*rds.DescribeTenantDatabasesOutput, error) {
+	*d.reads++
+	if *d.reads > 1 {
+		return nil, &retry.MaxAttemptsError{Attempt: 2, Err: &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},
+			Err:      &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
+		}}
 	}
 	return d.API.DescribeTenantDatabases(ctx, in, opts...)
 }

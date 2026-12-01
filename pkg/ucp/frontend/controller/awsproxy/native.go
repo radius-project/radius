@@ -860,22 +860,16 @@ func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AW
 
 // startError returns err, from a native handler's start call or resend, as awsapi.Rejected reports it when the SDK
 // retried a call that changes AWS and an earlier attempt may have reached AWS, so a 4xx on the last attempt, such as an
-// AlreadyExists for a create whose first response was lost, isn't taken as AWS rejecting the operation. A throttle,
-// with any status, goes through awsapi.Rejected too, or awsapi.RejectedRead for a read, so it settles as a call AWS
-// applied none of unless an earlier attempt of a change may have reached AWS. Any other error of a read the handler
-// makes before any change, a not found error, a handler's own failure, and any other error stay as they are.
+// AlreadyExists for a create whose first response was lost, isn't taken as AWS rejecting the operation. A throttled
+// call that changes AWS goes through awsapi.Rejected too, so it settles as a call AWS applied none of unless an earlier
+// attempt may have reached AWS. An error of a read stays as it is, because a read can check a change the start call
+// made before it, and so can't show that AWS changed nothing. A not found error, a handler's own failure, and any
+// other error stay as they are too.
 func startError(err error) error {
-	switch {
-	case err == nil || isNotFound(err):
+	if err == nil || isNotFound(err) || isRead(err) || !awsapi.Retried(err) && !ucp_aws.IsThrottled(err) {
 		return err
-	case isRead(err) && ucp_aws.IsThrottled(err):
-		return awsapi.RejectedRead(err)
-	case isRead(err):
-		return err
-	case awsapi.Retried(err) || ucp_aws.IsThrottled(err):
-		return awsapi.Rejected(err)
 	}
-	return err
+	return awsapi.Rejected(err)
 }
 
 // isRead reports whether err is the error of an AWS call that only reads, by the operation's name, such as
