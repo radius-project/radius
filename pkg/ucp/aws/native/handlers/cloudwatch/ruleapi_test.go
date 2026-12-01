@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -77,7 +78,8 @@ func putRule(template string, edits ...func(*types.ManagedRule)) ruleCall {
 	}
 }
 
-// listRules returns the managed rules ListManagedInsightRules lists for resource, from every page, by template.
+// listRules returns the managed rules ListManagedInsightRules lists for resource, from every page, by template, with a
+// nil state for a template no rule was made from, which AWS lists with an empty RuleState.
 func listRules(ctx context.Context, f *fakeRuleAPI, resource string) (map[string]*types.ManagedRuleState, error) {
 	out := map[string]*types.ManagedRuleState{}
 	in := &cloudwatch.ListManagedInsightRulesInput{ResourceARN: aws.String(resource)}
@@ -87,7 +89,10 @@ func listRules(ctx context.Context, f *fakeRuleAPI, resource string) (map[string
 			return nil, err
 		}
 		for _, r := range page.ManagedRules {
-			out[aws.ToString(r.TemplateName)] = r.RuleState
+			out[aws.ToString(r.TemplateName)] = nil
+			if hasRule(r) {
+				out[aws.ToString(r.TemplateName)] = r.RuleState
+			}
 		}
 		if in.NextToken = page.NextToken; in.NextToken == nil {
 			return out, nil
@@ -103,18 +108,6 @@ func settleRules(ctx context.Context, f *fakeRuleAPI) error {
 		}
 	}
 	return nil
-}
-
-// settleTags reads the tags of the rule of template until ListTagsForResource shows every change.
-func settleTags(template string) ruleCall {
-	return func(ctx context.Context, f *fakeRuleAPI) error {
-		for range f.tagLag {
-			if _, err := f.ListTagsForResource(ctx, &cloudwatch.ListTagsForResourceInput{ResourceARN: aws.String(ruleARNOf(template))}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 }
 
 // ruleState returns a call that fails unless the list shows the rule of template with state, or with no rule when
@@ -150,26 +143,19 @@ func tag(key string, value string) types.Tag {
 	return types.Tag{Key: aws.String(key), Value: aws.String(value)}
 }
 
-// tagRule returns a call that tags the rule of template.
-func tagRule(template string, tags ...types.Tag) ruleCall {
-	return func(ctx context.Context, f *fakeRuleAPI) error {
-		_, err := f.TagResource(ctx, &cloudwatch.TagResourceInput{ResourceARN: aws.String(ruleARNOf(template)), Tags: tags})
-		return err
-	}
-}
-
-// ruleTags returns a call that fails unless the rule of template has exactly want.
+// ruleTags returns a check that the rule of template has exactly the tags want. CloudWatch denies every caller its
+// tag calls on a managed rule, so the check reads the fake's store, as the Resource Groups Tagging API would show.
 func ruleTags(template string, want map[string]string) ruleCall {
 	return func(ctx context.Context, f *fakeRuleAPI) error {
-		out, err := f.ListTagsForResource(ctx, &cloudwatch.ListTagsForResourceInput{ResourceARN: aws.String(ruleARNOf(template))})
-		if err != nil {
-			return err
-		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		got := map[string]string{}
-		for _, t := range out.Tags {
-			got[aws.ToString(t.Key)] = aws.ToString(t.Value)
+		list, _ := f.rule(endpointService + "|" + template)["Tags"].([]any)
+		for _, item := range list {
+			tag, _ := item.(map[string]any)
+			got[tag["Key"].(string)] = tag["Value"].(string)
 		}
-		if fmt.Sprint(got) != fmt.Sprint(want) {
+		if !maps.Equal(got, want) {
 			return fmt.Errorf("the rule has the tags %v, not %v", got, want)
 		}
 		return nil
@@ -327,7 +313,7 @@ var ruleAPI = map[string]nativetest.Call{
 				Code: invalidNextToken,
 			},
 			{
-				Rule: "the list has every template of the resource, across pages, with a rule state only for a template a rule was made from",
+				Rule: "the list has every template of the resource, across pages, with an empty RuleState for a template no rule was made from",
 				Check: ruleCalls(putRule(rejectedConnections), settleRules, func(ctx context.Context, f *fakeRuleAPI) error {
 					rules, err := listRules(ctx, f, endpointService)
 					if err != nil {
@@ -366,103 +352,26 @@ var ruleAPI = map[string]nativetest.Call{
 	},
 	"DeleteInsightRules": {
 		Doc: apiReference + "API_DeleteInsightRules.html",
-		Rules: append(ruleNamesRules("DeleteInsightRules"), nativetest.Rule{
-			Rule:  "a deleted rule can't be tagged",
-			Check: ruleCalls(putRule(newConnections), ruleNamesCall("DeleteInsightRules", ruleNameOf(newConnections)), expectNotFound(tagRule(newConnections, tag("a", "b")))),
-		}),
-		Unclear: ruleNamesUnclear + " How soon the list stops showing a deleted rule: the fake shows it for two more reads.",
-	},
-	"TagResource": {
-		Doc: apiReference + "API_TagResource.html",
-		Rules: []nativetest.Rule{
-			{
-				Rule:  "a resource has at most 50 tags",
-				Break: ruleCalls(putRule(newConnections), tagRule(newConnections, manyTags(51)...)),
-				Code:  invalidValue,
+		Rules: append(ruleNamesRules("DeleteInsightRules"),
+			nativetest.Rule{
+				Rule: "a deleted rule's template is listed without a rule",
+				Check: ruleCalls(putRule(newConnections), settleRules, ruleNamesCall("DeleteInsightRules", ruleNameOf(newConnections)), settleRules,
+					func(ctx context.Context, f *fakeRuleAPI) error {
+						rules, err := listRules(ctx, f, endpointService)
+						if err != nil {
+							return err
+						}
+						if rules[newConnections] != nil {
+							return errors.New("the list still shows the deleted rule")
+						}
+						return nil
+					}),
 			},
-			{
-				Rule:  "a tag's Key is 1 to 128 characters and its Value up to 256",
-				Doc:   tagDoc,
-				Break: ruleCalls(putRule(newConnections), tagRule(newConnections, tag("k", strings.Repeat("v", 257)))),
-				Code:  invalidValue,
-			},
-			{
-				Rule:  "a rule that doesn't exist fails with ResourceNotFoundException",
-				Break: ruleCalls(tagRule(newConnections, tag("a", "b"))),
-				Code:  ruleNotFound,
-			},
-			{
-				Rule:  "a tag has only letters, numbers, spaces, and . : + = @ _ / -",
-				Doc:   taggingDoc,
-				Break: ruleCalls(putRule(newConnections), tagRule(newConnections, tag("team!", "a"))),
-				Code:  invalidValue,
-			},
-			{
-				Rule:  "the aws: prefix is reserved for AWS",
-				Doc:   taggingDoc,
-				Break: ruleCalls(putRule(newConnections), tagRule(newConnections, tag("aws:team", "a"))),
-				Code:  invalidValue,
-			},
-			{
-				Rule: "tags with the aws: prefix don't count toward the 50",
-				Doc:  taggingDoc,
-				Check: ruleCalls(putRule(newConnections), func(ctx context.Context, f *fakeRuleAPI) error {
-					identifier := endpointService + "|" + newConnections
-					p := f.store.Resource(managedInsightRuleType, identifier)
-					p["Tags"] = []any{map[string]any{"Key": "aws:created-by", "Value": "aws"}}
-					f.store.Put(managedInsightRuleType, identifier, p)
-					return nil
-				}, tagRule(newConnections, manyTags(50)...)),
-			},
-			{
-				Rule:  "a tag with a key the resource has replaces its value, and other tags stay",
-				Check: ruleCalls(putRule(newConnections), tagRule(newConnections, tag("a", "1"), tag("b", "2")), tagRule(newConnections, tag("a", "3")), settleTags(newConnections), ruleTags(newConnections, map[string]string{"a": "3", "b": "2"})),
-			},
-		},
-		Unclear: "How soon ListTagsForResource shows a change: the fake shows the old tags for one more call, so the handler " +
-			"waits for a read to show it. When AWS returns ConcurrentModificationException or ConflictException: the fake never does, because the " +
-			"handler makes one change to a rule at a time.",
-	},
-	"UntagResource": {
-		Doc: apiReference + "API_UntagResource.html",
-		Rules: []nativetest.Rule{
-			{
-				Rule: "each tag key is 1 to 128 characters",
-				Break: ruleCalls(putRule(newConnections), func(ctx context.Context, f *fakeRuleAPI) error {
-					_, err := f.UntagResource(ctx, &cloudwatch.UntagResourceInput{ResourceARN: aws.String(ruleARNOf(newConnections)), TagKeys: []string{""}})
-					return err
-				}),
-				Code: invalidValue,
-			},
-			{
-				Rule: "a rule that doesn't exist fails with ResourceNotFoundException",
-				Break: ruleCalls(func(ctx context.Context, f *fakeRuleAPI) error {
-					_, err := f.UntagResource(ctx, &cloudwatch.UntagResourceInput{ResourceARN: aws.String(ruleARNOf(newConnections)), TagKeys: []string{"a"}})
-					return err
-				}),
-				Code: ruleNotFound,
-			},
-		},
-		Unclear: "What removing a key the rule doesn't have does: the fake changes nothing. What removing a key with the aws: " +
-			"prefix does: the tagging guide says it can't be done, and the fake fails with InvalidParameterValue.",
-	},
-	"ListTagsForResource": {
-		Doc: apiReference + "API_ListTagsForResource.html",
-		Rules: []nativetest.Rule{
-			{
-				Rule: "a rule that doesn't exist fails with ResourceNotFoundException",
-				Break: ruleCalls(func(ctx context.Context, f *fakeRuleAPI) error {
-					_, err := f.ListTagsForResource(ctx, &cloudwatch.ListTagsForResourceInput{ResourceARN: aws.String(ruleARNOf(newConnections))})
-					return err
-				}),
-				Code: ruleNotFound,
-			},
-			{
-				Rule: "the ARN of a rule is arn:aws:cloudwatch:Region:account-id:insight-rule/insight-rule-name",
-				Check: ruleCalls(putRule(newConnections, func(r *types.ManagedRule) { r.Tags = []types.Tag{tag("a", "1")} }),
-					ruleTags(newConnections, map[string]string{"a": "1"})),
-			},
-		},
+			nativetest.Rule{
+				Rule:  "a rule name AWS doesn't have is no failure (recorded)",
+				Check: ruleCalls(ruleNamesCall("DeleteInsightRules", "radius-no-such-rule")),
+			}),
+		Unclear: "How soon the list stops showing a deleted rule: a recording showed it gone at once, and the fake shows it for two more reads.",
 	},
 	"DescribeInsightRules": {
 		Doc: apiReference + "API_DescribeInsightRules.html",
@@ -537,30 +446,10 @@ var ruleAPI = map[string]nativetest.Call{
 	},
 }
 
-// manyTags returns n distinct tags.
-func manyTags(n int) []types.Tag {
-	out := []types.Tag{}
-	for i := range n {
-		out = append(out, tag(fmt.Sprintf("k%d", i), "v"))
-	}
-	return out
-}
-
 // fillRules makes the region's quota of Contributor Insights rules.
 func fillRules(ctx context.Context, f *fakeRuleAPI) error {
 	for i := range maxRules {
 		f.store.Put(managedInsightRuleType, fmt.Sprintf("%s|Template-%d", otherEndpointService, i), map[string]any{})
 	}
 	return nil
-}
-
-// expectNotFound returns a call that succeeds only when call fails with ResourceNotFoundException.
-func expectNotFound(call ruleCall) ruleCall {
-	return func(ctx context.Context, f *fakeRuleAPI) error {
-		err := call(ctx, f)
-		if err == nil || !strings.Contains(err.Error(), ruleNotFound) {
-			return fmt.Errorf("the call didn't fail with %s: %v", ruleNotFound, err)
-		}
-		return nil
-	}
 }

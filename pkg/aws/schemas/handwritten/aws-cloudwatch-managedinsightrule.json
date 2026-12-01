@@ -42,7 +42,7 @@
     },
     "Tags": {
       "type": "array",
-      "description": "The tags of the rule.",
+      "description": "The tags of the rule, set only by the create. They are create-only and write-only, because CloudWatch's tag calls deny every caller on a managed rule, and PutManagedInsightRules sent again leaves them as they are.",
       "maxItems": 50,
       "insertionOrder": false,
       "uniqueItems": true,
@@ -64,8 +64,10 @@
   "primaryIdentifier": ["/properties/ResourceARN", "/properties/TemplateName"],
   "createOnlyProperties": [
     "/properties/ResourceARN",
-    "/properties/TemplateName"
+    "/properties/TemplateName",
+    "/properties/Tags"
   ],
+  "writeOnlyProperties": ["/properties/Tags"],
   "readOnlyProperties": ["/properties/RuleName", "/properties/Arn"],
   "handlers": {
     "create": {
@@ -74,7 +76,6 @@
         "cloudwatch:ListManagedInsightRules",
         "cloudwatch:DisableInsightRules",
         "cloudwatch:DescribeInsightRules",
-        "cloudwatch:ListTagsForResource",
         "cloudwatch:PutInsightRule",
         "cloudwatch:TagResource",
         "sts:GetCallerIdentity"
@@ -83,29 +84,22 @@
     "read": {
       "permissions": [
         "cloudwatch:ListManagedInsightRules",
-        "cloudwatch:ListTagsForResource",
         "sts:GetCallerIdentity"
       ]
     },
     "update": {
       "permissions": [
         "cloudwatch:ListManagedInsightRules",
-        "cloudwatch:ListTagsForResource",
         "cloudwatch:EnableInsightRules",
         "cloudwatch:DisableInsightRules",
-        "cloudwatch:DescribeInsightRules",
-        "cloudwatch:TagResource",
-        "cloudwatch:UntagResource",
-        "sts:GetCallerIdentity"
+        "cloudwatch:DescribeInsightRules"
       ]
     },
     "delete": {
       "permissions": [
         "cloudwatch:ListManagedInsightRules",
-        "cloudwatch:ListTagsForResource",
         "cloudwatch:DeleteInsightRules",
-        "cloudwatch:DescribeInsightRules",
-        "sts:GetCallerIdentity"
+        "cloudwatch:DescribeInsightRules"
       ]
     }
   }

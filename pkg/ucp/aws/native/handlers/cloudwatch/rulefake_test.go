@@ -83,9 +83,6 @@ var (
 	// fakeTagPattern matches the characters CloudWatch allows in a tag's key and value: letters, numbers, spaces, and
 	// . : + = @ _ / -.
 	fakeTagPattern = regexp.MustCompile(`^[\p{L}\p{N}\p{Z}.:+=@_/\-]*$`)
-
-	// ruleARNPattern matches a Contributor Insights rule's ARN, and gives its name.
-	ruleARNPattern = regexp.MustCompile(`^arn:aws:cloudwatch:` + ruleRegion + `:` + fakeAccount + `:insight-rule/(.+)$`)
 )
 
 // ghost is a deleted rule AWS's list still shows.
@@ -99,11 +96,10 @@ type ghost struct {
 // the suite's Cloud Control sees the same rules. It rejects the requests CloudWatch's API reference says AWS rejects
 // (see ruleAPI), and where the docs are silent it takes the pessimistic side:
 //
-//   - After a rule is enabled or disabled, ListManagedInsightRules shows its old state for stateLag more lists, and
-//     after its tags change, ListTagsForResource shows the old tags for tagLag more calls. Both are 1 by default, so the
-//     first read after a change never shows it.
-//   - A deleted rule stays in ListManagedInsightRules for ruleSettleReads reads of its resource's rules, though
-//     TagResource and the rule calls already see the change. A created rule stays out of the list for createLag
+//   - After a rule is enabled or disabled, ListManagedInsightRules shows its old state for stateLag more lists, 1 by
+//     default, so the first read after a change never shows it.
+//   - A deleted rule stays in ListManagedInsightRules for ruleSettleReads reads of its resource's rules, though the rule
+//     calls already see the change. A created rule stays out of the list for createLag
 //     reads, 2 by default, so the first reads after a create never show it (see Test_ManagedInsightRule_ListLag).
 //   - PutManagedInsightRules reports a rule it can't make, for a resource or template it doesn't have, or past the
 //     quota, as a failure in a 200 response, and so do the calls that take rule names for a name it doesn't have.
@@ -130,11 +126,9 @@ type fakeRuleAPI struct {
 	omitTemplate, omitRuleName, bareManaged bool
 
 	// stale holds what reads still show of a rule after a change, by identifier. stateLag is how many lists of the
-	// rule's resource show its old state after it is enabled or disabled, and tagLag how many ListTagsForResource
-	// calls show its old tags after a tag change.
+	// rule's resource show its old state after it is enabled or disabled.
 	stale    map[string]*staleRule
 	stateLag int
-	tagLag   int
 
 	// gone holds the resources that were deleted. others holds rules the store doesn't, by name: true for a managed
 	// rule of another resource, and false for a rule made with PutInsightRule.
@@ -169,18 +163,14 @@ func newFakeRuleAPI(store *awsfake.CloudControl) *fakeRuleAPI {
 		others:    map[string]bool{},
 		stale:     map[string]*staleRule{},
 		stateLag:  1,
-		tagLag:    1,
 		createLag: 2,
 	}
 }
 
-// staleRule is what reads still show of a rule after a change: its old state for stateReads more lists, and its old
-// tags for tagReads more ListTagsForResource calls.
+// staleRule is what reads still show of a rule after a change: its old state for stateReads more lists.
 type staleRule struct {
 	state      string
 	stateReads int
-	tags       []types.Tag
-	tagReads   int
 }
 
 // staleOf returns the stale reads of the rule, adding them when there are none.
@@ -201,22 +191,6 @@ func (f *fakeRuleAPI) changeState(identifier string, p map[string]any, state str
 		st.stateReads = f.stateLag
 	}
 	p["State"] = state
-	f.store.Put(managedInsightRuleType, identifier, p)
-}
-
-// changeTags sets the rule's tags, and keeps its old tags in reads for tagLag calls.
-func (f *fakeRuleAPI) changeTags(identifier string, p map[string]any, tags []types.Tag) {
-	if f.tagLag > 0 {
-		st := f.staleOf(identifier)
-		if st.tagReads == 0 {
-			st.tags = storedTags(p)
-		}
-		st.tagReads = f.tagLag
-	}
-	p["Tags"] = tagList(tags)
-	if len(tags) == 0 {
-		delete(p, "Tags")
-	}
 	f.store.Put(managedInsightRuleType, identifier, p)
 }
 
@@ -322,17 +296,6 @@ func checkTagList(tags []types.Tag) error {
 	return nil
 }
 
-// userTags counts the tags that count toward a rule's limit: those without the aws: prefix.
-func userTags(tags []types.Tag) int {
-	n := 0
-	for _, tag := range tags {
-		if !strings.HasPrefix(aws.ToString(tag.Key), "aws:") {
-			n++
-		}
-	}
-	return n
-}
-
 // checkARN checks a ResourceARN parameter, which must be 1 to 1024 characters.
 func checkARN(value *string) error {
 	if value == nil {
@@ -420,19 +383,6 @@ func tagList(tags []types.Tag) []any {
 	return out
 }
 
-// storedTags returns a rule's tags, in the order they were added.
-func storedTags(p map[string]any) []types.Tag {
-	out := []types.Tag{}
-	list, _ := p["Tags"].([]any)
-	for _, item := range list {
-		tag, _ := item.(map[string]any)
-		key, _ := tag["Key"].(string)
-		value, _ := tag["Value"].(string)
-		out = append(out, types.Tag{Key: aws.String(key), Value: aws.String(value)})
-	}
-	return out
-}
-
 func (f *fakeRuleAPI) ListManagedInsightRules(ctx context.Context, in *cloudwatch.ListManagedInsightRulesInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.ListManagedInsightRulesOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -472,12 +422,10 @@ func (f *fakeRuleAPI) ListManagedInsightRules(ctx context.Context, in *cloudwatc
 	end := min(start+size, len(templates))
 	out := &cloudwatch.ListManagedInsightRulesOutput{}
 	for _, template := range templates[start:end] {
-		d := types.ManagedRuleDescription{TemplateName: aws.String(template)}
+		// AWS lists a template no rule was made from with its ResourceARN and an empty RuleState.
+		d := types.ManagedRuleDescription{TemplateName: aws.String(template), ResourceARN: aws.String(resource), RuleState: &types.ManagedRuleState{}}
 		if state := f.listed(resource + "|" + template); state != nil {
 			d.RuleState = state
-			if strings.EqualFold(aws.ToString(state.State), ruleEnabled) {
-				d.ResourceARN = aws.String(resource)
-			}
 			if f.omitTemplate {
 				d.TemplateName = nil
 			}
@@ -653,9 +601,9 @@ func (f *fakeRuleAPI) DeleteInsightRules(ctx context.Context, in *cloudwatch.Del
 	}
 	err := f.change(func() {
 		for _, name := range in.RuleNames {
+			// AWS reports no failure for a name it doesn't have, as a recording shows.
 			identifier := f.byName(name)
 			if identifier == "" {
-				out.Failures = append(out.Failures, failure(ruleNotFound, name, "no such rule"))
 				continue
 			}
 			p := f.rule(identifier)
@@ -669,101 +617,4 @@ func (f *fakeRuleAPI) DeleteInsightRules(ctx context.Context, in *cloudwatch.Del
 		return nil, err
 	}
 	return out, nil
-}
-
-// ruleByARN returns the identifier and properties of the rule with the ARN, or ResourceNotFoundException.
-func (f *fakeRuleAPI) ruleByARN(value *string) (string, map[string]any, error) {
-	if err := checkARN(value); err != nil {
-		return "", nil, err
-	}
-	m := ruleARNPattern.FindStringSubmatch(aws.ToString(value))
-	if m == nil {
-		return "", nil, ruleFault(invalidValue, "%s isn't the ARN of a Contributor Insights rule in this account and region", aws.ToString(value))
-	}
-	identifier := f.byName(m[1])
-	if identifier == "" {
-		return "", nil, ruleFault(ruleNotFound, "no rule %s", m[1])
-	}
-	return identifier, f.rule(identifier), nil
-}
-
-func (f *fakeRuleAPI) TagResource(ctx context.Context, in *cloudwatch.TagResourceInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.TagResourceOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.begin("TagResource"); err != nil {
-		return nil, err
-	}
-	if in.Tags == nil {
-		return nil, ruleFault(missingParameter, "Tags is required")
-	}
-	if err := checkTagList(in.Tags); err != nil {
-		return nil, err
-	}
-	identifier, p, err := f.ruleByARN(in.ResourceARN)
-	if err != nil {
-		return nil, err
-	}
-	tags := storedTags(p)
-	for _, tag := range in.Tags {
-		// A key the rule has keeps its place, with the new value.
-		if i := slices.IndexFunc(tags, func(t types.Tag) bool { return aws.ToString(t.Key) == aws.ToString(tag.Key) }); i >= 0 {
-			tags[i] = tag
-		} else {
-			tags = append(tags, tag)
-		}
-	}
-	if userTags(tags) > maxRuleTags {
-		return nil, ruleFault(invalidValue, "a rule can have at most %d tags", maxRuleTags)
-	}
-	if err := f.change(func() { f.changeTags(identifier, p, tags) }); err != nil {
-		return nil, err
-	}
-	return &cloudwatch.TagResourceOutput{}, nil
-}
-
-func (f *fakeRuleAPI) UntagResource(ctx context.Context, in *cloudwatch.UntagResourceInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.UntagResourceOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.begin("UntagResource"); err != nil {
-		return nil, err
-	}
-	if in.TagKeys == nil {
-		return nil, ruleFault(missingParameter, "TagKeys is required")
-	}
-	for _, key := range in.TagKeys {
-		if n := utf8.RuneCountInString(key); n < 1 || n > maxTagKey {
-			return nil, ruleFault(invalidValue, "a tag key must be 1 to 128 characters")
-		}
-	}
-	for _, key := range in.TagKeys {
-		if strings.HasPrefix(key, "aws:") {
-			return nil, ruleFault(invalidValue, "a tag with the aws: prefix can't be removed")
-		}
-	}
-	identifier, p, err := f.ruleByARN(in.ResourceARN)
-	if err != nil {
-		return nil, err
-	}
-	tags := slices.DeleteFunc(storedTags(p), func(t types.Tag) bool { return slices.Contains(in.TagKeys, aws.ToString(t.Key)) })
-	if err := f.change(func() { f.changeTags(identifier, p, tags) }); err != nil {
-		return nil, err
-	}
-	return &cloudwatch.UntagResourceOutput{}, nil
-}
-
-func (f *fakeRuleAPI) ListTagsForResource(ctx context.Context, in *cloudwatch.ListTagsForResourceInput, _ ...func(*cloudwatch.Options)) (*cloudwatch.ListTagsForResourceOutput, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if err := f.begin("ListTagsForResource"); err != nil {
-		return nil, err
-	}
-	identifier, p, err := f.ruleByARN(in.ResourceARN)
-	if err != nil {
-		return nil, err
-	}
-	if st := f.stale[identifier]; st != nil && st.tagReads > 0 {
-		st.tagReads--
-		return &cloudwatch.ListTagsForResourceOutput{Tags: st.tags}, nil
-	}
-	return &cloudwatch.ListTagsForResourceOutput{Tags: storedTags(p)}, nil
 }

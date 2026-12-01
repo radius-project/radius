@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -80,8 +79,7 @@ func Test_Suite_ManagedInsightRule_LowercaseState(t *testing.T) {
 	ruleSuite(t, with(ruleTemplate(newConnections), map[string]any{"State": ruleEnabled}), true)
 }
 
-// Test_Suite_ManagedInsightRule_EmptyTags runs the suite for a template that sets Tags to an empty list, so an
-// unchanged redeploy only reads AWS.
+// Test_Suite_ManagedInsightRule_EmptyTags runs the suite for a template that sets Tags to an empty list.
 func Test_Suite_ManagedInsightRule_EmptyTags(t *testing.T) {
 	ruleSuite(t, with(ruleTemplate(newConnections), map[string]any{"Tags": []any{}}), false)
 }
@@ -91,18 +89,12 @@ func Test_Suite_ManagedInsightRule_NoTags(t *testing.T) {
 	ruleSuite(t, ruleTemplate(newConnections), false)
 }
 
-// ruleSuite runs the suite for properties. lowercase makes the fake return a rule's state in lowercase.
+// ruleSuite runs the suite for properties. lowercase makes the fake return a rule's state in lowercase. Tags is
+// create-only and write-only, so a template with tags checks that changing them gets 400, and an update makes one call.
 func ruleSuite(t *testing.T, properties map[string]any, lowercase bool) {
-	// MultiCall disables the rule and sets one tag, and removes the template's tags when it has any.
-	// Removing an empty tag list changes nothing in AWS, so only a template with tags has a property to remove.
-	removable, calls := "", 2
+	createOnlyChange := with(properties, map[string]any{"TemplateName": rejectedConnections})
 	if list, _ := properties["Tags"].([]any); len(list) > 0 {
-		removable, calls = "Tags", 3
-	}
-	// AWS keeps tags as a set, so tags in another order are the same.
-	var otherForm map[string]any
-	if list, _ := properties["Tags"].([]any); len(list) > 1 {
-		otherForm = map[string]any{"Tags": append([]any{list[len(list)-1]}, list[:len(list)-1]...)}
+		createOnlyChange = with(properties, map[string]any{"Tags": tags("team", "platform")})
 	}
 	tooManyTags := []any{}
 	for i := range maxRuleTags + 1 {
@@ -120,10 +112,9 @@ func ruleSuite(t *testing.T, properties map[string]any, lowercase bool) {
 		},
 		Properties:       properties,
 		Identifier:       endpointService + "|" + newConnections,
-		Changed:          with(properties, map[string]any{"State": ruleDisabled, "Tags": tags("team", "platform")}),
-		Removable:        removable,
-		CreateOnlyChange: with(properties, map[string]any{"TemplateName": rejectedConnections}),
-		OtherForm:        otherForm,
+		WriteOnly:        []string{"Tags"},
+		Changed:          with(properties, map[string]any{"State": ruleDisabled}),
+		CreateOnlyChange: createOnlyChange,
 		Invalid: []map[string]any{
 			with(properties, map[string]any{"TemplateName": "-dash"}),
 			with(properties, map[string]any{"ResourceARN": "vpce-svc-0a1b2c3d4e5f60718"}),
@@ -140,11 +131,6 @@ func ruleSuite(t *testing.T, properties map[string]any, lowercase bool) {
 			require.NoError(t, err)
 			return ruleTemplate(id.template)
 		},
-		MultiCall: with(properties, map[string]any{"State": ruleDisabled, "Tags": tags("team", "platform")}),
-		Calls:     calls,
-		FailCall: nativetest.FailCall(calls, func(h native.Handler) *nativetest.Failer {
-			return &h.(*ManagedInsightRule).api.(*fakeRuleAPI).failer
-		}),
 		API: ruleAPI,
 	})
 }
@@ -240,7 +226,7 @@ func Test_ManagedInsightRule_FirstLook(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{
 		"ResourceARN": endpointService, "TemplateName": newConnections, "State": ruleEnabled,
-		"RuleName": ruleNameOf(newConnections), "Arn": ruleARNOf(newConnections), "Tags": []any{},
+		"RuleName": ruleNameOf(newConnections), "Arn": ruleARNOf(newConnections),
 	}, got)
 
 	require.NoError(t, h.Delete(t.Context(), region, id))
@@ -281,9 +267,7 @@ func Test_ManagedInsightRule_ListLag(t *testing.T) {
 	require.Equal(t, id, again)
 	waitRule(t, h, id, native.OperationCreate)
 	require.Len(t, api.store.List(managedInsightRuleType), 1)
-	got, err := h.Read(t.Context(), region, id)
-	require.NoError(t, err)
-	require.Equal(t, tags("team", "a"), got["Tags"])
+	require.Equal(t, tags("team", "a"), api.store.Resource(managedInsightRuleType, id)["Tags"], "AWS keeps the first create's tags")
 }
 
 // Test_ManagedInsightRule_CreateAgain checks that a create sent again, as UCP does after it lost the first, makes no
@@ -372,43 +356,38 @@ func Test_ManagedInsightRule_StateCase(t *testing.T) {
 	require.Zero(t, api.calls["EnableInsightRules"])
 }
 
-// Test_ManagedInsightRule_Update checks that an update changes only what its patch names, from what AWS has now, and
-// that a State the template no longer sets goes back to ENABLED.
+// Test_ManagedInsightRule_Update checks that an update changes only State, from what AWS has now, and only when the
+// patch names it, that a State the template no longer sets goes back to ENABLED, and that it never calls a tag call:
+// Tags is create-only, so UCP rejects a change to it first.
 func Test_ManagedInsightRule_Update(t *testing.T) {
 	h, api := newRuleHandler()
-	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1", "b", "2")})
+	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1")})
 	id := createRule(t, h, with(properties, map[string]any{"State": nil}))
 	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, properties)))
-
-	// Tags change outside Radius. A patch that names only State leaves them.
-	_, err := api.TagResource(t.Context(), tagInput(ruleARNOf(newConnections), tag("c", "3")))
+	got, err := h.Read(t.Context(), region, id)
 	require.NoError(t, err)
+	require.Equal(t, ruleDisabled, got["State"])
+	require.NotContains(t, got, "Tags", "CloudWatch doesn't let anyone read a managed rule's tags")
+
 	request := ruleUpdate(t, h, id, with(properties, map[string]any{"State": nil}))
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationRemove, Path: "/State"}}
 	require.NoError(t, h.Update(t.Context(), request))
-	got, err := h.Read(t.Context(), region, id)
-	require.NoError(t, err)
-	require.Equal(t, ruleEnabled, got["State"])
-	require.ElementsMatch(t, tags("a", "1", "b", "2", "c", "3"), got["Tags"])
-
-	// A patch that names Tags sets the template's and removes the rest, read from AWS, not from the request.
-	request = ruleUpdate(t, h, id, with(properties, map[string]any{"State": nil, "Tags": tags("a", "9")}))
-	request.Current = with(request.Current, map[string]any{"Tags": nil})
-	require.NoError(t, h.Update(t.Context(), request))
 	got, err = h.Read(t.Context(), region, id)
 	require.NoError(t, err)
-	require.Equal(t, tags("a", "9"), got["Tags"])
+	require.Equal(t, ruleEnabled, got["State"])
 
-	// A patch that replaces every property changes both.
+	// A patch that replaces every property sets State.
 	request = ruleUpdate(t, h, id, properties)
 	request.Patch = jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "", Value: properties}}
 	require.NoError(t, h.Update(t.Context(), request))
 	got, err = h.Read(t.Context(), region, id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
-	require.Equal(t, tags("a", "1", "b", "2"), got["Tags"])
 
-	// An update that changes nothing reads nothing.
+	// An update of a State AWS already has, or that changes nothing, sends nothing.
+	disables := api.calls["DisableInsightRules"]
+	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, properties)))
+	require.Equal(t, disables, api.calls["DisableInsightRules"])
 	calls := api.calls["ListManagedInsightRules"]
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: properties}))
 	require.Equal(t, calls, api.calls["ListManagedInsightRules"])
@@ -417,54 +396,28 @@ func Test_ManagedInsightRule_Update(t *testing.T) {
 	require.True(t, p.Done)
 }
 
-// Test_ManagedInsightRule_AWSTags checks that tags AWS adds are never read, so a deploy never removes them.
-func Test_ManagedInsightRule_AWSTags(t *testing.T) {
-	h, api := newRuleHandler()
-	id := createRule(t, h, ruleTemplate(newConnections))
-	// Only AWS can add a tag with the aws: prefix, so it goes straight into the store.
-	stored := api.store.Resource(managedInsightRuleType, id)
-	stored["Tags"] = tags("aws:cloudformation:stack-name", "s")
-	api.store.Put(managedInsightRuleType, id, stored)
-	got, err := h.Read(t.Context(), region, id)
-	require.NoError(t, err)
-	require.Equal(t, []any{}, got["Tags"])
-
-	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"Tags": tags("a", "1")}))))
-	require.Zero(t, api.calls["UntagResource"])
-}
-
 // Test_ManagedInsightRule_FailsBeforeChange checks that a read that fails before an update or delete sends anything
 // is reported as rejected, so UCP drops the update's values instead of counting them as possibly applied.
 func Test_ManagedInsightRule_FailsBeforeChange(t *testing.T) {
 	h, api := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(newConnections))
-	disable := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1")}))
-	for _, method := range []string{"ListManagedInsightRules", "GetCallerIdentity", "ListTagsForResource"} {
-		api.errs[method] = errors.New(method + " down")
-		requireRuleFailure(t, h.Update(t.Context(), disable), native.OutcomeRejected, method+" down")
-		delete(api.errs, method)
-	}
+	disable := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled}))
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
+	requireRuleFailure(t, h.Update(t.Context(), disable), native.OutcomeRejected, "list down")
 	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "list down")
-	require.Zero(t, api.calls["DisableInsightRules"]+api.calls["TagResource"]+api.calls["DeleteInsightRules"])
+	require.Zero(t, api.calls["DisableInsightRules"]+api.calls["DeleteInsightRules"])
 }
 
-// Test_ManagedInsightRule_CallErrors checks how the errors of the calls that change AWS are reported: the first call
-// of an update AWS rejects changed nothing, and a later one fails partly applied.
+// Test_ManagedInsightRule_CallErrors checks how the errors of the calls that change AWS are reported: an update's call
+// AWS rejects changed nothing.
 func Test_ManagedInsightRule_CallErrors(t *testing.T) {
 	h, api := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(newConnections))
 	rejected := &smithy.GenericAPIError{Code: invalidValue, Message: "bad", Fault: smithy.FaultClient}
 
 	api.errs["DisableInsightRules"] = rejected
-	err := h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1")})))
+	err := h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})))
 	require.ErrorIs(t, err, rejected)
-	require.Zero(t, api.calls["TagResource"])
-
-	delete(api.errs, "DisableInsightRules")
-	api.errs["TagResource"] = rejected
-	err = h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("a", "1")})))
-	requireRuleFailure(t, err, native.OutcomePartial, "bad")
 
 	api.errs["PutManagedInsightRules"] = rejected
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
@@ -473,13 +426,7 @@ func Test_ManagedInsightRule_CallErrors(t *testing.T) {
 	api.errs["DeleteInsightRules"] = errors.New("delete down")
 	require.ErrorContains(t, h.Delete(t.Context(), region, id), "delete down")
 
-	// A rule deleted between the list and the tags reads as not found.
-	api.errs["ListTagsForResource"] = &smithy.GenericAPIError{Code: ruleNotFound, Fault: smithy.FaultClient}
-	_, err = h.Read(t.Context(), region, id)
-	require.ErrorIs(t, err, native.ErrNotFound)
-
 	// STS without an account or ARN.
-	delete(api.errs, "ListTagsForResource")
 	h = NewManagedInsightRule(api, noIdentity{})
 	_, err = h.Read(t.Context(), region, id)
 	require.ErrorContains(t, err, "no account ID")
@@ -497,10 +444,6 @@ func Test_ManagedInsightRule_Pages(t *testing.T) {
 	list, err := h.List(t.Context(), region)
 	require.NoError(t, err)
 	require.Empty(t, list)
-}
-
-func tagInput(arn string, tags ...types.Tag) *cloudwatch.TagResourceInput {
-	return &cloudwatch.TagResourceInput{ResourceARN: aws.String(arn), Tags: tags}
 }
 
 // noIdentity is an STS client that returns no account or ARN.
@@ -533,27 +476,6 @@ func Test_ManagedInsightRule_InvalidInputs(t *testing.T) {
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(disabled, map[string]any{"TemplateName": rejectedConnections})})
 	requireRuleFailure(t, err, native.OutcomePartial, "list down")
-}
-
-// Test_ManagedInsightRule_FullTags checks that an update of a rule with 50 tags that replaces a key removes the old key
-// before it adds the new one, so the rule never has more than AWS allows. Tags AWS adds don't count.
-func Test_ManagedInsightRule_FullTags(t *testing.T) {
-	h, api := newRuleHandler()
-	full := []any{}
-	for i := range maxRuleTags {
-		full = append(full, map[string]any{"Key": fmt.Sprintf("k%02d", i), "Value": "v"})
-	}
-	properties := with(ruleTemplate(newConnections), map[string]any{"Tags": full})
-	id := createRule(t, h, properties)
-	stored := api.store.Resource(managedInsightRuleType, id)
-	stored["Tags"] = append(stored["Tags"].([]any), map[string]any{"Key": "aws:created-by", "Value": "aws"})
-	api.store.Put(managedInsightRuleType, id, stored)
-
-	replaced := append(slices.Clone(full[1:]), map[string]any{"Key": "new", "Value": "v"})
-	require.NoError(t, h.Update(t.Context(), ruleUpdate(t, h, id, with(properties, map[string]any{"Tags": replaced}))))
-	got, err := h.Read(t.Context(), region, id)
-	require.NoError(t, err)
-	require.ElementsMatch(t, replaced, got["Tags"])
 }
 
 // Test_ManagedInsightRule_ResourceDeleted checks a delete after the rule's resource was deleted, when AWS rejects the
@@ -658,6 +580,34 @@ func Test_ManagedInsightRule_IsThrottle(t *testing.T) {
 	require.False(t, isThrottle(&smithy.GenericAPIError{Code: invalidValue}))
 }
 
+// Test_ManagedInsightRule_HTTPRejections checks AWS's 4xx responses as the SDK returns them, with their HTTP status: a
+// create AWS rejects returns no identifier and a rejected client failure, a delete whose list AWS rejects checks the
+// Region's rules, and a read whose STS call fails returns that error.
+func Test_ManagedInsightRule_HTTPRejections(t *testing.T) {
+	rejection := func(code string) error {
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+			Err:      &smithy.GenericAPIError{Code: code, Message: "rejected", Fault: smithy.FaultClient},
+		}
+	}
+	h, api := newRuleHandler()
+	id := createRule(t, h, ruleTemplate(newConnections))
+
+	api.errs["PutManagedInsightRules"] = rejection(invalidValue)
+	got, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	requireRuleFailure(t, err, native.OutcomeRejected, invalidValue)
+	require.Empty(t, got)
+
+	api.errs["ListManagedInsightRules"] = rejection(invalidValue)
+	api.others["other-resource-rule"] = true
+	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, "other-resource-rule")
+	delete(api.errs, "ListManagedInsightRules")
+
+	api.errs["GetCallerIdentity"] = errors.New("sts down")
+	_, err = h.Read(t.Context(), region, id)
+	require.ErrorContains(t, err, "sts down")
+}
+
 // Test_ManagedInsightRule_BareManagedRule checks that a managed rule DescribeInsightRules gives without ManagedRule,
 // which AWS's API reference marks optional, still counts as one that may be this rule, so a delete after the resource
 // was deleted never drops the record while it may exist.
@@ -724,23 +674,16 @@ func Test_ManagedInsightRule_CreateUnknownKeepsIdentifier(t *testing.T) {
 func Test_ManagedInsightRule_UpdateConfirmed(t *testing.T) {
 	h, api := newRuleHandler()
 	id := createRule(t, h, ruleTemplate(newConnections))
-	api.stateLag, api.tagLag = 2, 2
-	desired := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled, "Tags": tags("team", "a")})
-	request := ruleUpdate(t, h, id, desired)
+	api.stateLag = 2
+	request := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled}))
 	require.NoError(t, h.Update(t.Context(), request))
 	got, err := h.Read(t.Context(), region, id)
 	require.NoError(t, err)
 	require.Equal(t, ruleDisabled, got["State"])
-	require.Equal(t, tags("team", "a"), got["Tags"])
 
 	// AWS never shows the change.
 	api.stateLag = confirmAttempts + 1
 	err = h.Update(t.Context(), ruleUpdate(t, h, id, ruleTemplate(newConnections)))
-	requireRuleFailure(t, err, native.OutcomeUnknown, "Deploy again")
-
-	api.stateLag = 0
-	api.tagLag = confirmAttempts + 1
-	err = h.Update(t.Context(), ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"Tags": tags("team", "b")})))
 	requireRuleFailure(t, err, native.OutcomeUnknown, "Deploy again")
 }
 
@@ -768,11 +711,8 @@ func Test_ManagedInsightRule_ConfirmReadFails(t *testing.T) {
 	rule, err := parseRuleID(id)
 	require.NoError(t, err)
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
-	api.errs["ListTagsForResource"] = errors.New("tags down")
 	err = h.confirm(t.Context(), rule, "disabling", h.showsState(t.Context(), region, rule, ruleDisabled))
 	requireRuleFailure(t, err, native.OutcomeUnknown, "list down")
-	err = h.confirm(t.Context(), rule, "tag change", h.showsTags(t.Context(), region, ruleARNOf(newConnections), nil))
-	requireRuleFailure(t, err, native.OutcomeUnknown, "tags down")
 
 }
 

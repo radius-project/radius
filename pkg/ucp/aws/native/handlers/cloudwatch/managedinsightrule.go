@@ -90,9 +90,6 @@ type InsightRuleAPI interface {
 	EnableInsightRules(ctx context.Context, params *cloudwatch.EnableInsightRulesInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.EnableInsightRulesOutput, error)
 	DisableInsightRules(ctx context.Context, params *cloudwatch.DisableInsightRulesInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.DisableInsightRulesOutput, error)
 	DeleteInsightRules(ctx context.Context, params *cloudwatch.DeleteInsightRulesInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.DeleteInsightRulesOutput, error)
-	TagResource(ctx context.Context, params *cloudwatch.TagResourceInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.TagResourceOutput, error)
-	UntagResource(ctx context.Context, params *cloudwatch.UntagResourceInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.UntagResourceOutput, error)
-	ListTagsForResource(ctx context.Context, params *cloudwatch.ListTagsForResourceInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.ListTagsForResourceOutput, error)
 	DescribeInsightRules(ctx context.Context, params *cloudwatch.DescribeInsightRulesInput, optFns ...func(*cloudwatch.Options)) (*cloudwatch.DescribeInsightRulesOutput, error)
 }
 
@@ -105,8 +102,10 @@ var (
 // resource, from one of the templates ListManagedInsightRules lists for it. CloudFormation's InsightRule type can't
 // make one. The resource and the template identify the rule, so its identifier, ResourceARN and TemplateName joined
 // with "|", is known before the create, and AWS names the rule. PutManagedInsightRules is safe to send again: it
-// re-enables a rule that is already there. State changes with EnableInsightRules and DisableInsightRules, and Tags
-// with TagResource and UntagResource on the rule's ARN, which needs the current account and partition from STS.
+// re-enables a rule that is already there. State changes with EnableInsightRules and DisableInsightRules. Tags are
+// set only by the create: CloudWatch's tag calls deny every caller on a managed rule's ARN, and PutManagedInsightRules
+// sent again leaves the tags as they are, so Tags is create-only and write-only, and Read leaves it out. Arn needs the
+// current account and partition from STS.
 type ManagedInsightRule struct {
 	api      InsightRuleAPI
 	accounts AccountAPI
@@ -272,9 +271,10 @@ func desiredState(properties map[string]any) string {
 }
 
 // find returns the state of the rule: its name and whether it is enabled. It returns ErrNotFound when AWS lists the
-// template for the resource without a rule, which it does for a template no rule was made from. AWS's API reference
-// marks TemplateName and RuleName optional, so a rule listed without the one that ties it to this template, or
-// without its name, means find can't tell, and it fails instead of taking the rule as gone.
+// template for the resource without a rule, which it does for a template no rule was made from, with an empty
+// RuleState. AWS's API reference marks TemplateName and RuleName optional, so a rule listed without the one that ties
+// it to this template, or with a state but no name, means find can't tell, and it fails instead of taking the rule as
+// gone.
 func (h *ManagedInsightRule) find(ctx context.Context, region string, id ruleID) (*types.ManagedRuleState, error) {
 	input := &cloudwatch.ListManagedInsightRulesInput{ResourceARN: aws.String(id.resourceARN)}
 	var unresolved error
@@ -286,7 +286,7 @@ func (h *ManagedInsightRule) find(ctx context.Context, region string, id ruleID)
 		for _, r := range page.ManagedRules {
 			template := aws.ToString(r.TemplateName)
 			switch {
-			case r.RuleState == nil || (template != "" && template != id.template):
+			case !hasRule(r) || (template != "" && template != id.template):
 			case template == "":
 				unresolved = fmt.Errorf("AWS listed a managed Contributor Insights rule of %q without its TemplateName, so Radius can't tell whether it is the rule of the template %q", id.resourceARN, id.template)
 			case aws.ToString(r.RuleState.RuleName) == "":
@@ -304,8 +304,13 @@ func (h *ManagedInsightRule) find(ctx context.Context, region string, id ruleID)
 	}
 }
 
+// hasRule reports whether a list entry shows a rule: AWS lists a template no rule was made from with an empty RuleState.
+func hasRule(r types.ManagedRuleDescription) bool {
+	return r.RuleState != nil && (aws.ToString(r.RuleState.RuleName) != "" || aws.ToString(r.RuleState.State) != "")
+}
+
 // ruleARN returns the ARN of the rule with the name, in the current account and partition, which STS gives. AWS
-// returns no ARN for a rule, and TagResource needs it.
+// returns no ARN for a rule.
 func (h *ManagedInsightRule) ruleARN(ctx context.Context, region string, name string) (string, error) {
 	out, err := h.accounts.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{}, func(o *sts.Options) { o.Region = region })
 	if err != nil {
@@ -324,16 +329,8 @@ func (h *ManagedInsightRule) ruleARN(ctx context.Context, region string, name st
 	}.String(), nil
 }
 
-// tags returns the rule's tags, or ErrNotFound when AWS no longer has the rule.
-func (h *ManagedInsightRule) tags(ctx context.Context, region string, ruleARN string) ([]types.Tag, error) {
-	out, err := h.api.ListTagsForResource(ctx, &cloudwatch.ListTagsForResourceInput{ResourceARN: aws.String(ruleARN)}, inRegion(region))
-	if err != nil {
-		return nil, awsapi.NotFound(err, notFoundCodes...)
-	}
-	return out.Tags, nil
-}
-
-// Read returns the rule's properties. AWS may report a state in another case, so Read returns it in uppercase.
+// Read returns the rule's properties, without Tags, which CloudWatch doesn't let anyone read on a managed rule. AWS may
+// report a state in another case, so Read returns it in uppercase.
 func (h *ManagedInsightRule) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	id, err := parseRuleID(identifier)
 	if err != nil {
@@ -348,23 +345,13 @@ func (h *ManagedInsightRule) Read(ctx context.Context, region string, identifier
 	if err != nil {
 		return nil, err
 	}
-	tags, err := h.tags(ctx, region, ruleARN)
-	if err != nil {
-		return nil, err
-	}
-	properties := map[string]any{
+	return map[string]any{
 		"ResourceARN":  id.resourceARN,
 		"TemplateName": id.template,
 		"State":        strings.ToUpper(aws.ToString(state.State)),
 		"RuleName":     name,
 		"Arn":          ruleARN,
-	}
-	// Tags is always there, empty when the rule has none, so a template that sets Tags to an empty list matches.
-	properties["Tags"] = []any{}
-	if list := awsapi.TagListOf(tags); list != nil {
-		properties["Tags"] = list
-	}
-	return properties, nil
+	}, nil
 }
 
 // ruleFailures returns the failure AWS reported in a 200 response, for a call that changes one rule, or nil when it
@@ -475,18 +462,6 @@ func (h *ManagedInsightRule) showsState(ctx context.Context, region string, id r
 	}
 }
 
-// showsTags returns a read that reports whether the rule has exactly the tags want, leaving out tags AWS adds.
-func (h *ManagedInsightRule) showsTags(ctx context.Context, region string, ruleARN string, want []awsapi.Tag) func() (bool, error) {
-	return func() (bool, error) {
-		got, err := h.tags(ctx, region, ruleARN)
-		if err != nil {
-			return false, err
-		}
-		set, remove := awsapi.TagChanges(awsapi.Tags(map[string]any{"Tags": awsapi.TagListOf(got)}), want)
-		return len(set) == 0 && len(remove) == 0, nil
-	}
-}
-
 // findNew is find for a rule a create made, which AWS may list only after a while: while find returns ErrNotFound, it
 // reads again, up to listReads times, confirmEvery apart. It checks ctx before every read.
 func (h *ManagedInsightRule) findNew(ctx context.Context, region string, id ruleID) (*types.ManagedRuleState, error) {
@@ -544,8 +519,9 @@ func changes(request native.UpdateRequest, name string) bool {
 	return slices.Contains(awsapi.Changed(request), name) || slices.ContainsFunc(request.Patch, func(op jsondiff.Operation) bool { return op.Path == "" })
 }
 
-// Update changes the rule's State and Tags, the properties the patch changes, from what AWS has now: it enables or
-// disables the rule, and removes and sets tags. It then waits for AWS's reads to show each change (see confirm). A State the template no longer sets goes back to ENABLED.
+// Update changes the rule's State, the one property AWS can change after the create, from what AWS has now: it
+// enables or disables the rule, then waits for AWS's reads to show the change (see confirm). A State the template no
+// longer sets goes back to ENABLED. Tags is create-only, so UCP rejects a change to it before any call.
 func (h *ManagedInsightRule) Update(ctx context.Context, request native.UpdateRequest) error {
 	id, err := parseRuleID(request.Identifier)
 	if err != nil {
@@ -554,63 +530,26 @@ func (h *ManagedInsightRule) Update(ctx context.Context, request native.UpdateRe
 	if _, _, err := parseRule(request.Desired); err != nil {
 		return err
 	}
-	changeState, changeTags := changes(request, "State"), changes(request, "Tags")
-	if !changeState && !changeTags {
+	if !changes(request, "State") {
 		return nil
 	}
 	state, err := h.find(ctx, request.Region, id)
 	if err != nil {
 		return beforeRuleChange(err)
 	}
-	name := aws.ToString(state.RuleName)
-	calls := []func() error{}
-	confirms := []func() error{}
-	if want := desiredState(request.Desired); changeState && !strings.EqualFold(aws.ToString(state.State), want) {
-		setState, what := h.disable, "disabling"
-		if want == ruleEnabled {
-			setState, what = h.enable, "enabling"
-		}
-		calls = append(calls, func() error { return setState(ctx, request.Region, id, name) })
-		confirms = append(confirms, func() error { return h.confirm(ctx, id, what, h.showsState(ctx, request.Region, id, want)) })
+	want := desiredState(request.Desired)
+	if strings.EqualFold(aws.ToString(state.State), want) {
+		return nil
 	}
-	if changeTags {
-		ruleARN, err := h.ruleARN(ctx, request.Region, name)
-		if err != nil {
-			return beforeRuleChange(err)
-		}
-		current, err := h.tags(ctx, request.Region, ruleARN)
-		if err != nil {
-			return beforeRuleChange(err)
-		}
-		set, remove := awsapi.TagChanges(awsapi.Tags(map[string]any{"Tags": awsapi.TagListOf(current)}), awsapi.Tags(request.Desired))
-		// Removing first keeps the rule within AWS's 50 tags while a key is replaced.
-		if len(remove) > 0 {
-			calls = append(calls, func() error {
-				_, err := h.api.UntagResource(ctx, &cloudwatch.UntagResourceInput{ResourceARN: aws.String(ruleARN), TagKeys: remove}, inRegion(request.Region))
-				return err
-			})
-		}
-		if len(set) > 0 {
-			calls = append(calls, func() error {
-				_, err := h.api.TagResource(ctx, &cloudwatch.TagResourceInput{ResourceARN: aws.String(ruleARN), Tags: awsapi.SDKTags[types.Tag](set)}, inRegion(request.Region))
-				return err
-			})
-		}
-		if len(set) > 0 || len(remove) > 0 {
-			want := awsapi.Tags(request.Desired)
-			confirms = append(confirms, func() error { return h.confirm(ctx, id, "tag change", h.showsTags(ctx, request.Region, ruleARN, want)) })
-		}
+	setState, what := h.disable, "disabling"
+	if want == ruleEnabled {
+		setState, what = h.enable, "enabling"
 	}
-	if err := awsapi.Rejected(awsapi.Calls(calls...)); err != nil {
+	if err := awsapi.Rejected(setState(ctx, request.Region, id, aws.ToString(state.RuleName))); err != nil {
 		return err
 	}
-	// AWS accepted every change, so the update is done once AWS's reads show each one.
-	for _, confirm := range confirms {
-		if err := confirm(); err != nil {
-			return err
-		}
-	}
-	return nil
+	// AWS accepted the change, so the update is done once AWS's reads show it.
+	return h.confirm(ctx, id, what, h.showsState(ctx, request.Region, id, want))
 }
 
 // beforeRuleChange returns err, from a call made before any call that changes AWS, as a failure AWS applied none of,
