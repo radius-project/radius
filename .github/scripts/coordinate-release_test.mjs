@@ -1059,7 +1059,12 @@ test("a final publishes its RC's snapshots, not newer edge, and then tests the s
       inputs
     ]),
     [
-      ["docs", "release.yaml", "edge", { version: "0.63.0", commit: snapshots.docs }],
+      [
+        "docs",
+        "release.yaml",
+        "edge",
+        { version: "0.63.0", commit: snapshots.docs }
+      ],
       [
         "samples",
         "release.yaml",
