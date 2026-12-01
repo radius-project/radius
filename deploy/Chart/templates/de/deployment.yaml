@@ -133,7 +133,7 @@ spec:
         - name: RADIUS_INTERNAL_AUTH_UCP_TOKEN_FILE
           value: {{ printf "%s/ucp/token" (include "radius.authz.tokens.mountPath" .) | quote }}
         - name: RADIUS_INTERNAL_AUTH_API_SERVER
-          value: https://kubernetes.default.svc:443
+          value: {{ include "radius.de.internalAuth.apiServer" . | quote }}
         - name: RADIUS_INTERNAL_AUTH_API_CA_FILE
           value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
         - name: RADIUS_INTERNAL_AUTH_API_TOKEN_FILE

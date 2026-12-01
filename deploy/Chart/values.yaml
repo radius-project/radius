@@ -220,6 +220,10 @@ de:
   # and public trust. The legacy de.ucpMTLS.enabled=true setting fails migration.
   internalAuth:
     enabled: false
+    # Kubernetes API endpoint the engine reads signing keys from, verified against the
+    # in-cluster CA. Override when the API server certificate does not cover
+    # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
+    apiServer: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

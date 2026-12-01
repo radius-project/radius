@@ -226,6 +226,38 @@ tests:
           any: true
         template: de/deployment.yaml
 
+  - it: uses a configured API endpoint for signing keys
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.internalAuth.apiServer: https://10.96.0.1:443
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    template: de/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_INTERNAL_AUTH_API_SERVER
+            value: https://10.96.0.1:443
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_INTERNAL_AUTH_API_CA_FILE
+            value: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+  - it: rejects an API endpoint that is not a bare https origin
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.internalAuth.apiServer: http://10.96.0.1:443
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    template: de/deployment.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: de.internalAuth.apiServer must be an https URL with only a host and optional port, got "http://10.96.0.1:443"
+
   - it: retains reciprocal tokens and the version gate in managed dryRun
     set:
       global.rbac.dryRun: true

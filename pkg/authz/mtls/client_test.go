@@ -1054,4 +1054,26 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 	require.Contains(t, external.authorities, fqdn)
 	require.Contains(t, external.authorities, "dynamic-rp:8082")
 	require.Contains(t, external.authorities, "dynamic-rp."+testNamespace+".svc:8082")
+
+	// A trailing dot names the same host on either side of the comparison.
+	for _, tc := range []struct{ configured, requested string }{
+		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082"},
+		{configured: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", requested: fqdn},
+	} {
+		t.Run(tc.requested, func(t *testing.T) {
+			recorder := &recordingTransport{}
+			rt, err := NewUpgradeTransport(options, recorder, []string{"dynamic-rp"}, "http://"+tc.configured)
+			require.NoError(t, err)
+			external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+			reached := errors.New("reached the network")
+			external.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, reached }}
+			req, err := http.NewRequest(http.MethodGet, "http://"+tc.requested+"/", nil)
+			require.NoError(t, err)
+			resp, err := rt.RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.ErrorIs(t, err, reached)
+		})
+	}
 }

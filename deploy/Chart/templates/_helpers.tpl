@@ -326,6 +326,24 @@ off
 {{- end -}}
 
 {{/*
+Returns the Kubernetes API endpoint the deployment engine uses to fetch ServiceAccount signing
+keys. The engine verifies it against the in-cluster CA, so an override must be an https URL whose
+host the API server certificate covers.
+*/}}
+{{- define "radius.de.internalAuth.apiServer" -}}
+{{- $settings := .Values.de.internalAuth | default dict -}}
+{{- $endpoint := $settings.apiServer | default "https://kubernetes.default.svc:443" -}}
+{{- if not (kindIs "string" $endpoint) -}}
+{{- fail "de.internalAuth.apiServer must be a string" -}}
+{{- end -}}
+{{- $url := urlParse $endpoint -}}
+{{- if or (ne $url.scheme "https") (empty $url.host) (not (empty $url.userinfo)) (not (empty $url.query)) (not (empty $url.fragment)) (not (has $url.path (list "" "/"))) -}}
+{{- fail (printf "de.internalAuth.apiServer must be an https URL with only a host and optional port, got %q" $endpoint) -}}
+{{- end -}}
+{{- $endpoint -}}
+{{- end -}}
+
+{{/*
 Returns the Pod Security Admission level (baseline or restricted) from global.rbac.podSecurityLevel.
 An empty value defaults to baseline. Fails rendering for any other value.
 */}}
@@ -540,7 +558,10 @@ certificate, the Radius CA bundle, and the projected ServiceAccount tokens are m
 domain, and the release namespace.
 */}}
 {{- define "radius.authz.identityConfig" -}}
-tlsProvider: {{ include "radius.authz.tls.provider" . | quote }}
+{{- /* Omitted means radius. Images built before the field existed decode this block strictly, so emit it only when needed. */ -}}
+{{- if eq (include "radius.authz.tls.provider" .) "external" -}}
+tlsProvider: "external"
+{{ end -}}
 certificateDirectory: {{ include "radius.authz.spiffe.mountPath" . | quote }}
 caDirectory: {{ include "radius.authz.caBundle.mountPath" . | quote }}
 tokenDirectory: {{ include "radius.authz.tokens.mountPath" . | quote }}

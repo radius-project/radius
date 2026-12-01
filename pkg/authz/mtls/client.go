@@ -128,8 +128,8 @@ func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		return rejectRequest(req, fmt.Errorf("external token transport requires http, got %q", req.URL.Scheme))
 	}
 	if req.URL.Hostname() == "" || req.URL.Opaque != "" || req.URL.User != nil ||
-		(req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host)) ||
-		!slices.ContainsFunc(t.authorities, func(host string) bool { return strings.EqualFold(host, req.URL.Host) }) {
+		(req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host)) ||
+		!slices.ContainsFunc(t.authorities, func(host string) bool { return normalizeAuthority(host) == normalizeAuthority(req.URL.Host) }) {
 		return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
 	}
 	value, err := t.token.Token()
@@ -546,6 +546,16 @@ func componentForHost(host, namespace string, components []string) string {
 		}
 	}
 	return ""
+}
+
+// normalizeAuthority lowercases an authority and drops the host's trailing dot, matching the
+// spellings componentForHost routes to the same component.
+func normalizeAuthority(authority string) string {
+	authority = strings.ToLower(authority)
+	if host, port, err := net.SplitHostPort(authority); err == nil {
+		return net.JoinHostPort(strings.TrimSuffix(host, "."), port)
+	}
+	return strings.TrimSuffix(authority, ".")
 }
 
 func hostname(hostport string) string {
