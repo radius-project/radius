@@ -1030,6 +1030,13 @@ func TestSensitiveDataHandler_VersionedKeyRotation(t *testing.T) {
 	encryptedV2 := afterRotation["password"].(map[string]any)
 	require.Equal(t, float64(2), encryptedV2["version"])
 
+	rotatedWorker, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	require.NoError(t, err)
+	retainedV1 := map[string]any{"password": pendingV1["password"]}
+	err = rotatedWorker.DecryptSensitiveFields(ctx, retainedV1, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	require.Equal(t, "pending-secret-v1", retainedV1["password"])
+
 	delete(provider.keys, 1)
 
 	afterPruning := map[string]any{"password": "secret-v2-after-pruning"}
