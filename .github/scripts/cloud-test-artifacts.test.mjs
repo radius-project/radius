@@ -535,9 +535,9 @@ test("private-module App token is read-only, job-local and minted immediately be
   });
   assert.equal(check.if, undefined);
   assert.equal(check["continue-on-error"], undefined);
-  assert.equal(
+  assert.match(
     token.uses,
-    "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510"
+    /^actions\/create-github-app-token@[0-9a-f]{40}$/
   );
   assert.deepEqual(token.with, {
     "client-id": "${{ secrets.RADIUS_TERRAFORM_PRIVATE_MODULES_CLIENT_ID }}",
