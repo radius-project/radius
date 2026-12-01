@@ -473,6 +473,14 @@ func Test_GeneratePatchWithOptions_EmptyList(t *testing.T) {
 			want:    []string{"remove /Dimensions/0"},
 		},
 		{
+			name:        "a write-only create-only list, which the record never holds",
+			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/SecurityGroupIds"], "writeOnlyProperties": ["/properties/SecurityGroupIds"]}`,
+			lastApplied: map[string]any{},
+			current:     map[string]any{},
+			desired:     map[string]any{"SecurityGroupIds": []any{}},
+			want:        []string{"add /SecurityGroupIds"},
+		},
+		{
 			name:        "a create-only list at an unresolved path",
 			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
 			lastApplied: map[string]any{},
@@ -672,6 +680,13 @@ func Test_GeneratePatchWithOptions_EmptyString(t *testing.T) {
 			current:     map[string]any{"Config": map[string]any{"Mode": "a"}},
 			desired:     map[string]any{"Config": map[string]any{"Desc": ""}},
 			want:        []string{"remove /Config/Mode"},
+		},
+		{
+			name:        "the template drops values next to empty strings at two levels",
+			lastApplied: map[string]any{"Config": map[string]any{"Empty": "", "Nested": map[string]any{"Empty": "", "Mode": "a"}}},
+			current:     map[string]any{"Config": map[string]any{"Nested": map[string]any{"Mode": "a"}}},
+			desired:     map[string]any{"Config": map[string]any{"Empty": "", "Nested": map[string]any{"Empty": ""}}},
+			want:        []string{"remove /Config/Nested/Mode"},
 		},
 		{
 			name:        "the template drops a value next to an empty string, two levels down",

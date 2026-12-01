@@ -276,15 +276,17 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 	// PatchOptions.LastApplied). Elsewhere the template's value is sent, unless the type fails instead.
 	uncertain := []string{}
 	createOnly := PropertyPaths(resourceTypeSchema.CreateOnlyProperties)
+	writeOnlyPaths := PropertyPaths(resourceTypeSchema.WriteOnlyProperties)
 	emptied := []string{}
 	for k, v := range flattenedDesiredStateObject {
 		current, ok := flattenedCurrentStateObject[k]
 		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
-			((owned != nil && ownsSame(owned, k, v)) || underAny(k, createOnly)) {
+			((owned != nil && ownsSame(owned, k, v)) || (underAny(k, createOnly) && !underAny(k, writeOnlyPaths))) {
 			// AWS reports nothing, and a read may leave out an empty list or string, such as a native handler's read
 			// of Tags or a Description. The last deploy set the same value, so leave AWS's value as it is. Without a
 			// record, such as on a take-over, the template's value is sent, because AWS may not have reported values
-			// it has, except at a create-only path: an update can't change it, so sending it can only fail.
+			// it has, except at a create-only path: an update can't change it, so sending it can only fail. A
+			// write-only value is still sent, because AWS never reports it, and the fingerprints decide.
 			if ok {
 				flattenedDesiredStateObject[k] = current
 			} else {
@@ -393,7 +395,8 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 
 	// The template still sets the object that held an empty value left out above. When nothing else is left under it,
 	// but AWS has values there the template removes, keep it as an empty object, so the patch removes only those
-	// values, not the object.
+	// values, not the object. The deepest parents go first, so an ancestor isn't kept as {} over a kept descendant.
+	slices.SortFunc(emptied, func(a, b string) int { return strings.Count(b, "/") - strings.Count(a, "/") })
 	for _, k := range emptied {
 		// Keys escape "/" inside segments, so the last "/" separates the parent.
 		i := strings.LastIndex(k, "/")
