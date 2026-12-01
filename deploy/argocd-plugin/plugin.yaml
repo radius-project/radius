@@ -34,7 +34,7 @@
 #           - name: resourceGroup
 #             string: my-rg
 #           - name: bicepFiles
-#             string: env.bicep, app.bicep
+#             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
 #           - name: parametersFile
 #             string: app.prod.bicepparam
 #           - name: azureScope
@@ -71,7 +71,8 @@ spec:
         required: false
         itemType: string
       # Required when spec.source.path contains more than one .bicep file.
-      # Compiles files in the listed order and annotates them with argocd.argoproj.io/sync-wave ("0", "1", ...).
+      # Files deploy in the listed order (for example, "env.bicep, app.bicep" deploys env.bicep first
+      # and waits for it to be healthy before deploying app.bicep) using argocd.argoproj.io/sync-wave ("0", "1", ...).
       - name: bicepFiles
         title: Ordered Bicep Files
         tooltip: Comma-, space-, or newline-separated ordered list of .bicep files to compile with Argo CD sync-wave annotations (0, 1, ...)
