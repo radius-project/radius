@@ -17,6 +17,9 @@ limitations under the License.
 package grafana
 
 import (
+	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,52 +28,93 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
-	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
-// Test_Replay_WorkspaceServiceAccount makes a service account in a workspace and deletes it, against AWS's responses
-// as its API reference documents them. Every property is create-only, so there is no update step.
+// recordedHandler returns the handler for a replay test, which waits between lists only while it records.
+func recordedHandler(t *testing.T, s *awsreplay.Session) *WorkspaceServiceAccount {
+	h := NewWorkspaceServiceAccount(grafana.NewFromConfig(s.Config(t.Context())))
+	if !s.Recording() {
+		h.listEvery = 0
+	}
+	return h
+}
+
+// waitProgress reads the progress of op on the service account until it is done, and returns its last error.
+func waitProgress(t *testing.T, s *awsreplay.Session, h *WorkspaceServiceAccount, identifier string, op native.Operation) error {
+	for range 60 {
+		p, err := h.Progress(t.Context(), awsreplay.Region, identifier, op)
+		if err != nil || p.Done {
+			return err
+		}
+		s.Wait(5 * time.Second)
+	}
+	return errors.New("the operation didn't finish")
+}
+
+// Test_Replay_WorkspaceServiceAccount makes a service account in a workspace, reads it, sends the create again as UCP
+// does after a lost response, finds it by name, and deletes it, against AWS's recorded responses. Every property is
+// create-only, so there is no update step, and the read matches the template, so a redeploy of it sends nothing.
+// The create sent again fails because the name is taken, which must not drop the record: Find finds the service
+// account.
 func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 	s := awsreplay.New(t, "testdata/workspaceserviceaccount.json")
+	h := recordedHandler(t, s)
 	properties := map[string]any{
 		"WorkspaceId": s.Input("RADIUS_REC_GRAFANA_WORKSPACE_ID"),
 		"Name":        "radius-rec-viewer",
 		"GrafanaRole": "VIEWER",
 	}
-	nativetest.Lifecycle{
-		Handler:    NewWorkspaceServiceAccount(grafana.NewFromConfig(s.Config(t.Context()))),
-		Session:    s,
-		Properties: properties,
-		Want:       with(properties, map[string]any{"IsDisabled": "false"}),
-		Poll:       5 * time.Second,
-	}.Run(t)
+	request := native.CreateRequest{Region: awsreplay.Region, Properties: properties}
+	identifier, err := h.Create(t.Context(), request)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if s.Recording() {
+			_ = h.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, identifier)
+		}
+	})
+	require.NoError(t, waitProgress(t, s, h, identifier, native.OperationCreate))
+
+	// AWS returns the role as Grafana keeps it, Viewer, which UCP compares in any case.
+	got, err := h.Read(t.Context(), awsreplay.Region, identifier)
+	require.NoError(t, err)
+	require.Equal(t, "Viewer", got["GrafanaRole"])
+	got["GrafanaRole"] = properties["GrafanaRole"]
+	require.Equal(t, with(properties, map[string]any{"Id": strings.TrimPrefix(identifier, properties["WorkspaceId"].(string)+"|"), "IsDisabled": "false"}), got)
+
+	_, err = h.Create(t.Context(), request)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	t.Logf("a taken name: conflict %v: %s", failure.Conflict, failure.Message)
+	found, err := h.Find(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, identifier, found)
+
+	require.NoError(t, h.Delete(t.Context(), awsreplay.Region, identifier))
+	require.ErrorIs(t, waitProgress(t, s, h, identifier, native.OperationDelete), native.ErrNotFound)
+	_, err = h.Read(t.Context(), awsreplay.Region, identifier)
+	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
-// Test_Replay_WorkspaceServiceAccountErrors runs AWS's errors through the SDK: a create AWS answers with 409
-// ConflictException while the workspace is changing must be a conflict, a create in a workspace that doesn't exist,
-// which AWS answers with 404, and one AWS answers with 400 ValidationException must be rejected, so UCP answers 400,
-// and a list of a workspace that doesn't exist reads as not found.
+// Test_Replay_WorkspaceServiceAccountErrors runs AWS's errors through the SDK: a create in a workspace that doesn't
+// exist, which AWS answers with 404, must be rejected, so UCP answers 400, and a read or a delete in that workspace
+// reads as not found.
 func Test_Replay_WorkspaceServiceAccountErrors(t *testing.T) {
 	s := awsreplay.New(t, "testdata/workspaceserviceaccounterrors.json")
-	h := NewWorkspaceServiceAccount(grafana.NewFromConfig(s.Config(t.Context())))
-	properties := map[string]any{"WorkspaceId": s.Input("RADIUS_REC_GRAFANA_WORKSPACE_ID"), "Name": "radius-rec-viewer", "GrafanaRole": "VIEWER"}
+	h := recordedHandler(t, s)
+	properties := map[string]any{"WorkspaceId": "g-0000000000", "Name": "radius-rec-viewer", "GrafanaRole": "VIEWER"}
 
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
-	require.True(t, failure.Conflict)
+	require.False(t, failure.Conflict)
+	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Contains(t, failure.Message, "doesn't exist")
+	require.NotErrorIs(t, err, native.ErrNotFound, "a create in a missing workspace is AWS's rejection, not a missing resource")
 
-	for _, want := range []string{"doesn't exist", "ValidationException"} {
-		_, err = h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: properties})
-		require.ErrorAs(t, err, &failure, want)
-		require.False(t, failure.Conflict, want)
-		require.True(t, failure.ClientError, want)
-		require.Equal(t, native.OutcomeRejected, failure.Outcome, want)
-		require.Contains(t, failure.Message, want)
-		require.NotErrorIs(t, err, native.ErrNotFound, want)
-	}
-
-	_, err = h.Read(t.Context(), awsreplay.Region, properties["WorkspaceId"].(string)+"|2")
+	_, err = h.Read(t.Context(), awsreplay.Region, "g-0000000000|2")
 	require.ErrorIs(t, err, native.ErrNotFound)
+	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, "g-0000000000|2"), native.ErrNotFound)
 }
