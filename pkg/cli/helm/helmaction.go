@@ -92,7 +92,7 @@ func newChartPullBackoff() goretry.Backoff {
 }
 
 // Helm's HTTP getter returns status failures as plain errors, not typed errors.
-var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch https?://\S+ : (408|429|500|502|503|504)( .*)?$`)
+var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch (https?://\S+) : (408|429|500|502|503|504|618)( .*)?$`)
 
 // ChartOptions describes the options for a Helm chart.
 type ChartOptions struct {
@@ -290,7 +290,8 @@ func isTransientHelmChartError(err error) bool {
 	}
 
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if transientHelmHTTPError.MatchString(cause.Error()) {
+		match := transientHelmHTTPError.FindStringSubmatch(cause.Error())
+		if match != nil && (match[2] != "618" || githubReleaseAssetURL.MatchString(match[1])) {
 			return true
 		}
 	}
