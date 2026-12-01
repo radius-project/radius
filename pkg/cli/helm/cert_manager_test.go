@@ -32,6 +32,7 @@ import (
 	helm "helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
+	helmcli "helm.sh/helm/v4/pkg/cli"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
@@ -49,6 +50,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
@@ -821,16 +823,67 @@ func Test_CertManagerPendingRelease_PinsImplicitContext(t *testing.T) {
 		})
 	// rad reads release history with the secret driver, so the suggested commands must not follow the operator's driver.
 	t.Setenv("HELM_DRIVER", "configmap")
+	// The helm CLI applies HELM_KUBEAPISERVER over the context's API server; rad's own Helm reads must not.
+	t.Setenv("HELM_KUBEAPISERVER", servers["decoy"])
 	options := NewDefaultClusterOptions()
 	options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
 	err := (&Impl{Helm: client}).ensureCertManager(t.Context(), options, "", nil, nil, cliUserValues(t, options), true)
-	require.ErrorContains(t, err, `HELM_DRIVER=secret helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
-	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
-	require.ErrorContains(t, err, `in PowerShell run $env:HELM_DRIVER="secret" first, or in cmd.exe run set HELM_DRIVER=secret first`)
+	require.ErrorContains(t, err, `HELM_KUBEAPISERVER= HELM_DRIVER=secret helm --kube-context "prod west" -n cert-manager rollback cert-manager REVISION --wait`)
+	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west" (for rad init, rerun rad init --full and select context "prod west")`)
+	require.ErrorContains(t, err, `In PowerShell, first run $env:HELM_DRIVER="secret" and Remove-Item Env:HELM_KUBEAPISERVER -ErrorAction SilentlyContinue; in cmd.exe, first run set HELM_DRIVER=secret and set HELM_KUBEAPISERVER=.`)
 	require.ErrorContains(t, err, `kubectl --context "prod west"`)
 	require.NotContains(t, err.Error(), "decoy")
 	require.Equal(t, servers["decoy"], helmRESTConfig(t, "").Host, "ambient context really changed")
 	require.Equal(t, servers["prod west"], helmRESTConfig(t, "prod west").Host, "suggested context still selects the inspected cluster")
+}
+
+// The helm CLI applies HELM_KUBEAPISERVER over the API server of the --kube-context it is given. The suggested commands
+// clear it, so they reach the cluster that rad inspected.
+func Test_CertManagerPendingRelease_HelmCommandIgnoresKubeAPIServer(t *testing.T) {
+	servers := map[string]string{"prod west": "https://prod.example.test", "decoy": "https://decoy.example.test"}
+	k8sutil.WriteKubeconfig(t, k8sutil.IsolateKubeconfig(t), "decoy", servers)
+	t.Setenv("HELM_KUBEAPISERVER", servers["decoy"])
+	helmHost := func() string {
+		settings := helmcli.New()
+		settings.KubeContext = "prod west" // the --kube-context flag of the suggested command
+		config, err := settings.RESTClientGetter().ToRESTConfig()
+		require.NoError(t, err)
+		return config.Host
+	}
+	require.Equal(t, servers["decoy"], helmHost(), "HELM_KUBEAPISERVER overrides --kube-context")
+
+	command := secretDriverHelmCommand("prod west", CertManagerNamespace, "status "+certManagerReleaseName)
+	prefix, _, found := strings.Cut(command, " helm ")
+	require.True(t, found)
+	for assignment := range strings.FieldsSeq(prefix) {
+		name, value, ok := strings.Cut(assignment, "=")
+		require.True(t, ok, assignment)
+		t.Setenv(name, value)
+	}
+	require.Equal(t, helmDriverSecret, os.Getenv("HELM_DRIVER"))
+	require.Equal(t, servers["prod west"], helmHost())
+}
+
+// The suggested commands use POSIX quoting, which other shells read differently, and rad init selects the context with
+// a prompt rather than --kubecontext.
+func Test_CertManagerPendingRelease_ShellAndRetryGuidance(t *testing.T) {
+	t.Parallel()
+	rel := &releasev1.Release{Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}
+	options := NewDefaultClusterOptions().CertManager.ChartOptions
+	for _, kubeContext := range []string{"prod$west", "prod%west%", ""} {
+		t.Run(kubeContext, func(t *testing.T) {
+			t.Parallel()
+			err := pendingCertManagerReleaseError(rel, options, kubeContext)
+			require.ErrorContains(t, err, "The suggested commands use POSIX shell syntax and quoting.")
+			require.ErrorContains(t, err, "quote the context name for that shell")
+			if kubeContext == "" {
+				require.NotContains(t, err.Error(), "rad init")
+				return
+			}
+			require.ErrorContains(t, err, "helm --kube-context "+QuoteFlagValue(kubeContext))
+			require.ErrorContains(t, err, fmt.Sprintf("for rad init, rerun rad init --full and select context %q", kubeContext))
+		})
+	}
 }
 
 func Test_CertManagerPendingRelease_ContextResolution(t *testing.T) {
@@ -1329,9 +1382,10 @@ func Test_UninstallCertManager(t *testing.T) {
 				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
 					return fakeCertManagerDynamicClient(tt.listErr, tt.objects...), nil
 				},
-				logger: func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) },
+				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1)),
+				logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) },
 			}
-			err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+			err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 			if tt.wantErr {
 				require.Error(t, err)
 				return
@@ -1392,8 +1446,8 @@ func Test_UninstallCertManager_OwnedReleaseStatus(t *testing.T) {
 			}
 			impl := &Impl{Helm: mock, newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
 				return fakeCertManagerDynamicClient(nil), nil
-			}}
-			err = impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", rel.Version)
+			}, newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(rel.Version))}
+			err = impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(rel.Version))
 			if status.IsPending() {
 				require.ErrorContains(t, err, fmt.Sprintf("revision %d is %s", rel.Version, status))
 				require.ErrorContains(t, err, "wait for it to finish and retry")
@@ -1448,8 +1502,8 @@ func Test_UninstallCertManager_RechecksBeforeHelmUninstall(t *testing.T) {
 					return false, nil, nil
 				})
 				return dynamicClient, nil
-			}}
-			err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+			}, newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2))}
+			err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 			if tt.wantErr == "" {
 				require.NoError(t, err)
 				return
@@ -1488,12 +1542,34 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 			return fakeCertManagerDynamicClient(nil), nil
 		}
 	}
+	pinnedStorage := func(t *testing.T) func(string) (kubernetes.Interface, error) {
+		storage := fakeCertManagerStorage(ownedCertManager(1))
+		return func(kubeContext string) (kubernetes.Interface, error) {
+			require.Equal(t, "prod west", kubeContext)
+			return storage(kubeContext)
+		}
+	}
 
 	t.Run("CertManagerInstalledByRad", func(t *testing.T) {
 		client, _ := setup(t)
-		revision, err := (&Impl{Helm: client}).CertManagerInstalledByRad("")
+		owned, err := (&Impl{Helm: client, newCertManagerStorageClient: pinnedStorage(t)}).CertManagerInstalledByRad("")
 		require.NoError(t, err)
-		require.Equal(t, 1, revision)
+		require.Equal(t, ownedCertManager(1), owned)
+	})
+	t.Run("CertManagerInstalledByRad pending", func(t *testing.T) {
+		configPath := k8sutil.IsolateKubeconfig(t)
+		k8sutil.WriteKubeconfig(t, configPath, "prod west", servers)
+		client := NewMockHelmClient(gomock.NewController(t))
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+			DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+				k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
+				return &releasev1.Release{Name: certManagerReleaseName, Namespace: CertManagerNamespace, Labels: radManagedByLabels(),
+					Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade}}, nil
+			})
+		_, err := (&Impl{Helm: client}).CertManagerInstalledByRad("")
+		require.ErrorAs(t, err, new(*PendingCertManagerReleaseError))
+		require.ErrorContains(t, err, `retry the same rad command with --kubecontext "prod west"`)
+		require.NotContains(t, err.Error(), "decoy")
 	})
 	t.Run("UninstallCertManager", func(t *testing.T) {
 		client, requireProd := setup(t)
@@ -1502,8 +1578,8 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 				requireProd(config)
 				return &release.UninstallReleaseResponse{}, nil
 			})
-		impl := &Impl{Helm: client, newCertManagerDynamicClient: pinnedDynamic(t)}
-		require.NoError(t, impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "", 1))
+		impl := &Impl{Helm: client, newCertManagerDynamicClient: pinnedDynamic(t), newCertManagerStorageClient: pinnedStorage(t)}
+		require.NoError(t, impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "", ownedCertManager(1)))
 	})
 	t.Run("UninstallRadius", func(t *testing.T) {
 		client, requireProd := setup(t)
@@ -1527,8 +1603,9 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 				return uninstallTrustClient(kubeContext)
 			},
 			newCertManagerDynamicClient: pinnedDynamic(t),
+			newCertManagerStorageClient: pinnedStorage(t),
 		}
-		require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "", 1))
+		require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "", ownedCertManager(1)))
 	})
 }
 
@@ -1539,7 +1616,7 @@ func Test_UninstallRadius_PendingCertManagerStopsBeforeHelmUninstall(t *testing.
 		Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
 	}, nil)
 	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient}
-	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
 }
 
@@ -1558,7 +1635,7 @@ func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testin
 		newCertManagerDynamicClient: uninstallStageClient,
 		logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) },
 	}
-	require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", 1))
+	require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1)))
 	require.Len(t, logs, 1)
 	require.Contains(t, logs[0], "Keeping cert-manager: could not check whether rad installed it")
 }
@@ -1575,8 +1652,9 @@ func Test_UninstallRadius_CertManagerBecamePending(t *testing.T) {
 		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(pending, nil),
 	)
 	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
+		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
 		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
-	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
 	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
@@ -1596,8 +1674,9 @@ func Test_UninstallRadius_CertManagerRevisionChanged(t *testing.T) {
 		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(upgraded, nil).MinTimes(1),
 	)
 	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
+		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
 		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
-	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
 	require.ErrorContains(t, err, "changed from revision 1 to 2 while rad checked it")
@@ -1641,6 +1720,7 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 			}
 			var logs []string
 			impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
+				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
 				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
 				logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) }}
 
@@ -1661,14 +1741,42 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 	}
 }
 
+// Helm numbers revisions from 1 again after an uninstall and a fresh install. rad must not remove a replacement release
+// that reuses the revision number the user confirmed.
+func Test_UninstallCertManager_ReplacedSincePlan(t *testing.T) {
+	t.Parallel()
+	confirmed := CertManagerRelease{Revision: 1, StorageUID: "confirmed-installation"}
+	owned := &releasev1.Release{Name: certManagerReleaseName, Labels: radManagedByLabels(), Version: 1,
+		Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+	for _, entryPoint := range []string{"UninstallCertManager", "UninstallRadius"} {
+		t.Run(entryPoint, func(t *testing.T) {
+			t.Parallel()
+			client := NewMockHelmClient(gomock.NewController(t))
+			// Strict mocks fail the test on any RunHelmUninstall.
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(owned, nil)
+			impl := &Impl{Helm: client, newCertManagerDynamicClient: uninstallStageClient, newUCPAPIServerTrustClient: uninstallTrustClient,
+				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1))}
+			var err error
+			if entryPoint == "UninstallCertManager" {
+				err = impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", confirmed)
+			} else {
+				err = impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", confirmed)
+			}
+			require.ErrorContains(t, err, "was replaced by another installation at revision 1")
+			require.NotErrorAs(t, err, new(*RadiusRemovedError))
+		})
+	}
+}
+
 func Test_UninstallCertManager_RevisionChangedSincePlan(t *testing.T) {
 	t.Parallel()
 	client := NewMockHelmClient(gomock.NewController(t))
 	// Strict mocks fail the test on RunHelmUninstall.
 	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{Name: certManagerReleaseName,
 		Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil)
-	impl := &Impl{Helm: client, newCertManagerDynamicClient: uninstallStageClient}
-	err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", 1)
+	impl := &Impl{Helm: client, newCertManagerDynamicClient: uninstallStageClient,
+		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2))}
+	err := impl.UninstallCertManager(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	require.ErrorContains(t, err, "changed from revision 1 to 2 while rad checked it")
 }
 
@@ -1689,4 +1797,24 @@ func cliUserValues(t *testing.T, options ClusterOptions) map[string]any {
 	values, err := parseUserValuesFromCLI(&options.Radius)
 	require.NoError(t, err)
 	return values
+}
+
+// ownedCertManager returns the cert-manager release that fakeCertManagerStorage stores at revision.
+func ownedCertManager(revision int) CertManagerRelease {
+	return CertManagerRelease{Revision: revision, StorageUID: types.UID(fmt.Sprintf("cert-manager-v%d", revision))}
+}
+
+// fakeCertManagerStorage returns a client with the Helm release Secrets of releases in the default cert-manager
+// namespace.
+func fakeCertManagerStorage(releases ...CertManagerRelease) func(string) (kubernetes.Interface, error) {
+	var secrets []runtime.Object
+	for _, rel := range releases {
+		secrets = append(secrets, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: CertManagerNamespace,
+			Name:      fmt.Sprintf("sh.helm.release.v1.%s.v%d", certManagerReleaseName, rel.Revision),
+			UID:       rel.StorageUID,
+		}})
+	}
+	client := k8sfake.NewSimpleClientset(secrets...)
+	return func(string) (kubernetes.Interface, error) { return client, nil }
 }

@@ -140,7 +140,7 @@ func Test_Helm_UninstallRadius(t *testing.T) {
 		Return(nil, driver.ErrReleaseNotFound).
 		Times(1)
 
-	err := impl.UninstallRadius(ctx, options, kubeContext, 0)
+	err := impl.UninstallRadius(ctx, options, kubeContext, CertManagerRelease{})
 	require.NoError(t, err)
 	require.Equal(t, 1, gatewayCalls.removeCalls)
 	require.Equal(t, kubeContext, gatewayCalls.kubeContext)
@@ -185,7 +185,7 @@ func Test_Helm_UninstallRadius_ReleaseNotFound(t *testing.T) {
 		Return(nil, driver.ErrReleaseNotFound).
 		Times(1)
 
-	err := impl.UninstallRadius(ctx, options, kubeContext, 0)
+	err := impl.UninstallRadius(ctx, options, kubeContext, CertManagerRelease{})
 	require.NoError(t, err) // ErrReleaseNotFound should be swallowed
 }
 
