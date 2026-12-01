@@ -14,7 +14,7 @@ The Radius Dashboard provides the frontend experience for Radius. It presents vi
 
 Dashboard displays Radius resources through Backstage and the Kubernetes backend plugin. Its UI issues read requests, but its shared Kubernetes service account has broader Radius API permissions. Read-only screens are not a backend authorization boundary.
 
-The released chart enables Dashboard by default, sets `NODE_ENV=development`, and uses guest authentication. Per-user access checks and HTTPS require operator configuration. The scenarios below describe risks; no public exposure or proxy exploit was tested.
+The released chart enables Dashboard by default, sets `NODE_ENV=development`, and uses guest authentication. Per-user access checks and HTTPS require operator configuration. Together, guest sign-in, HTTP, skipped certificate verification and the wildcard role make the default install High risk (DASH-07). The scenarios below describe risks; no public exposure or proxy exploit was tested.
 
 ## Terms and Definitions
 
@@ -274,6 +274,18 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 **Mitigation:** Keep framework escaping, validate links and render paths, and test hostile/large resource values.
 
 **Status:** The render paths were not tested with hostile values. Script execution remains a conditional risk, not a confirmed rendering flaw.
+
+### DASH-07: The default install combines weak access controls
+
+**Severity:** H (High). The released defaults stack four weak controls on one identity with wildcard Radius API access, so one reachable client or network actor has a short path to broad authority. The combined High rating is an assessment of the default install, not a confirmed exploit.
+
+**Description:** The released chart enables Dashboard by default and configures guest sign-in (`NODE_ENV=development`). Browser and backend traffic is HTTP, the Kubernetes plugin sets `skipTLSVerify: true`, and the backend service account has wildcard verbs on wildcard `api.ucp.dev` resources. A client that reaches the Dashboard (forwarded port, ingress, or a workload that can reach the Service) needs no individual login. A network actor between the backend and the API endpoint can read or spoof traffic. Either path ends at the one shared service-account identity.
+
+**Impact:** Disclosure of Radius topology and metadata. If a guest session can reach non-read operations through the backend proxy, broad Radius changes under the Dashboard service account. That last step is not verified; see DASH-02 and the restricted tracking item.
+
+**Mitigation:** Do not expose the default install beyond trusted users. Disable Dashboard where it is not needed. Configure a production auth provider and Backstage permissions, add TLS, and enable certificate verification before shared or remote use. Reduce the service-account role. Make production-safe settings the default; production `NODE_ENV` with explicit guest configuration is tracked in [#13909](https://github.com/radius-project/radius/issues/13909).
+
+**Status:** All four settings are source defaults in v0.62.0. Role reduction is tracked in [#13911](https://github.com/radius-project/radius/issues/13911). Individual threats are DASH-01 through DASH-03; this entry records their combined default exposure. No end-to-end guest test was completed.
 
 ## Open Questions
 
