@@ -25,7 +25,7 @@ data:
   # Show Radius resource type and provisioning phrase as chips on DeploymentResource tiles.
   resource.customLabels: radapp.io/resource-type,radapp.io/phrase
 
-  # Lua health check for radapp.io/DeploymentTemplate (matches resource_customizations/radapp.io/DeploymentTemplate/health.lua).
+  # Lua health check for radapp.io/DeploymentTemplate.
   resource.customizations.health.radapp.io_DeploymentTemplate: |
     hs = {}
     if obj.metadata ~= nil and obj.metadata.deletionTimestamp ~= nil then
@@ -87,7 +87,7 @@ data:
     end
     return hs
 
-  # Lua health check for radapp.io/DeploymentResource (matches resource_customizations/radapp.io/DeploymentResource/health.lua).
+  # Lua health check for radapp.io/DeploymentResource.
   resource.customizations.health.radapp.io_DeploymentResource: |
     hs = {}
     if obj.metadata ~= nil and obj.metadata.deletionTimestamp ~= nil then
