@@ -980,6 +980,19 @@ func Test_OutboundConnection_Find(t *testing.T) {
 		_, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
 		require.ErrorContains(t, err, "cc-outside00002")
 	})
+	t.Run("deleting", func(t *testing.T) {
+		// A delete of the lost create's connection already reached AWS, so a DELETE waits for AWS to finish it.
+		h, f := newConnHandler()
+		f.hold = true
+		connPut(f, "cc-outside00001", nil, types.OutboundConnectionStatusCodeDeleting)
+		found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
+		require.NoError(t, err)
+		require.Equal(t, "cc-outside00001", found)
+		require.NoError(t, h.Delete(t.Context(), connRegion, found))
+		p, err := h.Progress(t.Context(), connRegion, found, native.OperationDelete)
+		require.NoError(t, err)
+		require.False(t, p.Done)
+	})
 	t.Run("deleted", func(t *testing.T) {
 		h, f := newConnHandler()
 		f.deleted["cc-outside00001"] = storedConnection("cc-outside00001", connCreateInput())
@@ -1246,8 +1259,8 @@ func (s *connOptionsStub) CreateOutboundConnection(ctx context.Context, in *open
 }
 
 // Test_OutboundConnection_CreateNoRetry checks that the SDK never sends the create again on its own. The call takes
-// no token, so a retry after AWS made the connection would get ResourceAlreadyExistsException, which reads as a
-// create AWS rejected, and UCP would drop the record of the connection.
+// no token, so a retry after AWS made the connection could make a second one, as AWS did in live runs, or get the
+// first one's ID, which Create can't tell from a new connection.
 func Test_OutboundConnection_CreateNoRetry(t *testing.T) {
 	stub := &connOptionsStub{}
 	_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
@@ -1496,6 +1509,15 @@ func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	require.False(t, errors.Is(err, native.ErrNotFound), "a delete isn't done while the connection may be listed")
 	require.Error(t, err)
 	require.False(t, errors.Is(h.Delete(t.Context(), connRegion, connFirstID), native.ErrNotFound))
+
+	// A connection that matches the template but has no ID may be the lost create's, so Find keeps the record.
+	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
+	require.ErrorContains(t, err, "can't tell")
+	require.Empty(t, found)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.Zero(t, stub.creates)
 }
 
 // connCountPauses makes h record Find's pauses instead of waiting, and returns them.

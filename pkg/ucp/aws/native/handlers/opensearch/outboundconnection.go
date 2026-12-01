@@ -89,9 +89,10 @@ const (
 // assigns. AWS has no call that changes a connection, so every property is create-only, and UCP rejects a change with
 // 400 before any AWS call.
 //
-// The create takes no idempotency token, and AWS doesn't reject a create sent again: a live run showed it returns
-// the connection it already has between the same domains with the same alias and mode, rejects one with another alias
-// with ResourceAlreadyExistsException, and makes two connections for two of the same create sent together. So Create
+// The create takes no idempotency token, and AWS doesn't reject a create sent again: live runs showed it usually
+// returns the connection it already has between the same domains with the same alias and mode, but sometimes makes a
+// second one, rejects one with another alias with ResourceAlreadyExistsException, and makes two connections for two
+// of the same create sent together. So Create
 // fails when AWS lists a connection between the same domains with the same mode, or answers with one it listed, and a
 // lost create is found by the source domain, the alias, and the destination domain, with Find never sending a create.
 type OutboundConnection struct {
@@ -521,8 +522,8 @@ type connectionSearch struct {
 	// want is the template, resolved.
 	want connectionTemplate
 
-	// found are the connections that match the template, live or failed. unknown are the connections that may
-	// match, because AWS leaves out a value the match needs, or their status.
+	// found are the connections that match the template, live, failed, or deleting. unknown are the connections that
+	// may match, because AWS leaves out a value the match needs, and those that match without a status or an ID.
 	found, unknown []types.OutboundConnection
 
 	// held are the connections AWS lists between the same domains with the same mode, whatever their alias or
@@ -562,9 +563,10 @@ func (h *OutboundConnection) search(ctx context.Context, region string, t connec
 			s.held = append(s.held, c)
 		}
 		switch r := s.want.match(&c); {
-		case r == mayMatch, r == isMatch && status == "":
+		case r == mayMatch, r == isMatch && (status == "" || aws.ToString(c.ConnectionId) == ""):
 			s.unknown = append(s.unknown, c)
-		case r == isMatch && (slices.Contains(liveConnectionStatuses, status) || slices.Contains(failedConnectionStatuses, status)):
+		case r == isMatch && (slices.Contains(liveConnectionStatuses, status) || slices.Contains(failedConnectionStatuses, status) ||
+			status == types.OutboundConnectionStatusCodeDeleting):
 			s.found = append(s.found, c)
 		}
 	}
@@ -572,8 +574,8 @@ func (h *OutboundConnection) search(ctx context.Context, region string, t connec
 }
 
 // Find returns the ID of the connection from the template's source domain with its alias to its destination domain,
-// live or failed, or "" when AWS lists none. AWS keeps a connection that failed, so a delete after a lost create
-// removes it. It fails when more than one matches, because any of them could be the lost create's, when the one that
+// live, failed, or deleting, or "" when AWS lists none. AWS keeps a connection that failed, so a delete after a lost
+// create removes it, and a delete of a deleting one waits for AWS to finish it. It fails when more than one matches, because any of them could be the lost create's, when the one that
 // matches has another value than the template's, and when AWS lists a connection without a value the match needs.
 //
 // AWS may not list a connection it made moments ago, and a DELETE that took "" as no connection would drop the record
@@ -600,7 +602,7 @@ func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequ
 		// The source domain's owner, once STS gave it, so the next reads don't ask again.
 		t.local.owner = s.want.local.owner
 		if len(s.unknown) > 0 {
-			return "", s.want.unresolved(s.unknown, "its alias, both domains' names, owners, and Regions, or its status")
+			return "", s.want.unresolved(s.unknown, "its ID, alias, both domains' names, owners, and Regions, or its status")
 		}
 		if len(s.found) > 0 {
 			return s.want.one(s.found)
@@ -706,7 +708,7 @@ func (h *OutboundConnection) send(ctx context.Context, region string, t connecti
 		}
 	}
 	// The call takes no token, so the SDK must not send it again on its own: after a response lost on the way back,
-	// a retry would get the connection the first call made, which Create would take as one AWS already had.
+	// a retry could make a second connection, or get the first one's ID, which Create can't tell from a new one.
 	out, err := h.api.CreateOutboundConnection(ctx, input, inRegion(region), func(o *opensearch.Options) { o.RetryMaxAttempts = 1 })
 	switch {
 	case awsapi.HasCode(err, "ResourceAlreadyExistsException"):
