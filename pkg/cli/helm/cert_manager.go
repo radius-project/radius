@@ -110,7 +110,7 @@ func resolveAuthzMode(chartDefaults, stored, current map[string]any) (authz.Mode
 
 	switch {
 	case enabled && dryRun:
-		return "", fmt.Errorf("global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. Set global.rbac.enabled=false to run the dry run")
+		return "", fmt.Errorf("global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. global.rbac.dryRun=true may be stored from an earlier install or upgrade. To enforce, also set global.rbac.dryRun=false; to keep the dry run, set global.rbac.enabled=false")
 	case dryRun:
 		return authz.ModeDryRun, nil
 	case enabled:

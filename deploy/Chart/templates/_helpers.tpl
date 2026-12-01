@@ -268,8 +268,9 @@ Fails rendering when dry run is combined with enforcement.
 */}}
 {{- define "radius.authz.mode" -}}
 {{- $rbac := .Values.global.rbac | default dict -}}
+{{- $_ := include "radius.authz.tls.provider" . -}}
 {{- if and $rbac.enabled $rbac.dryRun -}}
-{{- fail "global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. Set global.rbac.enabled=false to run the dry run." -}}
+{{- fail "global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. global.rbac.dryRun=true may be stored from an earlier install or upgrade. To enforce, also set global.rbac.dryRun=false; to keep the dry run, set global.rbac.enabled=false." -}}
 {{- else if $rbac.dryRun -}}
 dryRun
 {{- else if $rbac.enabled -}}
@@ -277,6 +278,51 @@ enforce
 {{- else -}}
 off
 {{- end -}}
+{{- end -}}
+
+{{/* Reject retired or misspelled provider settings even when authorization is off. */}}
+{{- define "radius.authz.tls.provider" -}}
+{{- $rbac := .Values.global.rbac | default dict -}}
+{{- if hasKey $rbac "tlsProvider" -}}
+{{- fail "global.rbac.tlsProvider is not supported; use global.rbac.tls.provider" -}}
+{{- end -}}
+{{- if hasKey $rbac "mtls" -}}
+{{- fail "global.rbac.mtls is retired; migrate explicitly to global.rbac.tls.provider" -}}
+{{- end -}}
+{{- $tls := $rbac.tls | default dict -}}
+{{- $provider := "radius" -}}
+{{- if hasKey $tls "provider" -}}
+{{- $provider = $tls.provider -}}
+{{- end -}}
+{{- if not (has $provider (list "radius" "external")) -}}
+{{- fail "global.rbac.tls.provider must be radius or external" -}}
+{{- end -}}
+{{- $provider -}}
+{{- end -}}
+
+{{/* Explicit compatible-engine gate; retired enabled settings must never become Off. */}}
+{{- define "radius.de.internalAuth.enabled" -}}
+{{- range $gate := list "ucpMTLS" "externalIdentity" -}}
+{{- $legacy := index $.Values.de $gate | default dict -}}
+{{- if $legacy.enabled -}}
+{{- fail (printf "de.%s.enabled is retired; select a token-capable engine image and migrate explicitly to de.internalAuth.enabled" $gate) -}}
+{{- end -}}
+{{- end -}}
+{{- $settings := .Values.de.internalAuth | default dict -}}
+{{- $enabled := false -}}
+{{- if hasKey $settings "enabled" -}}
+{{- $enabled = $settings.enabled -}}
+{{- end -}}
+{{- if not (kindIs "bool" $enabled) -}}
+{{- fail "de.internalAuth.enabled must be a boolean" -}}
+{{- end -}}
+{{- if and $enabled (eq (include "radius.authz.mode" .) "off") -}}
+{{- fail "de.internalAuth.enabled requires global.rbac.dryRun=true or global.rbac.enabled=true" -}}
+{{- end -}}
+{{- if and $enabled (eq (.Values.de.image | default "deployment-engine") "deployment-engine") (empty .Values.de.tag) -}}
+{{- fail "de.internalAuth.enabled requires an explicitly selected compatible engine image via de.image or de.tag" -}}
+{{- end -}}
+{{- $enabled -}}
 {{- end -}}
 
 {{/*
@@ -347,7 +393,7 @@ annotation, so changing any of them rolls the pods.
 {{- $mode := include "radius.authz.mode" . -}}
 {{- $config := $mode -}}
 {{- if ne $mode "off" -}}
-{{- $config = list $mode (include "radius.authz.podSecurityLevel" .) (include "radius.authz.identityConfig" .) (include "radius.authz.controlPlaneSecrets" .) | join "\n" -}}
+{{- $config = list $mode (include "radius.authz.podSecurityLevel" .) (include "radius.authz.identityConfig" .) (include "radius.authz.controlPlaneSecrets" .) (include "radius.de.internalAuth.enabled" .) | join "\n" -}}
 {{- end -}}
 {{- $config | sha256sum -}}
 {{- end -}}
@@ -448,7 +494,7 @@ mounted whole into several pods, so reusing one of these names exposes the key. 
 global.imagePullSecrets name is any of those Secrets: cert-manager writes the certificate and key into
 an existing registry Secret of that name, so one Secret would hold both the registry credential and
 the key.
-Renders nothing. Called by certificates.yaml, which renders only when the authorization mode is not off.
+Check shared mounts even when issuance is disabled: a prior release's Secret can survive rollback.
 */}}
 {{- define "radius.authz.validateSecretNames" -}}
 {{- $shared := list -}}
@@ -459,6 +505,7 @@ Renders nothing. Called by certificates.yaml, which renders only when the author
 {{- $shared = append $shared (list "global.targetCluster.secretName" .Values.global.targetCluster.secretName) -}}
 {{- end -}}
 {{- $reserved := dict
+  "ucp-cert" "the chart writes UCP's legacy API server certificate and key to that Secret"
   "radius-ca" "cert-manager writes the Radius CA certificate and signing key to that Secret"
   "radius-apiserver-ca" "cert-manager writes the UCP API server CA certificate and signing key to that Secret"
   "ucp-apiserver-tls" "cert-manager writes UCP's API server certificate and key to that Secret" -}}
@@ -467,7 +514,7 @@ Renders nothing. Called by certificates.yaml, which renders only when the author
 {{- fail (printf "%s must not be %q: %s" (index . 0) (index . 1) (get $reserved (index . 1))) -}}
 {{- end -}}
 {{- end -}}
-{{- range $receiver := include "radius.authz.spiffe.receivers" . | fromJsonArray -}}
+{{- range $receiver := include "radius.authz.spiffe.allReceivers" . | fromJsonArray -}}
 {{- range $shared -}}
 {{- if eq (index . 1) (printf "%s-spiffe" $receiver) -}}
 {{- fail (printf "%s must not be %q: cert-manager writes %s's SPIFFE server certificate and key to that Secret" (index . 0) (index . 1) $receiver) -}}
@@ -475,11 +522,13 @@ Renders nothing. Called by certificates.yaml, which renders only when the author
 {{- end -}}
 {{- $_ := set $reserved (printf "%s-spiffe" $receiver) (printf "cert-manager writes %s's SPIFFE server certificate and key to that Secret" $receiver) -}}
 {{- end -}}
+{{- if ne (include "radius.authz.mode" .) "off" -}}
 {{- range $i, $pullSecret := .Values.global.imagePullSecrets -}}
 {{- if kindIs "map" $pullSecret -}}
 {{- $name := toString $pullSecret.name -}}
 {{- if hasKey $reserved $name -}}
 {{- fail (printf "global.imagePullSecrets[%d].name must not be %q: %s, so the key would be written into the registry Secret that pods pull images with" $i $name (get $reserved $name)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -491,6 +540,7 @@ certificate, the Radius CA bundle, and the projected ServiceAccount tokens are m
 domain, and the release namespace.
 */}}
 {{- define "radius.authz.identityConfig" -}}
+tlsProvider: {{ include "radius.authz.tls.provider" . | quote }}
 certificateDirectory: {{ include "radius.authz.spiffe.mountPath" . | quote }}
 caDirectory: {{ include "radius.authz.caBundle.mountPath" . | quote }}
 tokenDirectory: {{ include "radius.authz.tokens.mountPath" . | quote }}
@@ -521,7 +571,7 @@ through the Kubernetes API server.
 ucp:
   kind: direct
   direct:
-    endpoint: "https://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3"
+    endpoint: "{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3"
 {{- else }}
 ucp:
   kind: kubernetes
@@ -542,7 +592,7 @@ Servers chain their SPIFFE certificate to it and clients verify servers against 
 the file when cert-manager renews radius-ca, and components reload it.
 */}}
 {{- define "radius.authz.caBundle.volumeMount" -}}
-{{- if ne (include "radius.authz.mode" .) "off" }}
+{{- if and (ne (include "radius.authz.mode" .) "off") (eq (include "radius.authz.tls.provider" .) "radius") }}
 - name: radius-ca
   mountPath: {{ include "radius.authz.caBundle.mountPath" . }}
   readOnly: true
@@ -554,7 +604,7 @@ Renders the Radius CA bundle volume. Only ca.crt is projected; the CA private ke
 Secret is not mounted. The Secret is required, so pods wait until cert-manager has issued radius-ca.
 */}}
 {{- define "radius.authz.caBundle.volume" -}}
-{{- if ne (include "radius.authz.mode" .) "off" }}
+{{- if and (ne (include "radius.authz.mode" .) "off") (eq (include "radius.authz.tls.provider" .) "radius") }}
 {{- include "radius.authz.validateVolumeNames" . }}
 {{- include "radius.authz.validateMountPaths" . }}
 - name: radius-ca
@@ -591,11 +641,19 @@ SPIFFE trust domain of the Radius server certificates.
 {{- $trustDomain -}}
 {{- end -}}
 
+{{- define "radius.authz.spiffe.allReceivers" -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" | toJson -}}
+{{- end -}}
+
 {{/*
 Components that receive internal calls and get a SPIFFE server certificate, as a JSON list.
 */}}
 {{- define "radius.authz.spiffe.receivers" -}}
-{{- list "ucp" "applications-rp" "dynamic-rp" | toJson -}}
+{{- $receivers := include "radius.authz.spiffe.allReceivers" . | fromJsonArray -}}
+{{- if ne (include "radius.de.internalAuth.enabled" .) "true" -}}
+{{- $receivers = without $receivers "bicep-de" -}}
+{{- end -}}
+{{- $receivers | toJson -}}
 {{- end -}}
 
 {{/*
@@ -603,7 +661,7 @@ Renders the server certificate volume mount for a receiver container when the au
 is not off.
 */}}
 {{- define "radius.authz.spiffe.volumeMount" -}}
-{{- if ne (include "radius.authz.mode" .) "off" }}
+{{- if and (ne (include "radius.authz.mode" .) "off") (eq (include "radius.authz.tls.provider" .) "radius") }}
 - name: spiffe
   mountPath: {{ include "radius.authz.spiffe.mountPath" . }}
   readOnly: true
@@ -617,7 +675,7 @@ Only tls.crt and tls.key are projected; the CA bundle comes from radius-ca.
 Call with (dict "root" $ "component" "<receiver>").
 */}}
 {{- define "radius.authz.spiffe.volume" -}}
-{{- if ne (include "radius.authz.mode" .root) "off" }}
+{{- if and (ne (include "radius.authz.mode" .root) "off") (eq (include "radius.authz.tls.provider" .root) "radius") }}
 {{- include "radius.authz.validateVolumeNames" .root }}
 {{- include "radius.authz.validateMountPaths" .root }}
 - name: spiffe
