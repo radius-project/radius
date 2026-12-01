@@ -369,8 +369,11 @@ main() {
 
     local coordinator="${REPO}/.github/scripts/coordinate-release.mjs"
     printf '\nconst retired = { workflow: "upmerge.yaml" };\n' >>"${coordinator}"
-    expect "still coordinates retired docs and samples upmerges" "coordinator still dispatches upmerges"
+    expect pass "published resume keeps its tagged upmerge coordinator"
+    expect "still coordinates retired docs and samples upmerges" \
+        "new release cannot use an upmerge coordinator" HEAD --require-current-coordination
     cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${coordinator}"
+    expect pass "current coordinator needs no upmerge" HEAD --require-current-coordination
 
     rm "${REPO}/.github/scripts/coordinate-release.mjs"
     REQUIRE_BICEP_RECIPES=true expect "does not coordinate the Bicep recipe publisher" \

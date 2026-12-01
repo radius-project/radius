@@ -209,6 +209,8 @@ export async function verifyReleaseBuildSource({ github, core, run = tool }) {
     "--expected-targets",
     targetsFile
   ];
+  // A published release may resume with its tagged docs/samples coordinator.
+  if (!manifest) args.push("--require-current-coordination");
   if (plan.changelogPolicy === "stable-only")
     args.push("--require-sibling-releases");
   if (!manifest)

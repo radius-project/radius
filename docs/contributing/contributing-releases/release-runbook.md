@@ -43,7 +43,7 @@ While the first-RC PR remains open, rerunning with the same type/channel retains
 
 Review the generated draft PR: version, product commit, sibling commits, selected backports, and expected outputs in `.github/release-plans/`. For RC/final notes, edit only **Highlights** and **Upgrading**; retain the image-pinning warning. Patch notes are fully generated.
 
-For a new final, review `recipeSourceCommit` in `resource-types-contrib` and confirm its `main` push published the signed recipe inventory. This is separate from the `recipes` sibling commit. Preparation retries retain the original recipe SHA.
+For a new final, review `recipeSourceCommit` in `resource-types-contrib` and confirm its `main` push published the signed recipe inventory. This is separate from the `recipes` sibling commit. Preparation retries retain the original recipe SHA. Also review `docsSourceCommit` and `samplesSourceCommit`: preparation pins the commits the last RC validated, and the final publishes exactly those.
 
 Root `CHANGELOG.md` contains finals and patches only. RC.1 and final notes cover the full new-version changes; later RCs show only changes since the preceding RC, and patches only changes since the preceding stable tag in that channel. Entries are newest first within each category. New plans record `changelogPolicy: stable-only`; an RC changes three metadata files, leaving the root changelog unchanged.
 
@@ -81,7 +81,7 @@ Follow the exact downstream run links in the release summary:
 | Type  | Maintainer action                                                                                                                                                                      |
 |-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | RC    | Confirm docs validation and sample tests succeed on `edge`. The summary records the tested docs and samples commits; both successful receipts are required before preparing the final. |
-| Final | Confirm docs and samples publish `vX.Y` from the RC's recorded commits, sample tests pass on `vX.Y`, and the final Bicep recipe run succeeds.                                          |
+| Final | Confirm docs and samples publish `vX.Y` from the plan's pinned `docsSourceCommit` and `samplesSourceCommit`, sample tests pass on `vX.Y`, and the final Bicep recipe run succeeds.     |
 | Patch | Confirm sample tests succeed on `vX.Y`; docs and samples are not republished.                                                                                                          |
 
 Docs and samples have no upmerges, and `edge` stays their default branch. Fix their content on `edge` first; a final never ships content its last RC did not validate, so cut another RC to include it. Backport a fix a supported release needs with a separate PR into that repository's `vX.Y`. See [docs and samples snapshots](./README.md#monitor-and-approve-publication).
@@ -98,7 +98,7 @@ gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-
 
 - [ ] The release build and required downstream stages succeeded; no approval is still pending.
 - [ ] The GitHub Release is public with the correct version, and `release-manifest.json` and staged-installation evidence match the approved source.
-- [ ] RC: both coordination receipts succeeded and recorded docs and samples commits. Final/patch: eligible aliases were promoted from verified digests. Final: docs and samples `vX.Y` descend from the RC's commits, and Bicep recipe publication succeeded.
+- [ ] RC: both coordination receipts succeeded and recorded docs and samples commits. Final/patch: eligible aliases were promoted from verified digests. Final: docs and samples `vX.Y` branch from the plan's pinned commits, and Bicep recipe publication succeeded.
 - [ ] Save the version, source commit, PR links, workflow URLs, and verification evidence in the Teams release thread. A public GitHub Release alone does not mean downstream work is complete.
 
 ## Troubleshooting

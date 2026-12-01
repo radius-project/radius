@@ -177,7 +177,12 @@ function downstreamRemote(state, title = () => "Release") {
     if (route.endsWith("/{workflow_id}"))
       return { data: { id: request.workflow_id } };
     if (route.endsWith("/compare/{basehead}"))
-      return { data: { status: "ahead" } };
+      return {
+        data: {
+          status: "diverged",
+          merge_base_commit: { sha: snapshots[request.repo] }
+        }
+      };
     if (route === "GET /repos/{owner}/{repo}")
       return { data: { default_branch: "edge" } };
     throw new Error(`Unexpected ${route}`);
@@ -251,7 +256,13 @@ test("only a pinned public final coordinates the exact recipe run with its isola
     "samples:edge": "e".repeat(40)
   };
   state.context.ref = `refs/tags/${version}`;
-  const plan = { version, releaseType: "final", previousVersion: candidate };
+  const plan = {
+    version,
+    releaseType: "final",
+    previousVersion: candidate,
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
+  };
   let title = `bicep-recipes / ${version}-${"c".repeat(40)}`;
   const downstream = downstreamRemote(state, (run) =>
     run.repo === "resource-types-contrib" ? title : "Release"
@@ -379,7 +390,12 @@ function fixture() {
     if (route.endsWith("/{run_id}")) return { data: { ...run } };
     if (route.endsWith("/{workflow_id}")) return { data: { id: 3 } };
     if (route.endsWith("/compare/{basehead}"))
-      return { data: { status: state.comparison } };
+      return {
+        data: {
+          status: state.comparison,
+          merge_base_commit: { sha: state.mergeBase }
+        }
+      };
     return { data: { default_branch: state.defaultBranch } };
   };
   return Object.assign(state, {
@@ -398,7 +414,8 @@ function fixture() {
     heads: {},
     conclusions: {},
     defaultBranch: "edge",
-    comparison: "ahead"
+    comparison: "ahead",
+    mergeBase: snapshots.docs
   });
 }
 
@@ -756,11 +773,13 @@ test("uses native dispatch run IDs and resumes without duplicate work", async ()
   );
 });
 
-test("a release must publish the validated snapshot and keep edge as the default branch", async () => {
+test("a release must branch vX.Y from the validated snapshot and keep edge as the default branch", async () => {
   for (const [field, value, message] of [
     ["defaultBranch", "v0.61", /default branch is v0.61, not edge/],
-    ["comparison", "diverged", /not published from validated commit d{40}/],
-    ["comparison", "identical", /not published from validated commit/]
+    // A channel cut from a newer edge commit still contains the snapshot.
+    ["mergeBase", "e".repeat(40), /not published from validated commit d{40}/],
+    ["comparison", "identical", /not published from validated commit/],
+    ["comparison", "behind", /not published from validated commit/]
   ]) {
     const state = fixture();
     state[field] = value;
@@ -778,10 +797,15 @@ test("a release must publish the validated snapshot and keep edge as the default
       state.calls.some(
         ({ route, request }) =>
           route.endsWith("/compare/{basehead}") &&
-          request.basehead === `${snapshots.docs}...v0.61`
+          request.basehead === "edge...v0.61"
       )
     );
   }
+  // edge advancing after publication leaves the branch point unchanged.
+  const state = fixture();
+  state.comparison = "diverged";
+  await coordinateTask(state);
+  assert.equal(state.statuses.at(-1).state, "success");
 });
 
 test("uncertain dispatch fails closed and cannot be repeated by resume", async () => {
@@ -973,6 +997,73 @@ test("final preparation returns the RC's validated snapshots and rejects a later
   }
 });
 
+test("later final gates require the plan to pin exactly the RC's validated snapshots", async () => {
+  const candidate = "v0.61.0-rc.1";
+  const plan = {
+    releaseType: "final",
+    version: "v0.61.0",
+    previousVersion: candidate
+  };
+  const state = fixture();
+  recordCandidate(state, candidate);
+  // Preparation reads the snapshots before the plan exists.
+  assert.deepEqual(await checkReleaseCandidate({ ...state, plan }), snapshots);
+  await assert.rejects(
+    () => checkReleaseCandidate({ ...state, plan, requirePins: true }),
+    /no valid docsSourceCommit; rerun Prepare Release/
+  );
+  const pinned = {
+    ...plan,
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
+  };
+  assert.deepEqual(
+    await checkReleaseCandidate({ ...state, plan: pinned, requirePins: true }),
+    snapshots
+  );
+  for (const change of [
+    { samplesSourceCommit: "e".repeat(40) },
+    { docsSourceCommit: "edge" }
+  ]) {
+    await assert.rejects(
+      () =>
+        checkReleaseCandidate({
+          ...state,
+          plan: { ...pinned, ...change },
+          requirePins: true
+        }),
+      /pins samples e{40}, but v0\.61\.0-rc\.1 validated 5{40}|no valid docsSourceCommit/
+    );
+  }
+  // A receipt replaced after approval no longer matches the approved pin.
+  state.statuses.push({
+    id: 2000,
+    deployment_id: state.deployments[0].id,
+    state: "success",
+    environment_url: `https://github.com/radius-project/docs/commit/${"e".repeat(40)}`
+  });
+  await assert.rejects(
+    () => checkReleaseCandidate({ ...state, plan: pinned, requirePins: true }),
+    /pins docs d{40}, but v0\.61\.0-rc\.1 validated e{40}; cut another RC/
+  );
+});
+
+test("a successful validation is final even if its remote run is rerun later", async () => {
+  const state = validationFixture();
+  state.nextRunConclusion = "success";
+  const first = await coordinateTask(state);
+  assert.equal(first.samplesCommit, "b".repeat(40));
+  // Someone reruns the remote run and it fails; edge has also advanced.
+  state.runs[0].run_attempt = 2;
+  state.runs[0].conclusion = "failure";
+  state.head = "c".repeat(40);
+  const statuses = state.statuses.length;
+  const result = await coordinateTask(state);
+  assert.deepEqual(result, first);
+  assert.equal(state.statuses.length, statuses, "the receipt is not rewritten");
+  assert.equal(state.runs.length, 1, "no replacement run is dispatched");
+});
+
 test("monitor timeout retains exact run correlation for the next resume", async () => {
   const state = fixture();
   let clock = 0;
@@ -1048,8 +1139,21 @@ test("a final publishes its RC's snapshots, not newer edge, and then tests the s
   const final = {
     version: "v0.63.0",
     releaseType: "final",
-    previousVersion: "v0.63.0-rc.1"
+    previousVersion: "v0.63.0-rc.1",
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
   };
+  // A final without approved pins cannot be coordinated.
+  await assert.rejects(
+    () =>
+      coordinate({
+        version: final.version,
+        releaseType: "final",
+        previousVersion: final.previousVersion
+      }),
+    /rerun Prepare Release/
+  );
+  assert.deepEqual(state.dispatches, []);
   await assert.rejects(() => coordinate(final), /wait for the samples release/);
   assert.deepEqual(
     state.dispatches.map(({ repo, workflow_id, ref, inputs }) => [

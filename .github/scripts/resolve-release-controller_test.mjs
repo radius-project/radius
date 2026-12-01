@@ -194,6 +194,11 @@ test("published historical sources retain validation and recovery; unpublished s
       ]);
       assert.ok(args.includes("--require-sibling-releases"));
       assert.ok(args.includes("--expected-targets"));
+      assert.equal(
+        args.includes("--require-current-coordination"),
+        ["draft", "absent"].includes(state),
+        "only unpublished sources need the current docs/samples coordinator"
+      );
       assert.deepEqual(
         JSON.parse(
           await readFile(args[args.indexOf("--expected-targets") + 1], "utf8")

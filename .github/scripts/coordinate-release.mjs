@@ -129,9 +129,22 @@ async function publishedRelease(github, context, version) {
   return matches[0];
 }
 
+// The approved final plan pins the docs and samples commits its last RC
+// validated, so a later change to those receipts cannot change what ships.
+const snapshotFields = {
+  docs: "docsSourceCommit",
+  samples: "samplesSourceCommit"
+};
+
 // Returns the docs and samples commits the final's last RC validated. Each
 // successful validation receipt records its commit as the environment URL.
-export async function checkReleaseCandidate({ github, context, plan }) {
+// With requirePins, the final plan must pin exactly those commits.
+export async function checkReleaseCandidate({
+  github,
+  context,
+  plan,
+  requirePins = false
+}) {
   if (plan.releaseType !== "final") return {};
   const version = plan.previousVersion;
   if (
@@ -163,19 +176,37 @@ export async function checkReleaseCandidate({ github, context, plan }) {
         `${version}: ${task.id} is not verified; resume that RC before preparing the final release`
       );
     }
-    const prefix = commitUrl(context, task, "");
-    const commit =
-      status.environment_url?.startsWith(prefix) ?
-        status.environment_url.slice(prefix.length)
-      : "";
-    if (!commitPattern.test(commit)) {
+    const commit = recordedCommit(context, task, status);
+    if (!commit) {
       throw new Error(
         `${version}: ${task.id} recorded no validated ${task.repo} commit; cut another RC`
       );
     }
     snapshots[task.repo] = commit;
   }
+  for (const [repo, field] of Object.entries(snapshotFields)) {
+    if (!requirePins && !Object.hasOwn(plan, field)) continue;
+    if (!commitPattern.test(plan[field] ?? "")) {
+      throw new Error(
+        `The final plan has no valid ${field}; rerun Prepare Release`
+      );
+    }
+    if (plan[field] !== snapshots[repo]) {
+      throw new Error(
+        `The final plan pins ${repo} ${plan[field]}, but ${version} validated ${snapshots[repo]}; cut another RC and prepare the final again`
+      );
+    }
+  }
   return snapshots;
+}
+
+function recordedCommit(context, task, status) {
+  const prefix = commitUrl(context, task, "");
+  const commit =
+    status?.environment_url?.startsWith(prefix) ?
+      status.environment_url.slice(prefix.length)
+    : "";
+  return commitPattern.test(commit) ? commit : undefined;
 }
 
 export async function coordinateTask({
@@ -251,6 +282,27 @@ export async function coordinateTask({
     latest?.description?.startsWith("Dispatch rejected with HTTP ") ?
       undefined
     : latest;
+  const runPrefix = `${repositoryUrl(context, task)}/actions/runs/`;
+  // A successful validation is final. Rerunning its remote run later cannot
+  // change, or invalidate, the commit that the release validated.
+  const validated =
+    validationTasks.has(task.id) &&
+    status?.state === "success" &&
+    recordedCommit(context, task, status);
+  if (
+    validated &&
+    status.log_url?.startsWith(runPrefix) &&
+    /^\d+$/.test(status.log_url.slice(runPrefix.length))
+  ) {
+    return {
+      name: task.id,
+      state: "success",
+      runId: Number(status.log_url.slice(runPrefix.length)),
+      url: status.log_url,
+      [commitFields[task.repo]]: validated,
+      deploymentId: deployment.id
+    };
+  }
   const record = async (state, logUrl, description, environmentUrl) =>
     github.rest.repos.createDeploymentStatus({
       ...context.repo,
@@ -301,23 +353,22 @@ export async function coordinateTask({
       );
     await record(
       "in_progress",
-      `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}/actions/runs/${runID}`,
+      `${runPrefix}${runID}`,
       "Monitoring exact dispatched run"
     );
     return runID;
   };
   let runID;
   if (status) {
-    const prefix = `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}/actions/runs/`;
     if (
-      !status.log_url?.startsWith(prefix) ||
-      !/^\d+$/.test(status.log_url.slice(prefix.length))
+      !status.log_url?.startsWith(runPrefix) ||
+      !/^\d+$/.test(status.log_url.slice(runPrefix.length))
     ) {
       throw new Error(
         `Dispatch outcome unknown for deployment ${deployment.id}; bind its exact remote run URL before resuming. No duplicate was dispatched.`
       );
     }
-    runID = Number(status.log_url.slice(prefix.length));
+    runID = Number(status.log_url.slice(runPrefix.length));
   } else {
     runID = await dispatchRun();
   }
@@ -427,12 +478,16 @@ export async function coordinateTask({
         `${task.repo} default branch is ${data.default_branch}, not ${developmentBranch}`
       );
     }
-    // The published branch must descend from the validated snapshot.
+    // vX.Y must branch from the validated snapshot, not merely contain it:
+    // a channel cut from a newer edge commit also descends from the snapshot.
     const { data: comparison } = await call(
       "GET /repos/{owner}/{repo}/compare/{basehead}",
-      { basehead: `${commit}...${channel}` }
+      { basehead: `${developmentBranch}...${channel}` }
     );
-    if (comparison.status !== "ahead") {
+    if (
+      comparison.merge_base_commit?.sha !== commit ||
+      !["ahead", "diverged"].includes(comparison.status)
+    ) {
       throw new Error(
         `${task.repo} ${channel} is not published from validated commit ${commit}`
       );
@@ -472,8 +527,14 @@ export default async function coordinateRelease({
     !["rc", "final", "patch"].includes(plan.releaseType)
   )
     throw new Error("Invalid release coordination plan");
+  if (core.getInput("MODE") === "read-rc") {
+    const snapshots = await checkReleaseCandidate({ github, context, plan });
+    core.setOutput("docs-commit", snapshots.docs ?? "");
+    core.setOutput("samples-commit", snapshots.samples ?? "");
+    return;
+  }
   if (core.getInput("MODE") === "check-rc") {
-    await checkReleaseCandidate({ github, context, plan });
+    await checkReleaseCandidate({ github, context, plan, requirePins: true });
     return;
   }
   const sourceSha = core.getInput("SOURCE_SHA", { required: true });
@@ -485,7 +546,7 @@ export default async function coordinateRelease({
   const tasks = coordinationTasks(
     plan.releaseType,
     plan.version,
-    await checkReleaseCandidate({ github, context, plan })
+    await checkReleaseCandidate({ github, context, plan, requirePins: true })
   );
   // Only new final plans opt in. Never infer a source for an older release.
   if (Object.hasOwn(plan, "recipeSourceCommit")) {
