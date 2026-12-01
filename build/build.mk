@@ -190,6 +190,7 @@ build-argocd-plugin-$(1)-$(2): build-rad-$(1)-$(2) build-bicep-$(1)-$(2)
 	$(eval BINS_OUT_DIR_$(1)_$(2) := $(OUT_DIR)/$(1)_$(2)/$(BUILDTYPE_DIR))
 	@echo "$(ARROW) Staging argocd-plugin container on $(1)/$(2) to $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin"
 	mkdir -p $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/prefetch
+	cp -v deploy/argocd-plugin/README.md $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/README.md
 	cp -v deploy/argocd-plugin/plugin.yaml $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/plugin.yaml
 	cp -v deploy/argocd-plugin/radius-generate.sh $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/radius-generate.sh
 	cp -v deploy/argocd-plugin/prefetch/main.bicep $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/prefetch/main.bicep

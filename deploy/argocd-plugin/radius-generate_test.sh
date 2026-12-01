@@ -224,6 +224,7 @@ test_static_manifests() {
     done
 
     grep -Fq 'USER 999' "${DOCKERFILE}" || fail "Dockerfile must run as non-root uid 999"
+    grep -Fq '/home/argocd/cmp-server/README.md' "${DOCKERFILE}" || fail "Dockerfile must install README.md"
     grep -Fq '/home/argocd/cmp-server/config/plugin.yaml' "${DOCKERFILE}" || fail "Dockerfile must install plugin.yaml"
     grep -Fq '/usr/local/bin/radius-generate.sh' "${DOCKERFILE}" || fail "Dockerfile must install radius-generate.sh"
     grep -Fq 'ENTRYPOINT ["/var/run/argocd/argocd-cmp-server"]' "${DOCKERFILE}" || fail "Dockerfile must set ENTRYPOINT to /var/run/argocd/argocd-cmp-server"
