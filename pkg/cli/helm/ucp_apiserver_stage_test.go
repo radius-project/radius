@@ -802,7 +802,7 @@ func Test_UpgradeRadius_RefusesForeignUCPAPIService(t *testing.T) {
 
 				err = u.run(t, c.impl(u.mock(t, 0, func() {})), setArgs)
 				require.ErrorContains(t, err, "APIService "+ucpAPIServiceName)
-				require.ErrorContains(t, err, "Helm has not changed Radius")
+				require.ErrorContains(t, err, "will not change it or apply the Radius Helm release")
 				after, err := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
 				require.NoError(t, err)
 				require.Equal(t, before, after)

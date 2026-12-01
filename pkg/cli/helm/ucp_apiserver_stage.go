@@ -705,7 +705,8 @@ func releaseUCPAPIService(ctx context.Context, kubeContext string, dynamicClient
 		return nil, fmt.Errorf("failed to read APIService %s: %w", ucpAPIServiceName, err)
 	}
 	if problem := foreignUCPAPIServiceProblem(apiService, radiusNamespace, releaseName); problem != "" {
-		return nil, fmt.Errorf("APIService %s %s, so rad will not change it. Helm has not changed Radius. "+
+		return nil, fmt.Errorf("APIService %s %s, so rad will not change it or apply the Radius Helm release. "+
+			"Any cert-manager, Contour or controller strategy change this command already made is safe to keep for a retry. "+
 			"Check which installation owns it with %s",
 			ucpAPIServiceName, problem, kubectlCommand(kubeContext, "", "get apiservice "+ucpAPIServiceName+" -o yaml"))
 	}

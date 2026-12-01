@@ -585,7 +585,7 @@ func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options ClusterO
 		return nil, nil, err
 	}
 	if target.Mode != "selfSigned" {
-		if _, err := checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
+		if target.steady, err = checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -743,6 +743,23 @@ func (i *Impl) ensureSelectedCertManager(ctx context.Context, target *certificat
 	return nil
 }
 
+// checkSteadyBYOTarget runs, for a steady BYO target, the read-only render, APIService ownership and rendered-trust
+// checks that stageOrdinaryCertificates repeats before Helm. Preflight runs them, and install and upgrade run them
+// before they change cert-manager, Contour or the controller, so a foreign or rerouted APIService or changed BYO
+// wiring or trust refuses the same way in both and leaves the dependencies unchanged.
+func (i *Impl) checkSteadyBYOTarget(ctx context.Context, target *certificateTarget, options ClusterOptions, kubeContext string, render renderRadiusManifest) error {
+	if target.steady == nil || target.mode == authz.ModeOff {
+		return nil
+	}
+	if err := target.checkActionRender(ctx, render); err != nil {
+		return err
+	}
+	if err := i.checkBYOUCPAPIService(ctx, kubeContext, options.Radius.Namespace, options.Radius.ReleaseName); err != nil {
+		return err
+	}
+	return checkRenderedBYO(ctx, render, target.steady, target.Values, options.Radius.Namespace)
+}
+
 // CheckRadiusCertificates validates the upgrade's certificate settings without creating Secrets.
 func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptions, kubeContext string) error {
 	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
@@ -767,6 +784,9 @@ func (i *Impl) CheckRadiusCertificates(ctx context.Context, options ClusterOptio
 		return err
 	}
 	if err := target.checkActionRender(ctx, render); err != nil {
+		return err
+	}
+	if err := i.checkSteadyBYOTarget(ctx, target, options, kubeContext, render); err != nil {
 		return err
 	}
 	// issuerRef already checked the installed cert-manager above. Other active modes use the read-only form of the

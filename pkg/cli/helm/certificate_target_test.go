@@ -303,8 +303,9 @@ func TestBYOActionMatchesPreparedTarget(t *testing.T) {
 				client.EXPECT().LoadChart("chart").Return(c, nil)
 				run := impl.CheckRadiusCertificates
 				if tc.action != "preflight" {
-					client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), c, gomock.Any(), "radius", RadiusSystemNamespace, true).Return(nil)
+					// A refused steady BYO action stops before it migrates the controller.
 					if tc.want == "dispatched" {
+						client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), c, gomock.Any(), "radius", RadiusSystemNamespace, true).Return(nil)
 						client.EXPECT().RunHelmUpgrade(gomock.Any(), c, gomock.Any(), "radius", RadiusSystemNamespace, gomock.Any(), true, opts.Radius.Timeout).Return(nil, errors.New(tc.want))
 					}
 					run = impl.UpgradeRadius
@@ -466,7 +467,8 @@ func TestExternalIssuerDependencyParity(t *testing.T) {
 				require.NoError(t, kube.AppsV1().Deployments("security").Delete(t.Context(), "cert-manager-cainjector", metav1.DeleteOptions{}))
 				keys := kube.(*fake.Clientset)
 				keys.ClearActions()
-				impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil }}
+				impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
+					newCertManagerDynamicClient: readyUCPAPIServiceClient}
 				run := impl.UpgradeRadius
 				if preflight {
 					run = impl.CheckRadiusCertificates
@@ -516,8 +518,9 @@ func TestPreflightSteadyCASecretCertManagerReadiness(t *testing.T) {
 			}
 			kube.(*fake.Clientset).ClearActions()
 			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{},
-				newCertificateClient:  func(string) (kubernetes.Interface, error) { return kube, nil },
-				newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
+				newCertificateClient:        func(string) (kubernetes.Interface, error) { return kube, nil },
+				newCertManagerClients:       func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
+				newCertManagerDynamicClient: readyUCPAPIServiceClient,
 			}
 			err = impl.CheckRadiusCertificates(t.Context(), opts, "selected")
 			for _, action := range append(kube.(*fake.Clientset).Actions(), ext.(*apiextfake.Clientset).Actions()...) {
@@ -742,7 +745,10 @@ func TestMigrationFailureWithImportedCA(t *testing.T) {
 		require.Equal(t, "get", action.GetVerb())
 	}
 	require.Empty(t, cluster.kube.Actions())
-	require.Empty(t, cluster.dynamic.Actions())
+	// The steady BYO checks read the UCP APIService before migration; nothing writes it.
+	for _, action := range cluster.dynamic.Actions() {
+		require.Equal(t, "get", action.GetVerb())
+	}
 }
 
 func runInstalledChartSwitchCommands(t *testing.T, old, selected *chart.Chart, stored map[string]any, kubeContext string) {

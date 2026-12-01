@@ -40,6 +40,7 @@ import (
 	valuesutil "helm.sh/helm/v4/pkg/chart/common/util"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/engine"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -60,6 +61,8 @@ type certificateTarget struct {
 	SigningUID     types.UID
 	SigningVersion string
 	SigningDERHash string
+	// steady is the deployed BYO revision whose public trust and issuer a steady BYO action must keep.
+	steady *releasev1.Release
 }
 
 type certificatePlaneTarget struct {

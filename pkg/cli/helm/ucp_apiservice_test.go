@@ -891,3 +891,62 @@ data:
 		})
 	}
 }
+
+// Preflight and the action run the same read-only APIService ownership and rendered-trust checks before the action
+// changes cert-manager, Contour or the controller, so --preflight-only refuses whatever the action would refuse.
+func TestBYOLiveChecksPrecedeDependencies(t *testing.T) {
+	ca, key, _ := testSigningCA(t, nil, nil, nil, nil)
+	other, _, _ := testSigningCA(t, nil, nil, nil, nil)
+	for _, state := range []string{"foreign-apiservice", "rerouted-apiservice", "different-rendered-trust"} {
+		for _, action := range []string{"preflight", "upgrade", "reinstall"} {
+			t.Run(state+"/"+action, func(t *testing.T) {
+				values := issuerReleaseValues(ca)
+				history := byoHistory(t, values)
+				c := history[0].Chart
+				want := "so rad will not change it"
+				apiService := ucpAPIService(base64.StdEncoding.EncodeToString(ca), "True", "Passed")
+				switch state {
+				case "foreign-apiservice":
+					setAnnotation(apiService, helmReleaseNamespaceAnnotation, "other")
+				case "rerouted-apiservice":
+					require.NoError(t, unstructured.SetNestedField(apiService.Object, "other", "spec", "service", "namespace"))
+				case "different-rendered-trust":
+					template := c.Templates[len(c.Templates)-1]
+					from := `ca.crt: "` + base64.StdEncoding.EncodeToString(ca)
+					to := `ca.crt: "` + base64.StdEncoding.EncodeToString(other)
+					require.Contains(t, string(template.Data), from)
+					template.Data = []byte(strings.Replace(string(template.Data), from, `{{ if .Release.IsUpgrade }}`+to+`{{ else }}`+from+`{{ end }}`, 1))
+					want = "trust"
+				}
+				// No MigrateControllerStrategy, RunHelmUpgrade or dependency write is expected.
+				client := NewMockHelmClient(gomock.NewController(t))
+				client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil).MinTimes(1)
+				client.EXPECT().LoadChart("chart").Return(c, nil)
+				cluster := newStageCluster(t, apiService, false)
+				impl := cluster.impl(client)
+				impl.newCertificateClient = func(string) (kubernetes.Interface, error) {
+					return kubefake.NewClientset(caTLSSecret("operator-ca", ca, key)), nil
+				}
+				opts := NewDefaultClusterOptions()
+				opts.Radius.ChartPath, opts.RadiusReleaseValues, opts.Contour.Disabled, opts.RadiusInstalled = "chart", values, true, true
+				run := impl.CheckRadiusCertificates
+				switch action {
+				case "upgrade":
+					run = impl.UpgradeRadius
+				case "reinstall":
+					opts.Radius.Reinstall = true
+					client.EXPECT().RunHelmGet(gomock.Any(), radiusReleaseName).Return(history[1], nil).AnyTimes()
+					run = impl.InstallRadius
+				}
+				err := run(t.Context(), opts, "selected")
+				require.ErrorContains(t, err, want)
+				if state != "different-rendered-trust" {
+					// The message must not imply that nothing changed when a late recheck follows dependency changes.
+					require.ErrorContains(t, err, "will not change it or apply the Radius Helm release")
+					require.NotContains(t, err.Error(), "Helm has not changed Radius")
+				}
+				require.Empty(t, cluster.clusterWrites())
+			})
+		}
+	}
+}
