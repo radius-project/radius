@@ -1083,6 +1083,72 @@ test("monitor timeout retains exact run correlation for the next resume", async 
   );
 });
 
+test("Prepare Release reads both validated RC snapshots into its step outputs", async (t) => {
+  const workflow = (
+    await readFile(
+      new URL("../workflows/prepare-release.yaml", import.meta.url),
+      "utf8"
+    )
+  ).replace(/\r\n/g, "\n");
+  const step = workflow.match(
+    /        id: content-snapshots\n[\s\S]*?          script: \|\n([\s\S]*?)(?=\n\n      - name:)/
+  );
+  assert.ok(step, "the snapshot step must exist");
+  assert.match(step[0], /          INPUT_MODE: read-rc\n/);
+  assert.match(
+    workflow,
+    /DOCS_SOURCE_COMMIT: \$\{\{ steps\.content-snapshots\.outputs\.docs-commit \}\}/
+  );
+  assert.match(
+    workflow,
+    /SAMPLES_SOURCE_COMMIT: \$\{\{ steps\.content-snapshots\.outputs\.samples-commit \}\}/
+  );
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const stepScript = new AsyncFunction(
+    "github",
+    "context",
+    "core",
+    "process",
+    step[1].replace(/^            /gm, "")
+  );
+  const directory = await mkdtemp(path.join(os.tmpdir(), "read-rc-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const state = fixture();
+  const candidate = "v0.61.0-rc.1";
+  recordCandidate(state, candidate);
+  const env = {
+    INPUT_MODE: "read-rc",
+    VERSION: "v0.61.0",
+    RELEASE_CANDIDATE: candidate,
+    RUNNER_TEMP: directory,
+    GITHUB_WORKSPACE: new URL("../../", import.meta.url).href.replace(/\/$/, "")
+  };
+  const outputs = {};
+  // Like actions/core, inputs come from INPUT_* variables the step may set.
+  const core = {
+    getInput: (name, options) => {
+      const value = env[`INPUT_${name}`] ?? "";
+      if (options?.required && !value) throw new Error(`Missing ${name}`);
+      return value;
+    },
+    setOutput: (name, value) => {
+      outputs[name] = value;
+    }
+  };
+  await stepScript(state.github, state.context, core, { env });
+  assert.deepEqual(outputs, {
+    "docs-commit": snapshots.docs,
+    "samples-commit": snapshots.samples
+  });
+
+  // An RC without a validated receipt yields no snapshot to pin.
+  const missing = fixture();
+  await assert.rejects(
+    () => stepScript(missing.github, missing.context, core, { env }),
+    /docs-validation is not verified/
+  );
+});
+
 test("a final publishes its RC's snapshots, not newer edge, and then tests the stable branch", async (t) => {
   const directory = await mkdtemp(
     path.join(os.tmpdir(), "coordinate-release-")
