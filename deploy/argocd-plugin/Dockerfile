@@ -43,4 +43,4 @@ RUN ln -s /usr/local/bin/bicep /home/argocd/.rad/bin/bicep && \
 
 WORKDIR /home/argocd
 
-ENTRYPOINT ["/usr/local/bin/radius-generate.sh"]
+ENTRYPOINT ["/var/run/argocd/argocd-cmp-server"]

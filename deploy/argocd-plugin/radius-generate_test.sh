@@ -226,6 +226,7 @@ test_static_manifests() {
     grep -Fq 'USER 999' "${DOCKERFILE}" || fail "Dockerfile must run as non-root uid 999"
     grep -Fq '/home/argocd/cmp-server/config/plugin.yaml' "${DOCKERFILE}" || fail "Dockerfile must install plugin.yaml"
     grep -Fq '/usr/local/bin/radius-generate.sh' "${DOCKERFILE}" || fail "Dockerfile must install radius-generate.sh"
+    grep -Fq 'ENTRYPOINT ["/var/run/argocd/argocd-cmp-server"]' "${DOCKERFILE}" || fail "Dockerfile must set ENTRYPOINT to /var/run/argocd/argocd-cmp-server"
     grep -Fq 'rad bicep generate-kubernetes-manifest /tmp/prefetch/main.bicep' "${DOCKERFILE}" || fail "Dockerfile must pre-fetch Bicep extensions"
     grep -Fq 'rm -rf /tmp/prefetch' "${DOCKERFILE}" || fail "Dockerfile must clean up /tmp/prefetch for read-only rootfs"
     pass "plugin.yaml and Dockerfile contracts"
@@ -276,6 +277,19 @@ EXPECTED
 )"
     assert_eq "${expected}" "${actual}" "single-file golden DeploymentTemplate YAML"
     [[ ! -f "${workdir}/bicepconfig.json" ]] || fail "temporary fallback bicepconfig.json was not cleaned up"
+
+    local actual_explicit_single
+    actual_explicit_single="$(
+        cd "${workdir}" &&
+            env -i PATH="${PATH}" \
+                RAD_BIN="${MOCK_RAD}" \
+                ARGOCD_APP_NAME="argocd_payments-app" \
+                ARGOCD_APP_NAMESPACE="argocd" \
+                ARGOCD_APP_REVISION="9f8e7d6c5b4a" \
+                PARAM_BICEPFILES="app.bicep" \
+                "${GENERATE_SCRIPT}"
+    )"
+    assert_eq "${expected}" "${actual_explicit_single}" "single-file PARAM_BICEPFILES uses ARGOCD_APP_NAME and omits sync-wave"
     pass "single-file discovery and golden DeploymentTemplate output"
 }
 

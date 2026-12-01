@@ -171,10 +171,8 @@ main() {
     local source_revision="${ARGOCD_APP_REVISION:-}"
 
     local -a bicep_files=()
-    local use_sync_waves="false"
 
     if [[ -n "${bicep_files_raw}" ]]; then
-        use_sync_waves="true"
         local token
         while IFS= read -r token; do
             token="${token#"${token%%[![:space:]]*}"}"
@@ -226,7 +224,7 @@ main() {
             --group "${resource_group}"
         )
 
-        if [[ "${use_sync_waves}" == "false" && -n "${app_name}" ]]; then
+        if [[ "${#bicep_files[@]}" -eq 1 && -n "${app_name}" ]]; then
             cmd_args+=(--name "${app_name}")
         fi
 
@@ -248,7 +246,7 @@ main() {
 
         manifest="$("${RAD_BIN}" "${cmd_args[@]}")"
 
-        if [[ "${use_sync_waves}" == "true" ]]; then
+        if [[ "${#bicep_files[@]}" -gt 1 ]]; then
             manifest="$(inject_sync_wave "${manifest}" "${i}")"
         fi
 
