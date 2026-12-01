@@ -2,6 +2,8 @@
 
 - **Author**: Will Smith (@willdavsmith)
 
+> **Status:** The private `azure-octo/radius-publisher` writer is retired. No `radius-project` workflow may dispatch to it, mint a token for it or its App, or use `RADIUS_PUBLISHER_BOT_*`, and the Radius release controller rejects release sources, published or not, that still do. Sections below that describe the private receivers record the transition.
+
 ## Overview
 
 Radius publishes the Radius and AWS Bicep extensions to Azure Container Registry (ACR) and generates `bicepconfig.json` files that reference those artifacts. [Bicep v0.45.6 added support for publishing and restoring extensions from generic OCI registries](https://github.com/Azure/bicep/pull/18956), including GitHub Container Registry (GHCR).
