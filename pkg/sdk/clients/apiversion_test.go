@@ -17,7 +17,6 @@ limitations under the License.
 package clients
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -332,7 +331,7 @@ func TestResolveAPIVersion(t *testing.T) {
 			id, err := resources.ParseResource(tt.id)
 			require.NoError(t, err)
 
-			version, err := ResolveAPIVersion(context.Background(), conn, id)
+			version, err := ResolveAPIVersion(t.Context(), conn, id)
 			require.Equal(t, "/planes/radius/"+tt.plane+"/providers/"+tt.provider, gotPath)
 			require.Equal(t, "2023-10-01-preview", gotAPIVersion)
 
@@ -361,7 +360,7 @@ func TestResolveAPIVersion_RejectsNonRadiusPlanes(t *testing.T) {
 		id, err := resources.ParseResource(rawID)
 		require.NoError(t, err)
 
-		_, err = ResolveAPIVersion(context.Background(), conn, id)
+		_, err = ResolveAPIVersion(t.Context(), conn, id)
 		require.ErrorContains(t, err, "is not in a Radius plane")
 	}
 }
@@ -381,7 +380,7 @@ func TestResolveAPIVersion_TransportError(t *testing.T) {
 		},
 	}
 
-	_, err = ResolveAPIVersion(context.Background(), conn, id)
+	_, err = ResolveAPIVersion(t.Context(), conn, id)
 	require.ErrorContains(t, err, "connection refused")
 }
 
@@ -391,6 +390,6 @@ func TestResolveAPIVersion_ClientInitError(t *testing.T) {
 	id, err := resources.ParseResource("/planes/radius/local/resourceGroups/default/providers/Radius.Core/environments/dev")
 	require.NoError(t, err)
 
-	_, err = ResolveAPIVersion(context.Background(), stubConnection{}, id)
+	_, err = ResolveAPIVersion(t.Context(), stubConnection{}, id)
 	require.Error(t, err)
 }
