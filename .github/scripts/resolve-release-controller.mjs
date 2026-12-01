@@ -250,10 +250,13 @@ export async function verifyReleaseBuildSource({
     targetsFile,
     ...(requiresAwsPinReceipt ? ["--require-aws-pin-receipt"] : [])
   ];
+  // A published release may resume with its tagged docs/samples coordinator.
+  if (!manifest) args.push("--require-current-coordination");
   if (plan.changelogPolicy === "stable-only")
     args.push("--require-sibling-releases");
-  if (!manifest)
-    args.push("--require-current-bicep", "--require-current-engine");
+  // Published releases resume with their tagged workflows too. Reject sources
+  // that still need the retired azure-octo/radius-publisher or its App.
+  args.push("--require-current-bicep", "--require-current-engine");
   await run(args);
   if (engine) {
     core.setOutput("de-source-commit", engine.sourceSha);

@@ -83,7 +83,7 @@ jobs:
       - name: Create release App token
         if: github.repository == 'radius-project/radius'
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -103,7 +103,7 @@ jobs:
       - name: Create Deployment Engine read token
         if: github.repository == 'radius-project/radius'
         id: de-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -135,6 +135,7 @@ jobs:
             >/dev/null || release_ref=HEAD
           bash ./.github/scripts/verify-release-build-contract.sh \
             "${release_ref}" --require-sibling-releases --require-current-bicep --require-current-engine \
+            --require-current-coordination \
             --expected-targets .github/release-parity/targets.json
 
           # A final promotes the channel's last release candidate.
@@ -299,10 +300,34 @@ jobs:
               --add-label "${label}"
           done < <(jq -r '.[].source_pr' "${RUNNER_TEMP}/release-backports.json")
 
+      - name: Read validated docs and samples snapshots
+        if: inputs.release-type == 'final'
+        id: content-snapshots
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_MODE: read-rc
+          VERSION: ${{ steps.preflight.outputs.version }}
+          RELEASE_CANDIDATE: ${{ steps.preflight.outputs.release-candidate }}
+        with:
+          retries: 5
+          script: |
+            const { writeFile } = await import("node:fs/promises")
+            const planFile = `${process.env.RUNNER_TEMP}/release-candidate-plan.json`
+            await writeFile(planFile, JSON.stringify({
+              version: process.env.VERSION,
+              releaseType: "final",
+              previousVersion: process.env.RELEASE_CANDIDATE
+            }))
+            process.env.INPUT_PLAN_FILE = planFile
+            const { default: coordinate } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/coordinate-release.mjs`)
+            await coordinate({ github, context, core })
+
       - name: Prepare release changes and plan
         id: prepare
         env:
           RECIPE_SOURCE_COMMIT: ${{ steps.recipe-source.outputs.commit }}
+          DOCS_SOURCE_COMMIT: ${{ steps.content-snapshots.outputs.docs-commit }}
+          SAMPLES_SOURCE_COMMIT: ${{ steps.content-snapshots.outputs.samples-commit }}
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           GITHUB_REPO: ${{ github.repository }}
           PLAN_AWS_PIN: "true"
@@ -342,6 +367,7 @@ jobs:
         if: inputs.release-type == 'final'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
+          # Also checks that the plan pins the RC's validated snapshots.
           INPUT_MODE: check-rc
           INPUT_PLAN_FILE: ${{ runner.temp }}/release-preparation/plan.json
         with:

@@ -72,8 +72,43 @@ UCP calls AWS through Cloud Control, except for types a native handler in `pkg/u
 
 ### Internal endpoint
 
-The Kubernetes APIService endpoint (Service port 443 to container port 9443,
-using the `ucp-cert` certificate) is unchanged by internal authorization. When
+The Kubernetes APIService endpoint (Service port 443 to container port 9443)
+uses the `ucp-cert` certificate. With authorization off, the chart generates it.
+Otherwise cert-manager issues it from the namespaced `radius-apiserver-issuer`
+as a 24-hour certificate renewed after 16 hours. cert-manager's cainjector
+copies `ca.crt` of the `radius-apiserver-ca` Secret, the self-signed CA
+certificate, into the APIService `caBundle` and follows each renewal of that CA
+without `rad` running; the API server never trusts the `ca.crt` of UCP's
+certificate Secret. `rad` writes the current `caBundle` itself, so it verifies
+only the current trust, not that cainjector can update the APIService when the
+CA renews. On upgrade or rollback from the Helm-generated `ucp-ca`,
+`rad` applies `radius-apiserver-ca` and its Issuers with Helm ownership metadata
+before the Helm call, waits for cert-manager to issue the CA, and trusts both
+CAs through the `radius-apiserver-trust` Secret before Helm reissues UCP's
+certificate. It keeps both trusted until every UCP pod serves
+a certificate from `radius-apiserver-ca`, and then points the APIService at
+`radius-apiserver-ca` and deletes `radius-apiserver-trust`. When authorization
+turns off, `rad` instead applies the `ucp-cert` Secret that the target release renders,
+trusts its CA alongside `radius-apiserver-ca`, and moves UCP onto it before the
+Helm call, so the `ucp-ca` `caBundle` Helm applies matches what UCP serves.
+After Helm, once UCP serves `ucp-cert`, `rad` removes its cert-manager inject
+annotation and sets the `caBundle` to the CA of `ucp-cert` in one patch guarded
+by the APIService's uid and resourceVersion, then deletes the
+`radius-apiserver-ca`, `ucp-apiserver-tls` and `radius-apiserver-trust` Secrets,
+so cainjector cannot add `radius-apiserver-ca` back. Before that, it deletes
+any `radius-apiserver-ca` chain left by an upgrade to authorization on that
+stopped before Helm, except objects the applied chart still declares.
+`rad` decides which certificate the release serves from the applied
+manifest, not from its values, so an older chart that ignores the
+authorization values is handled as authorization off. `rad uninstall
+kubernetes` deletes the same Secrets after Helm; when that cleanup fails, a
+later `rad uninstall kubernetes` finds no Radius release and resumes it. Each delete applies only
+when `rad` owns the object and it is unchanged since `rad` read it; otherwise
+`rad` leaves it and warns. In the
+`selfSigned` certificate mode, the only mode supported today, this CA is
+separate from the `radius-ca` that signs component server certificates, and no
+Radius component trusts it.
+UCP reloads it without a restart. When
 the authorization mode is `dryRun` or `enforce`, UCP also serves the same routes
 on a separate internal port, 9444 (Service port name `internal`, config
 `server.internalPort`), for traffic from other Radius components. That endpoint
@@ -100,7 +135,7 @@ The policy anchor must already have been initialized through `PolicyInitializer`
 
 [ObserveRequests](../../pkg/ucp/authorization/requests.go) runs after verified caller authentication and before ARM context construction, module routing, and cloud/Radius proxies. It removes the configured path base for mapping, without modifying request bodies, headers, query strings, or downstream responses. The release catalog maps the HTTP method and target to permission checks. Cloud plane paths follow router ownership and the router's literal segment spelling: Azure paths other than the exact local credential routes record `System.Azure/credentials/use/action` on the plane, and AWS paths under `accounts/{id}/regions/{region}/providers` record `System.AWS/credentials/use/action` on the plane. Paths the observer cannot map are recorded as `indeterminate`. The observer maps the escaped path that the router matches, so percent-escaped spellings are also recorded as `indeterminate`. `PolicyRuntime.EvaluateRequest` reads mode, generation, mapping, and target decisions from one fresh snapshot; unavailable policy returns neither a current mode nor decisions.
 
-Fresh `Disabled` skips workload checks. Fresh `DryRun` logs each target check as `allow` or `wouldDeny`, with `coverage: targetOnly`, permission, target, policy generation, and verified principal when present. These are target-check observations, not complete request authorization grants. Unknown types/actions, unidentified callers, mixed-resource lists, operation polling that needs original request context, and denied parent-list checks requiring per-item filtering produce `indeterminate`, not invented allow/deny decisions. Bodies, query strings, credentials, granting assignment IDs, and role IDs are excluded from these events. Observation and protected-rejection logs run before resource-ID logger enrichment; protected policy targets are redacted even for read decisions, while downstream handlers retain their ordinary resource-ID logging. Discovery has no resource-content check.
+Fresh `Disabled` skips workload checks. Fresh `DryRun` logs each target check as `allow` or `wouldDeny`, with `coverage: targetOnly`, permission, target, policy generation, and verified principal when present. These are target-check observations, not complete request authorization grants. Unknown types/actions, unidentified callers, mixed-resource lists, operation polling that needs original request context, and denied parent-list checks requiring per-item filtering produce `indeterminate`, not invented allow/deny decisions. Bodies, query strings, credentials, granting assignment IDs, and role IDs are excluded from these events. Observation and protected-rejection logs run before resource-ID logger enrichment; protected policy targets are redacted even for read decisions, while downstream handlers retain their ordinary resource-ID logging. UCP's logger exempts these observations from zap's production sampling, so a burst of `allow` events can't suppress a `wouldDeny`. Discovery has no resource-content check.
 
 **Unavailable configured policy is explicitly observation-only:** startup failure, missing initialization, stale data at the thirty-second boundary, and runtime cancellation log `AuthorizationUnavailable` and continue ordinary requests. The current mode is unknown, not `Disabled`; `LastKnownMode` is never used to decide. This preserves ordinary `DryRun` availability but is not an enforcement guarantee if a previously loaded mode was `Enforce`. Full enforcement rollout is unsupported: a fresh `Enforce` policy returns HTTP 503 `AuthorizationUnavailable` for workload requests instead of claiming partial enforcement. Discovery remains available.
 

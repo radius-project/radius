@@ -192,6 +192,8 @@ run_prepare() {
         cd "${REPO}" \
                      && GIT_CLIFF="${renderer}" \
                 RECIPE_SOURCE_COMMIT="${RECIPE_SOURCE_COMMIT-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee}" \
+                DOCS_SOURCE_COMMIT="${DOCS_SOURCE_COMMIT-dddddddddddddddddddddddddddddddddddddddd}" \
+                SAMPLES_SOURCE_COMMIT="${SAMPLES_SOURCE_COMMIT-5555555555555555555555555555555555555555}" \
                 CHANGELOG_RANGE_SCRIPT="${range_script}" \
                 bash "${SCRIPT}" \
                 --release-type "${release_type}" \
@@ -699,14 +701,31 @@ test_final() {
         fail_test "final preparation must not guess a missing recipe source"
         return
     fi
+    for snapshot in DOCS_SOURCE_COMMIT SAMPLES_SOURCE_COMMIT; do
+        if [[ "${snapshot}" == DOCS_SOURCE_COMMIT ]]; then
+            DOCS_SOURCE_COMMIT=main run_prepare final 0.60
+        else
+            SAMPLES_SOURCE_COMMIT="" run_prepare final 0.60
+        fi
+        if [[ "${LAST_STATUS}" == 0 || "${LAST_OUTPUT}" != *"${snapshot}"* ]]; then
+            fail_test "final preparation must require the RC-validated ${snapshot}"
+            return
+        fi
+    done
     run_prepare final 0.60
     assert_version "v0.60.0" || return
     assert_file_contains "${REPO}/out/release-plan.yaml" \
         'releaseType: final' || return
     assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
         '.recipeSourceCommit' 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' || return
+    assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
+        '.docsSourceCommit' 'dddddddddddddddddddddddddddddddddddddddd' || return
+    assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
+        '.samplesSourceCommit' '5555555555555555555555555555555555555555' || return
     assert_file_contains "${REPO}/out/release-pr-body.md" \
         'recipeSourceCommit: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' || return
+    assert_file_contains "${REPO}/out/release-pr-body.md" \
+        'docs/commit/dddddddddddddddddddddddddddddddddddddddd' || return
     assert_file_contains "${REPO}/out/requires-backport.txt" 'true' || return
     assert_file_contains "${REPO}/docs/release-notes/v0.60.0.md" \
         '## Upgrading to Radius v0.60.0' || return

@@ -23,7 +23,7 @@ fail_test() {
 
 curl() {
     local output="" headers="" timeout="" speed_limit="" speed_time=""
-    local status http_code effective_url="https://example.test/final"
+    local status http_code url="" effective_url="https://example.test/final"
 
     while (($#)); do
         case "$1" in
@@ -35,6 +35,7 @@ curl() {
             --max-time) timeout="$2"; shift ;;
             --speed-limit) speed_limit="$2"; shift ;;
             --speed-time) speed_time="$2"; shift ;;
+            https://*) url="$1" ;;
         esac
         shift
     done
@@ -49,6 +50,7 @@ curl() {
     local curl_calls
     curl_calls="$(( $(< "${TEST_DIR}/curl-calls") + 1 ))"
     printf '%s\n' "${curl_calls}" > "${TEST_DIR}/curl-calls"
+    printf '%s\n' "${url}" >> "${TEST_DIR}/request-urls"
     status="${RESPONSES[curl_calls - 1]}"
     http_code="${status#*:}"
     status="${status%%:*}"
@@ -76,6 +78,7 @@ sleep() {
 reset_case() {
     RESPONSES=("$@")
     printf '0\n' > "${TEST_DIR}/curl-calls"
+    : > "${TEST_DIR}/request-urls"
     DELAYS=()
     RETRY_AFTER=""
     RESPONSE_HEADERS=""
@@ -91,6 +94,45 @@ retry_curl -fsSL -o "${TEST_DIR}/download" \
 [[ "${DELAYS[*]}" == "1 2" ]] || fail_test "exponential backoff"
 [[ "$(< "${TEST_DIR}/download")" == complete ]] ||
     fail_test "partial output retained"
+
+release_url="https://github.com/oras-project/oras/releases/download/v1.3.6/oras.tar.gz"
+reset_case 22:618 0:200
+retry_curl -fsSL -o "${TEST_DIR}/download" \
+    "${release_url}?download=1#asset"
+[[ "$(< "${TEST_DIR}/curl-calls")" -eq 2 &&
+    "${DELAYS[*]}" == 1 ]] || fail_test "expired release retry"
+mapfile -t request_urls < "${TEST_DIR}/request-urls"
+for request_url in "${request_urls[@]}"; do
+    [[ "${request_url}" == "${release_url}?download=1&_radius_download="*"#asset" ]] ||
+        fail_test "release URL path, query or fragment changed"
+done
+[[ "${request_urls[0]}" != "${request_urls[1]}" ]] ||
+    fail_test "release retry reused the cached redirect URL"
+[[ "$(< "${TEST_DIR}/download")" == complete ]] ||
+    fail_test "expired release did not recover"
+
+reset_case 22:618 22:618
+RETRY_CURL_MAX_ATTEMPTS=2
+status=0
+retry_curl -fsSL -o "${TEST_DIR}/download" \
+    "${release_url}" || status=$?
+unset RETRY_CURL_MAX_ATTEMPTS
+[[ "${status}" -eq 22 && "$(< "${TEST_DIR}/curl-calls")" -eq 2 ]] ||
+    fail_test "expired release ignored attempt limit"
+
+for url in \
+    https://example.test/releases/download/v1/asset \
+    https://github.com.example.test/owner/repo/releases/download/v1/asset \
+    https://github.com/owner/repo/archive/v1.tar.gz \
+    'https://release-assets.githubusercontent.com/asset?jwt=signed'; do
+    reset_case 22:618 0:200
+    status=0
+    retry_curl -fsSL -o "${TEST_DIR}/download" "${url}" || status=$?
+    [[ "${status}" -eq 22 && "$(< "${TEST_DIR}/curl-calls")" -eq 1 ]] ||
+        fail_test "retried unrelated 618"
+    [[ "$(< "${TEST_DIR}/request-urls")" == "${url}" ]] ||
+        fail_test "modified unrelated or signed URL"
+done
 
 for response in 22:400 22:401 22:403 22:404 22:501 23:200 60:000; do
     reset_case "${response}" 0:200
