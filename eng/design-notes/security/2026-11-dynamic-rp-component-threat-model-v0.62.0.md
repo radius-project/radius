@@ -145,9 +145,9 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Impact:** A secret can be treated as ordinary data, or infrastructure can receive inputs outside the intended contract.
 
-**Mitigation:** Treat schema/default/recipe-pack changes as privileged code changes. Test sensitive nested maps/arrays and schema version changes.
+**Mitigation:** Treat schema/default/recipe-pack changes as privileged code changes. Test sensitive nested maps/arrays and schema version changes. Require review by the schema owners before registration and on every update. The review covers the schema, its sensitive-field annotations and the consuming recipes together. Reviewers give extra attention to intentionally permissive fields, such as schema-valued `additionalProperties` and `platformOptions.additionalProperties` with `type: any`.
 
-**Status:** Validation and annotation-based protection are implemented. They depend on correct, trusted schemas and are not an independent authorization policy.
+**Status:** Validation and annotation-based protection are implemented. They depend on correct, trusted schemas and are not an independent authorization policy. Permissive fields support required use cases, for example Azure Container Instances platform options, and are not a defect. Automated validation cannot show that arbitrary values are safe for the consuming recipe, and it cannot find every secret inside them. Owner review is the control. This review is a process control; no release enforces it.
 
 ### DYN-03: Key or execution-memory access exposes protected inputs
 
