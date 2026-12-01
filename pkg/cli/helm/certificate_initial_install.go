@@ -27,6 +27,7 @@ import (
 	"io"
 	"maps"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -472,8 +473,9 @@ func (b *initialCertificateInstaller) checkFresh(ctx context.Context) error {
 // checkFreshProviderRecord applies the chart's live ucp-config provider guard
 // (templates/global/provider-transition.yaml) before bootstrap writes, so a
 // conflicting leftover record cannot fail the Helm render after trust is
-// published. An active record without an explicit provider is rejected rather
-// than inferred.
+// published. Like the chart, it maps only the exact A6 authorization shape to
+// the radius provider; any other active record without an explicit provider is
+// rejected rather than inferred.
 func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Context) error {
 	config, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, "ucp-config", metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -486,14 +488,14 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 		config.Labels[helmManagedByLabel] != helmManagedByValue ||
 		config.Annotations[helmReleaseNameAnnotation] != b.store.release ||
 		config.Annotations[helmReleaseNamespaceAnnotation] != b.store.namespace {
-		return errors.New("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity")
+		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity; %s", b.leftoverProviderRecordHint())
 	}
 	provider, found := config.Annotations["radius.io/tls-provider"]
 	if !found {
 		var settings map[string]any
 		raw := config.Data["ucp-config.yaml"]
 		if raw == "" || yaml.Unmarshal([]byte(raw), &settings) != nil || len(settings) == 0 {
-			return errors.New("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config")
+			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config; %s", b.leftoverProviderRecordHint())
 		}
 		authorization, active := settings["authorization"]
 		if !active {
@@ -502,13 +504,54 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 		}
 		if fields, ok := authorization.(map[string]any); ok {
 			provider, _ = fields["tlsProvider"].(string)
+			if _, explicit := fields["tlsProvider"]; !explicit && isA6AuthorizationRecord(fields, b.store.namespace) {
+				provider = "radius"
+			}
 		}
 	}
 	if provider != b.state.Provider {
-		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config that records TLS provider %q; the selected provider is %q", provider, b.state.Provider)
+		hint := b.leftoverProviderRecordHint()
+		if provider == "radius" || provider == "external" {
+			hint = "to keep the recorded provider, retry the same rad command with --tls-provider " + provider + "; otherwise " + hint
+		}
+		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config that records TLS provider %q; the selected provider is %q; %s", provider, b.state.Provider, hint)
 	}
 	return nil
 }
+
+// leftoverProviderRecordHint tells the operator how to clear a ucp-config left
+// in the namespace without a Radius release. Nothing has been written yet, so
+// retrying after removing it is safe.
+func (b *initialCertificateInstaller) leftoverProviderRecordHint() string {
+	return fmt.Sprintf("confirm that no Helm release owns it (%s), then remove it (%s) and retry",
+		secretDriverHelmCommand(b.kubeContext, b.store.namespace, "list --all"),
+		kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
+}
+
+// isA6AuthorizationRecord reports whether authorization is exactly the
+// managed-token shape that A6 rendered before tlsProvider existed, matching the
+// $historical comparison in templates/global/provider-transition.yaml.
+func isA6AuthorizationRecord(authorization map[string]any, namespace string) bool {
+	mode, _ := authorization["mode"].(string)
+	trustDomain, ok := authorization["trustDomain"].(string)
+	if len(authorization) != 6 || (mode != "dryRun" && mode != "enforce") || !ok || len(trustDomain) > 255 ||
+		!a6TrustDomainPattern.MatchString(trustDomain) {
+		return false
+	}
+	for key, want := range map[string]string{
+		"certificateDirectory": "/var/run/radius/spiffe",
+		"caDirectory":          "/var/run/radius/ca",
+		"tokenDirectory":       "/var/run/radius/tokens",
+		"namespace":            namespace,
+	} {
+		if value, ok := authorization[key].(string); !ok || value != want {
+			return false
+		}
+	}
+	return true
+}
+
+var a6TrustDomainPattern = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
 func (b *initialCertificateInstaller) checkFreshServingSecret(ctx context.Context) error {
 	_, err := b.store.kube.CoreV1().Secrets(b.store.namespace).Get(ctx, ucpAPIServerTLSSecretName, metav1.GetOptions{})

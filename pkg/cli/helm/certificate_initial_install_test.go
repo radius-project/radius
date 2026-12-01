@@ -348,6 +348,9 @@ func TestFreshBootstrapPreservesRetainedServingSecret(t *testing.T) {
 }
 
 func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
+	const a6Authorization = "authorization:\n  mode: enforce\n  certificateDirectory: /var/run/radius/spiffe\n" +
+		"  caDirectory: /var/run/radius/ca\n  tokenDirectory: /var/run/radius/tokens\n  trustDomain: cluster.local\n" +
+		"  namespace: radius-system\n"
 	for _, tc := range []struct {
 		name, provider, record, data, want string
 		foreign                            bool
@@ -358,9 +361,14 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 		{name: "unestablished", provider: "radius", data: "authorization:\n  mode: enforce\n", want: "records TLS provider"},
 		{name: "same provider", provider: "external", record: "external"},
 		{name: "legacy off", provider: "radius", data: "storageProvider: {}\n"},
+		{name: "A6 shape", provider: "radius", data: a6Authorization},
+		{name: "A6 shape external", provider: "external", data: a6Authorization, want: `records TLS provider "radius"`},
+		{name: "A6 shape extra field", provider: "radius", data: a6Authorization + "  extra: true\n", want: `records TLS provider ""`},
+		{name: "A6 shape other namespace", provider: "radius", data: strings.Replace(a6Authorization, "namespace: radius-system", "namespace: other", 1), want: `records TLS provider ""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, _ := initialControllerFixture(t, "issuerRef", tc.provider)
+			b.kubeContext = "test-context"
 			config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ucp-config", Namespace: b.store.namespace,
 				UID: "leftover", ResourceVersion: "1", Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
 				Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release,
@@ -380,6 +388,11 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, "kubectl --context \"test-context\" -n "+b.store.namespace+" delete configmap ucp-config")
+			require.ErrorContains(t, err, "HELM_DRIVER=secret helm --kube-context \"test-context\" -n "+b.store.namespace+" list --all")
+			if tc.record != "" && !tc.foreign {
+				require.ErrorContains(t, err, "--tls-provider "+tc.record)
+			}
 			_, _, err = readInitialCertificateJournal(t.Context(), b.store)
 			require.True(t, apierrors.IsNotFound(err), "fresh bootstrap wrote its journal: %v", err)
 			_, err = b.store.kube.CoreV1().Secrets(b.store.namespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
