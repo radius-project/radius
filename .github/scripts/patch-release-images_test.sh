@@ -44,12 +44,16 @@ setup() {
     export CALLS="${TEST_ROOT}/calls.log"
     export PUSHED_DIGEST_FILE="${TEST_ROOT}/pushed-digest"
     export GITHUB_STEP_SUMMARY="${TEST_ROOT}/summary.md"
+    export REGISTRY_DIR="${TEST_ROOT}/registry"
+    mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "imageRegistry": "ghcr.io/radius-project",
   "images": [
+    {"name": "bicep", "radiusBuild": true,
+     "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true,
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
     {"name": "dashboard", "radiusBuild": false,
@@ -133,6 +137,15 @@ case "\$1" in
     ;;
 esac
 EOF
+    # docker buildx imagetools inspect <ref> --format ... prints the descriptor.
+    cat > "${TEST_ROOT}/bin/docker" << 'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "docker $*" >> "${CALLS}"
+ref="$4"
+digest="$(cat "${REGISTRY_DIR}/${ref//\//_}" 2> /dev/null)" || { echo "not found" >&2; exit 1; }
+printf '{"digest":"%s"}\n' "${digest}"
+EOF
     chmod +x "${TEST_ROOT}/bin/"*
     export PATH="${TEST_ROOT}/bin:${PATH}"
 }
@@ -145,8 +158,38 @@ run_patch() {
 
 run_push() {
     bash "${SCRIPT}" push --version 0.62.0 --image dynamic-rp \
-        --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
+        --targets "${TEST_ROOT}/targets.json" --layout "${TEST_ROOT}/work/oci" \
         --subjects-output "${TEST_ROOT}/subjects.txt"
+}
+
+run_subjects() {
+    bash "${SCRIPT}" subjects --version 0.62.0 --images "${1:-bicep,dynamic-rp}" \
+        --targets "${TEST_ROOT}/targets.json" --subjects-dir "${TEST_ROOT}/in" \
+        --output "${TEST_ROOT}/subjects.txt"
+}
+
+# Records what <image>:0.62.0-patched resolves to in the fake registry.
+set_tag() {
+    printf '%s\n' "$2" > "${REGISTRY_DIR}/ghcr.io_radius-project_$1:0.62.0-patched"
+}
+
+# Writes a subject file as the publish job would.
+write_subject() {
+    mkdir -p "${TEST_ROOT}/in"
+    printf '%s\n' "$2" > "${TEST_ROOT}/in/$1.txt"
+}
+
+# Stores new index content as a blob and points the layout's tag at it.
+retag_layout_index() {
+    local layout="${TEST_ROOT}/work/oci"
+    local digest
+
+    printf '%s' "$1" > "${TEST_ROOT}/index"
+    digest="$(sha256sum "${TEST_ROOT}/index" | awk '{ print $1 }')"
+    cp "${TEST_ROOT}/index" "${layout}/blobs/sha256/${digest}"
+    jq --arg d "sha256:${digest}" '.manifests[0].digest = $d' \
+        "${layout}/index.json" > "${TEST_ROOT}/tagged"
+    mv "${TEST_ROOT}/tagged" "${layout}/index.json"
 }
 
 test_images_validates_radius_built_images() {
@@ -249,6 +292,122 @@ test_patch_fails_when_platforms_are_missing() {
     fi
     if grep -q "oras cp" "${CALLS}"; then
         fail_test "a missing platform must not push"
+    fi
+}
+
+test_push_rejects_tampered_layouts() {
+    setup
+    run_patch > /dev/null
+    local layout="${TEST_ROOT}/work/oci"
+    local original
+    local digest
+    local platforms='[{"platform":{"os":"linux","architecture":"amd64"}},
+        {"platform":{"os":"linux","architecture":"arm64"}},
+        {"platform":{"os":"linux","architecture":"arm","variant":"v7"}}]'
+    original="$(cat "${layout}/index.json")"
+    digest="$(jq -r '.manifests[0].digest' <<< "${original}")"
+
+    cp "${layout}/blobs/sha256/${digest#sha256:}" "${TEST_ROOT}/good-index"
+    jq '.annotations = {"changed": "true"}' "${TEST_ROOT}/good-index" > "${layout}/blobs/sha256/${digest#sha256:}"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject an index blob that does not match its digest"
+    fi
+    cp "${TEST_ROOT}/good-index" "${layout}/blobs/sha256/${digest#sha256:}"
+
+    retag_layout_index "$(jq -c '{manifests: .[:2]}' <<< "${platforms}")"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject an index with a missing platform"
+    fi
+
+    retag_layout_index "$(jq -c '{manifests: (. + [{"platform":{"os":"linux","architecture":"s390x"}}])}' \
+        <<< "${platforms}")"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject an index with an extra platform"
+    fi
+
+    jq '.manifests[0].annotations["org.opencontainers.image.ref.name"] = "0.62.0"' \
+        <<< "${original}" > "${layout}/index.json"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject a layout tagged for the release tag"
+    fi
+
+    jq '.manifests += .manifests' <<< "${original}" > "${layout}/index.json"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject a layout with more than one index"
+    fi
+    if grep -q "oras cp" "${CALLS}"; then
+        fail_test "a tampered layout must not be pushed"
+    fi
+
+    printf '%s\n' "${original}" > "${layout}/index.json"
+    run_push > /dev/null || fail_test "the untouched layout must still push"
+}
+
+test_push_replaces_a_prefilled_subject_file() {
+    setup
+    run_patch > /dev/null
+    printf '%s  ghcr.io/evil/image\n' "$(printf 'e%.0s' {1..64})" > "${TEST_ROOT}/subjects.txt"
+    run_push > /dev/null
+    [[ "$(wc -l < "${TEST_ROOT}/subjects.txt" | tr -d ' ')" == "1" ]] ||
+        fail_test "push must replace, not append to, the subject file"
+    if grep -q evil "${TEST_ROOT}/subjects.txt"; then
+        fail_test "a prefilled subject must not survive"
+    fi
+}
+
+test_subjects_keeps_only_verified_pushed_images() {
+    setup
+    local digest
+    digest="$(printf 'a%.0s' {1..64})"
+    set_tag dynamic-rp "sha256:${digest}"
+    write_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp"
+    run_subjects > /dev/null
+    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
+        fail_test "unexpected subjects: $(cat "${TEST_ROOT}/subjects.txt")"
+
+    rm -rf "${TEST_ROOT}/in"
+    mkdir -p "${TEST_ROOT}/in"
+    run_subjects > /dev/null
+    [[ ! -s "${TEST_ROOT}/subjects.txt" ]] || fail_test "no pushed image must mean no subjects"
+}
+
+# Each case is "<file name>" then the file content, then why it is rejected.
+test_subjects_rejects_untrusted_entries() {
+    setup
+    local digest
+    local other
+    digest="$(printf 'a%.0s' {1..64})"
+    other="$(printf 'b%.0s' {1..64})"
+    set_tag dynamic-rp "sha256:${digest}"
+    set_tag bicep "sha256:${digest}"
+
+    reject_subject() {
+        rm -rf "${TEST_ROOT}/in"
+        write_subject "$1" "$2"
+        if run_subjects > /dev/null 2>&1; then
+            fail_test "subjects must reject $3"
+        fi
+    }
+    reject_subject dynamic-rp "${other}  ghcr.io/radius-project/dynamic-rp" "a digest that is not the current tag"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/bicep" "a subject for another repository"
+    reject_subject dynamic-rp "${digest}  ghcr.io/evil/dynamic-rp" "a subject outside the registry"
+    reject_subject dynamic-rp "${digest:0:63}  ghcr.io/radius-project/dynamic-rp" "a short digest"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp
+${digest}  ghcr.io/radius-project/bicep" "extra lines"
+    reject_subject dashboard "${digest}  ghcr.io/radius-project/dashboard" "an image not selected"
+    reject_subject controller "${digest}  ghcr.io/radius-project/controller" "an image not in the targets"
+
+    rm -rf "${TEST_ROOT}/in"
+    write_subject bicep "${digest}  ghcr.io/radius-project/bicep"
+    touch "${TEST_ROOT}/in/notes"
+    if run_subjects > /dev/null 2>&1; then
+        fail_test "subjects must reject a file that is not a subject"
+    fi
+
+    rm -rf "${TEST_ROOT}/in"
+    write_subject bicep "${digest}  ghcr.io/radius-project/bicep"
+    if run_subjects dynamic-rp > /dev/null 2>&1; then
+        fail_test "subjects must reject an image not selected for this run"
     fi
 }
 

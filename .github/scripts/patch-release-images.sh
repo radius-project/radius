@@ -22,8 +22,10 @@
 # has fixable HIGH or CRITICAL findings is never published. The release tag is
 # never touched; the result goes to <version>-patched in the same repository.
 #
-# Push is a separate mode so copa and trivy run before registry credentials
-# exist on the runner.
+# Each mode runs in its own workflow job. Only push holds registry
+# credentials and only subjects feeds the signing job, and neither runs copa
+# or trivy, so a compromised patch tool can't publish or sign anything. Both
+# check the layout or digests they receive instead of trusting the patch job.
 #
 # Usage:
 #   patch-release-images.sh images --images <a,b> --targets <file>
@@ -31,10 +33,13 @@
 #       --targets <file> --work-dir <dir> [--builder <name>]
 #       [--go-patching true|false]
 #   patch-release-images.sh push --version <x.y.z> --image <name>
-#       --targets <file> --work-dir <dir> --subjects-output <file>
+#       --targets <file> --layout <dir> --subjects-output <file>
+#   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
+#       --targets <file> --subjects-dir <dir> --output <file>
 #
-# Requires jq and oras; patch mode also requires trivy and copa. Go patching
-# uses copa's experimental library patching.
+# Requires jq. patch also requires oras, trivy and copa; push requires oras;
+# subjects requires docker buildx. Go patching uses copa's experimental
+# library patching.
 
 set -euo pipefail
 
@@ -50,6 +55,9 @@ WORK_DIR=""
 BUILDER=""
 GO_PATCHING="false"
 SUBJECTS_OUTPUT=""
+LAYOUT=""
+SUBJECTS_DIR=""
+OUTPUT=""
 
 fail() {
     echo "Error: $*" >&2
@@ -68,7 +76,7 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
-                --go-patching | --subjects-output)
+                --go-patching | --subjects-output | --layout | --subjects-dir | --output)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
                     --images) IMAGES="$2" ;;
@@ -79,6 +87,9 @@ parse_args() {
                     --builder) BUILDER="$2" ;;
                     --go-patching) GO_PATCHING="$2" ;;
                     --subjects-output) SUBJECTS_OUTPUT="$2" ;;
+                    --layout) LAYOUT="$2" ;;
+                    --subjects-dir) SUBJECTS_DIR="$2" ;;
+                    --output) OUTPUT="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -116,18 +127,25 @@ list_images() {
     printf '%s\n' "${names[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique'
 }
 
-validate_image_args() {
+validate_version() {
     [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
         fail "--version must be a published release version such as 0.62.0, got '${VERSION}'"
+}
+
+validate_image_args() {
+    validate_version
     [[ -n "${IMAGE}" ]] || fail "--image is required"
-    [[ -n "${WORK_DIR}" ]] || fail "--work-dir is required"
     [[ "${GO_PATCHING}" == "true" || "${GO_PATCHING}" == "false" ]] ||
         fail "--go-patching must be true or false"
     image_platforms "${IMAGE}" > /dev/null
 }
 
 image_repository() {
-    printf '%s/%s\n' "$(jq -er '.imageRegistry' "${TARGETS_FILE}")" "${IMAGE}"
+    printf '%s/%s\n' "$(jq -er '.imageRegistry' "${TARGETS_FILE}")" "${1:-${IMAGE}}"
+}
+
+sha256_file() {
+    sha256sum "$1" | awk '{ print $1 }'
 }
 
 # Prints the trivy report file name for a platform, e.g. linux-arm-v7.json.
@@ -155,9 +173,9 @@ single_platform_layout() {
     ' "${source}/index.json" > "${target}/index.json"
 }
 
-# Fails unless the patched layout lists exactly the required platforms.
-check_layout_platforms() {
-    local layout="$1"
+# Fails unless an image index lists exactly the required platforms.
+check_index_platforms() {
+    local index="$1"
     local expected="$2"
     local actual
 
@@ -166,7 +184,7 @@ check_layout_platforms() {
     actual="$(jq -r '.manifests[]
         | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest")
         | .platform | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' \
-        "${layout}/index.json" | sort)"
+        "${index}" | sort)"
     if [[ "${actual}" != "$(sort <<< "${expected}")" ]]; then
         fail "patched layout platforms do not match the release:
 expected:
@@ -244,7 +262,7 @@ tag_layout_index() {
     local size
 
     jq -c 'del(.annotations)' "${layout}/index.json" > "${index_file}"
-    digest="sha256:$(sha256sum "${index_file}" | awk '{ print $1 }')"
+    digest="sha256:$(sha256_file "${index_file}")"
     size="$(wc -c < "${index_file}" | tr -d '[:space:]')"
     cp "${index_file}" "${layout}/blobs/sha256/${digest#sha256:}"
     jq -n --arg digest "${digest}" --argjson size "${size}" --arg tag "${tag}" '{
@@ -273,6 +291,7 @@ patch_image() {
     local digest
     local -a copa_args
 
+    [[ -n "${WORK_DIR}" ]] || fail "--work-dir is required"
     platforms="$(image_platforms "${IMAGE}")"
     repository="$(image_repository)"
     rm -rf "${WORK_DIR}"
@@ -324,34 +343,108 @@ patch_image() {
     fi
 
     [[ -f "${layout}/index.json" ]] || fail "copa did not write an OCI layout"
-    check_layout_platforms "${layout}" "${platforms}"
+    check_index_platforms "${layout}/index.json" "${platforms}"
     scan_platforms "${layout}" "${platforms}"
 
     digest="$(tag_layout_index "${layout}" "${patched_tag}")"
-    printf '%s\n' "${digest}" > "${WORK_DIR}/digest"
     echo "Patched ${IMAGE} index digest: ${digest}; layout is in ${layout}"
+}
+
+# Prints the digest of the layout's tagged index after checking the layout
+# holds exactly one index, tagged for this version, whose blob matches its
+# digest and lists exactly the required platforms.
+verify_layout() {
+    local patched_tag="$1"
+    local platforms="$2"
+    local digest
+    local blob
+
+    [[ -f "${LAYOUT}/index.json" ]] || fail "no OCI layout in ${LAYOUT}"
+    digest="$(jq -er --arg tag "${patched_tag}" '
+        .manifests
+        | if length == 1 and .[0].mediaType == "application/vnd.oci.image.index.v1+json"
+            and .[0].annotations["org.opencontainers.image.ref.name"] == $tag
+          then .[0].digest else error("layout must hold one index tagged \($tag)") end
+    ' "${LAYOUT}/index.json")" || fail "unexpected OCI layout index in ${LAYOUT}"
+    [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "invalid index digest: ${digest}"
+    blob="${LAYOUT}/blobs/sha256/${digest#sha256:}"
+    [[ -f "${blob}" && ! -L "${blob}" ]] || fail "index blob ${digest} is missing"
+    [[ "sha256:$(sha256_file "${blob}")" == "${digest}" ]] ||
+        fail "index blob does not match its digest ${digest}"
+    check_index_platforms "${blob}" "${platforms}"
+    printf '%s\n' "${digest}"
 }
 
 push_image() {
     local repository
     local patched_tag="${VERSION}${TAG_SUFFIX}"
-    local layout="${WORK_DIR}/oci"
     local digest
     local pushed
 
+    [[ -n "${LAYOUT}" ]] || fail "--layout is required"
     [[ -n "${SUBJECTS_OUTPUT}" ]] || fail "--subjects-output is required"
-    [[ -f "${WORK_DIR}/digest" ]] || fail "no scanned patched image in ${WORK_DIR}; run patch first"
     repository="$(image_repository)"
-    digest="$(cat "${WORK_DIR}/digest")"
+    digest="$(verify_layout "${patched_tag}" "$(image_platforms "${IMAGE}")")"
 
-    oras cp --from-oci-layout "${layout}:${patched_tag}" "${repository}:${patched_tag}"
+    oras cp --from-oci-layout "${LAYOUT}:${patched_tag}" "${repository}:${patched_tag}"
     pushed="$(oras resolve "${repository}:${patched_tag}")"
     [[ "${pushed}" == "${digest}" ]] ||
         fail "pushed ${repository}:${patched_tag} resolves to ${pushed}, expected ${digest}"
     echo "Pushed ${repository}:${patched_tag}@${digest}"
 
     mkdir -p "$(dirname "${SUBJECTS_OUTPUT}")"
-    printf '%s  %s\n' "${digest#sha256:}" "${repository}" >> "${SUBJECTS_OUTPUT}"
+    printf '%s  %s\n' "${digest#sha256:}" "${repository}" > "${SUBJECTS_OUTPUT}"
+}
+
+resolve_digest() {
+    docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' |
+        jq -er '.digest'
+}
+
+# Writes the attestation subjects for this run. Each subject file must be
+# <image>.txt for an image selected in this run and hold exactly one line for
+# that image's repository, whose digest is what <version>-patched resolves to
+# now. Selected images without a subject file were not pushed and are skipped.
+write_subjects() {
+    local patched_tag="${VERSION}${TAG_SUFFIX}"
+    local selected
+    local file
+    local name
+    local repository
+    local line
+    local digest
+    local current
+    local -a lines=()
+
+    [[ -d "${SUBJECTS_DIR}" ]] || fail "--subjects-dir is required"
+    [[ -n "${OUTPUT}" ]] || fail "--output is required"
+    selected="$(list_images | jq -r '.[]')"
+    shopt -s nullglob dotglob
+    for file in "${SUBJECTS_DIR}"/*; do
+        name="$(basename "${file}")"
+        [[ -f "${file}" && ! -L "${file}" && "${name}" == *.txt ]] ||
+            fail "unexpected subject file: ${name}"
+        name="${name%.txt}"
+        grep -qxF -- "${name}" <<< "${selected}" ||
+            fail "subject ${name} is not an image selected for this run"
+        repository="$(image_repository "${name}")"
+        [[ "$(wc -l < "${file}" | tr -d '[:space:]')" == "1" ]] ||
+            fail "subject file for ${name} must hold exactly one line"
+        line="$(cat "${file}")"
+        [[ "${line}" =~ ^([0-9a-f]{64})\ \ (.+)$ && "${BASH_REMATCH[2]}" == "${repository}" ]] ||
+            fail "invalid subject for ${name}: ${line}"
+        digest="sha256:${BASH_REMATCH[1]}"
+        current="$(resolve_digest "${repository}:${patched_tag}")" ||
+            fail "could not resolve ${repository}:${patched_tag}"
+        [[ "${current}" == "${digest}" ]] ||
+            fail "${repository}:${patched_tag} resolves to ${current}, not the pushed ${digest}"
+        lines+=("${line}")
+    done
+    : > "${OUTPUT}"
+    if [[ ${#lines[@]} -gt 0 ]]; then
+        printf '%s\n' "${lines[@]}" > "${OUTPUT}"
+    fi
+    echo "Prepared ${#lines[@]} attestation subjects"
 }
 
 main() {
@@ -369,9 +462,13 @@ main() {
             validate_image_args
             push_image
             ;;
+        subjects)
+            validate_version
+            write_subjects
+            ;;
         *)
             usage
-            fail "mode must be images, patch, or push"
+            fail "mode must be images, patch, push, or subjects"
             ;;
     esac
 }

@@ -17,7 +17,9 @@
 # Patches OS package and Go module CVEs in published Radius release images with
 # Copacetic (copa), without rebuilding Radius. Each patched image is scanned on
 # every platform before it is pushed to <version>-patched, then attested so it
-# carries the same build provenance as official release images. Forks run the
+# carries the same build provenance as official release images. copa and Trivy
+# run in a job with no registry or signing permissions. Separate jobs that never
+# run them push and sign, and check what they receive first. Forks run the
 # patch and scan only.
 
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
@@ -77,9 +79,9 @@ jobs:
     runs-on: ubuntu-24.04
     # Go rebuilds for linux/arm/v7 run under QEMU and take a while.
     timeout-minutes: 120
+    # No registry write or signing permissions: copa and Trivy run here.
     permissions:
       contents: read # Required for actions/checkout
-      packages: write # Required to push the patched image
     strategy:
       fail-fast: false
       matrix:
@@ -115,10 +117,53 @@ jobs:
             --builder "${BUILDER}" \
             --go-patching "${GO_PATCHING}"
 
-      # Log in only after patching and scanning, so copa and trivy never see
-      # the registry credentials.
-      - name: Login to GitHub Container Registry
+      - name: Upload patched layout
         if: github.repository == 'radius-project/radius'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patched-image-layout-${{ matrix.image }}
+          path: ${{ runner.temp }}/patch/oci
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-image:
+    name: Publish ${{ matrix.image }}
+    needs: [select-images, patch-image]
+    # Publish every image that passed its scan, even if another image failed.
+    if: >-
+      always() &&
+      github.repository == 'radius-project/radius' &&
+      needs.select-images.result == 'success' &&
+      needs.patch-image.result != 'cancelled' &&
+      needs.patch-image.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Only this job can write to the registry. It never runs copa or Trivy and
+    # checks the layout itself before pushing.
+    permissions:
+      contents: read # Required for actions/checkout
+      packages: write # Required to push the patched image
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.select-images.outputs.images) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Fails when the image did not pass patching in this run.
+      - name: Download patched layout
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: patched-image-layout-${{ matrix.image }}
+          path: ${{ runner.temp }}/layout
+
+      - name: Install publish tools
+        run: make install-jq install-oras
+
+      - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -126,7 +171,6 @@ jobs:
           password: ${{ github.token }}
 
       - name: Push patched image
-        if: github.repository == 'radius-project/radius'
         env:
           VERSION: ${{ inputs.version }}
           IMAGE: ${{ matrix.image }}
@@ -135,11 +179,10 @@ jobs:
             --version "${VERSION}" \
             --image "${IMAGE}" \
             --targets .github/release-parity/targets.json \
-            --work-dir "${RUNNER_TEMP}/patch" \
+            --layout "${RUNNER_TEMP}/layout" \
             --subjects-output "${RUNNER_TEMP}/subjects/${IMAGE}.txt"
 
       - name: Upload attestation subject
-        if: github.repository == 'radius-project/radius'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: patched-image-subject-${{ matrix.image }}
@@ -149,44 +192,61 @@ jobs:
 
   attest-patched-images:
     name: Attest patched images
-    needs: patch-image
+    needs: [select-images, publish-image]
     # Attest every image that was pushed, even if another image failed.
     if: >-
       always() &&
       github.repository == 'radius-project/radius' &&
-      needs.patch-image.result != 'cancelled' &&
-      needs.patch-image.result != 'skipped'
+      needs.select-images.result == 'success' &&
+      needs.publish-image.result != 'cancelled' &&
+      needs.publish-image.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Signing runs in this job alone, after patching, so no patch tool can
-    # request the OIDC token used to sign the provenance.
+    # Signing runs in this job alone, so no other job can request the OIDC token
+    # used to sign the provenance. It rebuilds the subjects from the selected
+    # images and the registry instead of signing uploaded text as is.
     permissions:
+      contents: read # Required for actions/checkout
       id-token: write # Required to sign the provenance with Sigstore
       attestations: write # Required to store the provenance attestation
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install attestation tools
+        run: make install-jq
+
       - name: Download attestation subjects
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: patched-image-subject-*
-          path: subjects
+          path: ${{ runner.temp }}/subjects
           merge-multiple: true
 
       - name: Prepare attestation subjects
         id: subjects
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGES: ${{ join(fromJSON(needs.select-images.outputs.images), ',') }}
         run: |
-          shopt -s nullglob
-          files=(subjects/*.txt)
-          if [[ ${#files[@]} -eq 0 ]]; then
+          mkdir -p "${RUNNER_TEMP}/subjects"
+          bash ./.github/scripts/patch-release-images.sh subjects \
+            --version "${VERSION}" \
+            --images "${IMAGES}" \
+            --targets .github/release-parity/targets.json \
+            --subjects-dir "${RUNNER_TEMP}/subjects" \
+            --output "${RUNNER_TEMP}/subjects.txt"
+          if [[ -s "${RUNNER_TEMP}/subjects.txt" ]]; then
+            echo "found=true" >> "${GITHUB_OUTPUT}"
+          else
             echo "No patched image was pushed; nothing to attest."
             echo "found=false" >> "${GITHUB_OUTPUT}"
-            exit 0
           fi
-          cat "${files[@]}" > subjects.txt
-          cat subjects.txt
-          echo "found=true" >> "${GITHUB_OUTPUT}"
 
       - name: Attest patched image provenance
         if: steps.subjects.outputs.found == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: subjects.txt
+          subject-checksums: ${{ runner.temp }}/subjects.txt
