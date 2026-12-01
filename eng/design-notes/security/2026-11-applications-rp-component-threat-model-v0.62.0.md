@@ -289,12 +289,12 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                             | Tracking  |
-|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Record approved recipe publishers, cloud roles, target namespaces and gateway exposure. Verify that workload admission rejects an image or manifest outside that policy.                      | Untracked |
-| Maintainers | Inventory sensitive fields in the portable APIs. For each field, record its write, storage, read and error paths, with tests for any claimed redaction.                                       | Untracked |
-| Maintainers | Apply UCP-01/UCP-02/UCP-03 to the RP paths listed above. Record allowed callers and verify that rejected callers cannot submit operations through direct RP access.                           | Untracked |
-| Maintainers | Review the original parser fuzz-testing and least-privilege actions. Record current parser test coverage and the required Kubernetes/cloud grants; add missing cases or remove excess grants. | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                             | Tracking                                                        |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
+| Operators   | Record approved recipe publishers, cloud roles, target namespaces and gateway exposure. Verify that workload admission rejects an image or manifest outside that policy.                      | [#13928](https://github.com/radius-project/radius/issues/13928) |
+| Maintainers | Inventory sensitive fields in the portable APIs. For each field, record its write, storage, read and error paths, with tests for any claimed redaction.                                       | [#13928](https://github.com/radius-project/radius/issues/13928) |
+| Maintainers | Apply UCP-01/UCP-02/UCP-03 to the RP paths listed above. Record allowed callers and verify that rejected callers cannot submit operations through direct RP access.                           | [#13928](https://github.com/radius-project/radius/issues/13928) |
+| Maintainers | Review the original parser fuzz-testing and least-privilege actions. Record current parser test coverage and the required Kubernetes/cloud grants; add missing cases or remove excess grants. | [#13928](https://github.com/radius-project/radius/issues/13928) |
 
 ## Review Notes
 

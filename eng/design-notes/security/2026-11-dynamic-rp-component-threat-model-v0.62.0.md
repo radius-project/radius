@@ -215,9 +215,9 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 | Owner       | Follow-up and completion criteria                                                                                                                                                                                                        | Tracking                                                        |
 |-------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
-| Operators   | Record who can change schemas/recipes, read encryption keys and read backing Secrets. Verify that each grant matches its intended role.                                                                                                  | Untracked                                                       |
+| Operators   | Record who can change schemas/recipes, read encryption keys and read backing Secrets. Verify that each grant matches its intended role.                                                                                                  | [#13925](https://github.com/radius-project/radius/issues/13925) |
 | Maintainers | Refresh frontend encryption keys across rotation and coordinate pruning with live writers, pending operations and supported recovery data. Test new requests without restarting the frontend and recovery with matching historical keys. | [#13910](https://github.com/radius-project/radius/issues/13910) |
-| Maintainers | Test malformed schemas, nested sensitive fields, execution failures and extra recipe secret outputs. Complete when expected API/graph output omits secrets and required backing values remain usable.                                    | Untracked                                                       |
+| Maintainers | Test malformed schemas, nested sensitive fields, execution failures and extra recipe secret outputs. Complete when expected API/graph output omits secrets and required backing values remain usable.                                    | [#13925](https://github.com/radius-project/radius/issues/13925) |
 
 ## Review Notes
 

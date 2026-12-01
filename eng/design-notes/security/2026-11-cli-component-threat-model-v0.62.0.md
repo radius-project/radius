@@ -215,9 +215,9 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 | Owner       | Follow-up and completion criteria                                                                                                                                                             | Tracking                                                        |
 |-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
-| Operators   | Record the cluster/scope used by each mutating job and the writers of its config and executables. Verify that credentials cannot change resources outside that scope.                         | Untracked                                                       |
+| Operators   | Record the cluster/scope used by each mutating job and the writers of its config and executables. Verify that credentials cannot change resources outside that scope.                         | [#13924](https://github.com/radius-project/radius/issues/13924) |
 | Maintainers | Document the recovery inventory, ordering, partial-failure handling and isolated restore checks in the operator runbook.                                                                      | [#13905](https://github.com/radius-project/radius/issues/13905) |
-| Maintainers | Review each tool/chart verification path and define archive publisher, freshness and size checks. Complete when rejected artifacts have tests and accepted recovery points remain restorable. | Untracked                                                       |
+| Maintainers | Review each tool/chart verification path and define archive publisher, freshness and size checks. Complete when rejected artifacts have tests and accepted recovery points remain restorable. | [#13924](https://github.com/radius-project/radius/issues/13924) |
 
 ## Review Notes
 
