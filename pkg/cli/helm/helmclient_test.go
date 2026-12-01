@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/cli"
+	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release"
@@ -610,6 +612,101 @@ func TestHelmClientImpl_RunHelmPull_RepoURL(t *testing.T) {
 			require.NoError(t, err, "the repository index must be downloaded to the pull's repository cache")
 			require.Empty(t, cached, "the repository index must be removed after the pull")
 			env.assertUnchanged(t)
+		})
+	}
+}
+
+type chartGetterFunc func(string, ...getter.Option) (*bytes.Buffer, error)
+
+func (f chartGetterFunc) Get(href string, options ...getter.Option) (*bytes.Buffer, error) {
+	return f(href, options...)
+}
+
+func TestDownloadChart_GitHubReleaseRedirect(t *testing.T) {
+	t.Parallel()
+
+	chartBytes := chartArchive(t, "contour")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v1/contour-0.1.0.tgz":
+			if r.URL.Query().Get("download") != "1" {
+				t.Error("release query parameter was not preserved")
+				http.Error(w, "missing download query", http.StatusBadRequest)
+				return
+			}
+			target := "/expired"
+			if r.URL.Query().Get("_radius_download") != "" {
+				target = "/chart"
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		case "/expired":
+			w.WriteHeader(618)
+		case "/chart":
+			_, _ = w.Write(chartBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	httpGetter, err := getter.NewHTTPGetter(getter.WithTimeout(time.Second))
+	require.NoError(t, err)
+	var requested []string
+	getters := getter.Providers{{
+		Schemes: []string{"https"},
+		New: func(...getter.Option) (getter.Getter, error) {
+			return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+				requested = append(requested, href)
+				u, err := url.Parse(href)
+				require.NoError(t, err)
+				require.Equal(t, "github.com", u.Host)
+				require.Equal(t, "asset", u.Fragment)
+				return httpGetter.Get(server.URL + u.RequestURI())
+			}), nil
+		},
+	}}
+	state := t.TempDir()
+	pull := helm.NewPull(func(p *helm.Pull) {
+		p.Settings = newChartPullSettings(state)
+		p.DestDir = t.TempDir()
+		p.Version = "0.1.0"
+	})
+	for range 2 {
+		_, err := downloadChart(pull, "https://github.com/owner/repo/releases/download/v1/contour-0.1.0.tgz?download=1#asset", getters)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(pull.DestDir, "contour-0.1.0.tgz"))
+		require.NoError(t, err)
+		require.Equal(t, chartBytes, got)
+	}
+	require.Len(t, requested, 2)
+	require.NotEqual(t, requested[0], requested[1], "each attempt must request a fresh redirect")
+}
+
+func TestDownloadChart_PreservesOtherURLs(t *testing.T) {
+	t.Parallel()
+
+	for _, chartURL := range []string{
+		"https://example.com/releases/download/v1/contour-0.1.0.tgz?signature=keep",
+		"https://github.com.example.com/owner/repo/releases/download/v1/contour-0.1.0.tgz",
+		"https://github.com/owner/repo/archive/contour-0.1.0.tgz",
+		"https://release-assets.githubusercontent.com/contour-0.1.0.tgz?jwt=signed",
+	} {
+		t.Run(chartURL, func(t *testing.T) {
+			t.Parallel()
+			getters := getter.Providers{{
+				Schemes: []string{"https"},
+				New: func(...getter.Option) (getter.Getter, error) {
+					return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+						require.Equal(t, chartURL, href)
+						return bytes.NewBufferString("chart"), nil
+					}), nil
+				},
+			}}
+			pull := helm.NewPull(func(p *helm.Pull) {
+				p.Settings = newChartPullSettings(t.TempDir())
+				p.DestDir = t.TempDir()
+			})
+			_, err := downloadChart(pull, chartURL, getters)
+			require.NoError(t, err)
 		})
 	}
 }
