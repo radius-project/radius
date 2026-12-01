@@ -124,8 +124,7 @@ install_radius() {
         set -- "$@" \
             --set ucp.profilerEnabled=true \
             --set rp.profilerEnabled=true \
-            --set dynamicrp.profilerEnabled=true \
-            --set controller.profilerEnabled=true
+            --set dynamicrp.profilerEnabled=true
     fi
     rad install kubernetes --chart "${RADIUS_CHART_LOCATION}" \
         --set "global.imageRegistry=${DOCKER_REGISTRY}" \

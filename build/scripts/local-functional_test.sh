@@ -56,7 +56,7 @@ export MOCK_CLUSTERS="" MOCK_CONTAINERS="" MOCK_NETWORKS=""
 export MOCK_DOCKER_PLATFORM=linux/x86_64
 export MOCK_GOTEST_OPTS="-count=1"
 export MOCK_GATEWAY_DISCOVERY=ready
-unset MAKEFLAGS MFLAGS GOTEST_OPTS
+unset MAKEFLAGS MFLAGS GOTEST_OPTS LOCAL_FUNCTIONAL_PROFILING
 cat >"${MOCK_FIXTURE_HELPER}" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -447,7 +447,7 @@ for suite in "" database multicluster upgrade dynamicrp; do
 done
 export LOCAL_FUNCTIONAL_SUITE=""
 LOCAL_FUNCTIONAL_PROFILING=true run_runner 0 install
-for service in ucp rp dynamicrp controller; do
+for service in ucp rp dynamicrp; do
     assert_contains "${calls}" "--set ${service}.profilerEnabled=true"
 done
 export MOCK_GATEWAY_DISCOVERY=delayed

@@ -28,7 +28,7 @@ on:
         required: true
         default: main
       control-plane-profiling:
-        description: Enable the profiling listener on all control plane services for this diagnostic run
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
         type: boolean
         default: false
       test-profile:
@@ -564,7 +564,6 @@ jobs:
                  --set ucp.profilerEnabled=${PROFILING} \
                  --set rp.profilerEnabled=${PROFILING} \
                  --set dynamicrp.profilerEnabled=${PROFILING} \
-                 --set controller.profilerEnabled=${PROFILING} \
                  --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
                  --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
                  --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \

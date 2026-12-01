@@ -127,14 +127,13 @@ The ownership output must match your release name and namespace. This atomic pat
 
 ### Control plane profiling
 
-Profiling is now off by default on installs and upgrades for all control plane services: UCP, the applications RP, the dynamic RP, and the controller. For temporary diagnostics, add one of these values to your Helm upgrade:
+Profiling is now off by default on installs and upgrades for the control plane services that can start a profiler: UCP, the applications RP, and the dynamic RP. The controller does not start a profiler listener. For temporary diagnostics, add one of these values to your Helm upgrade:
 
 | Service | Value | Port |
 | --- | --- | --- |
 | UCP | `ucp.profilerEnabled=true` | 6060 |
 | Applications RP | `rp.profilerEnabled=true` | 6060 |
 | Dynamic RP | `dynamicrp.profilerEnabled=true` | 6062 |
-| Controller | `controller.profilerEnabled=true` | 6060 |
 
 This restarts the service with a listener on all pod interfaces. The listener has no authentication or authorization. Before enabling it, restrict network access to trusted operators and do not expose the port through a Service or Ingress.
 

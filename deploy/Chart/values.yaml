@@ -197,8 +197,6 @@ controller:
   image: controller
   # Default tag uses Chart AppVersion.
   # tag: latest
-  # Enable the unauthenticated profiling listener only for temporary diagnostics.
-  profilerEnabled: false
   resources:
     requests:
       memory: "60Mi"
