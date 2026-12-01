@@ -40,6 +40,8 @@ import (
 	helm "helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/release"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,6 +55,173 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/utils/ptr"
 )
+
+func TestFailedOffInstallRetry(t *testing.T) {
+	for _, scenario := range []string{"plain retry", "unfinished journal", "enable authorization", "changed release", "provider change"} {
+		t.Run(scenario, func(t *testing.T) {
+			store := bootstrapStoreFixture(t)
+			if scenario == "unfinished journal" {
+				b, _ := initialControllerFixture(t, "selfSigned", "radius")
+				b.applyFixture = func(context.Context) error { return errors.New("first install failed") }
+				require.ErrorContains(t, b.run(t.Context()), "first install failed")
+				store = b.store
+			}
+			selected := certificateTestChart(t)
+			previous := &releasev1.Release{
+				Name: store.release, Namespace: store.namespace, Version: 1,
+				Chart: selected, Config: map[string]any{},
+				Info: &releasev1.Info{Status: releasecommon.StatusFailed},
+			}
+			options := NewDefaultClusterOptions()
+			options.RadiusInstalled, options.Radius.Reinstall = true, true
+			options.RadiusReleaseChart, options.RadiusReleaseValues = selected, previous.Config
+			current := map[string]any{}
+			if scenario == "enable authorization" || scenario == "provider change" {
+				setValue(current, true, "global", "rbac", "enabled")
+			}
+			if scenario == "provider change" {
+				setValue(current, "external", "global", "rbac", "tls", "provider")
+			}
+			h := NewMockHelmClient(gomock.NewController(t))
+			h.EXPECT().RunHelmHistory(gomock.Any(), store.release).Return([]*releasev1.Release{previous}, nil)
+			impl := &Impl{Helm: h, newRotationStore: func(string, string) (*rotationStore, error) { return store, nil }}
+			kube := store.kube.(*kubefake.Clientset)
+			kube.ClearActions()
+			defer func() {
+				for _, action := range kube.Actions() {
+					require.Contains(t, []string{"get", "list"}, action.GetVerb(), "retry preflight must not mutate the cluster")
+				}
+			}()
+			target, plan, _, err := impl.selectActionCertificates(t.Context(), &options, selected, nil, current, "", true)
+			switch scenario {
+			case "enable authorization":
+				require.ErrorContains(t, err, "requires its published journal")
+				return
+			case "provider change":
+				require.ErrorIs(t, err, errProviderObservationUnavailable)
+				return
+			}
+			require.NoError(t, err)
+			installer, err := impl.prepareAggregationBootstrap(t.Context(), options, selected, nil, target.Values, "", plan, target)
+			if scenario == "unfinished journal" {
+				require.ErrorContains(t, err, "unfinished bootstrap cannot be bypassed")
+				return
+			}
+			require.NoError(t, err)
+			require.Nil(t, installer, "Off retry must not require an active bootstrap")
+			changed := *previous
+			if scenario == "changed release" {
+				changed.Labels = map[string]string{"changed": "after-preflight"}
+			}
+			h.EXPECT().RunHelmHistory(gomock.Any(), store.release).Return([]*releasev1.Release{&changed}, nil)
+			require.NotNil(t, plan.recheck)
+			err = plan.recheck()
+			if scenario == "changed release" {
+				require.ErrorContains(t, err, "changed since certificate preflight")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestFailedBootstrapRetryRejectsChangedTransaction(t *testing.T) {
+	for _, change := range []string{"label", "values", "provider", "chart", "complete", "namespace", "upgrade", "preflight"} {
+		t.Run(change, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "selfSigned", "external")
+			b.applyFixture = func(context.Context) error { return errors.New("fixture install failed") }
+			require.ErrorContains(t, b.run(t.Context()), "fixture install failed")
+			previous := &releasev1.Release{Name: b.store.release, Namespace: b.store.namespace, Version: 1,
+				Chart: cloneChart(b.selected), Config: copyValues(b.values),
+				Labels: map[string]string{initialCertificateIntent: b.state.ID},
+				Info:   &releasev1.Info{Status: releasecommon.StatusFailed}}
+			selected := cloneChart(b.selected)
+			switch change {
+			case "label":
+				previous.Labels[initialCertificateIntent] = "unrelated"
+			case "values":
+				previous.Config["unrelated"] = true
+			case "provider":
+				setValue(previous.Config, "radius", "global", "rbac", "tls", "provider")
+			case "chart":
+				selected.Metadata.Version = "99.0.0"
+			case "complete":
+				b.state.Phase = "complete"
+				data, err := json.Marshal(b.state)
+				require.NoError(t, err)
+				journal := b.journal.DeepCopy()
+				journal.Data[rotationJournalKey] = string(data)
+				_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Update(t.Context(), journal, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			case "namespace":
+				ns, err := b.store.kube.CoreV1().Namespaces().Get(t.Context(), b.store.namespace, metav1.GetOptions{})
+				require.NoError(t, err)
+				ns.UID = "replaced"
+				_, err = b.store.kube.CoreV1().Namespaces().Update(t.Context(), ns, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+			options := b.options
+			options.Radius.Reinstall, options.RadiusInstalled = true, true
+			options.Radius.ChartPath = "chart"
+			options.Contour.Disabled = true
+			options.RadiusReleaseValues, options.RadiusReleaseChart = previous.Config, previous.Chart
+			h := NewMockHelmClient(gomock.NewController(t))
+			h.EXPECT().LoadChart("chart").Return(selected, nil).MaxTimes(1)
+			h.EXPECT().RunHelmHistory(gomock.Any(), b.store.release).Return([]*releasev1.Release{previous}, nil).MaxTimes(1)
+			b.impl.Helm = h
+			run := b.impl.InstallRadius
+			if change == "upgrade" {
+				run = b.impl.UpgradeRadius
+			} else if change == "preflight" {
+				run = b.impl.CheckRadiusCertificates
+			}
+			kube := b.store.kube.(*kubefake.Clientset)
+			kube.ClearActions()
+			require.Error(t, run(t.Context(), options, ""))
+			for _, action := range kube.Actions() {
+				require.Contains(t, []string{"get", "list"}, action.GetVerb(), "%s mutated %s", change, action.GetResource())
+			}
+		})
+	}
+}
+
+func TestFailedBootstrapRetryRechecksJournal(t *testing.T) {
+	for _, change := range []string{"journal", "release"} {
+		t.Run(change, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "selfSigned", "external")
+			b.applyFixture = func(context.Context) error { return errors.New("fixture install failed") }
+			require.ErrorContains(t, b.run(t.Context()), "fixture install failed")
+			previous := &releasev1.Release{Name: b.store.release, Namespace: b.store.namespace, Version: 1,
+				Chart: cloneChart(b.selected), Config: copyValues(b.values),
+				Labels: map[string]string{initialCertificateIntent: b.state.ID},
+				Info:   &releasev1.Info{Status: releasecommon.StatusFailed}}
+			options := b.options
+			options.Radius.Reinstall, options.RadiusInstalled = true, true
+			options.RadiusReleaseChart, options.RadiusReleaseValues = previous.Chart, previous.Config
+			h := NewMockHelmClient(gomock.NewController(t))
+			h.EXPECT().RunHelmHistory(gomock.Any(), b.store.release).Return([]*releasev1.Release{previous}, nil)
+			b.impl.Helm = h
+			_, plan, _, err := b.impl.selectActionCertificates(t.Context(), &options, b.selected, nil, copyValues(b.values), "", true)
+			require.NoError(t, err)
+			changed := *previous
+			if change == "release" {
+				changed.Labels = map[string]string{initialCertificateIntent: "another-transaction"}
+			} else {
+				journal := b.journal.DeepCopy()
+				journal.Annotations = map[string]string{"changed": "true"}
+				_, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Update(t.Context(), journal, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+			h.EXPECT().RunHelmHistory(gomock.Any(), b.store.release).Return([]*releasev1.Release{&changed}, nil)
+			kube := b.store.kube.(*kubefake.Clientset)
+			kube.ClearActions()
+			require.ErrorContains(t, plan.recheck(), "changed since")
+			for _, action := range kube.Actions() {
+				require.Contains(t, []string{"get", "list"}, action.GetVerb())
+			}
+		})
+	}
+}
 
 // initialControllerFixture simulates issuance only. It never runs cert-manager,
 // CSI, cainjector, a workload, or an authenticated observer.

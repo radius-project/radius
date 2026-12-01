@@ -166,6 +166,7 @@ spec:
         args:
         - --config-file=/etc/config/radius-self-host.yaml
         env:
+        {{- include "radius.internalIdentity.podEnv" . | nindent 8 }}
         {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
         - name: POSTGRES_PASSWORD
           valueFrom:

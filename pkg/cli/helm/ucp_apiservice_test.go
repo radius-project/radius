@@ -240,6 +240,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 			t.Run(mode+"/"+representation, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
+				f.objects = append(f.objects, installedUCPConfig())
 				bundle, key, _ := testSigningCA(t, nil, nil, nil, nil)
 				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
 				certificates["mode"], certificates["caBundle"] = mode, string(bundle)
@@ -332,6 +333,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
+				f.objects = append(f.objects, installedUCPConfig())
 				ca := newTestCA(t, "operator")
 				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
 				certificates["mode"], certificates["caBundle"] = mode, string(ca.pem)

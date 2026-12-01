@@ -77,6 +77,7 @@ func TestCertificateValuesSchema(t *testing.T) {
 // fixture. They observe issuer readiness, not issuance or approval.
 type certificateChartFixture struct {
 	upgrade       bool
+	revision      int
 	objects       []*unstructured.Unstructured
 	values        map[string]any
 	forbiddenPath string
@@ -234,7 +235,7 @@ func (f *certificateChartFixture) renderChart(t *testing.T, extraTemplates ...*c
 
 	return eng.RenderWithContext(t.Context(), chart, common.Values{
 		"Values": values, "Capabilities": caps,
-		"Release": map[string]any{"Name": "radius", "Namespace": "radius-system", "Service": "Helm", "IsInstall": !f.upgrade, "IsUpgrade": f.upgrade},
+		"Release": map[string]any{"Name": "radius", "Namespace": "radius-system", "Service": "Helm", "IsInstall": !f.upgrade, "IsUpgrade": f.upgrade, "Revision": f.revision},
 	})
 }
 
@@ -309,4 +310,16 @@ func (f *certificateChartFixture) server(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+// installedUCPConfig returns the Helm-owned ucp-config that records the installed TLS provider.
+func installedUCPConfig() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": RadiusSystemNamespace, "name": "ucp-config",
+			"uid": "config-uid", "resourceVersion": "1",
+			"labels": map[string]any{helmManagedByLabel: helmManagedByValue},
+			"annotations": map[string]any{helmReleaseNameAnnotation: radiusReleaseName,
+				helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": "radius"}},
+	}}
 }
