@@ -23,7 +23,7 @@ Deployment, installation/upgrade, graph generation and state recovery use differ
 
 ## System Description
 
-The [CLI architecture][architecture] identifies workspace/config loading, SDK clients, local Bicep use, and direct Kubernetes/Helm operations. Deployment requests go through UCP. Install/upgrade commands operate directly with the user's cluster authority and chart inputs.
+The [CLI architecture][architecture] identifies workspace/config loading, SDK clients, local Bicep use, and direct Kubernetes/Helm operations. Deployment requests go through UCP. Install/upgrade commands operate directly with the user's cluster authority and chart inputs. The CLI opens no listening port. Its connections are outbound only: to UCP through the Kubernetes API server proxy (HTTPS) and to registries and Helm repositories.
 
 The [graph command][graph] can read deployed state, compile a local definition, write `app-graph.json`, or save a modeled graph to an OCI archive in GitHub Actions mode. The [state archive][archive] is also used by shutdown/startup commands to persist and restore selected durable state.
 

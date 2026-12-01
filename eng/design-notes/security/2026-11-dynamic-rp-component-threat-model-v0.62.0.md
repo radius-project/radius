@@ -25,6 +25,14 @@ The frontend encrypts schema-marked inputs; the worker reads them for execution 
 
 UCP's [default downstream endpoint][ucp] points to Dynamic RP. The [service configuration][config] uses an HTTP listener, API-server state/queue by default, Kubernetes Secrets, and shared worker settings. Type/schema lookup and recipe resolution use UCP APIs.
 
+| Endpoint | Released setting                                   | Intended access to verify at installation                     |
+|----------|----------------------------------------------------|---------------------------------------------------------------|
+| API      | `0.0.0.0:8082`, HTTP; Service `8082` to Pod `8082` | UCP and required Radius peers; deny untrusted direct callers. |
+| Metrics  | Pod `9092`, HTTP `/metrics`                        | Approved collectors only.                                     |
+| Profiler | Pod `6062`, HTTP profiler listener                 | Restricted operator diagnostics; deny untrusted workloads.    |
+
+The chart also declares the container port `5443` and the BuildKit loopback port `1234`; the configuration above sets the API listener. Metrics and profiling are enabled in the v0.62.0 [configuration][config]. Default profiling exposure is tracked in [#13881](https://github.com/radius-project/radius/pull/13881), which is open and outside the baseline.
+
 Assets include schemas, desired resource state, protected inputs awaiting execution, managed secret references, output resources, keys, graph data and execution authority. Actors include resource authors, type/recipe publishers, operators, backend dependencies, and cluster clients.
 
 ### Architecture

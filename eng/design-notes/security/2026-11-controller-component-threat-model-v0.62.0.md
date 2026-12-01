@@ -46,6 +46,14 @@ The Controller component consists of these key parts:
 - **Health checks:** The manager registers `healthz` and `readyz` checks. Kubernetes probes use them to determine whether the controller process is responding. They do not authenticate deployment inputs or verify that a recipe is safe.
 - **Metrics:** The manager serves metrics when the metrics provider is enabled. Access to that listener is a separate network decision.
 
+| Endpoint | Released setting                    | Intended access to verify at installation                  |
+|----------|-------------------------------------|------------------------------------------------------------|
+| Health   | Pod `3000`, HTTP `healthz`/`readyz` | Kubelet probes only; the chart creates no Service.         |
+| Metrics  | Pod `9090`, HTTP `/metrics`         | Approved collectors only.                                  |
+| Profiler | Pod `6060`, HTTP profiler listener  | Restricted operator diagnostics; deny untrusted workloads. |
+
+The controller has no API listener. The chart creates no Service for it. Default profiling exposure is tracked in [#13881](https://github.com/radius-project/radius/pull/13881), which is open and outside the v0.62.0 baseline.
+
 The reconcilers coordinate Radius operations through UCP and update Kubernetes state. Their [ClusterRole][rbac] includes broad access to deployment CRDs, namespace operations, Flux reads, and wildcard verbs/resources for `api.ucp.dev`. A source or CRD author's own cloud identity is not automatically used for the resulting operations.
 
 ### Implementation Details

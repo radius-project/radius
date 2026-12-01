@@ -60,6 +60,14 @@ The RP uses a queue to process requests asynchronously. Information about resour
 
 The [chart][config] listens on `0.0.0.0:5443`; UCP uses an HTTP URL despite the port number. API-server state and queues and Kubernetes Secrets are defaults. PostgreSQL is optional. [Target-cluster configuration][values] is disabled by default; when enabled it supplies a kubeconfig Secret to supported execution paths. It does not move the control-plane queue or Terraform's default state backend to the target cluster.
 
+| Endpoint | Released setting                   | Intended access to verify at installation                     |
+|----------|------------------------------------|---------------------------------------------------------------|
+| API      | `0.0.0.0:5443`, HTTP               | UCP and required Radius peers; deny untrusted direct callers. |
+| Metrics  | Pod `9090`, HTTP `/metrics`        | Approved collectors only.                                     |
+| Profiler | Pod `6060`, HTTP profiler listener | Restricted operator diagnostics; deny untrusted workloads.    |
+
+Default profiling exposure is tracked in [#13881](https://github.com/radius-project/radius/pull/13881), which is open and outside the v0.62.0 baseline.
+
 #### Example application deployment
 
 Consider a Bicep application definition with a container that queries a SQL database. A registered SQL recipe supplies the database infrastructure.

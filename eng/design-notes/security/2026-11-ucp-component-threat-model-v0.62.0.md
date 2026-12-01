@@ -65,6 +65,7 @@ Outbound provider URLs in the chart use HTTP. Requests to Kubernetes and cloud A
 | UCP API  | Service `443` to Pod `9443`, HTTPS | Kubernetes API aggregation and required Radius peers; deny untrusted direct callers. |
 | Metrics  | Pod `9090`, HTTP `/metrics`        | Approved collectors only.                                                            |
 | Profiler | Pod `6060`, HTTP profiler listener | Restricted operator diagnostics; deny untrusted workloads.                           |
+| DE API   | Service `6443` to Pod `6443`, HTTP | UCP only; deny other workloads (see UCP-08).                                         |
 
 The [configuration][config] enables metrics and profiling. The [profiler service][profiler] binds to all interfaces on its configured port. The UCP Service exposes only the API port; that does not prevent direct Pod access to the other listeners.
 
