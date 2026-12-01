@@ -95,6 +95,7 @@ func runSuite(t *testing.T, omitEmpty bool) {
 			webApp(map[string]any{"Logging": map[string]any{"CloudWatch": map[string]any{"LogGroup": "/a"}, "Disabled": map[string]any{}}}),
 			webApp(map[string]any{"IdlePolicy": map[string]any{"AutoResumeEnabled": true, "MaxIdleDurationSeconds": 90.5, "SuspendedDurationSeconds": 0}}),
 			webApp(map[string]any{"IdlePolicy": map[string]any{}}),
+			awsapi.Without(webApp(nil), "MaximumDurationInSeconds"),
 		},
 		API: microvmAPI,
 	})
@@ -115,6 +116,14 @@ func Test_Identifier(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, firstID, id, "`existing` names the MicroVM")
 
+	// A MicroVM orphaned by a resend AWS doesn't match to the first run ends on its own only with a maximum duration.
+	_, err = h.Identifier(awsapi.Without(webApp(nil), "MaximumDurationInSeconds"))
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.ClientError)
+	require.Contains(t, failure.Message, "MaximumDurationInSeconds")
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MicrovmId": firstID, "ImageIdentifier": image}, ClientToken: "token"})
+	require.ErrorAs(t, err, &failure, "Create rejects it too")
 }
 
 // Test_ValueTypes checks that a value of the wrong type is rejected before any AWS call, instead of being sent as an

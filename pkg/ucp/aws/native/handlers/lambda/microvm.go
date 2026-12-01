@@ -59,7 +59,7 @@ func gone(state types.MicrovmState) bool {
 // Microvm serves AWS::Lambda::Microvm: a MicroVM run from a MicroVM image. AWS assigns its identifier, MicrovmId, and
 // RunMicrovm takes an idempotency token, so UCP sends a lost create again with the same token. AWS has no call that
 // changes a MicroVM, so every property is create-only. A MicroVM AWS is terminating, or has terminated, reads as not
-// found, so the next deploy runs a new one.
+// found, so the next deploy runs a new one. A template must set MaximumDurationInSeconds (see requireDuration).
 type Microvm struct {
 	api API
 }
@@ -155,10 +155,24 @@ func kindOf(t reflect.Type) string {
 }
 
 // Identifier returns the template's MicrovmId, which only `existing` sets, or "". UCP calls it before any AWS call,
-// so a value of the wrong type is rejected here.
+// so a value of the wrong type, or a template that runs a MicroVM without MaximumDurationInSeconds, is rejected here.
 func (h *Microvm) Identifier(properties map[string]any) (string, error) {
 	t, err := parse(properties)
+	if err == nil && t.MicrovmId == nil {
+		err = requireDuration(t)
+	}
 	return aws.ToString(t.MicrovmId), err
+}
+
+// requireDuration rejects a template that runs a MicroVM without MaximumDurationInSeconds. A lost create is sent
+// again with the same client token, but AWS doesn't document how long it keeps a token, or what it does with one sent
+// again with other values, such as a DELETE's resend, which has no write-only values. If AWS runs a second MicroVM
+// then, the first is no longer tracked, and the maximum duration is what ends it.
+func requireDuration(t template) error {
+	if t.MaximumDurationInSeconds == nil {
+		return clientFailure("Set MaximumDurationInSeconds of the %s, from 1 to 28800 seconds. Radius requires it so a MicroVM it loses track of, such as after an interrupted create, ends on its own", microvmType)
+	}
+	return nil
 }
 
 // get returns the MicroVM, or ErrNotFound when AWS has no such MicroVM.
@@ -242,6 +256,9 @@ func (h *Microvm) Create(ctx context.Context, request native.CreateRequest) (str
 	}
 	if aws.ToString(t.ImageIdentifier) == "" {
 		return "", clientFailure("an %s needs ImageIdentifier", microvmType)
+	}
+	if err := requireDuration(t); err != nil {
+		return "", err
 	}
 	input := &lambdamicrovms.RunMicrovmInput{
 		ClientToken:              aws.String(request.ClientToken),

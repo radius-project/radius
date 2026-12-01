@@ -118,7 +118,7 @@
     },
     "MaximumDurationInSeconds": {
       "type": "integer",
-      "description": "How long, in seconds, the MicroVM can exist before AWS terminates it.",
+      "description": "How long, in seconds, the MicroVM can exist before AWS terminates it. Radius requires it: a lost create is sent again with the same client token, and AWS doesn't document how long it keeps a token or what it does when the other values differ. If AWS runs a second MicroVM then, the duration ends the one Radius no longer tracks.",
       "minimum": 1,
       "maximum": 28800
     },
@@ -152,7 +152,7 @@
       "description": "Why the MicroVM is in its state."
     }
   },
-  "required": ["ImageIdentifier"],
+  "required": ["ImageIdentifier", "MaximumDurationInSeconds"],
   "additionalProperties": false,
   "primaryIdentifier": ["/properties/MicrovmId"],
   "createOnlyProperties": [
