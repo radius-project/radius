@@ -600,44 +600,60 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 	if revisionStatus(rel) != releasecommon.StatusPendingInstall {
 		recovery = fmt.Sprintf("If the operation was interrupted, have the installation's operator review the history and the changes a rollback would make. "+
 			"Only then consider %s; replace REVISION with a known-good revision from the history. A rollback can change or delete shared resources and issuer configuration.",
-			helmCommand(kubeContext, options.Namespace, "rollback "+options.ReleaseName+" REVISION --wait"))
+			secretDriverHelmCommand(kubeContext, options.Namespace, "rollback "+options.ReleaseName+" REVISION --wait"))
 	}
 	if !radOwnsCertManagerRelease(rel) {
 		recovery += " This release is not owned by rad; coordinate recovery with the installation's operator rather than taking ownership."
 	}
+	retry := "retry the same rad command"
 	if kubeContext == "" {
 		recovery += " No named kubeconfig context was selected; before running any suggested command, explicitly select and verify the cluster that rad inspected."
+	} else {
+		retry += " with --kubecontext " + QuoteFlagValue(kubeContext)
 	}
 
 	return &PendingCertManagerReleaseError{clierrors.Message("cert-manager Helm release %q in namespace %q (%s), revision %d is %s. "+
 		"A Helm operation may still be running; wait for it to finish and retry. Pending status alone does not prove that the operation was interrupted. "+
 		"Before recovery, confirm that no Helm operation is active. Inspect the release with %s and %s, and inspect its workloads with %s. "+
 		"Check other workloads' certificates and issuers with %s. %s "+
+		"rad reads Helm release history from Secrets, so run the helm commands with HELM_DRIVER=secret. "+
 		"Back up release history, issuer keys and certificate Secrets before recovery. "+
 		"Do not uninstall cert-manager or delete its CRDs or Helm release Secrets as a shortcut: this can destroy certificates used by other workloads or orphan resources. "+
-		"After the operator resolves the pending state, retry the same rad command. rad has not changed the cert-manager release.",
+		"After the operator resolves the pending state, %s. rad has not changed the cert-manager release.",
 		options.ReleaseName, options.Namespace, target, rel.Version, revisionStatus(rel),
-		helmCommand(kubeContext, options.Namespace, "status "+options.ReleaseName),
-		helmCommand(kubeContext, options.Namespace, "history "+options.ReleaseName),
+		secretDriverHelmCommand(kubeContext, options.Namespace, "status "+options.ReleaseName),
+		secretDriverHelmCommand(kubeContext, options.Namespace, "history "+options.ReleaseName),
 		kubectlCommand(kubeContext, options.Namespace, "get deployments,jobs,pods"),
 		kubectlCommand(kubeContext, "", "get certificates,certificaterequests,issuers,clusterissuers,orders.acme.cert-manager.io,challenges.acme.cert-manager.io -A"),
-		recovery)}
+		recovery, retry)}
+}
+
+// secretDriverHelmCommand returns a helm command that reads the same release storage as rad, whatever HELM_DRIVER
+// the operator's shell sets.
+func secretDriverHelmCommand(kubeContext string, namespace string, arguments string) string {
+	return "HELM_DRIVER=" + helmDriverSecret + " " + helmCommand(kubeContext, namespace, arguments)
 }
 
 // CertManagerInstalledByRad checks ownership for uninstall and reports an error for an owned pending release.
 func (i *Impl) CertManagerInstalledByRad(kubeContext string) (bool, error) {
-	return i.checkCertManagerUninstall(NewDefaultClusterOptions().CertManager.ChartOptions, kubeContext)
-}
-
-func (i *Impl) checkCertManagerUninstall(options ChartOptions, kubeContext string) (bool, error) {
-	rel, err := NewHelmAction(i.Helm).getRelease(kubeContext, options.ReleaseName, options.Namespace)
-	if err != nil || !radOwnsCertManagerRelease(rel) {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
 		return false, err
 	}
-	if revisionStatus(rel).IsPending() {
-		return false, pendingCertManagerReleaseError(rel, options, kubeContext)
+	owned, _, err := i.checkCertManagerUninstall(NewDefaultClusterOptions().CertManager.ChartOptions, kubeContext)
+	return owned, err
+}
+
+// checkCertManagerUninstall returns whether rad owns a settled cert-manager release, and that release.
+func (i *Impl) checkCertManagerUninstall(options ChartOptions, kubeContext string) (bool, *releasev1.Release, error) {
+	rel, err := NewHelmAction(i.Helm).getRelease(kubeContext, options.ReleaseName, options.Namespace)
+	if err != nil || !radOwnsCertManagerRelease(rel) {
+		return false, nil, err
 	}
-	return true, nil
+	if revisionStatus(rel).IsPending() {
+		return false, nil, pendingCertManagerReleaseError(rel, options, kubeContext)
+	}
+	return true, rel, nil
 }
 
 // certManagerResources are the cert-manager resources that other workloads may depend on. Uninstalling
@@ -683,23 +699,27 @@ func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, 
 	return found, nil
 }
 
-func (i *Impl) certManagerUninstallCandidate(options ChartOptions, kubeContext string) (bool, error) {
-	owned, err := i.checkCertManagerUninstall(options, kubeContext)
+func (i *Impl) certManagerUninstallCandidate(options ChartOptions, kubeContext string) (*releasev1.Release, error) {
+	owned, rel, err := i.checkCertManagerUninstall(options, kubeContext)
 	var pending *PendingCertManagerReleaseError
 	if errors.As(err, &pending) {
-		return false, err
+		return nil, err
 	}
 	if err != nil {
 		i.logInfo("Keeping cert-manager: could not check whether rad installed it: %v", err)
 	}
-	return owned, nil
+	if !owned {
+		return nil, nil
+	}
+	return rel, nil
 }
 
 // uninstallCertManager refuses an owned pending release. It skips foreign releases, releases used by other
 // workloads, and releases whose ownership or use cannot be checked.
 func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions, kubeContext string) error {
 	chartOptions := options.CertManager.ChartOptions
-	if owned, err := i.certManagerUninstallCandidate(chartOptions, kubeContext); err != nil || !owned {
+	checked, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
+	if err != nil || checked == nil {
 		return err
 	}
 	newClient := i.newCertManagerDynamicClient
@@ -719,12 +739,25 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 		i.logInfo("Keeping cert-manager: other workloads use it (%d resources, e.g. %s)", len(foreign), foreign[0])
 		return nil
 	}
+	// Another Helm operation can start while rad lists resources, so check the release again right before removing it.
+	current, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
+	if err != nil || current == nil {
+		return err
+	}
+	if current.Version != checked.Version {
+		return fmt.Errorf("cert-manager Helm release %q in namespace %q changed from revision %d to %d while rad checked it; rad has not changed it. Retry the uninstall",
+			chartOptions.ReleaseName, chartOptions.Namespace, checked.Version, current.Version)
+	}
 	return i.uninstallHelmRelease("cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
 }
 
 // UninstallCertManager removes cert-manager on its own, with the same ownership and other-workload checks
 // that UninstallRadius applies. It does not touch the Radius or Contour releases.
 func (i *Impl) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
 }
 

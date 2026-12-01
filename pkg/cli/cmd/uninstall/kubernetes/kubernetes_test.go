@@ -172,7 +172,7 @@ func Test_Run(t *testing.T) {
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(true, nil).
-			Times(1)
+			Times(2) // before the prompt and again before deleting environments
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 			Return(prompt.ConfirmYes, nil).
@@ -295,7 +295,7 @@ func Test_Run(t *testing.T) {
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
-			Times(1)
+			Times(2) // before the prompt and again before deleting environments
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 			Return(prompt.ConfirmYes, nil).
@@ -495,7 +495,7 @@ func Test_Run(t *testing.T) {
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
-			Times(1)
+			Times(2) // before the prompt and again before deleting environments
 
 		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
 			Return(nil).
@@ -593,7 +593,7 @@ func Test_Run(t *testing.T) {
 			Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, lookupErr).
-			Times(1)
+			Times(2) // before the prompt and again before deleting environments
 		appManagementClient.EXPECT().ListEnvironmentsAll(ctx).
 			Return([]corerpv20231001.EnvironmentResource{}, nil).
 			Times(1)
@@ -722,8 +722,11 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-			helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(nil, nil)
 			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(tt.owned, tt.ownedErr)
+			// A pending release stops the command before it discovers, prompts for, or deletes uninstall leftovers.
+			if !errors.Is(tt.ownedErr, pending) {
+				helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(nil, nil)
+			}
 			if tt.promptAnswer != "" {
 				promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 					Return(tt.promptAnswer, nil)
@@ -759,12 +762,11 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 		leftoversErr error
 		deleteErr    error
 		wantDelete   bool
-		wantCertMgr  bool
 		wantErr      string
 		wantLastLog  string
 	}{
-		{name: "resumes with --yes", assumeYes: true, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
-		{name: "resumes after confirmation", promptAnswer: prompt.ConfirmYes, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "resumes with --yes", assumeYes: true, wantDelete: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "resumes after confirmation", promptAnswer: prompt.ConfirmYes, wantDelete: true, wantLastLog: "Finished the previous Radius uninstall."},
 		{name: "cancelled", promptAnswer: prompt.ConfirmNo, wantLastLog: "Uninstall cancelled."},
 		{name: "delete fails", assumeYes: true, deleteErr: deleteErr, wantDelete: true, wantErr: "delete failed"},
 		{name: "check fails", assumeYes: true, leftoversErr: errors.New("forbidden"), wantErr: "failed to check for objects that a previous Radius uninstall left: forbidden"},
@@ -789,6 +791,7 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
 			found := leftovers
 			if tt.leftoversErr != nil {
 				found = nil
@@ -799,9 +802,6 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 			}
 			if tt.wantDelete {
 				helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(tt.deleteErr)
-			}
-			if tt.wantCertMgr {
-				helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
 			}
 
 			err := runner.Run(ctx)
@@ -838,7 +838,7 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	}
 
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
-	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil).Times(2)
 	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
 	helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
 		Return(&helm.RadiusRemovedError{Err: errors.New("delete failed")})
@@ -871,6 +871,37 @@ func Test_Run_PendingCertManagerStopsBeforeChanges(t *testing.T) {
 			require.ErrorIs(t, runner.Run(t.Context()), pending)
 		})
 	}
+}
+
+// A Helm operation can start on cert-manager while the user confirms a purge. The recheck must stop the command before
+// it deletes environments or uninstalls Radius.
+func Test_Run_Purge_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 3 is pending-upgrade")}
+	envs := []corerpv20231001.EnvironmentResource{{ID: new("/planes/radius/local/resourceGroups/test/providers/Applications.Core/environments/test-env"), Name: new("test-env")}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(true, nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(false, pending),
+	)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(envs, nil)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  kubernetes.NewMockInterface(ctrl),
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+		Purge:       true,
+	}
+	// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+	require.ErrorIs(t, runner.Run(ctx), pending)
 }
 
 func Test_Run_PinsCurrentContextAcrossConfirmation(t *testing.T) {

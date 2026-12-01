@@ -163,6 +163,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	if r.Purge {
+		// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
+		if _, err := r.checkCertManagerUninstall(); err != nil {
+			return err
+		}
 		if plan.EnvDiscoveryFailed {
 			r.Output.LogInfo("%s: skipping Radius environment deletion because the Radius management APIs could not be reached", logWarningPrefix)
 		} else if err := r.deleteEnvironments(ctx, plan.Environments); err != nil {
@@ -223,12 +227,13 @@ func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
 func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 	r.Output.LogInfo("Radius is not installed on the Kubernetes cluster")
 
-	resumed, err := r.resumeRadiusUninstall(ctx)
-	if err != nil || !resumed {
+	// A pending cert-manager release stops the command before it resumes any cleanup.
+	owned, err := r.checkCertManagerUninstall()
+	if err != nil {
 		return err
 	}
-
-	if owned, err := r.checkCertManagerUninstall(); err != nil || !owned {
+	resumed, err := r.resumeRadiusUninstall(ctx)
+	if err != nil || !resumed || !owned {
 		return err
 	}
 

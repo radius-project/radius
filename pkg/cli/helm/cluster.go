@@ -431,7 +431,11 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 
 // UninstallRadius uninstalls Radius and its dependencies (Contour, and cert-manager if rad installed it) from the cluster using the provided options.
 func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
-	removeCertManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
+	certManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
 	if err != nil {
 		return err
 	}
@@ -455,7 +459,7 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	}
 
 	// Recheck ownership and status: another Helm operation could have started while Radius was being removed.
-	if removeCertManager {
+	if certManager != nil {
 		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext); err != nil {
 			return &RadiusRemovedError{Err: err}
 		}
