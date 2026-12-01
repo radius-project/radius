@@ -68,7 +68,6 @@ func newACRHTTPClient(registry string) *http.Client {
 	}
 	return &http.Client{
 		Transport: &acrTransport{registry: registry, inner: transport},
-		Timeout:   time.Minute,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Token exchange bodies must never be replayed to a redirect target.
 			if len(via) >= 10 || via[0].Method != http.MethodGet && via[0].Method != http.MethodHead {
