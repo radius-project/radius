@@ -176,19 +176,28 @@ func associationOptions(properties map[string]any) (*opensearch.AssociatePackage
 // list it.
 func (h *PackageAssociation) find(ctx context.Context, region string, id associationID) (*types.DomainPackageDetails, error) {
 	input := &opensearch.ListPackagesForDomainInput{DomainName: aws.String(id.domain)}
+	unnamed := false
 	for {
 		page, err := h.api.ListPackagesForDomain(ctx, input, inRegion(region))
 		if err != nil {
 			return nil, awsapi.NotFound(err, "ResourceNotFoundException")
 		}
 		for i := range page.DomainPackageDetailsList {
-			if aws.ToString(page.DomainPackageDetailsList[i].PackageID) == id.packageID {
+			switch aws.ToString(page.DomainPackageDetailsList[i].PackageID) {
+			case id.packageID:
 				return &page.DomainPackageDetailsList[i], nil
+			case "":
+				unnamed = true
 			}
 		}
-		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) == "" {
-			return nil, native.ErrNotFound
+		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) != "" {
+			continue
 		}
+		if unnamed {
+			// AWS marks PackageID optional. A package it lists without one may be this one.
+			return nil, fmt.Errorf("AWS listed a package of the domain %q without its PackageID, so Radius can't tell whether the domain has the package %s", id.domain, id.packageID)
+		}
+		return nil, native.ErrNotFound
 	}
 }
 

@@ -19,6 +19,7 @@ package opensearch
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/opensearch/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
@@ -155,5 +157,80 @@ func Test_ListLag_NeverListed(t *testing.T) {
 		_, err = h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationCreate)
 		require.ErrorContains(t, err, "describe down")
 		require.Equal(t, 1, api.calls["DescribePackages"])
+	})
+}
+
+// pkgOmit is a package API that leaves fields out of what DescribePackages and ListPackagesForDomain return, which the
+// docs mark optional.
+type pkgOmit struct {
+	*pkgFake
+	pkg   func(p *types.PackageDetails)
+	assoc func(d *types.DomainPackageDetails)
+}
+
+func (o pkgOmit) DescribePackages(ctx context.Context, in *opensearch.DescribePackagesInput, opts ...func(*opensearch.Options)) (*opensearch.DescribePackagesOutput, error) {
+	out, err := o.pkgFake.DescribePackages(ctx, in, opts...)
+	if err == nil && o.pkg != nil {
+		out.PackageDetailsList = slices.Clone(out.PackageDetailsList)
+		for i := range out.PackageDetailsList {
+			o.pkg(&out.PackageDetailsList[i])
+		}
+	}
+	return out, err
+}
+
+func (o pkgOmit) ListPackagesForDomain(ctx context.Context, in *opensearch.ListPackagesForDomainInput, opts ...func(*opensearch.Options)) (*opensearch.ListPackagesForDomainOutput, error) {
+	out, err := o.pkgFake.ListPackagesForDomain(ctx, in, opts...)
+	if err == nil && o.assoc != nil {
+		out.DomainPackageDetailsList = slices.Clone(out.DomainPackageDetailsList)
+		for i := range out.DomainPackageDetailsList {
+			o.assoc(&out.DomainPackageDetailsList[i])
+		}
+	}
+	return out, err
+}
+
+// Test_Package_OmittedFields checks that a package or association AWS lists without a field it is matched by isn't
+// taken as another one, or as none: Find, a read by ID, and the association's reads fail instead, so UCP keeps the
+// record of a lost create rather than leaving the resource in AWS.
+func Test_Package_OmittedFields(t *testing.T) {
+	plugin := map[string]any{"PackageName": "plugin", "PackageType": "ZIP-PLUGIN", "EngineVersion": "OpenSearch_2.15", "PackageSource": source("plugin.zip")}
+	for name, omit := range map[string]func(p *types.PackageDetails){
+		"PackageID":     func(p *types.PackageDetails) { p.PackageID = nil },
+		"PackageName":   func(p *types.PackageDetails) { p.PackageName = nil },
+		"PackageType":   func(p *types.PackageDetails) { p.PackageType = "" },
+		"EngineVersion": func(p *types.PackageDetails) { p.EngineVersion = nil },
+	} {
+		t.Run("Find without "+name, func(t *testing.T) {
+			api := newPkgFake(awsfake.NewCloudControl())
+			createPackage(t, pkgWithoutWait(NewPackage(api, api)), plugin)
+			h := pkgWithoutWait(NewPackage(pkgOmit{pkgFake: api, pkg: omit}, api))
+			found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(plugin, map[string]any{"PackageSource": nil})})
+			require.ErrorContains(t, err, "can't tell")
+			require.NotErrorIs(t, err, native.ErrNotFound)
+			require.Empty(t, found)
+		})
+	}
+
+	t.Run("read without PackageID", func(t *testing.T) {
+		api := newPkgFake(awsfake.NewCloudControl())
+		id := createPackage(t, pkgWithoutWait(NewPackage(api, api)), dictionaryTemplate())
+		h := pkgWithoutWait(NewPackage(pkgOmit{pkgFake: api, pkg: func(p *types.PackageDetails) { p.PackageID = nil }}, api))
+		_, err := h.Read(t.Context(), pkgRegion, id)
+		require.ErrorContains(t, err, "PackageID")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		_, err = h.Progress(t.Context(), pkgRegion, id, native.OperationDelete)
+		require.NotErrorIs(t, err, native.ErrNotFound, "a delete isn't done while AWS may still have the package")
+	})
+
+	t.Run("association without PackageID", func(t *testing.T) {
+		api := newPkgFake(awsfake.NewCloudControl())
+		id := createAssociation(t, pkgWithoutWait(NewPackageAssociation(api)), pluginTemplate)
+		h := pkgWithoutWait(NewPackageAssociation(pkgOmit{pkgFake: api, assoc: func(d *types.DomainPackageDetails) { d.PackageID = nil }}))
+		_, err := h.Progress(t.Context(), pkgRegion, id, native.OperationCreate)
+		require.ErrorContains(t, err, "PackageID")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		_, err = h.Progress(t.Context(), pkgRegion, id, native.OperationDelete)
+		require.NotErrorIs(t, err, native.ErrNotFound)
 	})
 }

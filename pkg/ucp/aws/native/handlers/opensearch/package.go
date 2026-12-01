@@ -320,14 +320,20 @@ func (h *Package) describe(ctx context.Context, region string, identifier string
 	if err != nil {
 		return nil, packageNotFound(err)
 	}
+	unnamed := false
 	for i := range found {
 		if aws.ToString(found[i].PackageID) != identifier {
+			unnamed = unnamed || aws.ToString(found[i].PackageID) == ""
 			continue
 		}
 		if found[i].PackageStatus == types.PackageStatusDeleted {
 			return nil, native.ErrNotFound
 		}
 		return &found[i], nil
+	}
+	if unnamed {
+		// AWS marks PackageID optional. A package it lists for the filter by ID without one may be this one.
+		return nil, fmt.Errorf("AWS listed an OpenSearch Service package without its PackageID for the ID %q, so Radius can't tell whether AWS has it", identifier)
 	}
 	return nil, native.ErrNotFound
 }
@@ -422,9 +428,12 @@ func (h *Package) find(ctx context.Context, request native.CreateRequest, name s
 	if err != nil {
 		return "", err
 	}
+	// A package is left out only for a value AWS reports that differs from the template's. AWS marks every field
+	// optional, so one it leaves out can't show the package isn't the lost create's.
 	matches := []types.PackageDetails{}
 	for _, p := range found {
-		if aws.ToString(p.PackageName) != name || p.PackageType != kind || (engine != "" && aws.ToString(p.EngineVersion) != engine) ||
+		if (p.PackageName != nil && *p.PackageName != name) || (p.PackageType != "" && p.PackageType != kind) ||
+			(engine != "" && p.EngineVersion != nil && *p.EngineVersion != engine) ||
 			p.PackageStatus == types.PackageStatusDeleting || p.PackageStatus == types.PackageStatusDeleted {
 			continue
 		}
@@ -444,11 +453,12 @@ func (h *Package) find(ctx context.Context, request native.CreateRequest, name s
 			return owner != account && accountIDPattern.MatchString(owner)
 		})
 		for _, p := range matches {
+			if missing := missingFields(p, engine != ""); missing != "" {
+				return "", unresolvedPackage(name, fmt.Sprintf("AWS lists a package named %q without its %s", name, missing))
+			}
 			if aws.ToString(p.PackageOwner) != account {
-				return "", &native.Failure{Message: fmt.Sprintf("AWS has the OpenSearch Service package %q with the template's name, type, and engine version, "+
-					"but Radius can't tell whether the account owns it, because AWS reports its PackageOwner as %q, not an account ID. It may be the "+
-					"package of a create whose response was lost, so Radius keeps the resource. Delete the package in AWS if it is this resource's, "+
-					"or use another PackageName", aws.ToString(p.PackageID), aws.ToString(p.PackageOwner))}
+				return "", unresolvedPackage(name, fmt.Sprintf("AWS reports the PackageOwner of the package %q with the template's name, type, and engine "+
+					"version as %q, not an account ID, so Radius can't tell whether the account owns it", aws.ToString(p.PackageID), aws.ToString(p.PackageOwner)))
 			}
 		}
 	}
@@ -463,6 +473,31 @@ func (h *Package) find(ctx context.Context, request native.CreateRequest, name s
 		ids = append(ids, aws.ToString(p.PackageID))
 	}
 	return "", awsapi.Ambiguous("OpenSearch Service packages", ids)
+}
+
+// missingFields returns the fields Find matches by that AWS left out of p, or "" when it has them all.
+func missingFields(p types.PackageDetails, engine bool) string {
+	missing := []string{}
+	if p.PackageID == nil || *p.PackageID == "" {
+		missing = append(missing, "PackageID")
+	}
+	if p.PackageName == nil {
+		missing = append(missing, "PackageName")
+	}
+	if p.PackageType == "" {
+		missing = append(missing, "PackageType")
+	}
+	if engine && p.EngineVersion == nil {
+		missing = append(missing, "EngineVersion")
+	}
+	return strings.Join(missing, " and ")
+}
+
+// unresolvedPackage returns the error of a Find that can't tell whether a package AWS has is the lost create's. It
+// isn't rejected, and isn't ErrNotFound, so UCP keeps the record instead of taking the create as never made.
+func unresolvedPackage(name string, why string) error {
+	return &native.Failure{Message: fmt.Sprintf("%s. It may be the package of a create whose response was lost, so Radius keeps the resource and "+
+		"can't tell whether that package is its own. Delete the package named %q in AWS if it is this resource's, or use another PackageName", why, name)}
 }
 
 // packageBusy returns the conflict of a change AWS can't make now because it is importing or deleting the package,
