@@ -375,16 +375,20 @@ external database password Secret.
 {{- end -}}
 
 {{- define "radius.authz.controlPlaneSecrets" -}}
-{{- $spiffe := list -}}
-{{- range include "radius.authz.spiffe.receivers" . | fromJsonArray -}}
-{{- $spiffe = append $spiffe (printf "%s-spiffe" .) -}}
-{{- end -}}
-{{- $database := list "database-secret" -}}
+{{- $secrets := list "database-secret" -}}
 {{- $secretName := include "radius.database.secretName" . -}}
 {{- if and (include "radius.database.externalHost" .) $secretName -}}
-{{- $database = append $database $secretName -}}
+{{- $secrets = append $secrets $secretName -}}
 {{- end -}}
-{{- concat $database (list "radius-encryption-key" "radius-aws-fingerprint-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) $spiffe | uniq | toJson -}}
+{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
+{{- if ne (include "radius.authz.mode" .) "off" -}}
+{{- $c := .Values.global.rbac.certificates | default dict -}}
+{{- if and (eq (include "radius.authz.certificates.mode" .) "caSecret") $c.caSecret -}}{{- $secrets = append $secrets $c.caSecret -}}{{- end -}}
+{{- end -}}
+{{- range include "radius.authz.spiffe.receivers" . | fromJsonArray -}}
+{{- $secrets = append $secrets (printf "%s-spiffe" .) -}}
+{{- end -}}
+{{- $secrets | uniq | toJson -}}
 {{- end -}}
 
 {{/*
@@ -424,6 +428,16 @@ annotation, so changing any of them rolls the pods.
 {{- $parts = append $parts "true" -}}
 {{- end -}}
 {{- $config = $parts | join "\n" -}}
+{{- $aggregation := include "radius.authz.certificates.publicSource" (dict "root" . "plane" "aggregation") | fromJson -}}
+{{- if $aggregation.bundle -}}
+{{- $config = printf "%s\n%s" $config $aggregation.digest -}}
+{{- end -}}
+{{- if eq (include "radius.authz.tls.provider" .) "radius" -}}
+{{- $internal := include "radius.authz.certificates.publicSource" (dict "root" . "plane" "internal") | fromJson -}}
+{{- if $internal.bundle -}}
+{{- $config = printf "%s\n%s" $config $internal.digest -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- $config | sha256sum -}}
 {{- end -}}
@@ -552,6 +566,18 @@ Check shared mounts even when issuance is disabled: a prior release's Secret can
   "radius-ca" "cert-manager writes the Radius CA certificate and signing key to that Secret"
   "radius-apiserver-ca" "cert-manager writes the UCP API server CA certificate and signing key to that Secret"
   "ucp-apiserver-tls" "cert-manager writes UCP's API server certificate and key to that Secret" -}}
+{{- $certificates := (.Values.global.rbac | default dict).certificates | default dict -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") (has $certificates.mode (list "caSecret" "issuerRef")) -}}
+{{- $_ := set $reserved "radius-apiserver-trust" "the chart publishes only the aggregation CA in that Secret" -}}
+{{- range $i, $pullSecret := .Values.global.imagePullSecrets -}}
+{{- if and (kindIs "map" $pullSecret) (eq (toString $pullSecret.name) "radius-apiserver-trust") -}}
+{{- fail (printf "global.imagePullSecrets[%d].name must not be %q: the chart publishes only the aggregation CA in that Secret" $i $pullSecret.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (eq (toString $certificates.mode) "caSecret") (kindIs "string" $certificates.caSecret) (not (hasKey $reserved $certificates.caSecret)) -}}
+{{- $_ := set $reserved $certificates.caSecret "that Secret holds the operator's CA signing key" -}}
+{{- end -}}
 {{- range $shared -}}
 {{- if hasKey $reserved (index . 1) -}}
 {{- fail (printf "%s must not be %q: %s" (index . 0) (index . 1) (get $reserved (index . 1))) -}}
@@ -659,9 +685,15 @@ Secret is not mounted. The Secret is required, so pods wait until cert-manager h
 {{- if and (ne (include "radius.authz.mode" .) "off") (eq (include "radius.authz.tls.provider" .) "radius") }}
 {{- include "radius.authz.validateVolumeNames" . }}
 {{- include "radius.authz.validateMountPaths" . }}
+{{- $source := include "radius.authz.certificates.publicSource" (dict "root" . "plane" "internal") | fromJson }}
 - name: radius-ca
+  {{- if eq $source.kind "ConfigMap" }}
+  configMap:
+    name: {{ $source.name }}
+  {{- else }}
   secret:
-    secretName: radius-ca
+    secretName: {{ $source.name }}
+  {{- end }}
     items:
       - key: ca.crt
         path: ca.crt

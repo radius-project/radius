@@ -1291,6 +1291,12 @@ func certManagerResource(kind, namespace, name string) *unstructured.Unstructure
 	return u
 }
 
+func radiusReleaseOwned(u *unstructured.Unstructured) *unstructured.Unstructured {
+	u.SetAnnotations(map[string]string{helmReleaseNameAnnotation: radiusReleaseName, helmReleaseNamespaceAnnotation: u.GetNamespace()})
+	u.SetLabels(map[string]string{helmManagedByLabel: helmManagedByValue})
+	return u
+}
+
 func fakeCertManagerDynamicClient(listErr error, objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	listKinds := map[schema.GroupVersionResource]string{}
 	for _, r := range certManagerResources {
@@ -1339,6 +1345,33 @@ func Test_UninstallCertManager(t *testing.T) {
 				certManagerResource("Certificate", "app", "web-tls"),
 			},
 			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. app/Certificate/web-tls)",
+		},
+		{
+			name:    "rad-owned with an operator Issuer in the Radius namespace is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				radiusReleaseOwned(certManagerResource("Issuer", RadiusSystemNamespace, "radius-ca-issuer")),
+				certManagerResource("Issuer", RadiusSystemNamespace, "operator-issuer"),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/Issuer/operator-issuer)",
+		},
+		{
+			name:    "rad-owned with an Issuer that has release annotations but is not managed by Helm is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				func() runtime.Object {
+					u := radiusReleaseOwned(certManagerResource("Issuer", RadiusSystemNamespace, "operator-issuer"))
+					u.SetLabels(map[string]string{helmManagedByLabel: "operator"})
+					return u
+				}(),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/Issuer/operator-issuer)",
+		},
+		{
+			name:          "rad-owned with only Radius release Issuers is removed",
+			release:       radOwned,
+			objects:       []runtime.Object{radiusReleaseOwned(certManagerResource("Issuer", RadiusSystemNamespace, "radius-ca-issuer"))},
+			wantUninstall: true,
 		},
 		{
 			name:    "rad-owned with a ClusterIssuer is kept",
@@ -1862,7 +1895,7 @@ func Test_foreignCertManagerResources_MissingTypeDoesNotHideOtherTypes(t *testin
 	client.PrependReactor("list", "certificates", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "cert-manager.io", Resource: "certificates"}, "")
 	})
-	foreign, err := foreignCertManagerResources(t.Context(), client, RadiusSystemNamespace)
+	foreign, err := foreignCertManagerResources(t.Context(), client, RadiusSystemNamespace, radiusReleaseName)
 	require.NoError(t, err)
 	require.Equal(t, []string{"app/Issuer/issuer"}, foreign)
 }

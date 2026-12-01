@@ -21,10 +21,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
@@ -101,6 +104,165 @@ func withoutUCPAPIService(impl *Impl) *Impl {
 	return impl
 }
 
+func TestBYOFailedUpgradeRecovery(t *testing.T) {
+	for _, mode := range []string{"caSecret", "issuerRef"} {
+		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "pending", "earlier-changed-attempt"} {
+			for _, action := range []string{"retry", "rollback"} {
+				t.Run(mode+"/"+state+"/"+action, func(t *testing.T) {
+					bundle := newTestCA(t, "operator").pem
+					certificates := map[string]any{"mode": mode, "caBundle": string(bundle)}
+					if mode == "caSecret" {
+						certificates["caSecret"] = "operator-ca"
+					} else {
+						certificates["issuerRef"] = map[string]any{"name": "operator", "kind": "ClusterIssuer", "group": "cert-manager.io"}
+					}
+					values := map[string]any{"global": map[string]any{"rbac": map[string]any{
+						"enabled": true, "mode": "enforce", "tls": map[string]any{"provider": "external"}, "certificates": certificates,
+					}}}
+					manifest := "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: ucp-cert\n---\n" +
+						"apiVersion: v1\nkind: Secret\nmetadata:\n  name: radius-apiserver-trust\ndata:\n  ca.crt: " + base64.StdEncoding.EncodeToString(bundle) + "\n"
+					deployed := &releasev1.Release{Version: 1, Config: values, Manifest: manifest,
+						Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+					// The target's live render is distinguishable from its saved manifest.
+					helpers := []*common.File{}
+					for _, file := range deployed.Chart.Templates {
+						if strings.HasSuffix(file.Name, ".tpl") {
+							helpers = append(helpers, file)
+						}
+					}
+					deployed.Chart.Templates = append(helpers, &common.File{Name: "templates/recovery.yaml", Data: []byte(`{{ fail "recovery render reached" }}`)})
+					failed := &releasev1.Release{Version: 2, Config: copyValues(values), Manifest: manifest,
+						Chart: deployed.Chart, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+					failedCerts := nestedValue(failed.Config, "global", "rbac", "certificates").(map[string]any)
+					switch state {
+					case "different-bundle":
+						failedCerts["caBundle"] = "another-public-ca"
+					case "different-issuer":
+						if mode == "caSecret" {
+							failedCerts["caSecret"] = "another-operator"
+						} else {
+							failedCerts["issuerRef"].(map[string]any)["name"] = "another-operator"
+						}
+					case "different-rendered-trust", "earlier-changed-attempt":
+						failed.Manifest = strings.ReplaceAll(manifest, base64.StdEncoding.EncodeToString(bundle),
+							base64.StdEncoding.EncodeToString(newTestCA(t, "changed").pem))
+					case "pending":
+						failed.Info.Status = releasecommon.StatusPendingUpgrade
+					}
+					history := []*releasev1.Release{failed, deployed}
+					if state == "earlier-changed-attempt" {
+						history = append(history, &releasev1.Release{Version: 3, Config: copyValues(values), Manifest: manifest,
+							Chart: deployed.Chart, Info: &releasev1.Info{Status: releasecommon.StatusFailed}})
+					}
+					client := NewMockHelmClient(gomock.NewController(t))
+					impl := newStageCluster(t, nil, true).impl(client)
+					var err error
+					if action == "retry" {
+						client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
+						err = impl.stageInstalledUCPAPIServerCA(t.Context(), NewDefaultClusterOptions(), "test", nil,
+							deployed.Chart.Values, values, nil, true, func(context.Context) (string, bool, error) {
+								return "", false, errors.New("recovery render reached")
+							})
+					} else {
+						err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
+					}
+					if state == "unchanged" {
+						require.ErrorContains(t, err, "recovery render reached")
+					} else {
+						require.ErrorContains(t, err, "requires the certificate lifecycle")
+						require.NotContains(t, err.Error(), "recovery render reached")
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestBYORetainedPEMRecovery(t *testing.T) {
+	for _, mode := range []string{"caSecret", "issuerRef"} {
+		for _, representation := range []string{"normal", "no-final-newline", "crlf-final", "different-ca"} {
+			t.Run(mode+"/"+representation, func(t *testing.T) {
+				f := newCertificateChartFixture(t)
+				f.upgrade = true
+				ca := newTestCA(t, "operator")
+				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
+				certificates["mode"], certificates["caBundle"] = mode, string(ca.pem)
+				if mode == "caSecret" {
+					delete(certificates, "issuerRef")
+					certificates["caSecret"] = "operator-ca"
+				}
+				stored := ca.pem
+				switch representation {
+				case "no-final-newline":
+					stored = []byte(strings.TrimRight(string(stored), "\n"))
+				case "crlf-final":
+					stored = []byte(strings.TrimRight(string(stored), "\n") + "\r\n")
+				case "different-ca":
+					stored = newTestCA(t, "different").pem
+				}
+				f.objects = append(f.objects, &unstructured.Unstructured{Object: map[string]any{
+					"apiVersion": "v1", "kind": "Secret",
+					"metadata": map[string]any{"name": ucpAPIServerTrustSecretName, "namespace": RadiusSystemNamespace,
+						"annotations": map[string]any{"radius.io/certificate-mode": mode}},
+					"data": map[string]any{caCertificateKey: base64.StdEncoding.EncodeToString(stored)},
+				}})
+				files, err := f.renderChart(t)
+				if representation == "different-ca" {
+					require.ErrorContains(t, err, "differs from the selected CA")
+					return
+				}
+				require.NoError(t, err)
+				var documents []string
+				for name, content := range files {
+					if strings.HasSuffix(name, ".yaml") {
+						documents = append(documents, content)
+					}
+				}
+				manifest := strings.Join(documents, "\n---\n")
+				source, err := renderedSecret(manifest, ucpAPIServerTrustSecretName)
+				require.NoError(t, err)
+				require.NotNil(t, source)
+				require.Equal(t, stored, source.Data[caCertificateKey])
+				deployed := &releasev1.Release{Version: 1, Config: copyValues(f.values), Manifest: manifest,
+					Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+				var helpers []*common.File
+				for _, file := range deployed.Chart.Templates {
+					if strings.HasSuffix(file.Name, ".tpl") {
+						helpers = append(helpers, file)
+					}
+				}
+				deployed.Chart.Templates = append(helpers, &common.File{Name: "templates/recovery.yaml", Data: []byte(`{{ fail "recovery render reached" }}`)})
+				failed := &releasev1.Release{Version: 2, Config: copyValues(f.values), Manifest: manifest,
+					Chart: deployed.Chart, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+				history := []*releasev1.Release{failed, deployed}
+				for _, action := range []string{"upgrade", "reinstall", "rollback"} {
+					t.Run(action, func(t *testing.T) {
+						client := NewMockHelmClient(gomock.NewController(t))
+						impl := newStageCluster(t, nil, true).impl(client)
+						var err error
+						if action == "rollback" {
+							err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
+						} else {
+							client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
+							err = impl.stageInstalledUCPAPIServerCA(t.Context(), NewDefaultClusterOptions(), "test", nil,
+								deployed.Chart.Values, f.values, nil, true, func(context.Context) (string, bool, error) {
+									return "", false, errors.New("recovery render reached")
+								})
+						}
+						require.ErrorContains(t, err, "recovery render reached")
+					})
+				}
+				target := resolveEffectiveChartValues(deployed.Chart.Values, nil, f.values)
+				require.NoError(t, checkSteadyBYOCertificates([]*releasev1.Release{deployed}, target))
+				changed := *deployed
+				changed.Manifest = strings.ReplaceAll(manifest, base64.StdEncoding.EncodeToString(stored),
+					base64.StdEncoding.EncodeToString(newTestCA(t, "different").pem))
+				require.ErrorContains(t, checkSteadyBYOCertificates([]*releasev1.Release{&changed}, target), "requires the certificate lifecycle")
+			})
+		}
+	}
+}
+
 func Test_waitForUCPAPIService(t *testing.T) {
 	timeout, interval := ucpAPIServiceTimeout, ucpAPIServicePollInterval
 	ucpAPIServiceTimeout, ucpAPIServicePollInterval = 50*time.Millisecond, 10*time.Millisecond
@@ -159,7 +321,7 @@ func Test_waitForUCPAPIService(t *testing.T) {
 				return ucpAPIServiceDynamicClient(tt.objects...), nil
 			}}
 
-			err := impl.waitForAvailableUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace)
+			err := impl.waitForAvailableUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, nil)
 			if len(tt.wantErr) == 0 {
 				require.NoError(t, err)
 				return
@@ -376,11 +538,70 @@ func Test_UCPAPIServerWaits_ReportCancellation(t *testing.T) {
 	impl := &Impl{newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
 		return ucpAPIServiceDynamicClient(), nil
 	}}
-	err := impl.waitForAvailableUCPAPIService(ctx, "test-context", RadiusSystemNamespace)
+	err := impl.waitForAvailableUCPAPIService(ctx, "test-context", RadiusSystemNamespace, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotContains(t, err.Error(), "is not usable after")
 
 	err = trustImpl(kubefake.NewSimpleClientset(), ucpAPIServiceDynamicClient()).reconcileUCPAPIServerTrust(ctx, "test-context", RadiusSystemNamespace, false)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotContains(t, err.Error(), "is not usable after")
+}
+
+func TestAppliedBYOTrust(t *testing.T) {
+	shortenUCPAPIServiceWait(t)
+	ca := newTestCA(t, "selected")
+	encoded := base64.StdEncoding.EncodeToString(ca.pem)
+	rel := &releasev1.Release{Version: 2, Chart: &chart.Chart{}, Manifest: `
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ucp-cert
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: radius-apiserver-trust
+  namespace: radius-system
+data:
+  ca.crt: ` + encoded}
+	for _, tt := range []struct {
+		name   string
+		change func(*unstructured.Unstructured)
+		want   string
+	}{
+		{"selected", nil, ""},
+		{"extra", func(api *unstructured.Unstructured) {
+			api.Object["spec"].(map[string]any)["caBundle"] = base64.StdEncoding.EncodeToString(append(newTestCA(t, "other").pem, ca.pem...))
+		}, "selected CA"},
+		{"malformed suffix", func(api *unstructured.Unstructured) {
+			api.Object["spec"].(map[string]any)["caBundle"] = base64.StdEncoding.EncodeToString([]byte(string(ca.pem) + "invalid"))
+		}, "selected CA"},
+		{"source", func(api *unstructured.Unstructured) { setAnnotation(api, injectCAFromSecretAnnotation, "elsewhere") }, "injection source"},
+		{"route", func(api *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(api.Object, "other", "spec", "service", "name"))
+		}, "Service"},
+		{"ownership", func(api *unstructured.Unstructured) { api.SetLabels(nil) }, "Helm release"},
+		{"other port", func(api *unstructured.Unstructured) {
+			require.NoError(t, unstructured.SetNestedField(api.Object, int64(9444), "spec", "service", "port"))
+		}, "Service"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api := ucpAPIService(encoded, "True", "Passed")
+			setAnnotation(api, injectCAFromSecretAnnotation, ucpAPIServerTrustSource(RadiusSystemNamespace))
+			if tt.change != nil {
+				tt.change(api)
+			}
+			client := ucpAPIServiceDynamicClient(api).(*dynamicfake.FakeDynamicClient)
+			impl := trustImpl(kubefake.NewSimpleClientset(), client)
+			err := impl.waitForAppliedUCPAPIService(t.Context(), "test", RadiusSystemNamespace, rel)
+			if tt.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.want)
+			}
+			for _, a := range client.Actions() {
+				require.Equal(t, "get", a.GetVerb())
+			}
+		})
+	}
 }

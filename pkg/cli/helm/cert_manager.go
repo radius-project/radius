@@ -103,9 +103,7 @@ func newCertManagerClients(kubeContext string) (kubernetes.Interface, apiextclie
 // or non-map replacements clear stored flags and chart defaults like Helm does. Without chartDefaults, a chart that
 // turns authorization on by default would render it while the user values say nothing.
 func resolveAuthzMode(chartDefaults, stored, current map[string]any) (authz.Mode, error) {
-	// CoalesceTables mutates both arguments, so merge copies.
-	merged := valuesutil.CoalesceTables(copyValues(current), copyValues(stored))
-	merged = valuesutil.CoalesceTables(merged, copyValues(chartDefaults))
+	merged := resolveEffectiveChartValues(chartDefaults, stored, current)
 	enabled, dryRun := rbacFlag(merged, "enabled"), rbacFlag(merged, "dryRun")
 
 	switch {
@@ -118,6 +116,11 @@ func resolveAuthzMode(chartDefaults, stored, current map[string]any) (authz.Mode
 	default:
 		return authz.ModeOff, nil
 	}
+}
+
+// resolveEffectiveChartValues returns a fresh tree; Helm records only the user overrides.
+func resolveEffectiveChartValues(chartDefaults, stored, current map[string]any) map[string]any {
+	return valuesutil.CoalesceTables(valuesutil.CoalesceTables(copyValues(current), copyValues(stored)), copyValues(chartDefaults))
 }
 
 func rbacFlag(values map[string]any, key string) bool {
@@ -742,7 +745,9 @@ func newCertManagerDynamicClient(kubeContext string) (dynamic.Interface, error) 
 }
 
 // foreignCertManagerResources lists cert-manager resources outside radiusNamespace. ClusterIssuers always count.
-func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, radiusNamespace string) ([]string, error) {
+// An Issuer in radiusNamespace also counts unless the Radius Helm release owns it: issuerRef lets an operator
+// select an Issuer there, and removing cert-manager would delete it with the CRD.
+func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, radiusNamespace, radiusReleaseName string) ([]string, error) {
 	var found []string
 	for _, gvr := range certManagerResources {
 		list, err := client.Resource(gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
@@ -755,6 +760,9 @@ func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, 
 		for _, item := range list.Items {
 			switch ns := item.GetNamespace(); ns {
 			case radiusNamespace:
+				if item.GetKind() == "Issuer" && !helmOwned(&item, radiusNamespace, radiusReleaseName) {
+					found = append(found, ns+"/"+item.GetKind()+"/"+item.GetName())
+				}
 			case "":
 				found = append(found, item.GetKind()+"/"+item.GetName())
 			default:
@@ -801,7 +809,7 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 	client, err := newClient(kubeContext)
 	var foreign []string
 	if err == nil {
-		foreign, err = foreignCertManagerResources(ctx, client, options.Radius.Namespace)
+		foreign, err = foreignCertManagerResources(ctx, client, options.Radius.Namespace, options.Radius.ReleaseName)
 	}
 	if err != nil && ctx.Err() != nil {
 		return err

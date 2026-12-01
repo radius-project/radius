@@ -19,6 +19,7 @@ package helm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -87,7 +88,8 @@ const (
 // cert-manager's cainjector. If rad staged the trust Secret with an earlier CA, such as ucp-ca, it first trusts both
 // CAs and waits until every UCP pod serves a certificate from radius-apiserver-ca; if UCP does not move in time it
 // returns an error and leaves both CAs trusted. It then points the APIService at Secret radius-apiserver-ca and
-// deletes the trust Secret, which removes the earlier CA.
+// deletes only the transient trust Secret, which removes the earlier CA. An A8
+// Helm-owned public copy is retained unchanged as a historical continuity pin.
 //
 // It verifies only the current trust: rad writes the caBundle itself, so a cainjector that cannot update the
 // APIService passes. Such an injector leaves the earlier radius-apiserver-ca certificate in the caBundle after
@@ -107,7 +109,7 @@ func (i *Impl) reconcileUCPAPIServerTrust(ctx context.Context, kubeContext, radi
 	problem, err := pollUCPAPIServer(ctx, func(ctx context.Context) (string, error) {
 		var problem string
 		var err error
-		ca, caBundle, problem, err = readUCPAPIServerCA(ctx, kubeClient, radiusNamespace)
+		ca, caBundle, problem, err = readUCPAPIServerCA(ctx, kubeClient, radiusNamespace, radiusReleaseName)
 		return problem, err
 	})
 	if err != nil {
@@ -126,6 +128,9 @@ func (i *Impl) reconcileUCPAPIServerTrust(ctx context.Context, kubeContext, radi
 		// The wait that follows reports a missing APIService.
 		return err
 	}
+	if err := validateUCPAPIServerAPIAnchors(ca, apiService); err != nil {
+		return err
+	}
 	uid := apiService.GetUID()
 
 	trusted, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
@@ -135,8 +140,17 @@ func (i *Impl) reconcileUCPAPIServerTrust(ctx context.Context, kubeContext, radi
 	// rad neither changes nor deletes a Secret of that name that it does not own, and does not trust its CAs. A
 	// retired trust Secret, which rad kept for a UCP pod template after an earlier handoff, is no overlap.
 	overlap := trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace)
-	if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) {
+	if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) && !isRetainedAggregationTrust(trust) {
 		i.warnForeignUCPAPIServerTrust(kubeContext, radiusNamespace)
+	}
+	retained, err := retainedUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, radiusReleaseName)
+	if err != nil {
+		return err
+	}
+	if retained != nil {
+		// The A8 public copy is no longer an injection source. Do not rewrite or
+		// delete its identity/ownership; it remains a historical continuity pin.
+		overlap = false
 	}
 	if overlap && !fresh {
 		trusted = unionCertificates(trusted, []*x509.Certificate{ca})
@@ -359,7 +373,7 @@ func settleUCPAPIServerCA(ctx context.Context, kubeContext string, kubeClient ku
 	clean := 0
 	problem := "it has not been checked"
 	err := wait.PollUntilContextTimeout(ctx, ucpAPIServicePollInterval, ucpAPIServiceTimeout, true, func(ctx context.Context) (bool, error) {
-		_, caBundle, caProblem, err := readUCPAPIServerCA(ctx, kubeClient, radiusNamespace)
+		ca, caBundle, caProblem, err := readUCPAPIServerCA(ctx, kubeClient, radiusNamespace, radiusReleaseName)
 		if err != nil {
 			return false, err
 		}
@@ -375,11 +389,24 @@ func settleUCPAPIServerCA(ctx context.Context, kubeContext string, kubeClient ku
 			// The wait for the APIService reports it.
 			return true, nil
 		}
+		if err := validateUCPAPIServerAPIAnchors(ca, apiService); err != nil {
+			return false, err
+		}
 		encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
-		bundle, decodeErr := base64.StdEncoding.DecodeString(encoded)
-		extra := extraCertificates(bundle, caBundle)
-		missing := !containsCertificates(parseCertificates(bundle), parseCertificates(caBundle))
-		if decodeErr == nil && extra == 0 && !missing && apiService.GetAnnotations()[injectCAFromSecretAnnotation] == ucpAPIServerCASource(radiusNamespace) {
+		bundle, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			return false, fmt.Errorf("failed to decode APIService %s caBundle: %w", ucpAPIServiceName, err)
+		}
+		extra, parseErr := extraCertificates(bundle, caBundle)
+		if parseErr != nil {
+			return false, fmt.Errorf("invalid APIService trust bundle: %w", parseErr)
+		}
+		live, err := apiServiceCACertificates(apiService)
+		if err != nil {
+			return false, err
+		}
+		missing := !containsCertificates(live, []*x509.Certificate{ca})
+		if extra == 0 && !missing && apiService.GetAnnotations()[injectCAFromSecretAnnotation] == ucpAPIServerCASource(radiusNamespace) {
 			clean++
 			return clean >= ucpAPIServerCASettleChecks, nil
 		}
@@ -398,33 +425,30 @@ func settleUCPAPIServerCA(ctx context.Context, kubeContext string, kubeClient ku
 }
 
 // extraCertificates counts the unexpired certificates in bundle that allowed does not hold.
-func extraCertificates(bundle, allowed []byte) int {
+func extraCertificates(bundle, allowed []byte) (int, error) {
+	anchors, err := parseCertificateBundlePEM(allowed)
+	if err != nil {
+		return 0, fmt.Errorf("invalid allowed bundle: %w", err)
+	}
+	if len(bundle) == 0 {
+		return 0, nil
+	}
+	certs, err := parseCertificateBundlePEM(bundle)
+	if err != nil {
+		return 0, err
+	}
 	known := map[string]bool{}
-	for _, cert := range parseCertificates(allowed) {
+	for _, cert := range anchors {
 		known[string(cert.Raw)] = true
 	}
 	now := time.Now()
 	extra := 0
-	for _, cert := range parseCertificates(bundle) {
+	for _, cert := range certs {
 		if !known[string(cert.Raw)] && !now.After(cert.NotAfter) {
 			extra++
 		}
 	}
-	return extra
-}
-
-func parseCertificates(bundle []byte) []*x509.Certificate {
-	var certs []*x509.Certificate
-	for {
-		var block *pem.Block
-		block, bundle = pem.Decode(bundle)
-		if block == nil {
-			return certs
-		}
-		if cert, err := x509.ParseCertificate(block.Bytes); block.Type == "CERTIFICATE" && err == nil {
-			certs = append(certs, cert)
-		}
-	}
+	return extra, nil
 }
 
 // deleteUCPAPIServerTrust deletes a trust Secret left by an interrupted upgrade, after Helm uninstalls Radius.
@@ -474,6 +498,11 @@ func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext str
 	if err != nil || secret == nil {
 		return err
 	}
+	if isRetainedAggregationTrust(secret) {
+		i.logInfo("Keeping certificate lifecycle public trust Secret %s/%s after uninstall or reconciliation; its Helm keep policy requires explicit lifecycle cleanup",
+			radiusNamespace, ucpAPIServerTrustSecretName)
+		return nil
+	}
 	if !ownsUCPAPIServerTrust(secret, radiusNamespace) {
 		i.warnForeignUCPAPIServerTrust(kubeContext, radiusNamespace)
 		return nil
@@ -497,6 +526,11 @@ func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext str
 	if err != nil || secret == nil {
 		return err
 	}
+	if isRetainedAggregationTrust(secret) {
+		i.logInfo("Keeping certificate lifecycle public trust Secret %s/%s, which changed after rad read it",
+			radiusNamespace, ucpAPIServerTrustSecretName)
+		return nil
+	}
 	if !ownsUCPAPIServerTrust(secret, radiusNamespace) {
 		i.warnForeignUCPAPIServerTrust(kubeContext, radiusNamespace)
 		return nil
@@ -512,7 +546,7 @@ func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext str
 // once rad retired it. rad writes and deletes only such a Secret.
 func ownsUCPAPIServerTrust(secret *corev1.Secret, radiusNamespace string) bool {
 	injection, ok := secret.Annotations[allowDirectInjectionAnnotation]
-	return len(secret.Data[caCertificateKey]) > 0 && len(secret.Data) == 1 && (!ok || injection == "true") &&
+	return !isRetainedAggregationTrust(secret) && len(secret.Data[caCertificateKey]) > 0 && len(secret.Data) == 1 && (!ok || injection == "true") &&
 		secret.Annotations[releaseNameAnnotation] == radiusReleaseName && secret.Annotations[releaseNamespaceAnnotation] == radiusNamespace
 }
 
@@ -544,11 +578,25 @@ func (i *Impl) retireUCPAPIServerTrust(ctx context.Context, kubeClient kubernete
 	return nil
 }
 
+func isRetainedAggregationTrust(secret *corev1.Secret) bool {
+	_, pinned := secret.Annotations["radius.io/certificate-mode"]
+	return pinned
+}
+
 // foreignUCPAPIServerTrustProblem describes a trust Secret that rad does not own.
 func foreignUCPAPIServerTrustProblem(radiusNamespace string) string {
 	return fmt.Sprintf("Secret %s/%s does not hold only a non-empty %s with annotations %s=true, %s=%s and %s=%s as rad writes it",
 		radiusNamespace, ucpAPIServerTrustSecretName, caCertificateKey, allowDirectInjectionAnnotation,
 		releaseNameAnnotation, radiusReleaseName, releaseNamespaceAnnotation, radiusNamespace)
+}
+
+func overlapTrustError(trust *corev1.Secret, kubeContext, namespace, target string) error {
+	if isRetainedAggregationTrust(trust) {
+		return fmt.Errorf("preserve retained aggregation trust Secret %s/%s; use the certificate lifecycle before staging overlap", namespace, trust.Name)
+	}
+	return fmt.Errorf("%s, so rad cannot use it to keep the API server trusting UCP while UCP moves to %s. Helm has not changed Radius. "+
+		"If nothing else uses the Secret, delete it with %s, then run the command again",
+		foreignUCPAPIServerTrustProblem(namespace), target, kubectlCommand(kubeContext, namespace, "delete secret "+trust.Name))
 }
 
 // warnForeignUCPAPIServerTrust warns that rad left a trust Secret it does not own unchanged.
@@ -592,7 +640,21 @@ func (i *Impl) ucpAPIServerTrustClients(kubeContext string) (kubernetes.Interfac
 // into the APIService, or describes why they are not usable. The Secret must carry the release markers that the
 // Certificate's secretTemplate sets, as ownsUCPAPIServerCA describes; ca.crt must hold only CA certificates, including
 // the one in tls.crt, and the Secret must allow cainjector to copy it.
-func readUCPAPIServerCA(ctx context.Context, client kubernetes.Interface, radiusNamespace string) (*x509.Certificate, []byte, string, error) {
+func readUCPAPIServerCA(ctx context.Context, client kubernetes.Interface, radiusNamespace, releaseName string) (*x509.Certificate, []byte, string, error) {
+	cert, bundle, problem, err := readUCPAPIServerSigner(ctx, client, radiusNamespace, releaseName)
+	if err != nil || cert == nil {
+		return nil, nil, problem, err
+	}
+	// Retained signers may need renewal, but an expired CA must never enter live trust.
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+		return nil, nil, "its tls.crt CA is expired or not yet valid", nil
+	}
+	return cert, bundle, "", nil
+}
+
+// readUCPAPIServerSigner checks the retained signing identity independently of
+// validity, so Helm can recreate its Certificate and cert-manager can renew it.
+func readUCPAPIServerSigner(ctx context.Context, client kubernetes.Interface, radiusNamespace, releaseName string) (*x509.Certificate, []byte, string, error) {
 	secret, err := client.CoreV1().Secrets(radiusNamespace).Get(ctx, ucpAPIServerCASecretName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return nil, nil, "it does not exist", nil
@@ -603,6 +665,9 @@ func readUCPAPIServerCA(ctx context.Context, client kubernetes.Interface, radius
 	if !ownsUCPAPIServerCA(secret, radiusNamespace) {
 		return nil, nil, foreignUCPAPIServerCAProblem(radiusNamespace), nil
 	}
+	if err := validateUCPAPIServerCAOwnership(secret); err != nil {
+		return nil, nil, "", err
+	}
 	cert, err := firstCertificate(secret.Data[corev1.TLSCertKey])
 	if err != nil {
 		return nil, nil, "its tls.crt has no certificate: " + err.Error(), nil
@@ -610,38 +675,43 @@ func readUCPAPIServerCA(ctx context.Context, client kubernetes.Interface, radius
 	if !cert.BasicConstraintsValid || !cert.IsCA {
 		return nil, nil, "its tls.crt is not a CA certificate", nil
 	}
-	// A CA Secret kept from an earlier install can hold an expired CA until cert-manager renews it, so rad waits for
-	// the renewal rather than trust it.
-	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-		return nil, nil, "its tls.crt CA is expired or not yet valid", nil
+	if _, err := tls.X509KeyPair(secret.Data[corev1.TLSCertKey], secret.Data[corev1.TLSPrivateKeyKey]); err != nil {
+		return nil, nil, "its tls.crt and tls.key are not a matching signing pair: " + err.Error(), nil
 	}
 	bundle := secret.Data[caCertificateKey]
-	cas := caCertificates(bundle)
-	if len(cas) == 0 || len(cas) != countCertificates(bundle) || !onlyCertificateBlocks(bundle) {
-		return nil, nil, "its ca.crt does not hold only CA certificates", nil
+	cas, err := parseCertificateBundlePEM(bundle)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("invalid Secret %s/%s: its ca.crt does not hold only CA certificates: %w", radiusNamespace, ucpAPIServerCASecretName, err)
+	}
+	for _, ca := range cas {
+		if !ca.BasicConstraintsValid || !ca.IsCA {
+			return nil, nil, "its ca.crt does not hold only CA certificates", nil
+		}
 	}
 	if len(unionCertificates(cas, []*x509.Certificate{cert})) != len(cas) {
 		return nil, nil, "its ca.crt does not hold the CA certificate in tls.crt", nil
+	}
+	if err := validateUCPAPIServerRenewal(cert, cas); err != nil {
+		return nil, nil, "", err
+	}
+	retained, err := retainedUCPAPIServerTrust(ctx, client, radiusNamespace, releaseName)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if retained != nil {
+		pins, err := parseCertificateBundlePEM(retained.Data[caCertificateKey])
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("invalid retained aggregation trust: %w", err)
+		}
+		if err := validateUCPAPIServerRenewal(cert, pins); err != nil {
+			return nil, nil, "", err
+		}
 	}
 	if secret.Annotations[allowDirectInjectionAnnotation] != "true" {
 		return nil, nil, fmt.Sprintf("it does not have annotation %s: \"true\", which the Certificate's secretTemplate sets", allowDirectInjectionAnnotation), nil
 	}
 	// cainjector copies ca.crt as it is, so it was checked above to hold nothing else; rad writes only the certificates.
 	return cert, encodeCertificates(cas), "", nil
-}
-
-// onlyCertificateBlocks reports whether bundle holds only PEM CERTIFICATE blocks and whitespace. pem.Decode skips
-// text between blocks, so the check also requires that nothing but whitespace surrounds them.
-func onlyCertificateBlocks(bundle []byte) bool {
-	rest := bytes.TrimSpace(bundle)
-	for len(rest) > 0 {
-		block, next := pem.Decode(rest)
-		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 || !bytes.HasPrefix(rest, []byte("-----BEGIN")) {
-			return false
-		}
-		rest = bytes.TrimSpace(next)
-	}
-	return true
 }
 
 // ucpServingCertificate returns UCP's API server certificate in Secret secretName once the ucp Deployment has rolled
@@ -773,7 +843,11 @@ func readUCPAPIServerTrust(ctx context.Context, client kubernetes.Interface, rad
 	if !activeUCPAPIServerTrust(secret, radiusNamespace) {
 		return nil, secret, nil
 	}
-	return caCertificates(secret.Data[caCertificateKey]), secret, nil
+	cas, err := caCertificates(secret.Data[caCertificateKey])
+	if err != nil {
+		return nil, secret, fmt.Errorf("invalid Secret %s/%s ca.crt: %w", radiusNamespace, ucpAPIServerTrustSecretName, err)
+	}
+	return cas, secret, nil
 }
 
 // writeUCPAPIServerTrust stores the CA certificates in ca.crt of the trust Secret, which holds no other data. It
@@ -822,6 +896,9 @@ func writeUCPAPIServerTrustOnce(ctx context.Context, secrets typedcorev1.SecretI
 	if err != nil {
 		return false, err
 	}
+	if isRetainedAggregationTrust(secret) {
+		return false, fmt.Errorf("preserve retained aggregation trust Secret %s/%s; use the certificate lifecycle instead of overwriting its public CA", radiusNamespace, ucpAPIServerTrustSecretName)
+	}
 	if !ownsUCPAPIServerTrust(secret, radiusNamespace) {
 		return true, nil
 	}
@@ -849,37 +926,22 @@ func applyUCPAPIServerTrust(ctx context.Context, kubeContext string, kubeClient 
 }
 
 // caCertificates returns the CA certificates in a PEM bundle and drops anything else, such as leaf certificates.
-func caCertificates(bundle []byte) []*x509.Certificate {
+func caCertificates(bundle []byte) ([]*x509.Certificate, error) {
+	if len(bundle) == 0 {
+		return nil, nil // An APIService may still be waiting for its first injection.
+	}
+	certs, err := parseCertificateBundlePEM(bundle)
+	if err != nil {
+		return nil, err
+	}
 	var cas []*x509.Certificate
-	for {
-		var block *pem.Block
-		block, bundle = pem.Decode(bundle)
-		if block == nil {
-			return cas
-		}
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || !cert.BasicConstraintsValid || !cert.IsCA {
+	for _, cert := range certs {
+		if !cert.BasicConstraintsValid || !cert.IsCA {
 			continue
 		}
 		cas = unionCertificates(cas, []*x509.Certificate{cert})
 	}
-}
-
-func countCertificates(bundle []byte) int {
-	count := 0
-	for {
-		var block *pem.Block
-		block, bundle = pem.Decode(bundle)
-		if block == nil {
-			return count
-		}
-		if block.Type == "CERTIFICATE" {
-			count++
-		}
-	}
+	return cas, nil
 }
 
 // certificateChain returns every certificate in bundle, the leaf first, or an error if it has none or one that does
@@ -908,16 +970,11 @@ func certificateChain(bundle []byte) ([]*x509.Certificate, error) {
 }
 
 func firstCertificate(bundle []byte) (*x509.Certificate, error) {
-	for {
-		var block *pem.Block
-		block, bundle = pem.Decode(bundle)
-		if block == nil {
-			return nil, fmt.Errorf("no PEM certificate")
-		}
-		if block.Type == "CERTIFICATE" {
-			return x509.ParseCertificate(block.Bytes)
-		}
+	certs, err := parseCertificateBundlePEM(bundle)
+	if err != nil {
+		return nil, err
 	}
+	return certs[0], nil
 }
 
 // unionCertificates returns certs followed by the certificates of more that are not in certs.
