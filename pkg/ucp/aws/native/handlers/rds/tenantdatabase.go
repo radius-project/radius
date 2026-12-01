@@ -86,13 +86,14 @@ func (h *TenantDatabase) whenInstanceFree(ctx context.Context, region string, in
 	return err
 }
 
-// unsent returns err, from a read before any change, as a failure AWS applied none of, because no change was sent. It is a client or throttled failure when awsapi.Rejected makes it one, and ErrNotFound stays as it is.
+// unsent returns err, from a read before any change, as a failure AWS applied none of, because no change was sent. It
+// is a client or throttled failure when awsapi.RejectedRead makes it one, and ErrNotFound stays as it is.
 func unsent(err error) error {
 	if errors.Is(err, native.ErrNotFound) {
 		return err
 	}
 	failure := &native.Failure{}
-	errors.As(awsapi.Rejected(err), &failure)
+	errors.As(awsapi.RejectedRead(err), &failure)
 	out := &native.Failure{Message: err.Error(), ClientError: failure.ClientError, Throttled: failure.Throttled, Outcome: native.OutcomeRejected}
 	if failure.Outcome == native.OutcomeRejected && failure.Message != "" {
 		out.Message = failure.Message

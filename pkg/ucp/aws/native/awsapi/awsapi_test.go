@@ -423,3 +423,57 @@ func Test_Unapplied(t *testing.T) {
 		})
 	}
 }
+
+// Test_ThrottleWith5xx checks a throttle AWS answers with a 5xx, such as EC2's RequestLimitExceeded or S3's SlowDown
+// with 503: it applied nothing, as a throttle with a 4xx does.
+func Test_ThrottleWith5xx(t *testing.T) {
+	limit := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "RequestLimitExceeded", Message: "Request limit exceeded."})
+	slowDown := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."})
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "bad"})
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+
+	require.False(t, Retried(attempts(limit, limit, limit)), "a throttled attempt applied nothing")
+	for _, err := range []error{limit, slowDown, attempts(limit, limit, limit), attempts(slowDown, slowDown)} {
+		var failure *native.Failure
+		require.ErrorAs(t, Rejected(err), &failure, "%v", err)
+		require.True(t, failure.Throttled, "%v", err)
+		require.False(t, failure.ClientError, "%v", err)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, "%v", err)
+	}
+
+	var failure *native.Failure
+	require.ErrorAs(t, Rejected(attempts(limit, invalid)), &failure)
+	require.True(t, failure.ClientError, "AWS throttled the first attempt, so the 400 shows what it does with the call")
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+
+	require.ErrorAs(t, Rejected(attempts(unavailable, limit)), &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first 503 may have reached AWS")
+}
+
+// Test_RejectedRead checks that the error of a call that only reads is sorted by AWS's last answer, however the SDK
+// retried it, because a read changes nothing.
+func Test_RejectedRead(t *testing.T) {
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"})
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+
+	var failure *native.Failure
+	require.ErrorAs(t, Rejected(attempts(unavailable, denied)), &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "a change may have reached AWS")
+
+	require.ErrorAs(t, RejectedRead(attempts(unavailable, denied)), &failure)
+	require.True(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Equal(t, attempts(unavailable, denied).Error(), failure.Message)
+
+	require.ErrorAs(t, RejectedRead(attempts(unavailable, throttling)), &failure)
+	require.True(t, failure.Throttled)
+	require.False(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.NotContains(t, failure.Message, "earlier attempt")
+
+	for _, kept := range []error{nil, unavailable, attempts(denied, unavailable), NotFound(attempts(unavailable, denied), "AccessDenied")} {
+		require.Equal(t, kept, RejectedRead(kept), "%v", kept)
+	}
+}

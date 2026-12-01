@@ -61,8 +61,8 @@ func NotFound(err error, codes ...string) error {
 	return err
 }
 
-// Rejected returns err as a client failure AWS applied none of when AWS answered the call with a 4xx status, and err
-// otherwise. The SDK leaves the fault of an error a service's model doesn't list unknown, such as RDS's
+// Rejected returns err as a client failure AWS applied none of when AWS answered the call with a 4xx status, as a
+// throttle when AWS throttled it, with any status, and err otherwise. The SDK leaves the fault of an error a service's model doesn't list unknown, such as RDS's
 // InvalidParameterValue, so without this UCP would answer 500 and count a call AWS rejected as possibly applied. A not
 // found error stays ErrNotFound, and a native.Failure stays as it is.
 //
@@ -72,14 +72,25 @@ func NotFound(err error, codes ...string) error {
 // failure: UCP answers it with 429 and the code Throttled (native.Failure.Throttled), and it applied nothing unless such
 // an earlier attempt may have.
 func Rejected(err error) error {
+	return rejected(err, Retried(err))
+}
+
+// RejectedRead is Rejected for the error of a call that only reads, such as a read of the resource before a change. A
+// read changes nothing, so AWS's last answer decides, however the SDK retried it.
+func RejectedRead(err error) error {
+	return rejected(err, false)
+}
+
+// rejected is Rejected, given whether an earlier attempt of the call may have changed AWS.
+func rejected(err error, retried bool) error {
 	var failure *native.Failure
-	if err == nil || errors.Is(err, native.ErrNotFound) || errors.As(err, &failure) || !isClientStatus(err) {
+	if err == nil || errors.Is(err, native.ErrNotFound) || errors.As(err, &failure) || !isClientStatus(err) && !throttled(err) {
 		return err
 	}
 	switch {
-	case Retried(err) && throttled(err):
+	case retried && throttled(err):
 		return &native.Failure{Message: "AWS limited the rate of calls, and an earlier attempt may have reached AWS, so UCP can't tell whether AWS applied it. Deploy again later; UCP reads AWS first and makes only the calls still needed: " + err.Error(), Throttled: true, Outcome: native.OutcomeUnknown}
-	case Retried(err):
+	case retried:
 		return &native.Failure{Message: "AWS rejected a retry of the call, but an earlier attempt may have reached AWS, so UCP can't tell whether AWS applied it. Try again; UCP reads AWS first and makes only the calls still needed: " + err.Error(), Outcome: native.OutcomeUnknown}
 	case throttled(err):
 		return &native.Failure{Message: "AWS limited the rate of calls, so it changed nothing. Deploy again later: " + err.Error(), Throttled: true, Outcome: native.OutcomeRejected}
@@ -98,7 +109,8 @@ func Unapplied(message string, err error) error {
 }
 
 // Retried reports whether the SDK sent the call that failed with err more than once, and AWS didn't answer every
-// attempt before the last with a 4xx status. An earlier attempt may then have applied the call, such as one whose
+// attempt before the last with a 4xx status or a throttle, which AWS answers before it acts on a call, with a 4xx or,
+// such as EC2's RequestLimitExceeded and S3's SlowDown, a 5xx. An earlier attempt may then have applied the call, such as one whose
 // response was lost, so AWS's answer to the last attempt doesn't show that AWS changed nothing. A handler that reports a
 // call as rejected because of AWS's error code, such as InvalidDBInstanceState, checks this first.
 //
@@ -108,7 +120,7 @@ func Retried(err error) bool {
 	var recorded *attemptsError
 	if errors.As(err, &recorded) && len(recorded.attempts) > 0 {
 		earlier := recorded.attempts[:len(recorded.attempts)-1]
-		return slices.ContainsFunc(earlier, func(attempt error) bool { return !isClientStatus(attempt) })
+		return slices.ContainsFunc(earlier, func(attempt error) bool { return !isClientStatus(attempt) && !throttled(attempt) })
 	}
 	var exhausted *retry.MaxAttemptsError
 	return errors.As(err, &exhausted) && exhausted.Attempt > 1

@@ -50,7 +50,7 @@ var inRegion = awsapi.InRegion[rds.Options]
 // its outcome is unknown. It is throttled when RDS throttled the read.
 func unconfirmed(what string, changeErr error, readErr error) error {
 	var read *native.Failure
-	throttled := errors.As(awsapi.Rejected(readErr), &read) && read.Throttled
+	throttled := errors.As(awsapi.RejectedRead(readErr), &read) && read.Throttled
 	return &native.Failure{
 		Message: fmt.Sprintf("RDS answered a retry of the %s with %s, and reading the resource to see whether an earlier attempt "+
 			"started the %s failed: %s. Deploy again later.", what, changeErr.Error(), what, readErr.Error()),

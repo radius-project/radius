@@ -250,6 +250,10 @@ func Test_TenantDatabase_Update(t *testing.T) {
 				Err:      &smithy.GenericAPIError{Code: "ServiceUnavailable", Message: "Service unavailable."},
 			},
 			"throttled": throttling(),
+			"denied after an SDK retry": &retry.MaxAttemptsError{Attempt: 2, Err: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusForbidden}},
+				Err:      &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
+			}},
 		} {
 			h, api := newTenant(t, tenant)
 			current, err := h.Read(t.Context(), region, tenantID)
@@ -263,7 +267,7 @@ func Test_TenantDatabase_Update(t *testing.T) {
 			var failure *native.Failure
 			require.ErrorAs(t, err, &failure, name)
 			require.Equal(t, native.OutcomeRejected, failure.Outcome, "%s: nothing was sent, so the last-applied values stay", name)
-			require.False(t, failure.ClientError, name)
+			require.Equal(t, name == "denied after an SDK retry", failure.ClientError, "%s: a read's last answer decides", name)
 			require.Equal(t, name == "throttled", failure.Throttled, name)
 		}
 	})
