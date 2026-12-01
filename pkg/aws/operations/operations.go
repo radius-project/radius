@@ -281,12 +281,13 @@ func GeneratePatchWithOptions(currentState []byte, desiredState []byte, schema [
 	for k, v := range flattenedDesiredStateObject {
 		current, ok := flattenedCurrentStateObject[k]
 		if isEmptyValue(v) && reportsNothingAt(flattenedCurrentStateObject, k) && !opts.unresolvedAt(k) &&
-			((owned != nil && ownsSame(owned, k, v)) || (underAny(k, createOnly) && !underAny(k, writeOnlyPaths))) {
+			((owned != nil && ownsSame(owned, k, v)) || (underAny(k, createOnly) && !overlapsAny(k, writeOnlyPaths))) {
 			// AWS reports nothing, and a read may leave out an empty list or string, such as a native handler's read
 			// of Tags or a Description. The last deploy set the same value, so leave AWS's value as it is. Without a
 			// record, such as on a take-over, the template's value is sent, because AWS may not have reported values
-			// it has, except at a create-only path: an update can't change it, so sending it can only fail. A
-			// write-only value is still sent, because AWS never reports it, and the fingerprints decide.
+			// it has, except at a create-only path: an update can't change it, so sending it can only fail. A value
+			// at, inside, or holding a write-only path is still sent, because AWS never reports it, and the
+			// fingerprints decide.
 			if ok {
 				flattenedDesiredStateObject[k] = current
 			} else {

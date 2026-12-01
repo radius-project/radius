@@ -481,6 +481,14 @@ func Test_GeneratePatchWithOptions_EmptyList(t *testing.T) {
 			want:        []string{"add /SecurityGroupIds"},
 		},
 		{
+			name:        "a create-only list whose items hold write-only values",
+			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/Credentials"], "writeOnlyProperties": ["/properties/Credentials/*/Secret"]}`,
+			lastApplied: map[string]any{"Credentials": []any{map[string]any{}}},
+			current:     map[string]any{},
+			desired:     map[string]any{"Credentials": []any{}},
+			want:        []string{"add /Credentials"},
+		},
+		{
 			name:        "a create-only list at an unresolved path",
 			schema:      `{"properties": {}, "createOnlyProperties": ["/properties/Dimensions"]}`,
 			lastApplied: map[string]any{},
