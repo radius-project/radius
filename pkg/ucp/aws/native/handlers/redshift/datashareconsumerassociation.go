@@ -361,7 +361,7 @@ func (h *DataShareConsumerAssociation) associate(ctx context.Context, region str
 	default:
 		input.AssociateEntireAccount = aws.Bool(true)
 	}
-	_, err := h.api.AssociateDataShareConsumer(ctx, input, dataShareInRegion(region))
+	_, err := h.api.AssociateDataShareConsumer(ctx, input, dataShareInRegion(region), dataShareOnce)
 	if awsapi.HasCode(err, dataShareFault) {
 		return dataShareNotAuthorized(err)
 	}

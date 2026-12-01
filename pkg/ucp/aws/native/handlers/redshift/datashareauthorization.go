@@ -235,7 +235,7 @@ func (h *DataShareAuthorization) authorize(ctx context.Context, region string, a
 		DataShareArn:       aws.String(arn),
 		ConsumerIdentifier: aws.String(consumer),
 		AllowWrites:        aws.Bool(allowWrites),
-	}, dataShareInRegion(region))
+	}, dataShareInRegion(region), dataShareOnce)
 	if awsapi.HasCode(err, dataShareFault) {
 		return &native.Failure{
 			Message: "AWS has no data share with the ARN granted to the consumer. Create the data share and grant it to the consumer in SQL first, " +

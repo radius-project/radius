@@ -45,6 +45,14 @@ type DataShareAPI interface {
 
 var dataShareInRegion = awsapi.InRegion[redshift.Options]
 
+// dataShareOnce makes the SDK send a call once. An authorize or associate whose response was lost may have applied,
+// and a retry that then gets a client error, such as 400 Throttling, would read as a call AWS rejected, so UCP would
+// drop the record of a create AWS applied. Sent once, a lost response leaves the outcome unknown, and a client error
+// comes only from the one attempt.
+func dataShareOnce(o *redshift.Options) {
+	o.RetryMaxAttempts = 1
+}
+
 const (
 	// dataShareFault is the code Redshift returns for a data share it doesn't have, or one the call can't act on, such
 	// as an authorization it already removed. dataShareNamespaceFault is the code of a consumer namespace it doesn't

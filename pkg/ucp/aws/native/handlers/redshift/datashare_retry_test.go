@@ -33,7 +33,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
 	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 )
 
@@ -125,15 +127,13 @@ func dataShareFaultXML(message string) string {
 		`</Message></Error><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ErrorResponse>`
 }
 
-// Test_DataShare_RetryAfterLostResponse sends each call through the real SDK, which retries after AWS accepted it
-// and the response was lost. AWS answers a repeated authorize or associate with the same resource, so the retry
-// succeeds. It answers a repeated deauthorize or disassociate with InvalidDataShareFault (observed in a run against
-// real AWS), so the handler reads again, finds the resource gone, and reports the delete done, not rejected.
+// Test_DataShare_RetryAfterLostResponse sends each call through the real SDK after AWS accepted it and the response
+// was lost. The handler sends an authorize or associate once (see dataShareOnce), so the create fails with an unknown
+// outcome and keeps its identifier. The SDK retries a deauthorize or disassociate, which AWS answers with
+// InvalidDataShareFault (observed in a run against real AWS), so the handler reads again, finds the resource gone, and
+// reports the delete done, not rejected.
 func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 	reset := dataShareRetryResponse{reset: true}
-	ok := func(op string, associations string) dataShareRetryResponse {
-		return dataShareRetryResponse{status: http.StatusOK, body: dataShareXML(op, false, associations)}
-	}
 	described := func(op string, associations string) dataShareRetryResponse {
 		return dataShareRetryResponse{status: http.StatusOK, body: dataShareXML(op, true, associations)}
 	}
@@ -149,12 +149,9 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 		call      func(api *redshift.Client) error
 	}{
 		{
-			name: "authorize",
-			op:   "AuthorizeDataShare",
-			responses: map[string][]dataShareRetryResponse{
-				"AuthorizeDataShare": {reset, ok("AuthorizeDataShare", authorized)},
-				"DescribeDataShares": {described("DescribeDataShares", authorized)},
-			},
+			name:      "authorize",
+			op:        "AuthorizeDataShare",
+			responses: map[string][]dataShareRetryResponse{"AuthorizeDataShare": {reset}},
 			call: func(api *redshift.Client) error {
 				_, err := NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
 					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer}})
@@ -177,8 +174,8 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 			name: "associate",
 			op:   "AssociateDataShareConsumer",
 			responses: map[string][]dataShareRetryResponse{
-				"DescribeDataSharesForConsumer": {described("DescribeDataSharesForConsumer", dataShareMember(dataShareRetryConsumer, "", "AVAILABLE")), described("DescribeDataSharesForConsumer", associated)},
-				"AssociateDataShareConsumer":    {reset, ok("AssociateDataShareConsumer", associated)},
+				"DescribeDataSharesForConsumer": {described("DescribeDataSharesForConsumer", dataShareMember(dataShareRetryConsumer, "", "AVAILABLE"))},
+				"AssociateDataShareConsumer":    {reset},
 			},
 			call: func(api *redshift.Client) error {
 				_, err := NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
@@ -203,14 +200,106 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api, stub := newDataShareRetryAPI(tt.responses)
 			err := tt.call(api)
+			if !strings.HasPrefix(tt.op, "De") && !strings.HasPrefix(tt.op, "Dis") {
+				require.Equal(t, 1, stub.calls[tt.op], "the handler sends the call once")
+				require.Equal(t, native.OutcomeUnknown, dataShareOutcome(err), "AWS may have applied the call: %v", err)
+				return
+			}
 			require.Equal(t, 2, stub.calls[tt.op], "the SDK sends the call again after the lost response")
-			if strings.HasPrefix(tt.op, "De") || strings.HasPrefix(tt.op, "Dis") {
+			{
 				require.ErrorIs(t, err, native.ErrNotFound, "a repeat AWS answers with InvalidDataShareFault is a finished delete")
 				var failure *native.Failure
 				require.False(t, errors.As(err, &failure), "a delete AWS applied is never reported as rejected")
-				return
 			}
-			require.NoError(t, err, "AWS answers a repeat with the same resource")
+		})
+	}
+}
+
+// dataShareOutcome is the outcome UCP's engine gives a start call's error, as outcomeOf in awsproxy does.
+func dataShareOutcome(err error) native.Outcome {
+	var failure *native.Failure
+	if errors.As(err, &failure) {
+		return failure.Outcome
+	}
+	if ucp_aws.IsClientFault(err) {
+		return native.OutcomeRejected
+	}
+	return native.OutcomeUnknown
+}
+
+// Test_DataShare_CreateLostThenThrottled sends a create, or an update, through the real SDK when AWS applied the first attempt but
+// its response was lost as a 500, and every attempt after it gets 400 Throttling. A retry would end with the
+// throttling error, which UCP takes as a create AWS rejected and drops the record of a create AWS applied. The
+// handler sends the create once, so the outcome stays unknown.
+func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
+	lost := dataShareRetryResponse{status: http.StatusInternalServerError, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Receiver</Type><Code>InternalFailure</Code><Message>internal error</Message></Error><RequestId>1</RequestId></ErrorResponse>`}
+	throttled := dataShareRetryResponse{status: http.StatusBadRequest, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded</Message></Error><RequestId>2</RequestId></ErrorResponse>`}
+	available := dataShareRetryResponse{status: http.StatusOK, body: dataShareXML("DescribeDataSharesForConsumer", true, dataShareMember(dataShareRetryConsumer, "", "AVAILABLE"))}
+
+	for _, tt := range []struct {
+		name      string
+		op        string
+		responses map[string][]dataShareRetryResponse
+		create    func(api *redshift.Client) (string, error)
+	}{
+		{
+			name:      "authorize",
+			op:        "AuthorizeDataShare",
+			responses: map[string][]dataShareRetryResponse{"AuthorizeDataShare": {lost, throttled, throttled}},
+			create: func(api *redshift.Client) (string, error) {
+				return NewDataShareAuthorization(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer}})
+			},
+		},
+		{
+			name: "update an authorization",
+			op:   "AuthorizeDataShare",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataShares": {{status: http.StatusOK, body: dataShareXML("DescribeDataShares", true, dataShareMember(dataShareRetryConsumer, "", "AUTHORIZED"))}},
+				"AuthorizeDataShare": {lost, throttled, throttled},
+			},
+			create: func(api *redshift.Client) (string, error) {
+				return "-", NewDataShareAuthorization(api).Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName,
+					Identifier: dataShareRetryArn + "|" + dataShareRetryConsumer,
+					Desired:    map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerIdentifier": dataShareRetryConsumer, "AllowWrites": true},
+					Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}}})
+			},
+		},
+		{
+			name: "update an association",
+			op:   "AssociateDataShareConsumer",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataSharesForConsumer": {{status: http.StatusOK, body: dataShareXML("DescribeDataSharesForConsumer", true,
+					dataShareMember(dataShareRetryConsumer, "", "AVAILABLE")+dataShareMember(dataShareRetryNs, "us-west-2", "ACTIVE"))}},
+				"AssociateDataShareConsumer": {lost, throttled, throttled},
+			},
+			create: func(api *redshift.Client) (string, error) {
+				return "-", NewDataShareConsumerAssociation(api).Update(t.Context(), native.UpdateRequest{Region: dataShareRegionName,
+					Identifier: dataShareRetryArn + "|" + dataShareRetryNs,
+					Desired:    map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerArn": dataShareRetryNs, "AllowWrites": true},
+					Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/AllowWrites", Value: true}}})
+			},
+		},
+		{
+			name: "associate",
+			op:   "AssociateDataShareConsumer",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataSharesForConsumer": {available},
+				"AssociateDataShareConsumer":    {lost, throttled, throttled},
+			},
+			create: func(api *redshift.Client) (string, error) {
+				return NewDataShareConsumerAssociation(api).Create(t.Context(), native.CreateRequest{Region: dataShareRegionName,
+					Properties: map[string]any{"DataShareArn": dataShareRetryArn, "ConsumerArn": dataShareRetryNs}})
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api, stub := newDataShareRetryAPI(tt.responses)
+			identifier, err := tt.create(api)
+			require.Error(t, err)
+			require.Equal(t, native.OutcomeUnknown, dataShareOutcome(err), "AWS may have applied the create: %v", err)
+			require.NotEmpty(t, identifier, "UCP keeps the identifier of a create AWS may have applied")
+			require.Equal(t, 1, stub.calls[tt.op], "the SDK sends the create once")
 		})
 	}
 }
