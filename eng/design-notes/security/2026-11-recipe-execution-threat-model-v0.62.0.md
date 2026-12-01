@@ -147,7 +147,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Mitigation:** Restrict registration, approve publishers/revisions, pin artifacts where supported, and constrain IAM/network access.
 
-**Status:** The engine resolves registered artifacts. This review did not assess signature verification or immutable reference support for every source kind. Publisher approval remains an operator policy.
+**Status:** The engine resolves registered artifacts. Bicep OCI recipe paths accept digest references (`repo@sha256:...`, or tag plus digest; covered by the [Bicep driver tests][bicep-test]), so operators can pin a Bicep recipe to immutable content. Pinning is an operator choice: Radius does not require a digest, and the reviewed source does not verify publisher signatures. Publisher approval remains an operator policy.
 
 ### RECIPE-02: Valid parameters misuse shared infrastructure authority
 
@@ -235,7 +235,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ## Open Questions
 
-- Which artifact kinds can operators require to be immutable or signature-verified?
+- Should Radius offer an option to require digest-pinned recipe references or verify publisher signatures?
 - What execution isolation is required for mutually untrusted publishers or build sources?
 - Which state backends and retention/locking policies are supported by each production environment?
 
@@ -252,7 +252,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 Recipe risks previously embedded in Applications RP are collected here. Security review is pending. No recipe, Terraform provider, build step or cloud operation was run during this review.
 
-The cited source defines process execution, inherited environment, target selection, image-hook restrictions and sidecar mounts. Source-kind verification, build-session exposure and live access policies remain review gaps, not confirmed flaws.
+The cited source defines process execution, inherited environment, target selection, image-hook restrictions and sidecar mounts. Publisher-signature verification, build-session exposure and live access policies remain review gaps, not confirmed flaws.
 
 ## References
 
@@ -267,4 +267,5 @@ The cited source defines process execution, inherited environment, target select
 [loader]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/configloader/security_secrets.go
 [imagehook]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/driver/bicep/containerimages.go
 [deployment]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/dynamic-rp/deployment.yaml
+[bicep-test]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/driver/bicep/bicep_test.go#L1497-L1502
 [values]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/values.yaml
