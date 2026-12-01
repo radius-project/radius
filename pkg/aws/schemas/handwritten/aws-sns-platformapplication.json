@@ -17,11 +17,11 @@
     },
     "PlatformCredential": {
       "type": "string",
-      "description": "The credential from the push notification service, such as the private key of an APNs certificate, the signing key of an APNs token, or the Firebase Cloud Messaging service account key in JSON. A secret: AWS never returns it."
+      "description": "The credential from the push notification service, such as the private key of an APNs certificate, the signing key of an APNs token, or the Firebase Cloud Messaging service account key in JSON. A secret: AWS never returns it. It can't be empty, and AWS keeps it until the application is deleted."
     },
     "PlatformPrincipal": {
       "type": "string",
-      "description": "The principal from the push notification service, such as the APNs SSL certificate, or the APNs signing key ID. Firebase Cloud Messaging has none. AWS never returns it."
+      "description": "The principal from the push notification service, such as the APNs SSL certificate, or the APNs signing key ID. Firebase Cloud Messaging has none. AWS never returns it. It can't be empty, except on GCM, and AWS keeps it until the application is deleted."
     },
     "ApplePlatformTeamID": {
       "type": "string",

@@ -46,6 +46,12 @@ const (
 	// sampleRateAttribute is the one setting AWS can't clear: it takes only an integer from 0 to 100.
 	sampleRateAttribute = "SuccessFeedbackSampleRate"
 
+	// credentialAttribute and principalAttribute are the secrets. Every platform needs a credential, and every
+	// platform but noPrincipalPlatform a principal.
+	credentialAttribute = "PlatformCredential"
+	principalAttribute  = "PlatformPrincipal"
+	noPrincipalPlatform = "GCM"
+
 	// notFoundCode is the error Amazon SNS returns for a platform application it doesn't have.
 	notFoundCode = "NotFound"
 
@@ -62,7 +68,7 @@ var (
 	// credentialAttributes are the push credentials and the values AWS checks them with. AWS takes a change to any of
 	// them only with the others the platform needs, so an update sends them all. PlatformPrincipal and
 	// PlatformCredential are secrets, which AWS never returns.
-	credentialAttributes = []string{"PlatformPrincipal", "PlatformCredential", "ApplePlatformTeamID", "ApplePlatformBundleID"}
+	credentialAttributes = []string{principalAttribute, credentialAttribute, "ApplePlatformTeamID", "ApplePlatformBundleID"}
 
 	// settingAttributes are the other attributes a template sets. AWS clears each one sent as "", except
 	// SuccessFeedbackSampleRate.
@@ -220,7 +226,8 @@ func attributes(properties map[string]any, names ...string) map[string]string {
 }
 
 // Identifier returns the identifier the properties give, their Platform and Name joined with "|", or "" when they
-// don't give both. A platform or name AWS can't take is a client failure.
+// don't give both. A platform or name AWS can't take is a client failure, and so is an empty secret AWS can't take,
+// which UCP calls Identifier to reject before any call.
 func (h *PlatformApplication) Identifier(properties map[string]any) (string, error) {
 	platform, name := awsapi.String(properties, platformProperty), awsapi.String(properties, nameProperty)
 	if platform == "" || name == "" {
@@ -230,7 +237,24 @@ func (h *PlatformApplication) Identifier(properties map[string]any) (string, err
 	if _, _, err := parseIdentifier(identifier); err != nil {
 		return "", err
 	}
+	if err := checkSecrets(platform, properties); err != nil {
+		return "", err
+	}
 	return identifier, nil
+}
+
+// checkSecrets rejects a template that sets a secret to "": the credential on any platform, and the principal on
+// any platform but GCM, which has none. AWS answers an empty one with "cannot be empty", and keeps the credentials
+// until the application is deleted, so there is no way to clear them. UCP never reads a secret, so without this check
+// an update to "" would read as no change.
+func checkSecrets(platform string, properties map[string]any) error {
+	for _, secret := range []string{credentialAttribute, principalAttribute} {
+		value, set := properties[secret]
+		if set && value == "" && (secret == credentialAttribute || platform != noPrincipalPlatform) {
+			return rejected("%s can't be empty: AWS keeps an application's credentials until it is deleted. Set it, or leave it out to keep what AWS has.", secret)
+		}
+	}
+	return nil
 }
 
 // Read returns the application with the identifier, or ErrNotFound.
@@ -273,8 +297,16 @@ func (h *PlatformApplication) Create(ctx context.Context, request native.CreateR
 // any call. AWS takes a change to the credentials only with every credential the platform needs, so a change to any of
 // them sends all the template sets, including the secrets whose fingerprints show they are unchanged. An attribute the
 // template sets to "" that AWS doesn't have is no change: Read leaves out an empty attribute, so every deploy of such a
-// template has it in its patch.
+// template has it in its patch. The only secret that can be "" here is a GCM application's principal, which GCM
+// doesn't have, because checkSecrets rejects the others.
 func (h *PlatformApplication) Update(ctx context.Context, request native.UpdateRequest) error {
+	platform, _, err := parseIdentifier(request.Identifier)
+	if err != nil {
+		return err
+	}
+	if err := checkSecrets(platform, request.Desired); err != nil {
+		return err
+	}
 	changed := slices.DeleteFunc(awsapi.Changed(request), func(attribute string) bool {
 		return awsapi.String(request.Desired, attribute) == "" && awsapi.String(request.Current, attribute) == ""
 	})
@@ -314,7 +346,7 @@ func (h *PlatformApplication) Update(ctx context.Context, request native.UpdateR
 // because AWS's message can repeat a value it was sent, and UCP shows and logs the message. A not found error stays
 // ErrNotFound, and a failure AWS answered with a 4xx status, or as a client fault, applied none of the call.
 func withoutSecrets(err error, sent map[string]string) error {
-	message := redact(err.Error(), sent["PlatformCredential"], sent["PlatformPrincipal"])
+	message := redact(err.Error(), sent[credentialAttribute], sent[principalAttribute])
 	if awsapi.HasCode(err, notFoundCode) {
 		return fmt.Errorf("%w: %s", native.ErrNotFound, message)
 	}

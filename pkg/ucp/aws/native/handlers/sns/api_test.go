@@ -106,6 +106,14 @@ func invalidAttributeRules(call func(ctx context.Context, store *awsfake.CloudCo
 			Code: invalidParameterCode,
 		},
 		{
+			Rule: "PlatformCredential can't be empty, as AWS answered in live calls",
+			Doc:  doc("SetPlatformApplicationAttributes"),
+			Break: func(ctx context.Context, store *awsfake.CloudControl) error {
+				return call(ctx, store, tokenAttributes(func(a map[string]string) { a[credentialAttribute] = "" }))
+			},
+			Code: invalidParameterCode,
+		},
+		{
 			Rule: "an event attribute is the ARN of a topic",
 			Doc:  doc("SetPlatformApplicationAttributes"),
 			Break: func(ctx context.Context, store *awsfake.CloudControl) error {

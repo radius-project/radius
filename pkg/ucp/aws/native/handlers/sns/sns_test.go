@@ -105,8 +105,17 @@ func Test_Suite_PlatformApplication(t *testing.T) {
 			platform, name, _ := strings.Cut(identifier, "|")
 			return map[string]any{"Platform": platform, "Name": name}
 		},
-		// A name the identifier can't hold, such as one with "/", would name another ARN.
-		Invalid:      []map[string]any{application(func(p map[string]any) { p["Name"] = "a/b" })},
+		// A name the identifier can't hold, such as one with "/", would name another ARN. AWS can't take an empty
+		// credential, and UCP never reads one, so an update to an empty credential would read as unchanged.
+		Invalid: []map[string]any{
+			application(func(p map[string]any) { p["Name"] = "a/b" }),
+			application(func(p map[string]any) { p["PlatformCredential"] = "" }),
+			application(func(p map[string]any) { p["PlatformPrincipal"] = "" }),
+		},
+		InvalidUpdate: []map[string]any{
+			application(func(p map[string]any) { p["PlatformCredential"] = "" }),
+			application(func(p map[string]any) { p["PlatformPrincipal"] = "" }),
+		},
 		SameResource: []map[string]any{application(func(p map[string]any) { p["EventEndpointCreated"] = otherTopic })},
 		API:          platformApplicationAPI,
 	})
@@ -330,6 +339,40 @@ func Test_PlatformApplication_Update(t *testing.T) {
 		require.NotContains(t, props, "EventEndpointCreated")
 	})
 
+	t.Run("an empty credential is rejected before any call", func(t *testing.T) {
+		for _, secret := range secretAttributes {
+			h, api, current := setup(t)
+			err := h.Update(ctx, update(t, current, withRate(func(p map[string]any) { p[secret] = "" }), true))
+			requireRejected(t, err, secret)
+			require.Empty(t, api.calls)
+		}
+	})
+
+	t.Run("a credential the template leaves out stays as AWS has it", func(t *testing.T) {
+		for _, secret := range secretAttributes {
+			h, api, current := setup(t)
+			// The other secret's fingerprint is unchanged, and UCP never reads a secret, so the patch is empty.
+			require.NoError(t, h.Update(ctx, update(t, current, withRate(func(p map[string]any) { delete(p, secret) }), false)))
+			require.Empty(t, api.calls)
+		}
+	})
+
+	t.Run("an empty principal of a GCM application, which has none, is no change", func(t *testing.T) {
+		h, api := newHandler(awsfake.NewCloudControl())
+		gcm := map[string]any{"Platform": "GCM", "Name": testName, "PlatformCredential": "key"}
+		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: gcm})
+		require.NoError(t, err)
+		current, err := h.Read(ctx, region, "GCM|"+testName)
+		require.NoError(t, err)
+		api.calls = nil
+		gcm["PlatformPrincipal"] = ""
+		request := update(t, current, gcm, false)
+		request.Identifier = "GCM|" + testName
+		request.Patch = jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/PlatformPrincipal", Value: ""}}
+		require.NoError(t, h.Update(ctx, request))
+		require.Empty(t, api.calls)
+	})
+
 	t.Run("an update of a missing application is not found", func(t *testing.T) {
 		h, api, current := setup(t)
 		api.store.Remove(platformApplicationType, testIdentifier)
@@ -515,6 +558,29 @@ func Test_PlatformApplication_InvalidIdentifier(t *testing.T) {
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: application(func(p map[string]any) { delete(p, "Name") })})
 	requireRejected(t, err, "Platform and Name")
 	requireRejected(t, h.Delete(t.Context(), region, testName), "Platform and Name")
+	require.Empty(t, api.calls)
+}
+
+func Test_PlatformApplication_EmptyCredentials(t *testing.T) {
+	h, api := newHandler(awsfake.NewCloudControl())
+	for _, platform := range platforms {
+		template := func(credential string, principal string) map[string]any {
+			return map[string]any{"Platform": platform, "Name": testName, "PlatformCredential": credential, "PlatformPrincipal": principal}
+		}
+		_, err := h.Identifier(template("", "principal"))
+		requireRejected(t, err, "PlatformCredential")
+		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template("", "principal")})
+		requireRejected(t, err, "PlatformCredential")
+
+		_, err = h.Identifier(template("key", ""))
+		if platform == "GCM" {
+			require.NoError(t, err, "GCM has no principal")
+			continue
+		}
+		requireRejected(t, err, "PlatformPrincipal")
+		_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: template("key", "")})
+		requireRejected(t, err, "PlatformPrincipal")
+	}
 	require.Empty(t, api.calls)
 }
 

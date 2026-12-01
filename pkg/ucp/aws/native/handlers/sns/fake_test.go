@@ -194,6 +194,9 @@ func checkAttributes(attributes map[string]string) error {
 			return invalid("Attributes Reason: Invalid Topic ARN: %s for event attribute: %s", value, key)
 		case key == "Enabled" && value != "true" && value != "false":
 			return invalid("Attributes Reason: Invalid value for attribute: Enabled")
+		case key == credentialAttribute && value == "":
+			// AWS's answer in live calls, on APNs and GCM, to a create or an update.
+			return invalid("Attributes Reason: Invalid value for attribute: PlatformCredential: cannot be empty")
 		}
 	}
 	return nil

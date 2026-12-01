@@ -176,6 +176,11 @@ type Suite struct {
 	// range AWS takes. Each deploy gets 400 and leaves no record.
 	Invalid []map[string]any
 
+	// InvalidUpdate are templates the handler rejects as a client failure when they update the resource Properties
+	// gives, such as an empty write-only value AWS can't take, which UCP never reads and so can't compare. Each
+	// deploy after a deploy of Properties gets 400 and leaves AWS and the record as they were.
+	InvalidUpdate []map[string]any
+
 	// SameResource are other templates for the resource Properties gives, such as one that sets a value AWS defaults
 	// to, like the current account. Two aliases must not both own the resource, whichever deploys first.
 	SameResource []map[string]any
@@ -258,6 +263,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("removed property", func(t *testing.T) { s.removedProperty(t) })
 	t.Run("removed field of an array item", func(t *testing.T) { s.removedItemField(t) })
 	t.Run("template the handler rejects", func(t *testing.T) { s.invalid(t) })
+	t.Run("update the handler rejects", func(t *testing.T) { s.invalidUpdate(t) })
 	t.Run("another template for a resource another alias holds", func(t *testing.T) { s.sameResource(t, false) })
 	t.Run("a template for a resource another alias holds in another form", func(t *testing.T) { s.sameResource(t, true) })
 	t.Run("a take-over by a name for a resource another alias holds", s.sameResourceNames)
@@ -1215,6 +1221,24 @@ func (s Suite) invalid(t *testing.T) {
 	}
 }
 
+// invalidUpdate deploys Properties, then each of InvalidUpdate, which gets 400, changes nothing in AWS, and leaves the
+// record as it was.
+func (s Suite) invalidUpdate(t *testing.T) {
+	if len(s.InvalidUpdate) == 0 {
+		t.Skip("the type has no update the handler rejects before calling AWS")
+	}
+	for _, properties := range s.InvalidUpdate {
+		h := s.newHarness(t)
+		h.deploy(s.Properties)
+		before, applied := h.stored(), h.record().Properties.LastApplied
+		resp := h.put(properties)
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, before, h.stored(), "AWS has the deployed values")
+		require.Equal(t, applied, h.record().Properties.LastApplied)
+		require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+	}
+}
+
 // sameResource deploys Properties under one alias and each of SameResource under another, or the other way around
 // when reversed. Both templates give the same resource, so the second deploy gets 409 and changes nothing, and
 // deleting the first alias deletes the resource.
@@ -1507,6 +1531,7 @@ func (s Suite) otherForm(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.status, resp.raw)
 	require.Equal(t, []string{"Read"}, h.handler.reset(), "a value in another form is not a change")
 }
+
 
 // otherProduct puts a resource of another product under the identifier: first before any deploy, then in place of
 // the deployed resource. A PUT, GET, or `existing` fails with 409 naming the identifier, and nothing changes in AWS or
