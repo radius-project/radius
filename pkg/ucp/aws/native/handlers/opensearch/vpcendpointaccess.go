@@ -172,10 +172,19 @@ func sameKind(reported types.PrincipalType, kind types.PrincipalType) bool {
 	return strings.EqualFold(fold.Replace(string(reported)), fold.Replace(string(kind)))
 }
 
+// otherKind reports whether AWS's PrincipalType names the kind that isn't kind. AWS marks PrincipalType optional, and
+// a principal's value already tells an account from a service, so a missing or unknown type doesn't rule it out.
+func otherKind(reported types.PrincipalType, kind types.PrincipalType) bool {
+	if kind == types.PrincipalTypeAwsAccount {
+		return sameKind(reported, types.PrincipalTypeAwsService)
+	}
+	return sameKind(reported, types.PrincipalTypeAwsAccount)
+}
+
 // matches reports whether AWS's principal p is the one id names. AWS's docs call Principal an IAM principal, so an
 // account may come back as its ID or as its root ARN.
 func (id accessID) matches(p types.AuthorizedPrincipal) bool {
-	if !sameKind(p.PrincipalType, id.kind) {
+	if otherKind(p.PrincipalType, id.kind) {
 		return false
 	}
 	principal := aws.ToString(p.Principal)
@@ -187,22 +196,31 @@ func (id accessID) matches(p types.AuthorizedPrincipal) bool {
 }
 
 // find returns the domain's authorization of the principal, or ErrNotFound when the domain doesn't exist or doesn't
-// list it.
+// list it. An authorization listed with no Principal, which AWS marks optional, may be this one, so when no other
+// entry matches, find returns an error rather than ErrNotFound: a DELETE then keeps the record instead of removing
+// only it.
 func (h *VpcEndpointAccess) find(ctx context.Context, region string, id accessID) (*types.AuthorizedPrincipal, error) {
 	input := &opensearch.ListVpcEndpointAccessInput{DomainName: aws.String(id.domain)}
+	unnamed := false
 	for {
 		page, err := h.api.ListVpcEndpointAccess(ctx, input, inRegion(region))
 		if err != nil {
 			return nil, awsapi.NotFound(err, "ResourceNotFoundException")
 		}
 		for i := range page.AuthorizedPrincipalList {
-			if id.matches(page.AuthorizedPrincipalList[i]) {
+			if aws.ToString(page.AuthorizedPrincipalList[i].Principal) == "" {
+				unnamed = true
+			} else if id.matches(page.AuthorizedPrincipalList[i]) {
 				return &page.AuthorizedPrincipalList[i], nil
 			}
 		}
-		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) == "" {
-			return nil, native.ErrNotFound
+		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) != "" {
+			continue
 		}
+		if unnamed {
+			return nil, fmt.Errorf("AWS listed an authorization of the domain %q with no Principal, so UCP can't tell whether %s is authorized", id.domain, id.principal)
+		}
+		return nil, native.ErrNotFound
 	}
 }
 

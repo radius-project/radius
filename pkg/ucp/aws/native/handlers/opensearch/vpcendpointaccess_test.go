@@ -301,6 +301,45 @@ func Test_VpcEndpointAccess_PrincipalTypes(t *testing.T) {
 	require.NoError(t, h.Delete(t.Context(), region, id))
 }
 
+// Test_VpcEndpointAccess_IncompleteListing checks the optional fields of AWS's list. A principal without
+// PrincipalType still matches by its value, which tells an account from a service. An authorization with no Principal
+// may be the one a read looks for, so a read that doesn't find it elsewhere fails instead of reporting it gone, which
+// would let a DELETE after a lost create remove only the record.
+func Test_VpcEndpointAccess_IncompleteListing(t *testing.T) {
+	account := accessID{domain: "logs", principal: otherAccount, kind: types.PrincipalTypeAwsAccount}
+	svc := accessID{domain: "logs", principal: service, kind: types.PrincipalTypeAwsService}
+	for _, reported := range []types.PrincipalType{"", "IAM"} {
+		require.True(t, account.matches(types.AuthorizedPrincipal{Principal: aws.String(otherAccount), PrincipalType: reported}), reported)
+		require.True(t, account.matches(types.AuthorizedPrincipal{Principal: aws.String("arn:aws:iam::" + otherAccount + ":root"), PrincipalType: reported}), reported)
+		require.True(t, svc.matches(types.AuthorizedPrincipal{Principal: aws.String(service), PrincipalType: reported}), reported)
+		require.False(t, svc.matches(types.AuthorizedPrincipal{Principal: aws.String(otherAccount), PrincipalType: reported}), reported)
+	}
+
+	h, api := newAccessHandler()
+	api.omitType = true
+	properties := map[string]any{"DomainName": "logs", "Account": otherAccount}
+	id := createAccess(t, h, properties)
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	require.NoError(t, err)
+	require.Equal(t, 1, api.calls["AuthorizeVpcEndpointAccess"], "the listed principal is found without PrincipalType")
+
+	api.unnamed = true
+	_, err = h.Read(t.Context(), region, id)
+	require.NoError(t, err, "the principal is listed, so the unnamed entry isn't it")
+	api.unnamed = false
+	require.NoError(t, h.Delete(t.Context(), region, id))
+	wait(t, h, id, native.OperationDelete)
+
+	api.unnamed = true
+	_, err = h.Progress(t.Context(), region, id, native.OperationDelete)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, native.ErrNotFound, "the unnamed entry may still be the authorization")
+	require.ErrorContains(t, err, "no Principal")
+	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, native.ErrNotFound)
+}
+
 // Test_VpcEndpointAccess_CreateUnknown checks that an authorization AWS may have applied returns its identifier with
 // the error, so UCP keeps the record and a failed recording still deletes it, and that one AWS rejected returns none.
 func Test_VpcEndpointAccess_CreateUnknown(t *testing.T) {

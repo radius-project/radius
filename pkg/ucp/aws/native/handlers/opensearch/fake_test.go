@@ -158,6 +158,11 @@ type fakeAPI struct {
 	// rootARN makes ListVpcEndpointAccess return an account principal as its root ARN instead of its ID.
 	rootARN bool
 
+	// omitType makes ListVpcEndpointAccess leave out PrincipalType, and unnamed makes it also list an authorization
+	// with no Principal. AWS marks both fields optional.
+	omitType bool
+	unnamed  bool
+
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
 
@@ -685,6 +690,9 @@ func (f *fakeAPI) authorizedPrincipal(id string) *types.AuthorizedPrincipal {
 			out.PrincipalType = "AWS Service"
 		}
 	}
+	if f.omitType {
+		out.PrincipalType = ""
+	}
 	if o, ok := p["ServiceOptions"].(map[string]any); ok {
 		out.ServiceOptions = &types.ServiceOptions{SupportedRegions: []string{}}
 		regions, _ := o["SupportedRegions"].([]any)
@@ -737,6 +745,9 @@ func (f *fakeAPI) ListVpcEndpointAccess(ctx context.Context, in *opensearch.List
 	}
 	f.tick()
 	list := []types.AuthorizedPrincipal{}
+	if f.unnamed {
+		list = append(list, types.AuthorizedPrincipal{PrincipalType: "AWS Account"})
+	}
 	for _, id := range f.principals(name) {
 		list = append(list, *f.authorizedPrincipal(id))
 	}
