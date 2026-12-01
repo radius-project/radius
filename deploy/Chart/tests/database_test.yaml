@@ -324,8 +324,8 @@ tests:
       - notExists:
           path: spec.template.metadata.annotations["checksum/database-url"]
 
-  - it: should derive the ucp rollout checksum from its connection URL
-    template: ucp/deployment.yaml
+  # Pins the checksums for the default external settings; the next tests change one setting each.
+  - it: should derive the rollout checksums from the connection URL
     set:
       database.enabled: true
       database.external.host: pg.example.com
@@ -334,6 +334,74 @@ tests:
       - equal:
           path: spec.template.metadata.annotations["checksum/database-url"]
           value: 067b1fbfa11cc818c852b476517b82305a80ec0626a8d11b0f3871cefbf13497
+        template: ucp/deployment.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 4e49eb137d77b4aec68056fb64beef8a46183fb0ab9f20315d0a589eec2e6c93
+        template: rp/deployment.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: da374cf7c8982e461e52874c5de7576584d711a979607dda15c62c0988e95afa
+        template: dynamic-rp/deployment.yaml
+
+  - it: should roll each resource provider when the host changes
+    set:
+      database.enabled: true
+      database.external.host: pg2.example.com
+      database.external.existingSecret: radius-db
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 067b1fbfa11cc818c852b476517b82305a80ec0626a8d11b0f3871cefbf13497
+        template: ucp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 4e49eb137d77b4aec68056fb64beef8a46183fb0ab9f20315d0a589eec2e6c93
+        template: rp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: da374cf7c8982e461e52874c5de7576584d711a979607dda15c62c0988e95afa
+        template: dynamic-rp/deployment.yaml
+
+  - it: should roll each resource provider when the port changes
+    set:
+      database.enabled: true
+      database.external.host: pg.example.com
+      database.external.existingSecret: radius-db
+      database.external.port: 6432
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 067b1fbfa11cc818c852b476517b82305a80ec0626a8d11b0f3871cefbf13497
+        template: ucp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 4e49eb137d77b4aec68056fb64beef8a46183fb0ab9f20315d0a589eec2e6c93
+        template: rp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: da374cf7c8982e461e52874c5de7576584d711a979607dda15c62c0988e95afa
+        template: dynamic-rp/deployment.yaml
+
+  - it: should roll each resource provider when sslmode changes
+    set:
+      database.enabled: true
+      database.external.host: pg.example.com
+      database.external.existingSecret: radius-db
+      database.external.sslmode: require
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 067b1fbfa11cc818c852b476517b82305a80ec0626a8d11b0f3871cefbf13497
+        template: ucp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: 4e49eb137d77b4aec68056fb64beef8a46183fb0ab9f20315d0a589eec2e6c93
+        template: rp/deployment.yaml
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/database-url"]
+          value: da374cf7c8982e461e52874c5de7576584d711a979607dda15c62c0988e95afa
+        template: dynamic-rp/deployment.yaml
 
   # Releases upgraded with --reuse-values from a chart without database.external have no such map.
   - it: should render when database.external is absent
