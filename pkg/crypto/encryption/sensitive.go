@@ -231,13 +231,6 @@ func (h *SensitiveDataHandler) getEncryptorForEncryption(ctx context.Context) (*
 	return NewEncryptorWithVersion(key, version)
 }
 
-// encryptFieldAtPath encrypts the value at the given field path in the data.
-func (h *SensitiveDataHandler) encryptFieldAtPath(data map[string]any, path string, associatedData []byte) error {
-	return h.encryptFieldAtPathWithResolver(data, path, associatedData, func() (*Encryptor, error) {
-		return h.encryptor, nil
-	})
-}
-
 func (h *SensitiveDataHandler) encryptFieldAtPathWithResolver(data map[string]any, path string, associatedData []byte, getEncryptor func() (*Encryptor, error)) error {
 	processor := func(value any) (any, error) {
 		if value == nil {
