@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,9 @@ type startFixture struct {
 	cc    *awsfake.CloudControl
 	fake  *nativefake.Handler
 	op    uuid.UUID
+
+	// handler, when set, is the handler the worker calls instead of fake.
+	handler native.Handler
 }
 
 func newStartFixture(t *testing.T, op string) *startFixture {
@@ -88,7 +92,11 @@ func newStartFixture(t *testing.T, op string) *startFixture {
 
 func (f *startFixture) clients() ucp_aws.Clients {
 	f.t.Helper()
-	registry, err := native.NewRegistry(schemas.Catalog{HandWritten: map[string]string{startType: `{"typeName": "AWS::Test::Native", "primaryIdentifier": ["/properties/Name"]}`}}, f.fake)
+	var handler native.Handler = f.fake
+	if f.handler != nil {
+		handler = f.handler
+	}
+	registry, err := native.NewRegistry(schemas.Catalog{HandWritten: map[string]string{startType: `{"typeName": "AWS::Test::Native", "primaryIdentifier": ["/properties/Name"]}`}}, handler)
 	require.NoError(f.t, err)
 	return ucp_aws.Clients{CloudControl: f.cc, Native: registry}
 }
@@ -295,6 +303,7 @@ func (b brokenDelete) Delete(ctx context.Context, id string, options ...database
 func Test_SendStart_Failures(t *testing.T) {
 	t.Run("no native handler while the call may be in flight", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
+		stepClock(t, records.StaleAfter)
 		f.store = records.NewStore(f.db)
 		rec, etag, err := f.store.Get(t.Context(), f.id)
 		require.NoError(t, err)
@@ -390,15 +399,17 @@ func Test_Run_WaitingStart(t *testing.T) {
 
 	t.Run("ReadyTimeout passes", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
-		f.fake.Opts.ReadyTimeout = time.Nanosecond
+		stepClock(t, time.Hour)
+		f.fake.Opts.ReadyTimeout = time.Minute
 		result := f.run(v1.OperationPut, f.db)
-		require.Equal(t, `UCP waited 1ns for AWS to take the create of the AWS resource "app-native", because the parent "parent-1" is busy. Nothing was sent to AWS. Deploy again.`, result.Error.Message)
+		require.Equal(t, `UCP waited 1m0s for AWS to take the create of the AWS resource "app-native", because the parent "parent-1" is busy. Nothing was sent to AWS. Deploy again.`, result.Error.Message)
 		requireNoResource(t, f.record())
 		require.Empty(t, f.fake.Calls())
 	})
 
 	t.Run("an update the worker may have sent before it stopped", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
+		stepClock(t, records.StaleAfter)
 		rec, etag, err := f.store.Get(t.Context(), f.id)
 		require.NoError(t, err)
 		rec.Properties.StartState = records.StartSending
@@ -537,6 +548,7 @@ func Test_SendStart_RecordRemovedDuringSave(t *testing.T) {
 func Test_SendStart_OverlappingDeliveries(t *testing.T) {
 	t.Run("a claim another delivery left behind", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
+		stepClock(t, records.StaleAfter)
 		db := newSaveFails(f.db, 0)
 		// The first read is the one before this delivery saves that it sends the call.
 		db.at, db.beforeRead = 1, func() {
@@ -576,8 +588,7 @@ func Test_SendStart_OverlappingDeliveries(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		rec, etag, err := f.store.Get(t.Context(), f.id)
 		require.NoError(t, err)
-		sent := records.Now().UTC()
-		rec.Properties.StartState, rec.Properties.StartSentAt = records.StartSending, &sent
+		rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "other-worker"
 		_, err = f.store.Save(t.Context(), rec, etag)
 		require.NoError(t, err)
 
@@ -602,8 +613,7 @@ func Test_SendStart_OverlappingDeliveries(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		rec, etag, err := f.store.Get(t.Context(), f.id)
 		require.NoError(t, err)
-		sent := records.Now().UTC()
-		rec.Properties.StartState, rec.Properties.StartSentAt = records.StartSending, &sent
+		rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "other-worker"
 		_, err = f.store.Save(t.Context(), rec, etag)
 		require.NoError(t, err)
 
@@ -626,8 +636,7 @@ func Test_SendStart_OverlappingDeliveries(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		rec, etag, err := f.store.Get(t.Context(), f.id)
 		require.NoError(t, err)
-		sent := records.Now().UTC()
-		rec.Properties.StartState, rec.Properties.StartSentAt = records.StartSending, &sent
+		rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "other-worker"
 		_, err = f.store.Save(t.Context(), rec, etag)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -642,7 +651,10 @@ func Test_SendStart_OverlappingDeliveries(t *testing.T) {
 // saves the failure and before it saves the operation's status. The redelivered operation reports the same failure.
 func Test_Run_FailedCreateRedelivered(t *testing.T) {
 	cases := map[string]func(f *startFixture){
-		"ReadyTimeout passes": func(f *startFixture) { f.fake.Opts.ReadyTimeout = time.Nanosecond },
+		"ReadyTimeout passes": func(f *startFixture) {
+			stepClock(f.t, time.Hour)
+			f.fake.Opts.ReadyTimeout = time.Minute
+		},
 		"AWS rejects it": func(f *startFixture) {
 			f.fake.Errors["Create"] = nativefake.ClientError("ValidationException", "bad size")
 		},
@@ -696,7 +708,8 @@ func Test_ClaimTaken_Error(t *testing.T) {
 // operation sends the call. The create may reach AWS, so the record keeps what finds it.
 func Test_SendStart_TimeoutWhileAnotherDeliverySends(t *testing.T) {
 	f := newStartFixture(t, records.OperationCreate)
-	f.fake.Opts.ReadyTimeout = time.Nanosecond
+	stepClock(t, time.Hour)
+	f.fake.Opts.ReadyTimeout = time.Minute
 	db := newSaveFails(f.db, 0)
 	// The second read is the one the timeout settles the record with.
 	db.at, db.beforeRead = 2, func() {
@@ -727,7 +740,8 @@ func Test_Run_FailedCreateAfterResourceGone(t *testing.T) {
 	rec.Properties.DeleteToken = "final-1"
 	_, err = f.store.Save(t.Context(), rec, etag)
 	require.NoError(t, err)
-	f.fake.Opts.ReadyTimeout = time.Nanosecond
+	stepClock(t, time.Hour)
+	f.fake.Opts.ReadyTimeout = time.Minute
 
 	result := f.run(v1.OperationPut, f.db)
 	require.NotNil(t, result.Error)
@@ -745,7 +759,8 @@ func Test_Run_FailedCreateAfterResourceGone(t *testing.T) {
 func Test_SendStart_TimeoutSaveErrors(t *testing.T) {
 	t.Run("a request replaced it", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
-		f.fake.Opts.ReadyTimeout = time.Nanosecond
+		stepClock(t, time.Hour)
+		f.fake.Opts.ReadyTimeout = time.Minute
 		db := newSaveFails(f.db, 0)
 		db.at, db.beforeRead = 2, func() {
 			rec, etag, err := f.store.Get(t.Context(), f.id)
@@ -761,7 +776,8 @@ func Test_SendStart_TimeoutSaveErrors(t *testing.T) {
 
 	t.Run("the record can't be saved", func(t *testing.T) {
 		f := newStartFixture(t, records.OperationUpdate)
-		f.fake.Opts.ReadyTimeout = time.Nanosecond
+		stepClock(t, time.Hour)
+		f.fake.Opts.ReadyTimeout = time.Minute
 		_, result, err := f.send(t.Context(), newSaveFails(f.db, 1), records.OperationUpdate)
 		require.NoError(t, err)
 		require.True(t, result.Requeue)
@@ -769,23 +785,36 @@ func Test_SendStart_TimeoutSaveErrors(t *testing.T) {
 	})
 }
 
-// Test_SendStart_ClaimAfterLostRace saves the record between this delivery's read and save, so the save loses the race
-// and is tried again, and the other delivery releases its claim in between. The retry claims the call and sends it.
-func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
+// Test_SendStart_WaitsWithoutSaving checks that a delivery that waits for another one's claim only reads the record,
+// so it doesn't race the sender's renewals.
+func Test_SendStart_WaitsWithoutSaving(t *testing.T) {
 	f := newStartFixture(t, records.OperationCreate)
 	rec, etag, err := f.store.Get(t.Context(), f.id)
 	require.NoError(t, err)
-	sent := records.Now().UTC()
-	rec.Properties.StartState, rec.Properties.StartSentAt = records.StartSending, &sent
+	rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "other-worker"
 	_, err = f.store.Save(t.Context(), rec, etag)
 	require.NoError(t, err)
 
-	released := &atomic.Bool{}
+	ctx, cancel := context.WithCancel(t.Context())
+	saves := &atomic.Int32{}
+	db := newSaveFails(racingSave{Client: f.db, before: func() { saves.Add(1) }}, 0)
+	db.at, db.beforeRead = 5, cancel
+	_, _, err = f.send(ctx, db, records.OperationCreate)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, saves.Load())
+}
+
+// Test_SendStart_ClaimAfterLostRace saves the record between this delivery's read and save, so the save that claims the
+// call loses the race and is tried again. The retry claims the call and sends it.
+func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
+	f := newStartFixture(t, records.OperationCreate)
+	raced := &atomic.Bool{}
 	db := racingSave{Client: f.db, before: func() {
-		if released.CompareAndSwap(false, true) {
+		if raced.CompareAndSwap(false, true) {
+			// Another delivery claims the call and puts it back, so the record this one claims from changed.
 			rec, etag, err := f.store.Get(t.Context(), f.id)
 			require.NoError(t, err)
-			rec.Properties.StartState, rec.Properties.StartSentAt = records.StartWaiting, nil
+			rec.Properties.StartReason = "busy again"
 			_, err = f.store.Save(t.Context(), rec, etag)
 			require.NoError(t, err)
 		}
@@ -794,5 +823,189 @@ func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, result.Error)
 	require.NotNil(t, got)
+	require.True(t, raced.Load())
 	require.Len(t, f.fake.Calls(), 1, "the retry claimed the call and sent it once")
+}
+
+// stepClock makes Now move step forward on each read, so a test passes the readiness deadline, or watches a claim stay
+// the same for records.StaleAfter, without waiting and whatever the system clock's resolution.
+func stepClock(t *testing.T, step time.Duration) {
+	t.Helper()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		at = at.Add(step)
+		return at
+	}
+	t.Cleanup(func() { Now = time.Now })
+}
+
+// heldCreate is a handler whose Create waits until the test releases it, or its context ends, before it calls the fake,
+// as an AWS SDK call that honors its context.
+type heldCreate struct {
+	*nativefake.Handler
+	entered chan struct{}
+	release chan struct{}
+}
+
+func holdCreate(f *startFixture) heldCreate {
+	h := heldCreate{Handler: f.fake, entered: make(chan struct{}), release: make(chan struct{})}
+	f.handler = h
+	return h
+}
+
+func (h heldCreate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	close(h.entered)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return h.Handler.Create(ctx, request)
+}
+
+// claimTiming sets how often a sender renews its claim and how long its lease lasts, until the test ends.
+func claimTiming(t *testing.T, renew time.Duration, lease time.Duration) {
+	oldRenew, oldLease := records.ClaimRenewInterval, records.ClaimLease
+	records.ClaimRenewInterval, records.ClaimLease = renew, lease
+	t.Cleanup(func() { records.ClaimRenewInterval, records.ClaimLease = oldRenew, oldLease })
+}
+
+// renewedPast is a data store whose first reads reads, before they read the record, wait until its claim has a
+// renewal count past the one the previous read saw, so each of those reads sees the claim change.
+type renewedPast struct {
+	database.Client
+	reads int32
+	done  *atomic.Int32
+	last  *atomic.Int64
+}
+
+func newRenewedPast(db database.Client, reads int32) renewedPast {
+	return renewedPast{Client: db, reads: reads, done: &atomic.Int32{}, last: &atomic.Int64{}}
+}
+
+func (d renewedPast) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
+	if d.done.Load() >= d.reads {
+		return d.Client.Get(ctx, id, options...)
+	}
+	for wait := time.Now().Add(10 * time.Second); time.Now().Before(wait); {
+		obj, err := d.Client.Get(ctx, id, options...)
+		if err != nil {
+			return nil, err
+		}
+		rec := &datamodel.AWSResource{}
+		if err := obj.As(rec); err != nil {
+			return nil, err
+		}
+		if renewal := int64(rec.Properties.StartRenewal); renewal > d.last.Load() {
+			d.last.Store(renewal)
+			d.done.Add(1)
+			return obj, nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil, errors.New("the sender didn't renew its claim")
+}
+
+// Test_SendStart_Lease checks that a worker that sends a call that waited keeps its claim while it is alive, so
+// another delivery never fails the operation, which would let a request remove the record while the call creates the
+// resource, and that a sender that can't keep its claim stops its call.
+func Test_SendStart_Lease(t *testing.T) {
+	t.Run("another delivery waits for a live sender however long it sends", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Millisecond, time.Hour)
+		held := holdCreate(f)
+		type sent struct {
+			rec    *datamodel.AWSResource
+			result ctrl.Result
+			err    error
+		}
+		first := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			first <- sent{rec, result, err}
+		}()
+		<-held.entered
+
+		// The other delivery's clock moves most of StaleAfter on each read, so it would take the sender for stopped
+		// after two reads that see the same claim.
+		stepClock(t, records.StaleAfter/2)
+		db := newRenewedPast(f.db, 5)
+		second := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(t.Context(), db, records.OperationCreate)
+			second <- sent{rec, result, err}
+		}()
+		require.Eventually(t, func() bool { return db.done.Load() == db.reads }, 10*time.Second, time.Millisecond)
+		require.Equal(t, records.StartSending, f.record().Properties.StartState, "the sender keeps its claim")
+		close(held.release)
+
+		for _, got := range []sent{<-first, <-second} {
+			require.NoError(t, got.err)
+			require.Nil(t, got.result.Error)
+			require.NotNil(t, got.rec, "%+v", got.result)
+		}
+		require.Len(t, f.fake.Calls(), 1, "only the sender creates the resource")
+		rec := f.record()
+		require.False(t, records.IsWaiting(rec))
+		require.Empty(t, rec.Properties.StartHolder)
+		require.NotNil(t, f.cc.Resource(startType, rec.Properties.AWSIdentifier), "the record keeps the resource the sender made")
+	})
+
+	t.Run("a sender whose lease ends stops its call", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Hour, 10*time.Millisecond)
+		holdCreate(f)
+		rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+		require.NoError(t, err)
+		require.Nil(t, rec)
+		require.Equal(t, `UCP stopped sending the create of the AWS resource "app-native", because it couldn't keep its claim on the call, so it can't tell whether AWS took it. Deploy again to continue.`, result.Error.Message)
+		require.Empty(t, f.fake.Calls(), "the call never reached AWS")
+		kept := f.record()
+		require.False(t, records.IsWaiting(kept))
+		require.Empty(t, kept.Properties.StartHolder)
+		require.NotEmpty(t, kept.Properties.ClientToken, "the next deploy looks for the create")
+	})
+
+	t.Run("a sender that can't save its renewals stops its call", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Millisecond, 50*time.Millisecond)
+		held := holdCreate(f)
+		// The first save claims the call, and the rest fail.
+		_, result, err := f.send(t.Context(), newSaveFails(f.db, 2), records.OperationCreate)
+		require.NoError(t, err)
+		require.True(t, result.Requeue, "it can't save the failure either, so the operation runs again")
+		select {
+		case <-held.entered:
+		default:
+			t.Fatal("the call started")
+		}
+		require.Empty(t, f.fake.Calls(), "the call never reached AWS")
+		require.Equal(t, records.StartSending, f.record().Properties.StartState, "another delivery ends the claim once it stops changing")
+	})
+
+	t.Run("a sender whose claim another worker took stops its call", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Millisecond, time.Hour)
+		held := holdCreate(f)
+		go func() {
+			<-held.entered
+			rec, etag, err := f.store.Get(t.Context(), f.id)
+			if err == nil {
+				rec.Properties.StartHolder = "other-worker"
+				_, err = f.store.Save(t.Context(), rec, etag)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
+		rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+		require.NoError(t, err)
+		require.Nil(t, rec)
+		require.Equal(t, v1.ProvisioningStateCanceled, result.ProvisioningState())
+		require.Empty(t, f.fake.Calls(), "the call never reached AWS")
+		require.Equal(t, "other-worker", f.record().Properties.StartHolder)
+	})
 }

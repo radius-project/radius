@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync"
 	"time"
 
 	"uuid"
@@ -46,62 +47,73 @@ import (
 //
 // Until the handler's ReadyTimeout passes, counted from when this worker started, it:
 //
-//  1. Saves that it sends the call (records.StartSending), checking the ETag, only while the record still shows the
-//     operation waiting. If the record no longer shows this operation, a new request replaced it, and the worker stops
-//     without calling AWS. If another delivery of the operation saved that it sends the call, this one can't tell
-//     whether AWS took it, so the operation fails with an unknown outcome, and the next request recovers it. Only the
-//     delivery that saved it sends the call and saves what came of it.
+//  1. Claims the call: it saves records.StartSending with its own holder ID, checking the ETag, only while the record
+//     still shows the operation waiting. If the record no longer shows this operation, a new request replaced it, and
+//     the worker stops without calling AWS. Only the worker that holds the claim sends the call and saves what came of
+//     it.
 //  2. Sends the call with the tokens the request saved: the client token and generated name, the update token and
-//     state, or the delete token.
+//     state, or the delete token. While it sends, it renews the claim every records.ClaimRenewInterval, and it stops
+//     the call once records.ClaimLease passes since the start of its last renewal that saved, or after
+//     records.MaxSend.
 //  3. When the handler reports NotReady again, saves that it waits (records.StartWaiting) and tries again later.
 //
 // Once AWS took the call, the record no longer waits. Any other error settles the record as a start call that failed
 // at the request does (records.StartFailed). When the timeout passes, nothing reached AWS, so the operation fails and
 // the record is settled as rejected. A first create AWS never had keeps a record that holds no resource, instead of
-// removing it, so a redelivered operation reports the same failure (see endWith).
+// removing it, so a redelivered operation reports the same failure (see endClaim).
 //
-// A worker that finds the call may have been in flight when an earlier run stopped can't tell whether AWS took it, so
-// the operation fails with an unknown outcome, and the next request continues as after any interrupted call: it finds
-// a create by the handler's Recovery, sends an update again with its token, and sends a delete again with its delete
-// token. The worker never sends that call itself, because a call AWS may have must never go back to waiting, where a
-// new request could replace it. A stop while waiting leaves the record waiting, and the redelivered operation waits
-// again.
+// A worker that finds the call claimed by another worker, such as another delivery of the operation, or one that
+// stopped, waits while the claim changes. Once it has seen the claim stay the same for records.StaleAfter, by its own
+// clock, the sender has stopped the call by its own lease, so the operation fails with an unknown outcome, and the
+// next request continues as after any interrupted call: it finds a create by the handler's Recovery, sends an update
+// again with its token, and sends a delete again with its delete token. The worker never sends that call itself,
+// because a call AWS may have must never go back to waiting, where a new request could replace it. A stop while
+// waiting leaves the record waiting, and the redelivered operation waits again.
 func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, op string) (*datamodel.AWSResource, ctrl.Result, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	typeName := resources_aws.ToAWSResourceType(id)
 	t := c.clients.Native.Lookup(typeName)
-	if t == nil {
-		message := fmt.Sprintf("A native handler started the operation on the AWS resource %q, but UCP has no native handler for %s. Deploy again.", id.Name(), typeName)
-		result, claimed := endWaiting(ctx, store, id, request, message)
-		if claimed != nil {
-			result = endStart(ctx, store, id, request, op, native.OutcomeUnknown, "", v1.ErrorDetails{Code: v1.CodeInternal, Message: message})
-		}
-		return nil, result, nil
-	}
-
 	region := id.FindScope(resources_aws.ScopeRegions)
-	timeout := t.Handler.Options().ReadyTimeout
-	deadline := now().Add(timeout)
+	holder := uuid.New().String()
+	var timeout time.Duration
+	if t != nil {
+		timeout = t.Handler.Options().ReadyTimeout
+	}
+	deadline := Now().Add(timeout)
 	interval := ucp_aws.MinPollInterval
+	var watched claimMark
+	var watchedSince time.Time
 	for {
 		var rec *datamodel.AWSResource
 		var claimed *claimTaken
 		var err error
-		if !now().Before(deadline) {
+		// The lease counts on this worker's own clock, so it holds while the process is stopped, and clock skew between
+		// workers doesn't move it.
+		var claimedAt time.Time
+		switch {
+		case t == nil:
+			message := fmt.Sprintf("A native handler started the operation on the AWS resource %q, but UCP has no native handler for %s. Deploy again.", id.Name(), typeName)
+			var result ctrl.Result
+			if result, claimed = endWaiting(ctx, store, id, request, v1.ErrorDetails{Code: v1.CodeInternal, Message: message}); claimed == nil {
+				return nil, result, nil
+			}
+		case !Now().Before(deadline):
 			reason := ""
 			if current, _, getErr := store.Get(ctx, id); getErr == nil && current != nil {
 				reason = current.Properties.StartReason
 			}
 			message := fmt.Sprintf("UCP waited %s for AWS to take the %s of the AWS resource %q, because %s. Nothing was sent to AWS. Deploy again.", timeout, strings.ToLower(op), id.Name(), reason)
+			// Nothing failed in UCP or AWS, so the operation fails as a conflict, as the request does when it doesn't wait.
 			var result ctrl.Result
-			if result, claimed = endWaiting(ctx, store, id, request, message); claimed == nil {
+			if result, claimed = endWaiting(ctx, store, id, request, v1.ErrorDetails{Code: v1.CodeConflict, Message: message}); claimed == nil {
 				return nil, result, nil
 			}
-		} else {
-			rec, err = saveStart(ctx, store, id, request.OperationID, records.StartWaiting, func(rec *datamodel.AWSResource) {
-				sent := records.Now().UTC()
+		default:
+			claimedAt = time.Now()
+			rec, err = saveStart(ctx, store, id, request.OperationID, claimMark{state: records.StartWaiting}, func(rec *datamodel.AWSResource) {
 				rec.Properties.StartState = records.StartSending
-				rec.Properties.StartSentAt = &sent
+				rec.Properties.StartHolder = holder
+				rec.Properties.StartRenewal = 0
 			})
 			errors.As(err, &claimed)
 		}
@@ -109,17 +121,29 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 		case claimed != nil && claimed.state == "":
 			// Another delivery of this operation sent the call, and AWS took it, so this one only waits for it.
 			return claimed.rec, ctrl.Result{}, nil
-		case claimed != nil && records.IsSendingNow(claimed.rec):
-			// Another delivery of this operation sends the call now. Releasing the operation would let a request
-			// remove the record while that call creates the resource, so this one waits until the claim ends.
+		case claimed != nil:
+			// Another worker holds the claim. Releasing the operation while that worker may still send the call would
+			// let a request remove the record while the call creates the resource, so this one waits until it has seen
+			// the claim stay the same for StaleAfter.
+			mark := markOf(claimed.rec)
+			if mark != watched {
+				watched, watchedSince = mark, Now()
+			}
+			if Now().Sub(watchedSince) >= records.StaleAfter {
+				message := fmt.Sprintf("UCP stopped while it sent the %s of the AWS resource %q, so it can't tell whether AWS took it. Deploy again to continue.", strings.ToLower(op), id.Name())
+				if t == nil {
+					message = fmt.Sprintf("A native handler started the operation on the AWS resource %q, but UCP has no native handler for %s. Deploy again.", id.Name(), typeName)
+				}
+				if result, changed := endClaim(ctx, store, id, request, op, mark, native.OutcomeUnknown, "", v1.ErrorDetails{Code: v1.CodeInternal, Message: message}); !changed {
+					return nil, result, nil
+				}
+				continue
+			}
 			if err := sleep(ctx, interval); err != nil {
 				return nil, ctrl.Result{}, fmt.Errorf("stopped waiting for another attempt to send the %s of the AWS resource %q: %w", strings.ToLower(op), id.Name(), err)
 			}
 			interval = min(interval*2, ucp_aws.MaxPollInterval)
 			continue
-		case claimed != nil:
-			message := fmt.Sprintf("UCP stopped while it sent the %s of the AWS resource %q, so it can't tell whether AWS took it. Deploy again to continue.", strings.ToLower(op), id.Name())
-			return nil, endStart(ctx, store, id, request, op, native.OutcomeUnknown, "", v1.ErrorDetails{Code: v1.CodeInternal, Message: message}), nil
 		case errors.Is(err, errSuperseded):
 			return nil, supersededOrFinished(ctx, store, id, request), nil
 		case err != nil:
@@ -127,36 +151,48 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 		}
 
 		logger.Info("Sending the first call of a native AWS operation", "alias", id.Name(), "operation", op)
-		created, err := send(ctx, t, region, rec, op)
+		mine := claimMark{state: records.StartSending, holder: holder}
+		created, claim, err := sendClaimed(ctx, store, id, request.OperationID, holder, claimedAt, func(ctx context.Context) (string, error) {
+			return send(ctx, t, region, rec, op)
+		})
 		var notReady *native.NotReady
 		switch {
+		case claim == claimLost:
+			// Another worker took the claim, so it settles the operation.
+			return nil, supersededOrFinished(ctx, store, id, request), nil
 		case err != nil && !errors.As(err, &notReady) && ctx.Err() != nil:
-			// The worker stopped, and the call may have reached AWS. The record still shows it in flight, so the
-			// redelivered operation reads it as an interrupted call once the claim is old.
+			// The worker stopped, and the call may have reached AWS. The record still shows the claim, so another
+			// delivery waits for it to stop changing, and then fails the operation with an unknown outcome.
 			return nil, ctrl.Result{}, fmt.Errorf("stopped sending the %s of the AWS resource %q: %w", strings.ToLower(op), id.Name(), ctx.Err())
+		case err != nil && !errors.As(err, &notReady) && claim == claimEnded:
+			message := fmt.Sprintf("UCP stopped sending the %s of the AWS resource %q, because it couldn't keep its claim on the call, so it can't tell whether AWS took it. Deploy again to continue.", strings.ToLower(op), id.Name())
+			result, _ := endClaim(ctx, store, id, request, op, mine, native.OutcomeUnknown, created, v1.ErrorDetails{Code: v1.CodeInternal, Message: message})
+			return nil, result, nil
 		case err == nil:
-			rec, err = saveStart(ctx, store, id, request.OperationID, records.StartSending, func(rec *datamodel.AWSResource) {
+			rec, err = saveStart(ctx, store, id, request.OperationID, mine, func(rec *datamodel.AWSResource) {
 				records.ClearStart(rec)
 				if created != "" {
 					rec.Properties.AWSIdentifier = created
 				}
 			})
-			if errors.Is(err, errSuperseded) {
+			if errors.As(err, &claimed) || errors.Is(err, errSuperseded) {
 				return nil, supersededOrFinished(ctx, store, id, request), nil
 			} else if err != nil {
-				// AWS took the call, and the record still shows it in flight, so the redelivered operation fails with
-				// an unknown outcome once the claim is old, and the next deploy finds the operation in AWS.
+				// AWS took the call, and the record still shows the claim, so another delivery fails the operation with
+				// an unknown outcome once the claim stops changing, and the next deploy finds the operation in AWS.
 				return nil, requeue(ctx, err), nil
 			}
 			return rec, ctrl.Result{}, nil
 		case errors.As(err, &notReady):
 			reason := notReady.Reason
-			_, err = saveStart(ctx, store, id, request.OperationID, records.StartSending, func(rec *datamodel.AWSResource) {
+			_, err = saveStart(ctx, store, id, request.OperationID, mine, func(rec *datamodel.AWSResource) {
+				// Keep what the call sends, such as an update's patch, for the next attempt.
 				rec.Properties.StartState = records.StartWaiting
 				rec.Properties.StartReason = reason
-				rec.Properties.StartSentAt = nil
+				rec.Properties.StartHolder = ""
+				rec.Properties.StartRenewal = 0
 			})
-			if errors.Is(err, errSuperseded) {
+			if errors.As(err, &claimed) || errors.Is(err, errSuperseded) {
 				return nil, supersededOrFinished(ctx, store, id, request), nil
 			} else if err != nil {
 				return nil, requeue(ctx, err), nil
@@ -170,7 +206,8 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			}
 			return nil, ctrl.Result{}, nil
 		default:
-			return nil, endStart(ctx, store, id, request, op, records.OutcomeOf(err), created, startError(err)), nil
+			result, _ := endClaim(ctx, store, id, request, op, mine, records.OutcomeOf(err), created, startError(err))
+			return nil, result, nil
 		}
 
 		if err := sleep(ctx, interval); err != nil {
@@ -178,6 +215,105 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 		}
 		interval = min(interval*2, ucp_aws.MaxPollInterval)
 	}
+}
+
+// claimEnd is how a worker's claim ended while it sent a call.
+type claimEnd int
+
+const (
+	// claimHeld means the worker held the claim until the call returned.
+	claimHeld claimEnd = iota
+	// claimLost means another worker took the claim, so the call was stopped.
+	claimLost
+	// claimEnded means the worker's lease ran out, or the call ran for records.MaxSend, so the call was stopped.
+	claimEnded
+)
+
+// sendClaimed runs call while this worker holds the claim holder, which it started to save at claimedAt. It renews
+// the claim every records.ClaimRenewInterval, and stops call, by ending the context call gets, once
+// records.ClaimLease passes since the start of its last renewal that saved, such as while the data store is down or
+// the process is stopped, once records.MaxSend passes, or once another worker took the claim. A runtime timer ends the
+// lease, so a late renewal can't keep a call going. A failed renewal is tried again at the next interval.
+func sendClaimed(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, holder string, claimedAt time.Time, call func(ctx context.Context) (string, error)) (string, claimEnd, error) {
+	sendCtx, stop := context.WithTimeout(ctx, records.MaxSend)
+	defer stop()
+	var mu sync.Mutex
+	end := claimHeld
+	finish := func(why claimEnd) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if end != claimHeld {
+			return false
+		}
+		end = why
+		stop()
+		return true
+	}
+	lease := time.AfterFunc(records.ClaimLease-time.Since(claimedAt), func() { finish(claimEnded) })
+	defer lease.Stop()
+
+	renewing := make(chan struct{})
+	go func() {
+		defer close(renewing)
+		ticker := time.NewTicker(records.ClaimRenewInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sendCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			started := time.Now()
+			_, err := saveStart(sendCtx, store, id, operationID, claimMark{state: records.StartSending, holder: holder}, func(rec *datamodel.AWSResource) {
+				rec.Properties.StartRenewal++
+			})
+			var claimed *claimTaken
+			switch {
+			case errors.As(err, &claimed) || errors.Is(err, errSuperseded):
+				finish(claimLost)
+				return
+			case err == nil:
+				mu.Lock()
+				if end == claimHeld {
+					lease.Reset(records.ClaimLease - time.Since(started))
+				}
+				mu.Unlock()
+			}
+		}
+	}()
+	created, err := call(sendCtx)
+	if sendCtx.Err() != nil && ctx.Err() == nil {
+		// The call ran for MaxSend.
+		finish(claimEnded)
+	}
+	stop()
+	<-renewing
+	mu.Lock()
+	defer mu.Unlock()
+	return created, end, err
+}
+
+// claimMark is what a worker checks on the record before it changes the start state: the state, and for a claimed
+// call, the worker that holds it. exact also checks the renewal count, for a worker that waits for another one's claim
+// to stop changing.
+type claimMark struct {
+	state   string
+	holder  string
+	renewal int
+	exact   bool
+}
+
+// markOf returns the claim mark the record shows, with its renewal count.
+func markOf(rec *datamodel.AWSResource) claimMark {
+	return claimMark{state: rec.Properties.StartState, holder: rec.Properties.StartHolder, renewal: rec.Properties.StartRenewal, exact: true}
+}
+
+// matches reports whether the record shows the claim m. A mark with no holder, such as a waiting one, only checks the
+// state.
+func (m claimMark) matches(rec *datamodel.AWSResource) bool {
+	return rec.Properties.StartState == m.state &&
+		(m.holder == "" || rec.Properties.StartHolder == m.holder) &&
+		(!m.exact || rec.Properties.StartRenewal == m.renewal)
 }
 
 // sleep waits for interval, or returns ctx's error when ctx ends first.
@@ -231,29 +367,27 @@ func send(ctx context.Context, t *native.Type, region string, rec *datamodel.AWS
 }
 
 // saveStart applies change to the record of the operation operationID and saves it, checking the ETag, and returns
-// the record as saved. Only a record whose start state is from changes, so only one delivery of the operation, the one
-// that saved StartSending, sends the call and saves what came of it. It returns a *claimTaken when the start state is
-// another, and errSuperseded when the record no longer shows the operation, including when a new request removed it,
-// even after an attempt that lost the race to it.
-func saveStart(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, from string, change func(rec *datamodel.AWSResource)) (*datamodel.AWSResource, error) {
-	var taken *claimTaken
-	saved, err := updateFound(ctx, store, id, operationID, func(rec *datamodel.AWSResource) bool {
-		// A save that lost a race runs this again on the record as it is now.
-		taken = nil
-		if rec.Properties.StartState != from {
-			taken = &claimTaken{state: rec.Properties.StartState, rec: rec}
-			return false
+// the record as saved. Only a record that shows the claim mark from changes, so only the worker that holds the claim
+// sends the call and saves what came of it. It returns a *claimTaken when the record shows another claim, and
+// errSuperseded when the record no longer shows the operation, including when a new request removed it, even after
+// an attempt that lost the race to it.
+func saveStart(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, from claimMark, change func(rec *datamodel.AWSResource)) (*datamodel.AWSResource, error) {
+	saved, err := updateFound(ctx, store, id, operationID, func(rec *datamodel.AWSResource) (bool, error) {
+		// A save that lost a race runs this again on the record as it is now. A record that shows another claim isn't
+		// saved, so a worker that waits for another one's claim doesn't race its renewals.
+		if !from.matches(rec) {
+			return false, &claimTaken{state: rec.Properties.StartState, rec: rec}
 		}
 		change(rec)
-		return false
+		return false, nil
 	})
 	switch {
-	case taken != nil && err == nil:
-		return nil, taken
-	case err == nil && saved == nil:
+	case err != nil:
+		return nil, err
+	case saved == nil:
 		return nil, errSuperseded
 	}
-	return saved, err
+	return saved, nil
 }
 
 // claimTaken means the start state of the record isn't the one a delivery expected, because another delivery of the
@@ -267,37 +401,37 @@ func (c *claimTaken) Error() string {
 	return fmt.Sprintf("another delivery of the operation changed its start state to %q", c.state)
 }
 
-// endStart fails the operation op, whose first call AWS never took or failed, with failure. It settles the record by
-// outcome, as when the call fails at the request (records.StartFailed), and then as endWith says. created is the
-// identifier a failed create returned.
-func endStart(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, op string, outcome native.Outcome, created string, failure v1.ErrorDetails) ctrl.Result {
-	return endWith(ctx, store, id, request, failure, func(rec *datamodel.AWSResource) bool {
-		return records.StartFailed(rec, op, outcome, created, false)
-	})
-}
-
-// endWith fails the operation with failure, after settle sets the record's values. When settle returns true, AWS has
-// nothing of the operation's resource: a delete AWS fully applied removes the record, and a first create AWS never had
-// keeps a record that holds no resource (records.DropCreate), so a redelivered operation reports failure again.
-func endWith(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, failure v1.ErrorDetails, settle func(rec *datamodel.AWSResource) bool) ctrl.Result {
+// endClaim fails the operation op, whose call AWS may have, with failure, while the record still shows the claim mark.
+// It settles the record by outcome, as when the call fails at the request (records.StartFailed). When AWS has nothing
+// of the operation's resource, a delete AWS fully applied removes the record, and a first create AWS never had keeps a
+// record that holds no resource (records.DropCreate), so a redelivered operation reports failure again. created is the
+// identifier a failed create returned. It reports changed, and changes nothing, when the record shows another claim,
+// such as one its holder renewed.
+func endClaim(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, op string, mark claimMark, outcome native.Outcome, created string, failure v1.ErrorDetails) (ctrl.Result, bool) {
 	failure.Target = request.ResourceID
-	err := update(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) bool {
-		op := records.PendingOperation(rec)
-		if settle(rec) {
+	_, err := updateFound(ctx, store, id, request.OperationID, func(rec *datamodel.AWSResource) (bool, error) {
+		if !mark.matches(rec) {
+			return false, &claimTaken{state: rec.Properties.StartState, rec: rec}
+		}
+		if records.StartFailed(rec, op, outcome, created, false) {
 			if op == records.OperationDelete {
-				return true
+				return true, nil
 			}
 			records.DropCreate(rec)
 		}
 		records.FailStart(rec, &failure)
-		return false
+		return false, nil
 	})
-	if errors.Is(err, errSuperseded) {
-		return superseded(id)
-	} else if err != nil {
-		return requeue(ctx, err)
+	var claimed *claimTaken
+	switch {
+	case errors.As(err, &claimed):
+		return ctrl.Result{}, true
+	case errors.Is(err, errSuperseded):
+		return superseded(id), false
+	case err != nil:
+		return requeue(ctx, err), false
 	}
-	return ctrl.NewFailedResult(failure)
+	return ctrl.NewFailedResult(failure), false
 }
 
 // startError returns the error details of a first call AWS refused: invalid for a client failure, such as an invalid
@@ -311,13 +445,13 @@ func startError(err error) v1.ErrorDetails {
 	return v1.ErrorDetails{Code: code, Message: err.Error()}
 }
 
-// endWaiting fails the operation, which waits and sent nothing to AWS, with message, and settles the record as if AWS
-// rejected the call (records.DropWaiting): a first create keeps a record that holds no resource (see endWith). It
+// endWaiting fails the operation, which waits and sent nothing to AWS, with failure, and settles the record as if AWS
+// rejected the call (records.DropWaiting): a first create keeps a record that holds no resource (see endClaim). It
 // changes the record only while it still shows the operation waiting. Otherwise it returns a *claimTaken, because
 // another delivery of the operation sends the call, or AWS took it, and the caller decides.
-func endWaiting(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, message string) (ctrl.Result, *claimTaken) {
-	failure := v1.ErrorDetails{Code: v1.CodeInternal, Message: message, Target: request.ResourceID}
-	_, err := saveStart(ctx, store, id, request.OperationID, records.StartWaiting, func(rec *datamodel.AWSResource) {
+func endWaiting(ctx context.Context, store *records.Store, id resources.ID, request *ctrl.Request, failure v1.ErrorDetails) (ctrl.Result, *claimTaken) {
+	failure.Target = request.ResourceID
+	_, err := saveStart(ctx, store, id, request.OperationID, claimMark{state: records.StartWaiting}, func(rec *datamodel.AWSResource) {
 		if records.DropWaiting(rec) {
 			records.DropCreate(rec)
 		}

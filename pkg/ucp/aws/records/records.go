@@ -512,19 +512,27 @@ func IsWaiting(rec *datamodel.AWSResource) bool {
 	return rec.Properties.StartState == StartWaiting
 }
 
-// IsSendingNow reports whether a worker saved that it sends the record's call less than StaleAfter ago, so it may still
-// run. A claim with no time, or an older one, has no running sender.
-func IsSendingNow(rec *datamodel.AWSResource) bool {
-	sent := rec.Properties.StartSentAt
-	return rec.Properties.StartState == StartSending && sent != nil && Now().Sub(*sent) <= StaleAfter
-}
+// MaxSend is the longest a worker sends one call that waited for AWS to take it, however often it renews its claim.
+// A worker that waits for another worker's claim waits up to MaxSend and then StaleAfter, so UCP's async operation for
+// such a call runs that much longer.
+const MaxSend = 5 * time.Minute
+
+// ClaimRenewInterval is how often a worker that sends a call that waited renews its claim on the record, and
+// ClaimLease is how long it may keep sending after the start of its last renewal that saved. ClaimLease is well under
+// StaleAfter, how long another worker watches a claim stay the same before it takes the sender for stopped, so by then
+// the sender has stopped its call by its own clock. Tests shorten them.
+var (
+	ClaimRenewInterval = 30 * time.Second
+	ClaimLease         = 3 * time.Minute
+)
 
 // ClearStart drops what the record keeps for a first call that waits for AWS, once AWS took it or the operation
 // ended.
 func ClearStart(rec *datamodel.AWSResource) {
 	rec.Properties.StartState = ""
 	rec.Properties.StartReason = ""
-	rec.Properties.StartSentAt = nil
+	rec.Properties.StartHolder = ""
+	rec.Properties.StartRenewal = 0
 	rec.Properties.StartPatch = nil
 	rec.Properties.StartCurrent = nil
 }

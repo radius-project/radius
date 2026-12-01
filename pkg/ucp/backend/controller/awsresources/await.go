@@ -312,12 +312,13 @@ func superseded(id resources.ID) ctrl.Result {
 // returns errSuperseded, and changes nothing, when the record no longer shows the operation operationID, and nil when
 // the record is gone. A save or delete that loses a race with another write, such as the heartbeat, is tried again.
 func update(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, change func(rec *datamodel.AWSResource) bool) error {
-	_, err := updateFound(ctx, store, id, operationID, change)
+	_, err := updateFound(ctx, store, id, operationID, func(rec *datamodel.AWSResource) (bool, error) { return change(rec), nil })
 	return err
 }
 
-// updateFound is update, and also returns the record it saved, or nil when the record was gone.
-func updateFound(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, change func(rec *datamodel.AWSResource) bool) (*datamodel.AWSResource, error) {
+// updateFound is update, and also returns the record it saved, or nil when the record was gone. When change returns
+// an error, it saves nothing, and returns the record it read with that error.
+func updateFound(ctx context.Context, store *records.Store, id resources.ID, operationID uuid.UUID, change func(rec *datamodel.AWSResource) (bool, error)) (*datamodel.AWSResource, error) {
 	for range maxSaveAttempts {
 		rec, etag, err := store.Get(ctx, id)
 		if err != nil {
@@ -328,9 +329,13 @@ func updateFound(ctx context.Context, store *records.Store, id resources.ID, ope
 		if !sameRequest(rec.Properties.RequestToken, operationID) {
 			return nil, errSuperseded
 		}
-		if change(rec) {
+		drop, err := change(rec)
+		switch {
+		case err != nil:
+			return rec, err
+		case drop:
 			err = store.DeleteIfUnchanged(ctx, id, etag)
-		} else {
+		default:
 			_, err = store.Save(ctx, rec, etag)
 		}
 		if errors.Is(err, &database.ErrConcurrency{}) {

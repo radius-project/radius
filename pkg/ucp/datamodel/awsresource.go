@@ -132,9 +132,11 @@ type AWSResourceProperties struct {
 	StartState  string `json:"startState,omitempty"`
 	StartReason string `json:"startReason,omitempty"`
 
-	// StartSentAt is when a worker saved that it sends the call (StartState "sending"). Another worker that finds the
-	// call claimed waits while the claim is younger than records.StaleAfter, because its sender may still run.
-	StartSentAt *time.Time `json:"startSentAt,omitempty"`
+	// StartHolder names the worker that claimed the call (StartState "sending"), and StartRenewal counts how often it
+	// renewed the claim while it sends. Another worker that finds the call claimed waits until it sees the claim stop
+	// changing for records.StaleAfter, because its sender may still run.
+	StartHolder  string `json:"startHolder,omitempty"`
+	StartRenewal int    `json:"startRenewal,omitempty"`
 
 	// StartPatch and StartCurrent are the patch and the properties AWS had, without write-only or secret values, of
 	// a waiting native update, which the worker sends. They are cleared once AWS took the call.

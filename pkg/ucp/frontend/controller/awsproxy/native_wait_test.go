@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,7 +140,7 @@ func Test_Native_Wait_OperationTimeout(t *testing.T) {
 	require.NoError(t, err)
 	req := &ctrl.Request{}
 	require.NoError(t, json.Unmarshal(msg.Data, req))
-	require.Equal(t, time.Hour+30*time.Minute+records.StaleAfter+nativeTimeoutMargin, req.Timeout(), "a worker may also wait for a claim another one left")
+	require.Equal(t, time.Hour+30*time.Minute+records.MaxSend+records.StaleAfter+nativeTimeoutMargin, req.Timeout(), "a worker may also wait for a claim another one left")
 }
 
 // Test_Native_Wait_Update checks that an update whose handler reports a busy parent is sent by the worker with the
@@ -229,17 +230,18 @@ func Test_Native_Wait_Delete(t *testing.T) {
 // reason, and leaves the record as if AWS rejected the call, so the next deploy starts fresh.
 func Test_Native_Wait_Timeout(t *testing.T) {
 	timedOut := func(op string) string {
-		return `UCP waited 1ns for AWS to take the ` + op + ` of the AWS resource "app-native", because the parent "parent-1" is busy. Nothing was sent to AWS. Deploy again.`
+		return `UCP waited 1m0s for AWS to take the ` + op + ` of the AWS resource "app-native", because the parent "parent-1" is busy. Nothing was sent to AWS. Deploy again.`
 	}
 
 	t.Run("create", func(t *testing.T) {
 		h := newWaitHarness(t)
-		h.fake.Opts.ReadyTimeout = time.Nanosecond
+		h.fake.Opts.ReadyTimeout = time.Minute
 		h.fake.SetBusy(-1)
 		require.Equal(t, http.StatusCreated, h.put(nativePath, map[string]any{"Name": "app-native", "Size": 1}).status)
 		first := h.record(nativePath).Properties.ClientToken
-		results := h.finish()
+		results := h.finishPast(time.Hour)
 		require.Equal(t, timedOut("create"), results[0].Error.Message)
+		require.Equal(t, v1.CodeConflict, results[0].Error.Code, "nothing failed in UCP or AWS")
 		h.requireNoResource(nativePath)
 		require.Nil(t, h.cc.Resource(nativeType, "app-native"))
 		resp := h.get(nativePath)
@@ -254,10 +256,10 @@ func Test_Native_Wait_Timeout(t *testing.T) {
 	t.Run("create of a type whose delete leaves the resource", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.withMetadata(schemas.Metadata{TypeName: nativeType, OnDelete: schemas.OnDeleteLeave})
-		h.fake.Opts.ReadyTimeout = time.Nanosecond
+		h.fake.Opts.ReadyTimeout = time.Minute
 		h.fake.SetBusy(-1)
 		require.Equal(t, http.StatusCreated, h.put(nativePath, map[string]any{"Name": "app-native", "Size": 1}).status)
-		h.finish()
+		h.finishPast(time.Hour)
 		h.requireNoResource(nativePath)
 
 		resp := h.delete(nativePath, testOwner)
@@ -268,11 +270,11 @@ func Test_Native_Wait_Timeout(t *testing.T) {
 	t.Run("update", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.deploy(nativePath, nativeProperties(1))
-		h.fake.Opts.ReadyTimeout = time.Nanosecond
+		h.fake.Opts.ReadyTimeout = time.Minute
 		h.fake.SetBusy(-1)
 		require.Equal(t, http.StatusCreated, h.put(nativePath, nativeProperties(2)).status)
 		token := h.record(nativePath).Properties.UpdateToken
-		results := h.finish()
+		results := h.finishPast(time.Hour)
 		require.Equal(t, timedOut("update"), results[0].Error.Message)
 		rec := h.requireDone(nativePath, v1.ProvisioningStateFailed)
 		require.EqualValues(t, 1, rec.Properties.LastApplied["Size"], "the update never reached AWS")
@@ -292,10 +294,10 @@ func Test_Native_Wait_Timeout(t *testing.T) {
 		require.NoError(t, err)
 		h.native = registry
 		h.deploy(nativePath, nativeProperties(1))
-		h.fake.Opts.ReadyTimeout = time.Nanosecond
+		h.fake.Opts.ReadyTimeout = time.Minute
 		h.fake.SetBusy(-1)
 		require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
-		results := h.finish()
+		results := h.finishPast(time.Hour)
 		require.Equal(t, timedOut("delete"), results[0].Error.Message)
 		rec := h.requireDone(nativePath, v1.ProvisioningStateFailed)
 		require.Empty(t, rec.Properties.DeleteToken, "no attempt took the token")
@@ -750,7 +752,9 @@ func Test_Native_Wait_WorkerStops(t *testing.T) {
 			}
 			fake.SetBusy(1)
 			require.Equal(t, http.StatusCreated, h.put(tc.path, properties).status)
-			h.saveRecord(tc.path, func(rec *datamodel.AWSResource) { rec.Properties.StartState = records.StartSending })
+			h.saveRecord(tc.path, func(rec *datamodel.AWSResource) {
+				rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "stopped-worker"
+			})
 			rec := h.record(tc.path)
 			if tc.reached {
 				_, err := fake.Create(t.Context(), native.CreateRequest{Properties: properties, ClientToken: rec.Properties.ClientToken})
@@ -758,7 +762,7 @@ func Test_Native_Wait_WorkerStops(t *testing.T) {
 			}
 			fake.Calls()
 
-			results := h.finish()
+			results := h.finishPast(records.StaleAfter)
 			require.Equal(t, `UCP stopped while it sent the create of the AWS resource "`+rec.Name+`", so it can't tell whether AWS took it. Deploy again to continue.`, results[0].Error.Message)
 			require.Empty(t, writes(fake.Calls()), "the worker doesn't send a call AWS may have")
 			kept := h.requireDone(tc.path, v1.ProvisioningStateFailed)
@@ -776,10 +780,12 @@ func Test_Native_Wait_WorkerStops(t *testing.T) {
 		h.fake.SetBusy(1)
 		require.Equal(t, http.StatusCreated, h.put(nativePath, nativeProperties(2)).status)
 		token := h.record(nativePath).Properties.UpdateToken
-		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) { rec.Properties.StartState = records.StartSending })
+		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) {
+			rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "stopped-worker"
+		})
 		h.fake.Calls()
 
-		results := h.finish()
+		results := h.finishPast(records.StaleAfter)
 		require.NotNil(t, results[0].Error)
 		rec := h.requireDone(nativePath, v1.ProvisioningStateFailed)
 		require.Equal(t, token, rec.Properties.UpdateToken, "the next deploy sends the update again with its token")
@@ -798,11 +804,13 @@ func Test_Native_Wait_WorkerStops(t *testing.T) {
 		h.fake.SetBusy(1)
 		require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
 		token := h.record(nativePath).Properties.DeleteToken
-		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) { rec.Properties.StartState = records.StartSending })
+		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) {
+			rec.Properties.StartState, rec.Properties.StartHolder = records.StartSending, "stopped-worker"
+		})
 		h.fake.SetBusy(-1)
 		h.fake.Calls()
 
-		results := h.finish()
+		results := h.finishPast(records.StaleAfter)
 		require.Equal(t, `UCP stopped while it sent the delete of the AWS resource "app-native", so it can't tell whether AWS took it. Deploy again to continue.`, results[0].Error.Message)
 		require.Empty(t, writes(h.fake.Calls()), "a delete AWS may have is never put back to waiting, where a PUT could replace it")
 		rec := h.requireDone(nativePath, v1.ProvisioningStateFailed)
@@ -905,4 +913,20 @@ func Test_patchTouchesSecret(t *testing.T) {
 		require.Equal(t, want, patchTouchesSecret(patch, secrets), path)
 	}
 	require.False(t, patchTouchesSecret(jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "", Value: 1}}, nil))
+}
+
+// finishPast runs the queued operations as finish does, with the worker's clock moving step forward on each read, so a
+// worker passes the readiness deadline, or watches a claim stay the same for records.StaleAfter, without waiting.
+func (h *nativeHarness) finishPast(step time.Duration) []ctrl.Result {
+	h.t.Helper()
+	at := time.Now()
+	var mu sync.Mutex
+	awsresources.Now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		at = at.Add(step)
+		return at
+	}
+	defer func() { awsresources.Now = time.Now }()
+	return h.finish()
 }
