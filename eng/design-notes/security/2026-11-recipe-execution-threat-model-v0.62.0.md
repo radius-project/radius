@@ -169,9 +169,9 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Impact:** Cloud, Kubernetes or registry credential disclosure and lateral actions.
 
-**Mitigation:** Limit trusted publishers, identities and environment variables; separate untrusted execution and apply egress policy.
+**Mitigation:** Limit trusted publishers, identities and environment variables; apply egress policy. Proposed control (not released): run Terraform in a dedicated non-root executor sidecar with narrowly scoped cloud and Kubernetes credentials, only the required mounts, and a permission-restricted Unix-domain socket for execution requests. The aim is that recipes, providers and `local-exec` provisioners do not inherit RP credentials or RP-only files. A sidecar and socket alone are not a sandbox. Shared Pod networking, service-account token mounts and isolation between executions also need design.
 
-**Status:** The executor and image hook confirm the inherited environment and shared container file access listed above. Temporary working directories do not change those permissions. Bundled NetworkPolicies leave egress open. Actual credential use was not tested.
+**Status:** Terraform runs as a subprocess in the RP container. The non-root `terraform-init` container only downloads the binary and does not isolate execution. The executor and image hook confirm the inherited environment and shared container file access listed above. Temporary working directories do not change those permissions. Bundled NetworkPolicies leave egress open. Actual credential use was not tested. The isolation design is tracked in [#13922](https://github.com/radius-project/radius/issues/13922).
 
 ### RECIPE-04: State leaks, is replaced, or is lost
 
@@ -241,11 +241,12 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ## Action Items
 
-| Owner       | Follow-up and completion criteria                                                                                                                                                            | Tracking  |
-|-------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------|
-| Operators   | Record approved artifact publishers/revisions and who can register recipes. Verify that resource authors cannot change operator-owned registry settings.                                     | Untracked |
-| Operators   | Inventory RP/script/builder mounts, injected tokens and cloud/state/registry permissions. Keep BuildKit off unless those permissions and its admission requirements are accepted.            | Untracked |
-| Maintainers | Define execution limits and isolation requirements for each trust group. Add over-limit execution and secret-output/log tests, and record which actor an operation's audit trail identifies. | Untracked |
+| Owner       | Follow-up and completion criteria                                                                                                                                                                   | Tracking                                                        |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
+| Operators   | Record approved artifact publishers/revisions and who can register recipes. Verify that resource authors cannot change operator-owned registry settings.                                            | Untracked                                                       |
+| Operators   | Inventory RP/script/builder mounts, injected tokens and cloud/state/registry permissions. Keep BuildKit off unless those permissions and its admission requirements are accepted.                   | Untracked                                                       |
+| Maintainers | Define execution limits and isolation requirements for each trust group. Add over-limit execution and secret-output/log tests, and record which actor an operation's audit trail identifies.        | Untracked                                                       |
+| Maintainers | Design Terraform execution isolation (non-root executor sidecar, scoped credentials, restricted socket, token mounts, egress). Complete when a reviewed design covers each open point in the issue. | [#13922](https://github.com/radius-project/radius/issues/13922) |
 
 ## Review Notes
 
