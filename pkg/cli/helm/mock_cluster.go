@@ -41,10 +41,10 @@ func (m *MockInterface) EXPECT() *MockInterfaceMockRecorder {
 }
 
 // CertManagerInstalledByRad mocks base method.
-func (m *MockInterface) CertManagerInstalledByRad(kubeContext string) (bool, error) {
+func (m *MockInterface) CertManagerInstalledByRad(kubeContext string) (int, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "CertManagerInstalledByRad", kubeContext)
-	ret0, _ := ret[0].(bool)
+	ret0, _ := ret[0].(int)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -62,19 +62,19 @@ type MockInterfaceCertManagerInstalledByRadCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockInterfaceCertManagerInstalledByRadCall) Return(arg0 bool, arg1 error) *MockInterfaceCertManagerInstalledByRadCall {
+func (c *MockInterfaceCertManagerInstalledByRadCall) Return(arg0 int, arg1 error) *MockInterfaceCertManagerInstalledByRadCall {
 	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockInterfaceCertManagerInstalledByRadCall) Do(f func(string) (bool, error)) *MockInterfaceCertManagerInstalledByRadCall {
+func (c *MockInterfaceCertManagerInstalledByRadCall) Do(f func(string) (int, error)) *MockInterfaceCertManagerInstalledByRadCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockInterfaceCertManagerInstalledByRadCall) DoAndReturn(f func(string) (bool, error)) *MockInterfaceCertManagerInstalledByRadCall {
+func (c *MockInterfaceCertManagerInstalledByRadCall) DoAndReturn(f func(string) (int, error)) *MockInterfaceCertManagerInstalledByRadCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
@@ -427,17 +427,17 @@ func (c *MockInterfaceRollbackRadiusToRevisionCall) DoAndReturn(f func(context.C
 }
 
 // UninstallCertManager mocks base method.
-func (m *MockInterface) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+func (m *MockInterface) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, revision int) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UninstallCertManager", ctx, clusterOptions, kubeContext)
+	ret := m.ctrl.Call(m, "UninstallCertManager", ctx, clusterOptions, kubeContext, revision)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UninstallCertManager indicates an expected call of UninstallCertManager.
-func (mr *MockInterfaceMockRecorder) UninstallCertManager(ctx, clusterOptions, kubeContext any) *MockInterfaceUninstallCertManagerCall {
+func (mr *MockInterfaceMockRecorder) UninstallCertManager(ctx, clusterOptions, kubeContext, revision any) *MockInterfaceUninstallCertManagerCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninstallCertManager", reflect.TypeOf((*MockInterface)(nil).UninstallCertManager), ctx, clusterOptions, kubeContext)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninstallCertManager", reflect.TypeOf((*MockInterface)(nil).UninstallCertManager), ctx, clusterOptions, kubeContext, revision)
 	return &MockInterfaceUninstallCertManagerCall{Call: call}
 }
 
@@ -453,29 +453,29 @@ func (c *MockInterfaceUninstallCertManagerCall) Return(arg0 error) *MockInterfac
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockInterfaceUninstallCertManagerCall) Do(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallCertManagerCall {
+func (c *MockInterfaceUninstallCertManagerCall) Do(f func(context.Context, ClusterOptions, string, int) error) *MockInterfaceUninstallCertManagerCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockInterfaceUninstallCertManagerCall) DoAndReturn(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallCertManagerCall {
+func (c *MockInterfaceUninstallCertManagerCall) DoAndReturn(f func(context.Context, ClusterOptions, string, int) error) *MockInterfaceUninstallCertManagerCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
 
 // UninstallRadius mocks base method.
-func (m *MockInterface) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+func (m *MockInterface) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, certManagerRevision int) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UninstallRadius", ctx, clusterOptions, kubeContext)
+	ret := m.ctrl.Call(m, "UninstallRadius", ctx, clusterOptions, kubeContext, certManagerRevision)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UninstallRadius indicates an expected call of UninstallRadius.
-func (mr *MockInterfaceMockRecorder) UninstallRadius(ctx, clusterOptions, kubeContext any) *MockInterfaceUninstallRadiusCall {
+func (mr *MockInterfaceMockRecorder) UninstallRadius(ctx, clusterOptions, kubeContext, certManagerRevision any) *MockInterfaceUninstallRadiusCall {
 	mr.mock.ctrl.T.Helper()
-	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninstallRadius", reflect.TypeOf((*MockInterface)(nil).UninstallRadius), ctx, clusterOptions, kubeContext)
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UninstallRadius", reflect.TypeOf((*MockInterface)(nil).UninstallRadius), ctx, clusterOptions, kubeContext, certManagerRevision)
 	return &MockInterfaceUninstallRadiusCall{Call: call}
 }
 
@@ -491,13 +491,13 @@ func (c *MockInterfaceUninstallRadiusCall) Return(arg0 error) *MockInterfaceUnin
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockInterfaceUninstallRadiusCall) Do(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallRadiusCall {
+func (c *MockInterfaceUninstallRadiusCall) Do(f func(context.Context, ClusterOptions, string, int) error) *MockInterfaceUninstallRadiusCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockInterfaceUninstallRadiusCall) DoAndReturn(f func(context.Context, ClusterOptions, string) error) *MockInterfaceUninstallRadiusCall {
+func (c *MockInterfaceUninstallRadiusCall) DoAndReturn(f func(context.Context, ClusterOptions, string, int) error) *MockInterfaceUninstallRadiusCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

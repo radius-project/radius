@@ -237,7 +237,9 @@ type Interface interface {
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
 	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
-	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+	// certManagerRevision is the revision of the rad-owned cert-manager release that the user confirmed, as returned
+	// by CertManagerInstalledByRad; 0 keeps cert-manager. UninstallRadius refuses to remove any other revision.
+	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, certManagerRevision int) error
 
 	// UpgradeRadius upgrades the Radius installation on the cluster, based on the specified Kubernetes context.
 	UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
@@ -252,11 +254,13 @@ type Interface interface {
 	// GetLatestRadiusVersion gets the latest available version of the Radius chart from the Helm repository.
 	GetLatestRadiusVersion(ctx context.Context) (string, error)
 
-	// CertManagerInstalledByRad checks ownership for uninstall and reports an error for an owned pending release.
-	CertManagerInstalledByRad(kubeContext string) (bool, error)
+	// CertManagerInstalledByRad returns the revision of the settled cert-manager release that rad installed, or 0 when
+	// rad does not own one. It reports an error for an owned pending release.
+	CertManagerInstalledByRad(kubeContext string) (int, error)
 
-	// UninstallCertManager uninstalls cert-manager only when rad installed it and no other workload uses it.
-	UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+	// UninstallCertManager uninstalls cert-manager only when rad installed it, no other workload uses it, and its
+	// revision is still revision, as returned by CertManagerInstalledByRad. Revision 0 removes nothing.
+	UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, revision int) error
 
 	// RadiusUninstallLeftovers lists the objects that UninstallRadius deletes after Helm uninstalls Radius and that
 	// remain, for example because that cleanup failed. It only reads the cluster.
@@ -430,7 +434,8 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 }
 
 // UninstallRadius uninstalls Radius and its dependencies (Contour, and cert-manager if rad installed it) from the cluster using the provided options.
-func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+// certManagerRevision is the cert-manager revision that the user confirmed; 0 keeps cert-manager.
+func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, certManagerRevision int) error {
 	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
 	if err != nil {
 		return err
@@ -438,6 +443,17 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	certManager, err := i.certManagerUninstallCandidate(clusterOptions.CertManager.ChartOptions, kubeContext)
 	if err != nil {
 		return err
+	}
+	// The release can change while the user confirms the uninstall. Remove only the revision the user confirmed, and
+	// refuse before changing the cluster if it changed.
+	if certManager != nil {
+		switch {
+		case certManagerRevision <= 0:
+			i.logInfo("Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, %s", retryRadCommand(kubeContext))
+			certManager = nil
+		case certManager.Version != certManagerRevision:
+			return certManagerRevisionChangedError(clusterOptions.CertManager.ChartOptions, kubeContext, certManagerRevision, certManager.Version)
+		}
 	}
 	// Build the clients for the cleanup before Helm uninstalls anything.
 	if _, _, err := i.ucpAPIServerTrustClients(kubeContext); err != nil {
@@ -461,7 +477,7 @@ func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOption
 	// Recheck ownership, status and revision: another Helm operation could have started or finished while Radius was
 	// being removed.
 	if certManager != nil {
-		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext, certManager); err != nil {
+		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext, certManager.Version); err != nil {
 			return &RadiusRemovedError{Err: err}
 		}
 	}

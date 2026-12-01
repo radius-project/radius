@@ -56,7 +56,10 @@ type environmentCleanup struct {
 }
 
 type cleanupPlan struct {
-	HelmReleases        []string
+	HelmReleases []string
+	// CertManagerRevision is the revision of the rad-owned cert-manager release in HelmReleases, or 0 when the plan
+	// keeps cert-manager.
+	CertManagerRevision int
 	Environments        []environmentCleanup
 	Namespaces          []string
 	ProtectedNamespaces []string
@@ -164,8 +167,12 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	if r.Purge {
 		// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
-		if _, err := r.checkCertManagerUninstall(); err != nil {
+		revision, err := r.checkCertManagerUninstall()
+		if err != nil {
 			return err
+		}
+		if plan.CertManagerRevision > 0 && revision > 0 && revision != plan.CertManagerRevision {
+			return helm.NewCertManagerRevisionChangedError(r.KubeContext, plan.CertManagerRevision, revision)
 		}
 		if plan.EnvDiscoveryFailed {
 			r.Output.LogInfo("%s: skipping Radius environment deletion because the Radius management APIs could not be reached", logWarningPrefix)
@@ -175,7 +182,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	err = r.Helm.UninstallRadius(ctx, helm.NewDefaultClusterOptions(), r.KubeContext)
+	// UninstallRadius removes only the cert-manager revision the user confirmed.
+	err = r.Helm.UninstallRadius(ctx, helm.NewDefaultClusterOptions(), r.KubeContext, plan.CertManagerRevision)
 	if err != nil {
 		// Helm already removed Radius, and a retry finds no release and never purges, so purge what the user confirmed
 		// now. The namespace purge also removes the Radius objects whose cleanup failed.
@@ -228,12 +236,12 @@ func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 	r.Output.LogInfo("Radius is not installed on the Kubernetes cluster")
 
 	// A pending cert-manager release stops the command before it resumes any cleanup.
-	owned, err := r.checkCertManagerUninstall()
+	revision, err := r.checkCertManagerUninstall()
 	if err != nil {
 		return err
 	}
 	resumed, err := r.resumeRadiusUninstall(ctx)
-	if err != nil || !resumed || !owned {
+	if err != nil || !resumed || revision == 0 {
 		return err
 	}
 
@@ -248,8 +256,8 @@ func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 		return nil
 	}
 
-	// UninstallCertManager re-checks ownership and keeps cert-manager when other workloads use it.
-	if err := r.Helm.UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), r.KubeContext); err != nil {
+	// UninstallCertManager re-checks ownership and revision and keeps cert-manager when other workloads use it.
+	if err := r.Helm.UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), r.KubeContext, revision); err != nil {
 		return err
 	}
 	r.Output.LogInfo("cert-manager cleanup finished.")
@@ -304,17 +312,19 @@ func (r *Runner) confirm(message string) (bool, error) {
 	return prompt.YesOrNoPrompt(message, prompt.ConfirmNo, r.Prompter)
 }
 
-func (r *Runner) checkCertManagerUninstall() (bool, error) {
-	owned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+// checkCertManagerUninstall returns the revision of the settled cert-manager release that rad installed, or 0 when rad
+// does not own one or ownership cannot be checked.
+func (r *Runner) checkCertManagerUninstall() (int, error) {
+	revision, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
 	var pending *helm.PendingCertManagerReleaseError
 	if errors.As(err, &pending) {
-		return false, err
+		return 0, err
 	}
 	if err != nil {
 		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
-		return false, nil
+		return 0, nil
 	}
-	return owned, nil
+	return revision, nil
 }
 
 func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) (cleanupPlan, error) {
@@ -323,11 +333,12 @@ func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) 
 	if state.ContourInstalled {
 		plan.HelmReleases = append(plan.HelmReleases, "contour")
 	}
-	certManagerOwned, err := r.checkCertManagerUninstall()
+	var err error
+	plan.CertManagerRevision, err = r.checkCertManagerUninstall()
 	if err != nil {
 		return plan, err
 	}
-	if certManagerOwned {
+	if plan.CertManagerRevision > 0 {
 		plan.HelmReleases = append(plan.HelmReleases, "cert-manager")
 	}
 

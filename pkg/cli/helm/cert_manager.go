@@ -643,14 +643,18 @@ func secretDriverHelmCommand(kubeContext string, namespace string, arguments str
 	return "HELM_DRIVER=" + helmDriverSecret + " " + helmCommand(kubeContext, namespace, arguments)
 }
 
-// CertManagerInstalledByRad checks ownership for uninstall and reports an error for an owned pending release.
-func (i *Impl) CertManagerInstalledByRad(kubeContext string) (bool, error) {
+// CertManagerInstalledByRad returns the revision of the settled cert-manager release that rad installed, or 0 when rad
+// does not own one. It reports an error for an owned pending release.
+func (i *Impl) CertManagerInstalledByRad(kubeContext string) (int, error) {
 	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	owned, _, err := i.checkCertManagerUninstall(NewDefaultClusterOptions().CertManager.ChartOptions, kubeContext)
-	return owned, err
+	owned, rel, err := i.checkCertManagerUninstall(NewDefaultClusterOptions().CertManager.ChartOptions, kubeContext)
+	if err != nil || !owned {
+		return 0, err
+	}
+	return rel.Version, nil
 }
 
 // checkCertManagerUninstall returns whether rad owns a settled cert-manager release, and that release.
@@ -724,20 +728,16 @@ func (i *Impl) certManagerUninstallCandidate(options ChartOptions, kubeContext s
 }
 
 // uninstallCertManager refuses an owned pending release. It skips foreign releases, releases used by other
-// workloads, and releases whose ownership or use cannot be checked. A non-nil expected is the release that the caller
-// checked earlier; uninstallCertManager refuses to remove any other revision.
-func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions, kubeContext string, expected *releasev1.Release) error {
+// workloads, and releases whose ownership or use cannot be checked. expected is the revision that the caller checked
+// earlier; uninstallCertManager refuses to remove any other revision.
+func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions, kubeContext string, expected int) error {
 	chartOptions := options.CertManager.ChartOptions
 	current, err := i.certManagerUninstallCandidate(chartOptions, kubeContext)
 	if err != nil || current == nil {
 		return err
 	}
-	checked := current
-	if expected != nil {
-		checked = expected
-	}
-	if current.Version != checked.Version {
-		return certManagerRevisionChangedError(chartOptions, kubeContext, checked.Version, current.Version)
+	if current.Version != expected {
+		return certManagerRevisionChangedError(chartOptions, kubeContext, expected, current.Version)
 	}
 	newClient := i.newCertManagerDynamicClient
 	if newClient == nil {
@@ -761,10 +761,16 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 	if err != nil || current == nil {
 		return err
 	}
-	if current.Version != checked.Version {
-		return certManagerRevisionChangedError(chartOptions, kubeContext, checked.Version, current.Version)
+	if current.Version != expected {
+		return certManagerRevisionChangedError(chartOptions, kubeContext, expected, current.Version)
 	}
 	return i.uninstallHelmRelease("cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
+}
+
+// NewCertManagerRevisionChangedError reports that the default cert-manager release changed from the revision that the
+// user confirmed to current.
+func NewCertManagerRevisionChangedError(kubeContext string, confirmed, current int) error {
+	return certManagerRevisionChangedError(NewDefaultClusterOptions().CertManager.ChartOptions, kubeContext, confirmed, current)
 }
 
 func certManagerRevisionChangedError(options ChartOptions, kubeContext string, checked, current int) error {
@@ -777,14 +783,18 @@ func certManagerRevisionChangedError(options ChartOptions, kubeContext string, c
 	return errors.New(message)
 }
 
-// UninstallCertManager removes cert-manager on its own, with the same ownership and other-workload checks
-// that UninstallRadius applies. It does not touch the Radius or Contour releases.
-func (i *Impl) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+// UninstallCertManager removes cert-manager on its own, with the same ownership, other-workload and revision checks
+// that UninstallRadius applies. revision is the revision that the user confirmed; 0 removes nothing. It does not
+// touch the Radius or Contour releases.
+func (i *Impl) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, revision int) error {
+	if revision <= 0 {
+		return nil
+	}
 	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
 	if err != nil {
 		return err
 	}
-	return i.uninstallCertManager(ctx, clusterOptions, kubeContext, nil)
+	return i.uninstallCertManager(ctx, clusterOptions, kubeContext, revision)
 }
 
 // buildCertManagerValues installs the CRDs with the release and removes them on uninstall, so a later
