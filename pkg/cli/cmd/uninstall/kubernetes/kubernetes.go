@@ -178,8 +178,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
+	options := helm.NewDefaultClusterOptions()
+	options.Purge = r.Purge
 	// UninstallRadius removes only the cert-manager release the user confirmed.
-	err = r.Helm.UninstallRadius(ctx, helm.NewDefaultClusterOptions(), r.KubeContext, plan.CertManager)
+	err = r.Helm.UninstallRadius(ctx, options, r.KubeContext, plan.CertManager)
 	if err != nil {
 		// Helm already removed Radius, and a retry finds no release and never purges, so purge what the user confirmed
 		// now. The namespace purge also removes the Radius objects whose cleanup failed.

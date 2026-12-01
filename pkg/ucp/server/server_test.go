@@ -22,6 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/components/metrics/metricsservice"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
@@ -93,6 +95,31 @@ func Test_NewServer_Profiler(t *testing.T) {
 		require.Equal(t, "listen", bindErr.Op)
 		require.Equal(t, port, bindErr.Addr.(*net.TCPAddr).Port)
 	})
+}
+
+func TestNewServerRejectsLegacyAggregationProof(t *testing.T) {
+	t.Setenv("UCP_AGGREGATION_STARTUP_PROOF_ENABLED", "true")
+	for _, scenario := range []string{"configured metrics", "disabled metrics", "missing prometheus", "dynamic port", "invalid port", "path collision"} {
+		t.Run(scenario, func(t *testing.T) {
+			options := &ucp.Options{Config: &ucp.Config{}}
+			options.Config.Metrics = metricsservice.Options{Enabled: true,
+				Prometheus: &metricsservice.PrometheusOptions{Port: 9090, Path: "/metrics"}}
+			switch scenario {
+			case "disabled metrics":
+				options.Config.Metrics.Enabled = false
+			case "missing prometheus":
+				options.Config.Metrics.Prometheus = nil
+			case "dynamic port":
+				options.Config.Metrics.Prometheus.Port = 0
+			case "invalid port":
+				options.Config.Metrics.Prometheus.Port = 65536
+			case "path collision":
+				options.Config.Metrics.Prometheus.Path = mtls.AggregationProofPath
+			}
+			_, err := NewServer(t.Context(), options)
+			require.ErrorContains(t, err, "legacy aggregation proof endpoint is unavailable")
+		})
+	}
 }
 
 func TestNewServerPolicyRuntime(t *testing.T) {

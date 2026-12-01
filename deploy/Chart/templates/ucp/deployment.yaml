@@ -32,6 +32,7 @@ spec:
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
         checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | sha256sum }}
         {{- end }}
+        checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
