@@ -70,12 +70,22 @@ func Test_Suite_PhoneNumberContactFlowAssociation(t *testing.T) {
 			h, _ := newHandler(store)
 			return h
 		},
-		Properties:       association(testPhoneARN, testInstance, testFlow),
+		// Read returns the flow's ARN, so the templates give it, and a flow AWS gives by ID reads as the same ARN.
+		Properties:       association(testPhoneARN, testInstance, flowARN(testFlow)),
 		Identifier:       testIdentifier,
-		Changed:          association(testPhoneARN, testInstance, otherFlow),
-		CreateOnlyChange: association(otherPhoneARN, testInstance, testFlow),
-		// AWS returns the flow's ARN.
-		OtherForm: map[string]any{"ContactFlowId": flowARN(testFlow)},
+		Changed:          association(testPhoneARN, testInstance, flowARN(otherFlow)),
+		CreateOnlyChange: association(otherPhoneARN, testInstance, flowARN(testFlow)),
+		OtherForm:        map[string]any{"ContactFlowId": testFlow},
+		// An ARN with the flow's ID in another partition, account, Region, or instance, or one that is malformed, is
+		// another flow, and so is an ID that only ends like one.
+		NotEquivalent: []map[string]any{
+			association(testPhoneARN, testInstance, strings.Replace(flowARN(testFlow), "arn:aws:", "arn:aws-cn:", 1)),
+			association(testPhoneARN, testInstance, strings.Replace(flowARN(testFlow), account, "210987654321", 1)),
+			association(testPhoneARN, testInstance, strings.Replace(flowARN(testFlow), region, "us-east-2", 1)),
+			association(testPhoneARN, testInstance, instanceARN(otherInstance)+"/contact-flow/"+testFlow),
+			association(testPhoneARN, testInstance, "arn:invalid/contact-flow/"+testFlow),
+			association(testPhoneARN, testInstance, "x/contact-flow/"+testFlow),
+		},
 		IdentifierProperties: func(identifier string) map[string]any {
 			phone, instance, _ := strings.Cut(identifier, "|")
 			return map[string]any{"PhoneNumberId": phone, "InstanceId": instance}
@@ -122,8 +132,14 @@ func Test_PhoneNumberContactFlowAssociation_Read(t *testing.T) {
 	for _, phone := range []string{testPhone, otherPhone, tdgPhone} {
 		got, err := h.Read(ctx, region, phoneARN(phone)+"|"+testInstance)
 		require.NoError(t, err)
-		require.Equal(t, association(phoneARN(phone), testInstance, testFlow), got)
+		require.Equal(t, association(phoneARN(phone), testInstance, flowARN(testFlow)), got)
 	}
+
+	t.Run("a flow AWS gives by ID is read as its ARN in the instance's Region, not the number's", func(t *testing.T) {
+		got, err := h.Read(ctx, region, phoneARN(tdgPhone)+"|"+testInstance)
+		require.NoError(t, err)
+		require.Equal(t, flowARN(testFlow), got["ContactFlowId"])
+	})
 
 	t.Run("a number without a flow is not found", func(t *testing.T) {
 		_, err := h.Read(ctx, region, phoneARN(missingPhone)+"|"+testInstance)
@@ -164,11 +180,20 @@ func Test_PhoneNumberContactFlowAssociation_Read(t *testing.T) {
 
 func Test_PhoneNumberContactFlowAssociation_Equivalent(t *testing.T) {
 	require.True(t, equivalent("ContactFlowId", testFlow, flowARN(testFlow)))
-	require.True(t, equivalent("ContactFlowId", flowARN(testFlow), testFlow))
 	require.True(t, equivalent("ContactFlowId", flowARN(testFlow), flowARN(testFlow)))
+	require.False(t, equivalent("ContactFlowId", flowARN(testFlow), testFlow), "Read gives a flow by ARN, so an ARN is compared whole")
 	require.False(t, equivalent("ContactFlowId", otherFlow, flowARN(testFlow)))
 	require.False(t, equivalent("ContactFlowId", "contact-flow/"+testFlow, flowARN(testFlow)), "only an ARN gives a flow's ID")
+	require.False(t, equivalent("ContactFlowId", testFlow, "arn:invalid/contact-flow/"+testFlow), "only a flow's ARN gives its ID")
 	require.False(t, equivalent("InstanceId", testInstance, instanceARN(testInstance)), "only the flow has two forms")
+	for _, other := range []string{
+		strings.Replace(flowARN(testFlow), account, "210987654321", 1),
+		strings.Replace(flowARN(testFlow), region, "us-east-2", 1),
+		instanceARN(otherInstance) + "/contact-flow/" + testFlow,
+		"arn:invalid/contact-flow/" + testFlow,
+	} {
+		require.False(t, equivalent("ContactFlowId", other, flowARN(testFlow)), other)
+	}
 }
 
 func Test_PhoneNumberContactFlowAssociation_Create(t *testing.T) {
@@ -221,7 +246,7 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 			require.NoError(t, h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, flow))))
 			got, err := h.Read(ctx, region, testIdentifier)
 			require.NoError(t, err)
-			require.Equal(t, flow, got["ContactFlowId"], "the update waits until a list shows the flow")
+			require.Equal(t, flowARN(otherFlow), got["ContactFlowId"], "the update waits until a list shows the flow")
 			require.Equal(t, 1, count(api.calls, "AssociatePhoneNumberContactFlow"))
 		}
 	})
@@ -230,6 +255,26 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 		h, api, current := setup(t)
 		require.NoError(t, h.Update(ctx, update(t, current, current)))
 		require.Empty(t, api.calls)
+	})
+
+	// The API reference doesn't say that an association replaces a number's flow, so an update succeeds only once a
+	// read shows the new flow.
+	t.Run("an update AWS accepts but that keeps the number's flow is unknown", func(t *testing.T) {
+		h, api, current := setup(t)
+		api.keepFlow = true
+		err := h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, otherFlow)))
+		requireUnknown(t, err, "no read showed it")
+		got, err := h.Read(ctx, region, testIdentifier)
+		require.NoError(t, err)
+		require.Equal(t, flowARN(testFlow), got["ContactFlowId"])
+	})
+
+	t.Run("an update AWS refuses because the number has a flow is rejected", func(t *testing.T) {
+		h, api, current := setup(t)
+		api.errs["AssociatePhoneNumberContactFlow"] = invalid("the phone number already has a flow")
+		err := h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, otherFlow)))
+		requireRejected(t, err, "already has a flow")
+		require.Zero(t, count(api.calls, "DisassociatePhoneNumberContactFlow"), "the number keeps its flow")
 	})
 
 	t.Run("an update of a number AWS no longer has is not found", func(t *testing.T) {

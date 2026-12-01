@@ -119,6 +119,9 @@ type fakeAPI struct {
 
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
+
+	// keepFlow makes an association of a number that has a flow succeed without changing it.
+	keepFlow bool
 }
 
 var _ API = (*fakeAPI)(nil)
@@ -267,6 +270,9 @@ func (f *fakeAPI) AssociatePhoneNumberContactFlow(ctx context.Context, in *conne
 	flow := lastSegment(*in.ContactFlowId)
 	if flows[flow] != inst || (strings.HasPrefix(*in.ContactFlowId, "arn:") && *in.ContactFlowId != flowARN(flow)) {
 		return nil, resourceNotFound("Contact flow not found: %s", *in.ContactFlowId)
+	}
+	if f.keepFlow && len(f.associations(phone)) > 0 {
+		return &connect.AssociatePhoneNumberContactFlowOutput{}, nil
 	}
 	// A number has one flow, so the association replaces any other, whatever form named the number.
 	identifier := *in.PhoneNumberId + "|" + *in.InstanceId

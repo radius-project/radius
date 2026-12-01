@@ -68,6 +68,9 @@ var (
 	// takes one form of each, so two aliases can't hold one association by naming it two ways.
 	phoneNumberPattern = regexp.MustCompile(`^arn:aws[a-z-]*:connect:[a-z0-9-]+:[0-9]{12}:phone-number/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	instancePattern    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+	// flowARNPattern is the form of a flow's ARN, whose last part is the flow's ID.
+	flowARNPattern = regexp.MustCompile(`^arn:aws[a-z-]*:connect:[a-z0-9-]+:[0-9]{12}:instance/[^/]+/contact-flow/([^/]+)$`)
 )
 
 // pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
@@ -92,8 +95,8 @@ var (
 // number claimed to a traffic distribution group is found only by ARN in the group's other Region.
 //
 // Amazon Connect has no call that reads one phone number's flow, so Read lists the instance's phone number flow
-// associations with ListFlowAssociations and picks the number's, which AWS gives by ARN, with the flow's ARN. A
-// template may give the flow by ID or by ARN, and both mean the same flow (see equivalent).
+// associations with ListFlowAssociations and picks the number's, which AWS gives by ARN, with the flow's ARN, or its
+// ID, which Read turns into the ARN. A template may give the flow by ID or by ARN (see equivalent).
 //
 // A create or update associates the flow with AssociatePhoneNumberContactFlow, which a deploy sends again to change
 // the flow, and waits, for up to confirmReads reads, until a read shows it, failing with an unknown outcome when none
@@ -127,20 +130,28 @@ func (h *PhoneNumberContactFlowAssociation) Options() native.Options {
 	}
 }
 
-// equivalent counts a flow given by ID and the same flow's ARN, which AWS returns, as the same value.
+// equivalent counts a flow's ID and the flow's ARN, which Read returns, as the same value. A template's ARN must be
+// Read's ARN, so a flow of another account, Region, or instance, or a malformed ARN, is a change AWS checks.
 func equivalent(path string, template any, fromAWS any) bool {
 	t, ok1 := template.(string)
 	a, ok2 := fromAWS.(string)
-	return path == contactFlowIDProperty && ok1 && ok2 && flowID(t) == flowID(a)
+	if path != contactFlowIDProperty || !ok1 || !ok2 {
+		return false
+	}
+	if m := flowARNPattern.FindStringSubmatch(a); m != nil && !strings.HasPrefix(t, "arn:") {
+		return t == m[1]
+	}
+	return t == a
 }
 
-// flowID returns the ID of a flow given by ID or by ARN, such as
-// arn:aws:connect:us-west-2:123456789012:instance/<instance ID>/contact-flow/<flow ID>.
-func flowID(flow string) string {
-	if _, id, ok := strings.Cut(flow, "/contact-flow/"); ok && strings.HasPrefix(flow, "arn:") {
-		return id
+// asFlowARN returns flow, which AWS gives by ID or by ARN, as an ARN: the ARN of the flow with that ID in instance, in
+// region and in the partition and account of the phone number's ARN.
+func asFlowARN(flow string, region string, phoneNumber string, instance string) string {
+	if strings.HasPrefix(flow, "arn:") {
+		return flow
 	}
-	return flow
+	parts := strings.Split(phoneNumber, ":")
+	return fmt.Sprintf("arn:%s:connect:%s:%s:instance/%s/contact-flow/%s", parts[1], region, parts[4], instance, flow)
 }
 
 // rejected returns a client failure AWS applied none of, with message.
@@ -200,7 +211,7 @@ func (h *PhoneNumberContactFlowAssociation) Read(ctx context.Context, region str
 				return map[string]any{
 					phoneNumberIDProperty: phoneNumber,
 					instanceIDProperty:    instance,
-					contactFlowIDProperty: aws.ToString(association.FlowId),
+					contactFlowIDProperty: asFlowARN(aws.ToString(association.FlowId), region, phoneNumber, instance),
 				}, nil
 			}
 		}

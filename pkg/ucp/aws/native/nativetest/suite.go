@@ -123,6 +123,11 @@ type Suite struct {
 	// EngineVersion 5.0.0 for 5.0, or nil when there are none. They must not count as changes.
 	OtherForm map[string]any
 
+	// NotEquivalent are templates for the resource Properties gives with a value that only looks like one AWS has,
+	// such as an ARN with the same final ID in another account, or a malformed ARN, for a type whose Equivalent
+	// counts another form of a value as the same. A take-over by name with each must send the value to AWS.
+	NotEquivalent []map[string]any
+
 	// OtherProduct puts a resource of another product in store under identifier, replacing any resource there, when
 	// the service API also serves other products, such as Aurora clusters for DocumentDB. It is nil otherwise.
 	OtherProduct func(store *awsfake.CloudControl, identifier string)
@@ -289,6 +294,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("delete as the metadata says", func(t *testing.T) { s.deleteByMetadata(t) })
 	t.Run("identifier another alias holds in the identity scope", func(t *testing.T) { s.identifierHeld(t) })
 	t.Run("value AWS returns in another form", func(t *testing.T) { s.otherForm(t) })
+	t.Run("take over with a value that only looks like AWS's", func(t *testing.T) { s.notEquivalent(t) })
 	t.Run("create-only value only a record matches", func(t *testing.T) { s.recordedForm(t) })
 	t.Run("identifier of another product", func(t *testing.T) { s.otherProduct(t) })
 	t.Run("update fails between calls", func(t *testing.T) { s.multiCall(t) })
@@ -1532,6 +1538,36 @@ func (s Suite) otherForm(t *testing.T) {
 	require.Equal(t, []string{"Read"}, h.handler.reset(), "a value in another form is not a change")
 }
 
+// notEquivalent takes over by name, with each of NotEquivalent, the resource Properties gives, with any OtherForm
+// values in the form AWS returns them. The record has no last-applied values, so only the comparison with what AWS
+// returns decides what the deploy sends, and it must send the value, so AWS decides whether it is the same.
+func (s Suite) notEquivalent(t *testing.T) {
+	if len(s.NotEquivalent) == 0 {
+		t.Skip("the type's Equivalent counts no other form of a value as the same")
+	}
+	for _, properties := range s.NotEquivalent {
+		h := s.newHarness(t)
+		identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: s.Properties, ClientToken: uuid.NewString()})
+		require.NoError(t, err)
+		for range maxPolls {
+			if progress, err := h.handler.Handler.Progress(t.Context(), region, identifier, native.OperationCreate); err == nil && progress.Done {
+				break
+			}
+		}
+		ops := []map[string]any{}
+		for property, value := range s.OtherForm {
+			ops = append(ops, map[string]any{"op": "replace", "path": "/" + property, "value": value})
+		}
+		require.NoError(t, h.cc.Patch(s.TypeName, identifier, ops))
+		h.handler.reset()
+
+		resp := h.putNamed(identifier, properties)
+		require.Contains(t, h.handler.reset(), "Update", "%v is sent to AWS", properties)
+		if resp.status < http.StatusBadRequest {
+			h.finish()
+		}
+	}
+}
 
 // otherProduct puts a resource of another product under the identifier: first before any deploy, then in place of
 // the deployed resource. A PUT, GET, or `existing` fails with 409 naming the identifier, and nothing changes in AWS or

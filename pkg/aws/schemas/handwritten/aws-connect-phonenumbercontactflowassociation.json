@@ -15,7 +15,7 @@
     },
     "ContactFlowId": {
       "type": "string",
-      "description": "The ID or ARN of the flow, such as the ContactFlowArn of an AWS::Connect::ContactFlow. AWS returns the flow's ARN.",
+      "description": "The ID or ARN of the flow, such as the ContactFlowArn of an AWS::Connect::ContactFlow. It is read as the flow's ARN, which an ARN must match.",
       "minLength": 1,
       "maxLength": 500
     }
