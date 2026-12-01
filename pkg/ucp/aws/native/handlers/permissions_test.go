@@ -44,11 +44,14 @@ var iamPrefixes = map[string]string{
 	"elasticloadbalancingv2":   "elasticloadbalancing",
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
+	"glue":                     "glue",
 	"iam":                      "iam",
 	"iot":                      "iot",
 	"kinesisanalyticsv2":       "kinesisanalytics",
+	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
 	"medialive":                "medialive",
+	"neptune":                  "rds",
 	"opensearch":               "es",
 	"rds":                      "rds",
 	"s3":                       "s3",
@@ -181,7 +184,7 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
 			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
 		},
-		"delete": {"rds:CreateDBClusterSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+		"delete": {"rds:CreateDBClusterSnapshot", "rds:CreateDBSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
 	}
 	// PutTableReplication also needs these on the source and destination tables, as its API reference says.
 	tableReplication := []string{
@@ -193,6 +196,12 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	// AWS checks the caller for this on a Chime streaming Put with a MediaInsightsConfiguration.
 	implied["create"] = append(implied["create"], "chime:GetMediaInsightsPipelineConfiguration")
 	implied["update"] = append(implied["update"], "chime:GetMediaInsightsPipelineConfiguration")
+	// AWS authorizes Glue's CreatePartitionIndex and DeletePartitionIndex with glue:UpdateTable on the table, and
+	// GetPartitionIndexes, which every operation calls, with glue:GetTable.
+	implied["create"] = append(implied["create"], "glue:UpdateTable", "glue:GetTable")
+	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
+	implied["read"] = append(implied["read"], "glue:GetTable")
+	implied["update"] = append(implied["update"], "glue:GetTable")
 	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
 	// endpoint it manages in the caller's VPC.
 	opensearchEC2 := []string{
