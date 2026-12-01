@@ -264,6 +264,20 @@ Resume revalidates the committed plan and source, verifies Deployment Engine aga
 
 Use [Approve Release](https://github.com/radius-project/radius/actions/workflows/approve-release.yaml) with the same approved version and source only when the automatic merge event did not start reconciliation. If there is no controller summary, [get the inputs from the merged PRs](#controller-never-started-after-merge). Both gateways dispatch the default-branch controller, and neither accepts a replacement plan. Neither gateway holds release credentials, so running one from another branch cannot change the controller code that uses them. This protects the controller code path, not the credentials: the release App key is a repository secret, so any workflow a writer pushes can still read it.
 
+### Patch CVEs in published images
+
+Use [Patch Release Images](https://github.com/radius-project/radius/actions/workflows/patch-release-images.yaml) when a published release image has fixable OS package or Go CVEs and a patch release is not practical, for example because the release branch predates the current release tooling. Run it from `main` with the published `version` (such as `0.62.0`) and the Radius-built `images` to patch.
+
+The workflow patches each image's multi-platform index with [Copacetic](https://github.com/project-copacetic/copacetic) (`copa`) instead of rebuilding Radius. `go-patching` (on by default) also rebuilds Go binaries from the release tag with fixed Go modules and the current Go toolchain, using copa's experimental library patching; turn it off to patch OS packages only. Trivy then scans every platform of the patched image, and the run fails without pushing if any fixable HIGH or CRITICAL finding remains. A clean image is pushed to `ghcr.io/radius-project/<image>:<version>-patched`; the release tag is never changed. Rerunning moves the `-patched` tag to the new result. A separate job attests the pushed digests the same way **Attest release provenance** does. Forks run the patch and scan only.
+
+To check a patched image:
+
+```bash
+gh attestation verify oci://ghcr.io/radius-project/<image>:<version>-patched \
+  --repo radius-project/radius \
+  --signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml
+```
+
 ## Verification
 
 - The summary identifies the approved version/source, every mandatory stage, elapsed duration, expected and observed outputs, downstream run URLs, and the exact resume command. Keep the summary and release-thread links as the release record.

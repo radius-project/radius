@@ -1,0 +1,192 @@
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+
+# Patches OS package and Go module CVEs in published Radius release images with
+# Copacetic (copa), without rebuilding Radius. Each patched image is scanned on
+# every platform before it is pushed to <version>-patched, then attested so it
+# carries the same build provenance as official release images. Forks run the
+# patch and scan only.
+
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: patch-release-images
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published release version to patch, such as 0.62.0.
+        type: string
+        required: true
+      images:
+        description: Comma-separated Radius-built images to patch.
+        type: string
+        default: bicep,applications-rp,dynamic-rp
+      go-patching:
+        description: Rebuild Go binaries with fixed Go modules and standard library (copa experimental).
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: patch-release-images-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  select-images:
+    name: Select images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # Required for actions/checkout
+    outputs:
+      images: ${{ steps.images.outputs.images }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate images
+        id: images
+        env:
+          IMAGES: ${{ inputs.images }}
+        run: |
+          images="$(bash ./.github/scripts/patch-release-images.sh images \
+            --images "${IMAGES}" \
+            --targets .github/release-parity/targets.json)"
+          echo "images=${images}" >> "${GITHUB_OUTPUT}"
+
+  patch-image:
+    name: Patch ${{ matrix.image }}
+    needs: select-images
+    runs-on: ubuntu-24.04
+    # Go rebuilds for linux/arm/v7 run under QEMU and take a while.
+    timeout-minutes: 120
+    permissions:
+      contents: read # Required for actions/checkout
+      packages: write # Required to push the patched image
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.select-images.outputs.images) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install patch tools
+        run: make install-jq install-oras install-copa install-trivy
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Patch and scan
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGE: ${{ matrix.image }}
+          GO_PATCHING: ${{ inputs.go-patching }}
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          bash ./.github/scripts/patch-release-images.sh patch \
+            --version "${VERSION}" \
+            --image "${IMAGE}" \
+            --targets .github/release-parity/targets.json \
+            --work-dir "${RUNNER_TEMP}/patch" \
+            --builder "${BUILDER}" \
+            --go-patching "${GO_PATCHING}"
+
+      # Log in only after patching and scanning, so copa and trivy never see
+      # the registry credentials.
+      - name: Login to GitHub Container Registry
+        if: github.repository == 'radius-project/radius'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push patched image
+        if: github.repository == 'radius-project/radius'
+        env:
+          VERSION: ${{ inputs.version }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          bash ./.github/scripts/patch-release-images.sh push \
+            --version "${VERSION}" \
+            --image "${IMAGE}" \
+            --targets .github/release-parity/targets.json \
+            --work-dir "${RUNNER_TEMP}/patch" \
+            --subjects-output "${RUNNER_TEMP}/subjects/${IMAGE}.txt"
+
+      - name: Upload attestation subject
+        if: github.repository == 'radius-project/radius'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: patched-image-subject-${{ matrix.image }}
+          path: ${{ runner.temp }}/subjects/${{ matrix.image }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  attest-patched-images:
+    name: Attest patched images
+    needs: patch-image
+    # Attest every image that was pushed, even if another image failed.
+    if: >-
+      always() &&
+      github.repository == 'radius-project/radius' &&
+      needs.patch-image.result != 'cancelled' &&
+      needs.patch-image.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Signing runs in this job alone, after patching, so no patch tool can
+    # request the OIDC token used to sign the provenance.
+    permissions:
+      id-token: write # Required to sign the provenance with Sigstore
+      attestations: write # Required to store the provenance attestation
+    steps:
+      - name: Download attestation subjects
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: patched-image-subject-*
+          path: subjects
+          merge-multiple: true
+
+      - name: Prepare attestation subjects
+        id: subjects
+        run: |
+          shopt -s nullglob
+          files=(subjects/*.txt)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No patched image was pushed; nothing to attest."
+            echo "found=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          cat "${files[@]}" > subjects.txt
+          cat subjects.txt
+          echo "found=true" >> "${GITHUB_OUTPUT}"
+
+      - name: Attest patched image provenance
+        if: steps.subjects.outputs.found == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: subjects.txt
