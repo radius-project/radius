@@ -54,8 +54,7 @@ func waitProgress(t *testing.T, s *awsreplay.Session, h *WorkspaceServiceAccount
 // Test_Replay_WorkspaceServiceAccount makes a service account in a workspace, reads it, sends the create again as UCP
 // does after a lost response, finds it by name, and deletes it, against AWS's recorded responses. Every property is
 // create-only, so there is no update step, and the read matches the template, so a redeploy of it sends nothing.
-// The create sent again fails because the name is taken, which must not drop the record: Find finds the service
-// account.
+// The create sent again fails with 409 because the name is taken, and Find finds the service account.
 func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 	s := awsreplay.New(t, "testdata/workspaceserviceaccount.json")
 	h := recordedHandler(t, s)
@@ -68,7 +67,7 @@ func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 	identifier, err := h.Create(t.Context(), request)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		if s.Recording() {
+		if s.Recording() && t.Failed() {
 			_ = h.Delete(context.WithoutCancel(t.Context()), awsreplay.Region, identifier)
 		}
 	})
@@ -77,16 +76,19 @@ func Test_Replay_WorkspaceServiceAccount(t *testing.T) {
 	// AWS returns the role as Grafana keeps it, Viewer, which UCP compares in any case.
 	got, err := h.Read(t.Context(), awsreplay.Region, identifier)
 	require.NoError(t, err)
-	require.Equal(t, "Viewer", got["GrafanaRole"])
+	role, _ := got["GrafanaRole"].(string)
+	require.True(t, strings.EqualFold(role, "VIEWER"), "GrafanaRole is %q", role)
 	got["GrafanaRole"] = properties["GrafanaRole"]
 	require.Equal(t, with(properties, map[string]any{"Id": strings.TrimPrefix(identifier, properties["WorkspaceId"].(string)+"|"), "IsDisabled": "false"}), got)
 
+	// AWS answers a taken name with 409 ConflictException, which UCP answers with 409, and Find finds the service
+	// account.
 	_, err = h.Create(t.Context(), request)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
-	require.True(t, failure.ClientError)
+	require.True(t, failure.Conflict)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	t.Logf("a taken name: conflict %v: %s", failure.Conflict, failure.Message)
+	require.Contains(t, failure.Message, "already exists")
 	found, err := h.Find(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, identifier, found)
