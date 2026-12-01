@@ -542,8 +542,10 @@ var packageAPI = map[string]nativetest.Call{
 		},
 		Unclear: "When AWS lists a version: the fake lists it only once its import is AVAILABLE, so an update that is still " +
 			"importing can't be told from one made outside Radius. Whether a version whose import failed is listed: the fake " +
-			"lists none. Whether PackageVersion has the form of AvailablePackageVersion: the handler compares only CreatedAt and " +
-			"CommitMessage. The page size: the fake returns two versions a page." + pkgConstraintNote,
+			"lists none. Whether PackageVersion has the form of AvailablePackageVersion: the handler takes an update as done when " +
+			"they are equal, and otherwise keeps waiting unless CreatedAt shows a later version, so a different form only makes " +
+			"the update wait until UCP's timeout. Whether CreatedAt is set and unique: without it the handler can't tell the order, " +
+			"and keeps waiting. The page size: the fake returns two versions a page." + pkgConstraintNote,
 	},
 	"GetCallerIdentity": {
 		Doc: "https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html",

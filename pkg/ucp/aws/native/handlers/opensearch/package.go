@@ -450,13 +450,14 @@ func (h *Package) Update(ctx context.Context, request native.UpdateRequest) erro
 	if err != nil {
 		return beforeChange(err)
 	}
-	if before.Commit != "" && before.changedTo(versionOf(p)) {
-		// The package changed since UpdateState: by an earlier attempt of this update, or outside Radius.
-		mine, _, err := h.committed(ctx, request.Region, request.Identifier, before.Commit)
+	if before.Commit != "" {
+		// An earlier attempt of this update may have reached AWS. Only the version history shows it: the package's
+		// version and update time are optional, so an unchanged read doesn't show that the attempt didn't.
+		versions, err := h.versionHistory(ctx, request.Region, request.Identifier)
 		if err != nil {
 			return beforeChange(err)
 		}
-		if mine != nil {
+		if versions.committed(before.Commit) != nil {
 			return nil
 		}
 	}
@@ -497,36 +498,81 @@ func commitMessage(commit string) string {
 	return "Radius update " + commit
 }
 
-// committed returns the version of the package that the update with commit made, from the package's version history,
-// or nil when AWS lists none, and whether the history shows it is the newest. CreatedAt is optional, so a version
-// without it, or another at the same time, doesn't show that.
-func (h *Package) committed(ctx context.Context, region string, identifier string, commit string) (*types.PackageVersionHistory, bool, error) {
-	versions := []types.PackageVersionHistory{}
+// packageHistory is the version history of a package, as GetPackageVersionHistory lists it.
+type packageHistory []types.PackageVersionHistory
+
+// versionHistory returns the package's version history, from every page.
+func (h *Package) versionHistory(ctx context.Context, region string, identifier string) (packageHistory, error) {
+	versions := packageHistory{}
 	input := &opensearch.GetPackageVersionHistoryInput{PackageID: aws.String(identifier)}
 	for {
 		page, err := h.api.GetPackageVersionHistory(ctx, input, inRegion(region))
 		if err != nil {
-			return nil, false, packageNotFound(err)
+			return nil, packageNotFound(err)
 		}
 		versions = append(versions, page.PackageVersionHistoryList...)
 		if input.NextToken = page.NextToken; aws.ToString(input.NextToken) == "" {
-			break
+			return versions, nil
 		}
 	}
+}
+
+// committed returns the version that the update with commit made, or nil when the history lists none.
+func (versions packageHistory) committed(commit string) *types.PackageVersionHistory {
 	i := slices.IndexFunc(versions, func(v types.PackageVersionHistory) bool {
 		return aws.ToString(v.CommitMessage) == commitMessage(commit)
 	})
 	if i < 0 {
-		return nil, false, nil
+		return nil
 	}
-	mine := &versions[i]
-	newest := mine.CreatedAt != nil
-	for j, v := range versions {
-		if newest && j != i && (v.CreatedAt == nil || !v.CreatedAt.Before(*mine.CreatedAt)) {
-			newest = false
+	return &versions[i]
+}
+
+// version returns the version named version, or nil when the history lists none, or version is "".
+func (versions packageHistory) version(version string) *types.PackageVersionHistory {
+	i := slices.IndexFunc(versions, func(v types.PackageVersionHistory) bool {
+		return version != "" && aws.ToString(v.PackageVersion) == version
+	})
+	if i < 0 {
+		return nil
+	}
+	return &versions[i]
+}
+
+// order is what a version history shows about a version: that it is the newest, that another was made after it, or
+// neither, because CreatedAt is optional and two versions can have the same one.
+type order int
+
+const (
+	orderUnknown order = iota
+	orderNewest
+	orderReplaced
+)
+
+// orderOf returns what the history shows about mine against the other versions.
+func (versions packageHistory) orderOf(mine *types.PackageVersionHistory) order {
+	if mine.CreatedAt == nil {
+		return orderUnknown
+	}
+	result := orderNewest
+	for i := range versions {
+		v := &versions[i]
+		if v == mine {
+			continue
+		}
+		switch {
+		case v.CreatedAt == nil || v.CreatedAt.Equal(*mine.CreatedAt):
+			result = orderUnknown
+		case v.CreatedAt.After(*mine.CreatedAt):
+			return orderReplaced
 		}
 	}
-	return mine, newest, nil
+	return result
+}
+
+// after reports whether the history shows v was made after mine.
+func after(v *types.PackageVersionHistory, mine *types.PackageVersionHistory) bool {
+	return v != nil && v.CreatedAt != nil && mine.CreatedAt != nil && v.CreatedAt.After(*mine.CreatedAt)
 }
 
 // packageVersion is what UpdateState saves before an update: the package's version, status, and last update time,
@@ -537,11 +583,6 @@ type packageVersion struct {
 	Status  string    `json:"status,omitempty"`
 	Updated time.Time `json:"updated"`
 	Commit  string    `json:"commit,omitempty"`
-}
-
-// changedTo reports whether the package's version, status, or update time moved on from v to now.
-func (v packageVersion) changedTo(now packageVersion) bool {
-	return now.Version != v.Version || now.Status != v.Status || !now.Updated.Equal(v.Updated)
 }
 
 // savedVersion returns the version UpdateState saved for the package.
@@ -575,10 +616,13 @@ func (h *Package) UpdateState(ctx context.Context, region string, identifier str
 	return string(b), err
 }
 
-// UpdateProgress reads the package's status. The update is done once AWS reports the package AVAILABLE, changed since
-// state, with the update's own version as the newest in its history. It fails once AWS reports COPY_FAILED or
-// VALIDATION_FAILED after state, and when another version replaced the update's, so UCP never records the template's
-// file as what AWS has.
+// UpdateProgress reads the package's status. The update is done once AWS reports the package AVAILABLE with the
+// update's own version: the version its history lists with the update's commit message. When AWS reports the
+// package's current version and that version's, they show it. AWS marks both optional, so without them the history's
+// CreatedAt must show the update's version is the newest. It fails once AWS reports COPY_FAILED or VALIDATION_FAILED
+// after state, and when the history shows another version made after the update's, so UCP never records the
+// template's file as what AWS has. When the history shows neither, such as when a version has no CreatedAt, the
+// update keeps waiting, and fails at UCP's timeout with a note to deploy again.
 func (h *Package) UpdateProgress(ctx context.Context, region string, identifier string, state string) (native.Progress, error) {
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
@@ -594,22 +638,39 @@ func (h *Package) UpdateProgress(ctx context.Context, region string, identifier 
 	changed := now.Version != before.Version || !now.Updated.Equal(before.Updated)
 	switch p.PackageStatus {
 	case types.PackageStatusAvailable:
-		if !changed {
+		// AWS may report the old version AVAILABLE for a while after the update. That shows only when AWS reports the
+		// version or update time.
+		if !changed && (now.Version != "" || !now.Updated.IsZero()) {
 			return native.Progress{State: "AVAILABLE with the old version", Waiting: "AVAILABLE with a new version"}, nil
 		}
-		mine, newest, err := h.committed(ctx, region, identifier, before.Commit)
+		versions, err := h.versionHistory(ctx, region, identifier)
 		if err != nil {
 			return native.Progress{}, err
 		}
+		mine := versions.committed(before.Commit)
 		if mine == nil {
 			return native.Progress{State: "AVAILABLE with another version", Waiting: "AVAILABLE with the update's version"}, nil
 		}
-		if !newest {
-			return native.Progress{Done: true, State: now.Status, Failure: &native.Failure{Message: fmt.Sprintf(
-				"AWS's version history doesn't show the version of the OpenSearch Service package %q that Radius imported as the newest, so another update "+
-					"may have replaced it. Deploy again to import the template's file", identifier)}}, nil
+		replaced := native.Progress{Done: true, State: now.Status, Failure: &native.Failure{Message: fmt.Sprintf(
+			"AWS's version history shows a version of the OpenSearch Service package %q made after the one Radius imported, so another update "+
+				"replaced it. Deploy again to import the template's file", identifier)}}
+		waiting := native.Progress{State: "AVAILABLE", Waiting: "AVAILABLE with the update's version as the newest"}
+		if mineVersion := aws.ToString(mine.PackageVersion); now.Version != "" && mineVersion != "" {
+			switch {
+			case now.Version == mineVersion:
+				return native.Progress{Done: true, State: now.Status}, nil
+			case after(versions.version(now.Version), mine):
+				return replaced, nil
+			}
+			return waiting, nil
 		}
-		return native.Progress{Done: true, State: now.Status}, nil
+		switch versions.orderOf(mine) {
+		case orderNewest:
+			return native.Progress{Done: true, State: now.Status}, nil
+		case orderReplaced:
+			return replaced, nil
+		}
+		return waiting, nil
 	case types.PackageStatusCopyFailed, types.PackageStatusValidationFailed:
 		if changed || now.Status != before.Status {
 			return packageFailed(p, "update"), nil

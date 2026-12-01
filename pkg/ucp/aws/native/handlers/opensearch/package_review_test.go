@@ -257,38 +257,129 @@ func Test_Package_HistoryFails(t *testing.T) {
 }
 
 // pkgHistoryTimes is a package API whose version history leaves out or repeats CreatedAt, which the docs make optional.
+// With noVersions, it also leaves out the versions and update times, which the docs make optional too: PackageVersion
+// in the history, and AvailablePackageVersion and LastUpdatedAt in DescribePackages.
 type pkgHistoryTimes struct {
 	*pkgFake
-	edit func(list []types.PackageVersionHistory)
+	edit       func(list []types.PackageVersionHistory)
+	noVersions bool
 }
 
 func (p pkgHistoryTimes) GetPackageVersionHistory(ctx context.Context, in *opensearch.GetPackageVersionHistoryInput, opts ...func(*opensearch.Options)) (*opensearch.GetPackageVersionHistoryOutput, error) {
 	out, err := p.pkgFake.GetPackageVersionHistory(ctx, in, opts...)
 	if err == nil {
 		out.PackageVersionHistoryList = slices.Clone(out.PackageVersionHistoryList)
-		p.edit(out.PackageVersionHistoryList)
+		if p.noVersions {
+			for i := range out.PackageVersionHistoryList {
+				out.PackageVersionHistoryList[i].PackageVersion = nil
+			}
+		}
+		if p.edit != nil {
+			p.edit(out.PackageVersionHistoryList)
+		}
 	}
 	return out, err
 }
 
-// Test_Package_UpdateHistoryTimes checks that an update isn't done when the version history can't show its version is
-// the newest: another version without CreatedAt, or with the same one.
+func (p pkgHistoryTimes) DescribePackages(ctx context.Context, in *opensearch.DescribePackagesInput, opts ...func(*opensearch.Options)) (*opensearch.DescribePackagesOutput, error) {
+	out, err := p.pkgFake.DescribePackages(ctx, in, opts...)
+	if err == nil && p.noVersions {
+		out.PackageDetailsList = slices.Clone(out.PackageDetailsList)
+		for i := range out.PackageDetailsList {
+			out.PackageDetailsList[i].AvailablePackageVersion = nil
+			out.PackageDetailsList[i].LastUpdatedAt = nil
+		}
+	}
+	return out, err
+}
+
+// Test_Package_UpdateHistoryTimes checks how an update ends when the version history leaves out or repeats CreatedAt.
+// When AWS reports the package's current version and the update's version, they show the update is done, whatever the
+// times. Without them, an update is done only when its version is the newest; a version without CreatedAt, or with
+// the same one, leaves that unknown, so the update keeps waiting, until UCP's timeout, rather than failing as replaced.
 func Test_Package_UpdateHistoryTimes(t *testing.T) {
-	for name, edit := range map[string]func(list []types.PackageVersionHistory){
+	edits := map[string]func(list []types.PackageVersionHistory){
 		"other version without CreatedAt": func(list []types.PackageVersionHistory) { list[0].CreatedAt = nil },
 		"other version at the same time":  func(list []types.PackageVersionHistory) { list[0].CreatedAt = list[len(list)-1].CreatedAt },
 		"own version without CreatedAt":   func(list []types.PackageVersionHistory) { list[len(list)-1].CreatedAt = nil },
-	} {
-		t.Run(name, func(t *testing.T) {
+		"no CreatedAt at all": func(list []types.PackageVersionHistory) {
+			for i := range list {
+				list[i].CreatedAt = nil
+			}
+		},
+	}
+	start := func(t *testing.T, api *pkgFake, h *Package) (string, string) {
+		id := createPackage(t, h, dictionaryTemplate())
+		request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
+		state, err := h.UpdateState(t.Context(), pkgRegion, id)
+		require.NoError(t, err)
+		request.State = state
+		require.NoError(t, h.Update(t.Context(), request))
+		require.NoError(t, settlePackages(t.Context(), api))
+		return id, state
+	}
+	for name, edit := range edits {
+		t.Run("versions/"+name, func(t *testing.T) {
 			api := newPkgFake(awsfake.NewCloudControl())
 			h := NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit}, api)
-			id := createPackage(t, h, dictionaryTemplate())
-			api.versions[id], api.history[id] = 1, api.history[id][:1]
-			p := updatePackage(t, h, packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")})))
-			require.NotNil(t, p.Failure)
-			require.Contains(t, p.Failure.Message, "newest")
+			id, state := start(t, api, h)
+			p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+			require.NoError(t, err)
+			require.True(t, p.Done, "the current version is the update's")
+			require.Nil(t, p.Failure)
+		})
+		t.Run("no versions/"+name, func(t *testing.T) {
+			api := newPkgFake(awsfake.NewCloudControl())
+			h := NewPackage(pkgHistoryTimes{pkgFake: api, edit: edit, noVersions: true}, api)
+			id, state := start(t, api, h)
+			for range 5 {
+				p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+				require.NoError(t, err)
+				require.False(t, p.Done, "the history can't show the update's version is the newest, or that another replaced it: %+v", p)
+			}
 		})
 	}
+	t.Run("no versions/newest", func(t *testing.T) {
+		api := newPkgFake(awsfake.NewCloudControl())
+		h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
+		id, state := start(t, api, h)
+		p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+		require.NoError(t, err)
+		require.True(t, p.Done)
+		require.Nil(t, p.Failure)
+	})
+	t.Run("no versions/replaced", func(t *testing.T) {
+		api := newPkgFake(awsfake.NewCloudControl())
+		h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
+		id, state := start(t, api, h)
+		_, err := api.UpdatePackage(t.Context(), &opensearch.UpdatePackageInput{PackageID: aws.String(id), PackageSource: &types.PackageSource{
+			S3BucketName: aws.String(pkgBucket), S3Key: aws.String("stopwords.txt"),
+		}})
+		require.NoError(t, err)
+		require.NoError(t, settlePackages(t.Context(), api))
+		p, err := h.UpdateProgress(t.Context(), pkgRegion, id, state)
+		require.NoError(t, err)
+		require.True(t, p.Done)
+		require.NotNil(t, p.Failure)
+		require.Contains(t, p.Failure.Message, "another update")
+	})
+}
+
+// Test_Package_UpdateResendWithoutVersions checks that an update sent again finds its version in the history even
+// when AWS leaves out the package's version and update time, which the docs make optional, so it doesn't import the
+// file a second time.
+func Test_Package_UpdateResendWithoutVersions(t *testing.T) {
+	api := newPkgFake(awsfake.NewCloudControl())
+	h := NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api)
+	id := createPackage(t, h, dictionaryTemplate())
+	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
+	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	require.NoError(t, err)
+	request.State = state
+	require.NoError(t, h.Update(t.Context(), request))
+	require.NoError(t, settlePackages(t.Context(), api))
+	require.NoError(t, h.Update(t.Context(), request))
+	require.Equal(t, 1, api.calls["UpdatePackage"], "the update reached AWS, so sending it again changes nothing")
 }
 
 // Test_Suite_PackageEmptyDescription runs the suite with an empty description, which AWS returns empty or not at all,
