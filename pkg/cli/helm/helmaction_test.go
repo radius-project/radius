@@ -74,6 +74,10 @@ func Test_isTransientHelmChartError(t *testing.T) {
 		{"HTTP 429", errors.New("failed to fetch https://example.com/chart.tgz : 429 Too Many Requests"), true},
 		{"HTTP 502", errors.New("failed to fetch https://example.com/chart.tgz : 502 Bad Gateway"), true},
 		{"HTTP 504", errors.New("failed to fetch https://example.com/chart.tgz : 504 Gateway Timeout"), true},
+		{"expired GitHub release", errors.New("failed to fetch https://github.com/projectcontour/helm-charts/releases/download/contour-0.1.0/contour-0.1.0.tgz : 618 jwt:expired"), true},
+		{"unrelated HTTP 618", errors.New("failed to fetch https://example.com/chart.tgz : 618 jwt:expired"), false},
+		{"GitHub non-release HTTP 618", errors.New("failed to fetch https://github.com/owner/repo/archive/v1.tar.gz : 618 jwt:expired"), false},
+		{"GitHub lookalike HTTP 618", errors.New("failed to fetch https://github.com.example.com/owner/repo/releases/download/v1/chart.tgz : 618 jwt:expired"), false},
 		{"HTTP 401", errors.New("failed to fetch https://example.com/chart.tgz : 401 Unauthorized"), false},
 		{"HTTP 403", errors.New("failed to fetch https://example.com/chart.tgz : 403 Forbidden"), false},
 		{"HTTP 404", errors.New("failed to fetch https://example.com/chart.tgz : 404 Not Found"), false},
@@ -765,6 +769,7 @@ func Test_HelmChartFromContainerRegistry_LogsRetries(t *testing.T) {
 
 	unavailable := errors.New("failed to fetch https://example.com/contour-0.1.0.tgz : 503 Service Unavailable")
 	notFound := errors.New("failed to fetch https://example.com/contour-0.1.0.tgz : 404 Not Found")
+	expired := errors.New("failed to fetch https://github.com/projectcontour/helm-charts/releases/download/contour-0.1.0/contour-0.1.0.tgz : 618 jwt:expired")
 	retrying := func(attempt int) string {
 		return fmt.Sprintf("Downloading the contour chart failed (attempt %d), retrying: %v", attempt, unavailable)
 	}
@@ -777,6 +782,11 @@ func Test_HelmChartFromContainerRegistry_LogsRetries(t *testing.T) {
 		{"first attempt fails without a retry", []error{notFound}, nil},
 		{"second attempt succeeds", []error{unavailable, nil}, []string{retrying(1)}},
 		{"retries run out", []error{unavailable, unavailable, unavailable}, []string{retrying(1), retrying(2)}},
+		{"expired release recovers", []error{expired, nil}, []string{fmt.Sprintf("Downloading the contour chart failed (attempt 1), retrying: %v", expired)}},
+		{"expired release exhausts retries", []error{expired, expired, expired}, []string{
+			fmt.Sprintf("Downloading the contour chart failed (attempt 1), retrying: %v", expired),
+			fmt.Sprintf("Downloading the contour chart failed (attempt 2), retrying: %v", expired),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1741,7 +1751,7 @@ func Test_ApplyHelmChart_TimeoutPropagation(t *testing.T) {
 					Return(existingRelease, nil).Times(1)
 			}
 
-			err := helmAction.ApplyHelmChart("", helmChart, helmConf, ChartOptions{
+			applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
 				ReleaseName: "myrelease",
 				Namespace:   "myns",
 				Wait:        true,
@@ -1749,6 +1759,7 @@ func Test_ApplyHelmChart_TimeoutPropagation(t *testing.T) {
 				Timeout:     tt.timeout,
 			}, vals)
 			require.NoError(t, err)
+			require.True(t, applied)
 		})
 	}
 }
@@ -1810,13 +1821,14 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 		RunHelmUpgrade(gomock.AssignableToTypeOf(&helm.Configuration{}), helmChart, vals, "myrelease", "myns", true, true, gomock.Any()).
 		Return(existingRelease, nil).Times(1)
 
-	err := helmAction.ApplyHelmChart("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
 		Reinstall:   true,
 	}, vals)
 	require.NoError(t, err)
+	require.True(t, applied)
 }
 
 func Test_ApplyHelmChart_ReinstallError(t *testing.T) {
@@ -1879,13 +1891,14 @@ func Test_ApplyHelmChart_AlreadyInstalled_NoReinstall(t *testing.T) {
 		Return(existingRelease, nil).Times(1)
 
 	// No install or upgrade should be called
-	err := helmAction.ApplyHelmChart("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
 		Reinstall:   false,
 	}, vals)
 	require.NoError(t, err)
+	require.False(t, applied)
 }
 
 func Test_ApplyHelmChart_QueryReleaseError(t *testing.T) {
