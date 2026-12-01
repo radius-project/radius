@@ -167,3 +167,18 @@ func unquoteFlagValue(t *testing.T, quoted string) string {
 
 	return string(value)
 }
+
+func Test_BootstrapPendingError(t *testing.T) {
+	t.Parallel()
+
+	named := BootstrapPendingError("prod$ctx", RadiusSystemNamespace)
+	require.ErrorIs(t, named, ErrBootstrapPending)
+	require.ErrorContains(t, named, `HELM_DRIVER=secret helm --kube-context 'prod$ctx' -n radius-system status radius`)
+	require.ErrorContains(t, named, `kubectl --context 'prod$ctx' -n radius-system get lease radius-identity-operation -o yaml`)
+	require.ErrorContains(t, named, `--reinstall and --kubecontext 'prod$ctx' after resolving`)
+
+	unnamed := BootstrapPendingError("", RadiusSystemNamespace)
+	require.ErrorIs(t, unnamed, ErrBootstrapPending)
+	require.ErrorContains(t, unnamed, unnamedContextWarning)
+	require.NotContains(t, unnamed.Error(), "--kubecontext")
+}

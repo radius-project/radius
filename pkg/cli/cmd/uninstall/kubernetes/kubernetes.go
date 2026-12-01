@@ -264,6 +264,11 @@ func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
 	for _, ns := range plan.ProtectedNamespaces {
 		r.Output.LogInfo("Skipping deletion of namespace %s because Kubernetes does not allow deletion", ns)
 	}
+	// UninstallRadius released the identity operation Lease, so a concurrent install could have started in the pinned
+	// namespace since then. Recheck just before the deletes, which the namespace UID preconditions cannot detect.
+	if err := r.checkPurgeStillSafe(ctx); err != nil {
+		return err
+	}
 	r.Output.LogInfo("Waiting for resource deletions to finish...")
 
 	return r.Kubernetes.PerformRadiusCleanup(ctx, r.KubeContext, kubernetes.CleanupPlan{
@@ -272,6 +277,27 @@ func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
 		APIServices:   plan.APIServices,
 		CRDs:          plan.CRDs,
 	})
+}
+
+// checkPurgeStillSafe refuses the purge when a Radius release or an unfinished certificate bootstrap or CA rotation
+// appeared after UninstallRadius returned. The state of cert-manager does not affect the purge.
+func (r *Runner) checkPurgeStillSafe(ctx context.Context) error {
+	state, err := r.Helm.CheckRadiusInstall(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	if state.RadiusInstalled {
+		return errors.New("Radius was installed again while it was being uninstalled; not purging. Rerun the uninstall once the other operation finishes")
+	}
+	options := helm.NewDefaultClusterOptions()
+	options.Purge = true
+	// The purge does not remove cert-manager, so no confirmed cert-manager release applies.
+	err = r.Helm.CheckRadiusUninstall(ctx, options, r.KubeContext, helm.CertManagerRelease{})
+	var pending *helm.PendingCertManagerReleaseError
+	if err != nil && !errors.As(err, &pending) {
+		return fmt.Errorf("not purging: %w", err)
+	}
+	return nil
 }
 
 // uninstallCertManagerOnly handles a cluster without Radius. It first resumes the cleanup of a previous uninstall that

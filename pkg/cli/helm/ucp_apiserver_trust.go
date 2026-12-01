@@ -29,6 +29,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -676,38 +677,95 @@ func ucpAPIServerTrustSource(radiusNamespace string) string {
 	return radiusNamespace + "/" + ucpAPIServerTrustSecretName
 }
 
-// workloadsReferenceSecret reports whether the pod template of a live Deployment, StatefulSet or DaemonSet in
-// radiusNamespace references secretName. A pod can only use a Secret of its own namespace, and authorization on mounts
-// receiver Secrets into several Radius workloads besides ucp, so rad checks every workload there.
+// workloadsReferenceSecret reports whether a live workload in radiusNamespace references secretName: the pod template
+// of a Deployment, StatefulSet, DaemonSet, CronJob, unfinished Job or ReplicaSet without a controller, or a running Pod
+// without a controller. Pods and ReplicaSets that a controller owns are covered by the template of that controller. A
+// pod can only use a Secret of its own namespace, and authorization on mounts receiver Secrets into several Radius
+// workloads besides ucp, so rad checks every workload there.
 func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
+	var specs []*corev1.PodSpec
+	live := func(object metav1.Object) bool { return object.GetDeletionTimestamp() == nil }
 	deployments, err := client.AppsV1().Deployments(radiusNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, fmt.Errorf("failed to list Deployments in %s: %w", radiusNamespace, err)
 	}
-	for _, workload := range deployments.Items {
-		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
-			return true, nil
+	for i := range deployments.Items {
+		if live(&deployments.Items[i]) {
+			specs = append(specs, &deployments.Items[i].Spec.Template.Spec)
 		}
 	}
 	statefulSets, err := client.AppsV1().StatefulSets(radiusNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, fmt.Errorf("failed to list StatefulSets in %s: %w", radiusNamespace, err)
 	}
-	for _, workload := range statefulSets.Items {
-		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
-			return true, nil
+	for i := range statefulSets.Items {
+		if live(&statefulSets.Items[i]) {
+			specs = append(specs, &statefulSets.Items[i].Spec.Template.Spec)
 		}
 	}
 	daemonSets, err := client.AppsV1().DaemonSets(radiusNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, fmt.Errorf("failed to list DaemonSets in %s: %w", radiusNamespace, err)
 	}
-	for _, workload := range daemonSets.Items {
-		if workload.DeletionTimestamp == nil && podSpecReferencesSecret(&workload.Spec.Template.Spec, secretName) {
+	for i := range daemonSets.Items {
+		if live(&daemonSets.Items[i]) {
+			specs = append(specs, &daemonSets.Items[i].Spec.Template.Spec)
+		}
+	}
+	replicaSets, err := client.AppsV1().ReplicaSets(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list ReplicaSets in %s: %w", radiusNamespace, err)
+	}
+	for i := range replicaSets.Items {
+		if live(&replicaSets.Items[i]) && metav1.GetControllerOf(&replicaSets.Items[i]) == nil {
+			specs = append(specs, &replicaSets.Items[i].Spec.Template.Spec)
+		}
+	}
+	cronJobs, err := client.BatchV1().CronJobs(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list CronJobs in %s: %w", radiusNamespace, err)
+	}
+	for i := range cronJobs.Items {
+		if live(&cronJobs.Items[i]) {
+			specs = append(specs, &cronJobs.Items[i].Spec.JobTemplate.Spec.Template.Spec)
+		}
+	}
+	jobs, err := client.BatchV1().Jobs(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list Jobs in %s: %w", radiusNamespace, err)
+	}
+	for i := range jobs.Items {
+		if live(&jobs.Items[i]) && !jobFinished(&jobs.Items[i]) {
+			specs = append(specs, &jobs.Items[i].Spec.Template.Spec)
+		}
+	}
+	pods, err := client.CoreV1().Pods(radiusNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return false, fmt.Errorf("failed to list Pods in %s: %w", radiusNamespace, err)
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if live(pod) && metav1.GetControllerOf(pod) == nil &&
+			pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			specs = append(specs, &pod.Spec)
+		}
+	}
+	for _, spec := range specs {
+		if podSpecReferencesSecret(spec, secretName) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// jobFinished reports whether job completed or failed, so it creates no more pods.
+func jobFinished(job *batchv1.Job) bool {
+	for _, condition := range job.Status.Conditions {
+		if (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) && condition.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 func podSpecReferencesSecret(spec *corev1.PodSpec, secretName string) bool {

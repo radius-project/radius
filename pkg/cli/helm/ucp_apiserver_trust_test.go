@@ -35,6 +35,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -572,6 +573,12 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 	}
 	deleting := meta("applications-rp")
 	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	// A controller's own template covers the Pods and ReplicaSets that it owns.
+	controlled := func(name string) metav1.ObjectMeta {
+		m := meta(name)
+		m.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "applications-rp", UID: "uid", Controller: new(true)}}
+		return m
+	}
 	tests := []struct {
 		name       string
 		workload   runtime.Object
@@ -582,6 +589,15 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 		{name: "DaemonSet", workload: &appsv1.DaemonSet{ObjectMeta: meta("applications-rp"), Spec: appsv1.DaemonSetSpec{Template: template}}, referenced: true},
 		{name: "deleting Deployment", workload: &appsv1.Deployment{ObjectMeta: deleting, Spec: appsv1.DeploymentSpec{Template: template}}},
 		{name: "other namespace", workload: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "applications-rp", Namespace: "other"}, Spec: appsv1.DeploymentSpec{Template: template}}},
+		{name: "CronJob", workload: &batchv1.CronJob{ObjectMeta: meta("backup"), Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template}}}}, referenced: true},
+		{name: "running Job", workload: &batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: template}}, referenced: true},
+		{name: "completed Job", workload: &batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: template},
+			Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}},
+		{name: "standalone ReplicaSet", workload: &appsv1.ReplicaSet{ObjectMeta: meta("debug"), Spec: appsv1.ReplicaSetSpec{Template: template}}, referenced: true},
+		{name: "controlled ReplicaSet", workload: &appsv1.ReplicaSet{ObjectMeta: controlled("applications-rp-1"), Spec: appsv1.ReplicaSetSpec{Template: template}}},
+		{name: "bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec}, referenced: true},
+		{name: "succeeded bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}},
+		{name: "controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

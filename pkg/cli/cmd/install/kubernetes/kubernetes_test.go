@@ -135,7 +135,10 @@ func Test_Run_PendingBootstrapIsNotInstalledSuccess(t *testing.T) {
 	mock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusBootstrapPending: true}, nil)
 	runner := &Runner{Helm: mock, Output: &output.MockOutput{}, KubeContext: "test-context"}
 	err := runner.Run(t.Context())
-	require.ErrorContains(t, err, "--reinstall")
+	require.ErrorIs(t, err, helm.ErrBootstrapPending)
+	require.ErrorContains(t, err, `--reinstall and --kubecontext "test-context"`)
+	require.ErrorContains(t, err, `HELM_DRIVER=secret helm --kube-context "test-context" -n radius-system status radius`)
+	require.ErrorContains(t, err, `kubectl --context "test-context" -n radius-system get lease radius-identity-operation`)
 	require.ErrorContains(t, err, "pending Helm operation or abandoned lock")
 }
 

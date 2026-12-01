@@ -45,15 +45,15 @@ func TestRotationLifecycleGuards(t *testing.T) {
 		{"uninstall", func(ctx context.Context) error {
 			return impl.UninstallRadius(ctx, options, "test-context", CertManagerRelease{})
 		}},
-		{"rollback", func(ctx context.Context) error { return impl.RollbackRadius(ctx, "") }},
-		{"revision rollback", func(ctx context.Context) error { return impl.RollbackRadiusToRevision(ctx, "", 1) }},
-		{"preflight", func(ctx context.Context) error { return impl.CheckRadiusCertificates(ctx, options, "") }},
+		{"rollback", func(ctx context.Context) error { return impl.RollbackRadius(ctx, "test-context") }},
+		{"revision rollback", func(ctx context.Context) error { return impl.RollbackRadiusToRevision(ctx, "test-context", 1) }},
+		{"preflight", func(ctx context.Context) error { return impl.CheckRadiusCertificates(ctx, options, "test-context") }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.ErrorContains(t, tt.run(t.Context()), "legacy or unsupported CA journal", "Helm must never be reached beyond the cert-manager lookup")
 		})
 	}
-	require.ErrorContains(t, impl.RollbackRadius(t.Context(), ""), "legacy or unsupported CA journal")
+	require.ErrorContains(t, impl.RollbackRadius(t.Context(), "test-context"), "legacy or unsupported CA journal")
 	require.ErrorContains(t, impl.guardCertificateRotation(t.Context(), "", store.namespace, "upgrade",
 		&chart.Chart{Metadata: &chart.Metadata{}}), "legacy or unsupported CA journal")
 	require.ErrorContains(t, impl.guardCertificateRotation(t.Context(), "", store.namespace, "upgrade",

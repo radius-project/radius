@@ -77,8 +77,26 @@ func (s *rotationStore) checkOrphanedCertificateSources(ctx context.Context) err
 	return nil
 }
 
-// ErrBootstrapPending describes the recovery boundary for an unfinished first install.
-var ErrBootstrapPending = errors.New("certificate bootstrap is unfinished; check Helm release status and the radius-identity-operation Lease. Only retry the identical install with --reinstall after resolving any pending Helm operation or abandoned lock; do not take over an active operation")
+// ErrBootstrapPending reports an unfinished first install. BootstrapPendingError wraps it with recovery guidance.
+var ErrBootstrapPending = errors.New("certificate bootstrap is unfinished")
+
+// BootstrapPendingError returns ErrBootstrapPending with recovery commands pinned to the cluster that kubeContext
+// selects and to the Helm storage that rad reads.
+func BootstrapPendingError(kubeContext string, namespace string) error {
+	guidance := fmt.Sprintf("check the Helm release status with %s and the %s Lease with %s",
+		secretDriverHelmCommand(kubeContext, namespace, "status "+radiusReleaseName),
+		identityOperationLeaseName,
+		kubectlCommand(kubeContext, namespace, "get lease "+identityOperationLeaseName+" -o yaml"))
+	retry := "Only retry the identical install with --reinstall"
+	if kubeContext == "" {
+		guidance += ". " + unnamedContextWarning
+	} else {
+		retry += " and --kubecontext " + QuoteFlagValue(kubeContext)
+	}
+	return fmt.Errorf("%w; %s. rad reads Helm release history from Secrets, so run the helm command with HELM_DRIVER=secret. "+
+		"%s after resolving any pending Helm operation or abandoned lock; do not take over an active operation",
+		ErrBootstrapPending, guidance, retry)
+}
 
 func (i *Impl) guardCertificateRotation(ctx context.Context, kubeContext, namespace, operation string, target *chart.Chart) error {
 	return i.checkRotationGuard(ctx, kubeContext, namespace, operation, target, operation != "rollback")
@@ -96,7 +114,7 @@ func (i *Impl) checkRotationGuard(ctx context.Context, kubeContext, namespace, o
 	}
 	if initialErr == nil && initial.Phase != "complete" && operation != "install" {
 		if operation == "skip installed release" {
-			return ErrBootstrapPending
+			return BootstrapPendingError(kubeContext, namespace)
 		}
 		return errors.New("finish the initial certificate installation before changing the release")
 	}
