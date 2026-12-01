@@ -64,8 +64,9 @@ func (s *Service) Run(ctx context.Context) error {
 	mux.HandleFunc(s.Options.Prometheus.Path, pme.Handler.ServeHTTP)
 	metricsPort := strconv.Itoa(s.Options.Prometheus.Port)
 	server := &http.Server{
-		Addr:    ":" + metricsPort,
-		Handler: mux,
+		Addr:              ":" + metricsPort,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},

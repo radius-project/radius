@@ -173,6 +173,7 @@ func startServerWithHandler(t *testing.T, ca testCA, mode authz.Mode, handler ht
 
 // serverSetup overrides the defaults of a test server.
 type serverSetup struct {
+	readHeaderTimeout time.Duration
 	// leaf is the serving certificate. Nil issues one from the CA that is valid for an hour.
 	leaf *testCert
 	// certNow is the serving certificate's clock.
@@ -197,8 +198,9 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 	require.NoError(t, err)
 
 	srv := &http.Server{
-		Handler:     handler,
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		Handler:           handler,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: setup.readHeaderTimeout,
 	}
 	options := authz.Options{Mode: mode, CertificateDirectory: dir, Namespace: testNamespace}
 	clock := &testClock{now: time.Now()}
@@ -215,6 +217,36 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 	})
 
 	return testServer{url: ln.Addr().String(), dir: dir, logs: logs, clock: clock, keys: keys}
+}
+
+func TestServeReadHeaderTimeout(t *testing.T) {
+	t.Parallel()
+	ca := newCA(t)
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			srv := startRecordingServer(t, ca, mode, serverSetup{readHeaderTimeout: time.Second})
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", srv.url, trustClient(t, ca.pem, "applications-rp"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			require.True(t, conn.ConnectionState().HandshakeComplete)
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+			start := time.Now()
+			_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\nX-Partial: ")
+			require.NoError(t, err)
+			var b [1]byte
+			_, err = conn.Read(b[:])
+			require.Error(t, err)
+			require.False(t, os.IsTimeout(err), "the server must close before the client deadline")
+			require.GreaterOrEqual(t, time.Since(start), 750*time.Millisecond)
+			require.Less(t, time.Since(start), 4*time.Second)
+			select {
+			case <-srv.seen:
+				t.Fatal("partial headers reached the handler")
+			default:
+			}
+		})
+	}
 }
 
 // client returns an HTTP client that verifies the applications-rp certificate from ca and
