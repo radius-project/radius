@@ -37,10 +37,6 @@
 #             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
 #           - name: parametersFile
 #             string: app.prod.bicepparam
-#           - name: azureScope
-#             string: /subscriptions/<sub-id>/resourceGroups/<az-rg>
-#           - name: awsScope
-#             string: /planes/aws/aws/accounts/<account-id>/regions/<region>
 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
@@ -76,18 +72,6 @@ spec:
       - name: bicepFiles
         title: Ordered Bicep Files
         tooltip: Comma-, space-, or newline-separated ordered list of .bicep files to compile with Argo CD sync-wave annotations (0, 1, ...)
-        required: false
-        itemType: string
-      # Optional Azure deployment scope for Azure resources.
-      - name: azureScope
-        title: Azure Scope
-        tooltip: Optional Azure deployment scope (for example /subscriptions/<id>/resourceGroups/<rg>)
-        required: false
-        itemType: string
-      # Optional AWS deployment scope for AWS resources.
-      - name: awsScope
-        title: AWS Scope
-        tooltip: Optional AWS deployment scope (for example /planes/aws/aws/accounts/<id>/regions/<region>)
         required: false
         itemType: string
 

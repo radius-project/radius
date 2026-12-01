@@ -109,8 +109,6 @@ dest=""
 resource_group=""
 name=""
 source_revision=""
-azure_scope=""
-aws_scope=""
 param_arg=""
 
 while [[ "$#" -gt 0 ]]; do
@@ -129,14 +127,6 @@ while [[ "$#" -gt 0 ]]; do
         ;;
     --source-revision)
         source_revision="$2"
-        shift 2
-        ;;
-    --azure-scope)
-        azure_scope="$2"
-        shift 2
-        ;;
-    --aws-scope)
-        aws_scope="$2"
         shift 2
         ;;
     -p | --parameters)
@@ -183,18 +173,6 @@ if [[ -n "${param_file}" ]]; then
     printf '    fromFile: %s\n' "${param_file}"
 fi
 printf '  providerConfig:\n'
-if [[ -n "${aws_scope}" ]]; then
-    printf '    aws:\n'
-    printf '      type: AWS\n'
-    printf '      value:\n'
-    printf '        scope: %s\n' "${aws_scope}"
-fi
-if [[ -n "${azure_scope}" ]]; then
-    printf '    az:\n'
-    printf '      type: Azure\n'
-    printf '      value:\n'
-    printf '        scope: %s\n' "${azure_scope}"
-fi
 printf '    deployments:\n'
 printf '      type: Radius.Resources\n'
 printf '      value:\n'
@@ -219,9 +197,12 @@ test_static_manifests() {
     grep -Fq 'name: radius-bicep' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-bicep name"
     grep -Fq 'fileName: "*.bicep"' "${PLUGIN_YAML}" || fail "plugin.yaml missing *.bicep discover rule"
     grep -Fq -- '- radius-generate.sh' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-generate.sh command"
-    for param in resourceGroup parametersFile bicepFiles azureScope awsScope; do
+    for param in resourceGroup parametersFile bicepFiles; do
         grep -Fq "name: ${param}" "${PLUGIN_YAML}" || fail "plugin.yaml missing parameter ${param}"
     done
+    if grep -Eq 'azureScope|awsScope' "${PLUGIN_YAML}"; then
+        fail "plugin.yaml must not expose azureScope or awsScope"
+    fi
 
     grep -Fq 'USER 999' "${DOCKERFILE}" || fail "Dockerfile must run as non-root uid 999"
     grep -Fq '/home/argocd/cmp-server/config/plugin.yaml' "${DOCKERFILE}" || fail "Dockerfile must install plugin.yaml"
@@ -332,14 +313,10 @@ test_parameter_matching() {
             env -i PATH="${PATH}" \
                 RAD_BIN="${MOCK_RAD}" \
                 PARAM_PARAMETERSFILE="staging.parameters.json" \
-                PARAM_AZURESCOPE="/subscriptions/sub-1/resourceGroups/az-rg" \
-                PARAM_AWSSCOPE="/planes/aws/aws/accounts/123456789012/regions/us-west-2" \
                 "${GENERATE_SCRIPT}"
     )"
     assert_contains "${out_explicit}" "fromFile: staging.parameters.json" "explicit parametersFile"
-    assert_contains "${out_explicit}" "scope: /subscriptions/sub-1/resourceGroups/az-rg" "azureScope"
-    assert_contains "${out_explicit}" "scope: /planes/aws/aws/accounts/123456789012/regions/us-west-2" "awsScope"
-    pass "parameter file resolution (.bicepparam, .parameters.json, explicit parametersFile, cloud scopes)"
+    pass "parameter file resolution (.bicepparam, .parameters.json, explicit parametersFile)"
 }
 
 # ---------------------------------------------------------------------------

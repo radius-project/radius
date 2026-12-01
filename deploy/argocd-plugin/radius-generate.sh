@@ -157,12 +157,10 @@ main() {
         exit 1
     fi
 
-    local resource_group parameters_file bicep_files_raw azure_scope aws_scope
+    local resource_group parameters_file bicep_files_raw
     resource_group="$(get_param "default" PARAM_RESOURCEGROUP ARGOCD_ENV_PARAM_RESOURCEGROUP ARGOCD_ENV_RESOURCE_GROUP ARGOCD_ENV_RESOURCEGROUP)"
     parameters_file="$(get_param "" PARAM_PARAMETERSFILE ARGOCD_ENV_PARAM_PARAMETERSFILE ARGOCD_ENV_PARAMETERS_FILE ARGOCD_ENV_PARAMETERSFILE)"
     bicep_files_raw="$(get_param "" PARAM_BICEPFILES ARGOCD_ENV_PARAM_BICEPFILES ARGOCD_ENV_BICEP_FILES ARGOCD_ENV_BICEPFILES)"
-    azure_scope="$(get_param "" PARAM_AZURESCOPE ARGOCD_ENV_PARAM_AZURESCOPE ARGOCD_ENV_AZURE_SCOPE ARGOCD_ENV_AZURESCOPE)"
-    aws_scope="$(get_param "" PARAM_AWSSCOPE ARGOCD_ENV_PARAM_AWSSCOPE ARGOCD_ENV_AWS_SCOPE ARGOCD_ENV_AWSSCOPE)"
 
     local app_name="${ARGOCD_APP_NAME:-}"
     if [[ -n "${ARGOCD_APP_NAMESPACE:-}" && "${app_name}" == "${ARGOCD_APP_NAMESPACE}_"* ]]; then
@@ -230,14 +228,6 @@ main() {
 
         if [[ -n "${source_revision}" ]]; then
             cmd_args+=(--source-revision "${source_revision}")
-        fi
-
-        if [[ -n "${azure_scope}" ]]; then
-            cmd_args+=(--azure-scope "${azure_scope}")
-        fi
-
-        if [[ -n "${aws_scope}" ]]; then
-            cmd_args+=(--aws-scope "${aws_scope}")
         fi
 
         if [[ -n "${param_file}" ]]; then
