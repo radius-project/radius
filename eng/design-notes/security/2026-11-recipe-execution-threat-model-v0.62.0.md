@@ -73,6 +73,21 @@ The [Bicep image hook][imagehook] applies only to `Radius.Compute/containerImage
 
 The sidecar uses Unconfined seccomp/AppArmor profiles, `allowPrivilegeEscalation: true`, and `--oci-worker-no-process-sandbox`. It therefore needs admission settings that permit those choices. Rootless execution and loopback access are useful limits, not per-build tenant isolation.
 
+The [chart][deployment] sets these for the `buildkitd` container (image `moby/buildkit:v0.34.0-rootless`):
+
+| Setting                           | Released value                                              | Reason given in the chart comments                                                                                                |
+|-----------------------------------|-------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| `seccompProfile`                  | `Unconfined`                                                | Rootless BuildKit sets up its rootlesskit user-namespace shim (`newuidmap`, `unshare`).                                           |
+| `appArmorProfile`                 | `Unconfined` (annotation on Kubernetes before 1.30)         | Same reason.                                                                                                                      |
+| `allowPrivilegeEscalation`        | `true`                                                      | `newuidmap` needs file capabilities. The kernel ignores them when `no_new_privs` is set.                                          |
+| `runAsUser` / `runAsGroup`        | `1000` / `1000`                                             | The daemon is not root. The `privileged` flag is not set.                                                                         |
+| `--oci-worker-no-process-sandbox` | Set                                                         | Build steps run without BuildKit's per-step process sandbox, so they are not separated from the daemon user inside the container. |
+| Other containers in the Pod       | `allowPrivilegeEscalation: false`; Dynamic RP runs non-root | The weaker settings apply to the sidecar only. Containers in one Pod still share the network namespace and mounted volumes.       |
+
+The chart comments state that the Pod passes Pod Security Admission (PSA) `privileged` mode but not `baseline`. They also state that the non-rootless image with `hostUsers: false` passes `baseline` but cannot build images, and that this is an upstream BuildKit gap. The namespace therefore must allow the `privileged` PSA level when BuildKit is on. The sidecar only starts when an operator sets `dynamicrp.buildkit.enabled=true`.
+
+The reviewed source and chart do not record who accepted this risk. This model does not assign an owner. See the Action Items table for the open follow-up.
+
 | Process                          | Files and credentials available through the reviewed code/chart                                                                                                                                                                                                                                                                                                               |
 |----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Terraform and its providers      | Inherit the RP environment plus recipe overrides/secrets. They run with the RP container's file permissions and use the selected cloud, Kubernetes and state-backend credentials.                                                                                                                                                                                             |
@@ -246,6 +261,7 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 | Operators   | Record approved artifact publishers/revisions and who can register recipes. Verify that resource authors cannot change operator-owned registry settings.                                            | Untracked                                                       |
 | Operators   | Inventory RP/script/builder mounts, injected tokens and cloud/state/registry permissions. Keep BuildKit off unless those permissions and its admission requirements are accepted.                   | Untracked                                                       |
 | Maintainers | Define execution limits and isolation requirements for each trust group. Add over-limit execution and secret-output/log tests, and record which actor an operation's audit trail identifies.        | Untracked                                                       |
+| Maintainers | Record who accepted the BuildKit sidecar's Unconfined profiles and `allowPrivilegeEscalation: true`, and name an owner. Complete when the decision and owner are in a design note or issue.         | Untracked                                                       |
 | Maintainers | Design Terraform execution isolation (non-root executor sidecar, scoped credentials, restricted socket, token mounts, egress). Complete when a reviewed design covers each open point in the issue. | [#13922](https://github.com/radius-project/radius/issues/13922) |
 
 ## Review Notes
