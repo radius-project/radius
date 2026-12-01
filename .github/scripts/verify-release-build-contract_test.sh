@@ -367,6 +367,11 @@ main() {
     cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${REPO}/.github/scripts/"
     REQUIRE_BICEP_RECIPES=true expect pass "new finals require the recipe coordinator" HEAD --require-sibling-releases
 
+    local coordinator="${REPO}/.github/scripts/coordinate-release.mjs"
+    printf '\nconst retired = { workflow: "upmerge.yaml" };\n' >>"${coordinator}"
+    expect "still coordinates retired docs and samples upmerges" "coordinator still dispatches upmerges"
+    cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${coordinator}"
+
     rm "${REPO}/.github/scripts/coordinate-release.mjs"
     REQUIRE_BICEP_RECIPES=true expect "does not coordinate the Bicep recipe publisher" \
         "new final cannot use an old coordination script"

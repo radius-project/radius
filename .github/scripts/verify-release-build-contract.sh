@@ -556,6 +556,11 @@ main() {
         fi
     done < <(git ls-tree --name-only "${COMMIT}:.github/workflows")
 
+    # docs and samples publish validated snapshots and no longer have upmerge workflows.
+    if git grep -q -F 'upmerge.yaml' "${COMMIT}" -- .github/scripts/coordinate-release.mjs; then
+        reject "still coordinates retired docs and samples upmerges"
+    fi
+
     if [[ "${REQUIRE_BICEP_RECIPES:-false}" == true ]]; then
         yq_true "${BUILD_WORKFLOW}" '
             [.jobs."coordinate-release".steps[] |

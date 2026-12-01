@@ -22,7 +22,7 @@ Choose the release type:
 | Type    | When to use it                                                                                                                                   |
 |---------|--------------------------------------------------------------------------------------------------------------------------------------------------|
 | `rc`    | First or subsequent candidate for a new minor release.                                                                                           |
-| `final` | Promote the last RC after its docs upmerge, samples upmerge, and sample tests succeed. Do not add untested product or Deployment Engine changes. |
+| `final` | Promote the last RC after its docs validation and sample tests succeed. Do not add untested product, Deployment Engine, docs or samples changes. |
 | `patch` | Release fixes on an existing stable channel.                                                                                                     |
 
 Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows/prepare-release.yaml) from `main`:
@@ -76,15 +76,15 @@ Then require **Publish sibling GitHub Releases** to succeed for recipes, dashboa
 
 ### 5. Finish downstream work
 
-Follow the exact downstream run and PR links in the release summary:
+Follow the exact downstream run links in the release summary:
 
-| Type  | Maintainer action                                                                                                                                                                                                                      |
-|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| RC    | Review and squash-merge the docs and samples upmerge PRs into `edge`, if created. Then [resume the same release](#troubleshooting) so sample tests run. Require all three successful coordination receipts before preparing the final. |
-| Final | Confirm docs publication, samples publication, sample tests, and the final Bicep recipe run all succeed.                                                                                                                               |
-| Patch | Confirm sample tests succeed; no docs/samples release-branch recut is needed.                                                                                                                                                          |
+| Type  | Maintainer action                                                                                                                                                                      |
+|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| RC    | Confirm docs validation and sample tests succeed on `edge`. The summary records the tested docs and samples commits; both successful receipts are required before preparing the final. |
+| Final | Confirm docs and samples publish `vX.Y` from the RC's recorded commits, sample tests pass on `vX.Y`, and the final Bicep recipe run succeeds.                                          |
+| Patch | Confirm sample tests succeed on `vX.Y`; docs and samples are not republished.                                                                                                          |
 
-RC upmerges affect only `edge`, not the docs/samples default release branches. Only a final publishes their new `vX.Y` branches and switches their defaults; patches only run sample tests.
+Docs and samples have no upmerges, and `edge` stays their default branch. Fix their content on `edge` first; a final never ships content its last RC did not validate, so cut another RC to include it. Backport a fix a supported release needs with a separate PR into that repository's `vX.Y`. See [docs and samples snapshots](./README.md#monitor-and-approve-publication).
 
 **Finals with `recipeSourceCommit`:** follow the `bicep-recipes / vX.Y.0-<full Radius release commit>` run from the release summary. It publishes the version tags and eligible `latest` aliases from the approved recipe inventory. If the receipt has no run URL, [reconcile the unknown dispatch](./README.md#lost-dispatch-response); do not launch a second publisher.
 
@@ -96,9 +96,9 @@ gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-
 
 ## Verification
 
-- [ ] The release build and required downstream stages succeeded; no approval or upmerge is still pending.
+- [ ] The release build and required downstream stages succeeded; no approval is still pending.
 - [ ] The GitHub Release is public with the correct version, and `release-manifest.json` and staged-installation evidence match the approved source.
-- [ ] RC: all three coordination receipts succeeded. Final/patch: eligible aliases were promoted from verified digests. Final: Bicep recipe publication succeeded.
+- [ ] RC: both coordination receipts succeeded and recorded docs and samples commits. Final/patch: eligible aliases were promoted from verified digests. Final: docs and samples `vX.Y` descend from the RC's commits, and Bicep recipe publication succeeded.
 - [ ] Save the version, source commit, PR links, workflow URLs, and verification evidence in the Teams release thread. A public GitHub Release alone does not mean downstream work is complete.
 
 ## Troubleshooting
@@ -121,7 +121,7 @@ For a frozen first RC, use the resolved release commit from the summary. Before 
 
 **Provenance attestation or verification failed:** for a transient GitHub or Sigstore error, resume the same release; signing the same staged digests again is safe. A missing or mismatched attestation means the artifact did not come from this tag build. Investigate it instead of bypassing verification.
 
-**Upmerge PR closed without merging:** with the updated coordinator, resume the same release to rerun the bound downstream workflow and create a replacement PR. Merged upmerges are reused. Clean merges create ready PRs; real content conflicts stop for resolution rather than creating draft snapshots. An older tagged coordinator does not gain this behavior by rerunning: follow [closed or conflicting upmerge recovery](./README.md#closed-or-conflicting-upmerge-pull-requests).
+**Docs validation or sample tests failed:** merge the fix into `edge` (or `vX.Y` for final and patch sample tests), then resume the same release. The coordinator dispatches one fresh run on that branch; for an RC, its commit becomes the snapshot the final publishes. See [retrying failed validation](./README.md#retrying-failed-docs-validation-or-sample-tests).
 
 **Controller never started after merge:** follow [manual-start recovery](./README.md#controller-never-started-after-merge) to get the version and source commit from the merged release PR or metadata backport, then run [Approve Release](https://github.com/radius-project/radius/actions/workflows/approve-release.yaml) from `main`. This starts reconciliation; it does not bypass environment approval.
 

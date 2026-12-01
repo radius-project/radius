@@ -1444,7 +1444,6 @@ jobs:
           repositories: docs,samples
           permission-actions: write
           permission-contents: read
-          permission-pull-requests: read
 
       - name: Get final Bicep recipe dispatch token
         if: steps.plan.outputs.recipes == 'true'
