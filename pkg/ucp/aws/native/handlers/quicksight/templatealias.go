@@ -301,12 +301,18 @@ func (h *TemplateAlias) List(ctx context.Context, region string) ([]native.Resou
 	return nil, nil
 }
 
-// Progress reads the alias, which AWS returns once the create call returns, so the operation is done once it reads.
-// An update already waited until a read showed the new version. It returns ErrNotFound when AWS has no such alias.
+// Progress reads the alias. A create is done once AWS returns it (see createProgress). An update already waited until
+// a read showed the new version, so it is done once the alias reads. It returns ErrNotFound when AWS has no such alias.
 func (h *TemplateAlias) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	id, err := parseAliasID(identifier)
 	if err != nil {
 		return native.Progress{}, err
+	}
+	if op == native.OperationCreate {
+		return createProgress(ctx, h.wait, func(ctx context.Context) error {
+			_, err := h.describe(ctx, region, id)
+			return err
+		})
 	}
 	if _, err := h.describe(ctx, region, id); err != nil {
 		return native.Progress{}, err

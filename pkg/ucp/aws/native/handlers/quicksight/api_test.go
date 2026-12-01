@@ -35,7 +35,7 @@ const (
 	editionDoc   = "https://docs.aws.amazon.com/quicksight/latest/user/editions.html"
 
 	// addNote and removeNote are what the docs leave unclear about when a read shows a change.
-	addNote    = " The docs don't say how soon a read shows a new member or alias: the fake shows it at once."
+	addNote    = " The docs don't say how soon a read shows a new member or alias: the fake hides it for two reads."
 	removeNote = " The docs don't say how soon a read shows a removal: the fake lists the member for two more reads."
 
 	// folderBusyNote is what the docs leave unclear about a folder that is changing.
@@ -159,6 +159,26 @@ func describeAlias(name string, version int64) apiCall {
 	}
 }
 
+// settleFolder lists the folder until every add and removal of its members shows.
+func settleFolder(folder string) apiCall {
+	return func(ctx context.Context, f *fakeAPI) error {
+		for range settleReads {
+			if _, err := membersOf(ctx, f, folder); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// revealAlias reads the alias live until a new alias shows, ignoring that it isn't found yet.
+func revealAlias(ctx context.Context, f *fakeAPI) error {
+	for range settleReads {
+		_ = describeAlias("live", 0)(ctx, f)
+	}
+	return nil
+}
+
 func standard(ctx context.Context, f *fakeAPI) error {
 	f.standard = true
 	return nil
@@ -191,7 +211,7 @@ var membershipAPI = map[string]nativetest.Call{
 			},
 			{
 				Rule:  "an asset the folder already has fails with ResourceExistsException",
-				Break: against(addMember(), addMember()),
+				Break: against(addMember(), settleFolder("sales"), addMember()),
 				Code:  "ResourceExistsException",
 			},
 			{
@@ -270,6 +290,9 @@ var membershipAPI = map[string]nativetest.Call{
 						if err := addMember(func(in *quicksight.CreateFolderMembershipInput) {
 							in.MemberType, in.MemberId = m.MemberType, m.MemberId
 						})(ctx, f); err != nil {
+							return err
+						}
+						if err := settleFolder("sales")(ctx, f); err != nil {
 							return err
 						}
 					}
@@ -358,7 +381,7 @@ var aliasAPI = map[string]nativetest.Call{
 			},
 			{
 				Rule: "the alias points to the version the update sets, once a read shows it",
-				Check: against(createAlias(), updateAlias(3), func(ctx context.Context, f *fakeAPI) error {
+				Check: against(createAlias(), revealAlias, updateAlias(3), func(ctx context.Context, f *fakeAPI) error {
 					if describeAlias("live", 3)(ctx, f) == nil {
 						return errors.New("the first read after the update shows the new version, so a handler never waits for it")
 					}
@@ -384,8 +407,13 @@ var aliasAPI = map[string]nativetest.Call{
 				Code:  "ResourceNotFoundException",
 			},
 			{
-				Rule:  "a new alias reads with the version its create set",
-				Check: against(createAlias(), describeAlias("live", 2)),
+				Rule: "a new alias reads with the version its create set, once a read shows it",
+				Check: against(createAlias(), func(ctx context.Context, f *fakeAPI) error {
+					if describeAlias("live", 0)(ctx, f) == nil {
+						return errors.New("the first read after the create shows the alias, so a handler never waits for it")
+					}
+					return revealAlias(ctx, f)
+				}, describeAlias("live", 2)),
 			},
 		},
 		Unclear: "Whether AWS always returns TemplateVersionNumber and Arn, which TemplateAlias marks optional: the " +

@@ -95,14 +95,12 @@ type staleVersion struct {
 // up any the suite puts in the store directly, even with properties left out. It follows the rules in membershipAPI and
 // aliasAPI, and where AWS's docs are silent it takes the pessimistic side:
 //
-//   - After a member is removed from a folder, the next settleReads reads of the folder still list it. Until then, the
-//     folder is still changing, and AWS rejects another change of its members with ConflictException.
+//   - After a member is added to a folder, or an alias is created, the next settleReads reads don't show it. After a
+//     member is removed, the next settleReads reads still list it. Until a read shows an add or a removal, the folder
+//     is still changing, and AWS rejects another change of its members with ConflictException.
 //   - After an alias is pointed to another version, the next settleReads reads still show the previous version.
 //   - A template that is making a new version (building) rejects a change of its aliases with ConflictException.
 //   - An asset, a folder, a template, or a template version that doesn't exist fails with ResourceNotFoundException.
-//
-// A member or an alias reads as soon as the call that adds it returns. UCP takes a create that doesn't read as one AWS
-// never got, and sends it again, so a lag there would make every create fail.
 type fakeAPI struct {
 	store  *awsfake.CloudControl
 	failer nativetest.Failer
@@ -111,6 +109,11 @@ type fakeAPI struct {
 
 	// pending holds the removals reads don't show yet, by identifier.
 	pending map[string]*pending
+
+	// hidden holds, for each member or alias whose add reads don't show yet, how many more reads don't show it.
+	// neverShow keeps every new member and alias hidden, as for a create AWS took but never lists.
+	hidden    map[string]int
+	neverShow bool
 
 	// building is how many more calls each template stays busy making a new version.
 	building map[string]int
@@ -146,6 +149,7 @@ func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 	return &fakeAPI{
 		store:    store,
 		pending:  map[string]*pending{},
+		hidden:   map[string]int{},
 		building: map[string]int{},
 		stale:    map[string]*staleVersion{},
 		calls:    map[string]int{},
@@ -196,7 +200,7 @@ func checkAccount(id *string, code string) error {
 
 // listed reports whether a read of the folder lists the member with the identifier, and settles its removal.
 func (f *fakeAPI) listed(id string) bool {
-	if f.store.Resource(folderMembershipType, id) == nil {
+	if f.store.Resource(folderMembershipType, id) == nil || !f.shown(id) {
 		return false
 	}
 	if p, ok := f.pending[id]; ok {
@@ -208,9 +212,28 @@ func (f *fakeAPI) listed(id string) bool {
 	return true
 }
 
-// changing reports whether a member of the folder prefix names has a removal reads don't show yet.
+// shown reports whether a read shows the member or alias with the identifier, and counts the read against its add.
+func (f *fakeAPI) shown(id string) bool {
+	n, ok := f.hidden[id]
+	if !ok {
+		return true
+	}
+	if n <= 1 && !f.neverShow {
+		delete(f.hidden, id)
+	} else {
+		f.hidden[id] = n - 1
+	}
+	return false
+}
+
+// changing reports whether a member of the folder prefix names has an add or a removal reads don't show yet.
 func (f *fakeAPI) changing(prefix string) bool {
 	for id := range f.pending {
+		if strings.HasPrefix(id, prefix) {
+			return true
+		}
+	}
+	for id := range f.hidden {
 		if strings.HasPrefix(id, prefix) {
 			return true
 		}
@@ -260,6 +283,7 @@ func (f *fakeAPI) CreateFolderMembership(ctx context.Context, in *quicksight.Cre
 		f.store.Put(folderMembershipType, id, map[string]any{
 			"AwsAccountId": account, "FolderId": aws.ToString(in.FolderId), "MemberType": string(in.MemberType), "MemberId": aws.ToString(in.MemberId),
 		})
+		f.hidden[id] = settleReads
 	})
 	if err != nil {
 		return nil, err
@@ -418,6 +442,7 @@ func (f *fakeAPI) CreateTemplateAlias(ctx context.Context, in *quicksight.Create
 			"AwsAccountId": account, "TemplateId": aws.ToString(in.TemplateId), "AliasName": aws.ToString(in.AliasName),
 			"TemplateVersionNumber": float64(*in.TemplateVersionNumber),
 		})
+		f.hidden[id] = settleReads
 	})
 	if err != nil {
 		return nil, err
@@ -469,7 +494,7 @@ func (f *fakeAPI) DescribeTemplateAlias(ctx context.Context, in *quicksight.Desc
 	if err != nil {
 		return nil, err
 	}
-	if f.store.Resource(templateAliasType, id) == nil {
+	if f.store.Resource(templateAliasType, id) == nil || !f.shown(id) {
 		return nil, fault("ResourceNotFoundException", "the template has no alias %q", aws.ToString(in.AliasName))
 	}
 	out := f.templateAlias(id)
