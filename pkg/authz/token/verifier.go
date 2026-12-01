@@ -29,7 +29,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -122,10 +122,19 @@ type Verifier struct {
 	fetchMu             sync.Mutex
 	lastUnknownKeyFetch time.Time
 
-	// mu guards keys and lastSuccess.
+	// noKeys wakes Run when a fetch leaves no usable keys, so Run retries after
+	// UnknownKeyInterval instead of waiting a full RefreshInterval.
+	noKeys chan struct{}
+
+	// mu guards keys, lastSuccess, fetched, and lastFetchFailed.
 	mu          sync.RWMutex
 	keys        KeySet
 	lastSuccess time.Time
+
+	// fetched is set after the first fetch. lastFetchFailed reports whether the latest
+	// fetch failed or left no usable keys.
+	fetched         bool
+	lastFetchFailed bool
 }
 
 // New returns a Verifier for config. Namespace, Audience, and Keys are required. A zero
@@ -152,6 +161,7 @@ func New(config Config) (*Verifier, error) {
 		maxKeyAge:          orDefault(config.MaxKeyAge, DefaultMaxKeyAge),
 		fetchTimeout:       orDefault(config.FetchTimeout, DefaultFetchTimeout),
 		leeway:             orDefault(config.Leeway, DefaultLeeway),
+		noKeys:             make(chan struct{}, 1),
 	}
 	if v.now == nil {
 		v.now = time.Now
@@ -170,15 +180,41 @@ func orDefault(d, def time.Duration) time.Duration {
 }
 
 // Run loads the signing keys and refreshes them every RefreshInterval until ctx is done.
-// After a failed refresh it retries every UnknownKeyInterval.
+// If no fetch has run yet, Run fetches immediately. When a Refresh already loaded the
+// keys, the first refresh waits a full RefreshInterval. After a failed fetch, or when any
+// fetch leaves no usable keys, it retries every UnknownKeyInterval.
 func (v *Verifier) Run(ctx context.Context) {
 	logger := ucplog.FromContextOrDiscard(ctx)
-	timer := time.NewTimer(0)
+	// Run fetches at once unless a fetch already ran. It waits the refresh interval only
+	// when that fetch left usable keys, and the retry interval otherwise.
+	v.mu.RLock()
+	first := time.Duration(0)
+	switch {
+	case v.fetched && !v.lastFetchFailed && len(v.keys.Keys) > 0:
+		first = v.refreshInterval
+	case v.fetched:
+		first = v.unknownKeyInterval
+	}
+	v.mu.RUnlock()
+	timer := time.NewTimer(first)
 	defer timer.Stop()
+	next := time.Now().Add(first)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-v.noKeys:
+			// A fetch outside Run, such as one for an unknown key ID, left no usable keys. A later
+			// fetch may have loaded keys before Run read the signal, so it retries soon only while
+			// the cache is still empty.
+			v.mu.RLock()
+			empty := len(v.keys.Keys) == 0
+			v.mu.RUnlock()
+			if empty && time.Until(next) > v.unknownKeyInterval {
+				timer.Reset(v.unknownKeyInterval)
+				next = time.Now().Add(v.unknownKeyInterval)
+			}
+			continue
 		case <-timer.C:
 		}
 
@@ -188,6 +224,7 @@ func (v *Verifier) Run(ctx context.Context) {
 			wait = v.unknownKeyInterval
 		}
 		timer.Reset(wait)
+		next = time.Now().Add(wait)
 	}
 }
 
@@ -202,7 +239,13 @@ func (v *Verifier) Refresh(ctx context.Context) error {
 // failed fetch keeps the cached keys. A successful fetch replaces them with the keys
 // Radius accepts. If there are none, it returns an error and Verify rejects every token
 // with AuthorizationUnavailable, so a key the cluster removed is not trusted for longer.
-func (v *Verifier) fetchLocked(ctx context.Context) error {
+func (v *Verifier) fetchLocked(ctx context.Context) (err error) {
+	defer func() {
+		v.mu.Lock()
+		v.fetched = true
+		v.lastFetchFailed = err != nil
+		v.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(ctx, v.fetchTimeout)
 	defer cancel()
 	keys, err := v.source.Fetch(ctx)
@@ -224,6 +267,10 @@ func (v *Verifier) fetchLocked(ctx context.Context) error {
 	v.keys = KeySet{Issuer: keys.Issuer, Keys: accepted}
 	v.lastSuccess = v.now()
 	if len(accepted) == 0 {
+		select {
+		case v.noKeys <- struct{}{}:
+		default:
+		}
 		return errors.New("key set has no usable signing keys")
 	}
 	return nil
@@ -264,13 +311,13 @@ func (v *Verifier) current() (KeySet, error) {
 
 // VerifyRequest verifies the bearer token in r's Authorization header. If the signing keys
 // are not fresh, it returns AuthorizationUnavailable before it reads the header.
-func (v *Verifier) VerifyRequest(r *http.Request) (mtls.Identity, error) {
+func (v *Verifier) VerifyRequest(r *http.Request) (authz.Identity, error) {
 	if _, err := v.current(); err != nil {
-		return mtls.Identity{}, err
+		return authz.Identity{}, err
 	}
 	token, err := BearerToken(r)
 	if err != nil {
-		return mtls.Identity{}, err
+		return authz.Identity{}, err
 	}
 	return v.Verify(r.Context(), token)
 }
@@ -279,12 +326,12 @@ func (v *Verifier) VerifyRequest(r *http.Request) (mtls.Identity, error) {
 // not-before time, namespace, and ServiceAccount, and returns the calling component's
 // identity. Failures are *Error values: AuthorizationUnavailable if the signing keys are
 // not fresh or none are usable, otherwise InvalidAuthenticationInfo.
-func (v *Verifier) Verify(ctx context.Context, token string) (mtls.Identity, error) {
+func (v *Verifier) Verify(ctx context.Context, token string) (authz.Identity, error) {
 	if _, err := v.current(); err != nil {
-		return mtls.Identity{}, err
+		return authz.Identity{}, err
 	}
 	if token == "" {
-		return mtls.Identity{}, invalid("missing bearer token", nil)
+		return authz.Identity{}, invalid("missing bearer token", nil)
 	}
 
 	claims, unknownKey, err := v.parse(token)
@@ -295,12 +342,12 @@ func (v *Verifier) Verify(ctx context.Context, token string) (mtls.Identity, err
 	if err != nil {
 		var tokenErr *Error
 		if errors.As(err, &tokenErr) {
-			return mtls.Identity{}, tokenErr
+			return authz.Identity{}, tokenErr
 		}
 		if unknownKey {
-			return mtls.Identity{}, invalid("token is signed with an unknown key", nil)
+			return authz.Identity{}, invalid("token is signed with an unknown key", nil)
 		}
-		return mtls.Identity{}, invalid("token is not valid", err)
+		return authz.Identity{}, invalid("token is not valid", err)
 	}
 	return v.identity(claims)
 }
@@ -353,24 +400,24 @@ func (v *Verifier) parse(token string) (claims *serviceAccountClaims, unknownKey
 }
 
 // identity maps verified claims to the calling component's identity.
-func (v *Verifier) identity(claims *serviceAccountClaims) (mtls.Identity, error) {
+func (v *Verifier) identity(claims *serviceAccountClaims) (authz.Identity, error) {
 	// The parser checks that aud contains this receiver. A token for more than one
 	// receiver could be replayed from one to another, so require exactly one.
 	if len(claims.Audience) != 1 {
-		return mtls.Identity{}, invalid("token must name exactly one audience", nil)
+		return authz.Identity{}, invalid("token must name exactly one audience", nil)
 	}
 	k := claims.Kubernetes
 	if k.Namespace != v.namespace {
-		return mtls.Identity{}, invalid(fmt.Sprintf("ServiceAccount namespace %q is not the Radius namespace", k.Namespace), nil)
+		return authz.Identity{}, invalid(fmt.Sprintf("ServiceAccount namespace %q is not the Radius namespace", k.Namespace), nil)
 	}
 	service, ok := serviceForAccount[k.ServiceAccount.Name]
 	if !ok {
-		return mtls.Identity{}, invalid(fmt.Sprintf("ServiceAccount %q is not a Radius component", k.ServiceAccount.Name), nil)
+		return authz.Identity{}, invalid(fmt.Sprintf("ServiceAccount %q is not a Radius component", k.ServiceAccount.Name), nil)
 	}
 	if want := "system:serviceaccount:" + k.Namespace + ":" + k.ServiceAccount.Name; claims.Subject != want {
-		return mtls.Identity{}, invalid("token subject does not match its ServiceAccount", nil)
+		return authz.Identity{}, invalid("token subject does not match its ServiceAccount", nil)
 	}
-	return mtls.Identity{Component: service, Namespace: v.namespace}, nil
+	return authz.Identity{Component: service, Namespace: v.namespace}, nil
 }
 
 // serviceAccountClaims are the claims in a Kubernetes ServiceAccount token.
