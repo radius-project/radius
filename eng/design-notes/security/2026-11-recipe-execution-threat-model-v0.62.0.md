@@ -86,7 +86,7 @@ The [chart][deployment] sets these for the `buildkitd` container (image `moby/bu
 
 The chart comments state that the Pod passes Pod Security Admission (PSA) `privileged` mode but not `baseline`. They also state that the non-rootless image with `hostUsers: false` passes `baseline` but cannot build images, and that this is an upstream BuildKit gap. The namespace therefore must allow the `privileged` PSA level when BuildKit is on. The sidecar only starts when an operator sets `dynamicrp.buildkit.enabled=true`.
 
-The reviewed source and chart do not record who accepted this risk. This model does not assign an owner. See the Action Items table for the open follow-up.
+The product management and engineering team leaders accepted this risk. The reviewed source and chart do not record that decision, so this statement comes from the maintainers of this model.
 
 | Process                          | Files and credentials available through the reviewed code/chart                                                                                                                                                                                                                                                                                                               |
 |----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -261,7 +261,6 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 | Operators   | Record approved artifact publishers/revisions and who can register recipes. Verify that resource authors cannot change operator-owned registry settings.                                            | Untracked                                                       |
 | Operators   | Inventory RP/script/builder mounts, injected tokens and cloud/state/registry permissions. Keep BuildKit off unless those permissions and its admission requirements are accepted.                   | Untracked                                                       |
 | Maintainers | Define execution limits and isolation requirements for each trust group. Add over-limit execution and secret-output/log tests, and record which actor an operation's audit trail identifies.        | Untracked                                                       |
-| Maintainers | Record who accepted the BuildKit sidecar's Unconfined profiles and `allowPrivilegeEscalation: true`, and name an owner. Complete when the decision and owner are in a design note or issue.         | Untracked                                                       |
 | Maintainers | Design Terraform execution isolation (non-root executor sidecar, scoped credentials, restricted socket, token mounts, egress). Complete when a reviewed design covers each open point in the issue. | [#13922](https://github.com/radius-project/radius/issues/13922) |
 
 ## Review Notes
