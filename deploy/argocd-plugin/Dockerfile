@@ -5,6 +5,7 @@ ARG TARGETARCH
 ARG PREFETCH_EXTENSIONS=true
 
 ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
+    DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/.dotnet \
     HOME=/home/argocd \
     BICEP=/usr/local/bin/bicep
 
@@ -39,7 +40,7 @@ RUN ln -s /usr/local/bin/bicep /home/argocd/.rad/bin/bicep && \
     if [ "${PREFETCH_EXTENSIONS}" = "true" ]; then \
         rad bicep generate-kubernetes-manifest /tmp/prefetch/main.bicep --group default --destination-file - > /dev/null; \
     fi && \
-    rm -rf /tmp/prefetch
+    rm -rf /tmp/prefetch /tmp/.dotnet
 
 WORKDIR /home/argocd
 

@@ -22,6 +22,26 @@
 
 set -euo pipefail
 
+export HOME="${HOME:-/home/argocd}"
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-1}"
+export DOTNET_BUNDLE_EXTRACT_BASE_DIR="${DOTNET_BUNDLE_EXTRACT_BASE_DIR:-/tmp/.dotnet}"
+
+if [[ ! -w "${HOME}/.bicep" ]]; then
+    WRITABLE_HOME="${TMPDIR:-/tmp}/argocd-home"
+    if [[ ! -d "${WRITABLE_HOME}/.bicep" ]]; then
+        mkdir -p "${WRITABLE_HOME}"
+        if [[ -d "${HOME}/.bicep" ]]; then
+            cp -R "${HOME}/.bicep" "${WRITABLE_HOME}/.bicep"
+        else
+            mkdir -p "${WRITABLE_HOME}/.bicep"
+        fi
+        if [[ -d "${HOME}/.rad" ]]; then
+            cp -R "${HOME}/.rad" "${WRITABLE_HOME}/.rad"
+        fi
+    fi
+    export HOME="${WRITABLE_HOME}"
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RAD_BIN="${RAD_BIN:-rad}"
 FALLBACK_BICEPCONFIG="${RADIUS_BICEPCONFIG_FALLBACK:-/etc/radius/bicepconfig.json}"

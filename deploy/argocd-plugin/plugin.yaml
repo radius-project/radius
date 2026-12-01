@@ -45,7 +45,6 @@ kind: ConfigManagementPlugin
 metadata:
   name: radius-bicep
 spec:
-  version: v1.0
   # Auto-discovers directories containing .bicep files.
   discover:
     fileName: "*.bicep"
