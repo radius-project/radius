@@ -401,8 +401,8 @@ packages:
     resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
     engines: {node: '>=12'}
 
-  tar@7.5.22:
-    resolution: {integrity: sha512-MFO/QzvtAOmJbkhOaCTvbGcFN9L9b+JunIsDwaKljSOdcLMea3NJ1k9Usz/rjdfSXTq4dfzfeS7W4p4YOAAHeA==}
+  tar@7.5.24:
+    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
     engines: {node: '>=18'}
 
   temporal-polyfill@1.0.6:
@@ -608,7 +608,7 @@ snapshots:
       picocolors: 1.1.1
       prettier: 3.10.1
       semver: 7.8.5
-      tar: 7.5.22
+      tar: 7.5.24
       temporal-polyfill: 1.0.6
       vscode-languageserver: 11.0.0
       vscode-languageserver-textdocument: 1.0.16
@@ -754,7 +754,7 @@ snapshots:
     dependencies:
       ansi-regex: 6.4.0
 
-  tar@7.5.22:
+  tar@7.5.24:
     dependencies:
       '@isaacs/fs-minipass': 4.0.1
       chownr: 3.0.0
