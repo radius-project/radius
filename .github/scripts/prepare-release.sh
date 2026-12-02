@@ -53,7 +53,8 @@ Usage: prepare-release.sh --release-type <rc|final|patch> --channel <X.Y> \
     --backports-file <path> --sibling-repositories-file <path> \
     --output-dir <path> [file options]
 
-Final preparation requires RECIPE_SOURCE_COMMIT from contrib main.
+Final preparation requires RECIPE_SOURCE_COMMIT from contrib main, and
+DOCS_SOURCE_COMMIT and SAMPLES_SOURCE_COMMIT validated by the last RC.
 
 File options:
     --versions-file <path>
@@ -550,7 +551,9 @@ write_release_plan() {
         ' > "${plan_file}"
 
     if [[ "${RELEASE_TYPE}" == final ]]; then
-        yq -i '.recipeSourceCommit = strenv(RECIPE_SOURCE_COMMIT)' \
+        yq -i '.recipeSourceCommit = strenv(RECIPE_SOURCE_COMMIT) |
+            .docsSourceCommit = strenv(DOCS_SOURCE_COMMIT) |
+            .samplesSourceCommit = strenv(SAMPLES_SOURCE_COMMIT)' \
             "${plan_file}"
     fi
     mkdir -p "$(dirname "${tracked_plan_file}")"
@@ -575,6 +578,7 @@ write_release_plan() {
         echo "- [ ] Verify the source commit and included backports."
         if [[ "${RELEASE_TYPE}" == final ]]; then
             echo "- [ ] Review the [Bicep recipe source](https://github.com/radius-project/resource-types-contrib/commit/${RECIPE_SOURCE_COMMIT}) and its signed recipe inventory."
+            echo "- [ ] Review the [docs](https://github.com/radius-project/docs/commit/${DOCS_SOURCE_COMMIT}) and [samples](https://github.com/radius-project/samples/commit/${SAMPLES_SOURCE_COMMIT}) commits validated by the last RC; this final publishes exactly those."
         fi
         if [[ "${requires_backport}" == "true" ]]; then
             echo "- [ ] Rebase-merge this PR's generated backport after merge."
@@ -692,6 +696,10 @@ main() {
                                        || fail "patch notes template not found"
     if [[ "${RELEASE_TYPE}" == final && ! "${RECIPE_SOURCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
         fail "final preparation requires a full RECIPE_SOURCE_COMMIT"
+    fi
+    if [[ "${RELEASE_TYPE}" == final ]] &&
+        [[ ! "${DOCS_SOURCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ || ! "${SAMPLES_SOURCE_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
+        fail "final preparation requires full DOCS_SOURCE_COMMIT and SAMPLES_SOURCE_COMMIT values from the last RC"
     fi
     [[ -f "${TARGETS_FILE}" ]] || fail "release targets file not found"
     [[ -f "${CLIFF_CONFIG}" ]] || fail "git-cliff config not found"

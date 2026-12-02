@@ -81,7 +81,7 @@ test("absent and draft releases reject selector-free approved plans against actu
   }
 });
 
-test("published historical sources retain validation and recovery; unpublished sources require GHCR-only writers", async (t) => {
+test("published sources retain recovery evidence, and every source requires current GHCR and Deployment Engine writers", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "approved-build-contract-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const state of [
@@ -194,6 +194,11 @@ test("published historical sources retain validation and recovery; unpublished s
       ]);
       assert.ok(args.includes("--require-sibling-releases"));
       assert.ok(args.includes("--expected-targets"));
+      assert.equal(
+        args.includes("--require-current-coordination"),
+        ["draft", "absent"].includes(state),
+        "only unpublished sources need the current docs/samples coordinator"
+      );
       assert.deepEqual(
         JSON.parse(
           await readFile(args[args.indexOf("--expected-targets") + 1], "utf8")
@@ -201,13 +206,10 @@ test("published historical sources retain validation and recovery; unpublished s
         plan.expectedOutputs
       );
       calls.push("build-contract");
-      if (["draft", "absent"].includes(state)) {
-        assert.ok(args.includes("--require-current-bicep"));
-        assert.ok(args.includes("--require-current-engine"));
+      assert.ok(args.includes("--require-current-bicep"));
+      assert.ok(args.includes("--require-current-engine"));
+      if (["draft", "absent"].includes(state))
         throw new Error("requires the retired Bicep ACR writer");
-      }
-      assert.ok(!args.includes("--require-current-bicep"));
-      assert.ok(!args.includes("--require-current-engine"));
       if (state === "unsupported workflow")
         throw new Error("does not enforce the publication gate");
       return "";
