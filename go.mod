@@ -52,6 +52,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.12.2
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.117.0
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.55.0
+	github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.1
 	github.com/aws/aws-sdk-go-v2/service/rds v1.134.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
 	github.com/aws/aws-sdk-go-v2/service/s3control v1.81.1

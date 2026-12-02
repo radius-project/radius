@@ -172,6 +172,8 @@ github.com/aws/aws-sdk-go-v2/service/medialive v1.117.0 h1:1NVD/wu65srLvYnvXV/E6
 github.com/aws/aws-sdk-go-v2/service/medialive v1.117.0/go.mod h1:DuktIBGJAIcDVjkXjUYY4jKjLUy3IISIteyikrHqqLI=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.0 h1:wpkSHeCsBGcCoJbdG1j2BJKsp+VTWdP1Q8cdCanvMsw=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.0/go.mod h1:YjFFQ+Gs1gtYCa7NqaUOHq7gnuNzR4jGLH2e5R7gwD0=
+github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.1 h1:g6jQ9/LLFLhSGk4Jpqh6v3ro+eGV2U8BVNXgnM9XWn4=
+github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.1/go.mod h1:EBlS/acsVGGqliM9wbhFhcQv0mMeN+elcxlIpA1GK4I=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.0 h1:pskHc/97kkJJQRvgLwjYv6F9jiziWp7iNfaNU0BwjNc=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.0/go.mod h1:tKK8p0dQkndvUKVVr7N69A5YTsADPf69hkXsfWCmEfI=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0 h1:0/glEMW6lLpeGOq7tDKn3314ookbLSvzRs71Oknt6gA=
