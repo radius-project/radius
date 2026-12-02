@@ -862,6 +862,25 @@ test_install_command_sets_the_readiness_hook_tag() {
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
+
+    # A later run that publishes only ucpd keeps the newest patched pre-upgrade.
+    setup
+    set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
+    set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.3
+    set_tag pre-upgrade "sha256:${digest}" 0.63.0-patched.9
+    set_tag ucpd "sha256:${digest}" 0.62.0-patched.2
+    write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
+    run_subjects "ucpd,pre-upgrade" > /dev/null
+    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a ucpd-only run must keep the newest patched pre-upgrade"
+
+    : > "${GITHUB_STEP_SUMMARY}"
+    ORAS_TAGS_ERROR=true run_subjects "ucpd,pre-upgrade" > /dev/null ||
+        fail_test "a tag listing error must not block signing"
+    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a tag listing error must fall back to the release tag"
+    grep -q "Could not list the pre-upgrade tags" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "a tag listing error must be explained in the summary"
 }
 
 test_subjects_rejects_untrusted_entries() {

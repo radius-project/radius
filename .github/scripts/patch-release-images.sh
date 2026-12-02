@@ -658,28 +658,40 @@ chart_key() {
 # rerunning a publish job after a partial failure doesn't add another round.
 # Otherwise it is the next free <version>-patched.<N>. Listing and resolving
 # errors fail the run, so an unreadable registry can't lead to reusing a tag.
-choose_round_tag() {
+# Prints this version's round numbers in a repository, one per line in
+# ascending order. Fails if the tags can't be listed.
+round_numbers() {
     local repository="$1"
-    local digest="$2"
     local pattern="^${VERSION//./\\.}${TAG_SUFFIX}\\.([1-9][0-9]*)$"
     local tags
     local tag
-    local current
-    local round=0
 
-    tags="$(oras repo tags "${repository}")" || fail "could not list the tags of ${repository}"
+    tags="$(oras repo tags "${repository}")" || return 1
     while IFS= read -r tag; do
-        [[ "${tag}" =~ ${pattern} ]] || continue
-        if ((10#${BASH_REMATCH[1]} > round)); then
-            round=$((10#${BASH_REMATCH[1]}))
+        if [[ "${tag}" =~ ${pattern} ]]; then
+            echo "${BASH_REMATCH[1]}"
         fi
+    done <<< "${tags}" | sort -n
+}
+
+choose_round_tag() {
+    local repository="$1"
+    local digest="$2"
+    local rounds
+    local round=0
+    local tag
+    local current
+
+    rounds="$(round_numbers "${repository}")" || fail "could not list the tags of ${repository}"
+    for round in ${rounds}; do
+        tag="${VERSION}${TAG_SUFFIX}.${round}"
         current="$(oras resolve "${repository}:${tag}")" ||
             fail "could not resolve ${repository}:${tag}"
         if [[ "${current}" == "${digest}" ]]; then
             printf '%s existing\n' "${tag}"
             return
         fi
-    done <<< "${tags}"
+    done
     printf '%s%s.%d new\n' "${VERSION}" "${TAG_SUFFIX}" "$((round + 1))"
 }
 
@@ -733,6 +745,9 @@ summarize_published() {
     local key
     local command="rad install kubernetes --reinstall"
     local readiness_tag=""
+    local ucpd_published=false
+    local rounds
+    local readiness_note=""
     local -a unmapped=()
 
     [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
@@ -745,11 +760,9 @@ summarize_published() {
             name="${entry%% *}"
             tag="${entry#* }"
             echo "| ${name} | ${tag} |"
-            # The chart's readiness hook runs the pre-upgrade image with
-            # controlPlaneReadiness.tag, or with ucp.tag when that is unset.
             case "${name}" in
                 pre-upgrade) readiness_tag="${tag}" ;;
-                ucpd) readiness_tag="${readiness_tag:-${VERSION}}" ;;
+                ucpd) ucpd_published=true ;;
             esac
             key="$(chart_key "${name}")"
             if [[ -n "${key}" ]]; then
@@ -758,6 +771,19 @@ summarize_published() {
                 unmapped+=("${name}")
             fi
         done
+        # The chart's readiness hook runs the pre-upgrade image with
+        # controlPlaneReadiness.tag, or with ucp.tag when that is unset. When
+        # only ucpd is published, keep the newest patched pre-upgrade so an
+        # earlier patch isn't undone, and fall back to the release tag.
+        if [[ -z "${readiness_tag}" && "${ucpd_published}" == "true" ]]; then
+            if rounds="$(round_numbers "$(image_repository pre-upgrade)")"; then
+                rounds="$(tail -n 1 <<< "${rounds}")"
+                readiness_tag="${VERSION}${rounds:+${TAG_SUFFIX}.${rounds}}"
+            else
+                readiness_tag="${VERSION}"
+                readiness_note="Could not list the pre-upgrade tags, so the readiness hook uses ${VERSION}. If a patched pre-upgrade is installed, set controlPlaneReadiness.tag to its tag instead."
+            fi
+        fi
         if [[ -n "${readiness_tag}" ]]; then
             command+=" --set controlPlaneReadiness.tag=${readiness_tag}"
         fi
@@ -767,6 +793,10 @@ summarize_published() {
         echo '```bash'
         echo "${command}"
         echo '```'
+        if [[ -n "${readiness_note}" ]]; then
+            echo
+            echo "${readiness_note}"
+        fi
         if [[ ${#unmapped[@]} -gt 0 ]]; then
             echo
             echo "No chart key is known for ${unmapped[*]}; set its tag by hand."

@@ -254,8 +254,9 @@ jobs:
         with:
           persist-credentials: false
 
+      # oras lists pre-upgrade's patched tags for the install command.
       - name: Install attestation tools
-        run: make install-jq
+        run: make install-jq install-oras
 
       - name: Download attestation subjects
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
