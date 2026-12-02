@@ -383,15 +383,21 @@ test_patch_requires_the_recorded_source_digest() {
     fi
 }
 
-# Writes the latest attempt of one job: its name, conclusion, and the start and
-# end minute (as HH:MM) of its upload step, one per line.
+# Writes the latest attempt of one job: its name, conclusion, the minute (as
+# HH:MM) its upload step started, and the minute the job ended. With "late"
+# as the fifth argument the upload step still reads in progress, as the jobs
+# API can report right after the job ends.
 write_job() {
-    jq -nc --arg name "$1" --arg conclusion "$2" --arg start "$3" --arg end "$4" '{
+    jq -nc --arg name "$1" --arg conclusion "$2" --arg start "$3" --arg end "$4" --arg late "${5:-}" '{
         id: 1, name: $name, run_attempt: 2,
         status: (if $conclusion == "running" then "in_progress" else "completed" end),
         conclusion: (if $conclusion == "running" then null else $conclusion end),
-        steps: [{name: "Upload patched layout", status: "completed", conclusion: "success",
-            started_at: "2026-12-02T\($start):00Z", completed_at: "2026-12-02T\($end):59Z"}]}' \
+        completed_at: (if $conclusion == "running" then null else "2026-12-02T\($end):59Z" end),
+        steps: [{name: "Upload patched layout",
+            status: (if $late == "late" then "in_progress" else "completed" end),
+            conclusion: (if $late == "late" then null else "success" end),
+            started_at: "2026-12-02T\($start):00Z",
+            completed_at: (if $late == "late" then null else "2026-12-02T\($end):30Z" end)}]}' \
         >> "${TEST_ROOT}/jobs.json"
 }
 
@@ -425,6 +431,12 @@ test_publish_uses_only_the_latest_patch_upload() {
     write_job "Patch dynamic-rp" success 10:05 10:05
     output="$(run_layout_artifact)" || fail_test "the latest successful upload must be found"
     [[ "${output}" == "12" ]] || fail_test "unexpected layout: ${output}"
+
+    # The jobs API can report the job finished before its upload step.
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:05 10:05 late
+    output="$(run_layout_artifact)" || fail_test "an upload step that reads late must still publish"
+    [[ "${output}" == "12" ]] || fail_test "unexpected layout for a late step: ${output}"
 
     # A partial rerun copies a job it didn't redo with its original step times.
     seed_layouts

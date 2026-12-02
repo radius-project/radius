@@ -609,7 +609,10 @@ verify_layout() {
 # latest attempt of every job in this run and the artifacts file every artifact
 # of the run, one JSON object per line. The image's patch job must have
 # succeeded in its latest attempt, and exactly one layout artifact must have
-# been created during that job's upload step. So a layout from an earlier
+# been created between the start of that job's upload step and the end of the
+# job. The jobs API can report a finished job before its last steps, so the
+# step's own end time and status aren't used; a successful job means every step
+# succeeded, and only post steps, which upload nothing, follow the upload. So a layout from an earlier
 # attempt is never published after a later attempt failed its scan. A job a
 # partial rerun didn't redo is copied into the new attempt with its original
 # step times, so its own upload still matches.
@@ -625,14 +628,14 @@ layout_artifact() {
     jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
         fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
     artifact="$(jq -sr --argjson job "${job}" --arg prefix "patched-image-layout-${IMAGE}-" '
-        ([$job.steps[]? | select(.name == "Upload patched layout"
-            and .status == "completed" and .conclusion == "success")]
-            | if length == 1 then .[0] else error("no successful upload step") end) as $step
+        ([$job.steps[]? | select(.name == "Upload patched layout" and .started_at != null)]
+            | if length == 1 then .[0] else error("no started upload step") end) as $step
+        | ($job.completed_at // error("the job has no end time")) as $end
         | [.[] | select((.name | startswith($prefix))
             and ((.name | ltrimstr($prefix)) | test("^[1-9][0-9]*$"))
             and (.expired | not)
             and (.created_at | fromdateiso8601) >= ($step.started_at | fromdateiso8601)
-            and (.created_at | fromdateiso8601) <= ($step.completed_at | fromdateiso8601))]
+            and (.created_at | fromdateiso8601) <= ($end | fromdateiso8601))]
         | if length == 1 then .[0].id else error("expected one layout, found \(length)") end' \
         "${ARTIFACTS_FILE}")" ||
         fail "could not find the one layout the latest patch job for ${IMAGE} uploaded"
