@@ -243,7 +243,7 @@ Default parity inspection reads the release source's `targets.json`. Published r
 
 ### Resume
 
-Run [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main` with the failed summary's `version` (including `v`, for example `v0.61.0-rc.1`) and `source-commit`. For a frozen first RC, this means the **resolved signed release commit**, not the frozen product SHA and not a later main tip. If failure occurred before resolution, use the merged metadata PR SHA shown in that summary; replaying it adopts the same immutable source ref once created. For legacy first-RC plans the source remains the PR squash; for subsequent RCs, finals, and patches it remains the metadata backport merge commit.
+Run [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main` with the failed summary's `version` (including `v`, for example `v0.61.0-rc.1`) and `source-commit`. For a first RC, the source is the release PR squash commit; for subsequent RCs, finals, and patches it is the metadata backport merge commit. Never use the raw product commit or a later branch tip.
 
 > **Deployment Engine build timeout**: Inspect the original tag build in `radius-project/deployment-engine`. Resume the same version and approved source when the full-version GHCR image is available. The controller never sends a second build request, copies from ACR, or replaces a conflicting tag. Published recovery requires the original tag and release-App lock to match the retained manifest. Only that exact digest may retain a pre-transfer source label. Historical tag workflows are immutable: if one still requests the retired installation for sibling GitHub Releases, reconcile the missing entry from the approved tag and manifest rather than republishing an image.
 
@@ -314,7 +314,7 @@ gh pr view <release-pr-number> --repo radius-project/radius --json state,headRef
 Check that `state` is `MERGED`, then obtain the inputs:
 
 - **Version:** take the version after `automation/prepare-release-` in `headRefName` and add `v`. For example, `automation/prepare-release-0.62.0-rc.1` gives `v0.62.0-rc.1`.
-- **Source commit for a first RC:** use that PR's full `mergeCommit.oid`. For a frozen first RC that has not started, this is the approved metadata PR commit; the controller resolves the release commit after approval. Do not use the raw product cutoff.
+- **Source commit for a first RC:** use that PR's full `mergeCommit.oid`, not the raw product commit.
 - **Source commit for an existing channel:** use the generated metadata backport PR's full `mergeCommit.oid`, not the original release PR's squash commit. Replace `<metadata-backport-pr-number>` below with that backport's number, and confirm `state` is `MERGED` and `baseRefName` is the intended `release/X.Y` branch:
 
   ```bash
@@ -327,7 +327,7 @@ Run Approve Release from `main`, replacing both example inputs with the version 
 gh workflow run approve-release.yaml --repo radius-project/radius --ref main -f version=v0.62.0-rc.1 -f source-commit="<full-40-character-SHA>"
 ```
 
-Wait for validation and approve the `release` environment as usual; this command does not bypass either gate. If the controller already started and failed, follow [Resume](#resume) instead. For a frozen first RC, record the resolved release commit from the controller summary for later recovery.
+Wait for validation and approve the `release` environment as usual; this command does not bypass either gate. If the controller already started and failed, follow [Resume](#resume) instead.
 
 ### Break-glass recovery
 

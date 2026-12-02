@@ -90,8 +90,9 @@ function fixture(t, state = "wrong") {
   let pull;
   const result = (data) => ({ data });
   const github = {
-    paginate: async (route, { repo }) =>
-      repo === "radius" ? [{ type: "update" }, { type: "deletion" }]
+    paginate: async (route, params, map) =>
+      map ? map(await route(params))
+      : params.repo === "radius" ? [{ type: "update" }, { type: "deletion" }]
       : config.rules ?
         [
           {

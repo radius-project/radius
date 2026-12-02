@@ -20,6 +20,10 @@ git show "${commit}:.github/scripts/verify-release-publication.sh" |
     grep -Fq 'RELEASE_VERIFY_PLAN_FILE' ||
     fail ".github/scripts/verify-release-publication.sh does not read the receipt-resolved plan"
 
+git show "${commit}:.github/scripts/verify-release-manifest.mjs" |
+    grep -Fq 'process.argv[4]' ||
+    fail ".github/scripts/verify-release-manifest.mjs does not read the receipt-resolved plan"
+
 workflow="$(git show "${commit}:.github/workflows/build-release.yaml" | yq -o=json '.')" ||
     fail "cannot read .github/workflows/build-release.yaml"
 

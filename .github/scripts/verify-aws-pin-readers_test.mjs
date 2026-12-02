@@ -18,7 +18,8 @@ const script = source("scripts/verify-aws-pin-readers.sh");
 const readers = [
   "scripts/aws-pin-receipt.mjs",
   "scripts/stage-release-bicep.mjs",
-  "scripts/verify-release-publication.sh"
+  "scripts/verify-release-publication.sh",
+  "scripts/verify-release-manifest.mjs"
 ];
 const released = JSON.parse(
   execFileSync("yq", ["-o=json", ".", source("workflows/build-release.yaml")], {
@@ -131,6 +132,14 @@ test("pinned-source guard requires every named consumer to read the receipt plan
       files: {
         "scripts/verify-release-publication.sh":
           'PLAN="${DIRECTORY}/plan.json"\n'
+      }
+    },
+    {
+      name: "manifest verification ignores the receipt plan",
+      error: "verify-release-manifest.mjs does not read",
+      files: {
+        "scripts/verify-release-manifest.mjs":
+          "await main(process.argv[2], process.argv[3]);\n"
       }
     }
   ];

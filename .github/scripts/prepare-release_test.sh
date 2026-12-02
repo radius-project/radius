@@ -257,6 +257,7 @@ EOF
     mkdir -p "${REPO}/.github/scripts" "${REPO}/.github/workflows"
     cp "${SCRIPT_DIR}/aws-pin-receipt.mjs" \
         "${SCRIPT_DIR}/stage-release-bicep.mjs" \
+        "${SCRIPT_DIR}/verify-release-manifest.mjs" \
         "${SCRIPT_DIR}/verify-release-publication.sh" "${REPO}/.github/scripts/"
     cp "${root}/.github/workflows/build-release.yaml" \
         "${REPO}/.github/workflows/"

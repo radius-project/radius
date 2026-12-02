@@ -244,21 +244,22 @@ async function pinState(github, target, base, baseTree, tree, sourceRef) {
   );
   if (baseTree === tree) return { tip, landed: base };
   if (!tip) return { tip, parent: base };
-  const { data } = await github.rest.repos.compareCommitsWithBasehead({
-    owner,
-    repo,
-    basehead: `${base}...${tip}`
-  });
+  // Unpaged compare responses stop at 250 commits.
+  let status;
+  const commits = await github.paginate(
+    github.rest.repos.compareCommitsWithBasehead,
+    { owner, repo, basehead: `${base}...${tip}`, per_page: 100 },
+    ({ data }) => ((status = data.status), data.commits)
+  );
   assert(
-    ["ahead", "identical"].includes(data.status) &&
-      data.commits.length === data.total_commits,
+    ["ahead", "identical"].includes(status),
     `AWS ${target} no longer descends from ${base}`
   );
-  const landed = data.commits.find((c) => c.commit.tree.sha === tree);
+  const landed = commits.find((c) => c.commit.tree.sha === tree);
   if (landed) return { tip, landed: landed.sha };
   const tipTree =
     tip === base ? baseTree : (
-      data.commits.find((c) => c.sha === tip)?.commit.tree.sha
+      commits.find((c) => c.sha === tip)?.commit.tree.sha
     );
   assert(
     tipTree === baseTree,
