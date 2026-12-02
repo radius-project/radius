@@ -20,7 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +30,7 @@ import (
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -94,11 +95,14 @@ func newCertManagerClients(kubeContext string) (kubernetes.Interface, apiextclie
 }
 
 // resolveAuthzMode returns the authorization mode the Radius chart will render from global.rbac. Values from the
-// current invocation are merged over the stored release values with Helm's own CoalesceTables, the merge Helm
-// upgrade applies for ResetThenReuseValues, so null or non-map replacements clear stored flags like Helm does.
-func resolveAuthzMode(stored, current map[string]any) (authz.Mode, error) {
+// current invocation are merged over the stored release values, and both over chartDefaults, the values.yaml of the
+// chart Helm applies, with Helm's own CoalesceTables, the merge Helm upgrade applies for ResetThenReuseValues, so null
+// or non-map replacements clear stored flags and chart defaults like Helm does. Without chartDefaults, a chart that
+// turns authorization on by default would render it while the user values say nothing.
+func resolveAuthzMode(chartDefaults, stored, current map[string]any) (authz.Mode, error) {
 	// CoalesceTables mutates both arguments, so merge copies.
 	merged := valuesutil.CoalesceTables(copyValues(current), copyValues(stored))
+	merged = valuesutil.CoalesceTables(merged, copyValues(chartDefaults))
 	enabled, dryRun := rbacFlag(merged, "enabled"), rbacFlag(merged, "dryRun")
 
 	switch {
@@ -146,11 +150,8 @@ func detectCertManager(ctx context.Context, kubeClient kubernetes.Interface, api
 	controller := deployments.Items[0]
 	raw := controller.Labels[certManagerVersionLabel]
 	if raw == "" {
-		for _, c := range controller.Spec.Template.Spec.Containers {
-			if tag := imageTag(c.Image); tag != "" {
-				raw = tag
-				break
-			}
+		if container := certManagerControllerContainer(&controller); container != nil {
+			raw = imageTag(container.Image)
 		}
 	}
 
@@ -173,7 +174,9 @@ var certManagerComponents = []struct{ component, name string }{
 
 // checkCertManagerReady fails unless the cert-manager controller, webhook and cainjector in namespace are rolled out
 // and available, and the cainjector can inject the CA certificates of a Secret in radiusNamespace into an APIService.
-func checkCertManagerReady(ctx context.Context, client kubernetes.Interface, namespace, radiusNamespace string) error {
+// It calls warn when it cannot tell which container of the cainjector Deployment runs cainjector, so it cannot check
+// its flags.
+func checkCertManagerReady(ctx context.Context, client kubernetes.Interface, namespace, radiusNamespace string, warn func(format string, v ...any)) error {
 	for _, c := range certManagerComponents {
 		selector := "app.kubernetes.io/name=" + c.name + ",app.kubernetes.io/component=" + c.component
 		deployments, err := client.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
@@ -193,7 +196,16 @@ func checkCertManagerReady(ctx context.Context, client kubernetes.Interface, nam
 			return fmt.Errorf("cert-manager %s Deployment %s/%s is not ready. Wait for its rollout or repair cert-manager and retry", c.component, namespace, deployment.Name)
 		}
 		if c.component == "cainjector" {
-			if problem := caInjectorProblem(&deployment, radiusNamespace); problem != "" {
+			injectors := caInjectorContainers(&deployment)
+			if injectors == nil {
+				names := make([]string, 0, len(deployment.Spec.Template.Spec.Containers))
+				for _, container := range deployment.Spec.Template.Spec.Containers {
+					names = append(names, strconv.Quote(container.Name))
+				}
+				warn("Warning: rad could not tell which container of cert-manager cainjector Deployment %s/%s (%s) runs cainjector, so it did not check that cainjector can inject the CA certificate in Secret %s/%s into the Radius APIService",
+					namespace, deployment.Name, strings.Join(names, ", "), radiusNamespace, ucpAPIServerCASecretName)
+			}
+			if problem := caInjectorProblem(injectors, namespace, radiusNamespace, warn); problem != "" {
 				return fmt.Errorf("cert-manager cainjector Deployment %s/%s %s. Radius needs it to inject the CA certificate in Secret %s/%s into the Radius APIService. Remove that setting from cert-manager and retry", namespace, deployment.Name, problem, radiusNamespace, ucpAPIServerCASecretName)
 			}
 		}
@@ -201,39 +213,221 @@ func checkCertManagerReady(ctx context.Context, client kubernetes.Interface, nam
 	return nil
 }
 
-// caInjectorProblem describes a cainjector argument that stops it from injecting the CA certificates of a Secret in
-// radiusNamespace into an APIService, or returns "" when there is none.
-func caInjectorProblem(deployment *appsv1.Deployment, radiusNamespace string) string {
-	for _, container := range deployment.Spec.Template.Spec.Containers {
-		for idx, arg := range container.Args {
+// checkInstalledCertManagerReady fails unless cert-manager is installed, at least CertManagerMinimumVersion, and ready
+// to issue and inject the CA certificate in Secret radius-apiserver-ca, as checkCertManagerReady decides. rad calls it before a command that does
+// not install cert-manager itself, such as a rollback, applies a release that serves UCP from that CA.
+func (i *Impl) checkInstalledCertManagerReady(ctx context.Context, kubeContext, radiusNamespace string) error {
+	newClients := i.newCertManagerClients
+	if newClients == nil {
+		newClients = newCertManagerClients
+	}
+	kubeClient, apiextClient, err := newClients(kubeContext)
+	if err != nil {
+		return fmt.Errorf("failed to create Kubernetes clients: %w", err)
+	}
+	existing, err := detectCertManager(ctx, kubeClient, apiextClient)
+	if err != nil {
+		return err
+	}
+	if !existing.Installed {
+		return fmt.Errorf("cert-manager is not installed, and the Radius release serves UCP's API server from a certificate that cert-manager issues. Install cert-manager, for example with rad upgrade kubernetes, and retry")
+	}
+	minimum := semver.MustParse(CertManagerMinimumVersion)
+	if semver.MustParse(existing.Version).LessThan(minimum) {
+		return fmt.Errorf("cert-manager v%s in namespace %q is older than the minimum supported version v%s. Upgrade cert-manager to v%s or later and retry", existing.Version, existing.Namespace, minimum, minimum)
+	}
+	return checkCertManagerReady(ctx, kubeClient, existing.Namespace, radiusNamespace, i.logInfo)
+}
+
+// caInjectorProblem describes a setting of the cainjector containers that stops cainjector from injecting the CA
+// certificates of a Secret in radiusNamespace into an APIService, or returns "" when there is none. It reads the flags
+// in Args, with the $(NAME) references to the container's environment that Kubernetes expands. podNamespace is the
+// namespace of the cainjector pods. When it cannot resolve the value of --namespace, --ignore-namespaces or
+// --enable-apiservices-injectable, it calls warn and does not check that setting; rad then reports the problem when the CA certificate never reaches the APIService.
+func caInjectorProblem(injectors []corev1.Container, podNamespace, radiusNamespace string, warn func(format string, v ...any)) string {
+	for _, container := range injectors {
+		env := containerEnvironment(container, podNamespace)
+		var argv []string
+		var resolved []bool
+		raw := container.Args
+		// A command that runs cainjector passes the flags after the executable before the args.
+		if len(container.Command) > 0 && isCAInjectorName(path.Base(container.Command[0])) {
+			raw = slices.Concat(container.Command[1:], container.Args)
+		}
+		for _, arg := range raw {
+			value, ok := expandContainerReferences(arg, env)
+			argv = append(argv, value)
+			resolved = append(resolved, ok)
+		}
+		var namespace, apiServices *string
+		namespaceResolved := true
+		for idx, arg := range argv {
 			if !strings.HasPrefix(arg, "-") {
 				continue
 			}
 			name, value, hasValue := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			_, rawValue, _ := strings.Cut(raw[idx], "=")
+			valueResolved := resolved[idx]
+			if !hasValue && name != "enable-apiservices-injectable" && idx+1 < len(argv) {
+				value, rawValue, valueResolved = argv[idx+1], raw[idx+1], resolved[idx+1]
+			}
+			if !valueResolved {
+				// rad cannot tell what cainjector receives, so it leaves the flag unchecked and says so for each it checks.
+				switch name {
+				case "namespace":
+					namespace, namespaceResolved = &rawValue, false
+				case "ignore-namespaces":
+					warn("Warning: rad could not resolve the --ignore-namespaces value %q of cert-manager cainjector container %q, so it did not check that cainjector watches namespace %q",
+						rawValue, container.Name, radiusNamespace)
+				case "enable-apiservices-injectable":
+					warn("Warning: rad could not resolve the --enable-apiservices-injectable value %q of cert-manager cainjector container %q, so it did not check that cainjector injects CA certificates into APIServices",
+						rawValue, container.Name)
+				}
+				continue
+			}
 			switch name {
 			case "enable-apiservices-injectable":
 				// Boolean flags take their value only after "=".
-				if enabled, err := strconv.ParseBool(value); hasValue && err == nil && !enabled {
-					return "sets " + arg
+				if !hasValue {
+					value = "true"
 				}
+				apiServices = &value
 			case "namespace":
-				if !hasValue && idx+1 < len(container.Args) {
-					value = container.Args[idx+1]
-				}
-				if value != "" && value != radiusNamespace {
-					return "is limited to namespace " + strconv.Quote(value) + " by --namespace"
-				}
+				namespace, namespaceResolved = &value, true
 			case "ignore-namespaces":
-				if !hasValue && idx+1 < len(container.Args) {
-					value = container.Args[idx+1]
-				}
 				if slices.Contains(strings.Split(value, ","), radiusNamespace) {
 					return "ignores namespace " + strconv.Quote(radiusNamespace) + " by --ignore-namespaces"
 				}
 			}
 		}
+		if apiServices != nil {
+			if enabled, err := strconv.ParseBool(*apiServices); err == nil && !enabled {
+				return "sets --enable-apiservices-injectable=" + *apiServices
+			}
+		}
+		if !namespaceResolved {
+			warn("Warning: rad could not resolve the --namespace value %q of cert-manager cainjector container %q, so it did not check that cainjector watches namespace %q",
+				*namespace, container.Name, radiusNamespace)
+		} else if namespace != nil {
+			if *namespace != "" && *namespace != radiusNamespace {
+				return "is limited to namespace " + strconv.Quote(*namespace) + " by --namespace"
+			}
+		}
 	}
 	return ""
+}
+
+// containerEnvironment returns the environment variables of container that rad can resolve as the kubelet does:
+// literal values, which may refer to variables defined before them, and the pod namespace. A variable whose value the
+// kubelet resolves from another source maps to ok false.
+func containerEnvironment(container corev1.Container, podNamespace string) map[string]containerEnvValue {
+	env := map[string]containerEnvValue{}
+	for _, variable := range container.Env {
+		switch {
+		case variable.ValueFrom == nil:
+			value, ok := expandContainerReferences(variable.Value, env)
+			env[variable.Name] = containerEnvValue{value: value, ok: ok}
+		case variable.ValueFrom.FieldRef != nil && variable.ValueFrom.FieldRef.FieldPath == "metadata.namespace":
+			env[variable.Name] = containerEnvValue{value: podNamespace, ok: true}
+		default:
+			env[variable.Name] = containerEnvValue{}
+		}
+	}
+	return env
+}
+
+// containerEnvValue is the value of a container environment variable, and whether rad could resolve it.
+type containerEnvValue struct {
+	value string
+	ok    bool
+}
+
+// expandContainerReferences expands the $(NAME) references in s to env as Kubernetes does for a container's command,
+// args and environment: $$ is a literal $, and a reference to an undefined variable stays as written. ok is false when
+// s refers to a variable that env does not define or cannot resolve.
+func expandContainerReferences(s string, env map[string]containerEnvValue) (string, bool) {
+	var out strings.Builder
+	ok := true
+	for idx := 0; idx < len(s); idx++ {
+		if s[idx] != '$' || idx+1 >= len(s) {
+			out.WriteByte(s[idx])
+			continue
+		}
+		switch s[idx+1] {
+		case '$':
+			out.WriteByte('$')
+			idx++
+			continue
+		case '(':
+			end := strings.IndexByte(s[idx+2:], ')')
+			if end < 0 {
+				break
+			}
+			name := s[idx+2 : idx+2+end]
+			if value, found := env[name]; found && value.ok {
+				out.WriteString(value.value)
+			} else {
+				out.WriteString(s[idx : idx+3+end])
+				ok = false
+			}
+			idx += 2 + end
+			continue
+		}
+		out.WriteByte(s[idx])
+	}
+	return out.String(), ok
+}
+
+// caInjectorContainers returns the containers of deployment that run cainjector: those named, or running an image or
+// command named, cainjector or cert-manager-cainjector. Flags of other containers, such as an injected service-mesh
+// sidecar, do not configure cainjector. When it identifies none, it returns the only container, or nil when there are
+// several, so rad never reads a sidecar's flags as cainjector's.
+func caInjectorContainers(deployment *appsv1.Deployment) []corev1.Container {
+	containers := deployment.Spec.Template.Spec.Containers
+	var injectors []corev1.Container
+	for _, container := range containers {
+		image, _, _ := strings.Cut(container.Image, "@")
+		image = path.Base(image)
+		image, _, _ = strings.Cut(image, ":")
+		command := ""
+		if len(container.Command) > 0 {
+			command = path.Base(container.Command[0])
+		}
+		if slices.ContainsFunc([]string{container.Name, image, command}, isCAInjectorName) {
+			injectors = append(injectors, container)
+		}
+	}
+	if len(injectors) == 0 && len(containers) == 1 {
+		return containers
+	}
+	return injectors
+}
+
+// certManagerControllerContainer returns the container of deployment that runs the cert-manager controller: the one
+// named, running an image named, or running an executable named cert-manager-controller. When it identifies none, it returns the only container,
+// or nil when there are several, so rad never reads the version from a sidecar's image, such as an injected
+// service-mesh proxy.
+func certManagerControllerContainer(deployment *appsv1.Deployment) *corev1.Container {
+	containers := deployment.Spec.Template.Spec.Containers
+	for idx := range containers {
+		image, _, _ := strings.Cut(containers[idx].Image, "@")
+		image, _, _ = strings.Cut(path.Base(image), ":")
+		command := ""
+		if len(containers[idx].Command) > 0 {
+			command = path.Base(containers[idx].Command[0])
+		}
+		if slices.Contains([]string{containers[idx].Name, image, command}, "cert-manager-controller") {
+			return &containers[idx]
+		}
+	}
+	if len(containers) == 1 {
+		return &containers[0]
+	}
+	return nil
+}
+
+func isCAInjectorName(name string) bool {
+	return name == "cainjector" || name == "cert-manager-cainjector"
 }
 
 // imageTag returns the tag of an image reference, ignoring any digest.
@@ -247,17 +441,14 @@ func imageTag(image string) string {
 }
 
 // ensureCertManager makes cert-manager available when Radius authorization is enabled. It installs a pinned
-// version when none exists, upgrades a release rad installed when upgrade is true, when that release is
-// not deployed or its controller is missing, or when it lacks the values rad sets (an older rad installed it
-// without approveSignerNames), reuses a supported
+// version when none exists, upgrades a release rad installed when upgrade is true or when that release is
+// not deployed or its controller is missing, reuses a supported
 // installation it did not install, and fails when that installation is older than CertManagerMinimumVersion.
-// With authorization off it returns without contacting the cluster.
-func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, kubeContext string, storedValues map[string]any, upgrade bool) error {
-	currentValues, err := parseUserValuesFromCLI(&options.Radius)
-	if err != nil {
-		return fmt.Errorf("failed to parse Radius values: %w", err)
-	}
-	mode, err := resolveAuthzMode(storedValues, currentValues)
+// Authorization is enabled when userValues, the values prepareRadiusChart read from the command line, merged over
+// storedValues and chartDefaults, the values.yaml of the Radius chart rad applies, turn it on. With authorization off
+// it returns without contacting the cluster.
+func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, kubeContext string, chartDefaults, storedValues, userValues map[string]any, upgrade bool) error {
+	mode, err := resolveAuthzMode(chartDefaults, storedValues, userValues)
 	if err != nil {
 		return err
 	}
@@ -269,7 +460,6 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 
 	helmAction := NewHelmAction(i.Helm)
 	chartOptions := options.CertManager.ChartOptions
-	values := buildCertManagerValues(options.Radius.Namespace)
 	ownedRelease, err := i.radOwnedCertManagerRelease(chartOptions, kubeContext)
 	if err != nil {
 		return err
@@ -312,24 +502,19 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 				}
 				healthy = err == nil && existing.Installed
 				if healthy {
-					if err := checkCertManagerReady(ctx, kubeClient, existing.Namespace, options.Radius.Namespace); err != nil {
+					if err := checkCertManagerReady(ctx, kubeClient, existing.Namespace, options.Radius.Namespace, i.logInfo); err != nil {
 						return err
 					}
 				}
 			}
-			configured := releaseHasValues(ownedRelease.Config, values)
-			if healthy && (configured || newer) {
+			if healthy {
 				output.LogInfo("Using cert-manager installed by rad in namespace %s", chartOptions.Namespace)
 				return nil
 			}
 			if newer {
 				return fmt.Errorf("rad-owned cert-manager v%s is newer than target v%s but is not healthy. Repair it at its current version and retry; rad will not downgrade it", installedVersion, targetVersion)
 			}
-			if healthy {
-				output.LogInfo("Configuring cert-manager installed by rad...")
-			} else {
-				output.LogInfo("Repairing cert-manager installed by rad...")
-			}
+			output.LogInfo("Repairing cert-manager installed by rad...")
 		} else {
 			output.LogInfo("Upgrading cert-manager...")
 		}
@@ -337,10 +522,18 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 		if err != nil {
 			return fmt.Errorf("failed to prepare cert-manager Helm chart, err: %w", err)
 		}
-		if _, err := i.Helm.RunHelmUpgrade(helmConf, helmChart, values, chartOptions.ReleaseName, chartOptions.Namespace, chartOptions.Wait, true, chartOptions.Timeout); err != nil {
+		if _, err := i.Helm.RunHelmUpgrade(helmConf, helmChart, buildCertManagerValues(), chartOptions.ReleaseName, chartOptions.Namespace, chartOptions.Wait, true, chartOptions.Timeout); err != nil {
 			return fmt.Errorf("failed to upgrade cert-manager, err: %w", err)
 		}
-		return nil
+		// The upgrade reuses the values of the release, which can configure cainjector so it cannot inject Radius's CA.
+		existing, err := detect()
+		if err != nil {
+			return err
+		}
+		if !existing.Installed {
+			return fmt.Errorf("cert-manager is not running after rad upgraded it in namespace %q. Repair cert-manager and retry", chartOptions.Namespace)
+		}
+		return checkCertManagerReady(ctx, kubeClient, existing.Namespace, options.Radius.Namespace, i.logInfo)
 	}
 
 	existing, err := detect()
@@ -353,7 +546,7 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 		if semver.MustParse(existing.Version).LessThan(minimum) {
 			return fmt.Errorf("cert-manager v%s in namespace %q is older than the minimum supported version v%s. Upgrade cert-manager to v%s or later and retry; rad does not upgrade a cert-manager it did not install", existing.Version, existing.Namespace, minimum, minimum)
 		}
-		if err := checkCertManagerReady(ctx, kubeClient, existing.Namespace, options.Radius.Namespace); err != nil {
+		if err := checkCertManagerReady(ctx, kubeClient, existing.Namespace, options.Radius.Namespace, i.logInfo); err != nil {
 			return err
 		}
 		output.LogInfo("Using existing cert-manager v%s in namespace %s", existing.Version, existing.Namespace)
@@ -365,7 +558,7 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 	if err != nil {
 		return fmt.Errorf("failed to prepare cert-manager Helm chart, err: %w", err)
 	}
-	if _, err := i.Helm.RunHelmInstall(helmConf, helmChart, values, chartOptions.ReleaseName, chartOptions.Namespace, chartOptions.Wait, chartOptions.Timeout, radManagedByLabels()); err != nil {
+	if _, err := i.Helm.RunHelmInstall(helmConf, helmChart, buildCertManagerValues(), chartOptions.ReleaseName, chartOptions.Namespace, chartOptions.Wait, chartOptions.Timeout, radManagedByLabels()); err != nil {
 		return fmt.Errorf("failed to install cert-manager, err: %w", err)
 	}
 	return nil
@@ -472,50 +665,14 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 	return i.uninstallHelmRelease("cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
 }
 
-// UninstallCertManager removes csi-driver-spiffe and cert-manager on their own, with the same ownership and
-// other-workload checks that UninstallRadius applies. It does not touch the Radius or Contour releases. When it keeps
-// csi-driver-spiffe, it keeps cert-manager too and returns a *CSIDriverSPIFFEKeptError.
+// UninstallCertManager removes cert-manager on its own, with the same ownership and other-workload checks
+// that UninstallRadius applies. It does not touch the Radius or Contour releases.
 func (i *Impl) UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
-	if err := i.uninstallCSIDriverSPIFFE(ctx, clusterOptions, kubeContext); err != nil {
-		return err
-	}
 	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
 }
 
-// releaseHasValues reports whether every value in want is set to the same value in a release's stored config.
-func releaseHasValues(config map[string]any, want map[string]any) bool {
-	for key, value := range want {
-		if !reflect.DeepEqual(config[key], value) {
-			return false
-		}
-	}
-	return true
-}
-
 // buildCertManagerValues installs the CRDs with the release and removes them on uninstall, so a later
-// install does not find CRDs without a controller. It also limits cert-manager's default approver to the signers
-// in certManagerApproveSignerNames, so it never approves requests for the Radius CA issuer.
-func buildCertManagerValues(radiusNamespace string) map[string]any {
-	// []any matches the release config Helm stores, so releaseHasValues can compare them.
-	var approveSignerNames []any
-	for _, name := range certManagerApproveSignerNames(radiusNamespace) {
-		approveSignerNames = append(approveSignerNames, name)
-	}
-	return map[string]any{
-		"crds":               map[string]any{"enabled": true, "keep": false},
-		"approveSignerNames": approveSignerNames,
-	}
-}
-
-// certManagerApproveSignerNames returns the signers cert-manager's default approver may approve when rad installs
-// cert-manager: the Radius bootstrap and API server issuers, and every ClusterIssuer. The chart turns the list into
-// the resourceNames of the approver's ClusterRole; cert-manager has no --approve-signers flag. The Radius CA issuer
-// is left out so that only Radius's csi-driver-spiffe approver approves its requests. Namespaced Issuers in other
-// namespaces are left out too, because a wildcard would include the Radius CA issuer.
-func certManagerApproveSignerNames(radiusNamespace string) []string {
-	names := make([]string, 0, 3)
-	for _, issuer := range defaultApprovedRadiusIssuers() {
-		names = append(names, issuerSignerName(radiusNamespace, issuer))
-	}
-	return append(names, "clusterissuers.cert-manager.io/*")
+// install does not find CRDs without a controller.
+func buildCertManagerValues() map[string]any {
+	return map[string]any{"crds": map[string]any{"enabled": true, "keep": false}}
 }

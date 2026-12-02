@@ -32,6 +32,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -205,6 +206,51 @@ func TestUpgradeTransport_SendsToken(t *testing.T) {
 	}
 }
 
+// TestUpgradeTransport_ReplacesCaseVariantAuthorization checks that caller-supplied
+// Authorization values under non-canonical keys are dropped, so the receiver sees only the
+// transport's token, and that the caller's request is left unchanged.
+func TestUpgradeTransport_ReplacesCaseVariantAuthorization(t *testing.T) {
+	ca := newCA(t)
+	srv := startServer(t, ca, authz.ModeEnforce)
+	rt, err := NewUpgradeTransport(callerOptions(t, ca.pem, authz.ModeEnforce, "ucp"), http.DefaultTransport, []string{"applications-rp"})
+	require.NoError(t, err)
+	dialTo(t, rt, "applications-rp.radius-system.svc", srv.url)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://applications-rp.radius-system.svc:5443/", nil)
+	require.NoError(t, err)
+	req.Header["authorization"] = []string{"Bearer caller-lower"}
+	req.Header["AUTHORIZATION"] = []string{"Bearer caller-upper"}
+	before := req.Header.Clone()
+
+	resp, err := (&http.Client{Transport: rt}).Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "ucp.radius-system.svc", (<-srv.seen).identity.String())
+	require.Equal(t, before, req.Header)
+}
+
+// TestUpgradeTransport_NilHeader calls RoundTrip directly with a request that has no
+// Header, which http.Client would otherwise allocate, and checks that the token is sent.
+func TestUpgradeTransport_NilHeader(t *testing.T) {
+	ca := newCA(t)
+	srv := startServer(t, ca, authz.ModeEnforce)
+	rt, err := NewUpgradeTransport(callerOptions(t, ca.pem, authz.ModeEnforce, "ucp"), http.DefaultTransport, []string{"applications-rp"})
+	require.NoError(t, err)
+	dialTo(t, rt, "applications-rp.radius-system.svc", srv.url)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://applications-rp.radius-system.svc:5443/", nil)
+	require.NoError(t, err)
+	req.Header = nil
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, "ucp.radius-system.svc", (<-srv.seen).identity.String())
+	require.Nil(t, req.Header)
+}
+
 // TestUpgradeTransport_RejectsWrongServer sends a request for dynamic-rp to applications-rp.
 // The client must reject the server's SPIFFE ID during the handshake and send no token.
 func TestUpgradeTransport_RejectsWrongServer(t *testing.T) {
@@ -230,9 +276,11 @@ func TestUpgradeTransport_RejectsWrongServer(t *testing.T) {
 func TestClientTransport_NoTokenWithoutVerifiedServer(t *testing.T) {
 	ca := newCA(t)
 	for name, cert := range map[string]testCert{
-		"wrong SPIFFE ID": ca.issue(t, certOptions{uris: spiffeURIs("controller")}),
-		"wrong CA":        newCA(t).issue(t, certOptions{uris: spiffeURIs("applications-rp")}),
-		"DNS SAN only":    ca.issue(t, certOptions{dnsNames: []string{"applications-rp.radius-system.svc"}}),
+		"wrong SPIFFE ID":             ca.issue(t, certOptions{uris: spiffeURIs("controller")}),
+		"wrong CA":                    newCA(t).issue(t, certOptions{uris: spiffeURIs("applications-rp")}),
+		"DNS SAN only":                ca.issue(t, certOptions{dnsNames: []string{"applications-rp.radius-system.svc"}}),
+		"no extended key usage":       ca.issue(t, certOptions{uris: spiffeURIs("applications-rp"), extKeyUsage: []x509.ExtKeyUsage{}}),
+		"any extended key usage only": ca.issue(t, certOptions{uris: spiffeURIs("applications-rp"), extKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			ln, err := tls.Listen("tcp", "127.0.0.1:0", staticServer(t, cert))
@@ -270,6 +318,77 @@ func TestClientTransport_RefusesPlainHTTP(t *testing.T) {
 
 	_, err = (&http.Client{Transport: transport}).Get("http://" + srv.url)
 	require.ErrorContains(t, err, "must use https")
+	require.Empty(t, srv.seen)
+}
+
+// closeRecorder is a request body that records whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *closeRecorder) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+// TestClientTransport_ClosesBodyOnEarlyError checks the RoundTripper contract: RoundTrip
+// closes the request body when it fails before the underlying transport takes the request,
+// and the underlying transport closes it otherwise.
+func TestClientTransport_ClosesBodyOnEarlyError(t *testing.T) {
+	ca := newCA(t)
+	srv := startServer(t, ca, authz.ModeEnforce)
+	options := clientOptions(t, ca.pem, authz.ModeEnforce)
+	transport, err := newClientTransport(options, "applications-rp")
+	require.NoError(t, err)
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, srv.url)
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+
+	roundTrip := func(t *testing.T, url string) (*closeRecorder, error) {
+		t.Helper()
+		body := &closeRecorder{Reader: strings.NewReader("body")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, body)
+		require.NoError(t, err)
+		resp, err := transport.RoundTrip(req)
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		return body, err
+	}
+
+	t.Run("success", func(t *testing.T) {
+		body, err := roundTrip(t, "https://applications-rp.radius-system.svc:5443/")
+		require.NoError(t, err)
+		require.Equal(t, "ucp.radius-system.svc", (<-srv.seen).identity.String())
+		require.Eventually(t, body.closed.Load, 5*time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("plain HTTP", func(t *testing.T) {
+		body, err := roundTrip(t, "http://applications-rp.radius-system.svc:5443/")
+		require.ErrorContains(t, err, "must use https")
+		require.True(t, body.closed.Load())
+	})
+
+	t.Run("unreadable token", func(t *testing.T) {
+		// Both transports read the token when they are created, so create them first.
+		upgrade, err := NewUpgradeTransport(options, http.DefaultTransport, []string{"applications-rp"})
+		require.NoError(t, err)
+		require.NoError(t, os.Remove(filepath.Join(options.TokenDirectory, "applications-rp", TokenFile)))
+
+		body, err := roundTrip(t, "https://applications-rp.radius-system.svc:5443/")
+		require.ErrorContains(t, err, "failed to read ServiceAccount token")
+		require.True(t, body.closed.Load())
+
+		body = &closeRecorder{Reader: strings.NewReader("body")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://applications-rp.radius-system.svc:5443/", body)
+		require.NoError(t, err)
+		_, err = upgrade.RoundTrip(req)
+		require.ErrorContains(t, err, "failed to read ServiceAccount token")
+		require.True(t, body.closed.Load(), "the upgrade transport must close the body too")
+	})
 	require.Empty(t, srv.seen)
 }
 
@@ -520,12 +639,12 @@ func TestClientTransport_PeerExpiresOnOpenConnection(t *testing.T) {
 					transport, err := newClientTransport(options, "applications-rp")
 					require.NoError(t, err)
 					t.Cleanup(transport.CloseIdleConnections)
-					// httptest serves its own certificate to clients that send no SNI, so use a
-					// host name and dial the test server.
 					releaseReadError := make(chan struct{})
 					var releaseOnce sync.Once
 					release := func() { releaseOnce.Do(func() { close(releaseReadError) }) }
 					defer release()
+					// httptest serves its own certificate to clients that send no SNI, so use a
+					// host name and dial the test server.
 					var dials atomic.Int32
 					transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 						conn, err := (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
@@ -680,14 +799,17 @@ func TestClientTransport_RetiredPool(t *testing.T) {
 
 			transport, err := newClientTransport(clientOptions(t, root.pem, authz.ModeEnforce), "applications-rp")
 			require.NoError(t, err)
-			t.Cleanup(transport.CloseIdleConnections)
-			// httptest serves its own certificate to clients that send no SNI, so each server
-			// gets a host name that is dialed to its listener.
-			addrs := map[string]string{"a.test": srvA.Listener.Addr().String(), "b.test": srvB.Listener.Addr().String()}
+			// Both servers present the applications-rp SPIFFE ID; separate host names give
+			// each its own connection.
+			urlA, urlB := "https://a.applications-rp.radius-system.svc", "https://b.applications-rp.radius-system.svc"
 			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, network, addrs[hostname(addr)])
+				target := srvA.Listener.Addr().String()
+				if strings.HasPrefix(addr, "b.") {
+					target = srvB.Listener.Addr().String()
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, target)
 			}
-			urlA, urlB := "https://a.test:443", "https://b.test:443"
+			t.Cleanup(transport.CloseIdleConnections)
 			client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 			setNow := func(at time.Time) {
 				transport.source.mu.Lock()
@@ -733,23 +855,15 @@ func TestClientTransport_RetiredPool(t *testing.T) {
 				require.Error(t, <-pending, "closing the expired connection must interrupt its request")
 			}
 			require.Same(t, current, transport.pool(), "a connection in a retired pool must not replace the current pool")
-			require.Equal(t, 1, transport.openConns())
+			// The retired pool already had CloseIdleConnections called, so net/http's read loop
+			// closes B's connection after it delivers B's response rather than pooling it.
+			require.Eventually(t, func() bool { return transport.openConns() == 1 }, 5*time.Second, 10*time.Millisecond)
 
 			_, err = get(client, urlA)
 			require.NoError(t, err)
 			require.Zero(t, transport.retiredPools())
 		})
 	}
-}
-
-func get(c *http.Client, url string) (int, error) {
-	resp, err := c.Get(url)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	_, err = io.Copy(io.Discard, resp.Body)
-	return resp.StatusCode, err
 }
 
 func (t *clientTransport) pool() *http.Transport {
@@ -768,4 +882,15 @@ func (t *clientTransport) openConns() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.conns)
+}
+
+// get sends GET url and returns the status code.
+func get(c *http.Client, url string) (int, error) {
+	resp, err := c.Get(url)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode, nil
 }

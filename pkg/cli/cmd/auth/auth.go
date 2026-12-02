@@ -74,6 +74,7 @@ func newCommand(factory framework.Factory, connect connector) *cobra.Command {
 		}
 		if kind == "access" && verb != "list" {
 			cmd.Flags().StringArrayVar(&runner.actions, "action", nil, "Exact permission to evaluate (repeat for multiple checks)")
+			cmd.Flags().StringArrayVar(&runner.targets, "target", nil, "Concrete target per action (defaults to --scope; repeat in action order)")
 		}
 		if kind == "enforcement" && verb == "set" {
 			cmd.Flags().StringVar(&runner.mode, "mode", "", "User authorization mode: Disabled, DryRun, or Enforce")
@@ -133,7 +134,7 @@ type runner struct {
 	workspace                                               *workspaces.Workspace
 	kind, verb, name, scope, format                         string
 	principal, issuer, role, description, displayName, mode string
-	permissions, assignableScopes, actions                  []string
+	permissions, assignableScopes, actions, targets         []string
 	yes, mutate, inherited                                  bool
 	resolveRole                                             bool
 	subject                                                 *api.Principal
@@ -212,6 +213,9 @@ func (r *runner) Validate(cmd *cobra.Command, args []string) error {
 	}
 	if r.kind == "access" && r.verb != "list" && len(r.actions) == 0 {
 		return fmt.Errorf("at least one --action is required")
+	}
+	if len(r.targets) != 0 && len(r.targets) != len(r.actions) {
+		return fmt.Errorf("supply one --target per --action, or omit all targets to check at scope")
 	}
 	if r.kind == "enforcement" && r.mutate {
 		if r.verb == "preview" {
@@ -431,8 +435,12 @@ func (r *runner) runAccess(ctx context.Context, factory *api.ClientFactory) erro
 		return r.write(value.Assignments, columns("ASSIGNMENT", ".assignment.id", "ROLE", ".assignment.properties.roleDefinitionId", "INHERITED", ".inherited"))
 	}
 	request := api.AccessCheckRequest{Principal: r.subject}
-	for _, action := range r.actions {
-		request.Checks = append(request.Checks, &api.AccessCheck{Permission: to.Ptr(action), Target: &r.scope})
+	for i, action := range r.actions {
+		target := r.scope
+		if len(r.targets) != 0 {
+			target = r.targets[i]
+		}
+		request.Checks = append(request.Checks, &api.AccessCheck{Permission: to.Ptr(action), Target: to.Ptr(target)})
 	}
 	if r.verb == "explain" {
 		var value api.ExplainAccessResponse
@@ -454,15 +462,22 @@ func (r *runner) runAccess(ctx context.Context, factory *api.ClientFactory) erro
 		}
 		return r.write(value.Checks, columns("PERMISSION", ".permission", "TARGET", ".target", "ALLOWED", ".allowed", "GRANTS", ".grants[*].assignmentId"))
 	}
+	bounded := api.BoundedAccessCheckRequest{}
+	if p := request.Principal; p != nil {
+		bounded.Principal = &api.AccessCheckPrincipal{Issuer: p.Issuer, Subject: p.Subject, Type: p.Type, DisplayName: p.DisplayName}
+	}
+	for _, check := range request.Checks {
+		bounded.Checks = append(bounded.Checks, &api.BoundedAccessCheck{Permission: check.Permission, Target: check.Target})
+	}
 	var value api.CheckAccessResponse
 	if r.scope == "/" {
-		result, err := factory.NewInstallationAccessClient().CheckAccess(ctx, request, nil)
+		result, err := factory.NewInstallationAccessClient().CheckAccess(ctx, bounded, nil)
 		if err != nil {
 			return err
 		}
 		value = result.CheckAccessResponse
 	} else {
-		result, err := factory.NewScopedAccessClient().CheckAccess(ctx, r.scope, request, nil)
+		result, err := factory.NewScopedAccessClient().CheckAccess(ctx, r.scope, bounded, nil)
 		if err != nil {
 			return err
 		}

@@ -35,8 +35,7 @@ import (
 )
 
 const (
-	// CertFile, KeyFile, and CAFile are the file names that csi-driver-spiffe writes, which
-	// match a mounted kubernetes.io/tls Secret.
+	// CertFile, KeyFile, and CAFile are the file names of a mounted kubernetes.io/tls Secret.
 	CertFile = "tls.crt"
 	KeyFile  = "tls.key"
 	CAFile   = "ca.crt"
@@ -49,20 +48,21 @@ const (
 )
 
 // material is one consistent set of certificate, key, and CA bundle. cert is nil for a
-// trust-only Source.
+// trust-only Source, and pool is nil for a certificate-only Source.
 type material struct {
 	cert *tls.Certificate
 	pool *x509.CertPool
 }
 
 // Source holds a component's certificate, key, and CA bundle loaded from a directory,
-// such as a csi-driver-spiffe volume. Start reloads them when the files change. Kubelet
-// and CSI drivers update volumes by swapping a symlink, so Source polls file contents
+// such as a mounted Secret volume. Start reloads them when the files change. Kubelet
+// updates Secret volumes by swapping a symlink, so Source polls file contents
 // rather than watching individual files.
 type Source struct {
 	dir       string
 	caDir     string
 	trustOnly bool
+	certOnly  bool
 	now       func() time.Time
 	readFile  func(string) ([]byte, error)
 
@@ -78,10 +78,21 @@ func NewSource(dir string) (*Source, error) {
 }
 
 // NewSourceWithCA loads the certificate and key from dir and the CA bundle (ca.crt) from
-// caDir. Radius receivers use it because csi-driver-spiffe writes only tls.crt and tls.key;
-// the Radius CA bundle is mounted separately from the radius-ca Secret.
+// caDir. Radius receivers use it because their <receiver>-spiffe Secret volume projects only
+// tls.crt and tls.key; the Radius CA bundle is mounted separately from the radius-ca Secret.
 func NewSourceWithCA(dir, caDir string) (*Source, error) {
 	return newSource(dir, caDir, false)
+}
+
+// NewCertificateSource loads only the certificate and key (tls.crt and tls.key) from dir. A
+// server that verifies no peer against a Radius CA, such as UCP's aggregated API server, uses
+// it, so its directory needs no ca.crt.
+func NewCertificateSource(dir string) (*Source, error) {
+	s := &Source{dir: dir, certOnly: true, now: time.Now, readFile: os.ReadFile}
+	if _, err := s.Reload(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // NewTrustSource loads only the CA bundle (ca.crt) from dir. Clients use it to verify
@@ -103,6 +114,9 @@ func (s *Source) files() []string {
 	ca := filepath.Join(s.caDir, CAFile)
 	if s.trustOnly {
 		return []string{ca}
+	}
+	if s.certOnly {
+		return []string{filepath.Join(s.dir, CertFile), filepath.Join(s.dir, KeyFile)}
 	}
 	return []string{filepath.Join(s.dir, CertFile), filepath.Join(s.dir, KeyFile), ca}
 }
@@ -158,6 +172,17 @@ func (s *Source) readStable() ([][]byte, [sha256.Size]byte, error) {
 
 // parse builds material from the file contents read in the order of files.
 func (s *Source) parse(raw [][]byte) (*material, error) {
+	if s.certOnly {
+		cert, err := tls.X509KeyPair(raw[0], raw[1])
+		if err != nil {
+			return nil, fmt.Errorf("failed to load certificate and key: %w", err)
+		}
+		if err := s.checkExpiry(&cert); err != nil {
+			return nil, err
+		}
+		return &material{cert: &cert}, nil
+	}
+
 	caPEM := raw[len(raw)-1]
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {

@@ -19,8 +19,12 @@ package nativetest
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -68,8 +72,10 @@ func Test_Suite_NativeType(t *testing.T) {
 			h.CreateOnly = []string{"Name", "Engine"}
 			h.ReturnsWriteOnly = true
 			h.ProductProperty, h.Product = "Engine", "docdb"
+			h.Opts.ReadyTimeout = time.Hour
 			return h
 		},
+		Busy:               busyFake,
 		IdentifierProperty: "Name",
 		WriteOnly:          []string{"MasterUserPassword"},
 		Properties:         cluster(nil),
@@ -90,6 +96,16 @@ func Test_Suite_NativeType(t *testing.T) {
 	})
 }
 
+// busyFake makes every start call of a nativefake handler report a busy parent until the returned function runs.
+func busyFake(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
+	fake, ok := handler.(*nativefake.Handler)
+	if !ok {
+		fake = handler.(partOf).Handler
+	}
+	fake.SetBusy(-1)
+	return func() { fake.SetBusy(0) }
+}
+
 // settingSuite returns the suite for a fake handler of an account or region setting with no CloudFormation type, whose
 // metadata sets onDelete and identityScope. A reset sets the setting to resetTo, or removes it when resetTo is nil.
 func settingSuite(onDelete schemas.OnDelete, scope schemas.IdentityScope, resetTo map[string]any) Suite {
@@ -99,22 +115,40 @@ func settingSuite(onDelete schemas.OnDelete, scope schemas.IdentityScope, resetT
 		HandWritten: true,
 		Schema: `{
 			"typeName": "AWS::Test::Setting",
+			"properties": {"Id": {"type": "string"}, "MinimumLength": {"type": "integer"}, "RequireSymbols": {"type": "boolean"}},
 			"primaryIdentifier": ["/properties/Id"],
-			"createOnlyProperties": ["/properties/Id"]
+			"createOnlyProperties": ["/properties/Id"],
+			"handlers": {
+				"create": {"permissions": ["test:PutSetting"]},
+				"read": {"permissions": ["test:GetSetting"]},
+				"update": {"permissions": ["test:PutSetting"]},
+				"delete": {"permissions": ["test:DeleteSetting"]}
+			}
 		}`,
 		Metadata: fmt.Sprintf(`{"typeName": %q, "identityScope": %q, "onDelete": %q}`, typeName, scope, onDelete),
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			h := nativefake.New(typeName, store)
 			h.CreateOnly = []string{"Id"}
 			h.ResetTo = resetTo
+			h.Opts.ReadyTimeout = time.Hour
 			return h
 		},
+		Busy:               busyFake,
 		IdentifierProperty: "Id",
 		Properties:         map[string]any{"Id": "default", "MinimumLength": 12, "RequireSymbols": true},
 		Identifier:         "default",
 		Changed:            map[string]any{"Id": "default", "MinimumLength": 14, "RequireSymbols": true},
 		Removable:          "RequireSymbols",
 		ResetTo:            resetTo,
+		// MinimumLength is lowered outside Radius.
+		ChangedOutside: &ChangedOutside{
+			Properties: map[string]any{"Id": "default", "MinimumLength": 12, "RequireSymbols": true},
+			Change: func(stored map[string]any) map[string]any {
+				stored["MinimumLength"] = 6
+				return stored
+			},
+			Restored: func(stored map[string]any) bool { return fmt.Sprint(stored["MinimumLength"]) == "12" },
+		},
 	}
 }
 
@@ -137,6 +171,58 @@ func Test_Suite_Settings(t *testing.T) {
 			Run(t, settingSuite(tt.onDelete, tt.scope, tt.resetTo))
 		})
 	}
+}
+
+// Test_Suite_AlwaysPresent runs the suite for a setting AWS always has, at its default until a deploy changes it, and
+// back at the default after a delete resets it. The first deploy takes it over and updates it.
+func Test_Suite_AlwaysPresent(t *testing.T) {
+	defaults := map[string]any{"Id": "default", "MinimumLength": 8}
+	suite := settingSuite(schemas.OnDeleteReset, schemas.IdentityScopeAccount, defaults)
+	settings := suite.NewHandler
+	suite.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		store.Put(suite.TypeName, "default", defaults)
+		return settings(store)
+	}
+	suite.AlwaysPresent = true
+	Run(t, suite)
+}
+
+// partOf is a fake handler of a resource that is part of something AWS has before any deploy, such as the running
+// state of an EC2 instance. UCP calls Create only when a read finds nothing, and then AWS has nothing it can create.
+type partOf struct {
+	*nativefake.Handler
+}
+
+func (h partOf) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	return "", &native.Failure{Message: "AWS has no such instance", ClientError: true, Outcome: native.OutcomeRejected}
+}
+
+// Identifier returns Id in lowercase, as AWS stores it, and rejects a template whose MinimumLength isn't a number
+// before any AWS call.
+func (h partOf) Identifier(properties map[string]any) (string, error) {
+	if _, ok := properties["MinimumLength"].(float64); !ok {
+		return "", &native.Failure{Message: "MinimumLength must be a number", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	id, _ := properties["Id"].(string)
+	return strings.ToLower(id), nil
+}
+
+// Test_Suite_CreateFails runs the suite for a resource that is part of something AWS has before any deploy, which the
+// first deploy takes over, and whose create fails.
+func Test_Suite_CreateFails(t *testing.T) {
+	suite := settingSuite(schemas.OnDeleteNothing, schemas.IdentityScopeRegion, nil)
+	settings := suite.NewHandler
+	suite.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		store.Put(suite.TypeName, "default", map[string]any{"Id": "default", "MinimumLength": 8})
+		return partOf{settings(store).(*nativefake.Handler)}
+	}
+	suite.AlwaysPresent, suite.CreateFails = true, true
+	// AWS has the resource before the deploy, so a rejected template leaves AWS with one, not none.
+	suite.Invalid = []map[string]any{{"Id": "default", "MinimumLength": "twelve"}}
+	// AWS stores Id in lowercase, so a template in another case names the same resource, and a delete leaves it.
+	suite.Schema = strings.Replace(suite.Schema, `"primaryIdentifier"`, `"propertyTransform": {"/properties/Id": "$lowercase(Id)"}, "primaryIdentifier"`, 1)
+	suite.SameResource = []map[string]any{{"Id": "Default", "MinimumLength": 12, "RequireSymbols": true}}
+	Run(t, suite)
 }
 
 // assignedSchema is the schema of a type whose identifier, Id, AWS assigns.
@@ -183,9 +269,16 @@ func Test_Suite_Search(t *testing.T) {
 	Run(t, assignedSuite("AWS::Test::Permission", native.RecoverBySearch))
 }
 
-// Test_Suite_HandWrittenType runs the suite for a fake handler of a type with no CloudFormation type, whose
-// identifier values contain "|" and "/", so it has its own identifier encoding.
+// Test_Suite_HandWrittenType runs the suite for a fake handler of a test-only type with no CloudFormation type. Its
+// schema and metadata are files in testdata/handwritten, laid out as in pkg/aws/schemas/handwritten, so they load
+// with the same rules. Its identifier values contain "|" and "/", so it has its own identifier encoding.
 func Test_Suite_HandWrittenType(t *testing.T) {
+	const typeName = "AWS::Test::Object"
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join("testdata", "handwritten", name))
+		require.NoError(t, err)
+		return string(data)
+	}
 	identifierOf := func(properties map[string]any) (string, error) {
 		bucket, _ := properties["Bucket"].(string)
 		key, _ := properties["Key"].(string)
@@ -197,22 +290,17 @@ func Test_Suite_HandWrittenType(t *testing.T) {
 	}
 	properties := map[string]any{"Bucket": "app-assets", "Key": "config/../a|b.json", "ContentType": "application/json", "Body": "e30="}
 	identifier, err := identifierOf(properties)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	Run(t, Suite{
-		TypeName:    "AWS::Test::Object",
+		TypeName:    typeName,
 		HandWritten: true,
-		Schema: `{
-			"typeName": "AWS::Test::Object",
-			"primaryIdentifier": ["/properties/Bucket", "/properties/Key"],
-			"createOnlyProperties": ["/properties/Bucket", "/properties/Key"],
-			"writeOnlyProperties": ["/properties/Body"]
-		}`,
+		Schema:      read("aws-test-object.json"),
+		Metadata:    read("aws-test-object.metadata.json"),
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
-			h := nativefake.New("AWS::Test::Object", store)
+			h := nativefake.New(typeName, store)
 			h.IdentifierOf = identifierOf
 			h.CreateOnly = []string{"Bucket", "Key"}
+			h.Opts.List = native.ListRegion
 			return h.Encoding()
 		},
 		WriteOnly:        []string{"Body"},
@@ -221,7 +309,7 @@ func Test_Suite_HandWrittenType(t *testing.T) {
 		Changed:          map[string]any{"Bucket": "app-assets", "Key": "config/../a|b.json", "ContentType": "text/plain", "Body": "e30="},
 		ChangedWriteOnly: map[string]any{"Bucket": "app-assets", "Key": "config/../a|b.json", "ContentType": "application/json", "Body": "eyJhIjoxfQ=="},
 		Removable:        "ContentType",
-		CreateOnlyChange: nil,
+		CreateOnlyChange: map[string]any{"Bucket": "app-assets", "Key": "config/other.json", "ContentType": "application/json", "Body": "e30="},
 	})
 }
 
@@ -397,10 +485,21 @@ func keyedSuite(typeName string, handWritten bool) Suite {
 		HandWritten: handWritten,
 		Schema: `{
 			"typeName": "` + typeName + `",
-			"properties": {"Key": {"type": "string", "minLength": 1, "maxLength": 1024}},
+			"properties": {
+				"Bucket": {"type": "string"},
+				"Key": {"type": "string", "minLength": 1, "maxLength": 1024},
+				"ContentType": {"type": "string"},
+				"Body": {"type": "string"}
+			},
 			"primaryIdentifier": ["/properties/Bucket", "/properties/Key"],
 			"createOnlyProperties": ["/properties/Bucket", "/properties/Key"],
-			"writeOnlyProperties": ["/properties/Body"]
+			"writeOnlyProperties": ["/properties/Body"],
+			"handlers": {
+				"create": {"permissions": ["test:PutObject"]},
+				"read": {"permissions": ["test:GetObject"]},
+				"update": {"permissions": ["test:PutObject"]},
+				"delete": {"permissions": ["test:DeleteObject"]}
+			}
 		}`,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			h := nativefake.New(typeName, store)

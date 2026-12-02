@@ -16,7 +16,11 @@ limitations under the License.
 
 package datamodel
 
-import v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+import (
+	"time"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+)
 
 // AWSResource is UCP's record of one AWS resource it deploys. It is stored under the resource ID that ends in the
 // alias the template sets, for example /planes/aws/aws/accounts/{account}/regions/{region}/providers/AWS.EC2/VPC/app-vpc.
@@ -55,8 +59,13 @@ type AWSResourceProperties struct {
 	// isn't confirmed in AWS: an operation that changed them failed partway, or UCP can't tell how it ended, and its
 	// values were kept as possibly applied. AWS may still hold values LastApplied no longer has at these paths, such
 	// as a field inside a list item. A deploy sends the template's value at them, and they are cleared once a deploy
-	// succeeds.
-	UnresolvedPaths []string `json:"unresolvedPaths,omitempty"`
+	// succeeds. A key that holds "/" or "~" is escaped in a path as in a JSON Pointer, as "~1" and "~0".
+	UnresolvedPaths []string `json:"unresolvedPropertyPaths,omitempty"`
+
+	// LegacyUnresolvedPaths are unresolved paths that UCP saved before it escaped keys in paths, with each key as it is.
+	// A key that holds "/" makes such a path ambiguous, so it isn't converted: UCP matches it against each path written
+	// the same way, as it did when it saved it. UCP adds no new paths here, and clears them with UnresolvedPaths.
+	LegacyUnresolvedPaths []string `json:"unresolvedPaths,omitempty"`
 
 	// Fingerprints are the fingerprints of the write-only values of the last successful deploy. UCP compares them
 	// with the template's values, because AWS never returns write-only values, so an unchanged value is not sent.
@@ -89,6 +98,50 @@ type AWSResourceProperties struct {
 	// takes a second copy. It is cleared when a create or update starts, and when the delete's progress reports that
 	// it failed. A delete call that returns an error, a timeout, or an error while waiting keeps it.
 	DeleteToken string `json:"deleteToken,omitempty"`
+
+	// UpdateToken is a UUID UCP makes before the first call of a native update. UCP sends it with every attempt of
+	// that update (native.UpdateRequest.Token). A request that resumes an update UCP reserved but never tracked, or a
+	// deploy after an update call whose outcome UCP can't tell or that UCP stopped waiting for, sends it again. It is
+	// cleared when the update finishes in AWS, when AWS rejects its first attempt, and when another operation starts.
+	// Each attempt has its own operation ID, so a resend of an update that timed out isn't taken as the one that
+	// finished.
+	UpdateToken string `json:"updateToken,omitempty"`
+
+	// UpdateIntent is a hash of the values the update UpdateToken names applies, its last-applied properties and
+	// fingerprints. A deploy sends the update token again only when it applies the same values, so a token never
+	// covers two different updates.
+	UpdateIntent string `json:"updateIntent,omitempty"`
+
+	// UpdateState is the state a native handler keeps for the update UpdateToken names (see native.UpdatePreparer).
+	// UCP saves and clears it with UpdateToken. It never holds a secret.
+	UpdateState string `json:"updateState,omitempty"`
+
+	// CreateToken is the client token of the create that made the resource, kept after the create finished until the
+	// native handler cleaned the resource up (native.Cleaner), so the handler removes only this create's marks. It is
+	// empty for a resource UCP took over.
+	CreateToken string `json:"createToken,omitempty"`
+
+	// CleanedUpAt is when the native handler removed what it put on the resource only for a while (native.Cleaner),
+	// or nil until then. While it is nil, each deploy of the record asks the handler again.
+	CleanedUpAt *time.Time `json:"cleanedUpAt,omitempty"`
+
+	// StartState is set while a native handler's first call of the operation in progress waits for AWS to take it,
+	// because the handler reported that something the resource depends on is busy (see native.NotReady): "waiting"
+	// when nothing reached AWS, and "sending" while the worker's call may be in flight. It is empty once AWS took the
+	// call, and for an operation that never waited. StartReason is the last reason the handler gave.
+	StartState  string `json:"startState,omitempty"`
+	StartReason string `json:"startReason,omitempty"`
+
+	// StartHolder names the worker that claimed the call (StartState "sending"), and StartRenewal counts how often it
+	// renewed the claim while it sends. Another worker that finds the call claimed waits until it sees the claim stop
+	// changing for records.StaleAfter, because its sender may still run.
+	StartHolder  string `json:"startHolder,omitempty"`
+	StartRenewal int    `json:"startRenewal,omitempty"`
+
+	// StartPatch and StartCurrent are the patch and the properties AWS had, without write-only or secret values, of
+	// a waiting native update, which the worker sends. They are cleared once AWS took the call.
+	StartPatch   []map[string]any `json:"startPatch,omitempty"`
+	StartCurrent map[string]any   `json:"startCurrent,omitempty"`
 
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
 	// or nil when it succeeded. A redelivered operation that already finished reports this result instead of polling

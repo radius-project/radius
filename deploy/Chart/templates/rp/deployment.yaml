@@ -26,7 +26,11 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
+        radius.io/profiler-enabled: {{ .Values.rp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
+        {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "applications_rp") | sha256sum }}
+        {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -163,11 +167,11 @@ spec:
         args:
         - --config-file=/etc/config/radius-self-host.yaml
         env:
-        {{- if .Values.database.enabled }}
+        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: database-secret
+              name: {{ include "radius.database.secretName" . | quote }}
               key: POSTGRES_PASSWORD
         {{- end }}
         - name: SKIP_ARM
@@ -231,7 +235,7 @@ spec:
         - name: config-volume
           configMap:
             name: applications-rp-config
-        {{- with include "radius.authz.spiffe.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "applications-rp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "ucp")) | trim }}{{ . | nindent 8 }}{{- end }}
         {{- if eq .Values.global.aws.irsa.enabled true }}

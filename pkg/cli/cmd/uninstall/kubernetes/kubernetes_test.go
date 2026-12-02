@@ -92,7 +92,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
 			Times(1)
@@ -168,7 +167,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version", ContourInstalled: true}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(true, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(true, nil).
 			Times(1)
@@ -197,7 +195,7 @@ func Test_Run(t *testing.T) {
 			},
 			output.LogOutput{
 				Format: "- Helm releases: %s",
-				Params: []any{"radius, contour, cert-manager-csi-driver-spiffe, cert-manager"},
+				Params: []any{"radius, contour, cert-manager"},
 			},
 			output.LogOutput{
 				Format: "- Radius environments:",
@@ -292,7 +290,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
 			Times(1)
@@ -395,7 +392,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
 			Times(1)
@@ -441,7 +437,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
 			Times(1)
@@ -495,7 +490,6 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version", ContourInstalled: true}, nil).
 			Times(1)
 
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, nil).
 			Times(1)
@@ -594,7 +588,6 @@ func Test_Run(t *testing.T) {
 		helmMock.EXPECT().CheckRadiusInstall("test-context").
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
-		helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(false, nil).Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
 			Return(false, lookupErr).
 			Times(1)
@@ -615,8 +608,8 @@ func Test_Run(t *testing.T) {
 		err := runner.Run(ctx)
 		require.NoError(t, err)
 		require.Contains(t, outputMock.Writes, output.LogOutput{
-			Format: "%s: unable to check for a %s installed by rad: %v",
-			Params: []any{logWarningPrefix, "cert-manager", lookupErr},
+			Format: "%s: unable to check for a cert-manager installed by rad: %v",
+			Params: []any{logWarningPrefix, lookupErr},
 		})
 		require.Contains(t, outputMock.Writes, output.LogOutput{
 			Format: "Radius was fully uninstalled. All data has been removed.",
@@ -628,23 +621,17 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 	t.Parallel()
 
 	notInstalled := output.LogOutput{Format: "Radius is not installed on the Kubernetes cluster"}
-	plan := func(releases string) []any {
-		return []any{
-			notInstalled,
-			output.LogOutput{Format: "Found Radius dependencies installed by rad. This will remove only:"},
-			output.LogOutput{Format: "- Helm releases: %s", Params: []any{releases}},
-		}
+	certManagerPlan := []any{
+		notInstalled,
+		output.LogOutput{Format: "Found a cert-manager installed by rad. This will remove only:"},
+		output.LogOutput{Format: "- Helm releases: %s", Params: []any{"cert-manager"}},
 	}
-	certManagerPlan := plan("cert-manager")
-	finished := output.LogOutput{Format: "Dependency cleanup finished."}
 	lookupErr := errors.New("helm get failed")
 
 	tests := []struct {
 		name          string
 		owned         bool
 		ownedErr      error
-		spiffeOwned   bool
-		spiffeErr     error
 		assumeYes     bool
 		promptAnswer  string
 		wantUninstall bool
@@ -653,17 +640,15 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		wantWrites    []any
 	}{
 		{
-			name:       "dependencies not owned by rad",
+			name:       "cert-manager not owned by rad",
 			wantWrites: []any{notInstalled},
 		},
 		{
-			name:      "ownership lookups fail",
-			ownedErr:  lookupErr,
-			spiffeErr: lookupErr,
+			name:     "cert-manager ownership lookup fails",
+			ownedErr: lookupErr,
 			wantWrites: []any{
 				notInstalled,
-				output.LogOutput{Format: "%s: unable to check for a %s installed by rad: %v", Params: []any{logWarningPrefix, "csi-driver-spiffe", lookupErr}},
-				output.LogOutput{Format: "%s: unable to check for a %s installed by rad: %v", Params: []any{logWarningPrefix, "cert-manager", lookupErr}},
+				output.LogOutput{Format: "%s: unable to check for a cert-manager installed by rad: %v", Params: []any{logWarningPrefix, lookupErr}},
 			},
 		},
 		{
@@ -671,24 +656,16 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 			owned:         true,
 			promptAnswer:  prompt.ConfirmYes,
 			wantUninstall: true,
-			wantWrites:    append(append([]any{}, certManagerPlan...), finished),
+			wantWrites:    append(append([]any{}, certManagerPlan...), output.LogOutput{Format: "cert-manager cleanup finished."}),
 		},
 		{
-			name:          "owned csi-driver-spiffe removed after confirmation",
-			spiffeOwned:   true,
-			promptAnswer:  prompt.ConfirmYes,
-			wantUninstall: true,
-			wantWrites:    append(plan("cert-manager-csi-driver-spiffe"), finished),
-		},
-		{
-			name:          "owned csi-driver-spiffe and cert-manager removed with --yes",
+			name:          "owned cert-manager removed with --yes",
 			owned:         true,
-			spiffeOwned:   true,
 			assumeYes:     true,
 			wantUninstall: true,
-			wantWrites: append(plan("cert-manager-csi-driver-spiffe, cert-manager"),
+			wantWrites: append(append([]any{}, certManagerPlan...),
 				output.LogOutput{Format: "Skipping confirmation because --yes flag was provided."},
-				finished,
+				output.LogOutput{Format: "cert-manager cleanup finished."},
 			),
 		},
 		{
@@ -735,7 +712,7 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-			helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(tt.spiffeOwned, tt.spiffeErr)
+			helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(nil, nil)
 			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(tt.owned, tt.ownedErr)
 			if tt.promptAnswer != "" {
 				promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
@@ -757,54 +734,30 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 	}
 }
 
-// When rad keeps csi-driver-spiffe because Pods still use it, a purge must not delete radius-system, where the driver
-// runs, or the kubelet cannot unmount those Pods' certificate volumes. A plain uninstall still succeeds with a warning.
-func Test_Run_CSIDriverSPIFFEKept(t *testing.T) {
-	t.Parallel()
-
-	keptErr := &helm.CSIDriverSPIFFEKeptError{
-		Namespace:  helm.RadiusSystemNamespace,
-		DriverName: "spiffe.csi.radapp.io",
-		Pods:       []string{"radius-system/ucp-0"},
+// A retried uninstall finds no Radius release when the previous uninstall failed after Helm removed it. It must resume
+// that cleanup rather than report success.
+func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
+	leftovers := []helm.UninstallLeftover{
+		{Kind: "Secret", Namespace: "radius-system", Name: "radius-apiserver-trust"},
+		{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"},
 	}
+	deleteErr := errors.New("delete failed")
 	tests := []struct {
-		name    string
-		purge   bool
-		err     error
-		wantErr []string
-		wantLog string
+		name         string
+		assumeYes    bool
+		promptAnswer string
+		leftoversErr error
+		deleteErr    error
+		wantDelete   bool
+		wantCertMgr  bool
+		wantErr      string
+		wantLastLog  string
 	}{
-		{
-			name:    "uninstall warns and succeeds",
-			err:     keptErr,
-			wantLog: "Radius was uninstalled successfully.",
-		},
-		{
-			name:    "wrapped kept error is recognized",
-			err:     fmt.Errorf("uninstall: %w", keptErr),
-			wantLog: "Radius was uninstalled successfully.",
-		},
-		{
-			name:  "purge stops before deleting namespaces and CRDs",
-			purge: true,
-			err:   keptErr,
-			wantErr: []string{
-				"Radius was uninstalled, but rad stopped the purge before deleting namespaces and custom resource definitions because it kept csi-driver-spiffe in namespace radius-system: Pods still mount volumes from it: radius-system/ucp-0.",
-				"1. wait until no Pod mounts a volume from CSI driver spiffe.csi.radapp.io\n2. run `rad uninstall kubernetes` to remove csi-driver-spiffe and cert-manager\n",
-				`3. kubectl --context "test-context" delete apiservice ` + ucpAPIServiceName + " --ignore-not-found\n",
-				`4. kubectl --context "test-context" delete crd ` + strings.Join(radiusCRDs, " ") + " --ignore-not-found\n",
-				`5. kubectl --context "test-context" delete namespace radius-system testenv-ns --ignore-not-found`,
-			},
-		},
-		{
-			name:  "purge stops when rad could not check for Pods",
-			purge: true,
-			err:   &helm.CSIDriverSPIFFEKeptError{Namespace: helm.RadiusSystemNamespace, Reason: "could not check whether rad installed it: boom"},
-			wantErr: []string{
-				"because it kept csi-driver-spiffe in namespace radius-system: could not check whether rad installed it: boom.",
-				"1. wait until no Pod mounts a volume from csi-driver-spiffe\n",
-			},
-		},
+		{name: "resumes with --yes", assumeYes: true, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "resumes after confirmation", promptAnswer: prompt.ConfirmYes, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "cancelled", promptAnswer: prompt.ConfirmNo, wantLastLog: "Uninstall cancelled."},
+		{name: "delete fails", assumeYes: true, deleteErr: deleteErr, wantDelete: true, wantErr: "delete failed"},
+		{name: "check fails", assumeYes: true, leftoversErr: errors.New("forbidden"), wantErr: "failed to check for objects that a previous Radius uninstall left: forbidden"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -812,75 +765,87 @@ func Test_Run_CSIDriverSPIFFEKept(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			helmMock := helm.NewMockInterface(ctrl)
-			k8sMock := kubernetes.NewMockInterface(ctrl)
-			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			promptMock := prompt.NewMockInterface(ctrl)
 			outputMock := &output.MockOutput{}
 			ctx := t.Context()
-
 			runner := &Runner{
 				Helm:        helmMock,
 				Output:      outputMock,
-				Kubernetes:  k8sMock,
-				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Kubernetes:  kubernetes.NewMockInterface(ctrl),
+				Connections: &connections.MockFactory{},
+				Prompter:    promptMock,
 				KubeContext: "test-context",
-				Purge:       tt.purge,
-				AssumeYes:   true,
+				AssumeYes:   tt.assumeYes,
 			}
 
-			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
-			helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(true, nil)
-			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(true, nil)
-			if tt.purge {
-				environment := corerpv20231001.EnvironmentResource{
-					ID:   new("/planes/radius/local/resourceGroups/test/providers/Applications.Core/environments/test-env"),
-					Name: new("test-env"),
-					Properties: &corerpv20231001.EnvironmentProperties{
-						Compute: &corerpv20231001.KubernetesCompute{Kind: new("Kubernetes"), Namespace: new("testenv-ns")},
-					},
-				}
-				appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return([]corerpv20231001.EnvironmentResource{environment}, nil)
-				appManagementClient.EXPECT().DeleteEnvironment(ctx, *environment.ID).Return(true, nil)
+			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+			found := leftovers
+			if tt.leftoversErr != nil {
+				found = nil
 			}
-			// No PerformRadiusCleanup expectation: the strict mock fails the test if the purge deletes anything.
-			helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(tt.err)
+			helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(found, tt.leftoversErr)
+			if tt.promptAnswer != "" {
+				promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(tt.promptAnswer, nil)
+			}
+			if tt.wantDelete {
+				helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(tt.deleteErr)
+			}
+			if tt.wantCertMgr {
+				helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+			}
 
 			err := runner.Run(ctx)
-			if len(tt.wantErr) > 0 {
-				require.Error(t, err)
-				for _, want := range tt.wantErr {
-					require.Contains(t, err.Error(), want)
-				}
+			if tt.wantErr != "" {
+				require.EqualError(t, err, tt.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			require.Contains(t, outputMock.Writes, output.LogOutput{
-				Format: "%s: %s. Run `rad uninstall kubernetes` again after the Pods that use it are gone to remove them.",
-				Params: []any{logWarningPrefix, keptErr.Error()},
-			})
-			last := outputMock.Writes[len(outputMock.Writes)-1].(output.LogOutput)
-			require.True(t, strings.HasPrefix(last.Format, tt.wantLog), last.Format)
+			writes := outputMock.Writes
+			require.Contains(t, writes, output.LogOutput{Format: "- %s", Params: []any{leftovers[0]}})
+			require.Equal(t, output.LogOutput{Format: tt.wantLastLog}, writes[len(writes)-1])
 		})
 	}
 }
 
-func Test_Run_RadiusNotInstalled_CSIDriverSPIFFEKept(t *testing.T) {
-	t.Parallel()
-
+// When the UCP cleanup fails after Helm removed Radius, --purge still deletes what the user confirmed, because a retry
+// finds no release and resumes only the UCP cleanup, never the purge.
+func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	helmMock := helm.NewMockInterface(ctrl)
-	outputMock := &output.MockOutput{}
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
 	ctx := t.Context()
-	runner := &Runner{Helm: helmMock, Output: outputMock, KubeContext: "test-context", Purge: true, AssumeYes: true}
+	newRunner := func() *Runner {
+		return &Runner{
+			Helm:        helmMock,
+			Output:      &output.MockOutput{},
+			Kubernetes:  k8sMock,
+			Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+			KubeContext: "test-context",
+			AssumeYes:   true,
+			Purge:       true,
+		}
+	}
 
-	keptErr := &helm.CSIDriverSPIFFEKeptError{Namespace: helm.RadiusSystemNamespace, DriverName: "spiffe.csi.radapp.io", Pods: []string{"radius-system/ucp-0"}}
+	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+	helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		Return(&helm.RadiusRemovedError{Err: errors.New("delete failed")})
+	k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", kubernetes.CleanupPlan{
+		Namespaces:  []string{helm.RadiusSystemNamespace},
+		APIServices: []string{ucpAPIServiceName},
+		CRDs:        radiusCRDs,
+	}).Return(nil)
+
+	require.EqualError(t, newRunner().Run(ctx), "delete failed")
+
+	// The retry resumes only the UCP cleanup; gomock fails the test if it purges again.
+	leftovers := []helm.UninstallLeftover{{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"}}
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-	helmMock.EXPECT().CSIDriverSPIFFEInstalledByRad("test-context").Return(true, nil)
-	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(true, nil)
-	helmMock.EXPECT().UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(keptErr)
+	helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil)
+	helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
 
-	require.NoError(t, runner.Run(ctx))
-	require.Equal(t, output.LogOutput{
-		Format: "%s: %s. Run `rad uninstall kubernetes` again after the Pods that use it are gone to remove them.",
-		Params: []any{logWarningPrefix, keptErr.Error()},
-	}, outputMock.Writes[len(outputMock.Writes)-1])
+	require.NoError(t, newRunner().Run(ctx))
 }

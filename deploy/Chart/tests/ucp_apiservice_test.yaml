@@ -2,6 +2,7 @@ suite: test UCP aggregated API certificate
 templates:
   - ucp/apiservice.yaml
   - ucp/deployment.yaml
+  - de/deployment.yaml
 release:
   name: radius
   namespace: radius-system
@@ -12,6 +13,12 @@ kubernetesProvider:
         version: v1
         resource: secrets
       namespaced: true
+    "apiregistration.k8s.io/v1/APIService":
+      gvr:
+        group: apiregistration.k8s.io
+        version: v1
+        resource: apiservices
+      namespaced: false
 tests:
   - it: generates the ucp-cert Secret and caBundle when authorization is off
     template: ucp/apiservice.yaml
@@ -88,6 +95,12 @@ tests:
           value: [ucp.radius-system.svc]
         documentIndex: 0
       - equal:
+          path: spec.secretTemplate.annotations
+          value:
+            radapp.io/release-name: radius
+            radapp.io/release-namespace: radius-system
+        documentIndex: 0
+      - equal:
           path: spec.usages
           value:
             - digital signature
@@ -143,9 +156,12 @@ tests:
           metadata:
             name: radius-apiserver-ca
             namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
           data:
-            ca.crt: YXBpc2VydmVyLWNh
-            tls.crt: YXBpc2VydmVyLWNh
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+            tls.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
             tls.key: a2V5
     asserts:
       - equal:
@@ -154,10 +170,205 @@ tests:
         documentIndex: 1
       - equal:
           path: spec.caBundle
-          value: YXBpc2VydmVyLWNh
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
         documentIndex: 1
 
+  - it: refuses a radius-apiserver-ca Secret marked for another release
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: other
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: b3RoZXI=
+            tls.crt: b3RoZXI=
+            tls.key: a2V5
+    asserts:
+      - failedTemplate:
+          errorPattern: "Secret radius-system/radius-apiserver-ca is not marked for Helm release radius-system/radius"
+
+  - it: refuses an unmarked radius-apiserver-ca Secret
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+          data:
+            ca.crt: b3RoZXI=
+            tls.crt: b3RoZXI=
+            tls.key: a2V5
+    asserts:
+      - failedTemplate:
+          errorPattern: "kubectl delete secret radius-apiserver-ca -n radius-system"
+
+  - it: refuses a radius-apiserver-ca whose ca.crt holds a non-certificate block
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0tCkFBQUEKLS0tLS1FTkQgUFJJVkFURSBLRVktLS0tLQo=
+    asserts:
+      - failedTemplate:
+          errorPattern: "ca.crt of Secret radius-system/radius-apiserver-ca holds something other than PEM certificates"
+
+  - it: refuses a radius-apiserver-ca whose ca.crt holds trailing text
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KdHJhaWxpbmcgdGV4dAo=
+    asserts:
+      - failedTemplate:
+          errorPattern: "ca.crt of Secret radius-system/radius-apiserver-ca holds something other than PEM certificates"
+
   - it: injects and renders the caBundle from the trust Secret during the upgrade overlap
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: apiregistration.k8s.io/v1
+          kind: APIService
+          metadata:
+            name: v1alpha3.api.ucp.dev
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-trust
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNDRENDQWE0Q0NRRFhvTWkwaHlYLzNEQUtCZ2dxaGtqT1BRUURBakFSTVE4d0RRWURWUVFEREFaMVkzQXQKWTJFd0lCY05Nall4TVRJMU1qRXdOVFF4V2hnUE1qRXlOakV4TURFeU1UQTFOREZhTUJFeER6QU5CZ05WQkFNTQpCblZqY0MxallUQ0NBVXN3Z2dFREJnY3Foa2pPUFFJQk1JSDNBZ0VCTUN3R0J5cUdTTTQ5QVFFQ0lRRC8vLy8vCkFBQUFBUUFBQUFBQUFBQUFBQUFBQVAvLy8vLy8vLy8vLy8vLy96QmJCQ0QvLy8vL0FBQUFBUUFBQUFBQUFBQUEKQUFBQUFQLy8vLy8vLy8vLy8vLy8vQVFnV3NZMTJLbzZrK2V6NjcxVmRwaUd2R1VkQnJETVU3RDJPODQ4UGlmUwpZRXNERlFERW5UWUlodWNFazJwbWVPRVRuU2EzZ1o5K2tBUkJCR3NYMGZMaExFSkgrTHptNVdPa1FQSjNBMzJCCkxlc3pvUFNoT1VYWW1NS1dUK05DNHY0YWY1dU81K3RLZkErZUZpdk9NMWRyTVY3T3k3WkFhRGUvVWZVQ0lRRC8KLy8vL0FBQUFBUC8vLy8vLy8vLy92T2I2cmFjWG5vVHp1Y3JDL0dNbFVRSUJBUU5DQUFUR2pDMGlORHZuMVpZQgpOUUZDM0M1cTVKTDJlZ2x4VDhCcExVYWcxVldrWVB6VlI0WkdnM1g0MXBUU25ZNUN6Z3RXOXAxaG80K3IraDJECktDMTU1OThJTUFvR0NDcUdTTTQ5QkFNQ0EwZ0FNRVVDSVFEUG5tK1ltMVRYbU1QdWRlYklzUGRIUUI0SGcvUisKZzdBN3BndlhJSW0yUUFJZ1ZFU0tMMHZCN3hiUk9qbEtULzdWbm12Y3FtZ29iSDk1NjMxSlRBY281QjQ9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
+          value: radius-system/radius-apiserver-trust
+        documentIndex: 1
+      - equal:
+          path: spec.caBundle
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNDRENDQWE0Q0NRRFhvTWkwaHlYLzNEQUtCZ2dxaGtqT1BRUURBakFSTVE4d0RRWURWUVFEREFaMVkzQXQKWTJFd0lCY05Nall4TVRJMU1qRXdOVFF4V2hnUE1qRXlOakV4TURFeU1UQTFOREZhTUJFeER6QU5CZ05WQkFNTQpCblZqY0MxallUQ0NBVXN3Z2dFREJnY3Foa2pPUFFJQk1JSDNBZ0VCTUN3R0J5cUdTTTQ5QVFFQ0lRRC8vLy8vCkFBQUFBUUFBQUFBQUFBQUFBQUFBQVAvLy8vLy8vLy8vLy8vLy96QmJCQ0QvLy8vL0FBQUFBUUFBQUFBQUFBQUEKQUFBQUFQLy8vLy8vLy8vLy8vLy8vQVFnV3NZMTJLbzZrK2V6NjcxVmRwaUd2R1VkQnJETVU3RDJPODQ4UGlmUwpZRXNERlFERW5UWUlodWNFazJwbWVPRVRuU2EzZ1o5K2tBUkJCR3NYMGZMaExFSkgrTHptNVdPa1FQSjNBMzJCCkxlc3pvUFNoT1VYWW1NS1dUK05DNHY0YWY1dU81K3RLZkErZUZpdk9NMWRyTVY3T3k3WkFhRGUvVWZVQ0lRRC8KLy8vL0FBQUFBUC8vLy8vLy8vLy92T2I2cmFjWG5vVHp1Y3JDL0dNbFVRSUJBUU5DQUFUR2pDMGlORHZuMVpZQgpOUUZDM0M1cTVKTDJlZ2x4VDhCcExVYWcxVldrWVB6VlI0WkdnM1g0MXBUU25ZNUN6Z3RXOXAxaG80K3IraDJECktDMTU1OThJTUFvR0NDcUdTTTQ5QkFNQ0EwZ0FNRVVDSVFEUG5tK1ltMVRYbU1QdWRlYklzUGRIUUI0SGcvUisKZzdBN3BndlhJSW0yUUFJZ1ZFU0tMMHZCN3hiUk9qbEtULzdWbm12Y3FtZ29iSDk1NjMxSlRBY281QjQ9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        documentIndex: 1
+
+  - it: fails when the overlap trust Secret holds something other than PEM certificates
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: apiregistration.k8s.io/v1
+          kind: APIService
+          metadata:
+            name: v1alpha3.api.ucp.dev
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-trust
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBOT1RFLS0tLS0KYjNSb1pYST0KLS0tLS1FTkQgTk9URS0tLS0tCg==
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+    asserts:
+      - failedTemplate:
+          errorPattern: "ca.crt of Secret radius-system/radius-apiserver-trust holds something other than PEM certificates"
+
+  - it: ignores a leftover trust Secret on a fresh install without the APIService
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-trust
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: dHJ1c3QtY2E=
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
+          value: radius-system/radius-apiserver-ca
+        documentIndex: 1
+      - equal:
+          path: spec.caBundle
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        documentIndex: 1
+
+  - it: ignores a radius-apiserver-trust Secret that rad does not own
     template: ucp/apiservice.yaml
     set:
       global.rbac.enabled: true
@@ -170,21 +381,99 @@ tests:
             namespace: radius-system
           data:
             ca.crt: dHJ1c3QtY2E=
+            unrelated-data: Zml4dHVyZQ==
         - apiVersion: v1
           kind: Secret
           metadata:
             name: radius-apiserver-ca
             namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
           data:
-            ca.crt: YXBpc2VydmVyLWNh
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
     asserts:
       - equal:
           path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
-          value: radius-system/radius-apiserver-trust
+          value: radius-system/radius-apiserver-ca
         documentIndex: 1
       - equal:
           path: spec.caBundle
-          value: dHJ1c3QtY2E=
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        documentIndex: 1
+
+  - it: ignores a radius-apiserver-trust Secret marked for another release
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-trust
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: other
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: dHJ1c3QtY2E=
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
+          value: radius-system/radius-apiserver-ca
+        documentIndex: 1
+      - equal:
+          path: spec.caBundle
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+        documentIndex: 1
+
+  - it: ignores an annotated radius-apiserver-trust Secret with an empty ca.crt
+    template: ucp/apiservice.yaml
+    set:
+      global.rbac.enabled: true
+    kubernetesProvider:
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-trust
+            namespace: radius-system
+            annotations:
+              cert-manager.io/allow-direct-injection: "true"
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: ""
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: radius-apiserver-ca
+            namespace: radius-system
+            annotations:
+              radapp.io/release-name: radius
+              radapp.io/release-namespace: radius-system
+          data:
+            ca.crt: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
+          value: radius-system/radius-apiserver-ca
+        documentIndex: 1
+      - equal:
+          path: spec.caBundle
+          value: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCllYQnBMV05oCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K
         documentIndex: 1
 
   - it: does not copy the ca.crt of UCP's certificate Secrets into the caBundle
@@ -224,9 +513,40 @@ tests:
           value: [ucp.custom-ns.svc]
         documentIndex: 0
       - equal:
+          path: spec.secretTemplate.annotations["radapp.io/release-namespace"]
+          value: custom-ns
+        documentIndex: 0
+      - equal:
           path: metadata.annotations["cert-manager.io/inject-ca-from-secret"]
           value: custom-ns/radius-apiserver-ca
         documentIndex: 1
+
+  # The deployment engine calls UCP back at RADIUSBACKENDURL, so its host must be the ucp.<namespace>.svc SAN above.
+  - it: points the deployment engine at the SAN of ucp-cert in the release namespace
+    template: de/deployment.yaml
+    release:
+      namespace: custom-ns
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUSBACKENDURL
+            value: https://ucp.custom-ns.svc:443/apis/api.ucp.dev/v1alpha3
+
+  # With authorization off, the URL earlier charts render is unchanged, a SAN of the Helm-generated certificate, so an
+  # upgrade does not restart the deployment engine.
+  - it: keeps the deployment engine URL of earlier charts when authorization is off
+    template: de/deployment.yaml
+    release:
+      namespace: custom-ns
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUSBACKENDURL
+            value: https://ucp.custom-ns:443/apis/api.ucp.dev/v1alpha3
 
   - it: mounts the cert-manager Secret when authorization is on
     template: ucp/deployment.yaml

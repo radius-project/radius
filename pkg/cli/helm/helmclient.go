@@ -17,11 +17,14 @@ limitations under the License.
 package helm
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -85,6 +88,10 @@ type HelmClient interface {
 	//
 	// A non-positive timeout falls back to DefaultInstallTimeout.
 	RunHelmUpgrade(helmConf *helm.Configuration, helmChart *chart.Chart, vals map[string]any, releaseName, namespace string, wait bool, reuseValues bool, timeout time.Duration) (*releasev1.Release, error)
+
+	// MigrateControllerStrategy prepares an existing Radius controller for a Recreate upgrade.
+	// It renders the effective upgrade before changing the live Deployment, and does nothing for a new release.
+	MigrateControllerStrategy(ctx context.Context, helmConf *helm.Configuration, helmChart *chart.Chart, vals map[string]any, releaseName, namespace string, reuseValues bool) error
 
 	// RunHelmUninstall uninstalls the Helm chart.
 	RunHelmUninstall(helmConf *helm.Configuration, releaseName, namespace string, wait bool) (*release.UninstallReleaseResponse, error)
@@ -352,9 +359,23 @@ func findChartInRepoURL(pull *helm.Pull, chartName string, getters getter.Provid
 	return chartURL, nil
 }
 
+var githubReleaseAssetURL = regexp.MustCompile(`^https://github\.com/[^/?#]+/[^/?#]+/releases/download/[^/?#]+/[^?#\s]+`)
+
 // downloadChart downloads the chart archive at chartURL to the pull's destination directory with the given
 // getters. It matches what Pull.Run does for a chart URL when the chart isn't verified or unpacked.
 func downloadChart(pull *helm.Pull, chartURL string, getters getter.Providers) (string, error) {
+	if githubReleaseAssetURL.MatchString(chartURL) {
+		u, err := url.Parse(chartURL)
+		if err != nil {
+			return "", err
+		}
+		// Avoid cached GitHub redirects that contain expired CDN tokens.
+		query := u.Query()
+		query.Set("_radius_download", rand.Text())
+		u.RawQuery = query.Encode()
+		chartURL = u.String()
+	}
+
 	var out strings.Builder
 	chartDownloader := downloader.ChartDownloader{
 		Out:     &out,

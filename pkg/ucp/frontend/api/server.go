@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
@@ -37,6 +38,7 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/authzcheck"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
@@ -52,13 +54,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
 // Service implements the hosting.Service interface for the UCP frontend API.
 type Service struct {
-	options           *ucp.Options
-	userAuthorization *userauth.Runtime
+	options                    *ucp.Options
+	loadRequestHeaderConfigMap func(context.Context) (*corev1.ConfigMap, error)
+	userRBAC                   *userauth.Runtime
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -75,7 +79,8 @@ var _ hosting.Service = (*Service)(nil)
 // NewService creates a server to serve UCP API requests.
 func NewService(options *ucp.Options) *Service {
 	return &Service{
-		options: options,
+		options:                    options,
+		loadRequestHeaderConfigMap: loadRequestHeaderConfigMap,
 	}
 }
 
@@ -88,6 +93,27 @@ func (s *Service) Name() string {
 // registers the routes, configures the default planes, and sets up the http server with the appropriate middleware. It
 // returns an http server and an error if one occurs.
 func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
+	config := s.options.Config
+	if config.CallerAuthentication != nil && config.KubernetesCallerAuthentication != nil {
+		return nil, fmt.Errorf("callerAuthentication and kubernetesCallerAuthentication are mutually exclusive")
+	}
+	if (config.CallerAuthentication != nil || config.KubernetesCallerAuthentication != nil) && config.Server.TLSCertificateDirectory == "" {
+		return nil, fmt.Errorf("caller authentication requires a TLS server certificate directory")
+	}
+	authenticator, err := authorization.NewRequestHeaderAuthenticator(config.CallerAuthentication)
+	if err != nil {
+		return nil, err
+	}
+	if config.KubernetesCallerAuthentication != nil {
+		configMap, err := s.loadRequestHeaderConfigMap(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("load Kubernetes request-header trust: %w", err)
+		}
+		authenticator, err = authorization.NewKubernetesRequestHeaderAuthenticator(configMap, *config.KubernetesCallerAuthentication)
+		if err != nil {
+			return nil, fmt.Errorf("configure Kubernetes request-header trust: %w", err)
+		}
+	}
 	r := chi.NewRouter()
 
 	// Allow tests to override the default modules.
@@ -97,7 +123,7 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 		modules = DefaultModules(s.options)
 	}
 
-	err := Register(ctx, r, modules, s.options)
+	err = Register(ctx, r, modules, s.options)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +137,7 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
 	endpoints := &authzcheck.Endpoints{PathBase: s.options.Config.Server.PathBase, DB: s.options.DatabaseProvider.GetClient}
 	app = endpoints.Middleware(app)
-	if s.options.Config.UserAuthorization.Enabled {
+	if s.options.Config.UserRBAC.Enabled {
 		config, err := kubeutil.NewClientConfig(&kubeutil.ConfigOptions{})
 		if err != nil {
 			return nil, err
@@ -124,17 +150,17 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.userAuthorization, err = userauth.New(db, client, s.options.Config.UserAuthorization,
+		s.userRBAC, err = userauth.New(db, client, s.options.Config.UserRBAC,
 			s.options.Config.Server.PathBase, s.options.Config.Authorization.EffectiveMode())
 		if err != nil {
 			return nil, err
 		}
 		// An absent anchor remains unavailable until the explicit SAR-guarded
 		// initialization request. Never silently bootstrap during a restart.
-		if err := s.userAuthorization.Cache.Refresh(ctx); err != nil {
+		if err := s.userRBAC.Cache.Refresh(ctx); err != nil {
 			ucplog.FromContextOrDiscard(ctx).Error(err, "user authorization is not ready; explicit initialization may be required")
 		}
-		app = s.userAuthorization.Middleware(app)
+		app = s.userRBAC.Middleware(app)
 	}
 	authn, err := s.authenticator()
 	if err != nil {
@@ -142,6 +168,16 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	}
 	app = authn.Middleware(app)
 	app = middleware.WithLogger(app)
+	if s.options.Config.Authorization.EffectiveMode() == authz.ModeOff {
+		// PROTOTYPE: with internal authorization on, the prototype's authzcheck authenticator
+		// verifies the aggregation proxy and the prototype's userauth runtime owns user
+		// policy. Main's request-header authenticator, inspection, and request observation
+		// would strip X-Remote-* headers and reject Radius.Core policy writes, so they apply
+		// only when internal authorization is off.
+		app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+		app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+		app = authenticator.Middleware(app)
+	}
 
 	app = otelhttp.NewHandler(
 		middleware.NormalizePath(app),
@@ -155,7 +191,9 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = authzcheck.CaptureRemoteAddr(app)
 
 	server := &http.Server{
-		Addr: s.options.Config.Server.Address(),
+		Addr:              s.options.Config.Server.Address(),
+		TLSConfig:         authenticator.TLSConfig(),
+		ReadHeaderTimeout: 10 * time.Second,
 		// Need to be able to respond to requests with planes and resourcegroups segments with any casing e.g.: /Planes, /resourceGroups
 		// AWS SDK is case sensitive. Therefore, cannot use lowercase middleware. Therefore, introducing a new middleware that translates
 		// the path for only these segments and preserves the case for the other parts of the path.
@@ -293,7 +331,8 @@ func (s *Service) listenAndServe(ctx context.Context, service *http.Server) erro
 		return service.ListenAndServeTLS(dir+"/"+mtls.CertFile, dir+"/"+mtls.KeyFile)
 	}
 
-	source, err := mtls.NewSource(dir)
+	// The directory holds tls.crt and tls.key; the server checks no client against a Radius CA, so it needs no ca.crt.
+	source, err := mtls.NewCertificateSource(dir)
 	if err != nil {
 		return fmt.Errorf("failed to load the API server certificate: %w", err)
 	}
@@ -314,11 +353,11 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.userAuthorization != nil {
+	if s.userRBAC != nil {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			if err := s.userAuthorization.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			if err := s.userRBAC.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Error(err, "user authorization cache stopped")
 			}
 		}()
@@ -358,7 +397,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
 		// A6: ask for the aggregation proxy's client certificate. It is verified against the
 		// cluster's request header CA before X-Remote-* headers are trusted.
-		service.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+		if service.TLSConfig == nil {
+			service.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+		}
 	}
 
 	logger.Info(fmt.Sprintf("listening on: '%s'...", s.options.Config.Server.Address()))
@@ -387,8 +428,9 @@ func (s *Service) Run(ctx context.Context) error {
 // endpoint and its certificate are unchanged.
 func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	return &http.Server{
-		Addr:        fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:     authzcheck.MarkInternal(aggregation.Handler),
-		BaseContext: aggregation.BaseContext,
+		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
+		Handler:           authzcheck.MarkInternal(aggregation.Handler),
+		BaseContext:       aggregation.BaseContext,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 }

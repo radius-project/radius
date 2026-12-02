@@ -80,14 +80,17 @@ The deployment engine is configured via environment variables:
 
 | Variable | Purpose | Example |
 | --- | --- | --- |
-| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3` |
+| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system.svc:443/apis/api.ucp.dev/v1alpha3` |
 | `ASPNETCORE_URLS` | Listening URL | `http://+:6443` |
 | `ARM_AUTH_METHOD` | Authentication method | `UCPCredential` |
 | `SKIP_ARM` | Skip Azure ARM integration | `true` / `false` |
 | `kubernetes` | Enable Kubernetes mode | `true` |
 
-In production the `RADIUSBACKENDURL` points to the UCP service inside the
-cluster (`https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3`). In
+In production the `RADIUSBACKENDURL` points to the UCP service in the release
+namespace, a name in the certificate UCP serves:
+`https://ucp.<namespace>.svc:443/apis/api.ucp.dev/v1alpha3` when
+`global.rbac` turns authorization on, and
+`https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` when it is off. In
 development, debug scripts/manifests set it to host-reachable UCP endpoints
 such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker
 debug) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3`
@@ -280,6 +283,14 @@ executes the recipe by:
    `ResourceDeploymentsClient.CreateOrUpdate` API
 5. Polling until the deployment completes
 6. Garbage-collecting output resources that are no longer needed from previous deployments
+
+If recipe execution fails after submission, the Bicep driver uses a final, explicit owned-resource inventory from polling when available. Otherwise, including an unknown submission outcome, it reads the deployment's inventory with `ResourceDeploymentsClient.Get`. The recipe engine and resource controller retain these resource IDs alongside any previous output resources, while reporting the original deployment error. If a later image-build hook or garbage collection fails, known resource IDs from the successful deployment are also retained. Failed template outputs are not used as connection values or secrets.
+
+If that inventory is missing, invalid, or not yet final, Radius saves the deployment ID in `status.pendingRecipeDeployments`. Deletion must recover a final, explicit `outputResources` list for each pending deployment before it deletes output resources or removes the Radius resource. A missing or null list is not an empty inventory. This requires a deployment engine that reports partial owned-resource inventory for failed and canceled deployments; older engines leave deletion blocked rather than reporting false success.
+
+PUT retries preserve stored cleanup state. During deletion, Radius saves each recovered inventory and clears its pending deployment ID before it deletes infrastructure. If a later delete step fails, the next attempt uses the saved resource IDs without reading that deployment again.
+
+When the controller (`DeploymentTemplateReconciler`) or recipe output cleanup (`pkg/portableresources/processors/resourceclient.go`) deletes a Radius-plane output resource (`/planes/radius/...`), it resolves a supported API version from UCP's provider summary (`GET /planes/radius/{plane}/providers/{provider}?api-version=2023-10-01-preview` via `clients.ResolveAPIVersion`) before issuing the `DELETE` request, preferring `defaultApiVersion` when advertised and otherwise selecting a deterministic supported version from `apiVersions`.
 
 ## Component Interaction Diagram
 

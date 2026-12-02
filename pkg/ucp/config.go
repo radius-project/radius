@@ -27,9 +27,11 @@ import (
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/components/trace/traceservice"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/ucp/userauth"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -40,10 +42,23 @@ type Config struct {
 	// AWS is the configuration for the AWS plane.
 	AWS AWSConfig `yaml:"aws"`
 
-	// UserAuthorization enables the opt-in user-facing RBAC prototype.
-	UserAuthorization userauth.Options `yaml:"userAuthorization"`
+	// UserRBAC enables the opt-in user-facing RBAC prototype. It is separate from
+	// UserAuthorization, the policy runtime on main.
+	UserRBAC userauth.Options `yaml:"userRBAC"`
+
 	// Authorization is the configuration for internal component authorization.
 	Authorization authz.Options `yaml:"authorization"`
+
+	// CallerAuthentication configures verified Kubernetes request-header identity.
+	// When both trust sources are absent, forwarded identity headers are rejected.
+	CallerAuthentication *authorization.RequestHeaderOptions `yaml:"callerAuthentication,omitempty"`
+
+	// KubernetesCallerAuthentication loads dedicated aggregation-proxy trust from
+	// the cluster at startup. It is mutually exclusive with CallerAuthentication.
+	KubernetesCallerAuthentication *authorization.KubernetesRequestHeaderOptions `yaml:"kubernetesCallerAuthentication,omitempty"`
+
+	// UserAuthorization enables the user-facing policy runtime, not enforcement.
+	UserAuthorization authorization.RuntimeOptions `yaml:"userAuthorization"`
 
 	// Database is the configuration for the database used for resource data.
 	Database databaseprovider.Options `yaml:"databaseProvider"`
@@ -77,6 +92,9 @@ type Config struct {
 
 	// Server is the configuration for the HTTP server.
 	Server hostoptions.ServerOptions `yaml:"server"`
+
+	// SHA256Migration is the configuration for the automatic migration of SHA-1-derived values.
+	SHA256Migration hashmigration.Config `yaml:"sha256Migration"`
 
 	// Tracing is the configuration for the tracing system.
 	Tracing traceservice.Options `yaml:"tracerProvider"`

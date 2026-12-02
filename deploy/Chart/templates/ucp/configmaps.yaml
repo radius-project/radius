@@ -20,11 +20,13 @@ data:
       {{- if ne (include "radius.authz.mode" .) "off" }}
       internalPort: 9444
       {{- end }}
+    kubernetesCallerAuthentication:
+      kubernetesIssuer: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | quote }}
     databaseProvider:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://ucp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/ucp?sslmode=disable"
+        {{- include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -43,7 +45,7 @@ data:
         namespace: "radius-system"
 
     profilerProvider:
-      enabled: true
+      enabled: {{ .Values.ucp.profilerEnabled | default false }}
       port: 6060
     initialization:
       planes:
@@ -68,7 +70,7 @@ data:
     {{- if eq (include "radius.authz.mode" .) "off" }}
     {{- fail "rbac.enabled requires internal authorization (global.rbac)" }}
     {{- end }}
-    userAuthorization:
+    userRBAC:
       enabled: true
       kubernetesIssuer: {{ required "rbac.kubernetesIssuer must identify this cluster" .Values.rbac.kubernetesIssuer | quote }}
       acceptIncompleteHistory: {{ .Values.rbac.acceptIncompleteHistory }}

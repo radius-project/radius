@@ -9,7 +9,7 @@ The Radius helm chart deploys the Radius services on a Kubernetes cluster using 
 
 ## Installing the Chart
 
-To install the chart with the release name `radius`:
+To install the chart with the release name `radius` from a source checkout:
 
 ```console
 helm upgrade --wait --install radius deploy/Chart -n radius-system
@@ -21,29 +21,140 @@ The v0.62.0 chart described `global.rbac.enabled` and `global.rbac.dryRun` as re
 
 `rad install kubernetes` and `rad upgrade kubernetes` manage this prerequisite when a non-off mode is selected, including when upgrade reuses saved values. A plain `helm install` or `helm upgrade` does not install cert-manager: install a supported cert-manager, including its CRDs, and wait for its controller and webhook to be ready before applying the Radius chart with either setting enabled. Otherwise the upgrade fails because the cert-manager resource types are missing. See [cert-manager installation troubleshooting](../../docs/contributing/contributing-code/contributing-code-control-plane/troubleshooting-installation.md#cert-manager) for supported versions and ownership rules.
 
-With either setting enabled, ucp, applications-rp, and dynamic-rp also mount a csi-driver-spiffe CSI volume (driver `global.rbac.spiffe.csiDriverName`), so their pods start only when that driver is installed. `rad install kubernetes` and `rad upgrade kubernetes` install it; plain Helm users must install csi-driver-spiffe with the same driver name and trust domain, with its approver limited to the `radius-ca-issuer` Issuer, before applying the chart. They must also limit cert-manager's default approver (`approveSignerNames`) so that it approves the `radius-selfsigned-bootstrap` and `radius-apiserver-issuer` Issuers in the Radius namespace but not `radius-ca-issuer`. The chart issues UCP's aggregated API certificate from `radius-apiserver-issuer`, with its own CA. The APIService takes its `caBundle` from `ca.crt` of the `radius-apiserver-ca` Secret, the self-signed CA certificate, through cert-manager's cainjector, so the API server follows each renewal of that CA without `rad` or Helm running. The cainjector must run with APIService injection enabled and watch the Radius namespace. Only while UCP moves from an earlier CA does the APIService trust the `radius-apiserver-trust` Secret instead, as shown below. Because the Kubernetes API server trusts that CA for UCP, the chart's `radius-certificate-issuance` ValidatingAdmissionPolicy (Kubernetes 1.30 or later) lets only the cert-manager controller, `global.rbac.certManager.requesters`, request certificates from `radius-apiserver-issuer` and `radius-selfsigned-bootstrap`, and limits Radius service accounts to `radius-ca-issuer`. Do not configure csi-driver-spiffe with a source CA bundle that points at `radius-ca`: the driver reads it at startup, before the chart has created that Secret. Instead, each component reads the Radius CA bundle from `ca.crt` of the `radius-ca` Secret, mounted at `/var/run/radius/ca`, so pods wait until cert-manager has issued it. See [csi-driver-spiffe installation troubleshooting](../../docs/contributing/contributing-code/contributing-code-control-plane/troubleshooting-installation.md#csi-driver-spiffe).
+With either setting enabled, ucp, applications-rp, and dynamic-rp also mount their `<component>-spiffe` server certificate Secret at `/var/run/radius/spiffe`, and ucp, applications-rp, dynamic-rp, and controller mount `ca.crt` of the `radius-ca` Secret at `/var/run/radius/ca` as their Radius CA bundle. bicep-de mounts neither. Both Secrets are required volumes, so pods wait until cert-manager has issued them. See [server certificate troubleshooting](../../docs/contributing/contributing-code/contributing-code-control-plane/troubleshooting-installation.md#server-certificates-and-the-radius-ca-bundle).
+
+Pre-release builds that authenticated internal calls with client certificates cannot call components that use ServiceAccount tokens, in either direction. To move an installation with either setting enabled across that change, or to roll back across it, first upgrade with both settings `false` on the current chart, then change the chart version, then re-enable the setting. With both settings `false`, components use the Kubernetes API connection and plain HTTP, so old and new pods interoperate during the rollout.
+
+Changing `global.rbac.spiffe.trustDomain` on an enabled installation reissues the three server certificates and restarts ucp, applications-rp, dynamic-rp, and controller, because callers read the expected server identity only at startup. Internal calls fail until cert-manager has issued the new certificates and every caller has restarted. Change it in a maintenance window, or upgrade with both settings `false`, change the domain, then re-enable.
+
+The chart issues UCP's aggregated API certificate from `radius-apiserver-issuer`, with its own CA, `radius-apiserver-ca`; cert-manager's default approver approves requests for both Radius issuers. The APIService takes its `caBundle` from `ca.crt` of the `radius-apiserver-ca` Secret, the self-signed CA certificate, through cert-manager's cainjector, so the API server follows each renewal of that CA without `rad` or Helm running. The cainjector must run with APIService injection enabled, watch the Radius namespace, and be allowed to update APIServices. `rad` checks the cainjector Deployment's flags, but it writes the current `caBundle` itself, so it cannot prove that cainjector updates the APIService. If cainjector cannot, the APIService keeps the earlier CA certificate after cert-manager renews `radius-apiserver-ca`, which works until that certificate expires, because the renewal keeps the key; check that the `caBundle` changes after a renewal with `kubectl get apiservice v1alpha3.api.ucp.dev -o yaml`. Only while UCP moves from an earlier CA does the APIService trust the `radius-apiserver-trust` Secret instead, as shown below. No Radius component trusts `radius-apiserver-ca`. The chart and `rad` use an existing `radius-apiserver-ca` Secret only when its `radapp.io/release-name` and `radapp.io/release-namespace` annotations name this release; otherwise the install or upgrade fails without changing the APIService.
 
 ### Changing the authorization mode or upgrading from an mTLS build
 
 Turning authorization on or off, and upgrading from an edge build that authenticated components with client certificates, changes how every component authenticates. Helm rolls ucp, applications-rp, dynamic-rp, and the controller one at a time, so for about the time the rollout takes, calls between an old and a new pod fail TLS verification or authentication and return errors. Radius does not fall back to weaker authentication to avoid this window. Plan these changes for a maintenance window:
 
 1. Pause deployments that call Radius, such as `rad deploy` pipelines.
-1. Run `rad upgrade kubernetes` with the new settings, or `rad rollback kubernetes` to return to an earlier revision. The command waits for the Radius workloads and, when authorization is on, points the APIService at `radius-apiserver-ca`. When authorization turns on, it first applies the `radius-apiserver-ca` Certificate and its Issuers with the release's Helm ownership metadata, waits for cert-manager to issue the CA, and trusts it alongside the earlier UCP CA before Helm reissues UCP's certificate, so the API server can reach UCP throughout. It keeps any earlier UCP CA trusted through the `radius-apiserver-trust` Secret until every UCP pod serves a certificate from `radius-apiserver-ca`, and waits for the `v1alpha3.api.ucp.dev` APIService to have its CA bundle and become Available. It fails with diagnostics if any of these does not happen. `rad rollback kubernetes` refuses a revision whose chart issues component client Certificates from `radius-ca-issuer` or `radius-mtls-issuer`, as earlier charts did, because cert-manager's default approver no longer approves those Issuers.
+1. Run `rad upgrade kubernetes` with the new settings, or `rad rollback kubernetes` to return to an earlier revision. The command waits for the Radius workloads and, when authorization is on, points the APIService at `radius-apiserver-ca`. When authorization turns on, it first applies the `radius-apiserver-ca` Certificate and its Issuers with the release's Helm ownership metadata, waits for cert-manager to issue the CA, and trusts it alongside the earlier UCP CA before Helm reissues UCP's certificate, so the API server can reach UCP throughout. It keeps any earlier UCP CA trusted through the `radius-apiserver-trust` Secret until every UCP pod serves a certificate from `radius-apiserver-ca`, and waits for the `v1alpha3.api.ucp.dev` APIService to have its CA bundle and become Available. It fails with diagnostics if any of these does not happen. When authorization turns off, it first applies the `ucp-cert` Secret that the off release uses, trusts its CA alongside `radius-apiserver-ca`, and waits until every UCP pod serves it, so the `ucp-ca` `caBundle` that Helm then applies matches what UCP serves. After Helm, it removes the `cert-manager.io/inject-ca-from-secret` annotation it set, sets the `caBundle` to the `ucp-cert` CA alone, and deletes the `radius-apiserver-ca`, `ucp-apiserver-tls` and `radius-apiserver-trust` Secrets, which the off release no longer uses, but only when `rad` owns them and they are unchanged since it read them; otherwise it leaves them and prints a warning.
 1. Retry any deployment that failed during the window.
 
 A plain `helm upgrade --wait` waits only for the workloads; check the APIService with `kubectl get apiservice v1alpha3.api.ucp.dev` before resuming.
 
-With authorization on, a fresh plain Helm install needs no extra step. When upgrading from authorization off with plain Helm, keep the Helm-generated `ucp-ca` trusted while UCP rolls. Put only public CA certificates in the trust Secret, never the `ca.crt` of `ucp-apiserver-tls`:
+With authorization on, a fresh plain Helm install needs no extra step. The plain-Helm steps below apply only to a release that plain Helm installed and upgraded. For a release that `rad` installed or last upgraded, use `rad upgrade kubernetes`: `rad` runs Helm, and makes its own changes, with server-side apply field manager `rad`, so a plain `helm upgrade` of that release fails with conflicts against field manager `rad`.
+
+When upgrading from authorization off with plain Helm, keep the Helm-generated `ucp-ca` trusted while UCP rolls. Put only public CA certificates in the trust Secret, never the `ca.crt` of `ucp-apiserver-tls`. The chart and `rad` use the Secret only when its annotations name the release, `radius` in `radius-system` below:
 
 ```bash
 kubectl get apiservice v1alpha3.api.ucp.dev -o jsonpath='{.spec.caBundle}' | base64 -d > ca.crt
 kubectl create secret generic radius-apiserver-trust -n radius-system --from-file=ca.crt
-kubectl annotate secret radius-apiserver-trust -n radius-system cert-manager.io/allow-direct-injection=true
+kubectl annotate secret radius-apiserver-trust -n radius-system cert-manager.io/allow-direct-injection=true \
+  radapp.io/release-name=radius radapp.io/release-namespace=radius-system
 ```
 
-Then run `helm upgrade`, append the `tls.crt` of `radius-apiserver-ca` to that Secret's `ca.crt` once cert-manager issues it, and wait for the `ucp` Deployment to roll out. Finally delete the `radius-apiserver-trust` Secret and run `helm upgrade` again, so the APIService trusts only `radius-apiserver-ca` and follows its renewals. cainjector adds certificates to the `caBundle` but removes only expired ones, so skipping the second upgrade leaves `ucp-ca` trusted and stops the bundle from following renewals. With plain Helm, the API server cannot reach UCP from when UCP serves its new certificate until you append `radius-apiserver-ca`. `rad` does these steps itself and avoids that gap by issuing `radius-apiserver-ca` and trusting it before the Helm upgrade.
+Save the release's values to a file, edit it to the new settings, and pass it with `-f` to every `helm upgrade` below. Do not use `--reuse-values`: it takes the values of the last deployed revision, so after a failed upgrade a retry drops the settings that the failed upgrade added. If an earlier attempt failed, find the last `deployed` revision with `helm history radius -n radius-system` and add `--revision` with its number:
+
+```bash
+helm get values radius -n radius-system -o yaml > radius-values.yaml
+```
+
+The commands below use the published chart, `oci://ghcr.io/radius-project/helm-chart/radius`; replace `<version>` with the chart version you upgrade to. Use `deploy/Chart` instead only from a source checkout of that version: it is the source chart, whose `appVersion` is `edge`, and `helm get values` returns only the values you set, so upgrading a published-chart release with it moves Radius to `edge` images.
+
+Then run `helm upgrade radius oci://ghcr.io/radius-project/helm-chart/radius --version <version> -n radius-system -f radius-values.yaml`. UCP serves its new certificate only after cert-manager issues `radius-apiserver-ca`, and the `radius-api-readiness` post-upgrade hook fails the revision if the API server still cannot reach UCP, so append the `tls.crt` of `radius-apiserver-ca` to the Secret's `ca.crt` while Helm waits. In a second terminal, as soon as `helm upgrade` starts, run:
+
+```bash
+until kubectl get secret radius-apiserver-ca -n radius-system >/dev/null 2>&1; do sleep 2; done
+kubectl get secret radius-apiserver-ca -n radius-system -o jsonpath='{.data.tls\.crt}' | base64 -d >> ca.crt
+kubectl create secret generic radius-apiserver-trust -n radius-system --from-file=ca.crt --dry-run=client -o yaml | kubectl replace -f -
+kubectl annotate secret radius-apiserver-trust -n radius-system cert-manager.io/allow-direct-injection=true \
+  radapp.io/release-name=radius radapp.io/release-namespace=radius-system
+```
+
+If the hook fails anyway, run the same `helm upgrade` command again once the Secret holds both CAs. Then wait until the `ucp` Deployment has rolled out and the APIService reports `Available`. Delete the `radius-apiserver-trust` Secret and run `helm upgrade` again only if both commands succeed, so the APIService trusts only `radius-apiserver-ca` and follows its renewals:
+
+```bash
+kubectl rollout status deployment/ucp -n radius-system --timeout=5m &&
+  kubectl wait --for=condition=Available apiservice/v1alpha3.api.ucp.dev --timeout=5m &&
+  kubectl delete secret radius-apiserver-trust -n radius-system &&
+  helm upgrade radius oci://ghcr.io/radius-project/helm-chart/radius --version <version> -n radius-system -f radius-values.yaml
+```
+
+With Helm 4 server-side apply, cainjector co-owns the APIService's `spec.caBundle`. If that last `helm upgrade` fails with a field-manager conflict on `caBundle`, retry only the upgrade with `--force-conflicts`:
+
+```bash
+helm upgrade radius oci://ghcr.io/radius-project/helm-chart/radius --version <version> -n radius-system -f radius-values.yaml --force-conflicts
+```
+
+A failed revision can leave objects that it created, such as the release's Certificates and Issuers. A later successful upgrade with the same chart adopts them. If you abandon the upgrade instead, find the failed revision and the last `deployed` revision with `helm history radius -n radius-system`, and save the kind, namespace and name of each object they declare. The manifests hold rendered Secret data, such as the private key of `ucp-cert`, so these commands keep only those fields, using [`yq`](https://github.com/mikefarah/yq), and never write the manifests to disk. Set `failed` and `deployed` to the two revision numbers, for example `failed=7 deployed=6`, then run:
+
+```bash
+for revision in "failed:$failed" "deployed:$deployed"; do
+  if ! (set -o pipefail
+    helm get manifest radius -n radius-system --revision "${revision#*:}" |
+      yq -N 'select(.kind != null) | .kind + " " + (.metadata.namespace // "radius-system") + " " + .metadata.name' |
+      LC_ALL=C sort > "${revision%%:*}.txt"); then
+    echo "Could not list revision ${revision#*:}, so do not compare the revisions" >&2
+    rm -f failed.txt deployed.txt
+    break
+  fi
+done
+```
+
+If either revision fails to list, an empty or partial `deployed.txt` would make every object the release still uses look like a candidate, so the loop removes both files.
+
+The failed revision may already have moved UCP to its new certificate and the APIService to `radius-apiserver-ca`, so restore the last `deployed` revision's workloads and APIService trust before you delete anything. Roll back to it, unless it is the first of these upgrades, which the next paragraph explains not to roll back to; in that case run the final `helm upgrade` above again instead. Then confirm that UCP rolled out and the APIService is `Available`:
+
+```bash
+helm rollback radius <deployed> -n radius-system --wait
+kubectl rollout status deployment/ucp -n radius-system --timeout=5m &&
+  kubectl wait --for=condition=Available apiservice/v1alpha3.api.ucp.dev --timeout=5m
+```
+
+Delete nothing until both checks succeed. The rollback removes objects of the failed revision that the `deployed` revision does not declare, unless they have `helm.sh/resource-policy: keep`. Any that remain are candidates: the objects in `failed.txt` that `deployed.txt` does not list, which `LC_ALL=C comm -23 failed.txt deployed.txt` prints as kind, namespace and name. Before you delete a candidate, print only its release annotations, never its data, using the candidate's namespace:
+
+```bash
+kubectl get <kind> <name> -n <namespace> \
+  -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}{"\n"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{.metadata.annotations.helm\.sh/resource-policy}{"\n"}'
+```
+
+Delete the candidate only if the first line is `radius`, the second is `radius-system`, and the third is not `keep`. Leave any object that fails these checks, because it belongs to another release or to you.
+
+cainjector adds certificates to the `caBundle` but removes only expired ones, so skipping the second upgrade leaves `ucp-ca` trusted and stops the bundle from following renewals. With plain Helm, the API server cannot reach UCP from when UCP serves its new certificate until you append `radius-apiserver-ca`. `rad` does these steps itself and avoids that gap by issuing `radius-apiserver-ca` and trusting it before the Helm upgrade.
+
+Do not `helm rollback` to the first of these upgrades. Helm recorded that revision's APIService with the `radius-apiserver-trust` Secret, which you have since deleted and which held only the earlier CA when Helm rendered it, so the rollback restores a `caBundle` that UCP may not serve. To return to that configuration, run `helm upgrade` with the target chart and your saved values instead, or, for a release that `rad` manages, use `rad rollback kubernetes`, which stages the CAs itself.
+
+### Upgrading the controller rollout strategy
+
+The controller now uses `Recreate` to prevent old and new dispatchers from running concurrently during an upgrade. Existing installations, including v0.62.0, used the API-defaulted `RollingUpdate` strategy. Helm 4 server-side apply cannot remove those defaulted fields merely by applying `rollingUpdate: null`, so an unprepared upgrade fails with `rollingUpdate: Forbidden: may not be specified when strategy type is Recreate`.
+
+The current `rad upgrade kubernetes` and `rad install kubernetes --reinstall` migrate the controller strategy automatically when the target chart requests `Recreate`. The migration preserves the Deployment, replica count, and pod template; `--preflight-only` does not perform it. A failed migration stops the upgrade, and retrying an already-migrated installation is safe.
+
+For plain Helm or older CLIs, select the intended cluster and release namespace, verify that `deployment/controller` belongs to the Radius release, and patch the strategy before upgrading to this chart:
+
+```sh
+CONTEXT=your-cluster
+NAMESPACE=radius-system
+kubectl --context "$CONTEXT" -n "$NAMESPACE" get deployment controller \
+  -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}{"\n"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}'
+kubectl --context "$CONTEXT" -n "$NAMESPACE" patch deployment controller \
+  --type=merge -p '{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}'
+```
+
+The ownership output must match your release name and namespace. This atomic patch does not change the pod template or restart the controller by itself. Then run the normal upgrade against the same cluster and namespace; `Recreate` stops the old controller before starting its replacement. Do not delete the Deployment, use force replacement, or revert to `RollingUpdate`. If a previous attempt left a failed Helm revision, apply the patch and retry the upgrade. This is a strategy migration, not a supported downgrade procedure for coordinator-managed workloads.
 
 ## Configuration Options
+
+### Control plane profiling
+
+Profiling is now off by default on installs and upgrades for the control plane services that can start a profiler: UCP, the applications RP, and the dynamic RP. The controller does not start a profiler listener. For temporary diagnostics, add one of these values to your Helm upgrade:
+
+| Service | Value | Port |
+| --- | --- | --- |
+| UCP | `ucp.profilerEnabled=true` | 6060 |
+| Applications RP | `rp.profilerEnabled=true` | 6060 |
+| Dynamic RP | `dynamicrp.profilerEnabled=true` | 6062 |
+
+This restarts the service with a listener on all pod interfaces. The listener has no authentication or authorization. Before enabling it, restrict network access to trusted operators and do not expose the port through a Service or Ingress.
+
+After diagnosis, upgrade with the same value set to `false` and wait for the rollout to finish. If you use a values file, reset the setting there too so a later upgrade does not re-enable it.
 
 ### In-Cluster Container Image Builds
 

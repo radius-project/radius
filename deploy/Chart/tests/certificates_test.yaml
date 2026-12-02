@@ -17,19 +17,19 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: renders the CAs and issuers in dry run
+  - it: renders the CAs, issuers, and SPIFFE server certificates in dry run
     set:
       global.rbac.dryRun: true
     asserts:
       - hasDocuments:
-          count: 5
+          count: 8
 
   - it: renders the self-signed bootstrap issuer and Radius CA
     set:
       global.rbac.enabled: true
     asserts:
       - hasDocuments:
-          count: 5
+          count: 8
       - isKind:
           of: Issuer
         documentIndex: 0
@@ -89,57 +89,59 @@ tests:
     asserts:
       - isKind:
           of: Certificate
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: metadata.name
           value: radius-apiserver-ca
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: metadata.namespace
           value: radius-system
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: spec.isCA
           value: true
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: spec.secretName
           value: radius-apiserver-ca
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: spec.privateKey
           value:
             algorithm: ECDSA
             size: 256
             rotationPolicy: Never
-        documentIndex: 3
+        documentIndex: 6
       - equal:
           path: spec.secretTemplate.annotations
           value:
             cert-manager.io/allow-direct-injection: "true"
-        documentIndex: 3
+            radapp.io/release-name: radius
+            radapp.io/release-namespace: radius-system
+        documentIndex: 6
       - equal:
           path: spec.issuerRef
           value:
             group: cert-manager.io
             kind: Issuer
             name: radius-selfsigned-bootstrap
-        documentIndex: 3
+        documentIndex: 6
       - isKind:
           of: Issuer
-        documentIndex: 4
+        documentIndex: 7
       - equal:
           path: metadata.name
           value: radius-apiserver-issuer
-        documentIndex: 4
+        documentIndex: 7
       - equal:
           path: metadata.namespace
           value: radius-system
-        documentIndex: 4
+        documentIndex: 7
       - equal:
           path: spec.ca.secretName
           value: radius-apiserver-ca
-        documentIndex: 4
+        documentIndex: 7
 
   - it: uses the release namespace for the API server CA and issuer
     release:
@@ -150,11 +152,15 @@ tests:
       - equal:
           path: metadata.namespace
           value: custom-ns
-        documentIndex: 3
+        documentIndex: 6
+      - equal:
+          path: spec.secretTemplate.annotations["radapp.io/release-namespace"]
+          value: custom-ns
+        documentIndex: 6
       - equal:
           path: metadata.namespace
           value: custom-ns
-        documentIndex: 4
+        documentIndex: 7
 
   - it: renders no per-component client certificates
     set:
@@ -191,6 +197,139 @@ tests:
       - failedTemplate:
           errorMessage: "global.rbac.certificates.mode=\"bogus\" is not valid. Use selfSigned."
 
+  - it: renders a SPIFFE server certificate for each receiver
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - containsDocument:
+          kind: Certificate
+          apiVersion: cert-manager.io/v1
+          name: ucp-spiffe
+          namespace: radius-system
+          any: true
+      - containsDocument:
+          kind: Certificate
+          apiVersion: cert-manager.io/v1
+          name: applications-rp-spiffe
+          namespace: radius-system
+          any: true
+      - containsDocument:
+          kind: Certificate
+          apiVersion: cert-manager.io/v1
+          name: dynamic-rp-spiffe
+          namespace: radius-system
+          any: true
+
+  - it: issues the ucp SPIFFE server certificate with only its SPIFFE ID and server auth
+    set:
+      global.rbac.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: ucp-spiffe
+    asserts:
+      - equal:
+          path: spec
+          value:
+            secretName: ucp-spiffe
+            duration: 24h
+            renewBefore: 8h
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+              rotationPolicy: Always
+            usages:
+              - digital signature
+              - server auth
+            uris:
+              - spiffe://radius.internal/ns/radius-system/sa/ucp
+            issuerRef:
+              group: cert-manager.io
+              kind: Issuer
+              name: radius-ca-issuer
+
+  - it: uses the receiver's ServiceAccount and the configured trust domain in the SPIFFE ID
+    set:
+      global.rbac.dryRun: true
+      global.rbac.spiffe.trustDomain: example.org
+    documentSelector:
+      path: metadata.name
+      value: dynamic-rp-spiffe
+    asserts:
+      - equal:
+          path: spec.uris
+          value: [spiffe://example.org/ns/radius-system/sa/dynamic-rp]
+      - equal:
+          path: spec.secretName
+          value: dynamic-rp-spiffe
+      - notExists:
+          path: spec.dnsNames
+
+  - it: fails for a trust domain with a path segment
+    set:
+      global.rbac.enabled: true
+      global.rbac.spiffe.trustDomain: example.org/team
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rbac.spiffe.trustDomain must be a SPIFFE trust domain name (lowercase letters, digits, '.', '-', '_'; at most 255 characters), got \"example.org/team\""
+
+  - it: fails for a trust domain with uppercase letters or a scheme in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.rbac.spiffe.trustDomain: spiffe://Example.org
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rbac.spiffe.trustDomain must be a SPIFFE trust domain name (lowercase letters, digits, '.', '-', '_'; at most 255 characters), got \"spiffe://Example.org\""
+
+  - it: fails for a trust domain longer than 255 characters
+    set:
+      global.rbac.enabled: true
+      global.rbac.spiffe.trustDomain: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate: {}
+
+  - it: fails for an explicitly empty trust domain instead of using the default
+    set:
+      global.rbac.enabled: true
+      global.rbac.spiffe.trustDomain: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rbac.spiffe.trustDomain must be a SPIFFE trust domain name (lowercase letters, digits, '.', '-', '_'; at most 255 characters), got \"\""
+
+  - it: fails for a numeric trust domain in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.rbac.spiffe.trustDomain: 42
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rbac.spiffe.trustDomain must be a string, got float64"
+
+  - it: fails for a false trust domain instead of using the default
+    set:
+      global.rbac.enabled: true
+      global.rbac.spiffe.trustDomain: false
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rbac.spiffe.trustDomain must be a string, got bool"
+
+  - it: does not validate the trust domain when the mode is off
+    set:
+      global.rbac.spiffe.trustDomain: example.org/team
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: issues no certificate to the bootstrap issuer except the two CAs
+    set:
+      global.rbac.enabled: true
+    documentSelector:
+      path: spec.issuerRef.name
+      value: radius-selfsigned-bootstrap
+      matchMany: true
+      skipEmptyTemplates: true
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^radius-(apiserver-)?ca$
+
   - it: fails for a false mode instead of defaulting
     set:
       global.rbac.enabled: true
@@ -218,6 +357,184 @@ tests:
   - it: ignores the certificate mode when authorization is off
     set:
       global.rbac.certificates.mode: caSecret
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: fails when global.rootCA.secretName names a receiver's SPIFFE Secret
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: ucp-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"ucp-spiffe\": cert-manager writes ucp's SPIFFE server certificate and key to that Secret"
+
+  - it: fails when global.targetCluster.secretName names a receiver's SPIFFE Secret in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: dynamic-rp-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"dynamic-rp-spiffe\": cert-manager writes dynamic-rp's SPIFFE server certificate and key to that Secret"
+
+  - it: fails when a global.imagePullSecrets name is a receiver's SPIFFE Secret in enforce mode
+    set:
+      global.rbac.enabled: true
+      global.imagePullSecrets:
+        - name: registry
+        - name: ucp-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.imagePullSecrets[1].name must not be \"ucp-spiffe\": cert-manager writes ucp's SPIFFE server certificate and key to that Secret, so the key would be written into the registry Secret that pods pull images with"
+
+  - it: allows a global.imagePullSecrets name matching a receiver's SPIFFE Secret when authorization is off
+    set:
+      global.imagePullSecrets:
+        - name: registry
+        - name: ucp-spiffe
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
+
+  - it: fails when a global.imagePullSecrets name is radius-ca in enforce mode
+    set:
+      global.rbac.enabled: true
+      global.imagePullSecrets:
+        - name: radius-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.imagePullSecrets[0].name must not be \"radius-ca\": cert-manager writes the Radius CA certificate and signing key to that Secret, so the key would be written into the registry Secret that pods pull images with"
+
+  - it: fails when a global.imagePullSecrets name is radius-apiserver-ca in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.imagePullSecrets:
+        - name: registry
+        - name: radius-apiserver-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.imagePullSecrets[1].name must not be \"radius-apiserver-ca\": cert-manager writes the UCP API server CA certificate and signing key to that Secret, so the key would be written into the registry Secret that pods pull images with"
+
+  - it: fails when a global.imagePullSecrets name is ucp-apiserver-tls in enforce mode
+    set:
+      global.rbac.enabled: true
+      global.imagePullSecrets:
+        - name: ucp-apiserver-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.imagePullSecrets[0].name must not be \"ucp-apiserver-tls\": cert-manager writes UCP's API server certificate and key to that Secret, so the key would be written into the registry Secret that pods pull images with"
+
+  - it: allows global.imagePullSecrets named after the authorization CA Secrets when authorization is off
+    set:
+      global.imagePullSecrets:
+        - name: radius-ca
+        - name: radius-apiserver-ca
+        - name: ucp-apiserver-tls
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
+
+  - it: allows global.imagePullSecrets that are not receiver SPIFFE Secrets in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.imagePullSecrets:
+        - name: registry
+        - name: spiffe
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: fails when global.rootCA.secretName is radius-ca with enabled
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: radius-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"radius-ca\": cert-manager writes the Radius CA certificate and signing key to that Secret"
+
+  - it: fails when global.rootCA.secretName is radius-apiserver-ca with enabled
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: radius-apiserver-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"radius-apiserver-ca\": cert-manager writes the UCP API server CA certificate and signing key to that Secret"
+
+  - it: fails when global.rootCA.secretName is ucp-apiserver-tls with enabled
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: ucp-apiserver-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"ucp-apiserver-tls\": cert-manager writes UCP's API server certificate and key to that Secret"
+
+  - it: fails when global.targetCluster.secretName is radius-ca with enabled
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: radius-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"radius-ca\": cert-manager writes the Radius CA certificate and signing key to that Secret"
+
+  - it: fails when global.targetCluster.secretName is radius-apiserver-ca with enabled
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: radius-apiserver-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"radius-apiserver-ca\": cert-manager writes the UCP API server CA certificate and signing key to that Secret"
+
+  - it: fails when global.targetCluster.secretName is ucp-apiserver-tls with enabled
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: ucp-apiserver-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"ucp-apiserver-tls\": cert-manager writes UCP's API server certificate and key to that Secret"
+
+  - it: ignores inactive shared Secret names that match a reserved authorization Secret
+    set:
+      global.rbac.enabled: true
+      global.rootCA.secretName: radius-apiserver-ca
+      global.targetCluster.secretName: ucp-apiserver-tls
+    asserts:
+      - hasDocuments:
+          count: 8
+
+  - it: does not validate reserved authorization Secret names when authorization is off
+    set:
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: radius-apiserver-ca
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: ucp-apiserver-tls
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: ignores inactive shared Secret names that match a receiver's SPIFFE Secret
+    set:
+      global.rbac.enabled: true
+      global.rootCA.secretName: ucp-spiffe
+      global.targetCluster.secretName: applications-rp-spiffe
+    asserts:
+      - hasDocuments:
+          count: 8
+
+  - it: renders no receiver Certificate and does not validate shared Secret names when authorization is off
+    set:
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: ucp-spiffe
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: ucp-spiffe
     asserts:
       - hasDocuments:
           count: 0

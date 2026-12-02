@@ -22,11 +22,9 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
-	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
@@ -53,8 +51,6 @@ type ClusterOptions struct {
 	Radius      RadiusChartOptions
 	Contour     ContourChartOptions
 	CertManager CertManagerChartOptions
-	// CSIDriverSPIFFE is Radius's csi-driver-spiffe, which issues server certificates when authorization is enabled.
-	CSIDriverSPIFFE CSIDriverSPIFFEChartOptions
 
 	// ResetValues mirrors CLIClusterOptions.ResetValues. See its documentation.
 	ResetValues bool
@@ -108,16 +104,6 @@ func NewDefaultClusterOptions() ClusterOptions {
 				Namespace:    CertManagerNamespace,
 				ReleaseName:  certManagerReleaseName,
 				ChartRepo:    certManagerHelmRepo,
-				Wait:         true,
-				Timeout:      DefaultInstallTimeout,
-			},
-		},
-		CSIDriverSPIFFE: CSIDriverSPIFFEChartOptions{
-			ChartOptions: ChartOptions{
-				ChartVersion: CSIDriverSPIFFEChartDefaultVersion,
-				Namespace:    RadiusSystemNamespace,
-				ReleaseName:  csiDriverSPIFFEReleaseName,
-				ChartRepo:    csiDriverSPIFFEHelmRepo,
 				Wait:         true,
 				Timeout:      DefaultInstallTimeout,
 			},
@@ -250,7 +236,6 @@ type Interface interface {
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
 	// UninstallRadius uninstalls Radius from the cluster based on the specified Kubernetes context. Will succeed regardless of whether Radius is installed.
-	// It returns a *CSIDriverSPIFFEKeptError when it keeps the csi-driver-spiffe that rad installed.
 	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
 	// UpgradeRadius upgrades the Radius installation on the cluster, based on the specified Kubernetes context.
@@ -269,12 +254,15 @@ type Interface interface {
 	// CertManagerInstalledByRad reports whether the cluster has a cert-manager release that rad installed.
 	CertManagerInstalledByRad(kubeContext string) (bool, error)
 
-	// CSIDriverSPIFFEInstalledByRad reports whether the cluster has a csi-driver-spiffe release that rad installed.
-	CSIDriverSPIFFEInstalledByRad(kubeContext string) (bool, error)
-
-	// UninstallCertManager uninstalls csi-driver-spiffe when rad installed it, and cert-manager only when rad
-	// installed it and no other workload uses it. It returns a *CSIDriverSPIFFEKeptError when it keeps csi-driver-spiffe.
+	// UninstallCertManager uninstalls cert-manager only when rad installed it and no other workload uses it.
 	UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+
+	// RadiusUninstallLeftovers lists the objects that UninstallRadius deletes after Helm uninstalls Radius and that
+	// remain, for example because that cleanup failed. It only reads the cluster.
+	RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error)
+
+	// DeleteRadiusUninstallLeftovers deletes the leftovers that RadiusUninstallLeftovers listed, unless they changed since.
+	DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext string, leftovers []UninstallLeftover) error
 
 	// RollbackRadius rolls back the Radius installation to the previous revision.
 	RollbackRadius(ctx context.Context, kubeContext string) error
@@ -310,16 +298,9 @@ type Impl struct {
 	contourCharts               map[contourChartSource]*chart.Chart
 	newCertManagerClients       certManagerClientsFunc
 	newCertManagerDynamicClient func(kubeContext string) (dynamic.Interface, error)
-	// newCSIDriverSPIFFEClient returns the client for the csi-driver-spiffe checks. Nil uses the cluster that the
-	// Kubernetes context selects.
-	newCSIDriverSPIFFEClient func(kubeContext string) (kubernetes.Interface, error)
 	// newUCPAPIServerTrustClient returns the client that reads and writes the UCP API server trust Secret. Nil uses
 	// the cluster that the Kubernetes context selects.
 	newUCPAPIServerTrustClient func(kubeContext string) (kubernetes.Interface, error)
-	// csiDriverSPIFFEPodWaitTimeout and csiDriverSPIFFEPodPollInterval override how long uninstall waits for Pods that
-	// use csi-driver-spiffe. Zero uses the defaults.
-	csiDriverSPIFFEPodWaitTimeout  time.Duration
-	csiDriverSPIFFEPodPollInterval time.Duration
 }
 
 var _ Interface = &Impl{}
@@ -357,9 +338,10 @@ func (i *Impl) logInfo(format string, v ...any) {
 	i.logger(format, v...)
 }
 
-// InstallRadius installs Radius and its dependencies (Contour and, when authorization is enabled, cert-manager and
-// csi-driver-spiffe). It prepares and checks the Radius and Contour charts before it changes the cluster, and then
-// installs cert-manager, csi-driver-spiffe, Contour, Radius, and the Radius Contour Gateway in that order.
+// InstallRadius installs Radius and its dependencies (Contour and, when authorization is enabled, cert-manager).
+// It prepares and checks the Radius and Contour charts before it changes the cluster, and then installs
+// cert-manager, Contour, Radius, and the Radius Contour
+// Gateway in that order.
 func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
 	// Do note: the namespace passed in to rad install kubernetes
 	// doesn't match the namespace where we deploy radius.
@@ -374,7 +356,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return fmt.Errorf("failed to prepare Radius Helm chart, err: %w", err)
 	}
 
-	// Check Contour and csi-driver-spiffe before installing anything, so that a problem leaves the cluster unchanged.
+	// Check Contour before installing anything, so that a Contour problem leaves the cluster unchanged.
 	var contour *contourPlan
 	if !clusterOptions.Contour.Disabled {
 		contour, err = i.planContourInstall(ctx, helmAction, clusterOptions.Contour, kubeContext)
@@ -382,19 +364,10 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 			return err
 		}
 	}
-	spiffe, err := i.planCSIDriverSPIFFE(ctx, clusterOptions, kubeContext, clusterOptions.RadiusReleaseValues)
-	if err != nil {
-		return err
-	}
 
-	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, clusterOptions.RadiusReleaseValues, clusterOptions.Radius.Reinstall); err != nil {
+	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, radiusHelmChart.Values, clusterOptions.RadiusReleaseValues, radiusValues, clusterOptions.Radius.Reinstall); err != nil {
 		return err
 	}
-	certManagerRequesters, err := i.applyCSIDriverSPIFFE(ctx, spiffe, kubeContext, clusterOptions.Radius.Reinstall)
-	if err != nil {
-		return err
-	}
-	setCertManagerRequesters(radiusValues, certManagerRequesters)
 
 	// Install Contour before Radius. The Contour checks then see the cluster seconds before Contour is installed
 	// rather than after the wait for Radius, during which a k3s cluster that just started can install the Gateway API
@@ -418,16 +391,25 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	}
 
 	// Install Radius
+	if clusterOptions.Radius.Reinstall {
+		if err := i.Helm.MigrateControllerStrategy(ctx, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true); err != nil {
+			return fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
+		}
+	}
 	render := i.renderRadiusInstall(kubeContext, helmAction, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ChartOptions)
-	if err := i.stageInstalledUCPAPIServerCA(ctx, clusterOptions, kubeContext, clusterOptions.RadiusReleaseValues, render); err != nil {
+	if err := i.stageInstalledUCPAPIServerCA(ctx, clusterOptions, kubeContext, radiusHelmConf, radiusHelmChart.Values, clusterOptions.RadiusReleaseValues, radiusValues, clusterOptions.Radius.Reinstall, render); err != nil {
 		return err
 	}
-	err = helmAction.ApplyHelmChart(kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
+	applied, appliedRelease, err := helmAction.applyHelmChartRelease(kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
 	if err != nil {
 		return fmt.Errorf("failed to apply Radius Helm chart, err: %w", err)
 	}
-	if err := i.waitForInstalledUCPAPIService(ctx, clusterOptions, kubeContext, clusterOptions.RadiusReleaseValues); err != nil {
-		return err
+	// When Helm left an installed release unchanged, the authorization mode of radiusValues did not take effect, so
+	// there is no APIService change to wait for or reconcile.
+	if applied {
+		if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, appliedRelease, radiusHelmChart.Values, clusterOptions.RadiusReleaseValues, radiusValues); err != nil {
+			return err
+		}
 	}
 
 	if clusterOptions.Contour.Disabled {
@@ -442,48 +424,48 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	return nil
 }
 
-// setCertManagerRequesters sets the users the Radius chart allows to request certificates from the Radius bootstrap
-// and API server issuers. With no users it leaves the chart's value, so the chart default applies.
-func setCertManagerRequesters(radiusValues map[string]any, requesters []string) {
-	if len(requesters) == 0 {
-		return
-	}
-	values := make([]any, 0, len(requesters))
-	for _, requester := range requesters {
-		values = append(values, requester)
-	}
-	setValue(radiusValues, values, "global", "rbac", "certManager", "requesters")
-}
-
-// UninstallRadius uninstalls Radius and its dependencies (Contour, and csi-driver-spiffe and cert-manager if rad
-// installed them) from the cluster using the provided options. It removes csi-driver-spiffe after Radius and only
-// once the Radius Pods that mount its certificate volumes are gone, so the driver can unmount them. When it keeps the
-// driver, it returns a *CSIDriverSPIFFEKeptError after removing Radius and Contour.
+// UninstallRadius uninstalls Radius and its dependencies (Contour, and cert-manager if rad installed it) from the cluster using the provided options.
 func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	// Build the clients for the cleanup before Helm uninstalls anything.
+	if _, _, err := i.ucpAPIServerTrustClients(kubeContext); err != nil {
+		return err
+	}
 	// Uninstall Radius
 	if err := i.uninstallHelmRelease("Radius", radiusReleaseName, clusterOptions.Radius.Namespace, kubeContext); err != nil {
 		return err
 	}
-	// rad creates the UCP API server trust Secret outside the Helm release.
-	if err := i.deleteUCPAPIServerTrust(ctx, kubeContext, clusterOptions.Radius.Namespace); err != nil {
+	// rad stages objects before the Helm upgrade that adopts them, and cert-manager issues Secrets that Helm does not
+	// own; an interrupted upgrade or the uninstall itself can leave them outside the release. A retried uninstall finds
+	// no Radius release and resumes only this cleanup, so a failure here still removes Contour, and keeps cert-manager,
+	// which the cleanup needs, before returning the error.
+	if cleanupErr := i.deleteUCPAPIServerLeftovers(ctx, kubeContext, clusterOptions.Radius.Namespace); cleanupErr != nil {
+		return &RadiusRemovedError{Err: errors.Join(cleanupErr, i.uninstallContour(ctx, clusterOptions, kubeContext))}
+	}
+	if err := i.uninstallContour(ctx, clusterOptions, kubeContext); err != nil {
 		return err
 	}
 
+	// Uninstall cert-manager only if rad installed it.
+	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
+}
+
+// RadiusRemovedError reports that UninstallRadius failed after Helm uninstalled the Radius release, so the caller can
+// still finish the steps that depend only on Radius being gone.
+type RadiusRemovedError struct {
+	Err error
+}
+
+func (e *RadiusRemovedError) Error() string { return e.Err.Error() }
+
+func (e *RadiusRemovedError) Unwrap() error { return e.Err }
+
+// uninstallContour deletes the Radius Contour Gateway and uninstalls the Contour release.
+func (i *Impl) uninstallContour(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
 	output.LogInfo("Deleting Radius Contour Gateway...")
 	if err := i.removeContourGateway(ctx, kubeContext); err != nil {
 		return fmt.Errorf("failed to delete Radius Contour Gateway, err: %w", err)
 	}
-
-	// Uninstall Contour
-	if err := i.uninstallHelmRelease("Contour", contourReleaseName, clusterOptions.Contour.Namespace, kubeContext); err != nil {
-		return err
-	}
-
-	// Uninstall csi-driver-spiffe and cert-manager only if rad installed them.
-	if err := i.uninstallCSIDriverSPIFFE(ctx, clusterOptions, kubeContext); err != nil {
-		return err
-	}
-	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
+	return i.uninstallHelmRelease("Contour", contourReleaseName, clusterOptions.Contour.Namespace, kubeContext)
 }
 
 func (i *Impl) uninstallHelmRelease(componentName, releaseName, namespace, kubeContext string) error {
@@ -590,8 +572,7 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return fmt.Errorf("failed to prepare Radius Helm chart, err: %w", err)
 	}
 
-	// Check the Contour and csi-driver-spiffe upgrades before upgrading anything, so that a problem leaves the
-	// cluster unchanged.
+	// Check the Contour upgrade before upgrading anything, so that a Contour problem leaves the cluster unchanged.
 	var contour *contourPlan
 	if !clusterOptions.Contour.Disabled {
 		contour, err = i.planContourUpgrade(ctx, helmAction, clusterOptions.Contour, kubeContext, reuseValues)
@@ -599,29 +580,25 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 			return err
 		}
 	}
-	spiffe, err := i.planCSIDriverSPIFFE(ctx, clusterOptions, kubeContext, storedValues)
-	if err != nil {
+
+	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, radiusHelmChart.Values, storedValues, radiusValues, true); err != nil {
 		return err
 	}
 
-	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, storedValues, true); err != nil {
-		return err
+	if err := i.Helm.MigrateControllerStrategy(ctx, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues); err != nil {
+		return fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
 	}
-	certManagerRequesters, err := i.applyCSIDriverSPIFFE(ctx, spiffe, kubeContext, true)
-	if err != nil {
-		return err
-	}
-	setCertManagerRequesters(radiusValues, certManagerRequesters)
 
 	render := i.renderRadiusUpgrade(kubeContext, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues)
-	if err := i.stageInstalledUCPAPIServerCA(ctx, clusterOptions, kubeContext, storedValues, render); err != nil {
+	if err := i.stageInstalledUCPAPIServerCA(ctx, clusterOptions, kubeContext, radiusHelmConf, radiusHelmChart.Values, storedValues, radiusValues, true, render); err != nil {
 		return err
 	}
-	_, err = i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, reuseValues, clusterOptions.Radius.Timeout)
+
+	upgraded, err := i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, reuseValues, clusterOptions.Radius.Timeout)
 	if err != nil {
 		return fmt.Errorf("failed to upgrade Radius, err: %w", err)
 	}
-	if err := i.waitForInstalledUCPAPIService(ctx, clusterOptions, kubeContext, storedValues); err != nil {
+	if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, upgraded, radiusHelmChart.Values, storedValues, radiusValues); err != nil {
 		return err
 	}
 	output.LogInfo("Radius upgrade complete")
@@ -793,12 +770,6 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 		}
 	}
 
-	if err := checkRollbackCertificateIssuers(history, targetRevision); err != nil {
-		return err
-	}
-	if err := i.reconcileRollbackDependencies(ctx, kubeContext, history, targetRevision); err != nil {
-		return err
-	}
 	if err := i.stageRolledBackUCPAPIServerCA(ctx, kubeContext, clusterOptions.Radius.Namespace, history, targetRevision); err != nil {
 		return err
 	}
@@ -854,13 +825,7 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 	if !targetFound {
 		return fmt.Errorf("revision %d not found in release history", revision)
 	}
-	if err := checkRollbackCertificateIssuers(history, revision); err != nil {
-		return err
-	}
 
-	if err := i.reconcileRollbackDependencies(ctx, kubeContext, history, revision); err != nil {
-		return err
-	}
 	if err := i.stageRolledBackUCPAPIServerCA(ctx, kubeContext, clusterOptions.Radius.Namespace, history, revision); err != nil {
 		return err
 	}
@@ -882,37 +847,6 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 
 	output.LogInfo("Radius rollback completed successfully!")
 	return nil
-}
-
-// reconcileRollbackDependencies makes cert-manager and csi-driver-spiffe match the Radius values of the target
-// revision before Helm rolls Radius back to it. Helm restores only the Radius release, but the target's authorization
-// settings decide whether the Radius components need the driver, and which trust domain and CSI driver name they use.
-// It runs the same checks, in the same order, as an upgrade: the csi-driver-spiffe checks fail before it changes the
-// cluster. With authorization off in the target, it changes nothing and leaves an installed driver in place, unused.
-func (i *Impl) reconcileRollbackDependencies(ctx context.Context, kubeContext string, history []*releasev1.Release, revision int) error {
-	var targetValues map[string]any
-	for _, release := range history {
-		if release.Version == revision {
-			targetValues = release.Config
-			break
-		}
-	}
-
-	options := NewDefaultClusterOptions()
-	spiffe, err := i.planCSIDriverSPIFFE(ctx, options, kubeContext, targetValues)
-	if err != nil {
-		return err
-	}
-	if spiffe == nil {
-		return nil
-	}
-	if err := i.ensureCertManager(ctx, options, kubeContext, targetValues, false); err != nil {
-		return err
-	}
-	// Like an install, this changes cert-manager and the driver only when they are missing, unhealthy, or configured
-	// differently, and keeps their chart versions.
-	_, err = i.applyCSIDriverSPIFFE(ctx, spiffe, kubeContext, false)
-	return err
 }
 
 // GetRadiusRevisions returns information about all available revisions of the Radius installation.

@@ -117,6 +117,8 @@ That means service-specific code usually does not build raw HTTP stacks itself.
 Instead, it supplies a `Configure` callback that registers routes on top of the
 shared server.
 
+The shared ARM-RPC server, UCP aggregation and internal servers, Dynamic RP server, metrics server, and profiler server each set `ReadHeaderTimeout` to 10 seconds. This setting bounds HTTP/1.x header parsing, but does not bound HTTP/2 stream headers or the initial wait for a new request on a reused HTTP/1.x connection. It does not set a request-body `ReadTimeout` or a response `WriteTimeout`, so slow uploads and long-running responses remain supported.
+
 ### Internal component authorization
 
 ARM-RPC frontends serve through `mtls.ListenAndServe` in
@@ -128,19 +130,27 @@ presents a client certificate.
 
 - `off` (default): plain HTTP, behavior unchanged.
 - `dryRun`: the same port accepts TLS and plain HTTP. Plain HTTP, missing or
-  invalid tokens, and disallowed callers are logged as would-deny
-  (`InvalidAuthenticationInfo`, `AuthorizationFailed`), and the request is
-  served. Signing keys that could not be refreshed are the exception: every
-  request gets `503 AuthorizationUnavailable`, as in `enforce`.
+  invalid tokens, disallowed callers, and requests that can't be checked
+  because the signing keys are unavailable are logged as would-deny
+  (`InvalidAuthenticationInfo`, `AuthorizationFailed`,
+  `AuthorizationUnavailable`), and the request is served without a caller
+  identity.
 - `enforce`: TLS is required (plain HTTP gets `400`). A missing, invalid, or
-  wrong-audience token gets `401 InvalidAuthenticationInfo`; signing keys that
-  could not be refreshed give `503 AuthorizationUnavailable`; and callers not in
-  the server's allowed list get `403 AuthorizationFailed`. `applications-rp`
-  and `dynamic-rp` allow only the `ucp` identity.
+  wrong-audience token gets `401 InvalidAuthenticationInfo`; unavailable
+  signing keys give `503 AuthorizationUnavailable`; and callers not in the
+  server's allowed list get `403 AuthorizationFailed`. `applications-rp` and
+  `dynamic-rp` allow only the `ucp` identity.
 
-Each receiver presents the csi-driver-spiffe certificate mounted at
-`/var/run/radius/spiffe` (`tls.crt`, `tls.key`), whose only SAN is the
-URI `spiffe://<trustDomain>/ns/<namespace>/sa/<service account>`. It requests no
+Signing keys are unavailable when none have loaded yet, when 15 minutes have
+passed since the last successful fetch, or when the last successful fetch
+returned no usable key. A failed refresh alone does not cause a `503`: the
+receiver keeps verifying tokens with the keys it already has until that
+15-minute limit.
+
+Each receiver presents the certificate that cert-manager issues to it in Secret
+`<receiver>-spiffe`, mounted at `/var/run/radius/spiffe` (`tls.crt`,
+`tls.key`), whose only SAN is the URI
+`spiffe://<trustDomain>/ns/<namespace>/sa/<service account>`. It requests no
 client certificate. It verifies the `Authorization: Bearer` token offline with
 [pkg/authz/token](../../pkg/authz/token/verifier.go), requiring the receiver's
 name as the audience, maps the ServiceAccount to the caller's
@@ -149,32 +159,33 @@ handler. Probes and metrics stay on their plain ports.
 
 Callers build transports with `mtls.NewClientTransport` and
 `mtls.NewUpgradeTransport` in [pkg/authz/mtls/client.go](../../pkg/authz/mtls/client.go).
-They verify the server's chain against `ca.crt` in `/var/run/radius/ca` and require exactly
-one SAN, a URI SAN with the receiver's SPIFFE ID, instead of matching DNS
-names; a certificate with any DNS, IP, email, or other SAN is rejected. Only
-after the server is verified do they send the token from
+They verify the server's chain against `ca.crt` in `/var/run/radius/ca` and
+require exactly one SAN, a URI SAN with the receiver's SPIFFE ID, instead of
+matching DNS names; a certificate with any DNS, IP, email, or other SAN is
+rejected. Only after the server is verified do they send the token from
 `/var/run/radius/tokens/<receiver>/token`, which they re-read when it changes.
-Every component projects only `ca.crt` from the `radius-ca` Secret (never
-`tls.key`) to `/var/run/radius/ca`, because csi-driver-spiffe writes no `ca.crt`
-without a configured source CA bundle. Servers chain their certificate to it and
-clients verify servers against it. The `radius-ca` CA signs only these
-SPIFFE server certificates; in the `selfSigned` certificate mode (the only one
-supported today), UCP's aggregated API certificate comes from the separate
-`radius-apiserver-ca`, which Radius components do not trust. Only the
-Kubernetes API server trusts that CA: cert-manager's cainjector copies `ca.crt`
-of the `radius-apiserver-ca` Secret into the APIService `caBundle` and follows
-its renewals.
-The API server does trust it for UCP, so the `radius-certificate-issuance`
-ValidatingAdmissionPolicy lets only the cert-manager controller request from
-`radius-apiserver-issuer` and `radius-selfsigned-bootstrap`, and limits Radius
-ServiceAccounts to `radius-ca-issuer`.
+UCP, Applications RP, Dynamic RP, and the controller project only `ca.crt`
+from the `radius-ca` Secret (never
+`tls.key`) to `/var/run/radius/ca`; the server certificate volume projects no
+`ca.crt`. Servers chain their certificate to it and clients verify servers
+against it. The `radius-ca` CA signs only these SPIFFE server certificates; in
+the `selfSigned` certificate mode (the only one supported today), UCP's
+aggregated API certificate comes from the separate `radius-apiserver-ca`, which
+Radius components do not trust. Only the Kubernetes API server trusts that CA:
+cert-manager's cainjector copies `ca.crt` of the `radius-apiserver-ca` Secret
+into the APIService `caBundle` and follows its renewals.
 
 Certificate and CA files are reloaded by polling (every 10 seconds) without a
 restart; new handshakes use the new material. Before each request, a client
 closes every connection whose verified server chain has expired, including
-connections in use, which aborts their in-flight requests.
-
-Outbound mTLS clients also stop reusing connections when their client certificate or any certificate in the verified server chain expires. They retire the connection pool before the next request and close expired connections, including active HTTP/2 streams. The next request performs a fresh handshake with the current certificate and CA bundle instead of racing HTTP/2's asynchronous removal of the closed connection. A retired pool keeps only its unexpired connections that are still serving requests. Each later request closes the pool's idle connections and forgets the pool once it has no unexpired tracked connections. When a connection in a retired pool expires, the client closes it without replacing the current pool again.
+connections in use, which aborts their in-flight requests and active HTTP/2
+streams. It also retires the connection pool that held the expired connection,
+so the request performs a fresh handshake with the current CA bundle instead of
+racing HTTP/2's asynchronous removal of the closed connection. A retired pool
+keeps only its unexpired connections that are still serving requests. Each
+later request closes the pool's idle connections and forgets the pool once it
+has no unexpired tracked connections. When a connection in a retired pool
+expires, the client closes it without replacing the current pool again.
 
 ### Request context and validation
 

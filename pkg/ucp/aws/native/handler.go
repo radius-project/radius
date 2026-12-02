@@ -20,7 +20,9 @@ limitations under the License.
 // operation status for both, so a record works with either handler.
 //
 // A handler starts an operation and returns. UCP makes its own operation ID, and the UCP worker calls Progress until
-// the operation finishes. Progress only reads AWS, so a restarted worker can call it again.
+// the operation finishes. Progress only reads AWS, so a restarted worker can call it again. A handler whose start call
+// AWS can't take yet, because something the resource depends on is busy, returns NotReady, and the worker sends the
+// call once AWS can take it (see Options.ReadyTimeout).
 package native
 
 import (
@@ -62,6 +64,25 @@ type OtherProductError struct {
 // Error returns a message that names the identifier and the product.
 func (e *OtherProductError) Error() string {
 	return fmt.Sprintf("the AWS identifier %q belongs to another product (%s)", e.Identifier, e.Product)
+}
+
+// NotReady is returned, or wrapped, by a start call (Create, Update, Delete, DeleteWithToken, or Reset) when AWS can't
+// take the call yet because something the resource depends on is busy, such as the DB instance of a tenant database
+// while RDS backs it up. AWS changed nothing, so the same call, with the same tokens, can be sent again later. A
+// handler whose operation makes several calls returns it only before the first change, and a Failure after one.
+//
+// When the handler sets Options.ReadyTimeout, UCP accepts the request and its worker sends the call again until AWS
+// takes it or ReadyTimeout passes. UCP does that only for a call that carries no write-only or secret value, because
+// it never stores them, and only for the first attempt of an operation. Otherwise the request gets 409 with Reason.
+type NotReady struct {
+	// Reason says what is busy, such as `the DB instance "cdb1" is backing-up`. It is shown to the user, so it names
+	// resources and states, never property values.
+	Reason string
+}
+
+// Error returns the reason.
+func (e *NotReady) Error() string {
+	return e.Reason
 }
 
 // Handler serves one AWS resource type through the service's own API. Properties use the names in the type's schema,
@@ -134,6 +155,36 @@ type DeletePreparer interface {
 	DeleteWithToken(ctx context.Context, region string, identifier string, token string) error
 }
 
+// UpdatePreparer is implemented by a handler that keeps state of its own for an update on UCP's record instead of in
+// AWS, such as the latest administrative action of an FSx file system that failed before the update, which Progress
+// must not take as the update's. Before the first call of an update, UCP calls UpdateState and saves the value on the
+// record with UpdateRequest.Token. It passes the value as UpdateRequest.State on every attempt of that update, and
+// calls UpdateProgress instead of Progress while it waits for it. UCP stores the value as it is, so it must never
+// hold a secret.
+type UpdatePreparer interface {
+	// UpdateState returns the state to keep for an update of the resource with the identifier. UCP calls it once per
+	// update, before any update call.
+	UpdateState(ctx context.Context, region string, identifier string) (string, error)
+
+	// UpdateProgress reads how far the update of the resource has got, as Progress does for OperationUpdate, given
+	// the state UpdateState returned for it.
+	UpdateProgress(ctx context.Context, region string, identifier string, state string) (Progress, error)
+}
+
+// Cleaner is implemented by a handler that puts on a resource what it needs only for a while, such as a tag that
+// finds a create UCP lost (see RecoverBySearch), or what older versions kept in AWS, so the resource ends up carrying
+// nothing of Radius's. UCP calls Cleanup once a create finished and the record is saved with the identifier and
+// without the client token, so a restart before that save can still find the create. A failure is only logged: UCP
+// calls Cleanup again at the next deploy of the record, and at each later one until it succeeds. A resource UCP took
+// over may carry the marks of a create another alias lost and still has to find, so the handler removes a mark only
+// when it holds createToken.
+type Cleaner interface {
+	// Cleanup removes from the resource with the identifier what the handler no longer needs. createToken is the
+	// client token of the create that made the resource, or "" when UCP took it over. It returns nil when there is
+	// nothing to remove.
+	Cleanup(ctx context.Context, region string, identifier string, createToken string) error
+}
+
 // ScopedReader is implemented by a handler whose resource is some members of a parent that others can add members to
 // as well, such as users a template adds to an existing IAM group. Read alone sees every member of the parent, so a
 // redeploy would remove members added outside Radius. UCP calls ReadScoped instead of Read, with the property sets the
@@ -153,6 +204,20 @@ type ScopedDeleter interface {
 	// DeleteScoped starts removing the members managed lists from the resource with the identifier. It returns
 	// ErrNotFound when the parent has none of them.
 	DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error
+}
+
+// RecordReader is implemented by a handler that can't read some properties while the resource is in some states, such
+// as the tags of a DAX cluster, which DAX returns only while the cluster is available. UCP calls ReadRecorded instead
+// of Read, with the properties its record shows the resource has: the last-applied properties, when no operation left
+// values unconfirmed. recorded is nil when UCP has no record of the resource, such as for `existing` and a take-over,
+// or its values aren't confirmed. The handler takes the properties it can't read from recorded. When recorded is nil,
+// it leaves them out and returns their names as unknown, so UCP doesn't take them as absent: a deploy that no longer
+// sets one that the record may own gets 409 and changes nothing, because UCP can't tell what to remove, and a later
+// deploy removes it once AWS returns it.
+type RecordReader interface {
+	// ReadRecorded returns the properties of the resource with the identifier, as Read does, and the names of the
+	// top-level properties it couldn't read and left out, such as Tags.
+	ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (properties map[string]any, unknown []string, err error)
 }
 
 // IdentifierResolver is implemented by a handler whose identifier has more than one form for one resource, such as one
@@ -180,7 +245,8 @@ type CreateRequest struct {
 
 	// Properties are the template's properties, including write-only values, and the name UCP generated when the
 	// template leaves out Options().NameProperty. When UCP sends a create again to find a resource before a delete,
-	// the template is not available, so Properties are those of the last create without write-only values.
+	// the template is not available, so Properties are those of the last create without write-only values. A create
+	// UCP's worker sends after it waited (see NotReady) has the template's properties, which set no write-only value.
 	Properties map[string]any
 
 	// ClientToken is a UUID saved on the record before the first create, and the same on every attempt to create
@@ -219,7 +285,8 @@ type UpdateRequest struct {
 	Identifier string
 
 	// Current is what Read returned, without write-only values, and Desired is the template's properties, including
-	// write-only values.
+	// write-only values. On an update UCP's worker sends after it waited (see NotReady), Desired has no write-only
+	// values and Current no secret ones, because UCP never stores them, and Patch changes none.
 	Current map[string]any
 	Desired map[string]any
 
@@ -227,6 +294,17 @@ type UpdateRequest struct {
 	// out write-only values whose fingerprint shows they are unchanged, and clears properties the template no longer
 	// sets. A handler applies Patch, and reads Desired only for context.
 	Patch jsondiff.Patch
+
+	// Token is a UUID saved on the record before the first call of this update, and the same on every attempt to
+	// send it: a request that resumes an update UCP reserved but never tracked, or the next deploy after an update
+	// call whose outcome UCP can't tell or that UCP stopped waiting for, sends it again. A handler sends it as the
+	// API's idempotency token, so a resent update isn't applied twice. A new update, including one after this update
+	// finished in AWS or AWS rejected its first attempt, gets a new token. It is never returned to the caller.
+	Token string
+
+	// State is what UpdatePreparer.UpdateState returned before the first call of this update, for a handler that
+	// implements it, and "" otherwise.
+	State string
 }
 
 // Resource is a resource List returns.
@@ -276,6 +354,16 @@ type Failure struct {
 
 	// ClientError is true when the request caused the failure, such as an invalid property value, rather than AWS.
 	ClientError bool
+
+	// Conflict is true when AWS can't make the change now because the resource, or the one it belongs to, is busy
+	// with another change that ends on its own, such as an RDS instance changing another tenant database. UCP
+	// answers a start call's Conflict failure with 409, so the caller deploys again later.
+	Conflict bool
+
+	// Throttled is true when AWS limited the rate of calls, which isn't the request's fault. UCP answers a start
+	// call's Throttled failure with 429 and the code Throttled, so the caller deploys again later. Outcome still says
+	// how much of the operation AWS applied.
+	Throttled bool
 
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
@@ -327,11 +415,17 @@ type Options struct {
 	// Equivalent, when set, reports whether a value AWS returns means the same as the template's, for values AWS
 	// returns in another form that the schema's propertyTransform can't express, such as an engine version 5.0 that
 	// comes back as 5.0.0. Such values don't count as changes. path is the property's path relative to the properties
-	// object, with "/" between segments, such as EngineVersion or Config/Version. UCP uses the schema's
+	// object, with "/" between segments, such as EngineVersion or Config/Version. A map key that holds "/" or "~" is
+	// escaped as in a JSON Pointer (see awsoperations.PathSegments). UCP uses the schema's
 	// propertyTransform first, so prefer it where it can express the rule. UCP doesn't call Equivalent for a value that
 	// leaves out something the last deploy set, such as a field inside a list item, so a rule that lets AWS's value
 	// hold more than the template, such as defaults AWS fills in, never hides a removal.
 	Equivalent func(path string, template any, aws any) bool
+
+	// TemplateEquivalent is Equivalent for a rule that also depends on another value the template sets, such as an
+	// engine version AWS upgrades on its own only while the template lets it. properties are the template's
+	// properties. UCP uses it where it uses Equivalent, with the same limits.
+	TemplateEquivalent func(properties map[string]any, path string, template any, aws any) bool
 
 	// RecordedEquivalent is Equivalent for a rule only a record of the last deploy can justify, such as a KMS alias AWS
 	// reports as the key's ARN, or values AWS adds to a create-only list that could also have been set outside the
@@ -356,6 +450,12 @@ type Options struct {
 	CreateTimeout time.Duration
 	UpdateTimeout time.Duration
 	DeleteTimeout time.Duration
+
+	// ReadyTimeout is how long UCP's worker waits for AWS to take a start call that returned NotReady, before it fails
+	// the operation. Zero means UCP doesn't wait, and the request gets 409. A handler whose resource is some members of
+	// a parent (ScopedReader) can't set it, because its delete needs the members other aliases hold, which UCP reads
+	// at the request.
+	ReadyTimeout time.Duration
 }
 
 // Timeout returns how long UCP waits for op.

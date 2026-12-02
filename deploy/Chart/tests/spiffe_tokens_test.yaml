@@ -4,13 +4,12 @@ templates:
   - rp/deployment.yaml
   - dynamic-rp/deployment.yaml
   - controller/deployment.yaml
-  - global/spiffe-rbac.yaml
   - ucp/configmaps.yaml
 release:
   name: radius
   namespace: radius-system
 tests:
-  - it: renders no SPIFFE or token volumes and no CertificateRequest Role by default
+  - it: renders no SPIFFE or token volumes by default
     asserts:
       - notContains:
           path: spec.template.spec.volumes
@@ -30,9 +29,6 @@ tests:
             name: token-applications-rp
           any: true
         template: ucp/deployment.yaml
-      - hasDocuments:
-          count: 0
-        template: global/spiffe-rbac.yaml
 
   - it: mounts a SPIFFE server certificate volume in each receiver in dryRun mode
     set:
@@ -42,11 +38,13 @@ tests:
           path: spec.template.spec.volumes
           content:
             name: spiffe
-            csi:
-              driver: spiffe.csi.radapp.io
-              readOnly: true
-              volumeAttributes:
-                spiffe.csi.cert-manager.io/fs-group: "65532"
+            secret:
+              secretName: ucp-spiffe
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
         template: ucp/deployment.yaml
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -59,11 +57,13 @@ tests:
           path: spec.template.spec.volumes
           content:
             name: spiffe
-            csi:
-              driver: spiffe.csi.radapp.io
-              readOnly: true
-              volumeAttributes:
-                spiffe.csi.cert-manager.io/fs-group: "65532"
+            secret:
+              secretName: applications-rp-spiffe
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
         template: rp/deployment.yaml
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -76,11 +76,13 @@ tests:
           path: spec.template.spec.volumes
           content:
             name: spiffe
-            csi:
-              driver: spiffe.csi.radapp.io
-              readOnly: true
-              volumeAttributes:
-                spiffe.csi.cert-manager.io/fs-group: "65532"
+            secret:
+              secretName: dynamic-rp-spiffe
+              items:
+                - key: tls.crt
+                  path: tls.crt
+                - key: tls.key
+                  path: tls.key
         template: dynamic-rp/deployment.yaml
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
@@ -127,22 +129,6 @@ tests:
           path: data["ucp-config.yaml"]
           pattern: '(?m)^  trustDomain: "example.org"$'
         template: ucp/configmaps.yaml
-
-  - it: uses the configured CSI driver name
-    set:
-      global.rbac.enabled: true
-      global.rbac.spiffe.csiDriverName: spiffe.example.com
-    asserts:
-      - contains:
-          path: spec.template.spec.volumes
-          content:
-            name: spiffe
-            csi:
-              driver: spiffe.example.com
-              readOnly: true
-              volumeAttributes:
-                spiffe.csi.cert-manager.io/fs-group: "65532"
-        template: ucp/deployment.yaml
 
   - it: projects one 10-minute token per receiver audience for each caller
     set:
@@ -225,40 +211,157 @@ tests:
           content: *ucpTokenMount
         template: controller/deployment.yaml
 
-  - it: lets each receiver's ServiceAccount create CertificateRequests in the release namespace
+  - it: fails when global.rootCA.volumeName is the SPIFFE server certificate volume name
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.volumeName: spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.volumeName must not be \"spiffe\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp"
+        template: ucp/deployment.yaml
+
+  # Helm stops at the first failing template, so the chart-wide render error is reported for ucp.
+  - it: fails when global.rootCA.volumeName is a projected token volume name in dryRun
     set:
       global.rbac.dryRun: true
-    template: global/spiffe-rbac.yaml
+      global.rootCA.cert: test-ca
+      global.rootCA.volumeName: token-ucp
     asserts:
-      - hasDocuments:
-          count: 2
-      - documentIndex: 0
-        isKind:
-          of: Role
-      - documentIndex: 0
-        equal:
-          path: metadata.namespace
-          value: radius-system
-      - documentIndex: 0
-        equal:
-          path: rules
-          value:
-            - apiGroups: [cert-manager.io]
-              resources: [certificaterequests]
-              verbs: [create]
-      - documentIndex: 1
-        isKind:
-          of: RoleBinding
-      - documentIndex: 1
-        equal:
-          path: subjects
-          value:
-            - kind: ServiceAccount
-              name: ucp
-              namespace: radius-system
-            - kind: ServiceAccount
-              name: applications-rp
-              namespace: radius-system
-            - kind: ServiceAccount
-              name: dynamic-rp
-              namespace: radius-system
+      - failedTemplate:
+          errorMessage: "global.rootCA.volumeName must not be \"token-ucp\": Radius authorization reserves the pod volume names spiffe, radius-ca, token-ucp, token-applications-rp, token-dynamic-rp"
+        template: ucp/deployment.yaml
+
+  - it: allows a reserved global.rootCA.volumeName when authorization is off
+    set:
+      global.rootCA.cert: test-ca
+      global.rootCA.volumeName: spiffe
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: spiffe
+          any: true
+        template: ucp/deployment.yaml
+
+  - it: fails when global.rootCA.mountPath is the SPIFFE server certificate mount path
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /var/run/radius/spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.mountPath must not be \"/var/run/radius/spiffe\": Radius authorization mounts the SPIFFE server certificate there"
+        template: ucp/deployment.yaml
+
+  - it: fails when global.targetCluster.mountPath is a projected token mount path in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens/ucp
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.mountPath must not be \"/var/run/radius/tokens/ucp\": Radius authorization mounts a projected ServiceAccount token there"
+        template: ucp/deployment.yaml
+
+  - it: fails when global.targetCluster.mountPath and secretKey resolve to a projected token mount path in enforce mode
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens
+      global.targetCluster.secretKey: ucp
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.mountPath and secretKey must not resolve to \"/var/run/radius/tokens/ucp\": Radius authorization mounts a projected ServiceAccount token there"
+        template: ucp/deployment.yaml
+
+  - it: allows a target kubeconfig under the token directory when the file is not a token mount path
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens
+      global.targetCluster.secretKey: kubeconfig
+    asserts:
+      - notFailedTemplate: {}
+        template: rp/deployment.yaml
+      - notFailedTemplate: {}
+        template: dynamic-rp/deployment.yaml
+
+  - it: allows global.targetCluster.mountPath at a token mount path only UCP uses
+    set:
+      global.rbac.dryRun: true
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens/applications-rp
+    asserts:
+      - notFailedTemplate: {}
+        template: ucp/deployment.yaml
+      - notFailedTemplate: {}
+        template: rp/deployment.yaml
+      - notFailedTemplate: {}
+        template: dynamic-rp/deployment.yaml
+
+  - it: allows authorization mount paths for shared settings when authorization is off
+    set:
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /var/run/radius/spiffe
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens
+      global.targetCluster.secretKey: ucp
+    asserts:
+      - notFailedTemplate: {}
+        template: ucp/deployment.yaml
+      - notFailedTemplate: {}
+        template: rp/deployment.yaml
+
+  - it: fails when global.rootCA.mountPath is the Radius CA bundle mount path in dryRun
+    set:
+      global.rbac.dryRun: true
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /var/run/radius/ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.mountPath must not be \"/var/run/radius/ca\": Radius authorization mounts the Radius CA bundle there"
+        template: ucp/deployment.yaml
+
+  - it: fails when global.rootCA.mountPath is the Radius CA bundle mount path in enforce mode
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /var/run/radius/ca/
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.mountPath must not be \"/var/run/radius/ca/\": Radius authorization mounts the Radius CA bundle there"
+        template: ucp/deployment.yaml
+
+  - it: keeps caDirectory on the Radius CA bundle when global.rootCA.mountPath is distinct
+    set:
+      global.rbac.enabled: true
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /etc/ssl/custom-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: radius-ca
+            mountPath: /var/run/radius/ca
+            readOnly: true
+        template: ucp/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: root-ca-vol
+            mountPath: /etc/ssl/custom-ca
+            readOnly: true
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'caDirectory: "/var/run/radius/ca"'
+        template: ucp/configmaps.yaml
+
+  - it: allows the Radius CA bundle mount path for global.rootCA.mountPath when authorization is off
+    set:
+      global.rootCA.cert: test-ca
+      global.rootCA.mountPath: /var/run/radius/ca
+    asserts:
+      - notFailedTemplate: {}
+        template: ucp/deployment.yaml

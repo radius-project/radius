@@ -18,6 +18,9 @@ package token
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"errors"
 	"fmt"
 	"net/http"
@@ -52,6 +55,9 @@ const (
 
 // signingMethods are the algorithms accepted for the keys publicKey allows.
 var signingMethods = []string{"RS256", "ES256", "ES384"}
+
+// curveForMethod is the curve each ECDSA signing method requires.
+var curveForMethod = map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384()}
 
 // serviceForAccount maps each Radius ServiceAccount allowed to call another component to
 // the Kubernetes Service name used in its canonical identity. The chart gives each
@@ -116,13 +122,23 @@ type Verifier struct {
 	fetchMu             sync.Mutex
 	lastUnknownKeyFetch time.Time
 
-	// mu guards keys and lastSuccess.
+	// noKeys wakes Run when a fetch leaves no usable keys, so Run retries after
+	// UnknownKeyInterval instead of waiting a full RefreshInterval.
+	noKeys chan struct{}
+
+	// mu guards keys, lastSuccess, fetched, and lastFetchFailed.
 	mu          sync.RWMutex
 	keys        KeySet
 	lastSuccess time.Time
+
+	// fetched is set after the first fetch. lastFetchFailed reports whether the latest
+	// fetch failed or left no usable keys.
+	fetched         bool
+	lastFetchFailed bool
 }
 
-// New returns a Verifier for config. Namespace, Audience, and Keys are required.
+// New returns a Verifier for config. Namespace, Audience, and Keys are required. A zero
+// duration uses its default.
 func New(config Config) (*Verifier, error) {
 	if config.Namespace == "" {
 		return nil, errors.New("namespace is required")
@@ -145,6 +161,7 @@ func New(config Config) (*Verifier, error) {
 		maxKeyAge:          orDefault(config.MaxKeyAge, DefaultMaxKeyAge),
 		fetchTimeout:       orDefault(config.FetchTimeout, DefaultFetchTimeout),
 		leeway:             orDefault(config.Leeway, DefaultLeeway),
+		noKeys:             make(chan struct{}, 1),
 	}
 	if v.now == nil {
 		v.now = time.Now
@@ -163,22 +180,41 @@ func orDefault(d, def time.Duration) time.Duration {
 }
 
 // Run loads the signing keys and refreshes them every RefreshInterval until ctx is done.
-// When a Refresh already loaded the keys, the first refresh waits a full RefreshInterval.
-// After a failed refresh it retries every UnknownKeyInterval.
+// If no fetch has run yet, Run fetches immediately. When a Refresh already loaded the
+// keys, the first refresh waits a full RefreshInterval. After a failed fetch, or when any
+// fetch leaves no usable keys, it retries every UnknownKeyInterval.
 func (v *Verifier) Run(ctx context.Context) {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	// Run fetches at once unless a fetch already ran. It waits the refresh interval only
+	// when that fetch left usable keys, and the retry interval otherwise.
 	v.mu.RLock()
 	first := time.Duration(0)
-	if !v.lastSuccess.IsZero() {
+	switch {
+	case v.fetched && !v.lastFetchFailed && len(v.keys.Keys) > 0:
 		first = v.refreshInterval
+	case v.fetched:
+		first = v.unknownKeyInterval
 	}
 	v.mu.RUnlock()
 	timer := time.NewTimer(first)
 	defer timer.Stop()
+	next := time.Now().Add(first)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-v.noKeys:
+			// A fetch outside Run, such as one for an unknown key ID, left no usable keys. A later
+			// fetch may have loaded keys before Run read the signal, so it retries soon only while
+			// the cache is still empty.
+			v.mu.RLock()
+			empty := len(v.keys.Keys) == 0
+			v.mu.RUnlock()
+			if empty && time.Until(next) > v.unknownKeyInterval {
+				timer.Reset(v.unknownKeyInterval)
+				next = time.Now().Add(v.unknownKeyInterval)
+			}
+			continue
 		case <-timer.C:
 		}
 
@@ -188,6 +224,7 @@ func (v *Verifier) Run(ctx context.Context) {
 			wait = v.unknownKeyInterval
 		}
 		timer.Reset(wait)
+		next = time.Now().Add(wait)
 	}
 }
 
@@ -198,22 +235,44 @@ func (v *Verifier) Refresh(ctx context.Context) error {
 	return v.fetchLocked(ctx)
 }
 
-func (v *Verifier) fetchLocked(ctx context.Context) error {
+// fetchLocked fetches the keys within FetchTimeout. The caller holds fetchMu. A
+// failed fetch keeps the cached keys. A successful fetch replaces them with the keys
+// Radius accepts. If there are none, it returns an error and Verify rejects every token
+// with AuthorizationUnavailable, so a key the cluster removed is not trusted for longer.
+func (v *Verifier) fetchLocked(ctx context.Context) (err error) {
+	defer func() {
+		v.mu.Lock()
+		v.fetched = true
+		v.lastFetchFailed = err != nil
+		v.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(ctx, v.fetchTimeout)
 	defer cancel()
-
 	keys, err := v.source.Fetch(ctx)
 	if err != nil {
 		return err
 	}
-	if keys.Issuer == "" || len(keys.Keys) == 0 {
-		return errors.New("key source returned no issuer or no keys")
+	if keys.Issuer == "" {
+		return errors.New("key source returned no issuer")
+	}
+	accepted := make(map[string]crypto.PublicKey, len(keys.Keys))
+	for kid, key := range keys.Keys {
+		if kid != "" && acceptedKey(key) {
+			accepted[kid] = key
+		}
 	}
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.keys = keys
+	v.keys = KeySet{Issuer: keys.Issuer, Keys: accepted}
 	v.lastSuccess = v.now()
+	if len(accepted) == 0 {
+		select {
+		case v.noKeys <- struct{}{}:
+		default:
+		}
+		return errors.New("key set has no usable signing keys")
+	}
 	return nil
 }
 
@@ -234,7 +293,7 @@ func (v *Verifier) refreshForUnknownKey(ctx context.Context) {
 }
 
 // current returns the cached keys, or an AuthorizationUnavailable error if they have
-// never loaded or are at least MaxKeyAge old.
+// never loaded, are at least MaxKeyAge old, or contain no usable key.
 func (v *Verifier) current() (KeySet, error) {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -243,6 +302,9 @@ func (v *Verifier) current() (KeySet, error) {
 	}
 	if v.now().Sub(v.lastSuccess) >= v.maxKeyAge {
 		return KeySet{}, unavailable("signing keys could not be refreshed", nil)
+	}
+	if len(v.keys.Keys) == 0 {
+		return KeySet{}, unavailable("the cluster publishes no usable signing keys", nil)
 	}
 	return v.keys, nil
 }
@@ -260,10 +322,10 @@ func (v *Verifier) VerifyRequest(r *http.Request) (authz.Identity, error) {
 	return v.Verify(r.Context(), token)
 }
 
-// Verify checks token's signature, issuer, audience, expiry, not-before time, namespace,
-// and ServiceAccount, and returns the calling component's identity. Failures are *Error
-// values: AuthorizationUnavailable if the signing keys are not fresh, otherwise
-// InvalidAuthenticationInfo.
+// Verify checks token's signature, issuer, audience (exactly one, this receiver), expiry,
+// not-before time, namespace, and ServiceAccount, and returns the calling component's
+// identity. Failures are *Error values: AuthorizationUnavailable if the signing keys are
+// not fresh or none are usable, otherwise InvalidAuthenticationInfo.
 func (v *Verifier) Verify(ctx context.Context, token string) (authz.Identity, error) {
 	if _, err := v.current(); err != nil {
 		return authz.Identity{}, err
@@ -322,6 +384,13 @@ func (v *Verifier) parse(token string) (claims *serviceAccountClaims, unknownKey
 			unknownKey = true
 			return nil, errors.New("unknown key ID")
 		}
+		// RFC 7518 section 3.4 binds ES256 to P-256 and ES384 to P-384; the JWT library checks
+		// only the signature length.
+		if ecKey, ok := key.(*ecdsa.PublicKey); ok {
+			if want := curveForMethod[t.Method.Alg()]; want == nil || ecKey.Curve != want {
+				return nil, fmt.Errorf("key %q does not use the curve that %s requires", kid, t.Method.Alg())
+			}
+		}
 		return key, nil
 	})
 	if err != nil {
@@ -332,6 +401,11 @@ func (v *Verifier) parse(token string) (claims *serviceAccountClaims, unknownKey
 
 // identity maps verified claims to the calling component's identity.
 func (v *Verifier) identity(claims *serviceAccountClaims) (authz.Identity, error) {
+	// The parser checks that aud contains this receiver. A token for more than one
+	// receiver could be replayed from one to another, so require exactly one.
+	if len(claims.Audience) != 1 {
+		return authz.Identity{}, invalid("token must name exactly one audience", nil)
+	}
 	k := claims.Kubernetes
 	if k.Namespace != v.namespace {
 		return authz.Identity{}, invalid(fmt.Sprintf("ServiceAccount namespace %q is not the Radius namespace", k.Namespace), nil)

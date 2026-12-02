@@ -154,6 +154,7 @@ ExecHealthProbeProperties
 ExtenderListSecretResponse
 ExtenderProperties
 ExtenderResource
+FIPS
 Fairfax
 Fargate
 FindSecretIDs
@@ -164,6 +165,7 @@ GCP
 GH
 GOARCH
 GODEBUG
+GOPATH
 GPG
 GPUs
 GVK
@@ -275,6 +277,7 @@ NodeJS
 Nowak
 OAuth
 OCC
+OSPS
 OSS
 ObserverFunc
 ObserverResult
@@ -402,6 +405,7 @@ Sidekiq
 SignalR
 Snyk
 SPIFFE
+SPIFFEID
 SplitNamespace
 SqlDatabase
 SqlDatabaseListSecretsResult
@@ -987,8 +991,10 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
+pg_trgm
 pkgs
 plaidResource
 plainHTTP
@@ -1347,6 +1353,7 @@ rolname
 dbregistrykey
 sumdb
 jqlang
+ltrimstr
 tfrg
 dessant
 dkdkkdkfkkd

@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,8 +99,8 @@ func NewClientTransport(options authz.Options, receiver string) (http.RoundTripp
 type clientTransport struct {
 	*http.Transport
 	source   *Source
-	token    *tokenFile
 	spiffeID string
+	token    *tokenFile
 
 	mu      sync.Mutex
 	current *http.Transport
@@ -156,8 +157,8 @@ func newClientTransport(options authz.Options, receiver string) (*clientTranspor
 	t := &clientTransport{
 		Transport: http.DefaultTransport.(*http.Transport).Clone(),
 		source:    source,
-		token:     token,
 		spiffeID:  spiffeID,
+		token:     token,
 		retired:   map[*http.Transport]struct{}{},
 		conns:     map[*trackedConn]connectionValidity{},
 	}
@@ -229,25 +230,47 @@ func chainValidity(chain []*x509.Certificate) connectionValidity {
 }
 
 // RoundTrip sends req with the receiver's token. The token is written only to connections
-// whose server passed verification in dialTLS, so it is never sent to a server that failed
-// verification. Connections whose verified server chain is no longer valid are closed first,
-// and the request uses a fresh pool, forcing a new handshake with the current CA bundle.
+// whose server passed verification in DialTLSContext, so it is never sent to a server that
+// failed verification. If a connection's verified server chain is no longer valid, the
+// connection is closed and the request uses a fresh pool, forcing a new handshake with the
+// current CA bundle.
+//
+// Like any http.RoundTripper, RoundTrip closes the request body, even on errors: it closes
+// it when it fails before handing the request on, and the underlying transport closes it
+// otherwise.
 func (t *clientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme != "https" {
+		closeBody(req)
 		return nil, fmt.Errorf("refusing to send a ServiceAccount token over %q; the URL must use https", req.URL.Scheme)
 	}
 	token, err := t.token.Token()
 	if err != nil {
+		closeBody(req)
 		return nil, err
 	}
 	pool := t.transportForRequest()
 
-	// A shallow copy shares req.Trailer and req.Body, so trailers the caller sets while the
-	// body streams are still sent. Only the header map is replaced.
 	req = req.WithContext(req.Context())
 	req.Header = req.Header.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	// Header.Set touches only the canonical key, and the transport sends non-canonical keys
+	// as written, so drop every case variant first.
+	for k := range req.Header {
+		if strings.EqualFold(k, "Authorization") {
+			delete(req.Header, k)
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	return pool.RoundTrip(req)
+}
+
+// closeBody closes req's body, if any, for a request that will not be sent.
+func closeBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
 }
 
 // CloseIdleConnections closes idle connections in the current and retired connection pools.
@@ -418,7 +441,6 @@ func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 
 	if req.URL.Scheme == "http" {
-		// A shallow copy keeps the caller's live req.Trailer; only the URL is replaced.
 		u := *req.URL
 		u.Scheme = "https"
 		req = req.WithContext(req.Context())

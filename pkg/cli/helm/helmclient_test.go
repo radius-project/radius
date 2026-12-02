@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/cli"
+	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release"
@@ -614,6 +616,101 @@ func TestHelmClientImpl_RunHelmPull_RepoURL(t *testing.T) {
 	}
 }
 
+type chartGetterFunc func(string, ...getter.Option) (*bytes.Buffer, error)
+
+func (f chartGetterFunc) Get(href string, options ...getter.Option) (*bytes.Buffer, error) {
+	return f(href, options...)
+}
+
+func TestDownloadChart_GitHubReleaseRedirect(t *testing.T) {
+	t.Parallel()
+
+	chartBytes := chartArchive(t, "contour")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v1/contour-0.1.0.tgz":
+			if r.URL.Query().Get("download") != "1" {
+				t.Error("release query parameter was not preserved")
+				http.Error(w, "missing download query", http.StatusBadRequest)
+				return
+			}
+			target := "/expired"
+			if r.URL.Query().Get("_radius_download") != "" {
+				target = "/chart"
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		case "/expired":
+			w.WriteHeader(618)
+		case "/chart":
+			_, _ = w.Write(chartBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	httpGetter, err := getter.NewHTTPGetter(getter.WithTimeout(time.Second))
+	require.NoError(t, err)
+	var requested []string
+	getters := getter.Providers{{
+		Schemes: []string{"https"},
+		New: func(...getter.Option) (getter.Getter, error) {
+			return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+				requested = append(requested, href)
+				u, err := url.Parse(href)
+				require.NoError(t, err)
+				require.Equal(t, "github.com", u.Host)
+				require.Equal(t, "asset", u.Fragment)
+				return httpGetter.Get(server.URL + u.RequestURI())
+			}), nil
+		},
+	}}
+	state := t.TempDir()
+	pull := helm.NewPull(func(p *helm.Pull) {
+		p.Settings = newChartPullSettings(state)
+		p.DestDir = t.TempDir()
+		p.Version = "0.1.0"
+	})
+	for range 2 {
+		_, err := downloadChart(pull, "https://github.com/owner/repo/releases/download/v1/contour-0.1.0.tgz?download=1#asset", getters)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(pull.DestDir, "contour-0.1.0.tgz"))
+		require.NoError(t, err)
+		require.Equal(t, chartBytes, got)
+	}
+	require.Len(t, requested, 2)
+	require.NotEqual(t, requested[0], requested[1], "each attempt must request a fresh redirect")
+}
+
+func TestDownloadChart_PreservesOtherURLs(t *testing.T) {
+	t.Parallel()
+
+	for _, chartURL := range []string{
+		"https://example.com/releases/download/v1/contour-0.1.0.tgz?signature=keep",
+		"https://github.com.example.com/owner/repo/releases/download/v1/contour-0.1.0.tgz",
+		"https://github.com/owner/repo/archive/contour-0.1.0.tgz",
+		"https://release-assets.githubusercontent.com/contour-0.1.0.tgz?jwt=signed",
+	} {
+		t.Run(chartURL, func(t *testing.T) {
+			t.Parallel()
+			getters := getter.Providers{{
+				Schemes: []string{"https"},
+				New: func(...getter.Option) (getter.Getter, error) {
+					return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+						require.Equal(t, chartURL, href)
+						return bytes.NewBufferString("chart"), nil
+					}), nil
+				},
+			}}
+			pull := helm.NewPull(func(p *helm.Pull) {
+				p.Settings = newChartPullSettings(t.TempDir())
+				p.DestDir = t.TempDir()
+			})
+			_, err := downloadChart(pull, chartURL, getters)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestHelmClientImpl_RunHelmPull_RepoURLUnsupportedOptions(t *testing.T) {
 	t.Parallel()
 
@@ -632,8 +729,7 @@ func TestHelmClientImpl_RunHelmPull_RepoURLUnsupportedOptions(t *testing.T) {
 }
 
 // Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm runs rad upgrade and rad install --reinstall against real
-// Helm storage and checks that the cert-manager and csi-driver-spiffe decisions match the authorization mode Helm
-// renders.
+// Helm storage and checks that the cert-manager decision matches the authorization mode Helm renders.
 func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 	t.Parallel()
 
@@ -693,19 +789,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 					})
 				client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
 					DoAndReturn(func(string) (*chart.Chart, error) { return loadChart(t), nil })
+				expectControllerStrategyMigration(client, true)
 				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
 					DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
 						return helmClient.RunHelmUpgrade(configuration, c, vals, name, namespace, false, reuse, timeout)
 					})
-				spiffeInstalls := 0
-				if tt.want != "off" {
-					expectCSIDriverSPIFFEPull(t, client)
-					client.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), csiDriverSPIFFEReleaseName, RadiusSystemNamespace, true, DefaultInstallTimeout, radManagedByLabels()).
-						DoAndReturn(func(*helm.Configuration, *chart.Chart, map[string]any, string, string, bool, time.Duration, map[string]string) (*releasev1.Release, error) {
-							spiffeInstalls++
-							return &releasev1.Release{}, nil
-						})
-				}
 
 				detectCalls := 0
 				impl := &Impl{
@@ -715,12 +803,10 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 						kubeClient, apiextClient := fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, CertManagerChartDefaultVersion, "")}.clients()
 						return kubeClient, apiextClient, nil
 					},
-					newCSIDriverSPIFFEClient: func(string) (kubernetes.Interface, error) {
-						controller := certManagerControllerWithServiceAccount(certManagerController("security", CertManagerChartDefaultVersion, ""), "cert-manager")
-						return sarClient(nil, nil, controller), nil
-					},
 					newCertManagerDynamicClient: readyUCPAPIServiceClient,
 					newUCPAPIServerTrustClient:  issuedUCPAPIServerTrustClient,
+					// rad renders the target chart to tell which certificate it serves UCP's API server with.
+					contourCluster: &fakeContourCluster{},
 				}
 
 				state, err := impl.CheckRadiusInstall("test-context")
@@ -741,22 +827,16 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				require.NoError(t, err)
 				// The off checksum hashes only the mode; other modes also hash the rest of the authorization settings,
 				// so the dryRun value is the one deploy/Chart/tests/config_checksum_test.yaml expects.
-				wantChecksum := map[string]string{"dryRun": "02a34436a937996011e86fc809c87973b61aed4b53132adc3ade230dcbf5568a"}
+				wantChecksum := map[string]string{"dryRun": "a8235814f5d8f0ba57e9a9251d3ae650ea7f7fcb8cd2ba0a6717c49a05aa66e2"}
 				if tt.want == "off" {
 					sum := sha256.Sum256([]byte(tt.want))
 					wantChecksum["off"] = hex.EncodeToString(sum[:])
 				}
 				require.Contains(t, upgraded.Manifest, "checksum/authz-config: "+wantChecksum[tt.want])
-				requesters := nestedValue(upgraded.Config, "global", "rbac", "certManager", "requesters")
 				if tt.want == "off" {
 					require.Zero(t, detectCalls)
-					require.Zero(t, spiffeInstalls)
-					require.Nil(t, requesters)
 				} else {
 					require.Equal(t, 1, detectCalls)
-					require.Equal(t, 1, spiffeInstalls)
-					// The issuance policy allows the detected cert-manager controller, not the chart default.
-					require.Equal(t, []any{"system:serviceaccount:security:cert-manager"}, requesters)
 				}
 			})
 		}
