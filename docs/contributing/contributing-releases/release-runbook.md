@@ -33,11 +33,11 @@ gh workflow run prepare-release.yaml --repo radius-project/radius --ref main -f 
 
 For a final or patch, change `release-type=rc` to `release-type=final` or `release-type=patch`. Preparation computes the full version; do not choose an RC number yourself. For an existing channel, optionally select merged main PRs with `-f backport-pr-numbers="12345,12346"`, using their actual numbers.
 
-For a first RC, preparation uses the checked-out `main` commit at the workflow run's start. The workflow does not accept a product-commit override. A rerun captures the main and sibling commits again, so later commits can enter the regenerated plan.
+For a first RC, preparation freezes the checked-out `main` commit by default. To select an earlier reachable cutoff, add `-f product-commit="<full-40-character-SHA>"`; preparation verifies that its release metadata and build tooling are compatible. The AWS pin intent uses this cutoff, and the controller lands the pin only after release approval. Later `main` or merge-queue changes do not enter that release. This override is not available for subsequent RCs, finals, or patches.
 
 Open the run and follow **Summary > Release pull request**. If the CLI did not return a run URL, find your invocation in that workflow's Actions page.
 
-While a preparation PR remains open, a rerun regenerates its source selections and release date; review the new product/sibling SHAs, backports, expected outputs, and notes before merging. The allowed curated Highlights/Upgrading are preserved, but the prior cutoff and sibling commit selection are not. Do not treat rerunning as a retry of the same frozen inputs.
+While the first-RC PR remains open, rerunning with the same type/channel retains its cutoff, sibling commits, AWS pin intent, release date, and curated Highlights/Upgrading. Normally omit `product-commit` on reruns; a different cutoff for the same open preparation is rejected.
 
 ### 2. Review and merge the release PR
 
@@ -47,7 +47,7 @@ For a new final, review `recipeSourceCommit` in `resource-types-contrib` and con
 
 Root `CHANGELOG.md` contains finals and patches only. RC.1 and final notes cover the full new-version changes; later RCs show only changes since the preceding RC, and patches only changes since the preceding stable tag in that channel. Entries are newest first within each category. New plans record `changelogPolicy: stable-only`; an RC changes three metadata files, leaving the root changelog unchanged.
 
-Mark the PR ready, obtain approval, and **squash-merge into `main`**. A first-RC plan must match the current `main` head: if `main` advances first, validation fails, so rerun Prepare Release and review the regenerated plan.
+Mark the PR ready, obtain approval, and **squash-merge into `main`**. A frozen first-RC plan does not need regeneration just because `main` advanced.
 
 For an existing `release/X.Y` channel, also review and **rebase-merge the generated metadata backport**. The controller waits for this; the main PR merge alone is not enough. For a first RC, automation creates the release branch.
 
@@ -58,6 +58,8 @@ Open the automatically started [Release controller](https://github.com/radius-pr
 - **Until v0.63.0 final ships:** confirm the Deployment Engine commit includes radius-project/deployment-engine#705 (`e537d7e4b`). This release removes the AWS routes that older Deployment Engines call.
 
 In **Review deployments**, approve **Approve release reconciliation** in the `release` environment.
+
+For a frozen first RC, the controller then creates or reuses a signed release-App commit based on the frozen product cutoff, adding only the reviewed release metadata files, including the PM notes. The release branch, tag, builds, and artifact locks use this resolved commit, not the later `main` squash commit. Record the resolved source SHA from the summary for subsequent recovery.
 
 Automation creates the Deployment Engine tag when missing, waits up to 15 minutes for its image while unlocked, locks the verified full-version GHCR index digest, reconciles sibling tags, and creates the Radius tag last. **Do not manually create tags or dispatch individual publishers on the normal path.**
 
@@ -109,7 +111,9 @@ gh workflow run resume-release.yaml --repo radius-project/radius --ref main -f v
 
 Resume requires the current GHCR-only Bicep and Deployment Engine release contract, including for published releases. A release whose tagged workflows still use the retired `azure-octo/radius-publisher` cannot resume.
 
-The source is the release PR's squash commit for a first RC and the metadata-backport merge commit for an existing channel. **Never substitute the raw product commit or current branch tip.** Resume preserves matching tags and locked digests; approvals may be required again.
+For a frozen first RC, use the resolved release commit from the summary. Before resolution, use the merged metadata PR commit; replaying that same approval identity reuses the original resolved commit. Legacy first RCs and existing-channel releases retain their original release PR squash or metadata-backport commit. **Never substitute the raw product cutoff or current branch tip.** Resume preserves matching tags and locked digests; approvals may be required again.
+
+**Older open first-RC preparation:** after frozen-source support is deployed, rerun preparation once with the same type/channel to migrate an unmerged `productRef: HEAD` plan. This retains its cutoff and PM curation and returns the PR to draft for renewed review. Do not migrate or reprepare a merged or tagged release; resume its existing identity.
 
 **Older open changelog contract:** rerun preparation to adopt `changelogPolicy: stable-only`. Already merged/tagged plans without this marker keep their original four-file contract and recovery identity. Do not recreate an existing release to change its changelog policy.
 

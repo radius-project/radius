@@ -85,6 +85,10 @@ test-cloud-test-helpers-native: install-yq install-oras ## Tests TLS capture (re
 test-manage-radius-installation: ## Tests Radius installation lifecycle reconciliation
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
+.PHONY: test-init-external-db
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+	@bash ./deploy/init-db/init-external-db_test.sh
+
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
 	@bash ./build/scripts/local-functional_test.sh
@@ -165,7 +169,8 @@ test-release-plan: install-git-cliff ## Tests release plan schema, policy, sourc
 	@bash ./.github/scripts/validate-release-merge-group_test.sh
 
 .PHONY: test-release-controller
-test-release-controller: ## Tests release controller input binding and stage ordering
+test-release-controller: install-git-cliff ## Tests release controller input binding and stage ordering
+	@PATH="$(or $(GIT_CLIFF_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" node --test ./.github/scripts/reconcile-frozen-release-source_test.mjs
 	@node --test ./.github/scripts/collect-release-bicep.test.mjs
 	@node --test ./.github/scripts/dispatch-release-controller_test.mjs
 	@node --test ./.github/scripts/reconcile-release-controller-lock_test.mjs

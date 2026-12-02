@@ -254,6 +254,8 @@ export async function verifyReleaseBuildSource({
   if (!manifest) args.push("--require-current-coordination");
   if (plan.changelogPolicy === "stable-only")
     args.push("--require-sibling-releases");
+  if (plan.source.productRef === "refs/heads/main")
+    args.push("--frozen-first-rc");
   // Published releases resume with their tagged workflows too. Reject sources
   // that still need the retired azure-octo/radius-publisher or its App.
   args.push("--require-current-bicep", "--require-current-engine");
