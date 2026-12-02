@@ -56,6 +56,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3tables v1.27.0
 	github.com/aws/aws-sdk-go-v2/service/sagemaker v1.293.0
 	github.com/aws/aws-sdk-go-v2/service/servicecatalog v1.50.0
+	github.com/aws/aws-sdk-go-v2/service/ses v1.43.0
+	github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.0
 	github.com/aws/aws-sdk-go-v2/service/transfer v1.86.8
 	github.com/aws/smithy-go v1.28.10
