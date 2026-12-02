@@ -17,6 +17,7 @@ limitations under the License.
 package helm
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -42,6 +43,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	valuesutil "helm.sh/helm/v4/pkg/chart/common/util"
+	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/release"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
@@ -522,6 +524,58 @@ func TestRadiusCertificateImportRetainedAfterUninstall(t *testing.T) {
 		case "update", "patch":
 			t.Fatalf("unexpected mutation: %v", action)
 		}
+	}
+}
+
+func TestLocalChartImportInputsStayOutsideHelm(t *testing.T) {
+	t.Parallel()
+	cert, key, _ := testSigningCA(t, nil, nil, nil, nil)
+	for _, scenario := range []string{"key in chart", "symlinked key", "embedded key", "key in dependency", "helmignored key"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			outside := t.TempDir()
+			certPath, keyPath := filepath.Join(outside, "ca.pem"), filepath.Join(outside, "ca.key")
+			require.NoError(t, os.WriteFile(certPath, cert, 0600))
+			require.NoError(t, os.WriteFile(keyPath, key, 0600))
+			chartDir := filepath.Join(t.TempDir(), "Chart")
+			require.NoError(t, os.CopyFS(chartDir, os.DirFS(filepath.Join("..", "..", "..", "deploy", "Chart"))))
+			switch scenario {
+			case "key in chart", "helmignored key":
+				keyPath = filepath.Join(chartDir, "ca.key")
+				require.NoError(t, os.WriteFile(keyPath, key, 0600))
+				if scenario == "helmignored key" {
+					require.NoError(t, os.WriteFile(filepath.Join(chartDir, ".helmignore"), []byte("ca.key\n"), 0600))
+				}
+			case "symlinked key":
+				require.NoError(t, os.Mkdir(filepath.Join(chartDir, "files"), 0700))
+				require.NoError(t, os.Symlink(keyPath, filepath.Join(chartDir, "files", "signing")))
+			case "embedded key":
+				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "bundle.txt"), append([]byte("notes\r\n"), bytes.ReplaceAll(key, []byte("\n"), []byte("\r\n"))...), 0600))
+			case "key in dependency":
+				dependency := filepath.Join(chartDir, "charts", "extra")
+				require.NoError(t, os.MkdirAll(dependency, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(dependency, "Chart.yaml"), []byte("apiVersion: v2\nname: extra\nversion: 0.1.0\n"), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(dependency, "key.pem"), key, 0600))
+			}
+			selected, err := loader.Load(chartDir)
+			require.NoError(t, err)
+			kube := k8sfake.NewClientset()
+			impl := &Impl{newCertificateClient: func(string) (kubernetes.Interface, error) { return kube, nil }, newRotationStore: emptyRotationTestStore}
+			options := NewDefaultClusterOptions()
+			options.Radius.ChartPath = chartDir
+			options.Certificates = CertificateOptions{CACert: certPath, CAKey: keyPath}
+			current := map[string]any{"global": map[string]any{"rbac": map[string]any{"dryRun": true}}}
+			_, plan, err := impl.prepareSelectedCertificates(t.Context(), options, selected, current, "context", nil)
+			if scenario == "helmignored key" {
+				require.NoError(t, err)
+				require.NotNil(t, plan.secret)
+				return
+			}
+			require.ErrorContains(t, err, "contains the --ca-key private key")
+			require.ErrorContains(t, err, ".helmignore")
+			require.NotContains(t, err.Error(), "PRIVATE KEY")
+			require.Empty(t, kube.Actions())
+		})
 	}
 }
 
