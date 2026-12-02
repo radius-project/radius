@@ -189,9 +189,9 @@ define generateArgoCDPluginBuildTarget
 build-argocd-plugin-$(1)-$(2): build-bicep-$(1)-$(2)
 	$(eval BINS_OUT_DIR_$(1)_$(2) := $(OUT_DIR)/$(1)_$(2)/$(BUILDTYPE_DIR))
 	@if [ -f "$(OUT_DIR)/goreleaser/artifacts.json" ]; then \
-		artifact="$$(jq -er --arg name "rad_$(1)_$(2)" '[.[] | select(.type == "Binary" and .extra.ID == "rad" and .name == $$name)] | if length == 1 then .[0].path else error("missing or ambiguous CLI artifact") end' "$(OUT_DIR)/goreleaser/artifacts.json")"; \
+		artifact="$$$$(jq -er --arg name "rad_$(1)_$(2)" '[.[] | select(.type == "Binary" and .extra.ID == "rad" and .name == $$$$name)] | if length == 1 then .[0].path else error("missing or ambiguous CLI artifact") end' "$(OUT_DIR)/goreleaser/artifacts.json")"; \
 		mkdir -p "$(BINS_OUT_DIR_$(1)_$(2))"; \
-		install -m 0755 "$$artifact" "$(BINS_OUT_DIR_$(1)_$(2))/rad"; \
+		install -m 0755 "$$$$artifact" "$(BINS_OUT_DIR_$(1)_$(2))/rad"; \
 	else \
 		$(MAKE) build-rad-$(1)-$(2); \
 	fi
