@@ -336,7 +336,9 @@ func (b *initialCertificateInstaller) run(ctx context.Context) error {
 	b.state.NamespaceUID = namespace.UID
 	b.retainedIntent = namespace.Annotations[initialCertificateIntent] != ""
 	return withIdentityOperation(ctx, b.store.kube, b.store.namespace, func(operation *identityOperation) error {
+		// checkObservedMaterial relies on operation being set only while the Lease is held.
 		b.operation = operation
+		defer func() { b.operation = nil }()
 		if b.importPlan != nil && b.importPlan.recheck != nil {
 			if err := b.importPlan.recheck(); err != nil {
 				return err
@@ -669,8 +671,24 @@ func (b *initialCertificateInstaller) checkObservedMaterial(ctx context.Context)
 	if b.state.Phase == "complete" {
 		phase = rotationComplete
 	}
-	for _, pin := range b.state.Issuers {
-		if err := b.store.checkCertificateIssuerSnapshot(ctx, pin, phase); err != nil {
+	for plane, pin := range b.state.Issuers {
+		if phase == rotationComplete {
+			if err := b.store.checkCertificateIssuerSnapshot(ctx, pin, phase); err != nil {
+				return err
+			}
+			continue
+		}
+		current, err := b.store.checkBootstrapIssuerSnapshot(ctx, pin)
+		if err != nil {
+			return err
+		}
+		// Only a run holding the Lease records the new revision; preflight stays read-only.
+		if current.ResourceVersion == pin.ResourceVersion || b.operation == nil {
+			continue
+		}
+		b.state.Issuers = maps.Clone(b.state.Issuers)
+		b.state.Issuers[plane] = current
+		if err := b.save(ctx); err != nil {
 			return err
 		}
 	}
