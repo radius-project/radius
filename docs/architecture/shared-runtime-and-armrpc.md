@@ -117,7 +117,7 @@ That means service-specific code usually does not build raw HTTP stacks itself.
 Instead, it supplies a `Configure` callback that registers routes on top of the
 shared server.
 
-The shared ARM-RPC server, UCP aggregation and internal servers, Dynamic RP server, metrics server, and profiler server each allow 10 seconds to read HTTP request headers (`ReadHeaderTimeout`). This limit does not set a request-body `ReadTimeout` or a response `WriteTimeout`, so slow uploads and long-running responses remain supported.
+The shared ARM-RPC server, UCP aggregation and internal servers, Dynamic RP server, metrics server, and profiler server each set `ReadHeaderTimeout` to 10 seconds. This setting bounds HTTP/1.x header parsing, but does not bound HTTP/2 stream headers or the initial wait for a new request on a reused HTTP/1.x connection. It does not set a request-body `ReadTimeout` or a response `WriteTimeout`, so slow uploads and long-running responses remain supported.
 
 ### Internal component authorization
 

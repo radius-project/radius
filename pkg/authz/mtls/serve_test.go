@@ -174,6 +174,7 @@ func startServerWithHandler(t *testing.T, ca testCA, mode authz.Mode, handler ht
 // serverSetup overrides the defaults of a test server.
 type serverSetup struct {
 	readHeaderTimeout time.Duration
+	connState         func(net.Conn, http.ConnState)
 	// leaf is the serving certificate. Nil issues one from the CA that is valid for an hour.
 	leaf *testCert
 	// certNow is the serving certificate's clock.
@@ -201,6 +202,7 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: setup.readHeaderTimeout,
+		ConnState:         setup.connState,
 	}
 	options := authz.Options{Mode: mode, CertificateDirectory: dir, Namespace: testNamespace}
 	clock := &testClock{now: time.Now()}
@@ -225,21 +227,38 @@ func TestServeReadHeaderTimeout(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
-			srv := startRecordingServer(t, ca, mode, serverSetup{readHeaderTimeout: time.Second})
+			opened := make(chan time.Time, 1)
+			closed := make(chan time.Time, 1)
+			srv := startRecordingServer(t, ca, mode, serverSetup{
+				readHeaderTimeout: time.Second,
+				connState: func(_ net.Conn, state http.ConnState) {
+					switch state {
+					case http.StateNew:
+						opened <- time.Now()
+					case http.StateClosed:
+						closed <- time.Now()
+					}
+				},
+			})
 			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", srv.url, trustClient(t, ca.pem, "applications-rp"))
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = conn.Close() })
 			require.True(t, conn.ConnectionState().HandshakeComplete)
 			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
-			start := time.Now()
 			_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\nX-Partial: ")
 			require.NoError(t, err)
 			var b [1]byte
 			_, err = conn.Read(b[:])
 			require.Error(t, err)
 			require.False(t, os.IsTimeout(err), "the server must close before the client deadline")
-			require.GreaterOrEqual(t, time.Since(start), 750*time.Millisecond)
-			require.Less(t, time.Since(start), 4*time.Second)
+			select {
+			case end := <-closed:
+				elapsed := end.Sub(<-opened)
+				require.GreaterOrEqual(t, elapsed, time.Second)
+				require.Less(t, elapsed, 4*time.Second)
+			case <-time.After(5 * time.Second):
+				t.Fatal("server did not report the closed connection")
+			}
 			select {
 			case <-srv.seen:
 				t.Fatal("partial headers reached the handler")
