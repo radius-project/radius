@@ -153,12 +153,41 @@ func deleteNamespaceUID(ctx context.Context, client k8s.Interface, namespace str
 		return nil
 	}
 	if apierrors.IsConflict(err) {
-		return fmt.Errorf("namespace %s was replaced after it was confirmed for deletion; rad kept it: %w", namespace, err)
+		return &NamespaceReplacedError{Namespace: namespace, Err: err}
 	}
 	if err != nil {
 		return err
 	}
 	return waitForNamespaceDeletion(ctx, client, namespace, uid)
+}
+
+// NamespaceReplacedError reports that rad kept Namespace because it no longer had the UID the user confirmed, so it is
+// not the namespace the user confirmed for deletion.
+type NamespaceReplacedError struct {
+	Namespace string
+	Err       error
+}
+
+func (e *NamespaceReplacedError) Error() string {
+	return fmt.Sprintf("namespace %s was replaced after it was confirmed for deletion; rad kept it: %v", e.Namespace, e.Err)
+}
+
+func (e *NamespaceReplacedError) Unwrap() error { return e.Err }
+
+// ReplacedNamespaces returns the namespace of each NamespaceReplacedError in the tree of err, including joined errors.
+func ReplacedNamespaces(err error) []string {
+	var namespaces []string
+	switch e := err.(type) {
+	case *NamespaceReplacedError:
+		return []string{e.Namespace}
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			namespaces = append(namespaces, ReplacedNamespaces(inner)...)
+		}
+	case interface{ Unwrap() error }:
+		namespaces = ReplacedNamespaces(e.Unwrap())
+	}
+	return namespaces
 }
 
 // waitForNamespaceDeletion waits until namespace no longer exists or, when uid is set, until the namespace with that

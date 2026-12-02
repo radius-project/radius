@@ -29,6 +29,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,6 +41,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/release"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -575,6 +577,100 @@ func TestInitialCertificateUninstallPreservesForeignState(t *testing.T) {
 			require.Error(t, err, "fresh enforce must not adopt unknown remaining state")
 		})
 	}
+}
+
+// cert-manager resolves a ClusterIssuer's CA Secret in its cluster resource namespace, which can be the Radius
+// namespace. rad cannot always tell which namespace that is, so a live ClusterIssuer naming the generated signer keeps
+// the signer and the recovery journal.
+func TestInitialCertificateUninstallPreservesClusterIssuerSigner(t *testing.T) {
+	b, _ := initialControllerFixture(t, "selfSigned", "radius")
+	require.NoError(t, b.run(t.Context()))
+	ctx := t.Context()
+	issuer := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cert-manager.io/v1", "kind": "ClusterIssuer",
+		"metadata": map[string]any{"name": "shared-ca"},
+		"spec":     map[string]any{"ca": map[string]any{"secretName": "radius-ca"}},
+	}}
+	_, err := b.store.dynamic.Resource(certManagerClusterIssuersResource).Create(ctx, issuer, metav1.CreateOptions{})
+	require.NoError(t, err)
+	signer, err := b.store.kube.CoreV1().Secrets(b.store.namespace).Get(ctx, "radius-ca", metav1.GetOptions{})
+	require.NoError(t, err)
+	initialUninstallFixture(t, b, nil)
+
+	require.ErrorContains(t, b.impl.UninstallRadius(ctx, NewDefaultClusterOptions(), "test-context", CertManagerRelease{}), "a live ClusterIssuer still uses it")
+	current, err := b.store.kube.CoreV1().Secrets(b.store.namespace).Get(ctx, signer.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, signer, current)
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, initialCertificateJournal, metav1.GetOptions{})
+	require.NoError(t, err)
+}
+
+// A Certificate can start targeting the bootstrap public aggregation source without changing it yet. Uninstall keeps
+// that Secret and the recovery journal.
+func TestInitialCertificateUninstallPreservesTargetedPublicSource(t *testing.T) {
+	b, _ := initialControllerFixture(t, "selfSigned", "radius")
+	require.NoError(t, b.run(t.Context()))
+	ctx := t.Context()
+	name := b.state.Sources["aggregation"].Name
+	require.NotEmpty(t, name)
+	source, err := b.store.kube.CoreV1().Secrets(b.store.namespace).Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	certificate := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+		"metadata": map[string]any{"name": "other-cert", "namespace": b.store.namespace},
+		"spec":     map[string]any{"secretName": name},
+	}}
+	_, err = b.store.dynamic.Resource(certManagerCertificatesResource).Namespace(b.store.namespace).Create(ctx, certificate, metav1.CreateOptions{})
+	require.NoError(t, err)
+	initialUninstallFixture(t, b, nil)
+
+	require.ErrorContains(t, b.impl.UninstallRadius(ctx, NewDefaultClusterOptions(), "test-context", CertManagerRelease{}), "a live Certificate still targets it")
+	current, err := b.store.kube.CoreV1().Secrets(b.store.namespace).Get(ctx, name, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, source, current)
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, initialCertificateJournal, metav1.GetOptions{})
+	require.NoError(t, err)
+}
+
+// A surviving workload can mount the bootstrap public CA ConfigMap. Uninstall keeps it and the recovery journal until
+// nothing references it.
+func TestInitialCertificateUninstallPreservesMountedPublicConfigMap(t *testing.T) {
+	b, _ := initialControllerFixture(t, "caSecret", "radius")
+	require.NoError(t, b.run(t.Context()))
+	ctx := t.Context()
+	pin := b.state.Sources["internal"]
+	require.Equal(t, "ConfigMap", pin.Kind)
+	workload := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "user-app", Namespace: b.store.namespace},
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "ca", VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: pin.Name}},
+		}}}}}},
+	}
+	_, err := b.store.kube.AppsV1().Deployments(b.store.namespace).Create(ctx, workload, metav1.CreateOptions{})
+	require.NoError(t, err)
+	initialUninstallFixture(t, b, nil)
+
+	require.ErrorContains(t, b.impl.UninstallRadius(ctx, NewDefaultClusterOptions(), "test-context", CertManagerRelease{}), "preserving referenced bootstrap ConfigMap "+pin.Name)
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, pin.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, initialCertificateJournal, metav1.GetOptions{})
+	require.NoError(t, err)
+	confirmed, err := b.impl.RadiusUninstallLeftovers(ctx, NewDefaultClusterOptions(), "test-context")
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(confirmed, func(l UninstallLeftover) bool { return l.Kind == "ConfigMap" && l.Name == pin.Name }))
+
+	require.NoError(t, b.store.kube.AppsV1().Deployments(b.store.namespace).Delete(ctx, workload.Name, metav1.DeleteOptions{}))
+	confirmed, err = b.impl.RadiusUninstallLeftovers(ctx, NewDefaultClusterOptions(), "test-context")
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(confirmed, func(l UninstallLeftover) bool { return l.Kind == "ConfigMap" && l.Name == pin.Name }))
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), radiusReleaseName).Return(nil, driver.ErrReleaseNotFound)
+	b.impl.Helm = client
+	require.NoError(t, b.impl.DeleteRadiusUninstallLeftovers(ctx, "test-context", confirmed))
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, pin.Name, metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "got %v", err)
+	_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, initialCertificateJournal, metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "got %v", err)
 }
 
 func TestInitialCertificateUninstallInterruptedCleanup(t *testing.T) {

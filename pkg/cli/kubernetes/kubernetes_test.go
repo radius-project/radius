@@ -19,6 +19,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -134,6 +135,8 @@ func TestDeleteNamespaceUID(t *testing.T) {
 	require.Equal(t, map[string]types.UID{namespace: "replacement"}, uids)
 	err = deleteNamespaceUID(ctx, replaced, namespace, "confirmed")
 	require.ErrorContains(t, err, "was replaced after it was confirmed")
+	// PerformRadiusCleanup joins the refusal with other cleanup errors; the command must still find it.
+	require.Equal(t, []string{namespace}, ReplacedNamespaces(fmt.Errorf("purge: %w", errors.Join(errors.New("other"), err))))
 	_, err = replaced.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
 	require.NoError(t, err, "rad must keep the replacement namespace")
 

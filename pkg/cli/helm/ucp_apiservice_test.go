@@ -898,7 +898,7 @@ data:
 			impl := trustImpl(kubefake.NewSimpleClientset(), ucpAPIServiceDynamicClient(api))
 			applied := *rel
 			applied.Manifest = tt.manifest
-			err := impl.waitForAppliedUCPAPIService(t.Context(), "test", RadiusSystemNamespace, &applied)
+			err := impl.waitForAppliedBYOTrust(t.Context(), "test", RadiusSystemNamespace, &applied)
 			if tt.want == "" {
 				require.NoError(t, err)
 			} else {

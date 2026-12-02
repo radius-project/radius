@@ -926,10 +926,16 @@ func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
 			}
 			purgeErr := errors.New(`the kubeconfig selected context "other"`)
 
-			helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{RadiusInstalled: true}, nil)
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{}, nil),
+			)
+			helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), resolved).Return(nil)
 			helmMock.EXPECT().CertManagerInstalledByRad(resolved).Return(helm.CertManagerRelease{}, nil).Times(2)
 			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
-			helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
+			k8sMock.EXPECT().NamespaceUIDs(ctx, resolved, gomock.Any()).Return(map[string]types.UID{}, nil)
+			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
+			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
 			k8sMock.EXPECT().PerformRadiusCleanup(ctx, resolved, gomock.Any()).Return(purgeErr)
 
 			err := runner.Run(ctx)
@@ -937,11 +943,63 @@ func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
 			require.ErrorContains(t, err, "Rerunning rad uninstall kubernetes --purge finds no Radius release")
 			if kubeContext == "" {
 				require.ErrorContains(t, err, "explicitly select and verify that cluster")
-				require.ErrorContains(t, err, "kubectl delete namespace radius-system --ignore-not-found")
+				require.ErrorContains(t, err, "kubectl delete apiservice v1alpha3.api.ucp.dev --ignore-not-found")
 			} else {
 				require.ErrorContains(t, err, `kubectl --context "test-context" delete apiservice v1alpha3.api.ucp.dev --ignore-not-found; `)
 				require.ErrorContains(t, err, `kubectl --context "test-context" delete crd `+strings.Join(radiusCRDs, " "))
-				require.ErrorContains(t, err, `kubectl --context "test-context" delete namespace radius-system --ignore-not-found`)
+			}
+			// radius-system did not exist when the user confirmed, so it is not the confirmed data.
+			require.NotContains(t, err.Error(), "namespace")
+		})
+	}
+}
+
+// A namespace that Kubernetes kept because it replaced the confirmed one is never offered for deletion, while the
+// confirmed namespace that rad could not delete is offered only with its confirmed UID as a precondition.
+func Test_Run_Purge_KeepsReplacedNamespaceInGuidance(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: "test-context",
+				AssumeYes:   true,
+				Purge:       true,
+			}
+			purgeErr := errors.New("namespace deletion timed out")
+			if replaced {
+				purgeErr = &kubernetes.NamespaceReplacedError{Namespace: helm.RadiusSystemNamespace, Err: errors.New("UID precondition failed")}
+			}
+
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+			)
+			helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), "test-context").Return(nil)
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			pinNamespaces(k8sMock, helm.RadiusSystemNamespace)
+			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+			k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", gomock.Any()).Return(errors.Join(errors.New("apiservice"), purgeErr))
+
+			err := runner.Run(ctx)
+			require.ErrorIs(t, err, purgeErr)
+			require.NotContains(t, err.Error(), "delete namespace")
+			rawDelete := "delete --raw /api/v1/namespaces/radius-system"
+			if replaced {
+				require.NotContains(t, err.Error(), rawDelete)
+				require.ErrorContains(t, err, "rad kept namespaces radius-system because they were replaced after you confirmed them")
+			} else {
+				require.ErrorContains(t, err, `"preconditions":{"uid":"radius-system-uid"}`)
+				require.ErrorContains(t, err, rawDelete)
 			}
 		})
 	}
@@ -1223,6 +1281,9 @@ func Test_Run_Purge_RechecksBeforeNamespaceDeletion(t *testing.T) {
 			}
 			// Strict mocks fail the test on any PerformRadiusCleanup call.
 			require.ErrorContains(t, err, tt.wantErr)
+			// A refusal protects what remains, so it must not tell the user to delete it by hand.
+			require.NotContains(t, err.Error(), "kubectl")
+			require.NotContains(t, err.Error(), "delete what remains")
 		})
 	}
 }

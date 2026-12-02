@@ -421,7 +421,7 @@ func TestRollbackClassifiesReleaseNamespaceUCPCert(t *testing.T) {
 				err = impl.RollbackRadiusToRevision(t.Context(), "selected", 1)
 			}
 			require.ErrorContains(t, err, tc.want)
-			require.Empty(t, cluster.clusterWrites())
+			require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
 		})
 	}
 }
@@ -1158,6 +1158,11 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.want)
+			if tc.action == "rollback" {
+				// Rollback checks history under its operation Lease, which it releases on refusal.
+				require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
+				return
+			}
 			require.Empty(t, cluster.clusterWrites())
 		})
 	}

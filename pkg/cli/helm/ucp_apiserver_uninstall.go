@@ -60,12 +60,31 @@ func (i *Impl) deleteUCPAPIServerLeftovers(ctx context.Context, kubeContext stri
 
 func (i *Impl) deleteUnreferencedStage(ctx context.Context, kubeContext string, store *rotationStore, stage stageInventoryObject) error {
 	if stage.kind == "Secret" {
-		keep, err := i.keepReferencedUCPSecret(ctx, store.kube, store.namespace, stage.name)
+		keep, err := i.keepUsedStagedSecret(ctx, kubeContext, store, stage.name)
 		if err != nil || keep {
 			return err
 		}
 	}
 	return i.deleteUnadoptedStagedObject(ctx, kubeContext, store.dynamic, stage, store.namespace, radiusReleaseName, true)
+}
+
+// keepUsedStagedSecret reports whether rad must keep staged Secret name because an object still uses it, as
+// keepReferencedUCPObject decides. A new Certificate need not change the Secret it targets, so the uid and
+// resourceVersion that the operator confirmed do not show it. It also reports true, without a warning, when the Secret
+// is missing or being deleted, so rad deletes no Secret that it did not check. It reads the Secret first, so a clean
+// uninstall needs no permission to list workloads.
+func (i *Impl) keepUsedStagedSecret(ctx context.Context, kubeContext string, store *rotationStore, name string) (bool, error) {
+	object, err := store.dynamic.Resource(secretsResource).Namespace(store.namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read Secret %s/%s: %w", store.namespace, name, err)
+	}
+	if object.GetDeletionTimestamp() != nil {
+		return true, nil
+	}
+	return i.keepReferencedUCPObject(ctx, kubeContext, store.kube, store.dynamic, store.namespace, "Secret", name)
 }
 
 // UninstallLeftover is an object that a previous Radius uninstall left after Helm removed the release, as rad read it.
@@ -106,15 +125,17 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, options ClusterOpti
 func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store *rotationStore, purge bool) ([]UninstallLeftover, error) {
 	ns := store.namespace
 	list := []UninstallLeftover{} // A confirmed empty inventory must not select the unbounded cleanup path.
-	add := func(kind string, resource schema.GroupVersionResource, obj metav1.Object) error {
-		if kind == "Secret" {
-			keep, err := i.keepReferencedUCPSecret(ctx, store.kube, ns, obj.GetName())
+	// addChecked adds obj, unless checkReferences is set and a live workload references obj. Callers check Certificate
+	// targets first, because a Certificate that uninstall deletes with its Secret must not keep the Secret.
+	addChecked := func(kind string, resource schema.GroupVersionResource, obj metav1.Object, checkReferences bool) error {
+		if checkReferences {
+			keep, err := i.keepReferencedUCPObject(ctx, kubeContext, store.kube, nil, ns, kind, obj.GetName())
 			if err != nil {
 				return err
 			}
 			if keep {
 				if purge {
-					return fmt.Errorf("cannot purge namespace containing referenced Secret %s", obj.GetName())
+					return fmt.Errorf("cannot purge namespace containing referenced %s %s", kind, obj.GetName())
 				}
 				return nil
 			}
@@ -124,6 +145,9 @@ func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store
 		}
 		list = append(list, uninstallObject(kind, resource, obj))
 		return nil
+	}
+	add := func(kind string, resource schema.GroupVersionResource, obj metav1.Object) error {
+		return addChecked(kind, resource, obj, kind == "Secret")
 	}
 	entries := ucpOffLeftoverSecrets
 	journal, state, err := readInitialCertificateJournal(ctx, store)
@@ -141,7 +165,8 @@ func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store
 			if kind == "ConfigMap" {
 				resource = corev1.SchemeGroupVersion.WithResource("configmaps")
 			}
-			return add(kind, resource, obj)
+			// Workloads can mount the public CA ConfigMap as well as Secrets.
+			return addChecked(kind, resource, obj, true)
 		}); err != nil {
 			return nil, err
 		}
@@ -159,6 +184,18 @@ func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store
 				return nil, err
 			}
 			if obj.GetDeletionTimestamp() == nil && stagedForRelease(obj, ns, radiusReleaseName) {
+				if stage.kind == "Secret" {
+					certificate, err := liveCertificateTarget(ctx, store.dynamic, ns, stage.name)
+					if err != nil {
+						return nil, err
+					}
+					if certificate != "" {
+						if purge {
+							return nil, fmt.Errorf("cannot purge namespace: a live Certificate still targets Secret %s", stage.name)
+						}
+						continue
+					}
+				}
 				if err := add(stage.kind, stage.resource, obj); err != nil {
 					return nil, err
 				}

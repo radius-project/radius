@@ -487,6 +487,50 @@ func Test_UninstallRadius_DeletesUCPAPIServerSecrets(t *testing.T) {
 	}
 }
 
+// rad lists workloads only for a Secret it could delete, so an uninstaller who may not list CronJobs can remove a
+// release that left no Secret, while a staged Secret is kept when rad cannot check its consumers.
+func Test_UninstallRadius_ListsWorkloadsOnlyForCandidates(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("staged=%t", staged), func(t *testing.T) {
+			kubeClient := kubefake.NewSimpleClientset()
+			listedCronJobs := false
+			kubeClient.PrependReactor("list", "cronjobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+				listedCronJobs = true
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "cronjobs"}, "", errors.New("denied"))
+			})
+			var objects []runtime.Object
+			if staged {
+				object := stagedUCPAPIServerObject("Secret", ucpOffCertificateSecretName, radiusReleaseName, nil)
+				object.SetAPIVersion("v1")
+				objects = append(objects, object)
+			}
+			dynamicClient := fakeCertManagerDynamicClient(nil, objects...)
+			mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+			options := NewDefaultClusterOptions()
+			mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Radius.ReleaseName, options.Radius.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil)
+			mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Contour.ReleaseName, options.Contour.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil).AnyTimes()
+			mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound).AnyTimes()
+			impl := &Impl{
+				Helm:                        mockHelmClient,
+				logger:                      func(string, ...any) {},
+				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
+				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
+				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+			}
+			setupUninstallStore(t, impl)
+
+			err := impl.UninstallRadius(t.Context(), options, "test-context", CertManagerRelease{})
+			if !staged {
+				require.NoError(t, err)
+				require.False(t, listedCronJobs, "rad must not list workloads when no Secret is left to delete")
+				return
+			}
+			require.ErrorContains(t, err, "cronjobs")
+			require.True(t, stageObjectExists(t, dynamicClient, secretsResource, ucpOffCertificateSecretName))
+		})
+	}
+}
+
 // foreignIssuedSecret is a Secret that cert-manager issued for a Certificate named certificate, with release
 // annotations release, but that the Radius release did not declare.
 func foreignIssuedSecret(name, certificate string, release map[string]string) *corev1.Secret {
@@ -562,6 +606,68 @@ func Test_UninstallRadius_KeepsUnmarkedLegacySecret(t *testing.T) {
 	require.False(t, exists("controller-mtls"), "a confirmed unmarked leftover is deleted")
 	require.True(t, exists("bicep-de-mtls"))
 	require.True(t, exists("ucp-mtls"))
+}
+
+// A Certificate can start targeting the staged Secret ucp-cert after the operator confirms it, without changing the
+// Secret. Cleanup keeps the Secret while the Certificate targets it and deletes it on a retry once the Certificate is gone.
+func Test_DeleteRadiusUninstallLeftovers_KeepsStagedSecretTargetedByCertificate(t *testing.T) {
+	staged := stagedUCPAPIServerObject("Secret", ucpOffCertificateSecretName, radiusReleaseName, nil)
+	staged.SetAPIVersion("v1")
+	kubeClient := kubefake.NewSimpleClientset()
+	dynamicClient := fakeCertManagerDynamicClient(nil, staged)
+	secrets := corev1.SchemeGroupVersion.WithResource("secrets")
+	targeted := true
+	dynamicClient.PrependReactor("delete", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if targeted && action.(k8stesting.DeleteAction).GetName() == ucpOffCertificateSecretName {
+			t.Error("rad must not delete a Secret that a live Certificate targets")
+		}
+		return false, nil, nil
+	})
+	failGet := false
+	dynamicClient.PrependReactor("get", "secrets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if failGet && action.(k8stesting.GetAction).GetName() == ucpOffCertificateSecretName {
+			failGet = false
+			return true, nil, apierrors.NewServiceUnavailable("transient")
+		}
+		return false, nil, nil
+	})
+	mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+	mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), radiusReleaseName).Return(nil, driver.ErrReleaseNotFound).AnyTimes()
+	impl := &Impl{
+		Helm:                        mockHelmClient,
+		logger:                      func(string, ...any) {},
+		newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
+		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+	}
+	setupUninstallStore(t, impl)
+	options := NewDefaultClusterOptions()
+
+	leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.Contains(t, leftoverNames(leftovers), "Secret radius-system/"+ucpOffCertificateSecretName)
+
+	certificate := stagedUCPAPIServerObject("Certificate", "other-cert", "", nil)
+	require.NoError(t, unstructured.SetNestedField(certificate.Object, ucpOffCertificateSecretName, "spec", "secretName"))
+	_, err = dynamicClient.Resource(certManagerCertificatesResource).Namespace(RadiusSystemNamespace).Create(t.Context(), certificate, metav1.CreateOptions{})
+	require.NoError(t, err)
+	// A failed read of the Secret must not skip the Certificate check.
+	failGet = true
+	require.ErrorContains(t, impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers), "transient")
+	require.False(t, failGet)
+	require.True(t, stageObjectExists(t, dynamicClient, secrets, ucpOffCertificateSecretName))
+	_ = impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers)
+	require.True(t, stageObjectExists(t, dynamicClient, secrets, ucpOffCertificateSecretName))
+	leftovers, err = impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.NotContains(t, leftoverNames(leftovers), "Secret radius-system/"+ucpOffCertificateSecretName)
+
+	targeted = false
+	require.NoError(t, dynamicClient.Resource(certManagerCertificatesResource).Namespace(RadiusSystemNamespace).Delete(t.Context(), "other-cert", metav1.DeleteOptions{}))
+	leftovers, err = impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.Contains(t, leftoverNames(leftovers), "Secret radius-system/"+ucpOffCertificateSecretName)
+	require.NoError(t, impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers))
+	require.False(t, stageObjectExists(t, dynamicClient, secrets, ucpOffCertificateSecretName))
 }
 
 // A rollback, or an upgrade, to a chart that still declares part of the radius-apiserver-ca chain, such as the
@@ -932,6 +1038,49 @@ func Test_RadiusUninstallLeftovers_KeepsReferencedTrustSecret(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(err), "got %v", err)
 }
 
+// A Certificate can start targeting radius-apiserver-trust after the operator confirms it, without changing the Secret.
+// Cleanup keeps the Secret while the Certificate targets it and deletes it on a retry once the Certificate is gone.
+func Test_DeleteRadiusUninstallLeftovers_KeepsTrustSecretTargetedByCertificate(t *testing.T) {
+	trust := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerTrustSecretName, Namespace: RadiusSystemNamespace, UID: "uid-trust", ResourceVersion: "1",
+			Annotations: trustSecretAnnotations()},
+		Data: map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem},
+	}
+	kubeClient := kubefake.NewSimpleClientset(trust)
+	dynamicClient := fakeCertManagerDynamicClient(nil)
+	impl := trustImpl(kubeClient, dynamicClient)
+	options := NewDefaultClusterOptions()
+	trustLeftover := []string{"Secret radius-system/" + ucpAPIServerTrustSecretName}
+	setupUninstallStore(t, impl)
+	mock := NewMockHelmClient(gomock.NewController(t))
+	impl.Helm = mock
+	mock.EXPECT().RunHelmGet(gomock.Any(), radiusReleaseName).Return(nil, driver.ErrReleaseNotFound).AnyTimes()
+	listed, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.Equal(t, trustLeftover, leftoverNames(listed))
+
+	certificate := stagedUCPAPIServerObject("Certificate", "other-cert", "", nil)
+	require.NoError(t, unstructured.SetNestedField(certificate.Object, ucpAPIServerTrustSecretName, "spec", "secretName"))
+	certificates := dynamicClient.Resource(certManagerCertificatesResource).Namespace(RadiusSystemNamespace)
+	_, err = certificates.Create(t.Context(), certificate, metav1.CreateOptions{})
+	require.NoError(t, err)
+	require.NoError(t, impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", listed))
+	current, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	require.NoError(t, err, "rad must keep a trust Secret that a live Certificate targets")
+	require.Equal(t, trust, current)
+	leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.Empty(t, leftovers, "a resumed uninstall must not list a trust Secret that a live Certificate targets")
+
+	require.NoError(t, certificates.Delete(t.Context(), "other-cert", metav1.DeleteOptions{}))
+	leftovers, err = impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+	require.NoError(t, err)
+	require.Equal(t, trustLeftover, leftoverNames(leftovers))
+	require.NoError(t, impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers))
+	_, err = kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "got %v", err)
+}
+
 func Test_UninstallRadius_KeepsCASecretOfKeptIssuer(t *testing.T) {
 	for _, tc := range []struct{ ca, issuer, certificate string }{
 		{ucpAPIServerCASecretName, radiusAPIServerIssuerName, "kept"},
@@ -1069,7 +1218,7 @@ func Test_RadiusUninstallLeftovers_WarnsAboutReferencedSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, leftovers)
 	require.Len(t, warnings, 1)
-	require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which a live workload or Pod")
+	require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which Deployment ucp still uses. Once nothing uses it, delete it with kubectl --context \"test-context\" -n radius-system delete secret ")
 }
 
 func Test_UninstallRadius_KeepsSecretOfForeignCertificate(t *testing.T) {

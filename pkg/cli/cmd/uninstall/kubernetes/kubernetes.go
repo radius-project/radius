@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/radius-project/radius/pkg/cli/connections"
@@ -218,18 +219,26 @@ func (r *Runner) Run(ctx context.Context) error {
 }
 
 // purgeAfterRadiusRemoved runs purge and, when it fails, tells the user how to finish it: Helm already removed Radius,
-// so a retry finds no release and does not purge again.
+// so a retry finds no release and does not purge again. A refusal of checkPurgeStillSafe gets no such guidance,
+// because the data it protects may belong to a new installation.
 func (r *Runner) purgeAfterRadiusRemoved(ctx context.Context, plan cleanupPlan) error {
+	// UninstallRadius released the identity operation Lease, so a concurrent install could have started in the pinned
+	// namespace since then. Recheck just before the deletes, which the namespace UID preconditions cannot detect.
+	if err := r.checkPurgeStillSafe(ctx); err != nil {
+		return err
+	}
 	err := r.purge(ctx, plan)
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w. %s", err, incompletePurgeGuidance(r.KubeContext, plan))
+	return fmt.Errorf("%w. %s", err, incompletePurgeGuidance(r.KubeContext, plan, kubernetes.ReplacedNamespaces(err)))
 }
 
 // incompletePurgeGuidance explains that a retry finds no Radius release and does not purge, and lists the commands
-// that delete the confirmed data.
-func incompletePurgeGuidance(kubeContext string, plan cleanupPlan) string {
+// that delete the confirmed data. It offers to delete a namespace only while it still has the UID the user confirmed,
+// and never one in replaced, which rad kept because it was replaced after the user confirmed it, or one that did not
+// exist when the user confirmed.
+func incompletePurgeGuidance(kubeContext string, plan cleanupPlan, replaced []string) string {
 	kubectl := "kubectl"
 	target := "the cluster that rad uninstalled Radius from, which no named kubeconfig context selected; explicitly select and verify that cluster before running these commands"
 	if !kubernetes.IsUnnamedKubeContext(kubeContext) {
@@ -240,14 +249,31 @@ func incompletePurgeGuidance(kubeContext string, plan cleanupPlan) string {
 	for _, step := range []struct {
 		kind  string
 		names []string
-	}{{"apiservice", plan.APIServices}, {"crd", plan.CRDs}, {"namespace", plan.Namespaces}} {
+	}{{"apiservice", plan.APIServices}, {"crd", plan.CRDs}} {
 		if len(step.names) > 0 {
 			commands = append(commands, fmt.Sprintf("%s delete %s %s --ignore-not-found", kubectl, step.kind, strings.Join(step.names, " ")))
 		}
 	}
-	return fmt.Sprintf("Helm already removed the Radius release, but rad did not finish deleting the confirmed Radius data. "+
-		"Rerunning rad uninstall kubernetes --purge finds no Radius release, so it resumes only the remaining UCP and cert-manager cleanup and does not delete this data. "+
-		"Inspect %s and delete what remains with: %s", target, strings.Join(commands, "; "))
+	for _, ns := range plan.Namespaces {
+		uid, ok := plan.NamespaceUIDs[ns]
+		if !ok || slices.Contains(replaced, ns) {
+			continue
+		}
+		// The UID precondition makes Kubernetes refuse to delete a namespace that replaced the confirmed one.
+		commands = append(commands, fmt.Sprintf(`echo '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"%s"}}' | %s delete --raw /api/v1/namespaces/%s -f -`,
+			uid, kubectl, ns))
+	}
+	guidance := "Helm already removed the Radius release, but rad did not finish deleting the confirmed Radius data. " +
+		"Rerunning rad uninstall kubernetes --purge finds no Radius release, so it resumes only the remaining UCP and cert-manager cleanup and does not delete this data."
+	if len(commands) > 0 {
+		// The commands use POSIX quoting and separators, which cmd.exe and PowerShell do not interpret the same way.
+		guidance += fmt.Sprintf(" Inspect %s and delete what remains by running in a POSIX shell such as bash or zsh: %s", target, strings.Join(commands, "; "))
+	}
+	if len(replaced) > 0 {
+		guidance += fmt.Sprintf(" rad kept namespaces %s because they were replaced after you confirmed them; they are not the confirmed Radius data, so do not delete them as part of this cleanup.",
+			strings.Join(replaced, ", "))
+	}
+	return guidance
 }
 
 // purge deletes the APIServices, CRDs and namespaces of plan, which the user confirmed, after Helm removed Radius.
@@ -263,11 +289,6 @@ func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
 	}
 	for _, ns := range plan.ProtectedNamespaces {
 		r.Output.LogInfo("Skipping deletion of namespace %s because Kubernetes does not allow deletion", ns)
-	}
-	// UninstallRadius released the identity operation Lease, so a concurrent install could have started in the pinned
-	// namespace since then. Recheck just before the deletes, which the namespace UID preconditions cannot detect.
-	if err := r.checkPurgeStillSafe(ctx); err != nil {
-		return err
 	}
 	r.Output.LogInfo("Waiting for resource deletions to finish...")
 

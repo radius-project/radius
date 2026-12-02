@@ -28,6 +28,8 @@ import (
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 )
 
 func (i *Impl) rotationStoreForContext(kubeContext, namespace string) (*rotationStore, error) {
@@ -88,7 +90,7 @@ func BootstrapPendingError(kubeContext string, namespace string) error {
 		identityOperationLeaseName,
 		kubectlCommand(kubeContext, namespace, "get lease "+identityOperationLeaseName+" -o yaml"))
 	retry := "Only retry the identical install with --reinstall"
-	if kubeContext == "" {
+	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		guidance += ". " + unnamedContextWarning
 	} else {
 		retry += " and --kubecontext " + QuoteFlagValue(kubeContext)

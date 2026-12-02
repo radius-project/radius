@@ -26,6 +26,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -34,7 +36,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -197,26 +198,26 @@ func (i *Impl) deleteUCPAPIServerTrust(ctx context.Context, kubeContext, radiusN
 	return i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace)
 }
 
-// keepReferencedUCPSecret reports whether rad must keep Secret secretName because a live workload or Pod references
-// it, as workloadsReferenceSecret decides, and then warns that rad kept it. A running or replacement pod could fail
-// without that Secret, so every path that deletes a Secret rad owns checks it first.
-func (i *Impl) keepReferencedUCPSecret(ctx context.Context, kubeClient kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
-	referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, secretName)
-	if err != nil || !referenced {
+// keepReferencedUCPObject reports whether rad must keep the Secret or ConfigMap, as kind names, because an object
+// still uses it, as objectUserOf decides, and then warns how to delete it once nothing does. A running or replacement
+// pod could fail without it, so every path that deletes an object rad owns checks it first.
+func (i *Impl) keepReferencedUCPObject(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, certificates dynamic.Interface, radiusNamespace, kind, name string) (bool, error) {
+	user, err := objectUserOf(ctx, kubeClient, certificates, radiusNamespace, kind, name)
+	if err != nil || user.kind == "" {
 		return false, err
 	}
-	i.warnReferencedUCPSecret(radiusNamespace, secretName)
+	i.warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name, user)
 	return true, nil
 }
 
-func (i *Impl) warnReferencedUCPSecret(radiusNamespace, secretName string) {
-	i.logInfo("Warning: rad did not delete Secret %s/%s, which a live workload or Pod in %s still references. Run the command again to delete it once nothing references it",
-		radiusNamespace, secretName, radiusNamespace)
+func (i *Impl) warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name string, user objectUser) {
+	i.logInfo("Warning: rad did not delete %s %s/%s, which %s still uses. Once nothing uses it, delete it with %s",
+		kind, radiusNamespace, name, user, kubectlCommand(kubeContext, radiusNamespace, "delete "+strings.ToLower(kind)+" "+name))
 }
 
 // deleteOwnedUCPAPIServerTrust deletes the trust Secret if rad owns it, as ownsUCPAPIServerTrust decides, pinned to
 // the uid and resourceVersion rad read. It keeps a Secret that rad does not own, that a live workload or Pod
-// references, or that changed or was recreated after rad read it, and warns about it.
+// references, as objectUserOf decides, or that changed or was recreated after rad read it, and warns about it.
 func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, radiusNamespace string) error {
 	ctx = withUCPMutationGuard(ctx, i.ucpMutationGuard)
 	secrets := kubeClient.CoreV1().Secrets(radiusNamespace)
@@ -243,7 +244,8 @@ func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext str
 		i.warnForeignUCPAPIServerTrust(kubeContext, radiusNamespace)
 		return nil
 	}
-	keep, err := i.keepReferencedUCPSecret(ctx, kubeClient, radiusNamespace, ucpAPIServerTrustSecretName)
+	// cert-manager never writes a Secret that holds only ca.crt, as rad owns it, so no Certificate is checked.
+	keep, err := i.keepReferencedUCPObject(ctx, kubeContext, kubeClient, nil, radiusNamespace, "Secret", ucpAPIServerTrustSecretName)
 	if err != nil {
 		return err
 	}
@@ -678,127 +680,104 @@ func ucpAPIServerTrustSource(radiusNamespace string) string {
 	return radiusNamespace + "/" + ucpAPIServerTrustSecretName
 }
 
-// workloadsReferenceSecret reports whether a live workload in radiusNamespace references secretName: the pod template
-// of a Deployment, StatefulSet, DaemonSet, CronJob, unfinished Job or ReplicaSet without a controller, or the spec of
-// any nonterminal Pod. ReplicaSets that a controller owns are covered by the template of that controller, so a
-// historical template without live Pods does not keep the Secret. Every Pod is checked, controlled or not, because
-// admission can add references that no owner template contains. A controlled Pod whose controller chain is gone or
-// being deleted is waiting for garbage collection, as the Pods of a Deployment are right after helm uninstall, so it
-// does not keep the Secret. A controller of a kind that rad does not list counts as live. A pod can only use a Secret
-// of its own namespace, and authorization on mounts receiver Secrets into several Radius workloads besides ucp, so
-// rad checks every workload there.
-func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
-	var specs []*corev1.PodSpec
-	live := func(object metav1.Object) bool { return object.GetDeletionTimestamp() == nil }
-	owners := map[types.UID]metav1.Object{}
-	deployments, err := client.AppsV1().Deployments(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list Deployments in %s: %w", radiusNamespace, err)
-	}
-	for i := range deployments.Items {
-		owners[deployments.Items[i].UID] = &deployments.Items[i]
-		if live(&deployments.Items[i]) {
-			specs = append(specs, &deployments.Items[i].Spec.Template.Spec)
+// objectUser is an object that may still use a Secret or ConfigMap.
+type objectUser struct{ kind, name string }
+
+func (u objectUser) String() string { return u.kind + " " + u.name }
+
+// objectUserOf returns an object in namespace that may still use the Secret or ConfigMap, as kind names, called name,
+// or the zero objectUser if none does. A pod can only use a Secret or ConfigMap of its own namespace. rad counts a live
+// Certificate that targets the Secret, when certificates is not nil, and any nonterminal Pod, unfinished Job, or live
+// Deployment, StatefulSet, DaemonSet, CronJob or ReplicaSet whose pod spec references the object, whoever owns them.
+// A Deployment keeps its earlier ReplicaSets scaled to zero, which create no Pods, so a controlled ReplicaSet counts
+// only while it wants replicas. If rad cannot list any of these, it returns the error, so the caller keeps the object.
+func objectUserOf(ctx context.Context, kube kubernetes.Interface, certificates dynamic.Interface, namespace, kind, name string) (objectUser, error) {
+	if kind == "Secret" && certificates != nil {
+		certificate, err := liveCertificateTarget(ctx, certificates, namespace, name)
+		if err != nil {
+			return objectUser{}, err
+		}
+		if certificate != "" {
+			return objectUser{kind: "Certificate", name: certificate}, nil
 		}
 	}
-	statefulSets, err := client.AppsV1().StatefulSets(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list StatefulSets in %s: %w", radiusNamespace, err)
-	}
-	for i := range statefulSets.Items {
-		owners[statefulSets.Items[i].UID] = &statefulSets.Items[i]
-		if live(&statefulSets.Items[i]) {
-			specs = append(specs, &statefulSets.Items[i].Spec.Template.Spec)
+	var user objectUser
+	uses := func(userKind string, object metav1.Object, spec *corev1.PodSpec, active bool) bool {
+		if active && object.GetDeletionTimestamp() == nil && podSpecReferences(spec, kind, name) {
+			user = objectUser{kind: userKind, name: object.GetName()}
 		}
+		return user.kind != ""
 	}
-	daemonSets, err := client.AppsV1().DaemonSets(radiusNamespace).List(ctx, metav1.ListOptions{})
+	listErr := func(kinds string, err error) error {
+		return fmt.Errorf("failed to list %s in %s: %w", kinds, namespace, err)
+	}
+	pods, err := kube.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return false, fmt.Errorf("failed to list DaemonSets in %s: %w", radiusNamespace, err)
-	}
-	for i := range daemonSets.Items {
-		owners[daemonSets.Items[i].UID] = &daemonSets.Items[i]
-		if live(&daemonSets.Items[i]) {
-			specs = append(specs, &daemonSets.Items[i].Spec.Template.Spec)
-		}
-	}
-	replicaSets, err := client.AppsV1().ReplicaSets(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list ReplicaSets in %s: %w", radiusNamespace, err)
-	}
-	for i := range replicaSets.Items {
-		owners[replicaSets.Items[i].UID] = &replicaSets.Items[i]
-		if live(&replicaSets.Items[i]) && metav1.GetControllerOf(&replicaSets.Items[i]) == nil {
-			specs = append(specs, &replicaSets.Items[i].Spec.Template.Spec)
-		}
-	}
-	cronJobs, err := client.BatchV1().CronJobs(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list CronJobs in %s: %w", radiusNamespace, err)
-	}
-	for i := range cronJobs.Items {
-		owners[cronJobs.Items[i].UID] = &cronJobs.Items[i]
-		if live(&cronJobs.Items[i]) {
-			specs = append(specs, &cronJobs.Items[i].Spec.JobTemplate.Spec.Template.Spec)
-		}
-	}
-	jobs, err := client.BatchV1().Jobs(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list Jobs in %s: %w", radiusNamespace, err)
-	}
-	for i := range jobs.Items {
-		owners[jobs.Items[i].UID] = &jobs.Items[i]
-		if live(&jobs.Items[i]) && !jobFinished(&jobs.Items[i]) {
-			specs = append(specs, &jobs.Items[i].Spec.Template.Spec)
-		}
-	}
-	pods, err := client.CoreV1().Pods(radiusNamespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return false, fmt.Errorf("failed to list Pods in %s: %w", radiusNamespace, err)
+		return objectUser{}, listErr("Pods", err)
 	}
 	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if live(pod) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && controllerChainLive(pod, owners) {
-			specs = append(specs, &pod.Spec)
+		phase := pods.Items[i].Status.Phase
+		if uses("Pod", &pods.Items[i], &pods.Items[i].Spec, phase != corev1.PodSucceeded && phase != corev1.PodFailed) {
+			return user, nil
 		}
 	}
-	for _, spec := range specs {
-		if podSpecReferencesSecret(spec, secretName) {
-			return true, nil
+	replicaSets, err := kube.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("ReplicaSets", err)
+	}
+	for i := range replicaSets.Items {
+		replicaSet := &replicaSets.Items[i]
+		active := metav1.GetControllerOf(replicaSet) == nil || replicaSet.Spec.Replicas == nil || *replicaSet.Spec.Replicas > 0
+		if uses("ReplicaSet", replicaSet, &replicaSet.Spec.Template.Spec, active) {
+			return user, nil
 		}
 	}
-	return false, nil
-}
-
-// listedControllerKinds are the controller kinds that workloadsReferenceSecret lists.
-var listedControllerKinds = map[schema.GroupKind]bool{
-	{Group: appsv1.GroupName, Kind: "Deployment"}:  true,
-	{Group: appsv1.GroupName, Kind: "StatefulSet"}: true,
-	{Group: appsv1.GroupName, Kind: "DaemonSet"}:   true,
-	{Group: appsv1.GroupName, Kind: "ReplicaSet"}:  true,
-	{Group: batchv1.GroupName, Kind: "Job"}:        true,
-	{Group: batchv1.GroupName, Kind: "CronJob"}:    true,
-}
-
-// controllerChainLive reports whether every controller above object exists in owners and is not being deleted. A
-// controller of a kind outside listedControllerKinds counts as live, because rad cannot tell whether it exists.
-func controllerChainLive(object metav1.Object, owners map[types.UID]metav1.Object) bool {
-	for range len(owners) + 1 {
-		ref := metav1.GetControllerOf(object)
-		if ref == nil {
-			return true
-		}
-		gv, err := schema.ParseGroupVersion(ref.APIVersion)
-		if err != nil || !listedControllerKinds[gv.WithKind(ref.Kind).GroupKind()] {
-			return true
-		}
-		owner, ok := owners[ref.UID]
-		if !ok || owner.GetDeletionTimestamp() != nil {
-			return false
-		}
-		object = owner
+	jobs, err := kube.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("Jobs", err)
 	}
-	// An ownership cycle cannot be garbage collected, so treat it as live.
-	return true
+	for i := range jobs.Items {
+		if uses("Job", &jobs.Items[i], &jobs.Items[i].Spec.Template.Spec, !jobFinished(&jobs.Items[i])) {
+			return user, nil
+		}
+	}
+	deployments, err := kube.AppsV1().Deployments(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("Deployments", err)
+	}
+	for i := range deployments.Items {
+		if uses("Deployment", &deployments.Items[i], &deployments.Items[i].Spec.Template.Spec, true) {
+			return user, nil
+		}
+	}
+	statefulSets, err := kube.AppsV1().StatefulSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("StatefulSets", err)
+	}
+	for i := range statefulSets.Items {
+		if uses("StatefulSet", &statefulSets.Items[i], &statefulSets.Items[i].Spec.Template.Spec, true) {
+			return user, nil
+		}
+	}
+	daemonSets, err := kube.AppsV1().DaemonSets(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("DaemonSets", err)
+	}
+	for i := range daemonSets.Items {
+		if uses("DaemonSet", &daemonSets.Items[i], &daemonSets.Items[i].Spec.Template.Spec, true) {
+			return user, nil
+		}
+	}
+	cronJobs, err := kube.BatchV1().CronJobs(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return objectUser{}, listErr("CronJobs", err)
+	}
+	for i := range cronJobs.Items {
+		if uses("CronJob", &cronJobs.Items[i], &cronJobs.Items[i].Spec.JobTemplate.Spec.Template.Spec, true) {
+			return user, nil
+		}
+	}
+	return objectUser{}, nil
 }
 
 // jobFinished reports whether job completed or failed, so it creates no more pods.
@@ -811,49 +790,93 @@ func jobFinished(job *batchv1.Job) bool {
 	return false
 }
 
-func podSpecReferencesSecret(spec *corev1.PodSpec, secretName string) bool {
-	for _, pull := range spec.ImagePullSecrets {
-		if pull.Name == secretName {
-			return true
-		}
+// podSpecReferences reports whether spec references the Secret or ConfigMap, as kind names, called name: in a volume,
+// an image pull Secret, or the environment of an init, regular or ephemeral container.
+func podSpecReferences(spec *corev1.PodSpec, kind, name string) bool {
+	secret := kind == "Secret"
+	if secret && slices.ContainsFunc(spec.ImagePullSecrets, func(ref corev1.LocalObjectReference) bool { return ref.Name == name }) {
+		return true
 	}
 	for _, volume := range spec.Volumes {
-		if volume.Secret != nil && volume.Secret.SecretName == secretName {
+		if slices.Contains(volumeReferences(volume.VolumeSource, kind), name) {
 			return true
 		}
-		if volume.Projected == nil {
-			continue
-		}
-		for _, source := range volume.Projected.Sources {
-			if source.Secret != nil && source.Secret.Name == secretName {
-				return true
-			}
-		}
 	}
-	references := func(envs []corev1.EnvVar, envFroms []corev1.EnvFromSource) bool {
+	envReferences := func(envs []corev1.EnvVar, envFroms []corev1.EnvFromSource) bool {
 		for _, env := range envs {
-			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == secretName {
+			if from := env.ValueFrom; from != nil && (secret && from.SecretKeyRef != nil && from.SecretKeyRef.Name == name ||
+				!secret && from.ConfigMapKeyRef != nil && from.ConfigMapKeyRef.Name == name) {
 				return true
 			}
 		}
-		for _, envFrom := range envFroms {
-			if envFrom.SecretRef != nil && envFrom.SecretRef.Name == secretName {
+		for _, from := range envFroms {
+			if secret && from.SecretRef != nil && from.SecretRef.Name == name || !secret && from.ConfigMapRef != nil && from.ConfigMapRef.Name == name {
 				return true
 			}
 		}
 		return false
 	}
-	for _, container := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
-		if references(container.Env, container.EnvFrom) {
+	for _, container := range slices.Concat(spec.InitContainers, spec.Containers) {
+		if envReferences(container.Env, container.EnvFrom) {
 			return true
 		}
 	}
 	for _, container := range spec.EphemeralContainers {
-		if references(container.Env, container.EnvFrom) {
+		if envReferences(container.Env, container.EnvFrom) {
 			return true
 		}
 	}
 	return false
+}
+
+// volumeReferences returns the Secrets or ConfigMaps, as kind names, that source names, including the credentials that
+// kubelet passes to a volume plugin, as Kubernetes' own Pod Secret traversal does.
+func volumeReferences(source corev1.VolumeSource, kind string) []string {
+	var names []string
+	ref := func(ref *corev1.LocalObjectReference) {
+		if ref != nil {
+			names = append(names, ref.Name)
+		}
+	}
+	if source.Projected != nil {
+		for _, projection := range source.Projected.Sources {
+			if kind == "Secret" && projection.Secret != nil {
+				names = append(names, projection.Secret.Name)
+			}
+			if kind == "ConfigMap" && projection.ConfigMap != nil {
+				names = append(names, projection.ConfigMap.Name)
+			}
+		}
+	}
+	if kind == "ConfigMap" {
+		if source.ConfigMap != nil {
+			names = append(names, source.ConfigMap.Name)
+		}
+		return names
+	}
+	switch {
+	case source.Secret != nil:
+		names = append(names, source.Secret.SecretName)
+	case source.CSI != nil:
+		ref(source.CSI.NodePublishSecretRef)
+	case source.AzureFile != nil:
+		names = append(names, source.AzureFile.SecretName)
+	case source.CephFS != nil:
+		ref(source.CephFS.SecretRef)
+	case source.Cinder != nil:
+		ref(source.Cinder.SecretRef)
+	case source.FlexVolume != nil:
+		ref(source.FlexVolume.SecretRef)
+	case source.ISCSI != nil:
+		ref(source.ISCSI.SecretRef)
+	case source.RBD != nil:
+		ref(source.RBD.SecretRef)
+	case source.ScaleIO != nil:
+		ref(source.ScaleIO.SecretRef)
+	case source.StorageOS != nil:
+		ref(source.StorageOS.SecretRef)
+	}
+	return names
 }
 
 func ucpRolledOut(deployment *appsv1.Deployment) bool {

@@ -485,7 +485,7 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 			if projected {
 				require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName), "UCP still projects Secret %s", ucpAPIServerTLSSecretName)
 				require.Len(t, warnings, 1, "rad must warn once that it kept the Secret UCP references")
-				require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which a live workload or Pod")
+				require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which Deployment ucp still uses. Once nothing uses it, delete it with kubectl --context \"test-context\" -n radius-system delete secret ")
 			} else {
 				require.Nil(t, c.secret(t, ucpAPIServerTLSSecretName), "nothing uses Secret %s", ucpAPIServerTLSSecretName)
 			}
@@ -522,7 +522,7 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, trusted, "a later upgrade must not trust the CAs of a retired trust Secret")
 		require.Len(t, warnings, 1)
-		require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTrustSecretName+", which a live workload or Pod")
+		require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTrustSecretName+", which Deployment ucp still uses. Once nothing uses it, delete it with kubectl --context \"test-context\" -n radius-system delete secret ")
 	})
 
 	// A rollback to a chart before radius-apiserver-ca with authorization on renders the Radius release's Certificate
@@ -568,7 +568,8 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 			kind := strings.Fields(strings.SplitN(declaration, "kind: ", 2)[1])[0]
 			t.Run(kind+" declared in namespace "+tt.namespace, func(t *testing.T) {
 				c := newOffAfterOnCluster(t)
-				require.NoError(t, c.impl(nil).ReconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, declared))
+				// The exported wrapper only adds the post-Helm operation scope guard; declarations are matched here.
+				require.NoError(t, c.impl(nil).reconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, declared))
 				c.requireOffAPIService(t)
 				if tt.keep {
 					require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName))
@@ -599,7 +600,7 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 		secret      string
 		certificate string
 		wantWarning string
-		// referenced makes the live UCP pod template reference the Secret.
+		// referenced makes the live UCP Deployment reference the Secret.
 		referenced bool
 	}{
 		{
@@ -609,24 +610,24 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 			resource:    certManagerIssuersResource.Resource,
 			secret:      ucpAPIServerCASecretName,
 			certificate: ucpAPIServerCASecretName,
-			wantWarning: "cannot read the Issuers in radius-system whose spec.ca.secretName could name it. Check Issuer and Certificate references before retrying",
+			wantWarning: "cannot read the Issuers in radius-system or the ClusterIssuers whose spec.ca.secretName could name it. Check Issuer, Certificate and workload references before retrying",
 		},
 		{
 			name:        "Certificate",
 			resource:    certManagerCertificatesResource.Resource,
 			secret:      ucpAPIServerTLSSecretName,
 			certificate: ucpAPIServerCertificateName,
-			wantWarning: "cannot read Certificate radius-system/ucp-cert. Check Issuer and Certificate references before retrying",
+			wantWarning: "cannot read Certificate radius-system/ucp-cert. Check Issuer, Certificate and workload references before retrying",
 		},
 		{
 			// A replacement UCP pod could not start without a Secret its pod template references, so the warning must
-			// not tell the user to delete it.
+			// say to delete it only once nothing uses it.
 			name:        "Issuer, Secret referenced",
 			resource:    certManagerIssuersResource.Resource,
 			secret:      ucpAPIServerCASecretName,
 			certificate: ucpAPIServerCASecretName,
 			referenced:  true,
-			wantWarning: "which the pod template of Deployment radius-system/ucp still references",
+			wantWarning: "radius-system/radius-apiserver-ca, which Deployment ucp still uses",
 		},
 	}
 	for _, tt := range tests {
@@ -657,7 +658,8 @@ func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
 			require.Contains(t, logs[0], "Warning: rad did not delete Secret radius-system/"+tt.secret)
 			require.Contains(t, logs[0], tt.wantWarning)
 			if tt.referenced {
-				require.NotContains(t, logs[0], "delete secret")
+				// The delete command applies only once nothing uses the Secret.
+				require.Contains(t, logs[0], "Once nothing uses it, delete it")
 			}
 		})
 	}

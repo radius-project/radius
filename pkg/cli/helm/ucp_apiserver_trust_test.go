@@ -591,101 +591,106 @@ func Test_deleteUCPAPIServerTrust_KeepsSecretMountedByAdmittedPod(t *testing.T) 
 	require.True(t, apierrors.IsNotFound(err), "got %v", err)
 }
 
-// Radius workloads other than ucp mount receiver Secrets that rad cleans up, so rad keeps a Secret that any live
-// Deployment, StatefulSet or DaemonSet in the namespace references.
-func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
-	const secretName = "applications-rp-spiffe"
-	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "svid", VolumeSource: corev1.VolumeSource{
-		Secret: &corev1.SecretVolumeSource{SecretName: secretName},
-	}}}}}
+// rad keeps a Secret or ConfigMap that any live Pod, workload template or Certificate in the namespace references,
+// whoever owns them, and keeps it when it cannot list them.
+func Test_objectUserOf(t *testing.T) {
+	const secretName, configMapName = "applications-rp-spiffe", "radius-ca-bundle"
 	meta := func(name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Name: name, Namespace: RadiusSystemNamespace}
 	}
 	deleting := meta("applications-rp")
 	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	// A controller's own template covers the ReplicaSets that it owns, but not references admission added to its Pods.
-	controlled := func(name string) metav1.ObjectMeta {
-		m := meta(name)
-		m.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "ucp", UID: "ucp-uid", Controller: new(true)}}
-		return m
+	controlled := meta("applications-rp-1")
+	controlled.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "gone", UID: "gone-uid", Controller: new(true)}}
+	volume := func(source corev1.VolumeSource) corev1.PodSpec {
+		return corev1.PodSpec{Volumes: []corev1.Volume{{Name: "v", VolumeSource: source}}}
+	}
+	secretVolume := volume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secretName}})
+	ref := corev1.LocalObjectReference{Name: secretName}
+	configMapRef := corev1.LocalObjectReference{Name: configMapName}
+	container := func(c corev1.Container) corev1.PodSpec { return corev1.PodSpec{Containers: []corev1.Container{c}} }
+	pod := func(spec corev1.PodSpec) *corev1.Pod { return &corev1.Pod{ObjectMeta: meta("debug"), Spec: spec} }
+	certificate := func(namespace, target string) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
+			"metadata": map[string]any{"name": "spiffe", "namespace": namespace},
+			"spec":     map[string]any{"secretName": target},
+		}}
 	}
 	tests := []struct {
-		name       string
-		workload   runtime.Object
-		referenced bool
+		name         string
+		kind         string
+		objects      []runtime.Object
+		certificates []runtime.Object
+		failList     string
+		want         string
+		wantErr      string
 	}{
-		{name: "Deployment", workload: &appsv1.Deployment{ObjectMeta: meta("applications-rp"), Spec: appsv1.DeploymentSpec{Template: template}}, referenced: true},
-		{name: "StatefulSet", workload: &appsv1.StatefulSet{ObjectMeta: meta("applications-rp"), Spec: appsv1.StatefulSetSpec{Template: template}}, referenced: true},
-		{name: "DaemonSet", workload: &appsv1.DaemonSet{ObjectMeta: meta("applications-rp"), Spec: appsv1.DaemonSetSpec{Template: template}}, referenced: true},
-		{name: "deleting Deployment", workload: &appsv1.Deployment{ObjectMeta: deleting, Spec: appsv1.DeploymentSpec{Template: template}}},
-		{name: "other namespace", workload: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "applications-rp", Namespace: "other"}, Spec: appsv1.DeploymentSpec{Template: template}}},
-		{name: "CronJob", workload: &batchv1.CronJob{ObjectMeta: meta("backup"), Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template}}}}, referenced: true},
-		{name: "running Job", workload: &batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: template}}, referenced: true},
-		{name: "completed Job", workload: &batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: template},
-			Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}},
-		{name: "standalone ReplicaSet", workload: &appsv1.ReplicaSet{ObjectMeta: meta("debug"), Spec: appsv1.ReplicaSetSpec{Template: template}}, referenced: true},
-		{name: "controlled ReplicaSet", workload: &appsv1.ReplicaSet{ObjectMeta: controlled("applications-rp-1"), Spec: appsv1.ReplicaSetSpec{Template: template}}},
-		{name: "bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec}, referenced: true},
-		{name: "succeeded bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}},
-		{name: "controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec}, referenced: true},
-		{name: "failed controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodFailed}}},
-		{name: "ephemeral container", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: corev1.PodSpec{
-			EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug",
-				EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: secretName}}}}}}},
-		}}, referenced: true},
+		{name: "unreferenced", objects: []runtime.Object{pod(volume(corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "other"}}))}},
+		{name: "Deployment Secret volume", objects: []runtime.Object{&appsv1.Deployment{ObjectMeta: meta("applications-rp"), Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}, want: "Deployment applications-rp"},
+		{name: "deleting Deployment", objects: []runtime.Object{&appsv1.Deployment{ObjectMeta: deleting, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}},
+		{name: "other namespace", objects: []runtime.Object{&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "applications-rp", Namespace: "other"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}},
+		{name: "StatefulSet projected Secret", objects: []runtime.Object{&appsv1.StatefulSet{ObjectMeta: meta("db"), Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: volume(corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{Secret: &corev1.SecretProjection{LocalObjectReference: ref}}}},
+		})}}}}, want: "StatefulSet db"},
+		{name: "DaemonSet init container secretKeyRef", objects: []runtime.Object{&appsv1.DaemonSet{ObjectMeta: meta("agent"), Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "init", Env: []corev1.EnvVar{{Name: "K", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: ref, Key: "k"}}}}}},
+		}}}}}, want: "DaemonSet agent"},
+		{name: "CronJob image pull Secret", objects: []runtime.Object{&batchv1.CronJob{ObjectMeta: meta("backup"), Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{ref}}},
+		}}}}}, want: "CronJob backup"},
+		{name: "running Job", objects: []runtime.Object{&batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}, want: "Job migrate"},
+		{name: "completed Job", objects: []runtime.Object{&batchv1.Job{ObjectMeta: meta("migrate"), Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}},
+			Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}}},
+		{name: "standalone ReplicaSet", objects: []runtime.Object{&appsv1.ReplicaSet{ObjectMeta: meta("debug"), Spec: appsv1.ReplicaSetSpec{Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}, want: "ReplicaSet debug"},
+		{name: "active controlled ReplicaSet", objects: []runtime.Object{&appsv1.ReplicaSet{ObjectMeta: controlled, Spec: appsv1.ReplicaSetSpec{Replicas: new(int32(1)), Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}, want: "ReplicaSet applications-rp-1"},
+		{name: "historical controlled ReplicaSet", objects: []runtime.Object{&appsv1.ReplicaSet{ObjectMeta: controlled, Spec: appsv1.ReplicaSetSpec{Replicas: new(int32(0)), Template: corev1.PodTemplateSpec{Spec: secretVolume}}}}},
+		{name: "Pod whose owner is gone", objects: []runtime.Object{&corev1.Pod{ObjectMeta: controlled, Spec: secretVolume}}, want: "Pod applications-rp-1"},
+		{name: "succeeded Pod", objects: []runtime.Object{&corev1.Pod{ObjectMeta: meta("debug"), Spec: secretVolume, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}}},
+		{name: "Pod CSI volume", objects: []runtime.Object{pod(volume(corev1.VolumeSource{CSI: &corev1.CSIVolumeSource{Driver: "secrets-store.csi.k8s.io", NodePublishSecretRef: &ref}}))}, want: "Pod debug"},
+		{name: "Pod container envFrom Secret", objects: []runtime.Object{pod(container(corev1.Container{Name: "c", EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}}}))}, want: "Pod debug"},
+		{name: "Pod ephemeral container envFrom Secret", objects: []runtime.Object{pod(corev1.PodSpec{EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{
+			Name: "debug", EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: ref}}},
+		}}}})}, want: "Pod debug"},
+		{name: "live Certificate target", certificates: []runtime.Object{certificate(RadiusSystemNamespace, secretName)}, want: "Certificate spiffe"},
+		{name: "Certificate in other namespace", certificates: []runtime.Object{certificate("other", secretName)}},
+		{name: "ConfigMap volume", kind: "ConfigMap", objects: []runtime.Object{pod(volume(corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: configMapRef}}))}, want: "Pod debug"},
+		{name: "ConfigMap projected", kind: "ConfigMap", objects: []runtime.Object{pod(volume(corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: configMapRef}}}},
+		}))}, want: "Pod debug"},
+		{name: "ConfigMap configMapKeyRef", kind: "ConfigMap", objects: []runtime.Object{pod(container(corev1.Container{Name: "c", Env: []corev1.EnvVar{{Name: "K", ValueFrom: &corev1.EnvVarSource{
+			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: configMapRef, Key: "k"},
+		}}}}))}, want: "Pod debug"},
+		{name: "ConfigMap envFrom", kind: "ConfigMap", objects: []runtime.Object{pod(container(corev1.Container{Name: "c", EnvFrom: []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: configMapRef}}}}))}, want: "Pod debug"},
+		{name: "ConfigMap ignores Certificates", kind: "ConfigMap", certificates: []runtime.Object{certificate(RadiusSystemNamespace, configMapName)}},
+		{name: "Pod list fails", failList: "pods", wantErr: "failed to list Pods"},
+		{name: "CronJob list fails", failList: "cronjobs", wantErr: "failed to list CronJobs"},
+		{name: "Certificate list fails", failList: "certificates", wantErr: "cannot check Certificate targets"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), tt.workload)
-			referenced, err := workloadsReferenceSecret(t.Context(), kubeClient, RadiusSystemNamespace, secretName)
+			kind, name := "Secret", secretName
+			if tt.kind == "ConfigMap" {
+				kind, name = tt.kind, configMapName
+			}
+			kubeClient := kubefake.NewSimpleClientset(tt.objects...)
+			certificates := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+				certManagerCertificatesResource: "CertificateList",
+			}, tt.certificates...)
+			fail := func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("boom") }
+			kubeClient.PrependReactor("list", tt.failList, fail)
+			certificates.PrependReactor("list", tt.failList, fail)
+			user, err := objectUserOf(t.Context(), kubeClient, certificates, RadiusSystemNamespace, kind, name)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
 			require.NoError(t, err)
-			require.Equal(t, tt.referenced, referenced)
-		})
-	}
-}
-
-// Right after helm uninstall the Pods of a deleted Deployment can exist without a deletionTimestamp until the garbage
-// collector reaches them, so a Pod whose controller chain is gone or being deleted does not keep the Secret.
-func Test_workloadsReferenceSecret_IgnoresPodsAwaitingGarbageCollection(t *testing.T) {
-	const secretName = "ucp-spiffe"
-	controller := func(kind, name string, uid types.UID) []metav1.OwnerReference {
-		apiVersion := "apps/v1"
-		if kind == "Job" || kind == "CronJob" {
-			apiVersion = "batch/v1"
-		}
-		return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, UID: uid, Controller: new(true)}}
-	}
-	pod := func(owners []metav1.OwnerReference) *corev1.Pod {
-		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "ucp-1-abcde", Namespace: RadiusSystemNamespace, OwnerReferences: owners},
-			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "svid", VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{SecretName: secretName},
-			}}}},
-		}
-	}
-	replicaSet := func(deploymentUID types.UID) *appsv1.ReplicaSet {
-		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "ucp-1", Namespace: RadiusSystemNamespace, UID: "rs-uid",
-			OwnerReferences: controller("Deployment", "ucp", deploymentUID)}}
-	}
-	deletingDeployment := ucpDeployment(true)
-	deletingDeployment.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	tests := []struct {
-		name       string
-		objects    []runtime.Object
-		referenced bool
-	}{
-		{name: "live chain", objects: []runtime.Object{ucpDeployment(true), replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}, referenced: true},
-		{name: "missing ReplicaSet", objects: []runtime.Object{pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
-		{name: "missing Deployment", objects: []runtime.Object{replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
-		{name: "deleting Deployment", objects: []runtime.Object{deletingDeployment, replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
-		{name: "missing Job", objects: []runtime.Object{pod(controller("Job", "migrate", "job-uid"))}},
-		{name: "unlisted controller kind", objects: []runtime.Object{pod([]metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Widget", Name: "w", UID: "w-uid", Controller: new(true)}})}, referenced: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			referenced, err := workloadsReferenceSecret(t.Context(), kubefake.NewSimpleClientset(tt.objects...), RadiusSystemNamespace, secretName)
-			require.NoError(t, err)
-			require.Equal(t, tt.referenced, referenced)
+			if tt.want == "" {
+				require.Zero(t, user)
+			} else {
+				require.Equal(t, tt.want, user.String())
+			}
 		})
 	}
 }

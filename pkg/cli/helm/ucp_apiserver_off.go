@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -87,17 +88,17 @@ type ucpOffSecretState int
 const (
 	// ucpOffSecretKeep: the Secret does not exist, or its Certificate still writes it, so authorization on uses it.
 	ucpOffSecretKeep ucpOffSecretState = iota
-	// A staged Certificate can be retired with its Secret, but not while an Issuer still uses the key.
+	// A staged Certificate can be retired with its Secret, but not while an Issuer or ClusterIssuer still uses the key.
 	ucpOffSecretIssuerReferenced
 	// ucpOffSecretForeign: the Secret exists, but neither cert-manager for the expected Certificate nor rad wrote it.
 	ucpOffSecretForeign
 	// ucpOffSecretLeftover: rad or cert-manager wrote the Secret for authorization on, and nothing uses it now.
 	ucpOffSecretLeftover
 	// ucpOffSecretUnchecked: cert-manager issued the Secret for the release, but rad may not read the cert-manager
-	// Issuer or Certificate that would show whether authorization on still uses it, so it keeps it.
+	// Issuers or Certificates, or the workloads, that would show whether anything still uses it, so it keeps it.
 	ucpOffSecretUnchecked
-	// ucpOffSecretReferenced: the Secret would be a leftover, but a live workload pod template references it, so rad
-	// keeps it and warns.
+	// ucpOffSecretReferenced: the Secret would be a leftover, but a live workload or Pod references it, so rad keeps
+	// it and warns.
 	ucpOffSecretReferenced
 	// ucpOffSecretUnmarked: the Secret would be a leftover, but cert-manager's certificate-name annotation names only
 	// its producer, and neither this release's markers nor its Helm metadata show that the release owns it. rad keeps it
@@ -110,8 +111,10 @@ type ucpOffLeftoverFound struct {
 	ucpOffLeftoverSecret
 	state  ucpOffSecretState
 	object *corev1.Secret
-	// unreadable names the cert-manager objects rad may not read when state is ucpOffSecretUnchecked.
+	// unreadable names the objects rad may not read when state is ucpOffSecretUnchecked.
 	unreadable string
+	// user is what keeps a ucpOffSecretReferenced Secret.
+	user objectUser
 }
 
 // reconcileUCPOffAPIServerTrust makes the Kubernetes API server trust UCP only through the CA of Secret ucp-cert once
@@ -214,9 +217,9 @@ func (i *Impl) deleteUCPOffLeftovers(ctx context.Context, kubeContext string, ku
 		}
 		if incompleteErr && f.confirmed && f.state == ucpOffSecretIssuerReferenced {
 			// The confirmed list held this CA Secret because it deleted the Issuer that signed from it first. An Issuer
-			// created since signs from it again.
-			return fmt.Errorf("an Issuer in %s signs from Secret %s/%s again, so rad stopped before deleting the remaining objects. Run the command again to review them",
-				radiusNamespace, radiusNamespace, f.secret)
+			// or ClusterIssuer created since signs from it again.
+			return fmt.Errorf("an Issuer or ClusterIssuer signs from Secret %s/%s again, so rad stopped before deleting the remaining objects. Run the command again to review them",
+				radiusNamespace, f.secret)
 		}
 		if f.state != ucpOffSecretLeftover {
 			if !incompleteErr && f.state == ucpOffSecretReferenced && f.certificate == "" {
@@ -285,17 +288,17 @@ func hasUCPOffLeftover(found []ucpOffLeftoverFound) bool {
 }
 
 // warnForeignUCPOffSecrets warns about each Secret of found that rad does not delete because it does not own it, or
-// because it cannot read the Issuer or Certificate that would show whether authorization on still uses it, or because the live UCP
-// pod template references it.
+// because it cannot read the Issuers, Certificates or workloads that would show whether anything still uses it, or
+// because a live workload or Certificate references it.
 func (i *Impl) warnForeignUCPOffSecrets(kubeContext, radiusNamespace string, found []ucpOffLeftoverFound) {
 	for _, f := range found {
 		if f.state == ucpOffSecretUnchecked {
-			i.logInfo("Warning: rad did not delete Secret %s/%s because it cannot read %s. Check Issuer and Certificate references before retrying",
+			i.logInfo("Warning: rad did not delete Secret %s/%s because it cannot read %s. Check Issuer, Certificate and workload references before retrying",
 				radiusNamespace, f.secret, f.unreadable)
 			continue
 		}
 		if f.state == ucpOffSecretReferenced {
-			i.warnReferencedUCPSecret(radiusNamespace, f.secret)
+			i.warnReferencedUCPObject(kubeContext, radiusNamespace, "Secret", f.secret, f.user)
 			continue
 		}
 		if f.state == ucpOffSecretUnmarked {
@@ -360,7 +363,7 @@ func ucpOffLeftovers(ctx context.Context, kubeClient kubernetes.Interface, dynam
 	return found, nil
 }
 
-// ucpOffLeftover reads the Secret of leftover and returns its state. A private Secret is a leftover when no Certificate
+// ucpOffLeftover reads the Secret of leftover and returns its state. A Secret is a leftover when no live Certificate
 // targets it and rad owns it: cert-manager issued it for the recorded Certificate with this release's markers, or the
 // operator confirmed that exact Secret, or, for radius-apiserver-trust, it holds
 // only ca.crt and the allow-direct-injection annotation, which is what rad and the chart README's plain-Helm steps
@@ -386,23 +389,26 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 		return found, nil
 	}
 	if !ownsUCPOffSecret(secret, leftover) {
-		// rad keeps a Secret it does not own either way, and warns only when no live workload pod template uses it.
-		referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
-		if err == nil && !referenced {
+		// rad keeps a Secret it does not own either way, and warns only when no workload uses it.
+		user, err := objectUserOf(ctx, kubeClient, nil, radiusNamespace, "Secret", leftover.secret)
+		if err == nil && user.kind == "" {
 			found.state = ucpOffSecretForeign
 		}
 		return found, err
 	}
 	// unchecked keeps a Secret whose cert-manager objects rad may not read. The warning for it names what rad could
-	// not read, so a Secret that a live workload references is ucpOffSecretReferenced instead.
+	// not read, so a Secret that the live UCP pod template references is ucpOffSecretReferenced instead.
 	unchecked := func(unreadable string) (ucpOffLeftoverFound, error) {
-		referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
-		if err != nil {
+		user, err := objectUserOf(ctx, kubeClient, nil, radiusNamespace, "Secret", leftover.secret)
+		if apierrors.IsForbidden(err) {
+			unreadable += fmt.Sprintf(" or the workloads in %s that could use it", radiusNamespace)
+		} else if err != nil {
 			return found, err
 		}
 		found.state = ucpOffSecretUnchecked
-		if referenced {
+		if user.kind != "" {
 			found.state = ucpOffSecretReferenced
+			found.user = user
 		}
 		found.unreadable = unreadable
 		return found, nil
@@ -412,14 +418,14 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 		if issuerDeleted {
 			except = radiusAPIServerIssuerName
 		}
-		signs, err := liveIssuerSignsFromExcept(ctx, dynamicClient, radiusNamespace, leftover.secret, except)
+		signer, err := liveIssuerSignsFromExcept(ctx, dynamicClient, radiusNamespace, leftover.secret, except)
 		if keepUnreadable && apierrors.IsForbidden(err) {
-			return unchecked(fmt.Sprintf("the Issuers in %s whose spec.ca.secretName could name it", radiusNamespace))
+			return unchecked(fmt.Sprintf("the Issuers in %s or the ClusterIssuers whose spec.ca.secretName could name it", radiusNamespace))
 		}
-		if signs {
+		if signer != "" {
 			found.state = ucpOffSecretIssuerReferenced
 		}
-		if err != nil || signs {
+		if err != nil || signer != "" {
 			return found, err
 		}
 	}
@@ -443,22 +449,22 @@ func ucpOffLeftoverAfter(ctx context.Context, kubeClient kubernetes.Interface, d
 				return found, nil
 			}
 		}
-		targeted, err := liveCertificateTargets(ctx, dynamicClient, radiusNamespace, leftover.secret)
-		if keepUnreadable && apierrors.IsForbidden(err) {
-			return unchecked(fmt.Sprintf("the Certificates in %s that could target it", radiusNamespace))
-		}
-		if err != nil || targeted {
-			return found, err
-		}
 	}
-	// A Secret that a live workload pod template still references, in a volume, a container environment or as an image
-	// pull Secret, stays: a replacement pod could not start without it.
-	referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, leftover.secret)
-	if err != nil {
+	// A live Certificate that targets the Secret, including radius-apiserver-trust, which no Certificate originally
+	// issues, may still use it, and need not have changed it yet. A replacement pod could not start without a Secret
+	// that a live workload still references.
+	user, err := objectUserOf(ctx, kubeClient, dynamicClient, radiusNamespace, "Secret", leftover.secret)
+	if keepUnreadable && apierrors.IsForbidden(err) {
+		found.state = ucpOffSecretUnchecked
+		found.unreadable = fmt.Sprintf("the Certificates and workloads in %s that could use it", radiusNamespace)
+		return found, nil
+	}
+	if err != nil || user.kind == "Certificate" {
 		return found, err
 	}
+	found.user = user
 	switch {
-	case referenced:
+	case user.kind != "":
 		found.state = ucpOffSecretReferenced
 	case leftover.certificate != "" && !leftover.confirmed && !markedForRelease(secret, radiusNamespace):
 		found.state = ucpOffSecretUnmarked
@@ -479,55 +485,67 @@ func isRadiusCASecret(name string) bool {
 	return name == ucpAPIServerCASecretName || name == "radius-ca"
 }
 
-func liveIssuerSignsFrom(ctx context.Context, dynamicClient dynamic.Interface, namespace, secretName string) (bool, error) {
+// liveIssuerSignsFrom returns the kind, Issuer or ClusterIssuer, of a live issuer whose CA is secretName in namespace,
+// or "" if none is. cert-manager resolves a ClusterIssuer's CA Secret in its cluster resource namespace, a controller
+// flag rad cannot read reliably, so any live ClusterIssuer naming secretName counts.
+func liveIssuerSignsFrom(ctx context.Context, dynamicClient dynamic.Interface, namespace, secretName string) (string, error) {
 	return liveIssuerSignsFromExcept(ctx, dynamicClient, namespace, secretName, "")
 }
 
-// liveIssuerSignsFromExcept is liveIssuerSignsFrom, except that it ignores Issuer except, for a caller that deletes
-// that Issuer before the Secret.
-func liveIssuerSignsFromExcept(ctx context.Context, dynamicClient dynamic.Interface, namespace, secretName, except string) (bool, error) {
-	issuers, err := dynamicClient.Resource(certManagerIssuersResource).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("failed to list Issuers in %s: %w", namespace, err)
-	}
-	for _, issuer := range issuers.Items {
-		if issuer.GetDeletionTimestamp() != nil || (except != "" && issuer.GetName() == except) {
+// liveIssuerSignsFromExcept is liveIssuerSignsFrom, except that it ignores Issuer except in namespace, for a caller
+// that deletes that Issuer before the Secret.
+func liveIssuerSignsFromExcept(ctx context.Context, dynamicClient dynamic.Interface, namespace, secretName, except string) (string, error) {
+	for _, issuers := range []struct {
+		kind, namespace, scope, except string
+		resource                       schema.GroupVersionResource
+	}{
+		{kind: "Issuer", namespace: namespace, scope: " in " + namespace, except: except, resource: certManagerIssuersResource},
+		{kind: "ClusterIssuer", resource: certManagerClusterIssuersResource},
+	} {
+		list, err := dynamicClient.Resource(issuers.resource).Namespace(issuers.namespace).List(ctx, metav1.ListOptions{})
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			continue
 		}
-		target, _, err := unstructured.NestedString(issuer.Object, "spec", "ca", "secretName")
 		if err != nil {
-			return false, fmt.Errorf("cannot determine signer of Issuer %s/%s: %w", namespace, issuer.GetName(), err)
+			return "", fmt.Errorf("failed to list %ss%s: %w", issuers.kind, issuers.scope, err)
 		}
-		if target == secretName {
-			return true, nil
+		for _, issuer := range list.Items {
+			if issuer.GetDeletionTimestamp() != nil || (issuers.except != "" && issuer.GetName() == issuers.except) {
+				continue
+			}
+			target, _, err := unstructured.NestedString(issuer.Object, "spec", "ca", "secretName")
+			if err != nil {
+				return "", fmt.Errorf("cannot determine signer of %s %s%s: %w", issuers.kind, issuer.GetName(), issuers.scope, err)
+			}
+			if target == secretName {
+				return issuers.kind, nil
+			}
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
-// A Certificate need not share its target's name. Listing can veto a
-// confirmed delete, but cannot nominate any other object for deletion.
-func liveCertificateTargets(ctx context.Context, client dynamic.Interface, namespace, name string) (bool, error) {
+// liveCertificateTarget returns the name of a Certificate in namespace that targets Secret name, or "" if none does. A
+// Certificate need not share its target's name. Listing can veto a confirmed delete, but cannot nominate any other
+// object for deletion.
+func liveCertificateTarget(ctx context.Context, client dynamic.Interface, namespace, name string) (string, error) {
 	objects, err := client.Resource(certManagerCertificatesResource).Namespace(namespace).List(ctx, metav1.ListOptions{})
 	if apierrors.IsNotFound(err) { // cert-manager CRD not installed
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("cannot check Certificate targets in %s: %w", namespace, err)
+		return "", fmt.Errorf("cannot check Certificate targets in %s: %w", namespace, err)
 	}
 	for _, item := range objects.Items {
 		target, _, err := unstructured.NestedString(item.Object, "spec", "secretName")
 		if err != nil || target == "" {
-			return false, fmt.Errorf("cannot determine target of Certificate %s/%s", namespace, item.GetName())
+			return "", fmt.Errorf("cannot determine target of Certificate %s/%s", namespace, item.GetName())
 		}
 		if target == name {
-			return true, nil
+			return item.GetName(), nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // ownsUCPOffSecret reports whether rad's contract owns secret, the Secret of leftover.

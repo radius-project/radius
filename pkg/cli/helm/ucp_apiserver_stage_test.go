@@ -135,9 +135,10 @@ func newStageCluster(t *testing.T, apiService *unstructured.Unstructured, issueC
 		objects = append(objects, apiService)
 	}
 	c.dynamic = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		apiServicesResource:        "APIServiceList",
-		stagedCertificatesResource: "CertificateList",
-		stagedIssuersResource:      "IssuerList",
+		apiServicesResource:               "APIServiceList",
+		stagedCertificatesResource:        "CertificateList",
+		stagedIssuersResource:             "IssuerList",
+		certManagerClusterIssuersResource: "ClusterIssuerList",
 	}, objects...)
 	c.prepare = func() {
 		object, err := c.dynamic.Tracker().Get(apiServicesResource, "", ucpAPIServiceName)
@@ -1050,10 +1051,11 @@ func Test_RollbackRadius_CanceledBeforeDispatch(t *testing.T) {
 	offChart := manifestTestChart(t, offManifest)
 	for _, toRevision := range []bool{false, true} {
 		t.Run(fmt.Sprintf("toRevision=%t", toRevision), func(t *testing.T) {
+			shortenUCPAPIServiceWait(t)
 			c := newStageCluster(t, nil, true)
 			c.onUCP(t)
 			c.helmAppliesOff(t, nil, nil)
-			require.NoError(t, c.impl(&MockHelmClient{}).ReconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, nil))
+			require.NoError(t, c.impl(&MockHelmClient{}).reconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, nil))
 			history := []*releasev1.Release{
 				{Version: 1, Config: map[string]any{}, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 				{Version: 2, Config: map[string]any{}, Manifest: offManifest, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
@@ -1260,6 +1262,56 @@ func Test_UpgradeRadius_RefusesForeignUCPAPIService(t *testing.T) {
 	}
 }
 
+// A command canceled after controller migration stops before Helm, even when keeping authorization off leaves nothing
+// to stage that would observe the canceled context.
+func Test_UpgradeRadius_OffToOffCanceledBeforeDispatch(t *testing.T) {
+	for _, command := range []string{"upgrade", "install --reinstall"} {
+		t.Run(command, func(t *testing.T) {
+			u := newStageUpgrade(t, map[string]any{}, command)
+			c := newStageCluster(t, nil, true)
+			c.onUCP(t)
+			c.helmAppliesOff(t, nil, nil)
+			impl := c.impl(u.mock(t, 0, func() {}))
+			state, err := impl.CheckRadiusInstall("test-context")
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().
+				DoAndReturn(func(_ *helm.Configuration, name string) (*releasev1.Release, error) {
+					return u.helmClient.RunHelmGet(u.configuration, name)
+				})
+			client.EXPECT().RunHelmHistory(gomock.Any(), gomock.Any()).AnyTimes().
+				DoAndReturn(func(_ *helm.Configuration, name string) ([]*releasev1.Release, error) {
+					return u.helmClient.RunHelmHistory(u.configuration, name)
+				})
+			client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
+				DoAndReturn(func(string) (*chart.Chart, error) { return loadStageTestChart(t), nil })
+			client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, gomock.Any()).
+				DoAndReturn(func(context.Context, *helm.Configuration, *chart.Chart, map[string]any, string, string, bool) error {
+					cancel()
+					return nil
+				})
+			client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			options := NewDefaultClusterOptions()
+			options.Radius.ChartPath = "chart"
+			options.Radius.SetArgs = []string{"global.rbac.enabled=false"}
+			options.Contour.Disabled = true
+			options.RadiusReleaseValues = state.RadiusValues
+			impl = c.impl(client)
+			if command == "upgrade" {
+				err = impl.UpgradeRadius(ctx, options, "test-context")
+			} else {
+				options.Radius.Reinstall = true
+				err = impl.InstallRadius(ctx, options, "test-context")
+			}
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
 func Test_UpgradeRadius_OffToOffWithoutCertManagerAccess(t *testing.T) {
 	unmarked := func(t *testing.T) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerCASecretName, Namespace: RadiusSystemNamespace}}
@@ -1278,7 +1330,7 @@ func Test_UpgradeRadius_OffToOffWithoutCertManagerAccess(t *testing.T) {
 			wantWarning: "Warning: rad did not delete Secret radius-system/radius-apiserver-ca, which cert-manager did not issue for Certificate radius-apiserver-ca"},
 		// An owned Secret may still belong to a Certificate rad cannot read, so the upgrade keeps it and warns.
 		{name: "owned Secret", secret: owned,
-			wantWarning: `Warning: rad did not delete Secret radius-system/ucp-apiserver-tls because it could not check cert-manager references`},
+			wantWarning: `Warning: rad did not delete Secret radius-system/ucp-apiserver-tls because it cannot read Certificate radius-system/ucp-cert`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

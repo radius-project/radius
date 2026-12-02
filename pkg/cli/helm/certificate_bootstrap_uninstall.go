@@ -198,19 +198,19 @@ func (i *Impl) checkPurgeInventory(ctx context.Context, kubeContext string, stor
 		}
 		if l.Kind == "Secret" {
 			if isRadiusCASecret(l.Name) {
-				signs, err := liveIssuerSignsFrom(ctx, store.dynamic, store.namespace, l.Name)
+				signer, err := liveIssuerSignsFrom(ctx, store.dynamic, store.namespace, l.Name)
 				if err != nil {
 					return err
 				}
-				if signs {
-					return fmt.Errorf("cannot purge namespace: a live Issuer still signs from %s", l.Name)
+				if signer != "" {
+					return fmt.Errorf("cannot purge namespace: a live %s still signs from %s", signer, l.Name)
 				}
 			}
-			targeted, err := liveCertificateTargets(ctx, store.dynamic, store.namespace, l.Name)
+			certificate, err := liveCertificateTarget(ctx, store.dynamic, store.namespace, l.Name)
 			if err != nil {
 				return err
 			}
-			if targeted {
+			if certificate != "" {
 				return fmt.Errorf("cannot purge namespace: a live Certificate still targets %s", l)
 			}
 		}
@@ -257,18 +257,18 @@ func (b *initialCertificateInstaller) visitBootstrapPins(ctx context.Context, vi
 				return err
 			}
 			if err == nil {
-				signs, err := liveIssuerSignsFrom(ctx, b.store.dynamic, b.store.namespace, name)
+				signer, err := liveIssuerSignsFrom(ctx, b.store.dynamic, b.store.namespace, name)
 				if err != nil {
 					return err
 				}
-				if signs {
-					return fmt.Errorf("preserving bootstrap signer %s: a live Issuer still uses it", name)
+				if signer != "" {
+					return fmt.Errorf("preserving bootstrap signer %s: a live %s still uses it", name, signer)
 				}
-				targeted, err := liveCertificateTargets(ctx, b.store.dynamic, b.store.namespace, name)
+				certificate, err := liveCertificateTarget(ctx, b.store.dynamic, b.store.namespace, name)
 				if err != nil {
 					return err
 				}
-				if targeted {
+				if certificate != "" {
 					return fmt.Errorf("preserving bootstrap signer %s: a live Certificate still targets it", name)
 				}
 				// Helm already removed the Certificate, so an expired signer can never
@@ -301,6 +301,13 @@ func (b *initialCertificateInstaller) visitBootstrapPins(ctx context.Context, vi
 			}
 			if err := publicAggregationSource(source, b.store.namespace, b.store.release); err != nil {
 				return err
+			}
+			certificate, err := liveCertificateTarget(ctx, b.store.dynamic, b.store.namespace, pin.Name)
+			if err != nil {
+				return err
+			}
+			if certificate != "" {
+				return fmt.Errorf("preserving bootstrap public source %s: a live Certificate still targets it", pin.Name)
 			}
 			object, bundle = source, source.Data[caCertificateKey]
 			remove = func(options metav1.DeleteOptions) error { return client.Delete(ctx, pin.Name, options) }
@@ -342,14 +349,12 @@ func (b *initialCertificateInstaller) visitBootstrapPins(ctx context.Context, vi
 
 func (b *initialCertificateInstaller) retireBootstrap(ctx context.Context, kubeContext string, confirmed []UninstallLeftover, purge bool) error {
 	if err := b.visitBootstrapPins(ctx, func(kind string, obj metav1.Object, remove func(metav1.DeleteOptions) error) error {
-		if kind == "Secret" {
-			keep, err := b.impl.keepReferencedUCPSecret(ctx, b.store.kube, b.store.namespace, obj.GetName())
-			if err != nil {
-				return err
-			}
-			if keep {
-				return fmt.Errorf("preserving referenced bootstrap Secret %s and its recovery journal", obj.GetName())
-			}
+		keep, err := b.impl.keepReferencedUCPObject(ctx, kubeContext, b.store.kube, b.store.dynamic, b.store.namespace, kind, obj.GetName())
+		if err != nil {
+			return err
+		}
+		if keep {
+			return fmt.Errorf("preserving referenced bootstrap %s %s and its recovery journal", kind, obj.GetName())
 		}
 		if confirmed != nil && !matchesConfirmed(confirmed, kind, obj) {
 			return fmt.Errorf("preserving changed or unconfirmed bootstrap %s %s; confirm again", kind, obj.GetName())

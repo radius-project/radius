@@ -358,7 +358,7 @@ func keepsMountedCertificates(previous, target map[string]*unstructured.Unstruct
 		}
 		volumes, _, _ := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "volumes")
 		for _, volume := range volumes {
-			for _, name := range volumeSecretNames(volume) {
+			for _, name := range renderedVolumeSecretNames(volume) {
 				receiver, _ := strings.CutSuffix(name, "-spiffe")
 				if (before[name] || (receiver != name && slices.Contains(chartReceivers, receiver))) && !after[name] {
 					return false
@@ -369,8 +369,8 @@ func keepsMountedCertificates(previous, target map[string]*unstructured.Unstruct
 	return true
 }
 
-// volumeSecretNames returns the Secrets that a Pod volume mounts directly or through a projected volume.
-func volumeSecretNames(volume any) []string {
+// renderedVolumeSecretNames returns the Secrets that a rendered Pod volume mounts directly or through a projected volume.
+func renderedVolumeSecretNames(volume any) []string {
 	v, _ := volume.(map[string]any)
 	var names []string
 	if name, _, _ := unstructured.NestedString(v, "secret", "secretName"); name != "" {
