@@ -1,10 +1,10 @@
-# Create and monitor a Radius release
+# Radius release process and rationale
 
 ## Purpose
 
 Release maintainers approve an immutable release plan, monitor its publication, and resume failed stages without changing the approved version or source. The same procedure covers RC, final, and patch releases across `radius-project/resource-types-contrib`, `radius-project/radius`, `radius-project/docs`, `radius-project/samples`, and `radius-project/deployment-engine`. Automation creates Radius and sibling tags, stages artifacts, verifies installation, publishes the release, and coordinates docs and samples.
 
-For the short operational checklist and copyable commands, use the [Release runbook](./release-runbook.md).
+This guide explains why the release process works as it does, the one-time setup, and recovery procedures. To run a release, follow the step-by-step [Release runbook](./release-runbook.md) instead.
 
 Backport selection, collection, preparation, and their tests live only in the [shared custom action](https://github.com/radius-project/.github/tree/main/.github/actions/release-backport). Radius keeps no helper copies: Prepare Release and both release-plan validation paths call its read-only `collect` operation directly. The Radius validator requires the resulting JSON through `--backports-file` and still verifies that live backports match the plan. Run backport behavior tests in the shared repository; Radius's `test-release-plan` and release-branch provenance checks remain local.
 
@@ -39,61 +39,45 @@ Check the live repository settings and publisher contracts, not just the merged 
 
 Do not declare production readiness from a green snapshot or an earlier pipeline's tag build. Keep the exact workflow run URLs and verification artifacts with the release record.
 
-## Steps
+## How a release works
+
+For the commands and checklist, use the [Release runbook](./release-runbook.md). This section explains what each stage does and why.
 
 ### Release resource type namespaces and recipe packs
 
-Complete this step before starting Radius release preparation so the approved product commit includes the intended resource types.
+Resource type namespaces and recipe packs are versioned independently of Radius and released from `radius-project/resource-types-contrib`. They must be released, and their generated update merged into Radius, before preparation so the approved product commit contains the intended resource types.
 
-1. In `radius-project/resource-types-contrib`, run the [Release Namespace](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-namespace.yaml) workflow from `main` for each namespace consumed by Radius under `resourceTypes` in [`deploy/manifest/defaults.yaml`](../../../deploy/manifest/defaults.yaml). Select the namespace and the appropriate semantic version `bump` (`patch`, `minor`, or `major`). Leave `prerelease_label` empty and `dry_run` and `force` disabled. Namespace versions are independent of the Radius version; even for a Radius RC, publish stable namespace releases because prereleases do not notify Radius.
-2. In the same repository, run [Release Recipe Pack](https://github.com/radius-project/resource-types-contrib/actions/workflows/release-recipe-pack.yaml) from `main` for each pack under `recipePacks` in [`deploy/manifest/defaults.yaml`](../../../deploy/manifest/defaults.yaml). Select the pack and appropriate `bump`; leave `prerelease_label` empty and `dry_run` and `force` disabled. Pack versions are independent of Radius. Unchanged packs are skipped, and a pack release fails if a referenced recipe image cannot be pulled. Release the `kubernetes` pack whenever its recipes change: `rad` creates the default recipe pack from the pinned release, so an unreleased change does not reach Radius.
-3. Wait for each namespace and recipe-pack workflow to succeed. Unchanged namespaces and packs do not need new releases. For each published release, confirm that [Notify Radius](https://github.com/radius-project/resource-types-contrib/actions/workflows/notify-radius.yaml) succeeds and triggers Radius's [Update Resource Types](https://github.com/radius-project/radius/actions/workflows/update-resource-types.yaml) workflow.
-4. Review the generated `chore(resource-types-contrib): updates` PR from `bot/update-resource-types` in `radius-project/radius`. Successive notifications refresh the same open PR. Confirm that `deploy/manifest/defaults.yaml` pins the intended stable namespace and recipe-pack releases and that the copied manifests and generated artifacts are included. If the PR changes the `kubernetes` recipe-pack pin, it should also update the compiled pack (`deploy/manifest/recipe-packs/kubernetes/default.json`) unless the new release left the pack's Bicep unchanged. Wait for required checks and approval, then merge the PR into `main` before preparation. If all namespaces and packs are unchanged and Radius already has the intended pins, no new PR is required.
-5. Record the namespace and recipe-pack releases and merged update PR in the Teams release thread. A first RC inherits this update from `main`. For a subsequent RC or a patch with resource-type or recipe-pack changes, label the update `backport release/X.Y` and rebase-merge its generated backport into `release/X.Y` before preparing the release.
+- Radius consumes only stable namespace and recipe-pack releases, even for a Radius RC, because prereleases do not notify Radius.
+- Unchanged namespaces and packs are skipped. A pack release fails if a referenced recipe image cannot be pulled.
+- The `kubernetes` pack must be released whenever its recipes change: `rad` creates the default recipe pack from the pinned release, so an unreleased change never reaches Radius.
+- Successful releases trigger Notify Radius, which opens or refreshes one `chore(resource-types-contrib): updates` PR from `bot/update-resource-types`. It updates the pins in `deploy/manifest/defaults.yaml` and, when the `kubernetes` pack changes, the compiled `deploy/manifest/recipe-packs/kubernetes/default.json`.
+- A first RC inherits the merged update from `main`. A later RC or patch gets it only through a `backport release/X.Y` backport.
 
-Stop if the update is missing or incomplete. Publishing namespaces and recipe packs alone is not enough: their generated update must be merged into the code that Radius will release.
+Publishing releases alone is not enough: the generated update must be merged into the code Radius will release.
 
 ### Pin Radius in bicep-types-aws
 
-Prepare Release captures the `bicep-types-aws` commit; it does not update that repository's `radius` submodule. The release plan check and the controller both compare the submodule pin at the captured commit with `source.productCommit`, not the later release metadata commit. Only AWS commits from before the submodule was introduced have no pin to check.
+`bicep-types-aws` builds the AWS Bicep extension from the Radius schemas at the commit its `radius` submodule pins. Prepare Release captures a `bicep-types-aws` commit; it does not update that repository's `radius` submodule. The release plan check and the controller both compare the submodule pin at the captured commit with `source.productCommit`, not the later release metadata commit. The controller runs the check before approval, so nothing is tagged on a mismatch. Only AWS commits from before the submodule was introduced have no pin to check.
 
-1. Choose the Radius cutoff **before running Prepare Release**. Set `PRODUCT_COMMIT` to its full SHA and `CHANNEL` to the target channel (for example, `0.63`). For a first RC, select a commit reachable from Radius `main`. For a later RC, final, or patch, use the head of Radius `release/<channel>` after the selected backports have merged.
-2. In a clone of `radius-project/bicep-types-aws`, open a PR to pin the submodule on `release/<channel>`. If that sibling branch does not exist, create it from the sibling's `main` first. If it already pins the chosen SHA, skip the pin PR.
+Nothing sets the pin on release branches automatically (Dependabot only moves the submodule on `main`), so it is set by hand on `bicep-types-aws` `release/X.Y` through a PR, and it must merge before Radius preparation. That forces the Radius cutoff to be chosen first:
 
-   ```bash
-   git fetch origin
-   git switch -c "pin-radius-${CHANNEL}" "origin/release/${CHANNEL}"
-   git update-index --cacheinfo "160000,${PRODUCT_COMMIT},radius"
-   git commit -s -m "chore: pin Radius for ${CHANNEL}"
-   git push -u origin HEAD
-   gh pr create --repo radius-project/bicep-types-aws --base "release/${CHANNEL}" --fill
-   ```
+- For a first RC, the cutoff is a commit reachable from Radius `main`. The same SHA is then passed to Prepare Release as `product-commit`, so a later merge into `main` cannot change the cutoff and break the pin.
+- For a later RC, final, or patch, the cutoff is the head of Radius `release/X.Y` after the selected backports merge.
 
-3. **Merge the pin PR before preparing the Radius release.** For a first RC, pass the same SHA as `product-commit` when you [prepare the plan](#approve-the-plan), so a later merge into Radius `main` cannot change the cutoff. Review both `source.productCommit` and the captured `bicep-types-aws` commit in the generated plan.
-
-If an **unmerged first-RC plan** captured the wrong AWS commit, rerunning preparation keeps that sibling. Close the unmerged preparation PR, retire only its `automation/prepare-release-*` branch, and prepare a new PR with the intended cutoff after the correct AWS pin has merged. Obtain fresh review. If the plan has already merged, follow [break-glass recovery](#break-glass-recovery); do not edit the plan or move a tag.
+If an unmerged first-RC plan captured the wrong AWS commit, a rerun keeps that sibling, so the preparation PR and its `automation/prepare-release-*` branch must be retired and a new preparation started after the correct pin merges. If the plan has already merged, the plan and tags can't change; use [break-glass recovery](#break-glass-recovery).
 
 ### Approve the plan
 
-1. Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows/prepare-release.yaml) from `main` with `release-type`, `channel`, and optional comma-separated `backport-pr-numbers`. A first RC freezes the current product commit by default; optionally supply `product-commit` as a full 40-character SHA reachable from `main`. It must have the same release metadata as current `main` and a supported tag-build pipeline. Other release types do not accept this override.
-2. Review the generated draft PR's version, product commit, frozen sibling commits, selected backports, expected outputs, and schema-v2 plan under `.github/release-plans/`. Curate only Highlights and Upgrading in RC or final notes; patch notes are generated completely. Retain the warning that chart-default images are pinned to the full version: pod restarts no longer pick up later patches, and explicit image overrides remain respected.
-3. Continue PM curation without racing `main`. For a frozen first RC, later product merges and merge-queue predecessors neither invalidate the plan nor enter the release. A rerun reuses the open PR's exact product SHA, sibling SHAs, and release date, and retains Highlights and Upgrading from that PR's head. It does not refresh the cutoff. A sibling head may advance while its frozen commit remains reachable. Conflicting release metadata or unreachable sources still fail. For an existing channel, the approved release-branch product SHA must still be its tip during preparation/queue validation; merge required backports before preparing, not afterward.
-4. Mark the release PR ready, obtain review, and **squash-merge** it to `main`. For a frozen first RC, this squash approves metadata; it is **not** the released product commit. After environment approval the controller copies exactly `versions.yaml`, `docs/release-notes/<version>.md`, and `.github/release-plans/<version>.yaml` from that squash onto the frozen product tree. `CHANGELOG.md` stays at the cutoff. For an existing channel, review and **rebase-merge** the generated metadata backport to `release/X.Y`; the initial controller run waits without mutation until that merge.
+Prepare Release computes the version, freezes the product commit and sibling-repository commits, collects the selected backports, and opens a draft release PR containing the schema-v2 plan under `.github/release-plans/`, `versions.yaml`, and the release notes.
 
-For an explicitly selected first-RC cutoff, set `PRODUCT_COMMIT` to the reviewed full SHA and run from any directory:
-
-```bash
-gh workflow run prepare-release.yaml --repo radius-project/radius --ref main \
-  -f release-type=rc -f channel="${CHANNEL}" -f product-commit="${PRODUCT_COMMIT}"
-```
-
-Omit `product-commit` on subsequent runs; the open first-RC plan supplies it. Existing first-RC updates append an App-signed commit with an atomic expected-head check instead of replacing the preparation branch; if a PM edits notes after the workflow's snapshot, the update fails and must be rerun. Supplying a different SHA for that existing plan fails rather than silently replacing the reviewed source or siblings. To change an unmerged cutoff deliberately, retire the old preparation PR and its preparation branch and start a newly reviewed preparation. Never delete a release source/state ref or a tag to refresh a release.
-
-### Adopt an existing first-RC preparation
-
-An open legacy schema-v2 plan with `source.productRef: HEAD` still requires the exact original main base. After the frozen-source tooling has merged to `main`, rerun Prepare Release with the same `release-type=rc` and channel. It upgrades that open PR to `source.productRef: refs/heads/main`, retains its original product and sibling SHAs and release date, regenerates the canonical content, and restores its current Highlights and Upgrading. The workflow marks a migrated PR draft for renewed review. Inspect the generated diff, then mark it ready and obtain review again. Do not hand-edit the plan or precreate `release/X.Y`.
-
-Migration requires an unmerged preparation, no existing channel branch or first-RC tag, unchanged release metadata on `main`, and reachable frozen sources. A previously merged legacy plan is not rewritten on resume. An unsupported old product pipeline fails preparation explicitly; selecting an older SHA does not copy newer build tooling from `main`, and a failed check never advances the cutoff automatically.
+- New RCs use `-rc.N` starting at `-rc.1`; the legacy `-rcN` form is never mixed with it, because SemVer orders every dotted candidate before every legacy one and `rad upgrade` would treat the move as a downgrade. A final releases the last validated RC's product code.
+- A first RC freezes the current product commit by default, or an explicit `product-commit` reachable from `main` that has the same release metadata as current `main` and a supported tag-build pipeline. Other release types do not accept the override.
+- Only Highlights and Upgrading are curated in RC and final notes; patch notes are fully generated. The warning that chart-default images are pinned to the full version stays: pod restarts no longer pick up later patches, and explicit image overrides are still respected.
+- A frozen first RC does not race `main`: later product merges and merge-queue predecessors neither invalidate the plan nor enter the release. A rerun reuses the open PR's product SHA, sibling SHAs, and release date, and keeps its Highlights and Upgrading. It never refreshes the cutoff, and a different `product-commit` for the same open plan fails. Sibling heads may advance while their frozen commits remain reachable. To change an unmerged cutoff, retire the preparation PR and its branch and start a new reviewed preparation. A release source/state ref or tag is never deleted to refresh a release.
+- For an existing channel, the approved release-branch product SHA must still be its tip during preparation and queue validation, so required backports are merged before preparing, not afterward. A pending backport must be merged, not omitted, to pass validation.
+- The release PR is squash-merged to `main`. For a frozen first RC this squash approves metadata only and is not the released product commit: after environment approval the controller copies exactly `versions.yaml`, `docs/release-notes/<version>.md`, and `.github/release-plans/<version>.yaml` onto the frozen product tree, and `CHANGELOG.md` stays at the cutoff. The controller then creates `release/X.Y`. For an existing channel a generated metadata backport is rebase-merged to `release/X.Y`, and the first controller run waits without mutating until then.
+- Existing first-RC updates append an App-signed commit with an atomic expected-head check instead of replacing the preparation branch; if a PM edits the notes after the workflow's snapshot, the update fails and must be rerun.
+- An open legacy plan with `source.productRef: HEAD` can be adopted by rerunning Prepare Release once with the same type and channel after the frozen-source tooling is on `main`. It keeps the original product and sibling SHAs and release date, regenerates the content, restores Highlights and Upgrading, and returns the PR to draft for renewed review. Migration requires an unmerged preparation, no existing channel branch or first-RC tag, unchanged release metadata on `main`, and reachable frozen sources. A previously merged legacy plan is not rewritten on resume, and a failed check never advances the cutoff.
 
 New schema-v2 plans record `changelogPolicy: stable-only`. RC preparation changes only the plan, `versions.yaml`, and its release-note file; root `CHANGELOG.md` changes only for finals and patches. Entries within each category follow merge history, newest first. RC.1 and final notes contain the full new-version changes since the stable baseline. Later RC notes contain only changes applied since the previous RC and link its notes; patch notes contain only changes since the previous stable tag in that channel. Both incremental ranges end at the frozen product SHA, never current `main`.
 
