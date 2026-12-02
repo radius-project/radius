@@ -125,6 +125,20 @@ The ownership output must match your release name and namespace. This atomic pat
 
 ## Configuration Options
 
+### Control plane profiling
+
+Profiling is now off by default on installs and upgrades for the control plane services that can start a profiler: UCP, the applications RP, and the dynamic RP. The controller does not start a profiler listener. For temporary diagnostics, add one of these values to your Helm upgrade:
+
+| Service | Value | Port |
+| --- | --- | --- |
+| UCP | `ucp.profilerEnabled=true` | 6060 |
+| Applications RP | `rp.profilerEnabled=true` | 6060 |
+| Dynamic RP | `dynamicrp.profilerEnabled=true` | 6062 |
+
+This restarts the service with a listener on all pod interfaces. The listener has no authentication or authorization. Before enabling it, restrict network access to trusted operators and do not expose the port through a Service or Ingress.
+
+After diagnosis, upgrade with the same value set to `false` and wait for the rollout to finish. If you use a values file, reset the setting there too so a later upgrade does not re-enable it.
+
 ### In-Cluster Container Image Builds
 
 The `Radius.Compute/containerImages` resource type requires the opt-in rootless BuildKit sidecar:
