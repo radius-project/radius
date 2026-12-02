@@ -56,7 +56,6 @@ repository:
         results: {}
       - name: GoSec
         type: SAST
-        version: 2.29.0
         comment: |
           Runs through
           https://github.com/radius-project/radius/actions/workflows/codeql.yml.
