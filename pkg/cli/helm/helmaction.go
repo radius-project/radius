@@ -66,8 +66,7 @@ var (
 	// three attempts that each take the whole attempt timeout.
 	chartPullRetryWindow = 3 * time.Minute
 
-	// helmChartPullBackoff returns the backoff for one chart pull. Each pull needs a new backoff because the
-	// retry window starts when the backoff is created. Tests can replace it.
+	// helmChartPullBackoff returns the backoff for one chart pull. Tests can replace it.
 	helmChartPullBackoff = newChartPullBackoff
 
 	// logChartPull shows the user that a chart pull is retrying. Tests can replace it.
@@ -82,13 +81,12 @@ func chartPullAttemptTimeout() time.Duration {
 }
 
 // newChartPullBackoff waits one second before the first retry and doubles the delay up to ten seconds, with
-// 10% jitter. It allows at most ten retries, and only within chartPullRetryWindow.
+// 10% jitter. It allows at most ten retries. The pull's retryer limits them to chartPullRetryWindow.
 func newChartPullBackoff() goretry.Backoff {
 	b := goretry.NewExponential(time.Second)
 	b = goretry.WithCappedDuration(10*time.Second, b)
 	b = goretry.WithJitterPercent(10, b)
-	b = goretry.WithMaxRetries(10, b)
-	return goretry.WithMaxDuration(chartPullRetryWindow, b)
+	return goretry.WithMaxRetries(10, b)
 }
 
 // Helm's HTTP getter returns status failures as plain errors, not typed errors.
@@ -227,7 +225,7 @@ func (helmAction *HelmActionImpl) HelmChartFromContainerRegistry(ctx context.Con
 	backoff := reportRetries(helmChartPullBackoff(), func() {
 		logChartPull("Downloading the %s chart failed (attempt %d), retrying: %v", releaseName, attempt, attemptErr)
 	})
-	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: backoff})
+	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: backoff, MaxDuration: chartPullRetryWindow})
 	err = retryer.RetryFunc(ctx, func(context.Context) error {
 		attempt++
 		attemptOpts := pullopts
@@ -514,13 +512,13 @@ func newChartPullSettings(stateDir string) *cli.EnvSettings {
 // reportRetries returns a backoff that calls report before each retry. A retryer asks its backoff for a delay only
 // after an attempt fails with a retryable error, and it retries unless the backoff stops it.
 func reportRetries(b goretry.Backoff, report func()) goretry.Backoff {
-	return goretry.BackoffFunc(func() (time.Duration, bool) {
-		delay, stop := b.Next()
+	return func(attempt uint64) (time.Duration, bool) {
+		delay, stop := b(attempt)
 		if !stop {
 			report()
 		}
 		return delay, stop
-	})
+	}
 }
 
 // newChartPullTransport returns Helm's default registry transport for one chart pull attempt. Tests replace it to send
