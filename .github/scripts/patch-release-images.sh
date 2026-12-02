@@ -518,28 +518,41 @@ chart_key() {
     esac
 }
 
-# Prints the next free <version>-patched.<N> tag in a repository. Listing
-# errors fail the run, so an unreadable tag list can't lead to reusing a tag.
-next_round_tag() {
+# Prints the round tag to publish a digest under, followed by "existing" or
+# "new". A round of this version that already holds the digest is reused, so
+# rerunning a publish job after a partial failure doesn't add another round.
+# Otherwise it is the next free <version>-patched.<N>. Listing and resolving
+# errors fail the run, so an unreadable registry can't lead to reusing a tag.
+choose_round_tag() {
     local repository="$1"
+    local digest="$2"
     local pattern="^${VERSION//./\\.}${TAG_SUFFIX}\\.([1-9][0-9]*)$"
     local tags
     local tag
+    local current
     local round=0
 
     tags="$(oras repo tags "${repository}")" || fail "could not list the tags of ${repository}"
     while IFS= read -r tag; do
-        if [[ "${tag}" =~ ${pattern} ]] && ((10#${BASH_REMATCH[1]} > round)); then
+        [[ "${tag}" =~ ${pattern} ]] || continue
+        if ((10#${BASH_REMATCH[1]} > round)); then
             round=$((10#${BASH_REMATCH[1]}))
         fi
+        current="$(oras resolve "${repository}:${tag}")" ||
+            fail "could not resolve ${repository}:${tag}"
+        if [[ "${current}" == "${digest}" ]]; then
+            printf '%s existing\n' "${tag}"
+            return
+        fi
     done <<< "${tags}"
-    printf '%s%s.%d\n' "${VERSION}" "${TAG_SUFFIX}" "$((round + 1))"
+    printf '%s%s.%d new\n' "${VERSION}" "${TAG_SUFFIX}" "$((round + 1))"
 }
 
 push_image() {
     local repository
     local layout_tag="${VERSION}${TAG_SUFFIX}"
     local platforms
+    local round
     local round_tag
     local digest
     local pushed
@@ -553,13 +566,18 @@ push_image() {
     repository="$(image_repository)"
     platforms="$(image_platforms "${IMAGE}")"
     digest="$(verify_layout "${layout_tag}" "${platforms}")"
-    round_tag="$(next_round_tag "${repository}")"
+    round="$(choose_round_tag "${repository}" "${digest}")"
+    round_tag="${round% *}"
 
-    oras cp --from-oci-layout "${LAYOUT}:${layout_tag}" "${repository}:${round_tag}"
-    pushed="$(oras resolve "${repository}:${round_tag}")"
-    [[ "${pushed}" == "${digest}" ]] ||
-        fail "pushed ${repository}:${round_tag} resolves to ${pushed}, expected ${digest}"
-    echo "Pushed ${repository}:${round_tag}@${digest}"
+    if [[ "${round##* }" == "existing" ]]; then
+        echo "${repository}:${round_tag} already holds ${digest}; not pushing it again"
+    else
+        oras cp --from-oci-layout "${LAYOUT}:${layout_tag}" "${repository}:${round_tag}"
+        pushed="$(oras resolve "${repository}:${round_tag}")"
+        [[ "${pushed}" == "${digest}" ]] ||
+            fail "pushed ${repository}:${round_tag} resolves to ${pushed}, expected ${digest}"
+        echo "Pushed ${repository}:${round_tag}@${digest}"
+    fi
 
     mkdir -p "$(dirname "${SUBJECTS_OUTPUT}")"
     printf '%s  %s:%s\n' "${digest#sha256:}" "${repository}" "${round_tag}" > "${SUBJECTS_OUTPUT}"
@@ -579,6 +597,7 @@ summarize_published() {
     local tag
     local key
     local command="rad install kubernetes --reinstall"
+    local readiness_tag=""
     local -a unmapped=()
 
     [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
@@ -591,6 +610,12 @@ summarize_published() {
             name="${entry%% *}"
             tag="${entry#* }"
             echo "| ${name} | ${tag} |"
+            # The chart's readiness hook runs the pre-upgrade image with
+            # controlPlaneReadiness.tag, or with ucp.tag when that is unset.
+            case "${name}" in
+                pre-upgrade) readiness_tag="${tag}" ;;
+                ucpd) readiness_tag="${readiness_tag:-${VERSION}}" ;;
+            esac
             key="$(chart_key "${name}")"
             if [[ -n "${key}" ]]; then
                 command+=" --set ${key}.tag=${tag}"
@@ -598,6 +623,9 @@ summarize_published() {
                 unmapped+=("${name}")
             fi
         done
+        if [[ -n "${readiness_tag}" ]]; then
+            command+=" --set controlPlaneReadiness.tag=${readiness_tag}"
+        fi
         echo
         echo "Install them with:"
         echo

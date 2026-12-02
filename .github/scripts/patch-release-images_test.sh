@@ -68,6 +68,10 @@ setup() {
   "images": [
     {"name": "bicep", "radiusBuild": true,
      "requiredPlatforms": ["linux/amd64"]},
+    {"name": "pre-upgrade", "radiusBuild": true,
+     "requiredPlatforms": ["linux/amd64"]},
+    {"name": "ucpd", "radiusBuild": true,
+     "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true,
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
     {"name": "dashboard", "radiusBuild": false,
@@ -165,8 +169,11 @@ set -euo pipefail
 echo "oras \$*" >> "\${CALLS}"
 case "\$1" in
   resolve)
-    if [[ "\$2" == *:0.62.0-patched.* ]]; then
-      if [[ -n "\${ORAS_WRONG_DIGEST:-}" ]]; then echo "sha256:cccc"; else cat "\${PUSHED_DIGEST_FILE}"; fi
+    stored="\${REGISTRY_DIR}/\${2//\//_}"
+    if [[ "\$2" == *:0.62.0-patched.* && -n "\${ORAS_WRONG_DIGEST:-}" ]]; then
+      echo "sha256:cccc"
+    elif [[ -f "\${stored}" ]]; then
+      cat "\${stored}"
     elif [[ "\$2" == *:0.62.0 ]]; then
       echo "${SOURCE_DIGEST}"
     else
@@ -176,13 +183,20 @@ case "\$1" in
   manifest) echo '{"mediaType":"application/vnd.oci.image.index.v1+json"}' ;;
   repo)
     [[ -z "\${ORAS_TAGS_ERROR:-}" ]] || { echo "unauthorized" >&2; exit 1; }
-    printf '%b\\n' "\${ORAS_TAGS:-0.62.0}"
+    # The release tag, ORAS_TAGS, and every tag pushed to the fake registry.
+    repository="\${3//\//_}"
+    {
+      echo 0.62.0
+      [[ -z "\${ORAS_TAGS:-}" ]] || printf '%b\\n' "\${ORAS_TAGS}"
+      find "\${REGISTRY_DIR}" -name "\${repository}:*" -exec basename {} \\; | sed 's/^.*://'
+    } | sort -u
     ;;
   cp)
     layout="\${3%%:*}"
     jq -r '.manifests[0].digest' "\${layout}/index.json" > "\${PUSHED_DIGEST_FILE}"
     digest="\$(cat "\${PUSHED_DIGEST_FILE}")"
     [[ -f "\${layout}/blobs/sha256/\${digest#sha256:}" ]] || exit 4
+    echo "\${digest}" > "\${REGISTRY_DIR}/\${4//\//_}"
     ;;
 esac
 EOF
@@ -565,6 +579,30 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
 }
 
 # Each case is "<file name>" then the file content, then why it is rejected.
+test_install_command_sets_the_readiness_hook_tag() {
+    setup
+    local digest
+    digest="$(printf 'a%.0s' {1..64})"
+    set_tag ucpd "sha256:${digest}" 0.62.0-patched.2
+    write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
+    run_subjects "ucpd,pre-upgrade" > /dev/null
+    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "without a patched pre-upgrade, the hook must use the release tag"
+
+    : > "${GITHUB_STEP_SUMMARY}"
+    set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
+    write_subject pre-upgrade "${digest}  ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1"
+    run_subjects "ucpd,pre-upgrade" > /dev/null
+    grep -qxF "rad install kubernetes --reinstall --set preupgrade.tag=0.62.0-patched.1 --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "the hook must use the patched pre-upgrade tag"
+
+    : > "${GITHUB_STEP_SUMMARY}"
+    rm "${TEST_ROOT}/in/ucpd.txt"
+    run_subjects "ucpd,pre-upgrade" > /dev/null
+    grep -qxF "rad install kubernetes --reinstall --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
+}
+
 test_subjects_rejects_untrusted_entries() {
     setup
     local digest
@@ -614,12 +652,40 @@ ${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1" "extra lines"
 test_push_uses_the_next_free_round() {
     setup
     run_patch > /dev/null
-    export ORAS_TAGS='0.62.0\n0.62.0-patched\n0.62.0-patched.1\n0.62.0-patched.3\n0.62.0-patched.10x\n0.62.1-patched.7\nedge'
+    export ORAS_TAGS='0.62.0-patched\n0.62.0-patched.10x\n0.62.1-patched.7\nedge'
+    set_tag dynamic-rp "sha256:$(printf '1%.0s' {1..64})" 0.62.0-patched.1
+    set_tag dynamic-rp "sha256:$(printf '3%.0s' {1..64})" 0.62.0-patched.3
     run_push > /dev/null
     grep -q "oras cp .* ghcr.io/radius-project/dynamic-rp:0.62.0-patched.4$" "${CALLS}" ||
         fail_test "push must use the round after the highest existing one"
     grep -q "oras repo tags ghcr.io/radius-project/dynamic-rp$" "${CALLS}" ||
         fail_test "push must list the repository's tags"
+}
+
+test_push_reuses_a_round_that_holds_the_same_digest() {
+    setup
+    run_patch > /dev/null
+    run_push > /dev/null
+    local output
+    output="$(run_push)" || fail_test "a rerun of push must succeed"
+    [[ "$(grep -c "oras cp" "${CALLS}")" == "1" ]] || fail_test "a rerun must not push the image again"
+    grep -q "already holds" <<< "${output}" || fail_test "a rerun must say the round already holds the image"
+    local digest
+    digest="$(cat "${PUSHED_DIGEST_FILE}")"
+    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1" ]] ||
+        fail_test "a rerun must record the existing round: $(cat "${TEST_ROOT}/subjects.txt")"
+}
+
+test_push_fails_when_a_round_cannot_be_resolved() {
+    setup
+    run_patch > /dev/null
+    export ORAS_TAGS='0.62.0-patched.1'
+    if run_push > /dev/null 2>&1; then
+        fail_test "a round that cannot be resolved must fail the push"
+    fi
+    if grep -q "oras cp" "${CALLS}"; then
+        fail_test "nothing may be pushed when a round cannot be resolved"
+    fi
 }
 
 test_push_fails_when_tags_cannot_be_listed() {
@@ -639,10 +705,10 @@ test_images_defaults_to_every_radius_built_image() {
     local output
     output="$(bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "no image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp"]' ]] || fail_test "unexpected default images: ${output}"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
     output="$(bash "${SCRIPT}" images --version 0.62.0 --images " " --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "a blank image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
 }
 
 test_patch_skips_an_image_with_nothing_to_fix() {
