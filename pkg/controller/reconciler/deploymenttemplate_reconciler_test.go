@@ -1064,27 +1064,36 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 	require.Len(t, children.Items, 1, "only tracked workload resources should get DeploymentResource CRs")
 	require.Equal(t, voteID, children.Items[0].Spec.Id)
 
-	// A mid-life template update that omits Radius.Core/* resources must NOT delete them on update,
-	// and must still retain them in coordinator inventory so template deletion cleans them up.
+	// A template update that omits Radius.Core/* outputs while keeping leaf workload voteID marks the
+	// omitted Core outputs PendingDelete (ReadyPendingCleanup) and waits while the dependent leaf
+	// workload remains Current. Reintroducing them restores Current without deleting them.
 	f.changeTemplate(`{"resources":["vote-only"]}`)
 	f.runningPut()
 	f.completePut(voteID)
-	owner = f.ready()
+	owner = f.until(func(owner *radappiov1alpha3.DeploymentTemplate) bool {
+		return owner.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
+	})
 	require.Equal(t, []string{voteID}, owner.Status.OutputResources)
-	require.Empty(t, f.deployments.DeletedResourceIDs(), "mid-life template update must not delete omitted Radius.Core/* resources")
+	require.Empty(t, f.deployments.DeletedResourceIDs(), "Core outputs must wait while a dependent leaf output remains Current")
 
-	// Deleting the DeploymentTemplate must delete tracked workload resources first,
-	// then Radius.Core/applications -> Radius.Core/environments -> Radius.Core/recipePacks
-	// (including those omitted from the later template update).
-	require.NoError(t, f.client.Delete(t.Context(), owner))
+	f.changeTemplate(`{"resources":["all-restored"]}`)
+	f.runningPut()
+	f.completePut(packID, voteID, envID, appID)
+	owner = f.ready()
+	require.ElementsMatch(t, []string{packID, voteID, envID, appID}, owner.Status.OutputResources)
+
+	// When a template update omits both leaf and Radius.Core/* outputs, the coordinator deletes
+	// tracked workload resources first, then Radius.Core/applications -> Radius.Core/environments
+	// -> Radius.Core/recipePacks, empties inventory, and reports Ready.
+	f.changeTemplate(`{"resources":[]}`)
+	f.runningPut()
+	f.completePut()
 	var deleteOrder []string
 	for range 60 {
-		current := &radappiov1alpha3.DeploymentTemplate{}
-		err := f.client.Get(t.Context(), f.key, current)
-		if apierrors.IsNotFound(err) {
+		current := f.owner()
+		if current.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseReady && len(current.Status.Coordinator.Outputs) == 0 {
 			break
 		}
-		require.NoError(t, err)
 		if current.Status.Operation != nil {
 			require.EqualValues(t, radappiov1alpha3.OperationKindDelete, current.Status.Operation.OperationKind)
 			deleteOrder = append(deleteOrder, current.Status.Coordinator.ResourceID)
@@ -1092,7 +1101,9 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 		}
 		f.step()
 	}
-	require.True(t, apierrors.IsNotFound(f.client.Get(t.Context(), f.key, &radappiov1alpha3.DeploymentTemplate{})))
+	owner = f.owner()
+	require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseReady, owner.Status.Phrase)
+	require.Empty(t, owner.Status.Coordinator.Outputs)
 	require.Equal(t, []string{voteID, appID, envID, packID}, deleteOrder)
 }
 

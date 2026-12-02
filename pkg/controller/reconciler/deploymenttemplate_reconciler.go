@@ -329,6 +329,7 @@ func (r *DeploymentTemplateReconciler) initializeCoordinator(ctx context.Context
 }
 
 func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
+	owner.Status.ObservedGeneration = owner.Generation
 	var template any
 	if err := json.Unmarshal([]byte(owner.Spec.Template), &template); err != nil {
 		return r.failCoordinator(ctx, owner, fmt.Errorf("invalid template: %w", err))
@@ -354,7 +355,6 @@ func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *r
 	state.RetryAfter = nil
 	state.ResourceID = scope + "/providers/Microsoft.Resources/deployments/deploymenttemplate-" + uuid.New().String()
 	state.Message = ""
-	owner.Status.ObservedGeneration = owner.Generation
 	owner.Status.StatusHash = ""
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseUpdating
 	if err := r.saveCoordinator(ctx, owner); err != nil {
@@ -489,10 +489,6 @@ func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *r
 	}
 	state := owner.Status.Coordinator
 	for i := range state.Outputs {
-		if owner.DeletionTimestamp == nil && isCoreInfrastructureResource(state.Outputs[i].ID) {
-			state.Outputs[i].State = outputCurrent
-			continue
-		}
 		state.Outputs[i].State = outputPendingDelete
 	}
 	for _, id := range outputs {
