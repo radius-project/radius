@@ -103,8 +103,13 @@ init_azure_mode() {
 SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = :'user');
 EOSQL
 )"
+    # Microsoft documents the result columns as rolename and objectId, but
+    # servers return rolname and objectid. Match by name to accept both.
     mapped_id="$(psql -v ON_ERROR_STOP=1 -tA -v user="${user}" --dbname "${ADMIN_DB}" <<'EOSQL'
-SELECT objectId FROM pg_catalog.pgaadauth_list_principals(false) WHERE rolename = :'user';
+SELECT coalesce(p ->> 'objectid', p ->> 'objectId')
+FROM pg_catalog.pgaadauth_list_principals(false) AS principal,
+    LATERAL to_jsonb(principal) AS p
+WHERE coalesce(p ->> 'rolname', p ->> 'rolename') = :'user';
 EOSQL
 )"
     if [[ "${role_exists}" == "t" ]]; then
