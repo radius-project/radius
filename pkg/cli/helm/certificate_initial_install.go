@@ -521,7 +521,8 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 	if provider != b.state.Provider {
 		hint := b.leftoverProviderRecordHint(config)
 		if provider == "radius" || provider == "external" {
-			hint = "to keep the recorded provider, retry the same rad command with --tls-provider " + provider + "; otherwise " + hint
+			hint = "to keep the recorded provider, retry with the TLS provider set to " + provider +
+				" (rad install kubernetes or rad upgrade kubernetes --tls-provider " + provider + ", or --set global.rbac.tls.provider=" + provider + ", not both); otherwise " + hint
 		}
 		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config that records TLS provider %q; the selected provider is %q; %s", provider, b.state.Provider, hint)
 	}

@@ -409,7 +409,9 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 				require.NotContains(t, err.Error(), "--all")
 			}
 			if tc.record != "" && !tc.foreign && !tc.ownerReference {
-				require.ErrorContains(t, err, "--tls-provider "+tc.record)
+				require.ErrorContains(t, err, "retry with the TLS provider set to "+tc.record)
+				require.ErrorContains(t, err, "--tls-provider "+tc.record+", or --set global.rbac.tls.provider="+tc.record)
+				require.NotContains(t, err.Error(), "retry the same rad command with --tls-provider")
 			}
 			_, _, err = readInitialCertificateJournal(t.Context(), b.store)
 			require.True(t, apierrors.IsNotFound(err), "fresh bootstrap wrote its journal: %v", err)
