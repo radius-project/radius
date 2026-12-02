@@ -85,6 +85,10 @@ test-cloud-test-helpers-native: install-yq install-oras ## Tests TLS capture (re
 test-manage-radius-installation: ## Tests Radius installation lifecycle reconciliation
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
+.PHONY: test-init-external-db
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+	@bash ./deploy/init-db/init-external-db_test.sh
+
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
 	@bash ./build/scripts/local-functional_test.sh
