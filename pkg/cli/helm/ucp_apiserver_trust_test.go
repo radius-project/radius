@@ -561,6 +561,34 @@ func Test_deleteUCPAPIServerTrust_KeepsReferencedSecret(t *testing.T) {
 	}
 }
 
+// Admission can add a trust Secret mount to a controlled Pod that no owner template contains, so cleanup keeps the
+// Secret while that Pod runs and deletes it once the Pod is gone.
+func Test_deleteUCPAPIServerTrust_KeepsSecretMountedByAdmittedPod(t *testing.T) {
+	ctx := t.Context()
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "ucp-1-abcde", Namespace: RadiusSystemNamespace, OwnerReferences: []metav1.OwnerReference{
+			{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "ucp-1", UID: "uid", Controller: new(true)},
+		}},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "injected", VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: ucpAPIServerTrustSecretName},
+		}}}},
+	}
+	kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), pod, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerTrustSecretName, Namespace: RadiusSystemNamespace, Annotations: trustSecretAnnotations()},
+		Data:       map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem},
+	})
+	impl := trustImpl(kubeClient, ucpAPIServiceDynamicClient())
+
+	require.NoError(t, impl.deleteUCPAPIServerTrust(ctx, "test-context", RadiusSystemNamespace))
+	_, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(ctx, ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	require.NoError(t, err, "rad must keep a trust Secret that a live Pod mounts")
+
+	require.NoError(t, kubeClient.CoreV1().Pods(RadiusSystemNamespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}))
+	require.NoError(t, impl.deleteUCPAPIServerTrust(ctx, "test-context", RadiusSystemNamespace))
+	_, err = kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(ctx, ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "got %v", err)
+}
+
 // Radius workloads other than ucp mount receiver Secrets that rad cleans up, so rad keeps a Secret that any live
 // Deployment, StatefulSet or DaemonSet in the namespace references.
 func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
@@ -573,7 +601,7 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 	}
 	deleting := meta("applications-rp")
 	deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-	// A controller's own template covers the Pods and ReplicaSets that it owns.
+	// A controller's own template covers the ReplicaSets that it owns, but not references admission added to its Pods.
 	controlled := func(name string) metav1.ObjectMeta {
 		m := meta(name)
 		m.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "applications-rp", UID: "uid", Controller: new(true)}}
@@ -597,7 +625,12 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 		{name: "controlled ReplicaSet", workload: &appsv1.ReplicaSet{ObjectMeta: controlled("applications-rp-1"), Spec: appsv1.ReplicaSetSpec{Template: template}}},
 		{name: "bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec}, referenced: true},
 		{name: "succeeded bare Pod", workload: &corev1.Pod{ObjectMeta: meta("debug"), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}}},
-		{name: "controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec}},
+		{name: "controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec}, referenced: true},
+		{name: "failed controlled Pod", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodFailed}}},
+		{name: "ephemeral container", workload: &corev1.Pod{ObjectMeta: controlled("applications-rp-1-abcde"), Spec: corev1.PodSpec{
+			EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "debug",
+				EnvFrom: []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: secretName}}}}}}},
+		}}, referenced: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

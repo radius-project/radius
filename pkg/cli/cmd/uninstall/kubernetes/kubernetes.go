@@ -291,10 +291,8 @@ func (r *Runner) checkPurgeStillSafe(ctx context.Context) error {
 	}
 	options := helm.NewDefaultClusterOptions()
 	options.Purge = true
-	// The purge does not remove cert-manager, so no confirmed cert-manager release applies.
-	err = r.Helm.CheckRadiusUninstall(ctx, options, r.KubeContext, helm.CertManagerRelease{})
-	var pending *helm.PendingCertManagerReleaseError
-	if err != nil && !errors.As(err, &pending) {
+	// The purge does not remove cert-manager, so only the Radius guards apply.
+	if err := r.Helm.CheckRadiusLifecycle(ctx, options, r.KubeContext); err != nil {
 		return fmt.Errorf("not purging: %w", err)
 	}
 	return nil

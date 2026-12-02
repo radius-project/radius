@@ -1069,7 +1069,7 @@ func Test_RadiusUninstallLeftovers_WarnsAboutReferencedSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, leftovers)
 	require.Len(t, warnings, 1)
-	require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which the pod template")
+	require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which a live workload or Pod")
 }
 
 func Test_UninstallRadius_KeepsSecretOfForeignCertificate(t *testing.T) {

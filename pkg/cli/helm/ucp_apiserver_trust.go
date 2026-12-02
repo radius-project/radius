@@ -196,9 +196,9 @@ func (i *Impl) deleteUCPAPIServerTrust(ctx context.Context, kubeContext, radiusN
 	return i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace)
 }
 
-// keepReferencedUCPSecret reports whether rad must keep Secret secretName because the pod template of a live workload
-// references it, as workloadsReferenceSecret decides, and then warns that rad kept it. A replacement pod could not
-// start without that Secret, so every path that deletes a Secret rad owns checks it first.
+// keepReferencedUCPSecret reports whether rad must keep Secret secretName because a live workload or Pod references
+// it, as workloadsReferenceSecret decides, and then warns that rad kept it. A running or replacement pod could fail
+// without that Secret, so every path that deletes a Secret rad owns checks it first.
 func (i *Impl) keepReferencedUCPSecret(ctx context.Context, kubeClient kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
 	referenced, err := workloadsReferenceSecret(ctx, kubeClient, radiusNamespace, secretName)
 	if err != nil || !referenced {
@@ -209,12 +209,12 @@ func (i *Impl) keepReferencedUCPSecret(ctx context.Context, kubeClient kubernete
 }
 
 func (i *Impl) warnReferencedUCPSecret(radiusNamespace, secretName string) {
-	i.logInfo("Warning: rad did not delete Secret %s/%s, which the pod template of a Deployment, StatefulSet or DaemonSet in %s still references. Run the command again to delete it once nothing references it",
+	i.logInfo("Warning: rad did not delete Secret %s/%s, which a live workload or Pod in %s still references. Run the command again to delete it once nothing references it",
 		radiusNamespace, secretName, radiusNamespace)
 }
 
 // deleteOwnedUCPAPIServerTrust deletes the trust Secret if rad owns it, as ownsUCPAPIServerTrust decides, pinned to
-// the uid and resourceVersion rad read. It keeps a Secret that rad does not own, that a live workload pod template
+// the uid and resourceVersion rad read. It keeps a Secret that rad does not own, that a live workload or Pod
 // references, or that changed or was recreated after rad read it, and warns about it.
 func (i *Impl) deleteOwnedUCPAPIServerTrust(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, radiusNamespace string) error {
 	ctx = withUCPMutationGuard(ctx, i.ucpMutationGuard)
@@ -678,10 +678,12 @@ func ucpAPIServerTrustSource(radiusNamespace string) string {
 }
 
 // workloadsReferenceSecret reports whether a live workload in radiusNamespace references secretName: the pod template
-// of a Deployment, StatefulSet, DaemonSet, CronJob, unfinished Job or ReplicaSet without a controller, or a running Pod
-// without a controller. Pods and ReplicaSets that a controller owns are covered by the template of that controller. A
-// pod can only use a Secret of its own namespace, and authorization on mounts receiver Secrets into several Radius
-// workloads besides ucp, so rad checks every workload there.
+// of a Deployment, StatefulSet, DaemonSet, CronJob, unfinished Job or ReplicaSet without a controller, or the spec of
+// any nonterminal Pod. ReplicaSets that a controller owns are covered by the template of that controller, so a
+// historical template without live Pods does not keep the Secret. Every Pod is checked, controlled or not, because
+// admission can add references that no owner template contains. A pod can only use a Secret of its own namespace, and
+// authorization on mounts receiver Secrets into several Radius workloads besides ucp, so rad checks every workload
+// there.
 func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
 	var specs []*corev1.PodSpec
 	live := func(object metav1.Object) bool { return object.GetDeletionTimestamp() == nil }
@@ -745,8 +747,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if live(pod) && metav1.GetControllerOf(pod) == nil &&
-			pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		if live(pod) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
 			specs = append(specs, &pod.Spec)
 		}
 	}
@@ -787,16 +788,27 @@ func podSpecReferencesSecret(spec *corev1.PodSpec, secretName string) bool {
 			}
 		}
 	}
-	for _, container := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
-		for _, env := range container.Env {
+	references := func(envs []corev1.EnvVar, envFroms []corev1.EnvFromSource) bool {
+		for _, env := range envs {
 			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == secretName {
 				return true
 			}
 		}
-		for _, envFrom := range container.EnvFrom {
+		for _, envFrom := range envFroms {
 			if envFrom.SecretRef != nil && envFrom.SecretRef.Name == secretName {
 				return true
 			}
+		}
+		return false
+	}
+	for _, container := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
+		if references(container.Env, container.EnvFrom) {
+			return true
+		}
+	}
+	for _, container := range spec.EphemeralContainers {
+		if references(container.Env, container.EnvFrom) {
+			return true
 		}
 	}
 	return false

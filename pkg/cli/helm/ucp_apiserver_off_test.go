@@ -485,7 +485,7 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 			if projected {
 				require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName), "UCP still projects Secret %s", ucpAPIServerTLSSecretName)
 				require.Len(t, warnings, 1, "rad must warn once that it kept the Secret UCP references")
-				require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which the pod template")
+				require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTLSSecretName+", which a live workload or Pod")
 			} else {
 				require.Nil(t, c.secret(t, ucpAPIServerTLSSecretName), "nothing uses Secret %s", ucpAPIServerTLSSecretName)
 			}
@@ -522,7 +522,7 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, trusted, "a later upgrade must not trust the CAs of a retired trust Secret")
 		require.Len(t, warnings, 1)
-		require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTrustSecretName+", which the pod template")
+		require.Contains(t, warnings[0], "Secret radius-system/"+ucpAPIServerTrustSecretName+", which a live workload or Pod")
 	})
 
 	// A rollback to a chart before radius-apiserver-ca with authorization on renders the Radius release's Certificate

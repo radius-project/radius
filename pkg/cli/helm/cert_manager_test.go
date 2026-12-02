@@ -1759,6 +1759,40 @@ func Test_UninstallRadius_PendingCertManagerStopsBeforeHelmUninstall(t *testing.
 	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
 }
 
+// The purge recheck must not let a pending cert-manager hide an unfinished bootstrap, and must not refuse on cert-manager
+// alone because the purge never touches it.
+func Test_CheckRadiusLifecycle_IgnoresPendingCertManager(t *testing.T) {
+	t.Parallel()
+	for _, intent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unfinished bootstrap %t", intent), func(t *testing.T) {
+			t.Parallel()
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+				Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
+			}, nil).AnyTimes()
+			store := bootstrapStoreFixture(t)
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: RadiusSystemNamespace}}
+			if intent {
+				namespace.Annotations = map[string]string{initialCertificateIntent: "intent"}
+			}
+			_, err := store.kube.CoreV1().Namespaces().Create(t.Context(), namespace, metav1.CreateOptions{})
+			require.NoError(t, err)
+			impl := &Impl{Helm: client, newRotationStore: func(string, string) (*rotationStore, error) { return store, nil }}
+			options := NewDefaultClusterOptions()
+			options.Purge = true
+
+			require.ErrorAs(t, impl.CheckRadiusUninstall(t.Context(), options, "test-context", CertManagerRelease{}),
+				new(*PendingCertManagerReleaseError))
+			err = impl.CheckRadiusLifecycle(t.Context(), options, "test-context")
+			if intent {
+				require.ErrorContains(t, err, "recover the namespace's initial certificate intent")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testing.T) {
 	t.Parallel()
 	client := NewMockHelmClient(gomock.NewController(t))

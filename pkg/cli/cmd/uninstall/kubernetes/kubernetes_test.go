@@ -84,7 +84,7 @@ func confirmedPurgeOptions() helm.ClusterOptions {
 // expectPurgeRecheck expects the read-only recheck that runs after UninstallRadius and before the purge deletes.
 func expectPurgeRecheck(helmMock *helm.MockInterface) {
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-	helmMock.EXPECT().CheckRadiusUninstall(gomock.Any(), confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+	helmMock.EXPECT().CheckRadiusLifecycle(gomock.Any(), confirmedPurgeOptions(), "test-context").Return(nil)
 }
 
 func Test_Run(t *testing.T) {
@@ -1167,7 +1167,6 @@ func Test_Run_Purge_UninstallPreflightStopsBeforeEnvironmentDeletion(t *testing.
 // started in the pinned namespace, whose UID precondition still matches.
 func Test_Run_Purge_RechecksBeforeNamespaceDeletion(t *testing.T) {
 	refused := errors.New("finish the initial certificate installation before changing the release")
-	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 2 is pending-upgrade")}
 	tests := []struct {
 		name      string
 		installed bool
@@ -1176,7 +1175,7 @@ func Test_Run_Purge_RechecksBeforeNamespaceDeletion(t *testing.T) {
 	}{
 		{name: "release reinstalled", installed: true, wantErr: "Radius was installed again"},
 		{name: "bootstrap started", guardErr: refused, wantErr: "not purging: " + refused.Error()},
-		{name: "pending cert-manager does not block", guardErr: pending},
+		{name: "no unfinished lifecycle"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1195,7 +1194,8 @@ func Test_Run_Purge_RechecksBeforeNamespaceDeletion(t *testing.T) {
 				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: tt.installed}, nil),
 			)
 			if !tt.installed {
-				helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(tt.guardErr)
+				// The recheck runs only the Radius guards, so a pending cert-manager can neither block nor hide them.
+				helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), "test-context").Return(tt.guardErr)
 			}
 			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
 			if tt.wantErr == "" {

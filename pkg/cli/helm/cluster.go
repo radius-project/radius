@@ -258,6 +258,9 @@ type Interface interface {
 	// run it after confirmation and before any destructive step of their own, such as deleting environments.
 	// confirmed is the cert-manager release that the user confirmed, as for UninstallRadius.
 	CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) error
+	// CheckRadiusLifecycle runs only the Radius guards of CheckRadiusUninstall, such as the unfinished certificate
+	// bootstrap and CA rotation checks, and ignores the state of cert-manager.
+	CheckRadiusLifecycle(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
 	// certManager is the rad-owned cert-manager release that the user confirmed, as returned by
 	// CertManagerInstalledByRad; the zero value keeps cert-manager. UninstallRadius refuses to remove any other
@@ -623,6 +626,16 @@ func (i *Impl) CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterO
 	}
 	_, err = i.checkRadiusUninstall(ctx, clusterOptions, kubeContext, confirmed)
 	return err
+}
+
+// CheckRadiusLifecycle runs the read-only Radius guards of UninstallRadius without checking cert-manager, whose pending
+// release must not hide an unfinished certificate bootstrap or CA rotation.
+func (i *Impl) CheckRadiusLifecycle(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
+	return i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "uninstall", nil)
 }
 
 // checkRadiusUninstall is the shared read-only uninstall preflight. It rejects a pending rad-owned cert-manager

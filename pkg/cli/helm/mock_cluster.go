@@ -195,6 +195,44 @@ func (c *MockInterfaceCheckRadiusInstallCall) DoAndReturn(f func(string) (Instal
 	return c
 }
 
+// CheckRadiusLifecycle mocks base method.
+func (m *MockInterface) CheckRadiusLifecycle(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckRadiusLifecycle", ctx, clusterOptions, kubeContext)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckRadiusLifecycle indicates an expected call of CheckRadiusLifecycle.
+func (mr *MockInterfaceMockRecorder) CheckRadiusLifecycle(ctx, clusterOptions, kubeContext any) *MockInterfaceCheckRadiusLifecycleCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRadiusLifecycle", reflect.TypeOf((*MockInterface)(nil).CheckRadiusLifecycle), ctx, clusterOptions, kubeContext)
+	return &MockInterfaceCheckRadiusLifecycleCall{Call: call}
+}
+
+// MockInterfaceCheckRadiusLifecycleCall wrap *gomock.Call
+type MockInterfaceCheckRadiusLifecycleCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceCheckRadiusLifecycleCall) Return(arg0 error) *MockInterfaceCheckRadiusLifecycleCall {
+	c.Call = c.Call.Return(arg0)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceCheckRadiusLifecycleCall) Do(f func(context.Context, ClusterOptions, string) error) *MockInterfaceCheckRadiusLifecycleCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceCheckRadiusLifecycleCall) DoAndReturn(f func(context.Context, ClusterOptions, string) error) *MockInterfaceCheckRadiusLifecycleCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // CheckRadiusUninstall mocks base method.
 func (m *MockInterface) CheckRadiusUninstall(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) error {
 	m.ctrl.T.Helper()
