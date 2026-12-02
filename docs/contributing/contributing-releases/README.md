@@ -277,7 +277,8 @@ To check a patched image:
 ```bash
 gh attestation verify oci://ghcr.io/radius-project/<image>:<version>-patched \
   --repo radius-project/radius \
-  --signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml
+  --signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml \
+  --source-ref refs/heads/main
 ```
 
 ## Verification
