@@ -29,7 +29,8 @@
 # from copa, as any build output comes from its build tools.
 #
 # Usage:
-#   patch-release-images.sh images --images <a,b> --targets <file>
+#   patch-release-images.sh images --version <x.y.z> --images <a,b>
+#       --targets <file>
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --work-dir <dir> [--builder <name>]
 #       [--go-patching true|false]
@@ -38,8 +39,8 @@
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
 #       --targets <file> --subjects-dir <dir> --output <file>
 #
-# Requires jq. patch also requires oras, trivy and copa; push requires oras;
-# subjects requires docker buildx. Go patching uses copa's experimental
+# Requires jq. images also requires gh; patch requires oras, trivy and copa;
+# push requires oras; subjects requires docker buildx. Go patching uses copa's experimental
 # library patching.
 
 set -euo pipefail
@@ -131,6 +132,22 @@ list_images() {
 validate_version() {
     [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
         fail "--version must be a published release version such as 0.62.0, got '${VERSION}'"
+}
+
+# Fails unless v<version> is a published GitHub Release. Release images are
+# pushed while the release is still a draft, so an image tag alone does not
+# prove the release was approved. Published prereleases are allowed.
+check_published_release() {
+    local repository
+    local tag="v${VERSION}"
+    local release
+
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    release="$(gh api "repos/${repository}/releases/tags/${tag}")" ||
+        fail "${tag} is not a published GitHub Release of ${repository}, or the lookup failed"
+    jq -e '.draft == false' <<< "${release}" > /dev/null ||
+        fail "${tag} is still a draft release; only published releases can be patched"
 }
 
 validate_image_args() {
@@ -453,6 +470,8 @@ main() {
     command -v jq > /dev/null || fail "required command not found: jq"
     case "${MODE}" in
         images)
+            validate_version
+            check_published_release
             list_images
             ;;
         patch)

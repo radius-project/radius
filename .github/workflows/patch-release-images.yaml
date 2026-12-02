@@ -63,12 +63,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate images
+      - name: Validate release and images
         id: images
         env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
           IMAGES: ${{ inputs.images }}
         run: |
           images="$(bash ./.github/scripts/patch-release-images.sh images \
+            --version "${VERSION}" \
             --images "${IMAGES}" \
             --targets .github/release-parity/targets.json)"
           echo "images=${images}" >> "${GITHUB_OUTPUT}"

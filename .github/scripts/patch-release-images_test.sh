@@ -47,9 +47,10 @@ setup() {
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
-    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS || true
+    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
+  "repository": "radius-project/radius",
   "imageRegistry": "ghcr.io/radius-project",
   "images": [
     {"name": "bicep", "radiusBuild": true,
@@ -146,6 +147,19 @@ ref="$4"
 digest="$(cat "${REGISTRY_DIR}/${ref//\//_}" 2> /dev/null)" || { echo "not found" >&2; exit 1; }
 printf '{"digest":"%s"}\n' "${digest}"
 EOF
+    # gh api repos/<repo>/releases/tags/<tag>; GH_RELEASE picks the response.
+    cat > "${TEST_ROOT}/bin/gh" << 'EOF'
+#!/bin/bash
+set -euo pipefail
+echo "gh $*" >> "${CALLS}"
+case "${GH_RELEASE:-published}" in
+  published) echo '{"tag_name":"v0.62.0","draft":false,"prerelease":false}' ;;
+  prerelease) echo '{"tag_name":"v0.62.0","draft":false,"prerelease":true}' ;;
+  draft) echo '{"tag_name":"v0.62.0","draft":true,"prerelease":false}' ;;
+  absent) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  error) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+esac
+EOF
     chmod +x "${TEST_ROOT}/bin/"*
     export PATH="${TEST_ROOT}/bin:${PATH}"
 }
@@ -195,17 +209,39 @@ retag_layout_index() {
 test_images_validates_radius_built_images() {
     setup
     local output
-    output="$(bash "${SCRIPT}" images --images " dynamic-rp , dynamic-rp" \
+    output="$(bash "${SCRIPT}" images --version 0.62.0 --images " dynamic-rp , dynamic-rp" \
         --targets "${TEST_ROOT}/targets.json")"
     [[ "${output}" == '["dynamic-rp"]' ]] || fail_test "unexpected matrix: ${output}"
 
-    if bash "${SCRIPT}" images --images dashboard \
+    if bash "${SCRIPT}" images --version 0.62.0 --images dashboard \
         --targets "${TEST_ROOT}/targets.json" 2> /dev/null; then
         fail_test "downstream images must be rejected"
     fi
-    if bash "${SCRIPT}" images --images "dynamic-rp,," \
+    if bash "${SCRIPT}" images --version 0.62.0 --images "dynamic-rp,," \
         --targets "${TEST_ROOT}/targets.json" 2> /dev/null; then
         fail_test "empty entries must be rejected"
+    fi
+}
+
+test_images_requires_a_published_release() {
+    setup
+    local state
+    for state in published prerelease; do
+        GH_RELEASE="${state}" bash "${SCRIPT}" images --version 0.62.0 --images dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" > /dev/null ||
+            fail_test "a ${state} release must be accepted"
+    done
+    grep -q "gh api repos/radius-project/radius/releases/tags/v0.62.0" "${CALLS}" ||
+        fail_test "the release must be looked up by its tag"
+    for state in draft absent error; do
+        if GH_RELEASE="${state}" bash "${SCRIPT}" images --version 0.62.0 --images dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+            fail_test "a ${state} release lookup must fail"
+        fi
+    done
+    if bash "${SCRIPT}" images --images dynamic-rp \
+        --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "images mode must require a version"
     fi
 }
 
