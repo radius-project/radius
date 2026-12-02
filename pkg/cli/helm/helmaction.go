@@ -486,6 +486,9 @@ func (helmAction *HelmActionImpl) LoadChart(chartPath string) (*chart.Chart, err
 func initHelmConfig(flags *genericclioptions.ConfigFlags) (*helm.Configuration, error) {
 	// An unnamed context lets Helm detect in-cluster config.
 	if flags.Context != nil && clikubernetes.IsUnnamedKubeContext(*flags.Context) {
+		if _, err := clikubernetes.SelectKubeContext(*flags.Context); err != nil {
+			return nil, err
+		}
 		flags.Context = nil
 	}
 

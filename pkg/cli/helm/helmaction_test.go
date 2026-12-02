@@ -43,6 +43,8 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
+	"github.com/radius-project/radius/test/k8sutil"
 	goretry "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +57,7 @@ import (
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	"k8s.io/cli-runtime/pkg/genericclioptions"
 	oras "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 	"oras.land/oras-go/v2/registry/remote/retry"
@@ -1970,4 +1973,21 @@ func Test_queryReleaseValues_ReleaseSelection(t *testing.T) {
 			require.Equal(t, tt.want.Config, values)
 		})
 	}
+}
+
+// Helm must not pick up a current context selected after the command found none.
+func Test_initHelmConfig_UnnamedRefusesLaterCurrentContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+
+	namespace := "radius-system"
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.NoError(t, err)
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.ErrorContains(t, err, `now selects "named"`)
 }
