@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -51,7 +52,8 @@ func (s *Service) Run(ctx context.Context) error {
 
 	profilerPort := strconv.Itoa(s.Options.Port)
 	server := &http.Server{
-		Addr: ":" + profilerPort,
+		Addr:              ":" + profilerPort,
+		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},
