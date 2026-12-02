@@ -357,6 +357,7 @@ func Test_UninstallRadius_ChangedLeftoverKeepsCertManager(t *testing.T) {
 				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
 				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
 				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1)),
 			}
 			err := impl.UninstallRadius(t.Context(), options, "test-context", ownedCertManager(1))
 			require.ErrorContains(t, err, tt.wantErr)
@@ -534,6 +535,7 @@ func Test_RadiusUninstallLeftovers_ResumesFailedCleanup(t *testing.T) {
 		removeDefaultContourGateway: gateway.remove,
 		newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
 		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1)),
 	}
 	err := impl.UninstallRadius(t.Context(), options, "test-context", ownedCertManager(1))
 	require.ErrorContains(t, err, ucpAPIServerTLSSecretName)

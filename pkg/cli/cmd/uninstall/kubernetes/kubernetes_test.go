@@ -983,6 +983,36 @@ func Test_Run_Purge_CertManagerRecheckFailsAfterConfirmation(t *testing.T) {
 	err := runner.Run(ctx)
 	require.ErrorIs(t, err, lookupErr)
 	require.ErrorContains(t, err, "rad has not changed the cluster")
+	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
+}
+
+// Another installation can replace the cert-manager release that rad installed while the user confirms the resumed
+// cleanup of a previous uninstall. The user confirmed the earlier release, so the recheck must stop the command before
+// it deletes the leftover objects.
+func Test_Run_NotInstalled_CertManagerReplacedDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	leftovers := []helm.UninstallLeftover{{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(1), nil),
+		client.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{Revision: 1, StorageUID: "reinstalled"}, nil),
+	)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  kubernetes.NewMockInterface(ctrl),
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+	}
+	// Strict mocks fail the test on any DeleteRadiusUninstallLeftovers or UninstallCertManager call.
+	require.ErrorContains(t, runner.Run(ctx), "was replaced by another installation at revision 1")
 }
 
 // A Helm operation can start on cert-manager while the user confirms the resumed cleanup of a previous uninstall. The

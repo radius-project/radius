@@ -820,13 +820,18 @@ func certManagerRevisionChangedError(options ChartOptions, kubeContext string, c
 	if checked.Revision == current.Revision {
 		change = fmt.Sprintf("was replaced by another installation at revision %d", current.Revision)
 	}
-	message := fmt.Sprintf("cert-manager Helm release %q in namespace %q %s while rad checked it; rad has not changed it. "+
-		"Confirm that no Helm operation is active, then %s.",
-		options.ReleaseName, options.Namespace, change, retryRadCommand(kubeContext))
+	return fmt.Errorf("cert-manager Helm release %q in namespace %q %s while rad checked it; rad has not changed it. %s",
+		options.ReleaseName, options.Namespace, change, RetryAfterHelmOperationGuidance(kubeContext))
+}
+
+// RetryAfterHelmOperationGuidance tells the operator to confirm that no Helm operation is active and then retry rad
+// against the cluster that kubeContext selects.
+func RetryAfterHelmOperationGuidance(kubeContext string) string {
+	message := "Confirm that no Helm operation is active, then " + retryRadCommand(kubeContext) + "."
 	if kubeContext == "" {
 		message += " " + unnamedContextWarning
 	}
-	return errors.New(message)
+	return message
 }
 
 // UninstallCertManager removes cert-manager on its own, with the same ownership, other-workload and revision checks

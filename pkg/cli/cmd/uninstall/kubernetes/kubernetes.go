@@ -167,12 +167,8 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	if r.Purge {
 		// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
-		current, err := r.checkCertManagerUninstall(plan.CertManager)
-		if err != nil {
+		if _, err := r.checkCertManagerUninstall(plan.CertManager); err != nil {
 			return err
-		}
-		if plan.CertManager.Revision > 0 && current.Revision > 0 && current != plan.CertManager {
-			return helm.NewCertManagerRevisionChangedError(r.KubeContext, plan.CertManager, current)
 		}
 		if plan.EnvDiscoveryFailed {
 			r.Output.LogInfo("%s: skipping Radius environment deletion because the Radius management APIs could not be reached", logWarningPrefix)
@@ -315,7 +311,8 @@ func (r *Runner) confirm(message string) (bool, error) {
 // checkCertManagerUninstall returns the settled cert-manager release that rad installed, or the zero value when rad
 // does not own one or, when planned is the zero value, ownership cannot be checked. planned is the release that an
 // earlier check found; when that check found one, a failed check stops the command, because a pending operation that
-// rad cannot see now would stop UninstallRadius after rad deleted data.
+// rad cannot see now would stop UninstallRadius after rad deleted data. A different settled release that rad
+// installed also stops the command, because the user confirmed planned.
 func (r *Runner) checkCertManagerUninstall(planned helm.CertManagerRelease) (helm.CertManagerRelease, error) {
 	current, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
 	var pending *helm.PendingCertManagerReleaseError
@@ -323,11 +320,15 @@ func (r *Runner) checkCertManagerUninstall(planned helm.CertManagerRelease) (hel
 		return helm.CertManagerRelease{}, err
 	}
 	if err != nil && planned.Revision > 0 {
-		return helm.CertManagerRelease{}, fmt.Errorf("failed to check the cert-manager release that rad installed again; rad has not changed the cluster. Retry the uninstall: %w", err)
+		return helm.CertManagerRelease{}, fmt.Errorf("failed to check the cert-manager release that rad installed again: %w. rad has not changed the cluster. %s",
+			err, helm.RetryAfterHelmOperationGuidance(r.KubeContext))
 	}
 	if err != nil {
 		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
 		return helm.CertManagerRelease{}, nil
+	}
+	if planned.Revision > 0 && current.Revision > 0 && current != planned {
+		return helm.CertManagerRelease{}, helm.NewCertManagerRevisionChangedError(r.KubeContext, planned, current)
 	}
 	return current, nil
 }
