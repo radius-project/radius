@@ -84,7 +84,7 @@ func (h *BucketRequestPayment) Identifier(properties map[string]any) (string, er
 func (h *BucketRequestPayment) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	out, err := h.api.GetBucketRequestPayment(ctx, &s3.GetBucketRequestPaymentInput{Bucket: aws.String(identifier)}, inRegion(region))
 	if err != nil {
-		return nil, notFoundOrRejected(err, noSuchBucketCode)
+		return nil, readFailed(err, noSuchBucketCode)
 	}
 	properties := map[string]any{"Bucket": identifier}
 	if out.Payer != "" {

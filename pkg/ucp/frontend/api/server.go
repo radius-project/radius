@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
@@ -144,8 +145,9 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = middleware.RemoveRemoteAddr(app)
 
 	server := &http.Server{
-		Addr:      s.options.Config.Server.Address(),
-		TLSConfig: authenticator.TLSConfig(),
+		Addr:              s.options.Config.Server.Address(),
+		TLSConfig:         authenticator.TLSConfig(),
+		ReadHeaderTimeout: 10 * time.Second,
 		// Need to be able to respond to requests with planes and resourcegroups segments with any casing e.g.: /Planes, /resourceGroups
 		// AWS SDK is case sensitive. Therefore, cannot use lowercase middleware. Therefore, introducing a new middleware that translates
 		// the path for only these segments and preserves the case for the other parts of the path.
@@ -333,8 +335,9 @@ func (s *Service) Run(ctx context.Context) error {
 // endpoint and its certificate are unchanged.
 func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	return &http.Server{
-		Addr:        fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:     aggregation.Handler,
-		BaseContext: aggregation.BaseContext,
+		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
+		Handler:           aggregation.Handler,
+		BaseContext:       aggregation.BaseContext,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 }

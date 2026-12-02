@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -133,8 +135,15 @@ func TestSecretReferenceCRDUpgrade(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, env.Stop()) })
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
+	applyCRD := func(crd *apiextensionsv1.CustomResourceDefinition) {
+		t.Helper()
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(crd)
+		require.NoError(t, err)
+		configuration := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: object})
+		require.NoError(t, c.Apply(ctx, configuration, client.FieldOwner("radius-secret-input-upgrade")))
+	}
 	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{resource, templateCRD} {
-		require.NoError(t, c.Patch(ctx, crd, client.Apply, client.FieldOwner("radius-secret-input-upgrade")))
+		applyCRD(crd)
 	}
 	require.NoError(t, envtest.WaitForCRDs(cfg, []*apiextensionsv1.CustomResourceDefinition{resource, templateCRD},
 		envtest.CRDInstallOptions{MaxTime: 10 * time.Second, PollInterval: 100 * time.Millisecond}))
@@ -167,7 +176,7 @@ func TestSecretReferenceCRDUpgrade(t *testing.T) {
 	require.Empty(t, template.Status.Operation.DeploymentID)
 	// Match the documented server-side CRD apply, without forcing ownership.
 	for _, crd := range upgraded {
-		require.NoError(t, c.Patch(ctx, crd, client.Apply, client.FieldOwner("radius-secret-input-upgrade")))
+		applyCRD(crd)
 	}
 	// Schema updates cannot restore fields already pruned from existing objects.
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(template), template))
