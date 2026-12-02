@@ -20,8 +20,8 @@ type RetryConfig struct {
 	// BackoffStrategy is the backoff strategy to use.
 	BackoffStrategy retry.Backoff
 
-	// MaxDuration is how long after a RetryFunc call starts it can start another attempt. It does not cancel an
-	// attempt that is still running, so the call returns that attempt's error. Zero means no limit.
+	// MaxDuration limits how long after a RetryFunc call begins a new attempt can start. It does not cancel an
+	// attempt that is still running, and the call returns the last attempt's error. Zero means no limit.
 	MaxDuration time.Duration
 }
 
