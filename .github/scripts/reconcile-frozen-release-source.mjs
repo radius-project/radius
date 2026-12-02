@@ -40,6 +40,22 @@ function metadataFiles(version) {
   ];
 }
 
+function releasePlanBlock(body) {
+  const start = "<!-- radius-release-plan:start -->";
+  const end = "<!-- radius-release-plan:end -->";
+  if (
+    typeof body !== "string" ||
+    body.split(start).length !== 2 ||
+    body.split(end).length !== 2 ||
+    body.indexOf(end) < body.indexOf(start)
+  ) {
+    throw new Error(
+      "Release PR body must contain exactly one marked release plan"
+    );
+  }
+  return body.slice(body.indexOf(start), body.indexOf(end) + end.length);
+}
+
 function verifyAppSignature(commit) {
   if (
     commit.commit?.verification?.verified !== true ||
@@ -142,6 +158,10 @@ export async function updateFrozenPreparation({ github, context, core }) {
       "Release PR changed during preparation; rerun to retain its latest curation"
     );
   }
+  const previousPlan = releasePlanBlock(pull.body);
+  const generatedPlan = releasePlanBlock(
+    await readFile(path.join(output, "release-pr-body.md"), "utf8")
+  );
   const additions = [];
   const files = metadataFiles(version);
   const migrate = core.getInput("MIGRATE_LEGACY_PLAN") === "true";
@@ -179,14 +199,23 @@ export async function updateFrozenPreparation({ github, context, core }) {
       throw new Error("Preparation commit did not retain the reviewed PR head");
     }
   }
-  // Keep reviewer checklist progress unless the reviewed content changed.
-  if (additions.length || migrate) {
-    await github.rest.pulls.update({
+  if (previousPlan !== generatedPlan) {
+    // Re-read after the commit so body edits made during preparation survive.
+    const { data: current } = await github.rest.pulls.get({
       owner,
       repo,
-      pull_number: number,
-      body: await readFile(path.join(output, "release-pr-body.md"), "utf8")
+      pull_number: number
     });
+    const currentPlan = releasePlanBlock(current.body);
+    const body = current.body.replace(currentPlan, () => generatedPlan);
+    if (body !== current.body) {
+      await github.rest.pulls.update({
+        owner,
+        repo,
+        pull_number: number,
+        body
+      });
+    }
   }
   core.setOutput("pull-request-url", pull.html_url);
 }

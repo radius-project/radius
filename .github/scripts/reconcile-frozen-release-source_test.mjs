@@ -302,7 +302,10 @@ test("rejects an unresolved explicit release SHA and invalid source input", asyn
 for (const scenario of [
   "update",
   "legacy changelog",
+  "body-only retry",
   "unchanged",
+  "missing plan markers",
+  "duplicate plan markers",
   "PM edit",
   "unsigned",
   "closed"
@@ -311,16 +314,41 @@ for (const scenario of [
     const f = fixture();
     const temp = mkdtempSync(path.join(os.tmpdir(), "frozen-preparation-"));
     t.after(() => rmSync(temp, { recursive: true, force: true }));
+    const unchangedFiles = ["unchanged", "body-only retry"].includes(scenario);
+    const migratedBody = ["legacy changelog", "body-only retry"].includes(
+      scenario
+    );
+    const planBlock = [
+      "<!-- radius-release-plan:start -->",
+      "```yaml",
+      "source:",
+      "  productRef: refs/heads/main",
+      "```",
+      "<!-- radius-release-plan:end -->"
+    ].join("\n");
+    const previousBlock =
+      migratedBody ? planBlock.replace("refs/heads/main", "HEAD") : planBlock;
+    let reviewerBody = [
+      "Reviewer introduction",
+      previousBlock,
+      "## Maintainer review",
+      "- [x] Review the source commit.",
+      "Keep this reviewer note."
+    ].join("\n\n");
+    if (scenario === "missing plan markers")
+      reviewerBody = "Reviewer text without a generated plan.";
+    if (scenario === "duplicate plan markers")
+      reviewerBody += `\n${previousBlock}`;
     for (const file of metadataFiles) {
       mkdirSync(path.dirname(path.join(temp, file)), { recursive: true });
       writeFileSync(
         path.join(temp, file),
-        scenario === "unchanged" ? `approved ${file}\n` : `updated ${file}\n`
+        unchangedFiles ? `approved ${file}\n` : `updated ${file}\n`
       );
     }
     writeFileSync(
       path.join(temp, "release-pr-body.md"),
-      "approved frozen plan"
+      `## Release plan\n\n${planBlock}\n\n- [ ] Review the source commit.\n`
     );
     if (scenario === "legacy changelog") {
       f.core.inputs.MIGRATE_LEGACY_PLAN = "true";
@@ -336,9 +364,12 @@ for (const scenario of [
       OUTPUT_DIR: temp
     });
     let bodyWrites = 0;
+    let bodyReads = 0;
+    const latestBody = `${reviewerBody}\n\nConcurrent reviewer note.`;
     f.github.rest.pulls = {
       get: async () => ({
         data: {
+          body: bodyReads++ === 0 ? reviewerBody : latestBody,
           state: scenario === "closed" ? "closed" : "open",
           base: { ref: "main" },
           head: {
@@ -350,7 +381,10 @@ for (const scenario of [
         }
       }),
       update: async ({ body }) => {
-        assert.equal(body, "approved frozen plan");
+        assert.equal(
+          body,
+          latestBody.replace(previousBlock, () => planBlock)
+        );
         bodyWrites++;
       }
     };
@@ -368,10 +402,18 @@ for (const scenario of [
     };
     const update = () =>
       updateFrozenPreparation({ github: f.github, core: f.core, context });
-    if (["PM edit", "unsigned", "closed"].includes(scenario)) {
+    if (
+      [
+        "PM edit",
+        "unsigned",
+        "closed",
+        "missing plan markers",
+        "duplicate plan markers"
+      ].includes(scenario)
+    ) {
       await assert.rejects(
         update(),
-        /Head changed|release App commit|PR changed/
+        /Head changed|release App commit|PR changed|marked release plan/
       );
       assert.equal(bodyWrites, 0);
     } else {
@@ -380,7 +422,7 @@ for (const scenario of [
         f.core.outputs["pull-request-url"],
         "https://example.test/pull/123"
       );
-      assert.equal(bodyWrites, scenario === "unchanged" ? 0 : 1);
+      assert.equal(bodyWrites, migratedBody ? 1 : 0);
       if (scenario === "legacy changelog") {
         assert.deepEqual(f.state.mutations[0].fileChanges.additions.at(-1), {
           path: "CHANGELOG.md",
@@ -388,7 +430,16 @@ for (const scenario of [
         });
       }
     }
-    if (["unchanged", "PM edit", "closed"].includes(scenario)) {
+    if (
+      [
+        "unchanged",
+        "body-only retry",
+        "PM edit",
+        "closed",
+        "missing plan markers",
+        "duplicate plan markers"
+      ].includes(scenario)
+    ) {
       assert.equal(f.state.mutations.length, 0);
     }
   });
