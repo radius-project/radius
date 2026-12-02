@@ -735,14 +735,32 @@ resolve_digest() {
         jq -er '.digest'
 }
 
-# Writes the published images, their tags, and the install command that uses
-# them to the job summary.
+# Prints the command that clears every patched tag pin on the next upgrade:
+# each Radius-built image's chart key and the readiness hook tag, set empty so
+# the new chart's defaults apply while other stored values stay.
+clear_tags_command() {
+    local command="rad upgrade kubernetes"
+    local name
+    local key
+
+    for name in $(jq -r '.images[] | select(.radiusBuild == true) | .name' "${TARGETS_FILE}" | sort); do
+        key="$(chart_key "${name}")"
+        [[ -z "${key}" ]] || command+=" --set ${key}.tag="
+    done
+    printf '%s --set controlPlaneReadiness.tag=\n' "${command}"
+}
+
+# Writes the published images, their tags, and the commands that install them
+# and later clear them to the job summary. rad install picks a chart from the
+# CLI's channel, which can be a later patch release, so the install command
+# uses this release's exact chart, which --chart only takes as a local file.
 summarize_published() {
     local -a published=("$@")
     local entry
     local name
     local tag
     local key
+    local chart
     local command="rad install kubernetes --reinstall"
     local readiness_tag=""
     local ucpd_published=false
@@ -751,6 +769,9 @@ summarize_published() {
     local -a unmapped=()
 
     [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+    chart="$(jq -er '.helm.ociReference' "${TARGETS_FILE}")" ||
+        fail "targets file has no helm.ociReference"
+    command+=" --chart radius-${VERSION}.tgz"
     {
         echo "### Published patched images"
         echo
@@ -788,10 +809,17 @@ summarize_published() {
             command+=" --set controlPlaneReadiness.tag=${readiness_tag}"
         fi
         echo
-        echo "Install them with:"
+        echo "Install them with this release's exact chart:"
         echo
         echo '```bash'
+        echo "helm pull ${chart} --version ${VERSION}"
         echo "${command}"
+        echo '```'
+        echo
+        echo "When you upgrade to a later release, clear the patched tags so every image returns to the new chart's defaults. Other stored settings stay:"
+        echo
+        echo '```bash'
+        clear_tags_command
         echo '```'
         if [[ -n "${readiness_note}" ]]; then
             echo

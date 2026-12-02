@@ -69,6 +69,7 @@ setup() {
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
+  "helm": {"ociReference": "oci://ghcr.io/radius-project/helm-chart/radius"},
   "imageRegistry": "ghcr.io/radius-project",
   "images": [
     {"name": "bicep", "radiusBuild": true, "category": "non-go",
@@ -574,7 +575,12 @@ test_release_candidates_are_patched_end_to_end() {
     digest="$(cat "${REGISTRY_DIR}/ghcr.io_radius-project_dynamic-rp:0.62.0-rc.1-patched.2")"
     mkdir -p "${TEST_ROOT}/in"
     cp "${TEST_ROOT}/subjects.txt" "${TEST_ROOT}/in/dynamic-rp.txt"
+    : > "${GITHUB_STEP_SUMMARY}"
     run_subjects dynamic-rp > /dev/null || fail_test "subjects must accept an RC round tag"
+    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0-rc.1" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "an RC install must pull the RC's exact chart"
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0-rc.1.tgz --set dynamicrp.tag=0.62.0-rc.1-patched.2" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "an RC install must use the RC's chart file"
     [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected RC subjects: $(cat "${TEST_ROOT}/subjects.txt")"
 
@@ -823,8 +829,12 @@ test_subjects_keeps_only_verified_pushed_images() {
     [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest}  ghcr.io/radius-project/bicep
 ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected subjects: $(cat "${TEST_ROOT}/subjects.txt")"
-    grep -qxF "rad install kubernetes --reinstall --set bicep.tag=0.62.0-patched.1 --set dynamicrp.tag=0.62.0-patched.2" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set bicep.tag=0.62.0-patched.1 --set dynamicrp.tag=0.62.0-patched.2" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must give the install command for the published images"
+    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "the summary must pull this release's exact chart"
+    grep -qxF "rad upgrade kubernetes --set bicep.tag= --set dynamicrp.tag= --set preupgrade.tag= --set ucp.tag= --set controlPlaneReadiness.tag=" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must clear every patched tag, not only this run's"
     grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "the summary must list each published image and tag"
 
@@ -847,20 +857,20 @@ test_install_command_sets_the_readiness_hook_tag() {
     set_tag ucpd "sha256:${digest}" 0.62.0-patched.2
     write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
     run_subjects "ucpd,pre-upgrade" > /dev/null
-    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "without a patched pre-upgrade, the hook must use the release tag"
 
     : > "${GITHUB_STEP_SUMMARY}"
     set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
     write_subject pre-upgrade "${digest}  ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1"
     run_subjects "ucpd,pre-upgrade" > /dev/null
-    grep -qxF "rad install kubernetes --reinstall --set preupgrade.tag=0.62.0-patched.1 --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set preupgrade.tag=0.62.0-patched.1 --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "the hook must use the patched pre-upgrade tag"
 
     : > "${GITHUB_STEP_SUMMARY}"
     rm "${TEST_ROOT}/in/ucpd.txt"
     run_subjects "ucpd,pre-upgrade" > /dev/null
-    grep -qxF "rad install kubernetes --reinstall --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
 
     # A later run that publishes only ucpd keeps the newest patched pre-upgrade.
@@ -871,13 +881,13 @@ test_install_command_sets_the_readiness_hook_tag() {
     set_tag ucpd "sha256:${digest}" 0.62.0-patched.2
     write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
     run_subjects "ucpd,pre-upgrade" > /dev/null
-    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "a ucpd-only run must keep the newest patched pre-upgrade"
 
     : > "${GITHUB_STEP_SUMMARY}"
     ORAS_TAGS_ERROR=true run_subjects "ucpd,pre-upgrade" > /dev/null ||
         fail_test "a tag listing error must not block signing"
-    grep -qxF "rad install kubernetes --reinstall --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "a tag listing error must fall back to the release tag"
     grep -q "Could not list the pre-upgrade tags" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "a tag listing error must be explained in the summary"
