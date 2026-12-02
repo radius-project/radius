@@ -523,7 +523,8 @@ global.targetCluster.secretName) is a Secret that cert-manager writes a private 
 mounted whole into several pods, so reusing one of these names exposes the key. Also fails when a
 global.imagePullSecrets name is any of those Secrets: cert-manager writes the certificate and key into
 an existing registry Secret of that name, so one Secret would hold both the registry credential and
-the key.
+the key. Likewise fails when the active database.external.existingSecret is any of those Secrets:
+cert-manager would write the key into the Secret that holds the database password.
 Check shared mounts even when issuance is disabled: a prior release's Secret can survive rollback.
 */}}
 {{- define "radius.authz.validateSecretNames" -}}
@@ -559,6 +560,12 @@ Check shared mounts even when issuance is disabled: a prior release's Secret can
 {{- if hasKey $reserved $name -}}
 {{- fail (printf "global.imagePullSecrets[%d].name must not be %q: %s, so the key would be written into the registry Secret that pods pull images with" $i $name (get $reserved $name)) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.database.enabled (include "radius.database.externalHost" .) -}}
+{{- $dbSecret := toString .Values.database.external.existingSecret -}}
+{{- if hasKey $reserved $dbSecret -}}
+{{- fail (printf "database.external.existingSecret must not be %q: %s, so the key would be written into the database credential Secret" $dbSecret (get $reserved $dbSecret)) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

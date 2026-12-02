@@ -547,6 +547,49 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: fails when the external database Secret is the opted-in engine's SPIFFE Secret
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: bicep-de-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "database.external.existingSecret must not be \"bicep-de-spiffe\": cert-manager writes bicep-de's SPIFFE server certificate and key to that Secret, so the key would be written into the database credential Secret"
+
+  - it: fails when the external database Secret is radius-ca in dryRun
+    set:
+      global.rbac.dryRun: true
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: radius-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "database.external.existingSecret must not be \"radius-ca\": cert-manager writes the Radius CA certificate and signing key to that Secret, so the key would be written into the database credential Secret"
+
+  - it: allows a distinct external database Secret with the opted-in engine
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: radius-db
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: ignores an existingSecret override when the external database is not in use
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.existingSecret: bicep-de-spiffe
+    asserts:
+      - notFailedTemplate: {}
+
   - it: fails when global.rootCA.secretName is radius-ca with enabled
     set:
       global.rbac.enabled: true
