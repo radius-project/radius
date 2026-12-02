@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/spf13/pflag"
 	helm "helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
@@ -171,6 +173,21 @@ func validateSigningCAAt(certPEM, keyPEM []byte, now *time.Time) (*x509.Certific
 		return nil, fmt.Errorf("CA key must be a supported unencrypted private key matching the first CA certificate")
 	}
 	return certs[0], nil
+}
+
+// chartContainsPEM reports whether a file loaded with the chart or its dependencies contains the PEM block
+// der. Helm stores loaded chart files in release history; matching content catches copies and symlinks.
+func chartContainsPEM(selected *chart.Chart, der []byte) bool {
+	for _, files := range [][]*common.File{selected.Raw, selected.Files, selected.Templates} {
+		for _, file := range files {
+			for block, rest := pem.Decode(file.Data); block != nil; block, rest = pem.Decode(rest) {
+				if bytes.Equal(block.Bytes, der) {
+					return true
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(selected.Dependencies(), func(dependency *chart.Chart) bool { return chartContainsPEM(dependency, der) })
 }
 
 func validatePublicCA(certPEM []byte, now time.Time) (*x509.Certificate, error) {
@@ -423,6 +440,9 @@ func (i *Impl) prepareCertificateSelection(ctx context.Context, options ClusterO
 			signingCA, err = validateSigningCA(certPEM, keyPEM, time.Now())
 			if err != nil {
 				return nil, err
+			}
+			if key, _ := pem.Decode(bytes.TrimSpace(keyPEM)); chartContainsPEM(selected, key.Bytes) {
+				return nil, fmt.Errorf("selected Radius chart contains the --ca-key private key, which Helm would store in release history; move the key outside the chart directory or exclude it with .helmignore")
 			}
 			fingerprint := sha256.Sum256(signingCA.Raw)
 			secretName = fmt.Sprintf("radius-imported-ca-%x", fingerprint[:16])
