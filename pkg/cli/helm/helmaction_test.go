@@ -2018,3 +2018,19 @@ func Test_initHelmConfig_UnnamedRefusesLaterCurrentContext(t *testing.T) {
 	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
 	require.ErrorContains(t, err, `now selects "named"`)
 }
+
+// Certificate lifecycle clients must treat the unnamed sentinel as no context, not as a context name.
+func Test_CertificateClients_UnnamedContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+
+	_, err = (&Impl{}).rotationStoreForContext(unnamed, "radius-system")
+	require.ErrorContains(t, err, `now selects "named"`)
+	read := func(context.Context) (servingInventory, error) { return servingInventory{}, nil }
+	err = observeAggregationInventory(t.Context(), unnamed, "radius-system", read)
+	require.ErrorContains(t, err, `now selects "named"`)
+}

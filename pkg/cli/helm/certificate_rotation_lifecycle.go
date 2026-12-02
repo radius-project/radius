@@ -25,7 +25,6 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -36,9 +35,7 @@ func (i *Impl) rotationStoreForContext(kubeContext, namespace string) (*rotation
 	if i.newRotationStore != nil {
 		return i.newRotationStore(kubeContext, namespace)
 	}
-	flags := genericclioptions.NewConfigFlags(false)
-	flags.Context, flags.Namespace = &kubeContext, &namespace
-	config, err := flags.ToRESTConfig()
+	config, err := clikubernetes.NewCLIClientConfig(kubeContext)
 	if err != nil {
 		return nil, err
 	}

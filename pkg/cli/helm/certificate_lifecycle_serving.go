@@ -24,9 +24,10 @@ import (
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 )
 
 func (inventory *servingInventory) pin(kind string, object metav1.Object) error {
@@ -98,9 +99,7 @@ func (e *certificateLifecycleExecutor) observeServing(ctx context.Context, state
 	if err := e.writer.check(ctx); err != nil {
 		return err
 	}
-	flags := genericclioptions.NewConfigFlags(false)
-	flags.Context, flags.Namespace = &e.kubeContext, &state.Namespace
-	config, err := flags.ToRESTConfig()
+	config, err := clikubernetes.NewCLIClientConfig(e.kubeContext)
 	if err != nil {
 		return err
 	}

@@ -30,8 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
+
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 )
 
 type servingInventory struct {
@@ -254,9 +255,7 @@ func observeAggregationInventory(ctx context.Context, kubeContext, namespace str
 	if err != nil {
 		return err
 	}
-	flags := genericclioptions.NewConfigFlags(false)
-	flags.Context, flags.Namespace = &kubeContext, &namespace
-	config, err := flags.ToRESTConfig()
+	config, err := clikubernetes.NewCLIClientConfig(kubeContext)
 	if err != nil {
 		return err
 	}
