@@ -60,7 +60,7 @@ setup() {
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -128,13 +128,17 @@ set -euo pipefail
 echo "trivy $*" >> "${CALLS}"
 input=""
 output=""
+platform=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --input) input="$2"; shift ;;
     --output) output="$2"; shift ;;
+    --platform) platform="$2"; shift ;;
   esac
   shift
 done
+phase=gate
+[[ -n "${input}" ]] || phase=source
 if [[ -z "${input}" ]]; then
   kinds=" ${TRIVY_SOURCE_FINDINGS-os go other secret} "
 else
@@ -145,11 +149,17 @@ else
   kinds=" ${TRIVY_FINDINGS-go other secret} "
   [[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || kinds+=" os "
 fi
-jq -n --arg kinds "${kinds}" '
+# TRIVY_BAD_REPORT=<source|gate>:<platform>:<empty|braces> exits 0 without a
+# usable report for that scan.
+case "${TRIVY_BAD_REPORT:-}" in
+  "${phase}:${platform}:empty") : > "${output}"; exit 0 ;;
+  "${phase}:${platform}:braces") echo '{}' > "${output}"; exit 0 ;;
+esac
+jq -n --arg kinds "${kinds}" --arg name "${input:-remote}" '
   def vuln($name; $id): {PkgName: $name, InstalledVersion: "1.0.0", FixedVersion: "1.0.1",
     VulnerabilityID: $id, Severity: "HIGH"};
   ($kinds | split(" ")) as $k
-  | {Results: ([]
+  | {SchemaVersion: 2, ArtifactName: $name, Results: ([]
     + (if $k | index("os") then [{Class: "os-pkgs", Type: "alpine",
         Vulnerabilities: [vuln("zlib"; "CVE-0000-0010")]}] else [] end)
     + (if $k | index("os-low") then [{Class: "os-pkgs", Type: "alpine",
@@ -464,6 +474,27 @@ test_gate_ignores_secrets() {
     setup
     TRIVY_FINDINGS="secret" run_patch --go-patching true > /dev/null ||
         fail_test "a secret-only result must pass Go mode"
+}
+
+test_unusable_reports_fail_the_run() {
+    local bad
+    for bad in source:linux/arm64:empty source:linux/arm64:braces \
+        gate:linux/arm64:empty gate:linux/arm64:braces; do
+        setup
+        export TRIVY_BAD_REPORT="${bad}"
+        local output
+        if output="$(run_patch 2>&1)"; then
+            fail_test "an unusable report must fail the run (${bad})"
+        fi
+        grep -q "did not produce a usable Trivy report" <<< "${output}" ||
+            fail_test "an unusable report must be named as such (${bad})"
+        if [[ "${bad}" == source:* ]] && grep -q "^copa" "${CALLS}"; then
+            fail_test "copa must not run on an unusable source report (${bad})"
+        fi
+        if grep -q "index digest" <<< "${output}"; then
+            fail_test "an unusable report must not produce a patched image (${bad})"
+        fi
+    done
 }
 
 test_scan_error_is_not_reported_as_a_finding() {

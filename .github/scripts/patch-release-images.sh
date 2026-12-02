@@ -251,6 +251,14 @@ ${actual}"
     fi
 }
 
+# Fails unless a file is a Trivy JSON report. jq reads an empty file or {} as
+# a report without findings, so a scan that left no usable report would
+# otherwise look clean.
+check_report() {
+    jq -en 'input | .SchemaVersion == 2 and (.ArtifactName | type == "string")' "$1" \
+        > /dev/null 2>&1 || fail "$2 did not produce a usable Trivy report"
+}
+
 # Prints the unique fixable HIGH or CRITICAL findings of one group from a
 # trivy JSON result as Markdown table rows. Groups: os (OS packages), go (Go
 # binaries and modules), and other (every other language).
@@ -320,6 +328,7 @@ scan_platforms() {
             errored+=("${platform}")
             continue
         fi
+        check_report "${result}" "the scan of patched ${IMAGE} ${platform}"
 
         os_rows="$(finding_rows "${result}" os)" ||
             fail "could not read the trivy result for ${IMAGE} ${platform}"
@@ -438,6 +447,7 @@ patch_image() {
         trivy image --quiet --image-src remote --platform "${platform}" \
             --scanners vuln --format json --output "${reports}/$(platform_file "${platform}")" \
             "${source_ref}"
+        check_report "${reports}/$(platform_file "${platform}")" "the scan of ${IMAGE} ${platform}"
     done <<< "${platforms}"
 
     if ! has_findings_in_scope "${reports}" "${platforms}"; then
