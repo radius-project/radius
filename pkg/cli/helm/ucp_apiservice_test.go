@@ -109,7 +109,7 @@ func withoutUCPAPIService(impl *Impl) *Impl {
 
 func TestBYOFailedUpgradeRecovery(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "different-leaf-issuer", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice"} {
+		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "different-leaf-issuer", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice", "explicit-release-namespace", "moved-leaf-namespace", "moved-trust-namespace", "foreign-trust-copy", "foreign-ucp-cert-secret"} {
 			for _, action := range []string{"retry", "rollback"} {
 				t.Run(mode+"/"+state+"/"+action, func(t *testing.T) {
 					bundle := newTestCA(t, "operator").pem
@@ -154,6 +154,27 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 						failed.Manifest = strings.Replace(manifest, "name: operator", "name: another-operator", 1)
 					case "pending":
 						failed.Info.Status = releasecommon.StatusPendingUpgrade
+					case "explicit-release-namespace":
+						// Helm applies objects without a namespace in the release namespace.
+						failed.Manifest = strings.ReplaceAll(manifest, "\nspec:", "\n  namespace: "+RadiusSystemNamespace+"\nspec:")
+						failed.Manifest = strings.ReplaceAll(failed.Manifest, "\ndata:", "\n  namespace: "+RadiusSystemNamespace+"\ndata:")
+					case "moved-leaf-namespace":
+						failed.Manifest = strings.Replace(manifest, "\nspec:", "\n  namespace: other\nspec:", 1)
+					case "moved-trust-namespace":
+						failed.Manifest = strings.Replace(manifest, "\ndata:", "\n  namespace: other\ndata:", 1)
+					}
+					if state == "foreign-trust-copy" {
+						// A copy of the public trust Secret in another namespace precedes the release-namespace Secret.
+						foreign := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: radius-apiserver-trust\n  namespace: other\ndata:\n  ca.crt: " +
+							base64.StdEncoding.EncodeToString(newTestCA(t, "foreign").pem) + "\n---\n"
+						deployed.Manifest = foreign + manifest
+						failed.Manifest = foreign + manifest
+					}
+					if state == "foreign-ucp-cert-secret" {
+						// Another namespace's legacy Secret ucp-cert precedes the release-namespace Certificate.
+						foreign := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n  namespace: other\ntype: kubernetes.io/tls\n---\n"
+						deployed.Manifest = foreign + manifest
+						failed.Manifest = foreign + manifest
 					}
 					history := []*releasev1.Release{failed, deployed}
 					if state == "earlier-changed-attempt" {
@@ -182,7 +203,7 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 						err = impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, history, 1)
 					}
 					switch state {
-					case "unchanged":
+					case "unchanged", "explicit-release-namespace", "foreign-trust-copy", "foreign-ucp-cert-secret":
 						require.ErrorContains(t, err, "recovery render reached")
 					case "foreign-apiservice", "rerouted-apiservice":
 						// Helm force-applies objects already in the release, so ownership is checked before rendering.
@@ -273,13 +294,13 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 					})
 				}
 				target := resolveEffectiveChartValues(deployed.Chart.Values, nil, f.values)
-				steady, err := checkSteadyBYOCertificates([]*releasev1.Release{deployed}, target)
+				steady, err := checkSteadyBYOCertificates([]*releasev1.Release{deployed}, target, RadiusSystemNamespace)
 				require.NoError(t, err)
 				require.Same(t, deployed, steady)
 				changed := *deployed
 				changed.Manifest = strings.ReplaceAll(manifest, base64.StdEncoding.EncodeToString(stored),
 					base64.StdEncoding.EncodeToString(newTestCA(t, "different").pem))
-				_, err = checkSteadyBYOCertificates([]*releasev1.Release{&changed}, target)
+				_, err = checkSteadyBYOCertificates([]*releasev1.Release{&changed}, target, RadiusSystemNamespace)
 				require.ErrorContains(t, err, "requires the certificate lifecycle")
 			})
 		}
@@ -289,7 +310,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 // A steady BYO retry must apply the public trust and issuer that the history check validated, whatever chart renders it.
 func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer"} {
+		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer", "apiservice-port-443", "apiservice-port-6443", "omitted-leaf-namespace", "changed-leaf-namespace", "changed-trust-namespace", "omitted-component-ca", "changed-component-ca-namespace", "external-provider", "foreign-ucp-cert-secret", "foreign-signer-certificate", "omitted-receiver-certificate", "external-provider-omitted-receiver-certificate", "engine-disabled", "engine-enabled-omitted-certificate", "omitted-managed-issuer"} {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
@@ -300,6 +321,12 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					delete(certificates, "issuerRef")
 					certificates["caSecret"] = "operator-ca"
 				}
+				if strings.HasPrefix(variant, "external-provider") {
+					nestedValue(f.values, "global", "rbac").(map[string]any)["tls"] = map[string]any{"provider": "external"}
+				}
+				if variant == "engine-disabled" {
+					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
+				}
 				files, err := f.renderChart(t)
 				require.NoError(t, err)
 				var documents []string
@@ -309,6 +336,14 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					}
 				}
 				manifest := strings.Join(documents, "\n---\n")
+				switch variant {
+				case "foreign-ucp-cert-secret":
+					// Another namespace's legacy Secret ucp-cert precedes the local Certificate in both revisions.
+					manifest = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n  namespace: other\ntype: kubernetes.io/tls\n---\n" + manifest
+				case "foreign-signer-certificate":
+					manifest = "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: " + ucpAPIServerCASecretName + "\n  namespace: other\n" +
+						"spec:\n  secretName: " + ucpAPIServerCASecretName + "\n  issuerRef:\n    name: other-issuer\n    kind: Issuer\n---\n" + manifest
+				}
 				deployed := &releasev1.Release{Version: 1, Config: copyValues(f.values), Manifest: manifest,
 					Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
 				encoded := base64.StdEncoding.EncodeToString(ca.pem)
@@ -337,7 +372,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 							object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-ca"}}
 						})
 					}
-				case "engine-enabled", "engine-enabled-different-issuer":
+				case "engine-enabled", "engine-enabled-different-issuer", "engine-enabled-omitted-certificate":
 					// The stock chart adds the bicep-de receiver leaf when the engine gate is turned on.
 					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
 					files, err := f.renderChart(t)
@@ -350,11 +385,75 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					}
 					target = strings.Join(documents, "\n---\n")
 					require.NotContains(t, manifest, "bicep-de-spiffe")
+					if variant == "engine-enabled-omitted-certificate" {
+						// The target mounts Secret bicep-de-spiffe in the new engine Deployment but never declares its Certificate.
+						enabled := target
+						target = removeRenderedObject(target, "Certificate", "bicep-de-spiffe")
+						require.NotEqual(t, enabled, target)
+						require.Contains(t, target, "secretName: bicep-de-spiffe")
+					}
 					if variant == "engine-enabled-different-issuer" {
 						target = mutateRenderedObject(t, target, "Certificate", "bicep-de-spiffe", func(object map[string]any) {
 							object["spec"].(map[string]any)["issuerRef"].(map[string]any)["name"] = "another-issuer"
 						})
 					}
+				case "apiservice-port-443", "apiservice-port-6443":
+					port := 443
+					if variant == "apiservice-port-6443" {
+						port = 6443
+					}
+					target = mutateRenderedObject(t, manifest, "APIService", ucpAPIServiceName, func(object map[string]any) {
+						object["spec"].(map[string]any)["service"].(map[string]any)["port"] = port
+					})
+				case "omitted-leaf-namespace", "changed-leaf-namespace":
+					target = mutateRenderedObject(t, manifest, "Certificate", ucpAPIServerCertificateName, func(object map[string]any) {
+						metadata := object["metadata"].(map[string]any)
+						require.Equal(t, RadiusSystemNamespace, metadata["namespace"])
+						if variant == "omitted-leaf-namespace" {
+							delete(metadata, "namespace")
+						} else {
+							metadata["namespace"] = "other"
+						}
+					})
+				case "changed-trust-namespace":
+					target = mutateRenderedObject(t, manifest, "Secret", ucpAPIServerTrustSecretName, func(object map[string]any) {
+						object["metadata"].(map[string]any)["namespace"] = "other"
+					})
+				case "omitted-component-ca":
+					// Renaming the ConfigMap leaves the target without the component CA source the workloads mount.
+					target = mutateRenderedObject(t, manifest, "ConfigMap", "radius-mtls-ca", func(object map[string]any) {
+						object["metadata"].(map[string]any)["name"] = "radius-mtls-ca-unused"
+					})
+				case "changed-component-ca-namespace":
+					target = mutateRenderedObject(t, manifest, "ConfigMap", "radius-mtls-ca", func(object map[string]any) {
+						object["metadata"].(map[string]any)["namespace"] = "other"
+					})
+				case "external-provider":
+					require.NotContains(t, manifest, "name: radius-mtls-ca")
+				case "omitted-receiver-certificate", "external-provider-omitted-receiver-certificate":
+					// The target still mounts Secret applications-rp-spiffe, if the provider is radius, but drops the
+					// Certificate that renews it.
+					target = removeRenderedObject(manifest, "Certificate", "applications-rp-spiffe")
+					require.Equal(t, variant == "omitted-receiver-certificate", target != manifest)
+				case "engine-disabled":
+					// Turning the engine off removes both the bicep-de leaf and the workload that mounts it.
+					delete(f.values, "de")
+					files, err := f.renderChart(t)
+					require.NoError(t, err)
+					documents = nil
+					for name, content := range files {
+						if strings.HasSuffix(name, ".yaml") {
+							documents = append(documents, content)
+						}
+					}
+					target = strings.Join(documents, "\n---\n")
+					require.Contains(t, manifest, "bicep-de-spiffe")
+					require.NotContains(t, target, "bicep-de-spiffe")
+				case "omitted-managed-issuer":
+					// The target keeps UCP's Certificate and its reference to the chart's aggregation Issuer, which
+					// Helm would delete. issuerRef renders no managed Issuer, so its target is unchanged.
+					target = removeRenderedObject(manifest, "Issuer", "radius-apiserver-issuer")
+					require.Equal(t, mode == "caSecret", target != manifest)
 				case "new-certificate":
 					// A cert-manager object new in the target has no deployed issuer to compare against.
 					target = manifest + "\n---\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: radius-new\n  namespace: radius-system\n" +
@@ -367,7 +466,9 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					deployed.Chart.Values, f.values, nil, true, func(context.Context) (string, bool, error) {
 						return target, true, nil
 					})
-				if variant == "same" || variant == "equivalent-pem" || variant == "engine-enabled" {
+				if variant == "same" || variant == "equivalent-pem" || variant == "engine-enabled" || variant == "apiservice-port-443" || variant == "omitted-leaf-namespace" || variant == "external-provider" ||
+					variant == "foreign-ucp-cert-secret" || variant == "foreign-signer-certificate" || variant == "external-provider-omitted-receiver-certificate" || variant == "engine-disabled" ||
+					(variant == "omitted-managed-issuer" && mode == "issuerRef") {
 					require.NoError(t, err)
 					return
 				}
@@ -375,6 +476,18 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 			})
 		}
 	}
+}
+
+// removeRenderedObject returns manifest without the documents of kind and name.
+func removeRenderedObject(manifest, kind, name string) string {
+	var documents []string
+	for _, document := range strings.Split(manifest, "\n---\n") {
+		if strings.Contains(document, "kind: "+kind+"\n") && strings.Contains(document, "name: "+name+"\n") {
+			continue
+		}
+		documents = append(documents, document)
+	}
+	return strings.Join(documents, "\n---\n")
 }
 
 // mutateRenderedObject returns manifest with change applied to the object of kind and name.
@@ -743,6 +856,31 @@ data:
 			}
 			for _, a := range client.Actions() {
 				require.Equal(t, "get", a.GetVerb())
+			}
+		})
+	}
+	foreign := "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: radius-apiserver-trust\n  namespace: other\ndata:\n  ca.crt: " +
+		base64.StdEncoding.EncodeToString(newTestCA(t, "foreign").pem) + "\n---\n"
+	for _, tt := range []struct {
+		name, manifest, want string
+	}{
+		{"foreign copy first", foreign + rel.Manifest, ""},
+		{"foreign copy last", rel.Manifest + foreign, ""},
+		{"foreign only", strings.Replace(rel.Manifest, "namespace: radius-system", "namespace: other", 1), "missing applied BYO trust source"},
+		// A signer Certificate of another namespace does not make the applied chart self-signed.
+		{"foreign signer", "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: " + ucpAPIServerCASecretName + "\n  namespace: other\n---\n" + rel.Manifest, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api := ucpAPIService(encoded, "True", "Passed")
+			setAnnotation(api, injectCAFromSecretAnnotation, ucpAPIServerTrustSource(RadiusSystemNamespace))
+			impl := trustImpl(kubefake.NewSimpleClientset(), ucpAPIServiceDynamicClient(api))
+			applied := *rel
+			applied.Manifest = tt.manifest
+			err := impl.waitForAppliedUCPAPIService(t.Context(), "test", RadiusSystemNamespace, &applied)
+			if tt.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.want)
 			}
 		})
 	}

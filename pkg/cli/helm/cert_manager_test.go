@@ -1297,6 +1297,17 @@ func radiusReleaseOwned(u *unstructured.Unstructured) *unstructured.Unstructured
 	return u
 }
 
+func withUID(u *unstructured.Unstructured, uid types.UID) *unstructured.Unstructured {
+	u.SetUID(uid)
+	return u
+}
+
+func controlledBy(u *unstructured.Unstructured, apiVersion, kind string, uid types.UID) *unstructured.Unstructured {
+	controller := true
+	u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "owner", UID: uid, Controller: &controller}})
+	return u
+}
+
 func fakeCertManagerDynamicClient(listErr error, objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	listKinds := map[schema.GroupVersionResource]string{}
 	for _, r := range certManagerResources {
@@ -1353,18 +1364,33 @@ func Test_UninstallCertManager(t *testing.T) {
 			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/CertificateRequest/operator-request)",
 		},
 		{
-			name:    "rad-owned with a controlled CertificateRequest of a Radius Certificate is removed",
+			name:    "rad-owned with the ACME descendants of a Radius Certificate is removed",
 			release: radOwned,
 			objects: []runtime.Object{
-				radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")),
-				func() runtime.Object {
-					u := certManagerResource("CertificateRequest", RadiusSystemNamespace, "radius-cert-1")
-					controller := true
-					u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "radius-cert", UID: "uid", Controller: &controller}})
-					return u
-				}(),
+				withUID(radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")), "cert-uid"),
+				withUID(controlledBy(certManagerResource("CertificateRequest", RadiusSystemNamespace, "radius-cert-1"), "cert-manager.io/v1", "Certificate", "cert-uid"), "request-uid"),
+				withUID(controlledBy(certManagerResource("Order", RadiusSystemNamespace, "radius-cert-1-order"), "cert-manager.io/v1", "CertificateRequest", "request-uid"), "order-uid"),
+				controlledBy(certManagerResource("Challenge", RadiusSystemNamespace, "radius-cert-1-challenge"), "acme.cert-manager.io/v1", "Order", "order-uid"),
 			},
 			wantUninstall: true,
+		},
+		{
+			name:    "rad-owned with a CertificateRequest of another controller in the Radius namespace is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				withUID(radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")), "cert-uid"),
+				controlledBy(certManagerResource("CertificateRequest", RadiusSystemNamespace, "operator-request"), "example.com/v1", "Signer", "signer-uid"),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/CertificateRequest/operator-request)",
+		},
+		{
+			name:    "rad-owned with a CertificateRequest of a missing Certificate in the Radius namespace is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				withUID(radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")), "cert-uid"),
+				controlledBy(certManagerResource("CertificateRequest", RadiusSystemNamespace, "radius-cert-1"), "cert-manager.io/v1", "Certificate", "other-uid"),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/CertificateRequest/radius-cert-1)",
 		},
 		{
 			name:    "rad-owned with a foreign Certificate is kept",
@@ -1401,6 +1427,21 @@ func Test_UninstallCertManager(t *testing.T) {
 			release:       radOwned,
 			objects:       []runtime.Object{radiusReleaseOwned(certManagerResource("Issuer", RadiusSystemNamespace, "radius-ca-issuer"))},
 			wantUninstall: true,
+		},
+		{
+			name:    "rad-owned with a Radius release Issuer that Helm keeps is kept",
+			release: radOwned,
+			objects: []runtime.Object{helmKeptObject(radiusReleaseOwned(certManagerResource("Issuer", RadiusSystemNamespace, "radius-ca-issuer")), "keep")},
+			wantLog: "Keeping cert-manager: other workloads use it (1 resources, e.g. " + RadiusSystemNamespace + "/Issuer/radius-ca-issuer)",
+		},
+		{
+			name:    "rad-owned with a Radius release Certificate that Helm keeps is kept",
+			release: radOwned,
+			objects: []runtime.Object{
+				withUID(helmKeptObject(radiusReleaseOwned(certManagerResource("Certificate", RadiusSystemNamespace, "radius-cert")), " Keep "), "cert-uid"),
+				controlledBy(certManagerResource("CertificateRequest", RadiusSystemNamespace, "radius-cert-1"), "cert-manager.io/v1", "Certificate", "cert-uid"),
+			},
+			wantLog: "Keeping cert-manager: other workloads use it (2 resources, e.g. " + RadiusSystemNamespace + "/Certificate/radius-cert)",
 		},
 		{
 			name:    "rad-owned with a ClusterIssuer is kept",
@@ -1461,6 +1502,17 @@ func Test_UninstallCertManager(t *testing.T) {
 			require.True(t, strings.HasPrefix(logs[0], tt.wantLog), logs[0])
 		})
 	}
+}
+
+// helmKeptObject sets the helm.sh/resource-policy annotation of object to policy.
+func helmKeptObject(object *unstructured.Unstructured, policy string) *unstructured.Unstructured {
+	annotations := object.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[helmResourcePolicyAnnotation] = policy
+	object.SetAnnotations(annotations)
+	return object
 }
 
 func Test_UninstallCertManager_OwnedReleaseStatus(t *testing.T) {

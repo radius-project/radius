@@ -744,12 +744,24 @@ func newCertManagerDynamicClient(kubeContext string) (dynamic.Interface, error) 
 	return dynamic.NewForConfig(config)
 }
 
+// certManagerParents maps each cert-manager kind that a Radius Certificate creates to the group and kind of the
+// controller that creates it: a Certificate creates CertificateRequests, which create ACME Orders, which create Challenges.
+var certManagerParents = map[schema.GroupKind]schema.GroupKind{
+	{Group: "cert-manager.io", Kind: "CertificateRequest"}: {Group: "cert-manager.io", Kind: "Certificate"},
+	{Group: "acme.cert-manager.io", Kind: "Order"}:         {Group: "cert-manager.io", Kind: "CertificateRequest"},
+	{Group: "acme.cert-manager.io", Kind: "Challenge"}:     {Group: "acme.cert-manager.io", Kind: "Order"},
+}
+
 // foreignCertManagerResources lists cert-manager resources outside radiusNamespace. ClusterIssuers always count.
 // Issuers and Certificates in radiusNamespace also count unless the Radius Helm release owns them: issuerRef lets an
-// operator place them there, and removing cert-manager would delete them with the CRDs. Other kinds in radiusNamespace
-// count only when no controller owns them; owned ones descend from a Certificate that is counted or Radius-owned.
+// operator place them there, and removing cert-manager would delete them with the CRDs. They count as well when they
+// have the helm.sh/resource-policy: keep annotation, because Helm left them when it uninstalled Radius and removing the
+// CRDs would delete them anyway. Other kinds in radiusNamespace
+// count unless their controller is, by group, kind and UID, a Certificate of the Radius Helm release or a descendant
+// of one; another controller may use them without a Certificate. certManagerResources lists parents before children.
 func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, radiusNamespace, radiusReleaseName string) ([]string, error) {
 	var found []string
+	radiusOwned := map[types.UID]schema.GroupKind{}
 	for _, gvr := range certManagerResources {
 		list, err := client.Resource(gvr).Namespace(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
@@ -762,14 +774,17 @@ func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, 
 			switch ns := item.GetNamespace(); ns {
 			case radiusNamespace:
 				var foreign bool
+				kind := item.GroupVersionKind().GroupKind()
 				switch item.GetKind() {
 				case "Issuer", "Certificate":
-					foreign = !helmOwned(&item, radiusNamespace, radiusReleaseName)
+					foreign = !helmOwned(&item, radiusNamespace, radiusReleaseName) || helmKept(&item)
 				default:
-					foreign = metav1.GetControllerOf(&item) == nil
+					foreign = !radiusCertManagerDescendant(&item, kind, radiusOwned)
 				}
 				if foreign {
 					found = append(found, ns+"/"+item.GetKind()+"/"+item.GetName())
+				} else if kind.Kind != "Issuer" {
+					radiusOwned[item.GetUID()] = kind
 				}
 			case "":
 				found = append(found, item.GetKind()+"/"+item.GetName())
@@ -779,6 +794,22 @@ func foreignCertManagerResources(ctx context.Context, client dynamic.Interface, 
 		}
 	}
 	return found, nil
+}
+
+// radiusCertManagerDescendant reports whether the controller of item, of kind, is the parent kind that creates it and
+// is one of radiusOwned, the Radius Certificates and descendants listed so far.
+func radiusCertManagerDescendant(item metav1.Object, kind schema.GroupKind, radiusOwned map[types.UID]schema.GroupKind) bool {
+	parent, ok := certManagerParents[kind]
+	controller := metav1.GetControllerOf(item)
+	if !ok || controller == nil || controller.UID == "" {
+		return false
+	}
+	gv, err := schema.ParseGroupVersion(controller.APIVersion)
+	if err != nil || (schema.GroupKind{Group: gv.Group, Kind: controller.Kind}) != parent {
+		return false
+	}
+	owned, ok := radiusOwned[controller.UID]
+	return ok && owned == parent
 }
 
 func (i *Impl) certManagerUninstallCandidate(ctx context.Context, options ChartOptions, kubeContext string) (CertManagerRelease, error) {

@@ -28,6 +28,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -82,13 +83,22 @@ func (i *Impl) waitForUCPAPIService(ctx context.Context, kubeContext, radiusName
 	if mode == authz.ModeOff {
 		return i.reconcileUCPOffAPIServerTrust(ctx, kubeContext, radiusNamespace, declared, fresh)
 	}
-	// A BYO chart owns its public injection source. Do not reconcile it to a self-signed signer.
-	if declared[manifestObjectKey("", "Secret", ucpAPIServerTrustSecretName)] && !declared[manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCASecretName)] {
-		source, err := renderedSecret(applied.Manifest, ucpAPIServerTrustSecretName)
+	// A BYO chart owns its public injection source. Do not reconcile it to a self-signed signer. Only a signer in
+	// radiusNamespace makes the chart self-signed; a trust Secret only in another namespace fails below.
+	var local map[string]*unstructured.Unstructured
+	if applied != nil {
+		var err error
+		local, err = renderedObjects(applied.Manifest, radiusNamespace)
+		if err != nil {
+			return fmt.Errorf("failed to read the manifest of revision %d: %w", applied.Version, err)
+		}
+	}
+	if declared[manifestObjectKey("", "Secret", ucpAPIServerTrustSecretName)] && local[manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCASecretName)] == nil {
+		source, err := releaseNamespaceSecret(applied.Manifest, ucpAPIServerTrustSecretName, radiusNamespace)
 		if err != nil {
 			return fmt.Errorf("read applied BYO trust source: %w", err)
 		}
-		if source == nil || (source.Namespace != "" && source.Namespace != radiusNamespace) {
+		if source == nil {
 			return fmt.Errorf("missing applied BYO trust source in %s", radiusNamespace)
 		}
 		selected, err := parseCertificateBundlePEM(source.Data[caCertificateKey])
@@ -107,7 +117,7 @@ func (i *Impl) waitForUCPAPIService(ctx context.Context, kubeContext, radiusName
 // API server, as servedAuthzMode decides from its manifest rather than from its values: a chart that accepts the
 // values of authorization without implementing them serves the certificate of authorization off.
 func (i *Impl) waitForAppliedUCPAPIService(ctx context.Context, kubeContext, radiusNamespace string, rel *releasev1.Release) error {
-	mode, err := servedAuthzMode(rel)
+	mode, err := releaseServedAuthzMode(rel, radiusNamespace)
 	if err != nil {
 		return err
 	}
@@ -150,11 +160,11 @@ func (i *Impl) waitForInstalledUCPAPIService(ctx context.Context, kubeContext, r
 		return err
 	}
 	if applied != nil {
-		kind, err := ucpServingCertificateKind(applied.Manifest)
+		objects, err := renderedObjects(applied.Manifest, radiusNamespace)
 		if err != nil {
 			return fmt.Errorf("failed to read the manifest of revision %d: %w", applied.Version, err)
 		}
-		mode = servingAuthzMode(kind, mode)
+		mode = servingAuthzMode(releaseUCPServingCertificateKind(objects), mode)
 	}
 	return i.waitForUCPAPIService(ctx, kubeContext, radiusNamespace, mode, applied, applied != nil && applied.Version == 1)
 }
@@ -204,14 +214,14 @@ func (i *Impl) stageInstalledUCPAPIServerCA(ctx context.Context, options Cluster
 				return err
 			}
 		}
-		steady, err := checkSteadyBYOCertificates(history, values)
+		steady, err := checkSteadyBYOCertificates(history, values, options.Radius.Namespace)
 		if err != nil {
 			return err
 		}
 		if err := i.checkBYOUCPAPIService(ctx, kubeContext, options.Radius.Namespace, options.Radius.ReleaseName); err != nil {
 			return err
 		}
-		return checkRenderedBYO(ctx, render, steady, options.Radius.Namespace)
+		return checkRenderedBYO(ctx, render, steady, values, options.Radius.Namespace)
 	}
 	return i.stageUCPAPIServerCA(ctx, kubeContext, options.Radius.Namespace, options.Radius.ReleaseName, deployed, mode, render)
 }
@@ -241,28 +251,22 @@ func (i *Impl) checkBYOUCPAPIService(ctx context.Context, kubeContext, radiusNam
 // must not change the CA that the trust Secret, ConfigMap radius-mtls-ca and APIService publish, nor the issuer of any
 // Certificate or Issuer the deployed revision rendered, nor add a cert-manager object the deployed revision lacks other
 // than a chart receiver leaf issued like the receiver leaves it has, as newReceiverLeaf describes.
-// Equivalent PEM encodings of the same certificates are allowed.
-func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *releasev1.Release, radiusNamespace string) error {
+// Equivalent PEM encodings of the same certificates are allowed. When values select the radius TLS provider, the
+// Radius workloads mount ConfigMap radius-mtls-ca from radiusNamespace, so the render must declare it there.
+func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *releasev1.Release, values map[string]any, radiusNamespace string) error {
 	manifest, ok, err := render(ctx)
 	if err != nil || !ok {
 		return err
 	}
-	kind, err := ucpServingCertificateKind(manifest)
+	target, err := renderedObjects(manifest, radiusNamespace)
 	if err != nil {
 		return err
 	}
-	objects, err := manifestObjects(manifest)
-	if err != nil {
-		return err
-	}
-	if kind != "Certificate" || !objects[manifestObjectKey("", "Secret", ucpAPIServerTrustSecretName)] || objects[manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCASecretName)] {
+	if releaseUCPServingCertificateKind(target) != "Certificate" || target[manifestObjectKey("", "Secret", ucpAPIServerTrustSecretName)] == nil ||
+		target[manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCASecretName)] != nil {
 		return fmt.Errorf("selected chart does not render BYO UCP serving and public aggregation trust; use the certificate lifecycle")
 	}
-	target, err := renderedObjects(manifest)
-	if err != nil {
-		return err
-	}
-	previous, err := renderedObjects(steady.Manifest)
+	previous, err := renderedObjects(steady.Manifest, radiusNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to read the manifest of revision %d: %w", steady.Version, err)
 	}
@@ -279,21 +283,104 @@ func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *
 	if !sameCAs(target[trustKey], true, "data", caCertificateKey) {
 		return changed
 	}
-	if configMap := target[manifestObjectKey("", "ConfigMap", "radius-mtls-ca")]; configMap != nil && !sameCAs(configMap, false, "data", caCertificateKey) {
+	configMap := target[manifestObjectKey("", "ConfigMap", "radius-mtls-ca")]
+	if configMap == nil && radiusTLSProvider(values) {
+		return changed
+	}
+	if configMap != nil && !sameCAs(configMap, false, "data", caCertificateKey) {
 		return changed
 	}
 	apiService := target[manifestObjectKey("apiregistration.k8s.io", "APIService", ucpAPIServiceName)]
-	if apiService == nil || !sameCAs(apiService, true, "spec", "caBundle") ||
-		apiService.GetAnnotations()[injectCAFromSecretAnnotation] != ucpAPIServerTrustSource(radiusNamespace) ||
-		foreignUCPAPIServiceRoute(apiService, radiusNamespace) {
+	if apiService == nil || !sameCAs(apiService, true, "spec", "caBundle") || ucpAPIServiceContractProblem(apiService, radiusNamespace) != "" {
 		return changed
 	}
 	ucpCert := manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCertificateName)
-	if previous[ucpCert] == nil || !sameCertManagerIssuers(previous, target) {
+	if previous[ucpCert] == nil || !sameCertManagerIssuers(previous, target) || !keepsMountedCertificates(previous, target, radiusNamespace) ||
+		!keepsReferencedIssuers(previous, target, radiusNamespace) {
 		return changed
 	}
 	return nil
 }
+
+// keepsMountedCertificates reports whether target declares, in releaseNamespace, a Certificate for each Secret that a
+// workload of target in releaseNamespace mounts and that either a Certificate of previous renews or is the
+// <receiver>-spiffe Secret of a chart receiver. Without it, Helm deletes the Certificate, or never creates that of a
+// receiver target enables, and nothing issues or renews the mounted Secret. A Secret that target no longer mounts, such
+// as that of a receiver target disables, needs none.
+func keepsMountedCertificates(previous, target map[string]*unstructured.Unstructured, releaseNamespace string) bool {
+	renewed := func(objects map[string]*unstructured.Unstructured) map[string]bool {
+		secrets := map[string]bool{}
+		for _, object := range objects {
+			if object.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}) || object.GetNamespace() != releaseNamespace {
+				continue
+			}
+			if name, _, _ := unstructured.NestedString(object.Object, "spec", "secretName"); name != "" {
+				secrets[name] = true
+			}
+		}
+		return secrets
+	}
+	before, after := renewed(previous), renewed(target)
+	for _, object := range target {
+		if object.GetNamespace() != releaseNamespace {
+			continue
+		}
+		volumes, _, _ := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "volumes")
+		for _, volume := range volumes {
+			for _, name := range volumeSecretNames(volume) {
+				receiver, _ := strings.CutSuffix(name, "-spiffe")
+				if (before[name] || (receiver != name && slices.Contains(chartReceivers, receiver))) && !after[name] {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// volumeSecretNames returns the Secrets that a Pod volume mounts directly or through a projected volume.
+func volumeSecretNames(volume any) []string {
+	v, _ := volume.(map[string]any)
+	var names []string
+	if name, _, _ := unstructured.NestedString(v, "secret", "secretName"); name != "" {
+		names = append(names, name)
+	}
+	sources, _, _ := unstructured.NestedSlice(v, "projected", "sources")
+	for _, source := range sources {
+		s, _ := source.(map[string]any)
+		if name, _, _ := unstructured.NestedString(s, "secret", "name"); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// keepsReferencedIssuers reports whether target still declares each namespaced Issuer of previous that a Certificate of
+// target references. Helm deletes an Issuer that target omits, and cert-manager then cannot renew the Certificate. An
+// Issuer that previous does not declare, such as an operator's external issuer, need not be declared by target.
+func keepsReferencedIssuers(previous, target map[string]*unstructured.Unstructured, releaseNamespace string) bool {
+	for _, object := range target {
+		if object.GroupVersionKind().GroupKind() != (schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}) {
+			continue
+		}
+		ref, _, _ := unstructured.NestedStringMap(object.Object, "spec", "issuerRef")
+		if (ref["kind"] != "" && ref["kind"] != "Issuer") || (ref["group"] != "" && ref["group"] != "cert-manager.io") || ref["name"] == "" {
+			continue
+		}
+		name := ref["name"]
+		if namespace := object.GetNamespace(); namespace != releaseNamespace {
+			name = namespace + "/" + name
+		}
+		key := manifestObjectKey("cert-manager.io", "Issuer", name)
+		if previous[key] != nil && target[key] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// chartReceivers are the chart components that serve internal calls with a <receiver>-spiffe certificate.
+var chartReceivers = []string{"ucp", "applications-rp", "dynamic-rp", "bicep-de"}
 
 // sameCertManagerIssuers reports whether every cert-manager object of target keeps the issuer it has in previous. A
 // cert-manager object that previous lacks has no validated issuer to compare against, so it is allowed only when it is
@@ -326,13 +413,12 @@ func sameCertManagerIssuers(previous, target map[string]*unstructured.Unstructur
 // has: in their namespace, from their issuer and with their spec, apart from its own Secret and SPIFFE ID. It reports
 // false when previous has no receiver leaf to compare against.
 func newReceiverLeaf(previous map[string]*unstructured.Unstructured, object *unstructured.Unstructured) bool {
-	receivers := []string{"ucp", "applications-rp", "dynamic-rp", "bicep-de"}
 	receiver, ok := strings.CutSuffix(object.GetName(), "-spiffe")
-	if object.GetKind() != "Certificate" || !ok || !slices.Contains(receivers, receiver) {
+	if object.GetKind() != "Certificate" || !ok || !slices.Contains(chartReceivers, receiver) {
 		return false
 	}
 	matched := false
-	for _, existing := range receivers {
+	for _, existing := range chartReceivers {
 		reference := previous[manifestObjectKey("cert-manager.io", "Certificate", existing+"-spiffe")]
 		if existing == receiver || reference == nil {
 			continue
@@ -377,8 +463,18 @@ func sameAPIServiceTrust(previous, attempted map[string]*unstructured.Unstructur
 	return reflect.DeepEqual(projection(before), projection(after))
 }
 
-// renderedObjects returns the objects of manifest by manifestObjectKey.
-func renderedObjects(manifest string) (map[string]*unstructured.Unstructured, error) {
+// clusterScopedRenderedKinds are the cluster-scoped kinds that the BYO checks look up in a rendered manifest.
+var clusterScopedRenderedKinds = map[schema.GroupKind]bool{
+	{Group: "apiregistration.k8s.io", Kind: "APIService"}: true,
+	{Group: "cert-manager.io", Kind: "ClusterIssuer"}:     true,
+}
+
+// renderedObjects returns the objects of manifest, which Helm applies in releaseNamespace. It sets releaseNamespace on
+// each namespaced object that omits its namespace, as Helm does. It keys cluster-scoped objects and objects in
+// releaseNamespace by manifestObjectKey, and objects in any other namespace by manifestObjectKey with the name
+// <namespace>/<name>, so a lookup by manifestObjectKey finds only an object in releaseNamespace and objects of the same
+// name in different namespaces stay distinct.
+func renderedObjects(manifest, releaseNamespace string) (map[string]*unstructured.Unstructured, error) {
 	objects := map[string]*unstructured.Unstructured{}
 	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
@@ -394,8 +490,42 @@ func renderedObjects(manifest string) (map[string]*unstructured.Unstructured, er
 			continue
 		}
 		object := &unstructured.Unstructured{Object: document}
-		objects[manifestObjectKey(object.GroupVersionKind().Group, object.GetKind(), object.GetName())] = object
+		kind := object.GroupVersionKind().GroupKind()
+		name := object.GetName()
+		if !clusterScopedRenderedKinds[kind] {
+			if object.GetNamespace() == "" {
+				object.SetNamespace(releaseNamespace)
+			}
+			if namespace := object.GetNamespace(); namespace != releaseNamespace {
+				name = namespace + "/" + name
+			}
+		}
+		objects[manifestObjectKey(kind.Group, kind.Kind, name)] = object
 	}
+}
+
+// releaseNamespaceSecret returns Secret name of manifest in releaseNamespace, as renderedObjects selects it, or nil when
+// manifest declares it only in other namespaces or not at all.
+func releaseNamespaceSecret(manifest, name, releaseNamespace string) (*corev1.Secret, error) {
+	objects, err := renderedObjects(manifest, releaseNamespace)
+	if err != nil {
+		return nil, err
+	}
+	object := objects[manifestObjectKey("", "Secret", name)]
+	if object == nil {
+		return nil, nil
+	}
+	secret := &corev1.Secret{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, secret); err != nil {
+		return nil, err
+	}
+	return secret, nil
+}
+
+// radiusTLSProvider reports whether values select the radius TLS provider, the chart default.
+func radiusTLSProvider(values map[string]any) bool {
+	provider := nestedValue(values, "global", "rbac", "tls", "provider")
+	return provider == nil || provider == "radius"
 }
 
 // renderedCertificates parses the PEM certificates at fields of object, base64-decoding them first when encoded. It
@@ -426,16 +556,43 @@ func issuerFields(object *unstructured.Unstructured, field string) any {
 	return value
 }
 
-// foreignUCPAPIServiceRoute reports whether apiService routes anywhere but Service ucp in radiusNamespace.
-func foreignUCPAPIServiceRoute(apiService *unstructured.Unstructured, radiusNamespace string) bool {
+// ucpAPIServiceContractProblem describes how apiService, rendered or live, departs from the static BYO registration that
+// the post-apply check requires, or returns "": it routes to port 443 of Service ucp in radiusNamespace, the default
+// when the port is omitted; it takes its CA only from the BYO trust Secret; and it verifies UCP.
+func ucpAPIServiceContractProblem(apiService *unstructured.Unstructured, radiusNamespace string) string {
 	namespace, _, _ := unstructured.NestedString(apiService.Object, "spec", "service", "namespace")
 	name, _, _ := unstructured.NestedString(apiService.Object, "spec", "service", "name")
-	return namespace != radiusNamespace || name != "ucp"
+	port, found, err := unstructured.NestedFieldNoCopy(apiService.Object, "spec", "service", "port")
+	if namespace != radiusNamespace || name != "ucp" || err != nil || (found && !aggregationPort(port)) {
+		return "it does not route to the UCP Service on its aggregation port"
+	}
+	a := apiService.GetAnnotations()
+	if a[injectCAFromSecretAnnotation] != ucpAPIServerTrustSource(radiusNamespace) || a["cert-manager.io/inject-ca-from"] != "" || a["cert-manager.io/inject-apiserver-ca"] == "true" {
+		return "its injection source is not exclusively the selected BYO trust Secret"
+	}
+	skip, _, err := unstructured.NestedBool(apiService.Object, "spec", "insecureSkipTLSVerify")
+	if skip || err != nil {
+		return "it does not verify UCP against the selected CA"
+	}
+	return ""
+}
+
+// aggregationPort reports whether port, an int64 as read from the cluster or a float64 as decoded from a rendered
+// manifest, is 443.
+func aggregationPort(port any) bool {
+	switch p := port.(type) {
+	case int64:
+		return p == 443
+	case float64:
+		return p == 443
+	}
+	return false
 }
 
 // Self-signed staging cannot prepare a BYO signer or replace its public trust pin.
-// It returns the deployed revision whose public trust and issuer the action must keep.
-func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]any) (*releasev1.Release, error) {
+// It returns the deployed revision whose public trust and issuer the action must keep. The public trust Secret of
+// each revision it checks must be in releaseNamespace, where the APIService injects it from.
+func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]any, releaseNamespace string) (*releasev1.Release, error) {
 	refuse := fmt.Errorf("selecting global.rbac.certificates.mode=%s requires the certificate lifecycle to stage the selected issuer and public trust; Helm has not changed Radius", byoCertificateMode(target))
 	latest := latestRevision(history)
 	if latest == nil || latest.Info == nil || latest.Info.Status.IsPending() {
@@ -445,7 +602,7 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 	if deployed == nil || deployed.Chart == nil {
 		return nil, refuse
 	}
-	mode, err := servedAuthzMode(deployed)
+	mode, err := releaseServedAuthzMode(deployed, releaseNamespace)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +611,7 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 	if mode == authz.ModeOff || !reflect.DeepEqual(certificates, nestedValue(target, "global", "rbac", "certificates")) {
 		return nil, refuse
 	}
-	source, err := renderedSecret(deployed.Manifest, ucpAPIServerTrustSecretName)
+	source, err := releaseNamespaceSecret(deployed.Manifest, ucpAPIServerTrustSecretName, releaseNamespace)
 	if err != nil {
 		return nil, err
 	}
@@ -479,7 +636,7 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 		if !reflect.DeepEqual(certificates, nestedValue(values, "global", "rbac", "certificates")) {
 			return nil, refuse
 		}
-		attempted, err := renderedSecret(revision.Manifest, ucpAPIServerTrustSecretName)
+		attempted, err := releaseNamespaceSecret(revision.Manifest, ucpAPIServerTrustSecretName, releaseNamespace)
 		if err != nil {
 			return nil, err
 		}
@@ -487,11 +644,11 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 			return nil, refuse
 		}
 		if deployedObjects == nil {
-			if deployedObjects, err = renderedObjects(deployed.Manifest); err != nil {
+			if deployedObjects, err = renderedObjects(deployed.Manifest, releaseNamespace); err != nil {
 				return nil, fmt.Errorf("failed to read the manifest of revision %d: %w", deployed.Version, err)
 			}
 		}
-		attemptedObjects, err := renderedObjects(revision.Manifest)
+		attemptedObjects, err := renderedObjects(revision.Manifest, releaseNamespace)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read the manifest of revision %d: %w", revision.Version, err)
 		}
@@ -568,10 +725,12 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 	}
 	// A chart that renders the Helm-generated Secret ucp-cert ignores the authorization values, so the target serves
 	// with authorization off whatever they say. Classify it before validating values it may have stored.
-	kind, err := ucpServingCertificateKind(target.Manifest)
+	// Read only the ucp-cert in radiusNamespace, so a same-name object of another namespace does not decide the mode.
+	objects, err := renderedObjects(target.Manifest, radiusNamespace)
 	if err != nil {
 		return fmt.Errorf("failed to read the manifest of revision %d: %w", target.Version, err)
 	}
+	kind := releaseUCPServingCertificateKind(objects)
 	mode := authz.ModeOff
 	if kind != "Secret" {
 		// Rollback is an upgrade to the target chart with its stored overrides, never the current
@@ -588,7 +747,7 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 		byo := byoCertificateMode(values) != ""
 		var steady *releasev1.Release
 		if byo {
-			if steady, err = checkSteadyBYOCertificates(history, values); err != nil {
+			if steady, err = checkSteadyBYOCertificates(history, values, radiusNamespace); err != nil {
 				return err
 			}
 		}
@@ -599,10 +758,16 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 			if err := i.checkBYOUCPAPIService(ctx, kubeContext, radiusNamespace, radiusReleaseName); err != nil {
 				return err
 			}
-			return checkRenderedBYO(ctx, i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision), steady, radiusNamespace)
+			return checkRenderedBYO(ctx, i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision), steady, values, radiusNamespace)
 		}
 	}
-	deployed := func() (authz.Mode, error) { return deployedAuthzMode(history) }
+	deployed := func() (authz.Mode, error) {
+		latest := latestRevision(history)
+		if latest == nil || latest.Info == nil || latest.Info.Status != releasecommon.StatusDeployed {
+			return deployedAuthzMode(history)
+		}
+		return releaseServedAuthzMode(latest, radiusNamespace)
+	}
 	return i.stageUCPAPIServerCA(ctx, kubeContext, radiusNamespace, radiusReleaseName, deployed, mode, i.renderRadiusRollback(kubeContext, radiusNamespace, history, revision))
 }
 
@@ -636,6 +801,21 @@ func servedAuthzMode(rel *releasev1.Release) (authz.Mode, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to read the manifest of revision %d: %w", rel.Version, err)
 	}
+	return servedAuthzModeOfKind(rel, kind)
+}
+
+// releaseServedAuthzMode is servedAuthzMode reading only the ucp-cert of rel in releaseNamespace, as
+// releaseUCPServingCertificateKind does, so a same-name object of another namespace in rel does not decide the mode.
+func releaseServedAuthzMode(rel *releasev1.Release, releaseNamespace string) (authz.Mode, error) {
+	objects, err := renderedObjects(rel.Manifest, releaseNamespace)
+	if err != nil {
+		return "", fmt.Errorf("failed to read the manifest of revision %d: %w", rel.Version, err)
+	}
+	return servedAuthzModeOfKind(rel, releaseUCPServingCertificateKind(objects))
+}
+
+// servedAuthzModeOfKind returns the mode in which rel, whose ucp-cert has kind, serves UCP's API server.
+func servedAuthzModeOfKind(rel *releasev1.Release, kind string) (authz.Mode, error) {
 	if kind == "Secret" {
 		return authz.ModeOff, nil
 	}
@@ -709,6 +889,18 @@ func ucpServingCertificateKind(manifest string) (string, error) {
 	}
 }
 
+// releaseUCPServingCertificateKind returns the kind of the ucp-cert object that objects, as renderedObjects returns them,
+// declare in the release namespace, as ucpServingCertificateKind returns it.
+func releaseUCPServingCertificateKind(objects map[string]*unstructured.Unstructured) string {
+	if object := objects[manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCertificateName)]; object != nil && object.GetAPIVersion() == "cert-manager.io/v1" {
+		return "Certificate"
+	}
+	if object := objects[manifestObjectKey("", "Secret", ucpAPIServerCertificateName)]; object != nil && object.GetAPIVersion() == "v1" {
+		return "Secret"
+	}
+	return ""
+}
+
 const ucpAPIServiceNoCABundle = "it has no CA bundle"
 
 // ucpAPIServiceProblem describes why the UCP APIService is not usable yet, or returns "" when it has a CA bundle and
@@ -726,18 +918,8 @@ func ucpAPIServiceProblem(ctx context.Context, client dynamic.Interface, namespa
 		if problem := foreignUCPAPIServiceProblem(apiService, namespace, radiusReleaseName); problem != "" {
 			return problem, nil
 		}
-		name, _, _ := unstructured.NestedString(apiService.Object, "spec", "service", "name")
-		port, found, err := unstructured.NestedInt64(apiService.Object, "spec", "service", "port")
-		if name != "ucp" || err != nil || (found && port != 443) {
-			return "it does not route to the UCP Service on its aggregation port", nil
-		}
-		a := apiService.GetAnnotations()
-		if a[injectCAFromSecretAnnotation] != ucpAPIServerTrustSource(namespace) || a["cert-manager.io/inject-ca-from"] != "" || a["cert-manager.io/inject-apiserver-ca"] == "true" {
-			return "its injection source is not exclusively the selected BYO trust Secret", nil
-		}
-		skip, _, err := unstructured.NestedBool(apiService.Object, "spec", "insecureSkipTLSVerify")
-		if skip || err != nil {
-			return "it does not verify UCP against the selected CA", nil
+		if problem := ucpAPIServiceContractProblem(apiService, namespace); problem != "" {
+			return problem, nil
 		}
 		data, err := base64.StdEncoding.DecodeString(caBundle)
 		if err != nil {

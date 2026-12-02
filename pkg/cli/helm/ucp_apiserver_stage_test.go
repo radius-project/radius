@@ -1176,7 +1176,9 @@ func Test_stageUCPAPIServerCA_KeepsStaleUCPAPIServerTLSUntilTrusted(t *testing.T
 			} `json:"spec"`
 		}
 		require.NoError(t, json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &patch))
-		for _, ca := range caCertificates(patch.Spec.CABundle) {
+		cas, err := caCertificates(patch.Spec.CABundle)
+		require.NoError(t, err)
+		for _, ca := range cas {
 			if ca.Subject.CommonName == "radius-apiserver-ca" {
 				return true, nil, errors.New("connection reset")
 			}
