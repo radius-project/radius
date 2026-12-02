@@ -24,12 +24,14 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -237,7 +239,8 @@ func (i *Impl) checkBYOUCPAPIService(ctx context.Context, kubeContext, radiusNam
 // checkRenderedBYO checks the action-specific server render, not an offline install of the chart, against steady,
 // the deployed revision whose public trust checkSteadyBYOCertificates validated. A local or different chart version
 // must not change the CA that the trust Secret, ConfigMap radius-mtls-ca and APIService publish, nor the issuer of any
-// Certificate or Issuer the deployed revision rendered, nor add a cert-manager object the deployed revision lacks.
+// Certificate or Issuer the deployed revision rendered, nor add a cert-manager object the deployed revision lacks other
+// than a chart receiver leaf issued like the receiver leaves it has, as newReceiverLeaf describes.
 // Equivalent PEM encodings of the same certificates are allowed.
 func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *releasev1.Release, radiusNamespace string) error {
 	manifest, ok, err := render(ctx)
@@ -286,27 +289,92 @@ func checkRenderedBYO(ctx context.Context, render renderRadiusManifest, steady *
 		return changed
 	}
 	ucpCert := manifestObjectKey("cert-manager.io", "Certificate", ucpAPIServerCertificateName)
-	if previous[ucpCert] == nil {
+	if previous[ucpCert] == nil || !sameCertManagerIssuers(previous, target) {
 		return changed
 	}
+	return nil
+}
+
+// sameCertManagerIssuers reports whether every cert-manager object of target keeps the issuer it has in previous. A
+// cert-manager object that previous lacks has no validated issuer to compare against, so it is allowed only when it is
+// a chart receiver leaf that newReceiverLeaf accepts.
+func sameCertManagerIssuers(previous, target map[string]*unstructured.Unstructured) bool {
 	for key, object := range target {
 		if object.GroupVersionKind().Group != "cert-manager.io" {
 			continue
 		}
-		// A cert-manager object the deployed revision lacks has no validated issuer to compare against.
 		before := previous[key]
 		if before == nil {
-			return changed
+			if !newReceiverLeaf(previous, object) {
+				return false
+			}
+			continue
 		}
 		field := "issuerRef"
 		if object.GetKind() != "Certificate" {
 			field = ""
 		}
 		if !reflect.DeepEqual(issuerFields(before, field), issuerFields(object, field)) {
-			return changed
+			return false
 		}
 	}
-	return nil
+	return true
+}
+
+// newReceiverLeaf reports whether object is the Certificate <receiver>-spiffe of a chart receiver, such as bicep-de when
+// de.internalAuth.enabled turns it on, that previous lacks but renders exactly as the receiver leaves previous already
+// has: in their namespace, from their issuer and with their spec, apart from its own Secret and SPIFFE ID. It reports
+// false when previous has no receiver leaf to compare against.
+func newReceiverLeaf(previous map[string]*unstructured.Unstructured, object *unstructured.Unstructured) bool {
+	receivers := []string{"ucp", "applications-rp", "dynamic-rp", "bicep-de"}
+	receiver, ok := strings.CutSuffix(object.GetName(), "-spiffe")
+	if object.GetKind() != "Certificate" || !ok || !slices.Contains(receivers, receiver) {
+		return false
+	}
+	matched := false
+	for _, existing := range receivers {
+		reference := previous[manifestObjectKey("cert-manager.io", "Certificate", existing+"-spiffe")]
+		if existing == receiver || reference == nil {
+			continue
+		}
+		spec, ok := reference.Object["spec"].(map[string]any)
+		if !ok || spec["secretName"] != existing+"-spiffe" || reference.GetNamespace() != object.GetNamespace() {
+			return false
+		}
+		uris, _ := spec["uris"].([]any)
+		if len(uris) != 1 {
+			return false
+		}
+		uri, _ := uris[0].(string)
+		prefix, ok := strings.CutSuffix(uri, "/sa/"+existing)
+		if !ok {
+			return false
+		}
+		expected := runtime.DeepCopyJSON(spec)
+		expected["secretName"] = receiver + "-spiffe"
+		expected["uris"] = []any{prefix + "/sa/" + receiver}
+		if !reflect.DeepEqual(object.Object["spec"], expected) {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
+// sameAPIServiceTrust reports whether the UCP APIService of previous and attempted, if any, publishes the same CA
+// bundle, injection source and route.
+func sameAPIServiceTrust(previous, attempted map[string]*unstructured.Unstructured) bool {
+	key := manifestObjectKey("apiregistration.k8s.io", "APIService", ucpAPIServiceName)
+	before, after := previous[key], attempted[key]
+	if before == nil || after == nil {
+		return before == nil && after == nil
+	}
+	projection := func(object *unstructured.Unstructured) []any {
+		caBundle, _, _ := unstructured.NestedFieldNoCopy(object.Object, "spec", "caBundle")
+		service, _, _ := unstructured.NestedFieldNoCopy(object.Object, "spec", "service")
+		return []any{caBundle, service, object.GetAnnotations()[injectCAFromSecretAnnotation]}
+	}
+	return reflect.DeepEqual(projection(before), projection(after))
 }
 
 // renderedObjects returns the objects of manifest by manifestObjectKey.
@@ -395,7 +463,10 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 		return nil, refuse
 	}
 	// A non-atomic workload failure may leave newer revisions. Recover only if
-	// none could have changed the deployed issuer or public trust.
+	// none could have changed the deployed issuer or public trust: each must
+	// have stored the same certificate values and rendered the same trust
+	// Secret, APIService trust and cert-manager issuers.
+	var deployedObjects map[string]*unstructured.Unstructured
 	for _, revision := range history {
 		if revision == nil || revision.Version <= deployed.Version {
 			continue
@@ -413,6 +484,18 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 			return nil, err
 		}
 		if attempted == nil || !reflect.DeepEqual(source.Data, attempted.Data) {
+			return nil, refuse
+		}
+		if deployedObjects == nil {
+			if deployedObjects, err = renderedObjects(deployed.Manifest); err != nil {
+				return nil, fmt.Errorf("failed to read the manifest of revision %d: %w", deployed.Version, err)
+			}
+		}
+		attemptedObjects, err := renderedObjects(revision.Manifest)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the manifest of revision %d: %w", revision.Version, err)
+		}
+		if !sameAPIServiceTrust(deployedObjects, attemptedObjects) || !sameCertManagerIssuers(deployedObjects, attemptedObjects) {
 			return nil, refuse
 		}
 	}

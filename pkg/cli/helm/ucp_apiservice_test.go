@@ -109,7 +109,7 @@ func withoutUCPAPIService(impl *Impl) *Impl {
 
 func TestBYOFailedUpgradeRecovery(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice"} {
+		for _, state := range []string{"unchanged", "different-bundle", "different-issuer", "different-rendered-trust", "different-leaf-issuer", "pending", "earlier-changed-attempt", "foreign-apiservice", "rerouted-apiservice"} {
 			for _, action := range []string{"retry", "rollback"} {
 				t.Run(mode+"/"+state+"/"+action, func(t *testing.T) {
 					bundle := newTestCA(t, "operator").pem
@@ -122,7 +122,7 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 					values := map[string]any{"global": map[string]any{"rbac": map[string]any{
 						"enabled": true, "mode": "enforce", "tls": map[string]any{"provider": "external"}, "certificates": certificates,
 					}}}
-					manifest := "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: ucp-cert\n---\n" +
+					manifest := "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: ucp-cert\nspec:\n  issuerRef:\n    name: operator\n---\n" +
 						"apiVersion: v1\nkind: Secret\nmetadata:\n  name: radius-apiserver-trust\ndata:\n  ca.crt: " + base64.StdEncoding.EncodeToString(bundle) + "\n"
 					deployed := &releasev1.Release{Version: 1, Config: values, Manifest: manifest,
 						Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
@@ -149,6 +149,9 @@ func TestBYOFailedUpgradeRecovery(t *testing.T) {
 					case "different-rendered-trust", "earlier-changed-attempt":
 						failed.Manifest = strings.ReplaceAll(manifest, base64.StdEncoding.EncodeToString(bundle),
 							base64.StdEncoding.EncodeToString(newTestCA(t, "changed").pem))
+					case "different-leaf-issuer":
+						// Values and public trust match, but the failed render moved UCP's leaf to another issuer.
+						failed.Manifest = strings.Replace(manifest, "name: operator", "name: another-operator", 1)
 					case "pending":
 						failed.Info.Status = releasecommon.StatusPendingUpgrade
 					}
@@ -286,7 +289,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 // A steady BYO retry must apply the public trust and issuer that the history check validated, whatever chart renders it.
 func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 	for _, mode := range []string{"caSecret", "issuerRef"} {
-		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate"} {
+		for _, variant := range []string{"same", "equivalent-pem", "different-ca", "different-apiservice-ca", "different-issuer", "different-issuer-spec", "new-certificate", "engine-enabled", "engine-enabled-different-issuer"} {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
@@ -334,6 +337,24 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 							object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-ca"}}
 						})
 					}
+				case "engine-enabled", "engine-enabled-different-issuer":
+					// The stock chart adds the bicep-de receiver leaf when the engine gate is turned on.
+					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
+					files, err := f.renderChart(t)
+					require.NoError(t, err)
+					documents = nil
+					for name, content := range files {
+						if strings.HasSuffix(name, ".yaml") {
+							documents = append(documents, content)
+						}
+					}
+					target = strings.Join(documents, "\n---\n")
+					require.NotContains(t, manifest, "bicep-de-spiffe")
+					if variant == "engine-enabled-different-issuer" {
+						target = mutateRenderedObject(t, target, "Certificate", "bicep-de-spiffe", func(object map[string]any) {
+							object["spec"].(map[string]any)["issuerRef"].(map[string]any)["name"] = "another-issuer"
+						})
+					}
 				case "new-certificate":
 					// A cert-manager object new in the target has no deployed issuer to compare against.
 					target = manifest + "\n---\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: radius-new\n  namespace: radius-system\n" +
@@ -346,7 +367,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 					deployed.Chart.Values, f.values, nil, true, func(context.Context) (string, bool, error) {
 						return target, true, nil
 					})
-				if variant == "same" || variant == "equivalent-pem" {
+				if variant == "same" || variant == "equivalent-pem" || variant == "engine-enabled" {
 					require.NoError(t, err)
 					return
 				}
