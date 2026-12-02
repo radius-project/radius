@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import {
   verifyReleaseManifest,
@@ -825,3 +826,75 @@ test("the manifest command verifies files and rejects a changed approved snapsho
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+for (const script of [
+  "verify-release-manifest.mjs",
+  "release-bicep-extensions.mjs"
+]) {
+  test(`${script} runs when reached through a symlinked directory`, (t) => {
+    const root = mkdtempSync(
+      path.join(os.tmpdir(), "verify-release-manifest-link-")
+    );
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const link = path.join(root, "scripts");
+    symlinkSync(path.dirname(fileURLToPath(import.meta.url)), link, "dir");
+    const result = spawnSync(process.execPath, [path.join(link, script)], {
+      env: process.env,
+      encoding: "utf8"
+    });
+    assert.notEqual(
+      result.status,
+      0,
+      "the script did not run its main function"
+    );
+    assert.match(result.stderr, /\S/);
+  });
+}
+
+// The entry file can disappear after it starts, for example when a temp
+// checkout is cleaned up. Importing the script must then skip main, not throw.
+const entryRemovedPreload = `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const realpathSync = fs.realpathSync;
+fs.realpathSync = (file, ...rest) => {
+  if (file === process.argv[1]) {
+    const error = new Error("ENOENT: no such file or directory, realpath " + file);
+    error.code = "ENOENT";
+    throw error;
+  }
+  return realpathSync(file, ...rest);
+};
+syncBuiltinESMExports();
+`;
+
+for (const script of [
+  "azure-oidc-login.mjs",
+  "release-bicep-extensions.mjs",
+  "validate-conventional-commits.mjs",
+  "verify-release-manifest.mjs"
+]) {
+  test(`${script} can be imported after the entry file is removed`, (t) => {
+    const root = mkdtempSync(
+      path.join(os.tmpdir(), "verify-release-manifest-entry-")
+    );
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const preload = path.join(root, "preload.mjs");
+    writeFileSync(preload, entryRemovedPreload);
+    const entry = path.join(root, "entry.mjs");
+    const target = pathToFileURL(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), script)
+    ).href;
+    writeFileSync(
+      entry,
+      `await import(${JSON.stringify(target)});\nconsole.log("imported");\n`
+    );
+    const result = spawnSync(
+      process.execPath,
+      ["--import", pathToFileURL(preload).href, entry],
+      { env: process.env, encoding: "utf8" }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "imported\n");
+  });
+}

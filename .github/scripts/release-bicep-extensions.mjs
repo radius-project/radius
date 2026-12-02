@@ -2,8 +2,9 @@
 // Licensed under the Apache License, Version 2.0.
 
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 export const bicepExtensionLockName = "bicep-extension-lock.json";
 const providerType = "application/vnd.ms.bicep.provider.";
@@ -227,10 +228,20 @@ export function verifyBicepExtensionOutput(artifact, actual) {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// Compare real paths: on macOS the temp directory is reached through a /var symlink.
+// A missing or unreadable argv[1] means this module was imported, not run.
+function invokedDirectly() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && invokedDirectly()) {
   const [mode, planFile, sourceSha, lockOrVersion, observedFile] =
     process.argv.slice(2);
   const load = async (file) => JSON.parse(await readFile(file, "utf8"));

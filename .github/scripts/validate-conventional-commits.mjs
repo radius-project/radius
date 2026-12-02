@@ -17,7 +17,8 @@
 // ------------------------------------------------------------
 
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const allowedTypes = [
   "build",
@@ -182,9 +183,19 @@ async function main() {
   process.exitCode = 1;
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// Compare real paths: on macOS the temp directory is reached through a /var symlink.
+// A missing or unreadable argv[1] means this module was imported, not run.
+function invokedDirectly() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && invokedDirectly()) {
   await main();
 }
