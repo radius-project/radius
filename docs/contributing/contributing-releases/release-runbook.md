@@ -48,7 +48,13 @@ Stop if the update is missing or incomplete. If nothing changed and Radius alrea
 
 ### 2. Prepare the release
 
-Pick `rc`, `final`, or `patch`. Before a final, the last RC's docs validation and sample tests must have succeeded.
+Choose the release type:
+
+| Type    | When to use it |
+|---------|----------------|
+| `rc`    | First or subsequent candidate for a new minor release. |
+| `final` | Promote the last RC after its docs validation and sample tests succeed. Do not add untested product, Deployment Engine, docs or samples changes. |
+| `patch` | Release fixes on an existing stable channel. |
 
 Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows/prepare-release.yaml) from `main` with these inputs:
 
