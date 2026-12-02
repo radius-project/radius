@@ -4,7 +4,7 @@
 
 Steps to ship a Radius RC, final, or patch release. For background, setup, and recovery, see the [release guide](./README.md).
 
-Commands use shell variables. Set them once in your terminal, and replace any other `<placeholder>` with your value:
+Run each workflow from its **Run workflow** button in the GitHub Actions UI (branch `main`). Every workflow step also lists the equivalent `gh` command. Those commands use shell variables; set them once in your terminal, and replace any other `<placeholder>` with your value:
 
 ```bash
 CHANNEL=<X.Y>              # the channel you are releasing
@@ -76,15 +76,21 @@ Do this before step 3. Skip it only if `bicep-types-aws` `release/${CHANNEL}` al
 
 Pick `rc`, `final`, or `patch`. Before a final, the last RC's docs validation and sample tests must have succeeded.
 
+Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows/prepare-release.yaml) from `main` with these inputs:
+
+- `release-type`: `rc`, `final`, or `patch`
+- `channel`: `X.Y`
+- `backport-pr-numbers` (existing channel only): comma-separated PR numbers
+- `product-commit` (first RC only, required with the pin from step 2): the full SHA from step 2. Leave it empty for later RCs, finals, and patches.
+
+Or with the CLI:
+
 ```bash
 gh workflow run prepare-release.yaml --repo radius-project/radius --ref main \
   -f release-type="${RELEASE_TYPE}" -f channel="${CHANNEL}"
 ```
 
-Optional flags:
-
-- Existing channel: `-f backport-pr-numbers="<pr-number>,<pr-number>"`
-- First RC (required with the pin from step 2): `-f product-commit="${PRODUCT_COMMIT}"`. Do not pass it for later RCs, finals, or patches.
+Add `-f backport-pr-numbers="<pr-number>,<pr-number>"` for an existing channel, and `-f product-commit="${PRODUCT_COMMIT}"` for a first RC.
 
 Open the run, then **Summary > Release pull request**. If the CLI printed no run URL, find your run on the workflow's Actions page.
 
@@ -127,6 +133,8 @@ There are no docs or samples upmerge PRs. To include later docs or samples conte
 
 Resume a release (only if a stage failed, or after fixing a failed validation), using the version and source commit from step 5. For a first RC use the resolved release commit; before resolution, use the merged metadata PR commit. Existing channels use the metadata backport merge commit. Resume keeps matching tags and locked digests, and approvals may be required again.
 
+Run [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main` with `version` (with the leading `v`) and `source-commit`, or:
+
 ```bash
 gh workflow run resume-release.yaml --repo radius-project/radius --ref main \
   -f version="${VERSION}" -f source-commit="${SOURCE_COMMIT}"
@@ -135,7 +143,7 @@ gh workflow run resume-release.yaml --repo radius-project/radius --ref main \
 Final recipes:
 
 - **Plan has `recipeSourceCommit`:** follow the `bicep-recipes / v<X.Y.Z>-<full Radius release commit>` run from the release summary and wait for it to succeed. Do not launch a second publisher. If the receipt has no run URL, [reconcile the unknown dispatch](./README.md#lost-dispatch-response).
-- **Legacy final without `recipeSourceCommit`:** after the stable Radius release is public, confirm `resource-types-contrib` `main` has the intended recipes and no publication for this version is running or has succeeded, then run the command below and record the run URL. Never use it to recover a pinned final.
+- **Legacy final without `recipeSourceCommit`:** after the stable Radius release is public, confirm `resource-types-contrib` `main` has the intended recipes and no publication for this version is running or has succeeded, then run [Publish Bicep Recipes](https://github.com/radius-project/resource-types-contrib/actions/workflows/publish-bicep-recipes.yaml) from `main` with `release_version` set to the final version without the `v`, or the command below. Record the run URL. Never use it to recover a pinned final.
 
 ```bash
 gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-contrib --ref main \
