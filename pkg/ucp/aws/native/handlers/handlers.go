@@ -151,6 +151,7 @@ func All(cfg aws.Config) []native.Handler {
 		ses.NewDedicatedIPAssignment(sesv2API),
 		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
 		opensearch.NewVpcEndpointAccess(opensearchAPI),
+		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
 	}
 }
 
