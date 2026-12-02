@@ -435,7 +435,3 @@ test-helm: ## Runs Helm chart unit tests
 	@helm plugin list | grep -q unittest || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
 	@echo "$(ARROW) Running Helm unit tests..."
 	cd deploy/Chart && helm unittest .
-
-.PHONY: test-deploy-lrt-cluster
-test-deploy-aks-cluster: ## Deploys an AKS cluster to Azure for the long-running tests. Optional parameters: [TEST_AKS_AZURE_LOCATION=<location>] [TEST_AKS_RG=<resource group name>]
-	@bash ./build/test.sh
