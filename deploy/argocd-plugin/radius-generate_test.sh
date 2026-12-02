@@ -159,6 +159,11 @@ if [[ -n "${param_arg}" ]]; then
     fi
 fi
 
+if [[ -f "${bicep_file}" ]] && grep -q "FAIL_COMPILATION" "${bicep_file}"; then
+    echo "simulated bicep compilation failure for ${bicep_file}" >&2
+    exit 1
+fi
+
 printf 'apiVersion: radapp.io/v1alpha3\n'
 printf 'kind: DeploymentTemplate\n'
 printf 'metadata:\n'
@@ -458,25 +463,69 @@ test_error_handling() {
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5d)"
     assert_contains "$(cat "${stderr_file}")" "binary not found in PATH" "error message for missing rad binary"
 
+    # 5e. Duplicate basenames in bicepFiles (e.g. infra/main.bicep and app/main.bicep)
+    mkdir -p "${multi_err_dir}/infra" "${multi_err_dir}/app"
+    printf 'extension radius\n' >"${multi_err_dir}/infra/main.bicep"
+    printf 'extension radius\n' >"${multi_err_dir}/app/main.bicep"
+    if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="infra/main.bicep,app/main.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+        fail "expected failure when bicepFiles has duplicate basenames"
+    fi
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5e)"
+    assert_contains "$(cat "${stderr_file}")" "produce duplicate DeploymentTemplate name 'main'" "error message for duplicate basenames in bicepFiles"
+
+    # 5f. Failure on a later file in multi-file compilation must leave stdout completely empty
+    printf 'extension radius\n// FAIL_COMPILATION\n' >"${multi_err_dir}/broken.bicep"
+    if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="a.bicep,broken.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+        fail "expected failure when second file in bicepFiles fails compilation"
+    fi
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when later file fails compilation (5f)"
+    assert_contains "$(cat "${stderr_file}")" "simulated bicep compilation failure for broken.bicep" "error message for failed second file"
+
     pass "error handling and clean stdout on failure"
 }
 
 # ---------------------------------------------------------------------------
-# Test 6: End-to-end compilation with real 'rad' + 'bicep' when available
+# Test 6: End-to-end compilation with real 'rad' + 'bicep'
 # ---------------------------------------------------------------------------
 test_real_rad_integration() {
     local repo_root
     repo_root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-    local real_rad="${REAL_RAD_BIN:-}"
-    if [[ -z "${real_rad}" ]] && command -v go >/dev/null 2>&1; then
-        local candidate="${repo_root}/dist/$(go env GOOS)_$(go env GOARCH)/release/rad"
-        if [[ -x "${candidate}" ]]; then
-            real_rad="${candidate}"
-        fi
+    local host_os="" host_arch=""
+    if command -v go >/dev/null 2>&1; then
+        host_os="$(go env GOOS)"
+        host_arch="$(go env GOARCH)"
     fi
 
-    if [[ -z "${real_rad}" || ! -x "${real_rad}" || ! -x "${HOME}/.rad/bin/bicep" ]]; then
-        return 0
+    local real_rad=""
+    local candidate
+    for candidate in \
+        "${REAL_RAD_BIN:-}" \
+        "${repo_root}/dist/${host_os}_${host_arch}/release/rad" \
+        "$(command -v rad 2>/dev/null || true)"; do
+        if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+            real_rad="${candidate}"
+            break
+        fi
+    done
+
+    local real_bicep=""
+    for candidate in \
+        "${BICEP:-}" \
+        "${repo_root}/dist/${host_os}_${host_arch}/release/bicep/bicep" \
+        "${HOME}/.rad/bin/bicep" \
+        "${HOME}/.local/bin/bicep" \
+        "$(command -v bicep 2>/dev/null || true)"; do
+        if [[ -n "${candidate}" && -x "${candidate}" ]] && "${candidate}" --version >/dev/null 2>&1; then
+            real_bicep="${candidate}"
+            break
+        fi
+    done
+
+    if [[ -z "${real_rad}" ]]; then
+        fail "real rad integration test requires a runnable 'rad' binary (run 'make build-rad' or set REAL_RAD_BIN)"
+    fi
+    if [[ -z "${real_bicep}" ]]; then
+        fail "real rad integration test requires a host-compatible 'bicep' binary (run 'make install-bicep' or set BICEP)"
     fi
 
     local workdir="${TEST_ROOT}/real-e2e"
@@ -505,6 +554,7 @@ BICEPPARAM
             env -i PATH="${PATH}" \
                 HOME="${HOME}" \
                 RAD_BIN="${real_rad}" \
+                BICEP="${real_bicep}" \
                 ARGOCD_APP_REVISION="1a2b3c4d" \
                 PARAM_BICEPFILES="env.bicep,app.bicep" \
                 "${GENERATE_SCRIPT}" 2>/dev/null

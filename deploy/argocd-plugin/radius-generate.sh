@@ -189,12 +189,25 @@ main() {
             exit 1
         fi
 
-        local f
+        local f stem resource_name idx
+        local -a seen_names=()
+        local -a seen_files=()
         for f in "${bicep_files[@]}"; do
             if [[ ! -f "${f}" ]]; then
                 echo "Error: bicep file '${f}' listed in bicepFiles does not exist in $(pwd)" >&2
                 exit 1
             fi
+            stem="$(basename "${f}")"
+            stem="${stem%.bicep}"
+            resource_name="$(printf '%s' "${stem}" | tr '[:upper:]_.' '[:lower:]--')"
+            for ((idx = 0; idx < ${#seen_names[@]}; idx++)); do
+                if [[ "${seen_names[$idx]}" == "${resource_name}" ]]; then
+                    echo "Error: bicepFiles entries '${seen_files[$idx]}' and '${f}' produce duplicate DeploymentTemplate name '${resource_name}'" >&2
+                    exit 1
+                fi
+            done
+            seen_names+=("${resource_name}")
+            seen_files+=("${f}")
         done
     else
         while IFS= read -r f; do
@@ -216,6 +229,7 @@ main() {
 
     local i=0
     local bicep_file param_file manifest
+    local -a rendered_manifests=()
     for bicep_file in "${bicep_files[@]}"; do
         ensure_bicepconfig "${bicep_file}"
         param_file="$(resolve_parameters_file "${bicep_file}")"
@@ -244,11 +258,15 @@ main() {
             manifest="$(inject_sync_wave "${manifest}" "${i}")"
         fi
 
+        rendered_manifests+=("${manifest}")
+        i=$((i + 1))
+    done
+
+    for ((i = 0; i < ${#rendered_manifests[@]}; i++)); do
         if [[ "${i}" -gt 0 ]]; then
             printf -- '---\n'
         fi
-        printf '%s\n' "${manifest}"
-        i=$((i + 1))
+        printf '%s\n' "${rendered_manifests[$i]}"
     done
 }
 

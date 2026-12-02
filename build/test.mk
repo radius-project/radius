@@ -274,7 +274,7 @@ test-docker-build: ## Tests image architecture selection without Docker
 test: test-docker-build
 
 .PHONY: test-argocd-plugin
-test-argocd-plugin: ## Tests the Argo CD CMP sidecar script and plugin manifest
+test-argocd-plugin: build-rad ## Tests the Argo CD CMP sidecar script and plugin manifest
 	@bash ./deploy/argocd-plugin/radius-generate_test.sh
 
 test: test-argocd-plugin
