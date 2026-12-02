@@ -17,9 +17,10 @@
 # ------------------------------------------------------------
 
 # Patches OS package and Go module CVEs in a published Radius release image
-# with Copacetic (copa), without rebuilding Radius. The patched image is
-# scanned on every platform before anything is pushed, so an image that still
-# has fixable HIGH or CRITICAL findings is never published. No existing tag is touched: each
+# with Copacetic (copa), without rebuilding Radius. An image with nothing to
+# fix in this run's scope is skipped. The patched image is scanned on every
+# platform before anything is pushed, so an image that still has fixable HIGH
+# or CRITICAL findings is never published. No existing tag is touched: each
 # run pushes <version>-patched.<N>, with the next free N for that image.
 #
 # Each mode runs in its own workflow job. Only push holds registry
@@ -29,7 +30,7 @@
 # from copa, as any build output comes from its build tools.
 #
 # Usage:
-#   patch-release-images.sh images --version <x.y.z> --images <a,b>
+#   patch-release-images.sh images --version <x.y.z> [--images <a,b>]
 #       --targets <file>
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --work-dir <dir> [--builder <name>]
@@ -120,6 +121,11 @@ list_images() {
     local -a names=()
     local name
 
+    if [[ -z "${IMAGES//[[:space:]]/}" ]]; then
+        jq -c '[.images[] | select(.radiusBuild == true) | .name] | unique' "${TARGETS_FILE}" ||
+            fail "could not read the Radius-built images from ${TARGETS_FILE}"
+        return
+    fi
     IFS=',' read -r -a names <<< "${IMAGES//[[:space:]]/}"
     [[ ${#names[@]} -gt 0 ]] || fail "--images must name at least one image"
     for name in "${names[@]}"; do
@@ -240,11 +246,12 @@ ${actual}"
     fi
 }
 
-# Prints the unique fixable findings of one group from a trivy JSON result as
-# Markdown table rows. Groups: os (OS packages), go (Go binaries and modules),
-# and other (every other language).
+# Prints the unique fixable HIGH or CRITICAL findings of one group from a
+# trivy JSON result as Markdown table rows. Groups: os (OS packages), go (Go
+# binaries and modules), and other (every other language).
 finding_rows() {
     jq -r --arg group "$2" '[.Results[]? | . as $result | .Vulnerabilities[]?
+        | select((.FixedVersion // "") != "" and (.Severity == "HIGH" or .Severity == "CRITICAL"))
         | select((if $result.Class == "os-pkgs" then "os"
             elif ($result.Type == "gobinary" or $result.Type == "gomod") then "go"
             else "other" end) == $group)
@@ -338,6 +345,30 @@ scan_platforms() {
     fi
 }
 
+# Succeeds if any platform's source report has a fixable HIGH or CRITICAL
+# finding that this run patches: OS packages, plus Go with Go patching.
+has_findings_in_scope() {
+    local reports="$1"
+    local platforms="$2"
+    local platform
+    local report
+    local rows
+    local -a groups=(os)
+
+    if [[ "${GO_PATCHING}" == "true" ]]; then
+        groups+=(go)
+    fi
+    while IFS= read -r platform; do
+        report="${reports}/$(platform_file "${platform}")"
+        for group in "${groups[@]}"; do
+            rows="$(finding_rows "${report}" "${group}")" ||
+                fail "could not read the trivy report for ${IMAGE} ${platform}"
+            [[ -z "${rows}" ]] || return 0
+        done
+    done <<< "${platforms}"
+    return 1
+}
+
 # copa writes the platform manifests straight into index.json, so store that
 # index as a blob and tag it. The blob is what gets pushed and attested. The
 # digest goes to a file, not stdout, so the caller doesn't run this in a
@@ -404,6 +435,16 @@ patch_image() {
             "${source_ref}"
     done <<< "${platforms}"
 
+    if ! has_findings_in_scope "${reports}" "${platforms}"; then
+        mkdir -p "${layout}"
+        echo "nothing to fix" > "${layout}/skipped"
+        echo "${IMAGE} has no fixable HIGH or CRITICAL findings in this run's scope; skipped."
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            echo "### ${IMAGE}: skipped, nothing to fix" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        return
+    fi
+
     copa_args=(
         --image "${source_ref}"
         --report "${reports}"
@@ -464,6 +505,19 @@ verify_layout() {
     printf '%s\n' "${digest}"
 }
 
+# Prints the Helm chart values key that sets an image's tag, or nothing for an
+# image the chart does not deploy under a known key.
+chart_key() {
+    case "$1" in
+        applications-rp) echo rp ;;
+        dynamic-rp) echo dynamicrp ;;
+        bicep) echo bicep ;;
+        controller) echo controller ;;
+        ucpd) echo ucp ;;
+        pre-upgrade) echo preupgrade ;;
+    esac
+}
+
 # Prints the next free <version>-patched.<N> tag in a repository. Listing
 # errors fail the run, so an unreadable tag list can't lead to reusing a tag.
 next_round_tag() {
@@ -492,6 +546,10 @@ push_image() {
 
     [[ -n "${LAYOUT}" ]] || fail "--layout is required"
     [[ -n "${SUBJECTS_OUTPUT}" ]] || fail "--subjects-output is required"
+    if [[ -f "${LAYOUT}/skipped" ]]; then
+        echo "${IMAGE} had nothing to fix in this run; nothing to publish."
+        return
+    fi
     repository="$(image_repository)"
     platforms="$(image_platforms "${IMAGE}")"
     digest="$(verify_layout "${layout_tag}" "${platforms}")"
@@ -512,6 +570,47 @@ resolve_digest() {
         jq -er '.digest'
 }
 
+# Writes the published images, their tags, and the install command that uses
+# them to the job summary.
+summarize_published() {
+    local -a published=("$@")
+    local entry
+    local name
+    local tag
+    local key
+    local command="rad install kubernetes --reinstall"
+    local -a unmapped=()
+
+    [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+    {
+        echo "### Published patched images"
+        echo
+        echo "| Image | Tag |"
+        echo "| ----- | --- |"
+        for entry in "${published[@]}"; do
+            name="${entry%% *}"
+            tag="${entry#* }"
+            echo "| ${name} | ${tag} |"
+            key="$(chart_key "${name}")"
+            if [[ -n "${key}" ]]; then
+                command+=" --set ${key}.tag=${tag}"
+            else
+                unmapped+=("${name}")
+            fi
+        done
+        echo
+        echo "Install them with:"
+        echo
+        echo '```bash'
+        echo "${command}"
+        echo '```'
+        if [[ ${#unmapped[@]} -gt 0 ]]; then
+            echo
+            echo "No chart key is known for ${unmapped[*]}; set its tag by hand."
+        fi
+    } >> "${GITHUB_STEP_SUMMARY}"
+}
+
 # Writes the attestation subjects for this run. Each subject file must be
 # <image>.txt for an image selected in this run and hold exactly one line,
 # "<digest>  <repository>:<version>-patched.<N>", for that image's
@@ -528,6 +627,7 @@ write_subjects() {
     local tag
     local current
     local -a lines=()
+    local -a published=()
 
     [[ -d "${SUBJECTS_DIR}" ]] || fail "--subjects-dir is required"
     [[ -n "${OUTPUT}" ]] || fail "--output is required"
@@ -555,12 +655,14 @@ write_subjects() {
         [[ "${current}" == "${digest}" ]] ||
             fail "${repository}:${tag} resolves to ${current}, not the pushed ${digest}"
         lines+=("${digest#sha256:}  ${repository}")
+        published+=("${name} ${tag}")
     done
     : > "${OUTPUT}"
     if [[ ${#lines[@]} -gt 0 ]]; then
         printf '%s\n' "${lines[@]}" > "${OUTPUT}"
     fi
     echo "Prepared ${#lines[@]} attestation subjects"
+    summarize_published "${published[@]}"
 }
 
 main() {

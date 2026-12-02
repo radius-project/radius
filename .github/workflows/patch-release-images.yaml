@@ -15,7 +15,8 @@
 # ------------------------------------------------------------
 
 # Patches OS package and Go module CVEs in published Radius release images with
-# Copacetic (copa), without rebuilding Radius. Each patched image is scanned on every platform before it is pushed
+# Copacetic (copa), without rebuilding Radius. Images with nothing to fix are
+# skipped. Each patched image is scanned on every platform before it is pushed
 # to a new <version>-patched.<N> tag, then attested so it carries the same
 # build provenance as official release images. copa and Trivy
 # run in a job with no registry or signing permissions. Separate jobs that never
@@ -34,9 +35,9 @@ on:
         type: string
         required: true
       images:
-        description: Comma-separated Radius-built images to patch.
+        description: Comma-separated Radius-built images to patch. Leave empty for every Radius-built image.
         type: string
-        default: bicep,applications-rp,dynamic-rp
+        default: ""
       go-patching:
         description: Experimental. Also rebuild Go binaries with fixed Go modules and the latest Go patch release.
         type: boolean
@@ -174,6 +175,7 @@ jobs:
           password: ${{ github.token }}
 
       - name: Push patched image
+        id: push
         env:
           VERSION: ${{ inputs.version }}
           IMAGE: ${{ matrix.image }}
@@ -184,8 +186,12 @@ jobs:
             --targets .github/release-parity/targets.json \
             --layout "${RUNNER_TEMP}/layout" \
             --subjects-output "${RUNNER_TEMP}/subjects/${IMAGE}.txt"
+          if [[ -f "${RUNNER_TEMP}/subjects/${IMAGE}.txt" ]]; then
+            echo "pushed=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Upload attestation subject
+        if: steps.push.outputs.pushed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: patched-image-subject-${{ matrix.image }}

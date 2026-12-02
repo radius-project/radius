@@ -60,7 +60,7 @@ setup() {
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        ORAS_TAGS ORAS_TAGS_ERROR || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -114,7 +114,9 @@ EOF
 
     # Source scans (--image-src remote) write an empty report. Gate scans
     # (--input) write a JSON result whose findings come from TRIVY_FINDINGS
-    # (os, go, other, secret), plus an OS finding on TRIVY_FAIL_PLATFORM.
+    # (os, go, other, secret), plus an OS finding on TRIVY_FAIL_PLATFORM. Source
+# scans use TRIVY_SOURCE_FINDINGS; os-low adds only a LOW and an unfixed OS
+# finding.
     # TRIVY_ERROR_PLATFORM makes the scan of that platform fail.
     cat > "${TEST_ROOT}/bin/trivy" << 'EOF'
 #!/bin/bash
@@ -130,7 +132,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 if [[ -z "${input}" ]]; then
-  echo '{}' > "${output}"; exit 0
+  kinds=" ${TRIVY_SOURCE_FINDINGS-os go other secret} "
 else
   [[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
   platform="$(jq -r '.manifests[0].platform
@@ -146,6 +148,9 @@ jq -n --arg kinds "${kinds}" '
   | {Results: ([]
     + (if $k | index("os") then [{Class: "os-pkgs", Type: "alpine",
         Vulnerabilities: [vuln("zlib"; "CVE-0000-0010")]}] else [] end)
+    + (if $k | index("os-low") then [{Class: "os-pkgs", Type: "alpine",
+        Vulnerabilities: [vuln("musl"; "CVE-0000-0011") + {Severity: "LOW"},
+          vuln("expat"; "CVE-0000-0012") + {FixedVersion: ""}]}] else [] end)
     + (if $k | index("go") then [{Class: "lang-pkgs", Type: "gobinary",
         Vulnerabilities: [vuln("golang.org/x/net"; "CVE-0000-0001")]}] else [] end)
     + (if $k | index("other") then [{Class: "lang-pkgs", Type: "dotnet-core",
@@ -543,11 +548,20 @@ test_subjects_keeps_only_verified_pushed_images() {
     [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest}  ghcr.io/radius-project/bicep
 ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected subjects: $(cat "${TEST_ROOT}/subjects.txt")"
+    grep -qxF "rad install kubernetes --reinstall --set bicep.tag=0.62.0-patched.1 --set dynamicrp.tag=0.62.0-patched.2" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must give the install command for the published images"
+    grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "the summary must list each published image and tag"
+
+    : > "${GITHUB_STEP_SUMMARY}"
 
     rm -rf "${TEST_ROOT}/in"
     mkdir -p "${TEST_ROOT}/in"
     run_subjects > /dev/null
     [[ ! -s "${TEST_ROOT}/subjects.txt" ]] || fail_test "no pushed image must mean no subjects"
+    if grep -q "rad install" "${GITHUB_STEP_SUMMARY}"; then
+        fail_test "no pushed image must mean no install command"
+    fi
 }
 
 # Each case is "<file name>" then the file content, then why it is rejected.
@@ -618,6 +632,60 @@ test_push_fails_when_tags_cannot_be_listed() {
     if grep -q "oras cp" "${CALLS}"; then
         fail_test "nothing may be pushed when tags cannot be listed"
     fi
+}
+
+test_images_defaults_to_every_radius_built_image() {
+    setup
+    local output
+    output="$(bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "no image list must mean every Radius-built image"
+    [[ "${output}" == '["bicep","dynamic-rp"]' ]] || fail_test "unexpected default images: ${output}"
+    output="$(bash "${SCRIPT}" images --version 0.62.0 --images " " --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "a blank image list must mean every Radius-built image"
+    [[ "${output}" == '["bicep","dynamic-rp"]' ]] || fail_test "a blank list must mean every image: ${output}"
+}
+
+test_patch_skips_an_image_with_nothing_to_fix() {
+    local findings
+    for findings in "go other secret" "os-low"; do
+        setup
+        export TRIVY_SOURCE_FINDINGS="${findings}"
+        run_patch > /dev/null || fail_test "nothing to fix must not fail the run (${findings})"
+        if grep -q "^copa" "${CALLS}"; then
+            fail_test "an image with nothing to fix must not be patched (${findings})"
+        fi
+        grep -qxF "### dynamic-rp: skipped, nothing to fix" "${GITHUB_STEP_SUMMARY}" ||
+            fail_test "a skipped image must be listed in the summary (${findings})"
+        run_push > /dev/null || fail_test "push must accept a skipped image"
+        if grep -q "oras cp" "${CALLS}"; then
+            fail_test "a skipped image must not be pushed"
+        fi
+        [[ ! -e "${TEST_ROOT}/subjects.txt" ]] || fail_test "a skipped image must not record a subject"
+    done
+
+    setup
+    export TRIVY_SOURCE_FINDINGS="go"
+    TRIVY_FINDINGS="" run_patch --go-patching true > /dev/null
+    grep -q "^copa" "${CALLS}" || fail_test "Go findings must be in scope with Go patching"
+}
+
+# chart_key must cover every Radius-built image in the real targets file, with
+# a key the chart's values define.
+test_every_radius_built_image_has_a_chart_key() {
+    local root
+    local name
+    local key
+    root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+    while IFS= read -r name; do
+        key="$(sed -n "s/^ *${name}) echo \\([a-z]*\\) ;;$/\\1/p" "${SCRIPT}")"
+        [[ -n "${key}" ]] || fail_test "no chart key for ${name}"
+        grep -q "^${key}:" "${root}/deploy/Chart/values.yaml" ||
+            fail_test "chart key ${key} for ${name} is not in deploy/Chart/values.yaml"
+        [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
+            grep -c "^  image: ${name}$")" == "1" ]] ||
+            fail_test "chart key ${key} does not deploy ${name}"
+    done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
+        "${root}/.github/release-parity/targets.json")
 }
 
 test_patch_fails_when_pushed_digest_differs() {
