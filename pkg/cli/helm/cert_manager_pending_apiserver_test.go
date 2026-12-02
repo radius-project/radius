@@ -19,6 +19,7 @@ limitations under the License.
 package helm
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,6 +144,15 @@ func TestCertManagerPendingReleaseWithHelmStorage(t *testing.T) {
 						t.Cleanup(func() {
 							_, err := radiusConfiguration.Releases.Delete(radiusReleaseName, 1)
 							require.NoError(t, err)
+						})
+						// The deployed release's chart records its TLS provider in ucp-config, which the
+						// upgrade checks before changing dependencies.
+						record := stageProviderRecord("radius")
+						record.UID, record.ResourceVersion = "", ""
+						_, err = kubeClient.CoreV1().ConfigMaps(RadiusSystemNamespace).Create(t.Context(), record, metav1.CreateOptions{})
+						require.NoError(t, err)
+						t.Cleanup(func() {
+							require.NoError(t, kubeClient.CoreV1().ConfigMaps(RadiusSystemNamespace).Delete(context.Background(), record.Name, metav1.DeleteOptions{}))
 						})
 						radiusBefore, err = helmClient.RunHelmHistory(radiusConfiguration, radiusReleaseName)
 						require.NoError(t, err)

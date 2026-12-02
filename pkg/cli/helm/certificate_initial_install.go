@@ -41,6 +41,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/yaml"
 )
@@ -91,6 +92,9 @@ type initialCertificateInstaller struct {
 	state       initialCertificateState
 	journal     *corev1.ConfigMap
 	operation   *identityOperation
+	// retainedIntent reports that the namespace already records this
+	// bootstrap's intent, so a retry must keep the same provider.
+	retainedIntent bool
 	// Only local controller fixtures replace these boundaries. Production uses
 	// the selected Helm chart and the ordinary exact-pod/APIService checks.
 	applyFixture  func(context.Context) error
@@ -231,7 +235,9 @@ func decodeInitialCertificateState(raw string, store *rotationStore, bound bool)
 }
 
 func (b *initialCertificateInstaller) check(ctx context.Context) error {
-	if err := b.operation.checkProviderJournal(ctx, b.store.release, b.impl.completedProviderJournalValidator(b.store.namespace, b.store.release)); err != nil {
+	// Without a validator every provider journal is refused, as the chart
+	// refuses to render beside one.
+	if err := b.operation.checkProviderJournal(ctx, b.store.release, nil); err != nil {
 		return err
 	}
 	return b.checkJournal(ctx)
@@ -328,6 +334,7 @@ func (b *initialCertificateInstaller) run(ctx context.Context) error {
 		return errors.New("bootstrap belongs to another namespace instance")
 	}
 	b.state.NamespaceUID = namespace.UID
+	b.retainedIntent = namespace.Annotations[initialCertificateIntent] != ""
 	return withIdentityOperation(ctx, b.store.kube, b.store.namespace, func(operation *identityOperation) error {
 		b.operation = operation
 		if b.importPlan != nil && b.importPlan.recheck != nil {
@@ -480,9 +487,7 @@ func (b *initialCertificateInstaller) checkFresh(ctx context.Context) error {
 // checkFreshProviderRecord applies the chart's live ucp-config provider guard
 // (templates/global/provider-transition.yaml) before bootstrap writes, so a
 // conflicting leftover record cannot fail the Helm render after trust is
-// published. Like the chart, it maps only the exact A6 authorization shape to
-// the radius provider; any other active record without an explicit provider is
-// rejected rather than inferred.
+// published.
 func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Context) error {
 	config, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(ctx, "ucp-config", metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -491,36 +496,24 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 	if err != nil {
 		return err
 	}
-	if config.UID == "" || config.ResourceVersion == "" || config.DeletionTimestamp != nil || len(config.OwnerReferences) != 0 ||
-		config.Labels[helmManagedByLabel] != helmManagedByValue ||
-		config.Annotations[helmReleaseNameAnnotation] != b.store.release ||
-		config.Annotations[helmReleaseNamespaceAnnotation] != b.store.namespace {
+	provider, legacyOff, err := parseProviderRecord(config, b.store.namespace, b.store.release)
+	switch {
+	case errors.Is(err, errProviderRecordIdentity):
 		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity; %s", b.leftoverProviderRecordHint(config))
-	}
-	provider, found := config.Annotations["radius.io/tls-provider"]
-	if !found {
-		var settings map[string]any
-		raw := config.Data["ucp-config.yaml"]
-		if raw == "" || yaml.Unmarshal([]byte(raw), &settings) != nil || len(settings) == 0 {
-			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config; %s", b.leftoverProviderRecordHint(config))
-		}
-		authorization, active := settings["authorization"]
-		if !active {
-			// Older Off configurations carried no provider constraint.
-			return nil
-		}
-		fields, ok := authorization.(map[string]any)
-		if mode, _ := fields["mode"].(string); !ok || (mode != "dryRun" && mode != "enforce") {
-			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config: legacy authorization must be a map with mode dryRun or enforce; %s", b.leftoverProviderRecordHint(config))
-		}
-		provider, _ = fields["tlsProvider"].(string)
-		if _, explicit := fields["tlsProvider"]; !explicit && isA6AuthorizationRecord(fields, b.store.namespace) {
-			provider = "radius"
-		}
+	case errors.Is(err, errProviderRecordLegacyMode):
+		return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config: legacy authorization must be a map with mode dryRun or enforce; %s", b.leftoverProviderRecordHint(config))
+	case err != nil:
+		return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config; %s", b.leftoverProviderRecordHint(config))
+	case legacyOff:
+		// Older Off configurations carried no provider constraint.
+		return nil
 	}
 	if provider != b.state.Provider {
 		hint := b.leftoverProviderRecordHint(config)
-		if provider == "radius" || provider == "external" {
+		if b.journal != nil || b.retainedIntent {
+			hint = "this bootstrap already recorded TLS provider " + b.state.Provider +
+				", so resolve the conflicting record and retry with identical install settings; " + hint
+		} else if provider == "radius" || provider == "external" {
 			hint = "to keep the recorded provider, retry with the TLS provider set to " + provider +
 				" (rad install kubernetes or rad upgrade kubernetes --tls-provider " + provider + ", or --set global.rbac.tls.provider=" + provider + ", not both); otherwise " + hint
 		}
@@ -529,19 +522,71 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 	return nil
 }
 
+var (
+	errProviderRecordIdentity   = errors.New("ucp-config has foreign ownership or incomplete identity")
+	errProviderRecordUnreadable = errors.New("cannot establish the TLS provider from legacy ucp-config")
+	errProviderRecordLegacyMode = errors.New("legacy ucp-config authorization must be a map with mode dryRun or enforce")
+)
+
+// parseProviderRecord interprets ucp-config as the chart's live provider guard
+// (templates/global/provider-transition.yaml) does. legacyOff reports an older
+// Off configuration, which carried no provider constraint. Like the chart, it
+// maps only the exact A6 authorization shape to the radius provider; any other
+// active record without an explicit provider yields an empty provider.
+func parseProviderRecord(config *corev1.ConfigMap, namespace, release string) (provider string, legacyOff bool, err error) {
+	if config.UID == "" || config.ResourceVersion == "" || config.DeletionTimestamp != nil || len(config.OwnerReferences) != 0 ||
+		config.Labels[helmManagedByLabel] != helmManagedByValue ||
+		config.Annotations[helmReleaseNameAnnotation] != release ||
+		config.Annotations[helmReleaseNamespaceAnnotation] != namespace {
+		return "", false, errProviderRecordIdentity
+	}
+	provider, found := config.Annotations["radius.io/tls-provider"]
+	if found {
+		return provider, false, nil
+	}
+	var settings map[string]any
+	raw := config.Data["ucp-config.yaml"]
+	if raw == "" || yaml.Unmarshal([]byte(raw), &settings) != nil || len(settings) == 0 {
+		return "", false, errProviderRecordUnreadable
+	}
+	authorization, active := settings["authorization"]
+	if !active {
+		return "", true, nil
+	}
+	fields, ok := authorization.(map[string]any)
+	if mode, _ := fields["mode"].(string); !ok || (mode != "dryRun" && mode != "enforce") {
+		return "", false, errProviderRecordLegacyMode
+	}
+	provider, _ = fields["tlsProvider"].(string)
+	if _, explicit := fields["tlsProvider"]; !explicit && isA6AuthorizationRecord(fields, namespace) {
+		provider = "radius"
+	}
+	return provider, false, nil
+}
+
 // leftoverProviderRecordHint gives read-only inspection guidance for a
 // conflicting ucp-config. It suggests removal only when no owner claims the
-// record; nothing has been published yet, so retrying afterwards is safe.
+// record; the chart admits a bootstrap retry without the record, so retrying
+// afterwards is safe.
 func (b *initialCertificateInstaller) leftoverProviderRecordHint(config *corev1.ConfigMap) string {
 	inspect := kubectlCommand(b.kubeContext, b.store.namespace, "get configmap ucp-config -o yaml")
 	if len(config.OwnerReferences) != 0 {
 		owner := config.OwnerReferences[0]
 		return fmt.Sprintf("ucp-config is owned by %s %q; inspect it (%s) and coordinate with that owner instead of removing it", owner.Kind, owner.Name, inspect)
 	}
-	releases := secretDriverHelmCommand(b.kubeContext, b.store.namespace, "list --deployed --failed --pending --superseded --uninstalled --uninstalling")
+	listArguments := "list --deployed --failed --pending --superseded --uninstalled --uninstalling"
+	releases := secretDriverHelmCommand(b.kubeContext, b.store.namespace, listArguments)
 	if release := config.Annotations[helmReleaseNameAnnotation]; release != "" || config.Labels[helmManagedByLabel] != "" {
-		return fmt.Sprintf("inspect its owner references and Helm annotations (%s) and the Helm releases in the namespace (%s); if a Helm release (annotated %q) still claims it, preserve it and resolve the conflict through that release; remove it (%s) and retry only when no release claims it",
-			inspect, releases, release, kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
+		releaseNamespace := config.Annotations[helmReleaseNamespaceAnnotation]
+		if releaseNamespace == "" {
+			releaseNamespace = b.store.namespace
+		} else if len(validation.IsDNS1123Label(releaseNamespace)) != 0 {
+			return fmt.Sprintf("its Helm annotations name release %q in invalid namespace %q; inspect its owner references and Helm annotations (%s) and coordinate with whoever manages it instead of removing it",
+				release, releaseNamespace, inspect)
+		}
+		releases = secretDriverHelmCommand(b.kubeContext, releaseNamespace, listArguments)
+		return fmt.Sprintf("inspect its owner references and Helm annotations (%s) and the Helm releases in its annotated release namespace %s (%s); if Helm release %q in namespace %q still claims it, preserve it and resolve the conflict through that release; remove it (%s) and retry only when no release claims it",
+			inspect, releaseNamespace, releases, release, releaseNamespace, kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
 	}
 	return fmt.Sprintf("inspect it (%s) and the Helm releases in the namespace (%s); if no release or other owner uses it, remove it (%s) and retry",
 		inspect, releases, kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
@@ -732,7 +777,7 @@ func (b *initialCertificateInstaller) publish(ctx context.Context) error {
 			client := b.store.kube.CoreV1().Secrets(b.store.namespace)
 			object, err := client.Get(ctx, metadata.Name, metav1.GetOptions{})
 			if apierrors.IsNotFound(err) {
-				if err := b.check(ctx); err != nil {
+				if err := b.checkPublication(ctx); err != nil {
 					return err
 				}
 				object, err = client.Create(ctx, &corev1.Secret{ObjectMeta: metadata, Type: corev1.SecretTypeOpaque,
@@ -753,7 +798,7 @@ func (b *initialCertificateInstaller) publish(ctx context.Context) error {
 			client := b.store.kube.CoreV1().ConfigMaps(b.store.namespace)
 			object, err := client.Get(ctx, metadata.Name, metav1.GetOptions{})
 			if apierrors.IsNotFound(err) {
-				if err := b.check(ctx); err != nil {
+				if err := b.checkPublication(ctx); err != nil {
 					return err
 				}
 				object, err = client.Create(ctx, &corev1.ConfigMap{ObjectMeta: metadata,
@@ -783,6 +828,15 @@ func (b *initialCertificateInstaller) publish(ctx context.Context) error {
 		}
 	}
 	return b.checkMaterial(ctx)
+}
+
+// checkPublication rechecks the live ucp-config immediately before a public
+// trust source is created, because the record can change while issuance waits.
+func (b *initialCertificateInstaller) checkPublication(ctx context.Context) error {
+	if err := b.check(ctx); err != nil {
+		return err
+	}
+	return b.checkFreshProviderRecord(ctx)
 }
 
 func (b *initialCertificateInstaller) planeNames() []string {

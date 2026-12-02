@@ -26,11 +26,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
+	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 )
@@ -252,6 +257,188 @@ func TestProviderJournalPublicEntriesBeforeWrites(t *testing.T) {
 	for _, actions := range [][]ktesting.Action{kube.Actions(), dynamic.Actions()} {
 		for _, action := range actions {
 			require.Contains(t, []string{"get", "list"}, action.GetVerb())
+		}
+	}
+}
+
+// Retries the chart admits without ucp-config must still reach it.
+func TestProviderRecordBeforeRenderKeepsChartRetries(t *testing.T) {
+	deployed := []*releasev1.Release{{Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}}
+	failed := []*releasev1.Release{{Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}}
+	legacyOff := stageProviderRecord("radius")
+	delete(legacyOff.Annotations, "radius.io/tls-provider")
+	legacyOff.Data = map[string]string{"ucp-config.yaml": "server:\n  port: 9443\n"}
+	published := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: initialCertificateJournal, Namespace: RadiusSystemNamespace},
+		Data: map[string]string{rotationJournalKey: `{"phase":"published"}`}}
+	for _, tc := range []struct {
+		name    string
+		history []*releasev1.Release
+		objects []runtime.Object
+		want    string
+	}{
+		{name: "failed-only retry", history: failed},
+		{name: "published bootstrap", history: deployed, objects: []runtime.Object{published}},
+		{name: "legacy Off record", history: deployed, objects: []runtime.Object{legacyOff}},
+		{name: "deployed without record", history: deployed, want: "ucp-config, which records the installed TLS provider, is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			impl := &Impl{newRotationStore: func(string, string) (*rotationStore, error) {
+				return &rotationStore{kube: fake.NewClientset(tc.objects...), namespace: RadiusSystemNamespace, release: radiusReleaseName}, nil
+			}}
+			err := impl.checkProviderBeforeChange(t.Context(), "", NewDefaultClusterOptions(), "upgrade",
+				loadStageTestChart(t), tc.history, map[string]any{}, nil)
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.want)
+			}
+		})
+	}
+}
+
+// Install, upgrade, reinstall and bootstrap retries refuse what the chart's
+// provider guard rejects before they change cert-manager, Secrets or the release.
+func TestProviderCheckedBeforeAnyChange(t *testing.T) {
+	configMaps := corev1.SchemeGroupVersion.WithResource("configmaps")
+	put := func(t *testing.T, tracker ktesting.ObjectTracker, object *corev1.ConfigMap) {
+		if _, err := tracker.Get(configMaps, object.Namespace, object.Name); err == nil {
+			require.NoError(t, tracker.Update(configMaps, object, object.Namespace))
+		} else {
+			require.NoError(t, tracker.Add(object))
+		}
+	}
+	dependencyWrite := errors.New("observed cert-manager dependency change")
+	certManagerHelm := func(t *testing.T) *MockHelmClient {
+		client := NewMockHelmClient(gomock.NewController(t))
+		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+			Name: certManagerReleaseName, Labels: radManagedByLabels(),
+			Info:  &releasev1.Info{Status: releasecommon.StatusDeployed},
+			Chart: &chart.Chart{Metadata: &chart.Metadata{Version: CertManagerChartDefaultVersion}},
+		}, nil).AnyTimes()
+		client.EXPECT().RunHelmPull(gomock.Any(), certManagerReleaseName).Return("", dependencyWrite).AnyTimes()
+		client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(dependencyWrite).AnyTimes()
+		return client
+	}
+	// Each entry prepares its cluster, applies edit to it with the provider that
+	// the entry records, and returns the call and the clients it may change.
+	type edit func(t *testing.T, tracker ktesting.ObjectTracker, recorded string)
+	deployed := func(reinstall bool) func(*testing.T, edit) (func() error, []*ktesting.Fake) {
+		return func(t *testing.T, change edit) (func() error, []*ktesting.Fake) {
+			client := certManagerHelm(t)
+			client.EXPECT().LoadChart("chart").Return(loadStageTestChart(t), nil)
+			c := newStageCluster(t, nil, true)
+			change(t, c.kube.Tracker(), "radius")
+			options := NewDefaultClusterOptions()
+			options.Contour.Disabled = true
+			options.Radius.ChartPath = "chart"
+			options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+			options.RadiusInstalled, options.RadiusReleaseValues = true, authzOnValues
+			expectRadiusBaseline(t, client, options)
+			impl := c.impl(client)
+			run := func() error { return impl.UpgradeRadius(t.Context(), options, "test-context") }
+			if reinstall {
+				options.Radius.Reinstall = true
+				run = func() error { return impl.InstallRadius(t.Context(), options, "test-context") }
+			}
+			return run, []*ktesting.Fake{&c.kube.Fake, &c.dynamic.Fake}
+		}
+	}
+	bootstrapRetry := func(published bool) func(*testing.T, edit) (func() error, []*ktesting.Fake) {
+		return func(t *testing.T, change edit) (func() error, []*ktesting.Fake) {
+			b, _ := initialControllerFixture(t, "selfSigned", "external")
+			kube, dynamic := b.store.kube.(*fake.Clientset), b.store.dynamic.(*dynamicfake.FakeDynamicClient)
+			interrupted := errors.New("interrupted bootstrap")
+			if published {
+				b.applyFixture = func(context.Context) error { return interrupted }
+			} else {
+				dynamic.PrependReactor("create", "certificates", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, nil, interrupted
+				})
+			}
+			require.ErrorIs(t, b.run(t.Context()), interrupted)
+			dynamic.ReactionChain = dynamic.ReactionChain[1:]
+			change(t, kube.Tracker(), "external")
+			options := b.options
+			options.Radius.ChartPath = "chart"
+			options.Contour.Disabled = true
+			client := certManagerHelm(t)
+			client.EXPECT().LoadChart("chart").Return(cloneChart(b.selected), nil)
+			if published {
+				previous := &releasev1.Release{Name: b.store.release, Namespace: b.store.namespace, Version: 1,
+					Chart: cloneChart(b.selected), Config: copyValues(b.values),
+					Labels: map[string]string{initialCertificateIntent: b.state.ID},
+					Info:   &releasev1.Info{Status: releasecommon.StatusFailed}}
+				options.Radius.Reinstall, options.RadiusInstalled = true, true
+				options.RadiusReleaseValues, options.RadiusReleaseChart = previous.Config, previous.Chart
+				client.EXPECT().RunHelmHistory(gomock.Any(), b.store.release).Return([]*releasev1.Release{previous}, nil)
+			} else {
+				options.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external"}
+				client.EXPECT().RunHelmHistory(gomock.Any(), b.store.release).Return(nil, driver.ErrReleaseNotFound).AnyTimes()
+			}
+			b.impl.Helm = client
+			b.impl.newCertManagerClients = func(string) (kubernetes.Interface, apiextclient.Interface, error) {
+				return nil, nil, dependencyWrite
+			}
+			return func() error { return b.impl.InstallRadius(t.Context(), options, "") }, []*ktesting.Fake{&kube.Fake, &dynamic.Fake}
+		}
+	}
+	entries := map[string]struct {
+		setup    func(*testing.T, edit) (func() error, []*ktesting.Fake)
+		deployed bool
+	}{
+		"upgrade":                   {deployed(false), true},
+		"install --reinstall":       {deployed(true), true},
+		"preparing bootstrap retry": {setup: bootstrapRetry(false)},
+		"published bootstrap retry": {setup: bootstrapRetry(true)},
+	}
+	conditions := map[string]struct {
+		change       edit
+		want         string
+		deployedOnly bool
+	}{
+		"provider journal": {func(t *testing.T, tracker ktesting.ObjectTracker, _ string) {
+			put(t, tracker, providerJournalFixture(t))
+		}, "provider transition journal", false},
+		"other provider": {func(t *testing.T, tracker ktesting.ObjectTracker, recorded string) {
+			other := map[string]string{"radius": "external", "external": "radius"}[recorded]
+			put(t, tracker, stageProviderRecord(other))
+		}, "records TLS provider", false},
+		"invalid provider": {func(t *testing.T, tracker ktesting.ObjectTracker, _ string) {
+			put(t, tracker, stageProviderRecord("unknown"))
+		}, `"unknown"`, false},
+		// A bootstrap retry has no deployed release, and the chart admits it
+		// without the record.
+		"missing record": {func(t *testing.T, tracker ktesting.ObjectTracker, _ string) {
+			require.NoError(t, tracker.Delete(configMaps, RadiusSystemNamespace, "ucp-config"))
+		}, "ucp-config, which records the installed TLS provider, is missing", true},
+		"matching provider": {func(t *testing.T, tracker ktesting.ObjectTracker, recorded string) {
+			put(t, tracker, stageProviderRecord(recorded))
+		}, "", false},
+	}
+	for name, entry := range entries {
+		for condition, tc := range conditions {
+			if tc.deployedOnly && !entry.deployed {
+				continue
+			}
+			t.Run(name+"/"+condition, func(t *testing.T) {
+				run, clients := entry.setup(t, tc.change)
+				for _, client := range clients {
+					client.ClearActions()
+				}
+				err := run()
+				if tc.want == "" {
+					require.ErrorIs(t, err, dependencyWrite)
+					return
+				}
+				require.ErrorContains(t, err, tc.want)
+				require.NotErrorIs(t, err, dependencyWrite)
+				for _, client := range clients {
+					for _, action := range client.Actions() {
+						require.Contains(t, []string{"get", "list"}, action.GetVerb(), "%s %s", action.GetVerb(), action.GetResource())
+					}
+				}
+			})
 		}
 	}
 }

@@ -155,5 +155,6 @@ func (i *Impl) prepareAggregationBootstrap(ctx context.Context, options ClusterO
 			Sources: map[string]certificateTrustProjection{}, Issuers: map[string]certificateIssuerSnapshot{}}
 	}
 	return &initialCertificateInstaller{impl: i, store: store, options: options, selected: selected, helm: configuration,
-		values: values, kubeContext: kubeContext, importPlan: imported, target: target, state: initial, journal: journal}, nil
+		values: values, kubeContext: kubeContext, importPlan: imported, target: target, state: initial, journal: journal,
+		retainedIntent: namespaceIntent != nil}, nil
 }

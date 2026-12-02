@@ -1098,6 +1098,8 @@ func TestCertificateTargetResetValues(t *testing.T) {
 
 // A failed first BYO transition is newer than the deployed Off revision; every action must refuse to return to the
 // deployed self-signed settings before writing, while an unchanged retry after a failed Off attempt still works.
+// With no deployed revision, the TLS provider of the release cannot be established, so only a reinstall, including
+// its preflight, reaches certificate selection; every other action refuses earlier.
 func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 	ca, _, _ := testSigningCA(t, nil, nil, nil, nil)
 	attempted := byoHistory(t, issuerReleaseValues(ca))[1]
@@ -1106,6 +1108,7 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 	for _, tc := range []struct {
 		action, failed, want string
 		neverDeployed        bool
+		reinstall            bool
 	}{
 		{action: "preflight", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
 		{action: "upgrade", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
@@ -1113,15 +1116,21 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 		{action: "rollback", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
 		{action: "preflight", failed: "selfSigned"},
 		// With no deployed revision, a failed Off recovery attempt does not supersede an earlier failed BYO attempt.
-		{action: "preflight", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "upgrade", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "preflight", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true, reinstall: true},
 		{action: "reinstall", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "rollback", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "preflight", failed: "selfSigned", neverDeployed: true},
+		{action: "preflight", failed: "selfSigned", neverDeployed: true, reinstall: true},
+		// Without a deployed revision rad cannot establish the deployed TLS provider, so it refuses any other action.
+		{action: "preflight", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "upgrade", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "rollback", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "preflight", failed: "selfSigned", want: "no deployed Radius revision", neverDeployed: true},
 	} {
 		name := tc.action + "/" + tc.failed
 		if tc.neverDeployed {
 			name += "/never deployed"
+		}
+		if tc.reinstall {
+			name += "/reinstall"
 		}
 		t.Run(name, func(t *testing.T) {
 			deployed := &releasev1.Release{Name: "radius", Version: 1, Chart: off, Manifest: "apiVersion: v1\nkind: Secret\nmetadata: {name: ucp-cert}\n", Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
@@ -1143,6 +1152,10 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 			impl := cluster.impl(client)
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath, opts.Contour.Disabled, opts.RadiusInstalled = "chart", true, true
+			if tc.reinstall {
+				opts.Radius.Reinstall = true
+				client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(failed, nil).AnyTimes()
+			}
 			var err error
 			switch tc.action {
 			case "rollback":
@@ -1165,8 +1178,9 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.want)
-			if tc.action == "rollback" {
-				// Rollback checks history under its operation Lease, which it releases on refusal.
+			if tc.action == "rollback" && !tc.neverDeployed {
+				// Rollback checks history under its operation Lease, which it releases on refusal. The provider check
+				// that refuses a never-deployed history runs before the Lease.
 				require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
 				return
 			}

@@ -129,6 +129,8 @@ func newStageCluster(t *testing.T, apiService *unstructured.Unstructured, issueC
 	require.NoError(t, c.kube.Tracker().Add(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name: RadiusSystemNamespace, UID: "fixture-namespace", ResourceVersion: "1",
 	}}))
+	// The provider record of the installed release, which an upgrade's chart requires.
+	require.NoError(t, c.kube.Tracker().Add(stageProviderRecord("radius")))
 	objects := []runtime.Object{}
 	if apiService != nil {
 		stamp(apiService, "apiservices")
@@ -172,6 +174,15 @@ func newStageCluster(t *testing.T, apiService *unstructured.Unstructured, issueC
 	c.dynamic.PrependReactor("create", "certificates", issue)
 	c.dynamic.PrependReactor("update", "certificates", issue)
 	return c
+}
+
+func stageProviderRecord(provider string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "ucp-config", Namespace: RadiusSystemNamespace, UID: "fixture-ucp-config", ResourceVersion: "1",
+		Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+		Annotations: map[string]string{helmReleaseNameAnnotation: radiusReleaseName,
+			helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": provider},
+	}}
 }
 
 // offAPIService is the UCP APIService that a chart with authorization off renders: its caBundle holds ucp-ca, and

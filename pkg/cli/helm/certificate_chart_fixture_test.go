@@ -149,6 +149,7 @@ func TestSelfSignedRenderBeforeCertManagerAPI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCertificateChartFixture(t)
 			f.upgrade, f.forbiddenPath = true, tt.forbiddenPath
+			f.objects = append(f.objects, installedUCPConfig())
 			if !tt.served {
 				objects := f.objects[:0]
 				for _, object := range f.objects {

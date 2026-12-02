@@ -343,6 +343,12 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 				}
 				if strings.HasPrefix(variant, "external-provider") {
 					nestedValue(f.values, "global", "rbac").(map[string]any)["tls"] = map[string]any{"provider": "external"}
+					// The deployed release selected external TLS, so its ucp-config records that provider; the chart
+					// refuses a provider transition.
+					config := f.objects[len(f.objects)-1]
+					annotations := config.GetAnnotations()
+					annotations["radius.io/tls-provider"] = "external"
+					config.SetAnnotations(annotations)
 				}
 				if variant == "engine-disabled" {
 					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}

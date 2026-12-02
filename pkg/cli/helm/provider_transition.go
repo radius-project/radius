@@ -27,9 +27,14 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"helm.sh/helm/v4/pkg/chart/common"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -273,6 +278,77 @@ func (i *Impl) completedProviderJournalValidator(namespace, release string) func
 		}
 		return nil
 	}
+}
+
+const providerTransitionTemplate = "templates/global/provider-transition.yaml"
+
+// checkProviderBeforeChange applies the chart's provider guard
+// (templates/global/provider-transition.yaml) once, before install, upgrade,
+// reinstall or a bootstrap retry changes dependencies, Secrets or the release.
+// The chart rejects every provider transition journal and a conflicting live
+// ucp-config; this refuses them earlier with guidance. A bootstrap applies its
+// own record check. Otherwise a missing record is refused only for a release
+// that has deployed: the chart also admits a published initial bootstrap, and it
+// decides the retries of releases that never deployed.
+func (i *Impl) checkProviderBeforeChange(ctx context.Context, kubeContext string, options ClusterOptions, operation string, selected *chart.Chart, history []*releasev1.Release, values map[string]any, bootstrap *initialCertificateInstaller) error {
+	namespace, release := options.Radius.Namespace, options.Radius.ReleaseName
+	store, err := i.rotationStoreForContext(kubeContext, namespace)
+	if err != nil {
+		return fmt.Errorf("cannot check the installed TLS provider before %s: %w", operation, err)
+	}
+	_, err = store.kube.CoreV1().ConfigMaps(namespace).Get(ctx, providerTransitionJournal, metav1.GetOptions{})
+	if err == nil {
+		return fmt.Errorf("cannot %s Radius while provider transition journal %s/%s exists because the chart rejects it; preserve it for an explicit supported migration", operation, namespace, providerTransitionJournal)
+	}
+	if !apierrors.IsNotFound(err) {
+		return fmt.Errorf("cannot inspect provider transition journal: %w", err)
+	}
+	if bootstrap != nil {
+		return bootstrap.checkFreshProviderRecord(ctx)
+	}
+	if selected == nil || !slices.ContainsFunc(selected.Templates, func(file *common.File) bool { return file.Name == providerTransitionTemplate }) {
+		return nil
+	}
+	config, err := store.kube.CoreV1().ConfigMaps(namespace).Get(ctx, "ucp-config", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		if !slices.ContainsFunc(history, func(rel *releasev1.Release) bool {
+			return rel != nil && rel.Info != nil && (rel.Info.Status == releasecommon.StatusDeployed || rel.Info.Status == releasecommon.StatusSuperseded)
+		}) {
+			return nil
+		}
+		journal, err := store.kube.CoreV1().ConfigMaps(namespace).Get(ctx, initialCertificateJournal, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("cannot inspect initial certificate journal: %w", err)
+		}
+		if err == nil {
+			var state struct{ Phase string }
+			if json.Unmarshal([]byte(journal.Data[rotationJournalKey]), &state) == nil && state.Phase == "published" {
+				return nil
+			}
+		}
+		return fmt.Errorf("cannot %s Radius: ConfigMap %s/ucp-config, which records the installed TLS provider, is missing, so the chart rejects the deployed release; restore it from the release's configuration before retrying. rad has not changed cert-manager or Radius", operation, namespace)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot inspect ucp-config: %w", err)
+	}
+	provider, legacyOff, err := parseProviderRecord(config, namespace, release)
+	if err != nil {
+		return fmt.Errorf("cannot %s Radius: %w; preserve the release for a supported migration", operation, err)
+	}
+	if legacyOff {
+		return nil
+	}
+	if provider != "radius" && provider != "external" {
+		return fmt.Errorf("cannot %s Radius: ucp-config has an invalid TLS provider record %q; preserve the release for a supported migration", operation, provider)
+	}
+	target := "radius"
+	if selectedProvider, found, _ := unstructured.NestedString(values, "global", "rbac", "tls", "provider"); found {
+		target = selectedProvider
+	}
+	if provider != target {
+		return fmt.Errorf("cannot %s Radius: ucp-config records TLS provider %q but %q is selected, and provider transitions are unavailable; preserve the installed provider", operation, provider, target)
+	}
+	return nil
 }
 
 func (i *Impl) checkCompletedProviderJournal(ctx context.Context, store *rotationStore) error {

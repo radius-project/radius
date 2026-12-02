@@ -463,11 +463,9 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		if err := bootstrap.checkPrepared(ctx); err != nil {
 			return err
 		}
-		if bootstrap.state.Phase == "preparing" {
-			if err := bootstrap.checkFreshProviderRecord(ctx); err != nil {
-				return err
-			}
-		}
+	}
+	if err := i.checkProviderBeforeChange(ctx, kubeContext, clusterOptions, "install", radiusHelmChart, history, target.Values, bootstrap); err != nil {
+		return err
 	}
 	if bootstrap == nil {
 		if err := i.checkBeforeCertificateDependencies(ctx, clusterOptions, kubeContext, history, target); err != nil {
@@ -819,6 +817,9 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return err
 	}
 	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "upgrade", radiusHelmChart); err != nil {
+		return err
+	}
+	if err := i.checkProviderBeforeChange(ctx, kubeContext, clusterOptions, "upgrade", radiusHelmChart, history, target.Values, nil); err != nil {
 		return err
 	}
 	if err := i.checkBeforeCertificateDependencies(ctx, clusterOptions, kubeContext, history, target); err != nil {

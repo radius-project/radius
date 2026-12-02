@@ -51,6 +51,7 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 )
@@ -806,7 +807,15 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				}
 
 				detectCalls := 0
-				impl := &Impl{newRotationStore: emptyRotationTestStore,
+				impl := &Impl{
+					// The deployed release keeps its provider record, which this offline render cannot look up.
+					newRotationStore: func(kubeContext, namespace string) (*rotationStore, error) {
+						store, err := emptyRotationTestStore(kubeContext, namespace)
+						if err == nil {
+							_, err = store.kube.CoreV1().ConfigMaps(namespace).Create(t.Context(), stageProviderRecord("radius"), metav1.CreateOptions{})
+						}
+						return store, err
+					},
 					Helm: client,
 					newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
 						detectCalls++

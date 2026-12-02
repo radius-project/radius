@@ -353,12 +353,15 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 		"  namespace: radius-system\n"
 	for _, tc := range []struct {
 		name, provider, record, data, want string
+		releaseNamespace                   string
 		foreign, ownerReference            bool
 	}{
 		{name: "radius conflict", provider: "radius", record: "external", want: "records TLS provider"},
 		{name: "external conflict", provider: "external", record: "radius", want: "records TLS provider"},
 		{name: "foreign", provider: "radius", record: "radius", foreign: true, want: "foreign ownership"},
 		{name: "foreign owner reference", provider: "radius", record: "radius", ownerReference: true, want: "foreign ownership"},
+		{name: "foreign release namespace", provider: "radius", record: "radius", releaseNamespace: "platform", want: "foreign ownership"},
+		{name: "invalid release namespace", provider: "radius", record: "radius", releaseNamespace: "bad ns; true", want: "foreign ownership"},
 		{name: "legacy missing mode", provider: "radius", data: "authorization:\n  tlsProvider: radius\n", want: "mode dryRun or enforce"},
 		{name: "legacy off mode", provider: "radius", data: "authorization:\n  mode: off\n  tlsProvider: radius\n", want: "mode dryRun or enforce"},
 		{name: "legacy non-map", provider: "radius", data: "authorization: radius\n", want: "mode dryRun or enforce"},
@@ -375,6 +378,9 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b, _ := initialControllerFixture(t, "issuerRef", tc.provider)
 			b.kubeContext = "test-context"
+			// A leftover ucp-config implies a namespace that predates this bootstrap.
+			_, err := b.store.kube.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: b.store.namespace}}, metav1.CreateOptions{})
+			require.NoError(t, err)
 			config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "ucp-config", Namespace: b.store.namespace,
 				UID: "leftover", ResourceVersion: "1", Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
 				Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release,
@@ -389,7 +395,10 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 			if tc.ownerReference {
 				config.OwnerReferences = []metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Widget", Name: "owner", UID: "owner-uid"}}
 			}
-			_, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Create(t.Context(), config, metav1.CreateOptions{})
+			if tc.releaseNamespace != "" {
+				config.Annotations[helmReleaseNamespaceAnnotation] = tc.releaseNamespace
+			}
+			_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Create(t.Context(), config, metav1.CreateOptions{})
 			require.NoError(t, err)
 			err = b.run(t.Context())
 			if tc.want == "" {
@@ -398,17 +407,26 @@ func TestFreshBootstrapChecksLiveProviderRecordBeforeWrites(t *testing.T) {
 			}
 			require.ErrorContains(t, err, tc.want)
 			require.ErrorContains(t, err, "kubectl --context \"test-context\" -n "+b.store.namespace+" get configmap ucp-config -o yaml")
-			if tc.ownerReference {
+			switch {
+			case tc.ownerReference:
 				require.ErrorContains(t, err, `owned by Widget "owner"`)
 				require.ErrorContains(t, err, "coordinate with that owner")
 				require.NotContains(t, err.Error(), "delete configmap")
-			} else {
+			case tc.releaseNamespace == "bad ns; true":
+				require.ErrorContains(t, err, `invalid namespace "bad ns; true"`)
+				require.NotContains(t, err.Error(), "delete configmap")
+				require.NotContains(t, err.Error(), " list ")
+			default:
+				releaseNamespace := b.store.namespace
+				if tc.releaseNamespace != "" {
+					releaseNamespace = tc.releaseNamespace
+				}
 				require.ErrorContains(t, err, "kubectl --context \"test-context\" -n "+b.store.namespace+" delete configmap ucp-config")
-				require.ErrorContains(t, err, "HELM_DRIVER=secret helm --kube-context \"test-context\" -n "+b.store.namespace+
+				require.ErrorContains(t, err, "HELM_DRIVER=secret helm --kube-context \"test-context\" -n "+releaseNamespace+
 					" list --deployed --failed --pending --superseded --uninstalled --uninstalling")
 				require.NotContains(t, err.Error(), "--all")
 			}
-			if tc.record != "" && !tc.foreign && !tc.ownerReference {
+			if tc.record != "" && !tc.foreign && !tc.ownerReference && tc.releaseNamespace == "" {
 				require.ErrorContains(t, err, "retry with the TLS provider set to "+tc.record)
 				require.ErrorContains(t, err, "--tls-provider "+tc.record+", or --set global.rbac.tls.provider="+tc.record)
 				require.NotContains(t, err.Error(), "retry the same rad command with --tls-provider")
@@ -469,6 +487,135 @@ func TestResumedBootstrapChecksLiveProviderRecordBeforePublication(t *testing.T)
 			require.True(t, apierrors.IsNotFound(err), "retry published internal trust: %v", err)
 		})
 	}
+}
+
+func TestBootstrapRechecksProviderRecordAfterIssuance(t *testing.T) {
+	for _, tc := range []struct{ name, provider, want string }{
+		{name: "restored conflict radius", provider: "radius", want: `records TLS provider "external"`},
+		{name: "restored conflict external", provider: "external", want: `records TLS provider "radius"`},
+		{name: "read failure", provider: "radius", want: "fixture ucp-config read failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "selfSigned", tc.provider)
+			kube := b.store.kube.(*kubefake.Clientset)
+			issuing := false
+			b.store.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("create", "certificates", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if issuing {
+					return false, nil, nil
+				}
+				// The record changes after the entry check, while issuance is pending.
+				issuing = true
+				if tc.name == "read failure" {
+					return false, nil, nil
+				}
+				recorded := "external"
+				if tc.provider == "external" {
+					recorded = "radius"
+				}
+				require.NoError(t, kube.Tracker().Create(corev1.SchemeGroupVersion.WithResource("configmaps"), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+					Name: "ucp-config", Namespace: b.store.namespace, UID: "restored", ResourceVersion: "1",
+					Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+					Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release, helmReleaseNamespaceAnnotation: b.store.namespace,
+						"radius.io/tls-provider": recorded},
+				}}, b.store.namespace))
+				return false, nil, nil
+			})
+			kube.PrependReactor("get", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if tc.name != "read failure" || !issuing || action.(k8stesting.GetAction).GetName() != "ucp-config" {
+					return false, nil, nil
+				}
+				return true, nil, errors.New("fixture ucp-config read failure")
+			})
+			require.ErrorContains(t, b.run(t.Context()), tc.want)
+			require.True(t, issuing)
+			_, state, err := readInitialCertificateJournal(t.Context(), b.store)
+			require.NoError(t, err)
+			require.Equal(t, "preparing", state.Phase)
+			_, err = b.store.kube.CoreV1().Secrets(b.store.namespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "bootstrap published aggregation trust: %v", err)
+			_, err = b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Get(t.Context(), "radius-mtls-ca", metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "bootstrap published internal trust: %v", err)
+		})
+	}
+}
+
+func TestBootstrapWithRetainedIntentDoesNotSuggestOtherProvider(t *testing.T) {
+	b, _ := initialControllerFixture(t, "issuerRef", "radius")
+	_, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+		Name: "ucp-config", Namespace: b.store.namespace, UID: "leftover", ResourceVersion: "1",
+		Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+		Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release, helmReleaseNamespaceAnnotation: b.store.namespace,
+			"radius.io/tls-provider": "external"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	// run creates the namespace with this bootstrap's intent, which pins the
+	// provider for every retry.
+	err = b.run(t.Context())
+	require.ErrorContains(t, err, `records TLS provider "external"`)
+	require.ErrorContains(t, err, "already recorded TLS provider radius")
+	require.ErrorContains(t, err, "retry with identical install settings")
+	require.NotContains(t, err.Error(), "--tls-provider")
+	namespace, err := b.store.kube.CoreV1().Namespaces().Get(t.Context(), b.store.namespace, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, namespace.Annotations[initialCertificateIntent])
+}
+
+func TestPreparedBootstrapWithRetainedIntentDoesNotSuggestOtherProvider(t *testing.T) {
+	for _, retained := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retained=%t", retained), func(t *testing.T) {
+			b, retry := initialControllerFixture(t, "issuerRef", "radius")
+			if retained {
+				// Stop after the namespace intent exists but before the journal does.
+				b.store.kube.(*kubefake.Clientset).PrependReactor("create", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.(k8stesting.CreateAction).GetObject().(*corev1.ConfigMap).Name != initialCertificateJournal {
+						return false, nil, nil
+					}
+					return true, nil, errors.New("fixture interruption")
+				})
+				require.ErrorContains(t, b.run(t.Context()), "fixture interruption")
+			}
+			_, err := b.store.kube.CoreV1().ConfigMaps(b.store.namespace).Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "ucp-config", Namespace: b.store.namespace, UID: "restored", ResourceVersion: "1",
+				Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+				Annotations: map[string]string{helmReleaseNameAnnotation: b.store.release, helmReleaseNamespaceAnnotation: b.store.namespace,
+					"radius.io/tls-provider": "external"},
+			}}, metav1.CreateOptions{})
+			require.NoError(t, err)
+			err = retry().checkFresh(t.Context())
+			require.ErrorContains(t, err, `records TLS provider "external"`)
+			if retained {
+				require.ErrorContains(t, err, "already recorded TLS provider radius")
+				require.NotContains(t, err.Error(), "--tls-provider")
+			} else {
+				require.ErrorContains(t, err, "--tls-provider external")
+			}
+		})
+	}
+}
+
+func TestBootstrapRefusesProviderJournalBeforeTrustPublication(t *testing.T) {
+	b, _ := initialControllerFixture(t, "selfSigned", "radius")
+	journal := providerJournalFixture(t)
+	// A valid completed journal passes the general compatibility check.
+	require.NoError(t, b.impl.completedProviderJournalValidator(b.store.namespace, b.store.release)(journal))
+	kube := b.store.kube.(*kubefake.Clientset)
+	issuing := false
+	b.store.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("create", "certificates", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if !issuing {
+			issuing = true
+			require.NoError(t, kube.Tracker().Create(corev1.SchemeGroupVersion.WithResource("configmaps"), journal, b.store.namespace))
+		}
+		return false, nil, nil
+	})
+	require.ErrorContains(t, b.run(t.Context()), "provider transition")
+	require.True(t, issuing)
+	_, err := kube.CoreV1().Secrets(b.store.namespace).Get(t.Context(), ucpAPIServerTrustSecretName, metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "bootstrap published aggregation trust: %v", err)
+	_, err = kube.CoreV1().ConfigMaps(b.store.namespace).Get(t.Context(), "radius-mtls-ca", metav1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "bootstrap published internal trust: %v", err)
+	got, err := kube.CoreV1().ConfigMaps(b.store.namespace).Get(t.Context(), identityProviderJournal, metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, journal.Data, got.Data)
 }
 
 func TestInitialCertificateControllerFixtureExecution(t *testing.T) {
