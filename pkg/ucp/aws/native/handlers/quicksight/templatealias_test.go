@@ -265,9 +265,18 @@ func Test_TemplateAlias_CreateKeepsIdentifier(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, account+"|report|live", id)
 
-	api.errs["CreateTemplateAlias"] = fault("ThrottlingException", "slow down")
+	api.errs["CreateTemplateAlias"] = fault("InvalidParameterValueException", "bad value")
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
 	requireRejected(t, err)
+	require.Empty(t, id)
+
+	// A throttle applied nothing too, but UCP answers it with 429, not 400.
+	api.errs["CreateTemplateAlias"] = fault("ThrottlingException", "slow down")
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Empty(t, id)
 }
 

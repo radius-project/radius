@@ -101,9 +101,11 @@ func busy(typeName string, what string, cause error) error {
 }
 
 // startError returns the error of a call that starts a change: a conflict for ConflictException, and AWS's error
-// otherwise, as a rejected client failure when AWS answered with a 4xx status.
+// otherwise, as a rejected client failure when AWS answered with a 4xx status. After the SDK retried the call, an
+// earlier attempt may be the change AWS is busy with, so the conflict doesn't show AWS changed nothing, and the
+// outcome is unknown (see awsapi.Retried).
 func startError(typeName string, what string, err error) error {
-	if awsapi.HasCode(err, "ConflictException") {
+	if awsapi.HasCode(err, "ConflictException") && !awsapi.Retried(err) {
 		return busy(typeName, what, err)
 	}
 	return awsapi.Rejected(err)

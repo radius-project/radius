@@ -320,9 +320,18 @@ func Test_FolderMembership_CreateKeepsIdentifier(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, account+"|sales|DASHBOARD|dash-1", id)
 
-	api.errs["CreateFolderMembership"] = fault("ThrottlingException", "slow down")
+	api.errs["CreateFolderMembership"] = fault("InvalidParameterValueException", "bad value")
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
 	requireRejected(t, err)
+	require.Empty(t, id)
+
+	// A throttle applied nothing too, but UCP answers it with 429, not 400.
+	api.errs["CreateFolderMembership"] = fault("ThrottlingException", "slow down")
+	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Empty(t, id)
 }
 
