@@ -222,11 +222,15 @@ check_index_platforms() {
     local actual
 
     # Platforms copa leaves unchanged keep their buildx attestation manifest,
-    # listed as unknown/unknown.
+    # listed as unknown/unknown. Only that exact form is skipped: an annotated
+    # descriptor with a runnable platform would be pushed without a scan.
     actual="$(jq -r '.manifests[]
-        | select(.annotations["vnd.docker.reference.type"] != "attestation-manifest")
-        | .platform | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' \
-        "${index}" | sort)"
+        | if .annotations["vnd.docker.reference.type"] == "attestation-manifest" then
+            if .platform.os == "unknown" and .platform.architecture == "unknown" then empty
+            else error("attestation descriptor with a runnable platform") end
+          else .platform | [.os, .architecture, .variant] | map(select(. != null)) | join("/") end' \
+        "${index}" | sort)" ||
+        fail "image index has an attestation descriptor with a runnable platform"
     if [[ "${actual}" != "$(sort <<< "${expected}")" ]]; then
         fail "patched layout platforms do not match the release:
 expected:

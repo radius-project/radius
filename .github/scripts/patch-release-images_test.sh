@@ -58,7 +58,7 @@ setup() {
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
-    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS || true
+    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -93,7 +93,7 @@ fi
 echo '{"imageLayoutVersion":"1.0.0"}' > "${dir}/oci-layout"
 platforms="${COPA_PLATFORMS:-linux/amd64 linux/arm64 linux/arm/v7}"
 # Platforms copa leaves unchanged keep their buildx attestation manifest.
-jq -n --arg p "${platforms}" '{schemaVersion: 2,
+jq -n --arg p "${platforms}" --arg annotated "${COPA_ANNOTATED_ARCH:-}" '{schemaVersion: 2,
   mediaType: "application/vnd.oci.image.index.v1+json",
   manifests: ([$p | split(" ")[] | split("/") as $s | {
     mediaType: "application/vnd.oci.image.manifest.v1+json",
@@ -103,7 +103,11 @@ jq -n --arg p "${platforms}" '{schemaVersion: 2,
     + [{mediaType: "application/vnd.oci.image.manifest.v1+json",
       digest: "sha256:dddd", size: 1,
       annotations: {"vnd.docker.reference.type": "attestation-manifest"},
-      platform: {os: "unknown", architecture: "unknown"}}])}' > "${dir}/index.json"
+      platform: {os: "unknown", architecture: "unknown"}}]
+    + (if $annotated == "" then [] else [{mediaType: "application/vnd.oci.image.manifest.v1+json",
+      digest: "sha256:eeee", size: 1,
+      annotations: {"vnd.docker.reference.type": "attestation-manifest"},
+      platform: {os: "linux", architecture: $annotated}}] end))}' > "${dir}/index.json"
 EOF
 
     cat > "${TEST_ROOT}/bin/trivy" << 'EOF'
@@ -371,6 +375,17 @@ test_patch_does_not_push_when_scan_fails() {
     [[ ! -e "${TEST_ROOT}/subjects.txt" ]] || fail_test "a failed scan must not record a subject"
 }
 
+test_patch_fails_on_an_attestation_descriptor_with_a_runnable_platform() {
+    setup
+    export COPA_ANNOTATED_ARCH="s390x"
+    if run_patch > /dev/null 2>&1; then
+        fail_test "an annotated linux/s390x descriptor must fail the run"
+    fi
+    if grep -q -- "--input" "${CALLS}"; then
+        fail_test "no platform may be scanned before the platform check passes"
+    fi
+}
+
 test_patch_fails_when_platforms_are_missing() {
     setup
     export COPA_PLATFORMS="linux/amd64 linux/arm64"
@@ -413,6 +428,12 @@ test_push_rejects_tampered_layouts() {
         <<< "${platforms}")"
     if run_push > /dev/null 2>&1; then
         fail_test "push must reject an index with an extra platform"
+    fi
+
+    retag_layout_index "$(jq -c '{manifests: (. + [{"platform":{"os":"linux","architecture":"s390x"},
+        "annotations":{"vnd.docker.reference.type":"attestation-manifest"}}])}' <<< "${platforms}")"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must reject an attestation descriptor with a runnable platform"
     fi
 
     jq '.manifests[0].annotations["org.opencontainers.image.ref.name"] = "0.62.0"' \
