@@ -11,13 +11,13 @@ CHANNEL=<X.Y>              # the channel you are releasing
 RELEASE_TYPE=<rc|final|patch>
 ```
 
-For a first RC, also set the Radius cutoff in step 2:
+To pin a first RC to an earlier cutoff than the current `main`, also set the Radius commit (a full SHA reachable from `main`):
 
 ```bash
 PRODUCT_COMMIT=<full-40-char-SHA>
 ```
 
-After step 3, also set the version and source commit that the workflows report:
+After step 2, also set the version and source commit that the workflows report:
 
 ```bash
 VERSION=v<X.Y.Z[-rc.N]>    # with the leading v
@@ -29,6 +29,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 - [ ] `gh auth status` succeeds and you can approve the `release` environment.
 - [ ] One-time setup is done (first release only): [setup and readiness](./README.md#prerequisites).
 - [ ] Every `supported` version in [`versions.yaml`](../../../versions.yaml) already has a Radius Git tag.
+- [ ] AWS channel prerequisites are in place and no AWS backports merge between preparation and tagging: [AWS prerequisites](./README.md#verify-the-approved-aws-source).
 - [ ] For an existing channel: each fix is merged to `main`, labeled `backport release/X.Y`, and its generated backport PR is **rebase-merged**. Do the same in `bicep-types-aws`, `dashboard`, and `recipes` if they have fixes.
 
 ## Steps
@@ -45,34 +46,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 
 Stop if the update is missing or incomplete. If nothing changed and Radius already has the intended pins, no PR is needed.
 
-### 2. Pin Radius in `bicep-types-aws` (before preparing)
-
-Do this before step 3. Skip it only if `bicep-types-aws` `release/${CHANNEL}` already pins the commit you will release, or `bicep-types-aws` has no `radius` submodule.
-
-1. Choose the Radius commit and set it:
-   - First RC: a commit reachable from Radius `main`. Set `PRODUCT_COMMIT` to its full SHA.
-   - Later RC, final, or patch: the head of Radius `release/X.Y` after the selected backports merge:
-
-     ```bash
-     PRODUCT_COMMIT="$(git ls-remote https://github.com/radius-project/radius.git "refs/heads/release/${CHANNEL}" | cut -f1)"
-     ```
-
-2. Pin it:
-
-   ```bash
-   git clone https://github.com/radius-project/bicep-types-aws.git
-   cd bicep-types-aws
-   git switch -c "pin-radius-${CHANNEL}" "origin/release/${CHANNEL}"
-   git update-index --cacheinfo "160000,${PRODUCT_COMMIT},radius"
-   git commit -s -m "chore: pin Radius to ${PRODUCT_COMMIT}"
-   git push origin "pin-radius-${CHANNEL}"
-   gh pr create --repo radius-project/bicep-types-aws --base "release/${CHANNEL}" --fill
-   ```
-
-   If `release/${CHANNEL}` does not exist, create it from `main` first: `git push origin "origin/main:refs/heads/release/${CHANNEL}"`.
-3. Merge the pin PR before step 3.
-
-### 3. Prepare the release
+### 2. Prepare the release
 
 Pick `rc`, `final`, or `patch`. Before a final, the last RC's docs validation and sample tests must have succeeded.
 
@@ -81,7 +55,7 @@ Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows
 - `release-type`: `rc`, `final`, or `patch`
 - `channel`: `X.Y`
 - `backport-pr-numbers` (existing channel only): comma-separated PR numbers
-- `product-commit` (first RC only, required with the pin from step 2): the full SHA from step 2. Leave it empty for later RCs, finals, and patches.
+- `product-commit` (first RC only, optional): a full SHA reachable from `main`. Leave it empty to freeze the current `main` commit, and for later RCs, finals, and patches.
 
 Or with the CLI:
 
@@ -90,13 +64,13 @@ gh workflow run prepare-release.yaml --repo radius-project/radius --ref main \
   -f release-type="${RELEASE_TYPE}" -f channel="${CHANNEL}"
 ```
 
-Add `-f backport-pr-numbers="<pr-number>,<pr-number>"` for an existing channel, and `-f product-commit="${PRODUCT_COMMIT}"` for a first RC.
+Add `-f backport-pr-numbers="<pr-number>,<pr-number>"` for an existing channel, and `-f product-commit="${PRODUCT_COMMIT}"` for a first RC with an earlier cutoff.
 
 Open the run, then **Summary > Release pull request**. If the CLI printed no run URL, find your run on the workflow's Actions page.
 
-To rerun while the first-RC PR is open, use the same type and channel and omit `product-commit`. The rerun keeps the cutoff, sibling commits, release date, and curated Highlights/Upgrading. A different cutoff is rejected: to change it, close the preparation PR, delete only its `automation/prepare-release-*` branch, and prepare again after the correct pin has merged. If preparation reports a pending backport, merge it and rerun. If you edit the notes while a rerun is in progress, the update fails; rerun it.
+To rerun while the first-RC PR is open, use the same type and channel and omit `product-commit`. The rerun keeps the cutoff, sibling commits, AWS pin intent, release date, and curated Highlights/Upgrading. A different cutoff is rejected: to change it, close the preparation PR, delete only its `automation/prepare-release-*` branch, and prepare again. If preparation reports a pending backport, merge it and rerun. If you edit the notes while a rerun is in progress, the update fails; rerun it.
 
-### 4. Review and merge the release PR
+### 3. Review and merge the release PR
 
 1. Check the version, product commit, sibling commits (including the `bicep-types-aws` commit), and backports.
 2. For RC/final notes, edit only **Highlights** and **Upgrading**. Keep the image-pinning warning. Patch notes are generated.
@@ -104,7 +78,7 @@ To rerun while the first-RC PR is open, use the same type and channel and omit `
 4. Mark ready, get approval, and **squash-merge** into `main`. A frozen first RC does not need regeneration because `main` advanced.
 5. Existing channel only: also **rebase-merge** the generated metadata backport PR into `release/X.Y`.
 
-### 5. Approve reconciliation
+### 4. Approve reconciliation
 
 1. Open the [Release controller](https://github.com/radius-project/radius/actions/workflows/release-controller.yaml). Existing channel: use the run started by the metadata backport, showing **State: validated and ready to reconcile**.
 2. Record the **version** and **source commit** from its summary.
@@ -114,14 +88,14 @@ To rerun while the first-RC PR is open, use the same type and channel and omit `
 
 The controller creates the Deployment Engine tag and the Radius tag itself.
 
-### 6. Check the build and approve publication
+### 5. Check the build and approve publication
 
 1. Open the [release build](https://github.com/radius-project/radius/actions/workflows/build-release.yaml) run for the version. Its source commit must match the controller summary.
 2. Wait for **Verify release manifest and staged installation** to pass and inspect its `release-manifest.json` evidence.
 3. **RC:** nothing to approve. **Final/patch:** approve **Approve final or patch publication** in the `release` environment.
 4. Wait for **Publish sibling GitHub Releases** to pass.
 
-### 7. Finish downstream work
+### 6. Finish downstream work
 
 | Type  | Do this |
 |-------|---------|
@@ -131,7 +105,7 @@ The controller creates the Deployment Engine tag and the Radius tag itself.
 
 There are no docs or samples upmerge PRs. To include later docs or samples content in a final, fix it on `edge` and cut another RC. See [changing docs or samples content after an RC](./README.md#changing-docs-or-samples-content-after-an-rc).
 
-Resume a release (only if a stage failed, or after fixing a failed validation), using the version and source commit from step 5. For a first RC use the resolved release commit; before resolution, use the merged metadata PR commit. Existing channels use the metadata backport merge commit. Resume keeps matching tags and locked digests, and approvals may be required again.
+Resume a release (only if a stage failed, or after fixing a failed validation), using the version and source commit from step 4. For a first RC use the resolved release commit; before resolution, use the merged metadata PR commit. Existing channels use the metadata backport merge commit. Resume keeps matching tags and locked digests, and approvals may be required again.
 
 Run [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main` with `version` (with the leading `v`) and `source-commit`, or:
 
@@ -163,13 +137,13 @@ Never move approved tags, delete locks, overwrite published artifacts, edit an a
 
 | Symptom                                    | Fix                                                                                                                                                       |
 |--------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
-| A stage failed or was interrupted          | Fix the cause, then run the resume command from step 7 using the failed summary's version and source commit. |
+| A stage failed or was interrupted          | Fix the cause, then run the resume command from step 6 using the failed summary's version and source commit. |
 | Controller never started after merge       | [Manual-start recovery](./README.md#controller-never-started-after-merge), then run Approve Release.                                                      |
-| Open first-RC prep predates frozen-source support | Rerun step 3 once with the same type and channel (see [Approve the plan](./README.md#approve-the-plan)); the PR returns to draft for review. Do not reprepare a merged or tagged release; resume it. |
-| Open prep predates `changelogPolicy: stable-only` | Rerun step 3 to adopt it. Merged or tagged plans keep their original contract; do not recreate a release to change it. |
+| Open first-RC prep predates frozen-source support | Rerun step 2 once with the same type and channel (see [Approve the plan](./README.md#approve-the-plan)); the PR returns to draft for review. Do not reprepare a merged or tagged release; resume it. |
+| Open prep predates `changelogPolicy: stable-only` | Rerun step 2 to adopt it. Merged or tagged plans keep their original contract; do not recreate a release to change it. |
 | Sibling GitHub Release publication failed | Resume the same version and source. Investigate source or classification conflicts; do not delete releases or move tags. |
-| Preparation blocked                        | Merge the missing backport or finish the previous release, then rerun step 3 with the same inputs.                                                        |
-| AWS pin validation fails                   | Do not merge a mismatched plan or change a frozen tag. Unmerged first RC: redo step 2, close the preparation PR and its branch, and prepare again. Merged plan: [break-glass recovery](./README.md#break-glass-recovery). |
+| Preparation blocked                        | Merge the missing backport or finish the previous release, then rerun step 2 with the same inputs.                                                        |
+| AWS pin validation fails                   | Do not merge a mismatched plan or change a frozen tag. If it reports AWS changes outside the approved plan, revert them through a reviewed AWS PR and resume the same version ([details](./README.md#verify-the-approved-aws-source)). Otherwise [break-glass recovery](./README.md#break-glass-recovery). |
 | Release can't resume (retired `azure-octo/radius-publisher` in tagged workflows) | Resume needs the current GHCR-only Bicep and Deployment Engine contract. See [break-glass recovery](./README.md#break-glass-recovery). |
 | Downstream dispatch outcome unknown                   | Inspect the publisher run first; do not redispatch. See [lost dispatch recovery](./README.md#lost-dispatch-response).                                     |
 | Docs validation or sample tests failed     | Merge the fix into `edge` (`vX.Y` for final/patch sample tests), then resume. See [retrying failed validation](./README.md#retrying-failed-docs-validation-or-sample-tests). |

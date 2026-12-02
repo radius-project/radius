@@ -57,14 +57,9 @@ Publishing releases alone is not enough: the generated update must be merged int
 
 ### Pin Radius in bicep-types-aws
 
-`bicep-types-aws` builds the AWS Bicep extension from the Radius schemas at the commit its `radius` submodule pins. Prepare Release captures a `bicep-types-aws` commit; it does not update that repository's `radius` submodule. The release plan check and the controller both compare the submodule pin at the captured commit with `source.productCommit`, not the later release metadata commit. The controller runs the check before approval, so nothing is tagged on a mismatch. Only AWS commits from before the submodule was introduced have no pin to check.
+The AWS types must use the frozen Radius `source.productCommit`, not the later release metadata or resolved release commit. New preparations record the AWS base and the expected pin-only tree without writing to AWS. After release approval, the controller lands the pin and records the verified AWS commit before tagging; see [Verify the approved AWS source](#verify-the-approved-aws-source). No manual pin PR is needed for these plans.
 
-Nothing sets the pin on release branches automatically (Dependabot only moves the submodule on `main`), so it is set by hand on `bicep-types-aws` `release/X.Y` through a PR, and it must merge before Radius preparation. That forces the Radius cutoff to be chosen first:
-
-- For a first RC, the cutoff is a commit reachable from Radius `main`. The same SHA is then passed to Prepare Release as `product-commit`, so a later merge into `main` cannot change the cutoff and break the pin.
-- For a later RC, final, or patch, the cutoff is the head of Radius `release/X.Y` after the selected backports merge.
-
-If an unmerged first-RC plan captured the wrong AWS commit, a rerun keeps that sibling, so the preparation PR and its `automation/prepare-release-*` branch must be retired and a new preparation started after the correct pin merges. If the plan has already merged, the plan and tags can't change; use [break-glass recovery](#break-glass-recovery).
+A first-RC rerun retains its product cutoff, sibling commits, pin intent, and release date. Migrating an older open first-RC plan also retains its sibling contract: a plan without a pin intent must already reference a matching AWS commit. Only historical sources that never had the submodule have no pin to check. To deliberately change an unmerged cutoff or sibling selection, start a newly reviewed preparation as described below. Never edit a merged plan or move a tag.
 
 ### Approve the plan
 
@@ -273,6 +268,24 @@ Use [Approve Release](https://github.com/radius-project/radius/actions/workflows
 
 ## Verification
 
+### Verify the approved AWS source
+
+Prepare Release does **not** write to the AWS repository. The plan records the frozen AWS base (`sourceCommit`), the raw Radius `source.productCommit` that the `radius` submodule must point to, and the expected AWS Git tree after that single change. The release PR and controller independently recompute the tree. A metadata backport must preserve the plan file byte for byte: even reformatting the YAML changes the Git blob the receipt identifies. Review the tree in the controller summary before approving the `release` environment. A final must preserve the product code and AWS generator inputs tested by its last RC; a change beyond generated release metadata or an equivalent schema pin requires another RC.
+
+AWS `release/X.Y` may hold only approved content: commits whose tree is the reviewed base, optionally followed by the planned pin. Validation checks this before approval, so an unplanned AWS backport fails before Deployment Engine publication. Only after approval does the release App create a missing `release/X.Y` from the reviewed base, then open or reuse a signed pin-only PR on the branch tip when needed. It verifies the actual AWS build at the proposal SHA, waits for the protected rebase merge, and checks the landed tree and parent. An already matching base needs no pin commit, and a pin that already landed is adopted; later AWS backports do not affect either. Before tagging, the controller creates a signed record in Radius at `automation/release-state-aws-<version-without-v>`, bound to the committed plan blob. The tag, AWS types publisher, manifest and sibling release all use the recorded SHA on `release/X.Y`, not the plan's base or a later branch tip.
+
+Before rollout, backport the receipt-aware tagged workflows to existing Radius release branches and the AWS build workflow to applicable AWS branches. Require **Validate release plan** on Radius `main` and **Build and test** on the applicable AWS `release/X.Y`, both from GitHub Actions. Allow initial channel creation without a status check. Protect `automation/release-state-aws-*` in Radius against updates and deletions, allowing the release App to create records. Give the App Contents and Pull requests write and Checks read on `bicep-types-aws`, not administration or branch-protection bypass.
+
+Resume the same version and source after an interruption, including a merge whose response was lost. If validation or the pin step reports AWS changes outside the approved plan, keep the plan, version, and source; do not prepare another version:
+
+- **A backport landed before the pin**, for example between preparation and approval: revert it on AWS `release/X.Y` through a reviewed PR, then resume. The pin is proposed on the revert; close any superseded pin PR. Re-apply the backport after the release tag exists.
+- **The pin landed on top of a backport**: revert the backport through a reviewed PR, then resume. The revert restores the expected tree, and the controller records it as the release commit.
+
+A removed or malformed submodule fails; a historical source that never had it passes with a notice.
+
+### Verify release outputs
+
+- To inspect a published release, run [Release parity manifest](https://github.com/radius-project/radius/actions/workflows/release-parity-manifest.yaml) with its version without the `v` prefix. The workflow resolves the requested tag and verifies the approved AWS pin receipt before collecting outputs; historical releases without a pin retain their existing inspection path. Direct Make invocations for pinned releases require `RELEASE_PARITY_PLAN_FILE` pointing to the receipt-verified effective JSON plan, not the committed plan's AWS base.
 - The summary identifies the approved version/source, every mandatory stage, elapsed duration, expected and observed outputs, downstream run URLs, and the exact resume command. Keep the summary and release-thread links as the release record.
 - For a frozen first RC, the tag's single parent equals `source.productCommit`; its diff against that parent contains exactly the three approved metadata files, with byte-identical content to the merged preparation PR. Neither a later main commit nor a merge-queue predecessor is part of the product tree. The schema remains v2 for the tagged publication readers. `make test-prepare-release test-release-plan test-release-controller test-release-tag-and-branch` covers source/metadata validation, queue selection, signatures, conflicts, and an offline lifecycle with PM curation, local remotes, digest locks, and repeated resume. This is local proof, not a live approval or release build.
 - The manifest binds the approved plan to binaries, checksums, Go/linker metadata, SBOMs, image digests and platforms, full-version chart references, and downstream outputs. The isolated kind installation uses the staged CLI and chart with digest overrides. Its same-version upgrade disables only the version-transition check; it is not evidence of a cross-version upgrade.
