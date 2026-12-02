@@ -32,6 +32,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Same selection as the script: macOS before 15 has no sha256sum.
+sha256_file() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    else
+        openssl dgst -sha256 "$1" | awk '{ print $NF }'
+    fi
+}
+
 fail_test() {
     echo "FAIL: $*" >&2
     exit 1
@@ -47,7 +58,7 @@ setup() {
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
-    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE || true
+    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -74,6 +85,11 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 mkdir -p "${dir}/blobs/sha256"
+if [[ -n "${COPA_BREAK_BLOBS:-}" ]]; then
+  # A file where the blob directory should be makes storing the index fail.
+  rm -rf "${dir}/blobs/sha256"
+  touch "${dir}/blobs/sha256"
+fi
 echo '{"imageLayoutVersion":"1.0.0"}' > "${dir}/oci-layout"
 platforms="${COPA_PLATFORMS:-linux/amd64 linux/arm64 linux/arm/v7}"
 # Platforms copa leaves unchanged keep their buildx attestation manifest.
@@ -199,7 +215,7 @@ retag_layout_index() {
     local digest
 
     printf '%s' "$1" > "${TEST_ROOT}/index"
-    digest="$(sha256sum "${TEST_ROOT}/index" | awk '{ print $1 }')"
+    digest="$(sha256_file "${TEST_ROOT}/index")"
     cp "${TEST_ROOT}/index" "${layout}/blobs/sha256/${digest}"
     jq --arg d "sha256:${digest}" '.manifests[0].digest = $d' \
         "${layout}/index.json" > "${TEST_ROOT}/tagged"
@@ -242,6 +258,44 @@ test_images_requires_a_published_release() {
     if bash "${SCRIPT}" images --images dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
         fail_test "images mode must require a version"
+    fi
+}
+
+test_patch_never_deletes_an_existing_work_dir() {
+    setup
+    mkdir -p "${TEST_ROOT}/work"
+    echo keep > "${TEST_ROOT}/work/sentinel"
+    if run_patch > /dev/null 2>&1; then
+        fail_test "a nonempty work dir must be refused"
+    fi
+    [[ "$(cat "${TEST_ROOT}/work/sentinel")" == "keep" ]] || fail_test "the sentinel file must survive"
+    [[ ! -s "${CALLS}" ]] || fail_test "no tool may run for a refused work dir"
+
+    rm "${TEST_ROOT}/work/sentinel"
+    run_patch > /dev/null || fail_test "an empty work dir must be accepted"
+}
+
+test_patch_fails_when_storing_the_index_fails() {
+    setup
+    export COPA_BREAK_BLOBS=true
+    local output
+    if output="$(run_patch 2>&1)"; then
+        fail_test "a failed index copy must fail patch mode"
+    fi
+    if grep -q "index digest" <<< "${output}"; then
+        fail_test "a failed index copy must not report a digest"
+    fi
+}
+
+test_push_fails_without_an_image_registry() {
+    setup
+    run_patch > /dev/null
+    jq 'del(.imageRegistry)' "${TEST_ROOT}/targets.json" > "${TEST_ROOT}/t" && mv "${TEST_ROOT}/t" "${TEST_ROOT}/targets.json"
+    if run_push > /dev/null 2>&1; then
+        fail_test "push must fail when the targets file has no imageRegistry"
+    fi
+    if grep -q "oras cp" "${CALLS}"; then
+        fail_test "nothing may be pushed without a registry"
     fi
 }
 

@@ -159,11 +159,35 @@ validate_image_args() {
 }
 
 image_repository() {
-    printf '%s/%s\n' "$(jq -er '.imageRegistry' "${TARGETS_FILE}")" "${1:-${IMAGE}}"
+    local registry
+
+    registry="$(jq -er '.imageRegistry' "${TARGETS_FILE}")" ||
+        fail "targets file has no imageRegistry"
+    printf '%s/%s\n' "${registry}" "${1:-${IMAGE}}"
 }
 
+# macOS before 15 ships shasum and openssl rather than GNU sha256sum.
 sha256_file() {
-    sha256sum "$1" | awk '{ print $1 }'
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    else
+        openssl dgst -sha256 "$1" | awk '{ print $NF }'
+    fi
+}
+
+# Creates the work directory, or accepts an existing empty one. It never
+# deletes anything, so a mistyped path can't remove a user's files.
+prepare_work_dir() {
+    [[ -n "${WORK_DIR}" ]] || fail "--work-dir is required"
+    if [[ -e "${WORK_DIR}" || -L "${WORK_DIR}" ]]; then
+        [[ -d "${WORK_DIR}" && ! -L "${WORK_DIR}" ]] ||
+            fail "--work-dir ${WORK_DIR} is not a directory"
+        [[ -z "$(ls -A "${WORK_DIR}")" ]] ||
+            fail "--work-dir ${WORK_DIR} is not empty; pass a new or empty directory"
+    fi
+    mkdir -p "${WORK_DIR}"
 }
 
 # Prints the trivy report file name for a platform, e.g. linux-arm-v7.json.
@@ -271,10 +295,13 @@ scan_platforms() {
 }
 
 # copa writes the platform manifests straight into index.json, so store that
-# index as a blob and tag it. The blob is what gets pushed and attested.
+# index as a blob and tag it. The blob is what gets pushed and attested. The
+# digest goes to a file, not stdout, so the caller doesn't run this in a
+# command substitution, where set -e would not stop on a failed step.
 tag_layout_index() {
     local layout="$1"
     local tag="$2"
+    local digest_file="$3"
     local index_file="${WORK_DIR}/index-blob.json"
     local digest
     local size
@@ -293,7 +320,7 @@ tag_layout_index() {
             annotations: {"org.opencontainers.image.ref.name": $tag}
         }]
     }' > "${layout}/index.json"
-    printf '%s\n' "${digest}"
+    printf '%s\n' "${digest}" > "${digest_file}"
 }
 
 patch_image() {
@@ -309,10 +336,9 @@ patch_image() {
     local digest
     local -a copa_args
 
-    [[ -n "${WORK_DIR}" ]] || fail "--work-dir is required"
+    prepare_work_dir
     platforms="$(image_platforms "${IMAGE}")"
     repository="$(image_repository)"
-    rm -rf "${WORK_DIR}"
     mkdir -p "${reports}"
 
     source_digest="$(oras resolve "${repository}:${VERSION}")" ||
@@ -364,7 +390,8 @@ patch_image() {
     check_index_platforms "${layout}/index.json" "${platforms}"
     scan_platforms "${layout}" "${platforms}"
 
-    digest="$(tag_layout_index "${layout}" "${patched_tag}")"
+    tag_layout_index "${layout}" "${patched_tag}" "${WORK_DIR}/digest"
+    digest="$(cat "${WORK_DIR}/digest")"
     echo "Patched ${IMAGE} index digest: ${digest}; layout is in ${layout}"
 }
 
