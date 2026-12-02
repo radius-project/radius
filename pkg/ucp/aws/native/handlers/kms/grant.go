@@ -164,24 +164,13 @@ func (h *Grant) Identifier(properties map[string]any) (string, error) {
 }
 
 // required returns a client failure when the template leaves out KeyId or Operations, which the AWS SDK would reject
-// before it sends the create, or sets Name, which the handler sets. It also rejects an encryption context key with
-// "/": UCP compares properties by paths with "/" between segments, so it would read such a key as nested objects and
-// see a change to the create-only Constraints on every redeploy.
+// before it sends the create, or sets Name, which the handler sets.
 func required(g grant) error {
 	if g.KeyId == "" || len(g.Operations) == 0 {
 		return rejected("an %s needs KeyId and Operations", grantType)
 	}
 	if g.Name != "" {
 		return rejected("Name of an %s is read-only: Radius names the grant, so a create it sends again returns the same grant", grantType)
-	}
-	if g.Constraints != nil {
-		for _, pairs := range []map[string]string{g.Constraints.EncryptionContextEquals, g.Constraints.EncryptionContextSubset} {
-			for k := range pairs {
-				if strings.Contains(k, "/") {
-					return rejected("the encryption context key %q of an %s contains \"/\", which Radius can't compare yet, so every redeploy would fail. Use a key without \"/\"", k, grantType)
-				}
-			}
-		}
 	}
 	return nil
 }

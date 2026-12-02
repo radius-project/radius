@@ -46,6 +46,8 @@ import (
 	s3tablessdk "github.com/aws/aws-sdk-go-v2/service/s3tables"
 	sagemakersdk "github.com/aws/aws-sdk-go-v2/service/sagemaker"
 	servicecatalogsdk "github.com/aws/aws-sdk-go-v2/service/servicecatalog"
+	sessdk "github.com/aws/aws-sdk-go-v2/service/ses"
+	sesv2sdk "github.com/aws/aws-sdk-go-v2/service/sesv2"
 	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	transfersdk "github.com/aws/aws-sdk-go-v2/service/transfer"
 
@@ -54,6 +56,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/appsync"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chime"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
@@ -76,6 +79,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/servicecatalog"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ses"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/transfer"
 )
 
@@ -90,6 +94,7 @@ func All(cfg aws.Config) []native.Handler {
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
 	rdsAPI := rdssdk.NewFromConfig(cfg)
 	s3API := s3sdk.NewFromConfig(cfg)
+	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
@@ -114,6 +119,7 @@ func All(cfg aws.Config) []native.Handler {
 		cloudwatch.NewAnomalyDetector(cloudwatchsdk.NewFromConfig(cfg), stsAPI),
 		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
+		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
 		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
@@ -131,6 +137,9 @@ func All(cfg aws.Config) []native.Handler {
 		chime.NewOrigination(chimeAPI),
 		chime.NewTermination(chimeAPI),
 		kms.NewGrant(kmssdk.NewFromConfig(cfg)),
+		ses.NewEmailIdentityPolicy(sesv2API),
+		ses.NewIdentityNotificationTopic(sessdk.NewFromConfig(cfg)),
+		ses.NewDedicatedIPAssignment(sesv2API),
 	}
 }
 

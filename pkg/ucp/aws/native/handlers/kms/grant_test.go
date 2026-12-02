@@ -62,7 +62,9 @@ var template = map[string]any{
 	"GranteePrincipal":  grantee,
 	"RetiringPrincipal": "arn:aws:iam::" + account + ":role/admin",
 	"Operations":        []any{"Decrypt", "GenerateDataKey"},
-	"Constraints":       map[string]any{"EncryptionContextSubset": map[string]any{"app": "orders", "ResultMetadata": "kept", "empty": ""}},
+	"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{
+		"app": "orders", "ResultMetadata": "kept", "empty": "", "tenant/id": "t1", "a/b/c": "v",
+	}},
 }
 
 // firstGrant is the ID of the first grant a new fake makes.
@@ -96,8 +98,6 @@ func grantSuite(t *testing.T, lagNew bool) nativetest.Suite {
 			with(template, map[string]any{"KeyId": "alias/app"}),
 			without(template, "Operations"),
 			with(template, map[string]any{"Name": "app"}),
-			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextEquals": map[string]any{"tenant/id": "t1"}}}),
-			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{"tenant/id": "t1"}}}),
 			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{"app": 1}}}),
 		},
 		IdentifierProperties: func(identifier string) map[string]any {
@@ -178,6 +178,11 @@ func Test_Identifier(t *testing.T) {
 	requireRejected(t, err, "alias")
 	_, err = h.Identifier(with(template, map[string]any{"Operations": []any{"Decrypt", "Encrypt", "Decrypt"}}))
 	requireRejected(t, err, "Decrypt more than once")
+
+	for _, name := range []string{"EncryptionContextEquals", "EncryptionContextSubset"} {
+		_, err = h.Identifier(with(template, map[string]any{"Constraints": map[string]any{name: map[string]any{"tenant/id": "t1", "a/b/c": "v"}}}))
+		require.NoError(t, err, "an encryption context key can contain \"/\"")
+	}
 }
 
 func Test_ResolveIdentifier(t *testing.T) {

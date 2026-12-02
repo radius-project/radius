@@ -215,6 +215,8 @@ de:
       memory: "300Mi"
 
 ucp:
+  # Enable the unauthenticated profiling listener only for temporary diagnostics.
+  profilerEnabled: false
   # Stable issuer for users/groups verified through this cluster's front proxy.
   # Choose a distinct trust domain when policies distinguish multiple clusters.
   kubernetesIssuer: kubernetes:local
@@ -236,6 +238,8 @@ dynamicrp:
   image: dynamic-rp
   # Default tag uses Chart AppVersion.
   # tag: latest
+  # Enable the unauthenticated profiling listener only for temporary diagnostics.
+  profilerEnabled: false
   workerServer:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
@@ -288,6 +292,8 @@ rp:
   image: applications-rp
   # Default tag uses Chart AppVersion.
   # tag: latest
+  # Enable the unauthenticated profiling listener only for temporary diagnostics.
+  profilerEnabled: false
   workerServer:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
@@ -324,7 +330,19 @@ dashboard:
       memory: "300Mi"
 
 database:
-  enabled: false # Enable the Postgres database install
+  enabled: false # Enable PostgreSQL storage. Installs an in-cluster server unless database.external.host is set.
+  # Connect to an existing PostgreSQL server instead of installing one in-cluster. The server must already
+  # have the ucp, applications_rp, and dynamic_rp users and databases with the resources table; see
+  # deploy/init-db/init-external-db.sh.
+  external:
+    host: ""
+    port: 5432
+    # verify-full checks the server certificate against the image's public CAs (and global.rootCA).
+    # For a server with a private CA, configure global.rootCA or use require.
+    sslmode: "verify-full"
+    # Name of an existing Secret in the release namespace with a POSTGRES_PASSWORD key holding the
+    # resource provider users' password. The password is placed in a connection URL, so it must be URL-safe.
+    existingSecret: ""
   postgres_user: "radius"
   # Pulled directly from Docker Hub: the registry mirror does not publish a pinned
   # postgres tag, only ':latest'. Using the upstream image keeps the version deterministic.
@@ -478,6 +496,7 @@ encryption:
     intervalDays: 90
 
     # Grace period in days for keeping old keys after expiration (default: 1 day)
-    # During this period, old encrypted data can still be decrypted
-    # Keys are removed after: expiresAt + gracePeriodDays
+    # Old keys can be removed after: expiresAt + gracePeriodDays
+    # Rotation always keeps the current and immediately previous key versions
+    # Ciphertext that still references a removed key cannot be decrypted
     gracePeriodDays: 1
