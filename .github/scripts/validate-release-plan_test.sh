@@ -374,6 +374,8 @@ EOF
     yq -o=json '.siblingRepositories' "${EXPECTED_PLAN}" > "${siblings}"
     FAKE_PREPARE="${SCRIPT_DIR}/prepare-release.sh"
     if ! GITHUB_TOKEN="" RECIPE_SOURCE_COMMIT="${recipe_commit}" \
+        DOCS_SOURCE_COMMIT=dddddddddddddddddddddddddddddddddddddddd \
+        SAMPLES_SOURCE_COMMIT=5555555555555555555555555555555555555555 \
         run_with_fixture bash "${FAKE_PREPARE}" \
             --release-type "${release_type}" --channel 0.61 \
             --release-date 2026-08-24 \
@@ -415,7 +417,9 @@ EOF
         fi
         for mutation in 'del(.recipeSourceCommit)' \
             '.recipeSourceCommit = "main"' \
-            '.recipeSourceCommit = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"'; do
+            '.recipeSourceCommit = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' \
+            'del(.docsSourceCommit)' \
+            '.samplesSourceCommit = "edge"'; do
             yq "${mutation}" "${output}/release-plan.yaml" > "${EXPECTED_PLAN}"
             wrap_body
             cp "${EXPECTED_PLAN}" "${HEAD_DIR}/${plan}"
@@ -423,7 +427,7 @@ EOF
                 fail_test "final regeneration accepted ${mutation}"
                 return
             fi
-            if ! grep -Eq 'recipeSourceCommit|not reachable from resource-types-contrib' "${log}"; then
+            if ! grep -Eq 'recipeSourceCommit|not reachable from resource-types-contrib|docsSourceCommit and samplesSourceCommit' "${log}"; then
                 cat "${log}"
                 fail_test "final regeneration must reject ${mutation}"
                 return
@@ -444,6 +448,15 @@ EOF
     if ! GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
         cat "${log}"
         fail_test "real output must still allow Highlights and Upgrading curation"
+        return
+    fi
+    printf 'later product change\n' >"${REPO}/product.txt"
+    git -C "${REPO}" add product.txt
+    git -C "${REPO}" commit -q -m "feat: after the release cutoff"
+    BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+    if ! GITHUB_TOKEN="" run_validator >"${log}" 2>&1; then
+        cat "${log}"
+        fail_test "main advancement must not invalidate a frozen first RC"
         return
     fi
     sed -i 's/Keep a Changelog 1.1.0/Unsupported convention/' \

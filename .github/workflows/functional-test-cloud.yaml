@@ -17,6 +17,7 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 ---
 name: Functional Tests (with Cloud Resources)
+run-name: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.correlation_id || '' }}
 
 on:
   # Enable manual trigger
@@ -26,6 +27,10 @@ on:
         description: Branch to run the workflow on
         required: true
         default: main
+      control-plane-profiling:
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
+        type: boolean
+        default: false
   schedule:
     # Run three times a day at 6 AM PDT (1 PM UTC), 12 PM PDT (7 PM UTC), and 6 PM PDT (1 AM UTC next day)
     - cron: 0 1,13,19 * * *
@@ -33,7 +38,7 @@ on:
   repository_dispatch:
     types: [deployment-engine.run-functional-tests]
     # Expected client_payload:
-    #   src_image: Source image in ACR (e.g. radiusdeploymentengine.azurecr.io/deployment-engine)
+    #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
   # Native stacks use the ultimate stack base for triggers and the controller,
@@ -125,7 +130,7 @@ jobs:
     steps:
       - name: Generate App Token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
           private-key: ${{ secrets.FUNCTIONAL_TEST_APP_PRIVATE_KEY }}
@@ -288,7 +293,7 @@ jobs:
     steps:
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -384,7 +389,7 @@ jobs:
           allow-unsafe-pr-checkout: true
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -508,7 +513,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -593,7 +598,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -689,7 +694,7 @@ jobs:
     steps:
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -769,7 +774,7 @@ jobs:
           allow-unsafe-pr-checkout: true
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -959,6 +964,7 @@ jobs:
 
       - name: Install Radius
         env:
+          PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
           AZURE_SUBSCRIPTIONID_TESTS: ${{ secrets.AZURE_SUBSCRIPTIONID_TESTS }}
           AZURE_SP_TESTS_APPID: ${{ secrets.AZURE_SP_TESTS_APPID }}
           AZURE_SP_TESTS_TENANTID: ${{ secrets.AZURE_SP_TESTS_TENANTID }}
@@ -971,6 +977,9 @@ jobs:
           echo "*** Installing Radius to Kubernetes ***"
           rad install kubernetes \
             --chart "${RADIUS_CHART_LOCATION}" \
+            --set "ucp.profilerEnabled=${PROFILING}" \
+            --set "rp.profilerEnabled=${PROFILING}" \
+            --set "dynamicrp.profilerEnabled=${PROFILING}" \
             --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}" \
             --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}" \
             --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}" \
@@ -1098,7 +1107,7 @@ jobs:
 
       - name: Create private-module read token
         id: private-module-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_TERRAFORM_PRIVATE_MODULES_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_TERRAFORM_PRIVATE_MODULES_PRIVATE_KEY }}
@@ -1285,7 +1294,7 @@ jobs:
           persist-credentials: false
 
       - name: Get GitHub app token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}

@@ -562,6 +562,7 @@ buildctl
 buildkitd
 buildx
 caBundle
+cainjector
 camelCased
 cancelled
 carte
@@ -988,6 +989,7 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
 pg_trgm

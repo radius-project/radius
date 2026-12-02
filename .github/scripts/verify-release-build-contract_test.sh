@@ -46,6 +46,7 @@ write_pipeline() {
     cp "${ROOT}/.github/release-parity/targets.json" "${REPO}/.github/release-parity/targets.json"
     mkdir -p "${REPO}/.github/scripts"
     cp "${ROOT}/.github/scripts/release-parity-manifest.sh" \
+        "${ROOT}/.github/scripts/publish-sibling-releases.mjs" \
         "${ROOT}/.github/scripts/collect-release-bicep.mjs" \
         "${ROOT}/.github/scripts/promote-release-bicep.mjs" "${REPO}/.github/scripts/"
     # Both run on tag pushes without publishing a release.
@@ -116,10 +117,17 @@ main() {
     local intended="${REPO}/intended-targets.json"
     cp "${ROOT}/.github/release-parity/targets.json" "${intended}"
     TEST_EXPECTED_TARGETS="${intended}" expect pass "matching intended targets"
+    expect "cannot validate a frozen first RC" \
+        "GHCR first RC cannot use an old tagged validator" HEAD --frozen-first-rc
+    mkdir -p "${REPO}/.github/scripts"
+    cp "${SCRIPT_DIR}/validate-release-controller-plan.sh" "${REPO}/.github/scripts/"
+    expect pass "GHCR first RC can validate its signed source at the tag" HEAD --frozen-first-rc
+    rm "${REPO}/.github/scripts/validate-release-controller-plan.sh"
     use_legacy_contract
     TEST_EXPECTED_TARGETS="${intended}" expect "source targets differ" "legacy source rejects intended GHCR plan"
     cp "${REPO}/.github/release-parity/targets.json" "${intended}"
     TEST_EXPECTED_TARGETS="${intended}" expect pass "same legacy source accepts matching legacy plan"
+    TEST_EXPECTED_TARGETS="${intended}" expect pass "retained ACR plan does not run the GHCR validator" HEAD --frozen-first-rc
     TEST_EXPECTED_TARGETS="${intended}" expect "retired Bicep ACR writer" \
         "matching selector-free source cannot start new publication" HEAD --require-current-bicep
     write_pipeline
@@ -160,6 +168,27 @@ main() {
     write_pipeline
     expect pass "new preparations require sibling publication" HEAD --require-sibling-releases
     expect pass "new mutation requires GHCR-only publication" HEAD --require-current-bicep
+    expect pass "new release uses the transferred Deployment Engine" HEAD --require-current-engine
+    local publisher="${REPO}/.github/scripts/publish-sibling-releases.mjs"
+    sed 's/target.repo === "deployment-engine"/target.owner === "radius-project"/' \
+        "${ROOT}/.github/scripts/publish-sibling-releases.mjs" > "${publisher}"
+    expect "does not select the Deployment Engine client by repository" \
+        "reject an owner-only backport" HEAD --require-current-engine
+    write_pipeline
+    yq -i '(.jobs."publish-sibling-releases".steps[] | select(.id == "engine-token")).with.owner = "azure-octo"' "${WORKFLOWS}/build-release.yaml"
+    expect "does not publish the transferred Deployment Engine" "reject old installation" HEAD --require-current-engine
+    write_pipeline
+    # shellcheck disable=SC2016 # Literal workflow secrets on the historical tag.
+    yq -i '(.jobs."publish-sibling-releases".steps[] | select(.id == "engine-token")).with |=
+        (."client-id" = "${{ secrets.RADIUS_PUBLISHER_BOT_CLIENT_ID }}" |
+         ."private-key" = "${{ secrets.RADIUS_PUBLISHER_BOT_PRIVATE_KEY }}")' "${WORKFLOWS}/build-release.yaml"
+    expect pass "published source can retain its original publisher credentials"
+    expect "scoped radius-release token" "new releases must not use publisher credentials" HEAD --require-current-engine
+    write_pipeline
+    # shellcheck disable=SC2016 # Literal workflow token reference.
+    yq -i '(.jobs."publish-sibling-releases".steps[] | select(.id == "publish")).env.ENGINE_RELEASE_TOKEN =
+        "${{ steps.sibling-token.outputs.token }}"' "${WORKFLOWS}/build-release.yaml"
+    expect "scoped radius-release token" "new release must use its engine-only token" HEAD --require-current-engine
 
     write_pipeline
     yq -i 'del(.jobs."publish-sibling-releases") |
@@ -344,6 +373,14 @@ main() {
     mkdir -p "${REPO}/.github/scripts"
     cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${REPO}/.github/scripts/"
     REQUIRE_BICEP_RECIPES=true expect pass "new finals require the recipe coordinator" HEAD --require-sibling-releases
+
+    local coordinator="${REPO}/.github/scripts/coordinate-release.mjs"
+    printf '\nconst retired = { workflow: "upmerge.yaml" };\n' >>"${coordinator}"
+    expect pass "published resume keeps its tagged upmerge coordinator"
+    expect "still coordinates retired docs and samples upmerges" \
+        "new release cannot use an upmerge coordinator" HEAD --require-current-coordination
+    cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${coordinator}"
+    expect pass "current coordinator needs no upmerge" HEAD --require-current-coordination
 
     rm "${REPO}/.github/scripts/coordinate-release.mjs"
     REQUIRE_BICEP_RECIPES=true expect "does not coordinate the Bicep recipe publisher" \
