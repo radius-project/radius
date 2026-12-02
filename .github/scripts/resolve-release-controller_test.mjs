@@ -48,10 +48,18 @@ test("absent and draft releases reject selector-free approved plans against actu
   const planFile = join(directory, "approved-plan.json");
   await writeFile(
     planFile,
-    JSON.stringify({ version: "v0.62.1", expectedOutputs })
+    JSON.stringify({
+      version: "v0.62.0-rc.1",
+      source: { productRef: "refs/heads/main", productCommit: sha },
+      expectedOutputs
+    })
   );
   for (const state of ["absent", "draft"]) {
-    const inputs = { VERSION: "v0.62.1", SOURCE_SHA: sha, PLAN_FILE: planFile };
+    const inputs = {
+      VERSION: "v0.62.0-rc.1",
+      SOURCE_SHA: sha,
+      PLAN_FILE: planFile
+    };
     await assert.rejects(
       verifyReleaseBuildSource({
         github: {
@@ -67,6 +75,7 @@ test("absent and draft releases reject selector-free approved plans against actu
         },
         run: (args) => {
           if (args[0] === "bash") {
+            assert.ok(args.includes("--frozen-first-rc"));
             assert.ok(args.includes("--require-current-bicep"));
             assert.ok(args.includes("--expected-targets"));
             return tool(["bash", join(root, args[1]), ...args.slice(2)], {
@@ -86,6 +95,7 @@ test("published sources retain recovery evidence, and every source requires curr
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const state of [
     "published",
+    "pinned",
     "draft",
     "absent",
     "API failure",
@@ -103,6 +113,7 @@ test("published sources retain recovery evidence, and every source requires curr
       version,
       channel: "0.61",
       releaseType: "patch",
+      source: { productRef: "refs/remotes/origin/release/0.61" },
       changelogPolicy: "stable-only",
       expectedOutputs: {
         ociArtifacts: [{ repository: "biceptypes.azurecr.io/radius" }]
@@ -115,6 +126,12 @@ test("published sources retain recovery evidence, and every source requires curr
         }
       ]
     };
+    if (state === "pinned")
+      plan.siblingRepositories[0].radiusPin = {
+        productCommit: sourceCommit,
+        expectedTree: "d".repeat(40)
+      };
+    if (state === "pinned") plan.siblingRepositories[0].sourceRef = "main";
     const manifest = {
       schemaVersion: 1,
       tag: version,
@@ -166,6 +183,7 @@ test("published sources retain recovery evidence, and every source requires curr
                     state === "wrong tag" ?
                       backportCommit
                     : sourceCommit
+                  : state === "pinned" ? "c".repeat(40)
                   : state === "wrong AWS tag" ? sourceCommit
                   : backportCommit
               }
@@ -185,6 +203,26 @@ test("published sources retain recovery evidence, and every source requires curr
         outputs[name] = value;
       }
     };
+    const resolveTagPlan = async ({ context }) => {
+      assert.equal(state, "pinned");
+      assert.deepEqual(context, {
+        repo: { owner: "radius-project", repo: "radius" },
+        ref: `refs/tags/${version}`,
+        sha: sourceCommit
+      });
+      return {
+        ...structuredClone(plan),
+        siblingRepositories: plan.siblingRepositories.map((entry) =>
+          entry.name === "bicep-types-aws" ?
+            {
+              ...entry,
+              sourceRef: `release/${plan.channel}`,
+              sourceCommit: "c".repeat(40)
+            }
+          : entry
+        )
+      };
+    };
     const run = async (args) => {
       if (args[0] === "yq") return JSON.stringify(plan);
       assert.deepEqual(args.slice(0, 3), [
@@ -193,6 +231,11 @@ test("published sources retain recovery evidence, and every source requires curr
         sourceCommit
       ]);
       assert.ok(args.includes("--require-sibling-releases"));
+      assert.equal(
+        args.includes("--require-aws-pin-receipt"),
+        state === "pinned"
+      );
+      assert.ok(!args.includes("--frozen-first-rc"));
       assert.ok(args.includes("--expected-targets"));
       assert.equal(
         args.includes("--require-current-coordination"),
@@ -214,8 +257,13 @@ test("published sources retain recovery evidence, and every source requires curr
         throw new Error("does not enforce the publication gate");
       return "";
     };
-    const promise = verifyReleaseBuildSource({ github, core, run });
-    if (state === "published") {
+    const promise = verifyReleaseBuildSource({
+      github,
+      core,
+      run,
+      resolveTagPlan
+    });
+    if (["published", "pinned"].includes(state)) {
       await promise;
       assert.equal(outputs.published, "true");
       assert.equal(outputs["de-source-commit"], backportCommit);

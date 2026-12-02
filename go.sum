@@ -114,6 +114,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.12 h1:lqSi8qvAnKC1vfosIm
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.12/go.mod h1:rqPQE2vqkW9YHx5+Gp55sx1wsTM4xtGQLl+TKMjxxrs=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.12 h1:uvX2yaL+aMjkmnrLPPlR/zwjoKFRMoNhhJfeGjfk6qc=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.12/go.mod h1:dicT+2eNhHHqGkxHO7LoXw3QghIUGuzgdmFqaSTopgI=
+github.com/aws/aws-sdk-go-v2/service/amplify v1.49.7 h1:06oHZc0c2L1IKrOoeyBUB83oKPbXnq3dbdr/jjAe21k=
+github.com/aws/aws-sdk-go-v2/service/amplify v1.49.7/go.mod h1:j7ueYGBvPNGBBYBlv0G59HCM+pTZxIdgZuOG/V6n64Y=
 github.com/aws/aws-sdk-go-v2/service/appsync v1.62.12 h1:90zEwFRGN9cg8rm3SPQiiz1QtiiLMTseSY9gaU+7Vcg=
 github.com/aws/aws-sdk-go-v2/service/appsync v1.62.12/go.mod h1:r3YwLYWGc74fHcLyP5/L9oPbL3rWlIeLwT4SKzY+X5I=
 github.com/aws/aws-sdk-go-v2/service/chimesdkvoice v1.38.12 h1:/SG9WEuziqQCvwt4vplnMCACbyZuQYNVTJydIq/GVMs=
@@ -164,6 +166,8 @@ github.com/aws/aws-sdk-go-v2/service/kms v1.63.0 h1:Ovjb0ZSWfm+hPYFgU9BX0Oy7C/ob
 github.com/aws/aws-sdk-go-v2/service/kms v1.63.0/go.mod h1:VMuZyNobzmV/0SRCH5p+0dziD4U5AktOi3TzFMXq1rg=
 github.com/aws/aws-sdk-go-v2/service/lakeformation v1.59.0 h1:rXlJvC7idDvVPzhqeBgl4XGD7YMvhRCBOZ+YA830/3w=
 github.com/aws/aws-sdk-go-v2/service/lakeformation v1.59.0/go.mod h1:Bf6uHN804FAJ+yUro0QW65wEVJ68eKBIsSzY1SD5oDw=
+github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.12.2 h1:J+l0t2GLReRzIAUxledyRaG+IbfzQ7v6+n+FSw21SYE=
+github.com/aws/aws-sdk-go-v2/service/lambdamicrovms v1.12.2/go.mod h1:GEnG9FBOraRH3j7GPz/wQmuBLI7d+yjDje4IriTgQ7o=
 github.com/aws/aws-sdk-go-v2/service/medialive v1.117.0 h1:1NVD/wu65srLvYnvXV/E6Zgwy/fMR+DN53srThcKrlk=
 github.com/aws/aws-sdk-go-v2/service/medialive v1.117.0/go.mod h1:DuktIBGJAIcDVjkXjUYY4jKjLUy3IISIteyikrHqqLI=
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.0 h1:wpkSHeCsBGcCoJbdG1j2BJKsp+VTWdP1Q8cdCanvMsw=
@@ -180,6 +184,10 @@ github.com/aws/aws-sdk-go-v2/service/sagemaker v1.293.0 h1:pDE0IcAwCZUrS3NyfQqlA
 github.com/aws/aws-sdk-go-v2/service/sagemaker v1.293.0/go.mod h1:/dImqp6jl/qhHSRk72jA4GYFvCOjMQvUguHC07Q4jIs=
 github.com/aws/aws-sdk-go-v2/service/servicecatalog v1.50.0 h1:HVu9kMBQj+75TmFyNtJgL2REzbP1HSgg+/SHIyRmKsg=
 github.com/aws/aws-sdk-go-v2/service/servicecatalog v1.50.0/go.mod h1:HXY+4CgWJM5uIB9uFwPNibvT/GRU7awTCEqYPwdr7ek=
+github.com/aws/aws-sdk-go-v2/service/ses v1.43.0 h1:MaVnbohvht/HDIcSidq1m18iEnUKblMEYxIz9WbrT0k=
+github.com/aws/aws-sdk-go-v2/service/ses v1.43.0/go.mod h1:Iw4M6nz1IeTyf8XwQO5yuwDv+QoFwPTR03xiWbnaYgA=
+github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.0 h1:mLIq9hTyLnyFKknPzH/by2Ce4sErNfb+pZ/TKEt/X2I=
+github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.0/go.mod h1:ziEBvrfwkEgl8AhOyjeV8tSXWqKjFYxp84peBxxMVlg=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.0 h1:bIEk1HfTd3MGzvDa5YOQUodGr96D9+UTnmBLBB8ZJ10=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.0/go.mod h1:LdwHjKqPE9VCC7sTlWcOAizZx3ZJYjmfwC/EW2tIIAE=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.5 h1:ANAoa+qt3/9kXnvQVgUyxcTzhzZf4DqaBS+M2DQrELU=

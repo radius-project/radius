@@ -43,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
@@ -1024,11 +1025,19 @@ func Test_reconcileUCPAPIServerTrust_RestartsUCPOnReissuedCertificate(t *testing
 	dynamicClient := ucpAPIServiceDynamicClient(ucpAPIService(base64.StdEncoding.EncodeToString(earlier.pem), "True", "Passed"))
 	kubeClient.PrependReactor("patch", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
 		bundleAtRestart = apiServiceCABundle(t, dynamicClient)
+		patch := action.(clienttesting.PatchAction)
+		require.Equal(t, types.StrategicMergePatchType, patch.GetPatchType())
 		deployment, err := kubeClient.Tracker().Get(appsv1.SchemeGroupVersion.WithResource("deployments"), RadiusSystemNamespace, "ucp")
 		require.NoError(t, err)
-		restarted := deployment.(*appsv1.Deployment).DeepCopy()
+		original, err := json.Marshal(deployment)
+		require.NoError(t, err)
+		patched, err := strategicpatch.StrategicMergePatch(original, patch.GetPatch(), appsv1.Deployment{})
+		require.NoError(t, err)
+		restarted := &appsv1.Deployment{}
+		require.NoError(t, json.Unmarshal(patched, restarted))
+		require.Equal(t, ucpCertificateHash(servingTLS), restarted.Spec.Template.Annotations[ucpCertificateHashAnnotation],
+			"the patch must set the hash of the certificate in Secret %s", ucpAPIServerTLSSecretName)
 		restarted.Generation++
-		restarted.Spec.Template.Annotations = map[string]string{ucpCertificateHashAnnotation: ucpCertificateHash(servingTLS)}
 		return true, restarted, kubeClient.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), restarted, RadiusSystemNamespace)
 	})
 

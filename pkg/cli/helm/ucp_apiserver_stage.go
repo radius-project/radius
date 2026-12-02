@@ -114,7 +114,8 @@ func renderOnce(render renderRadiusManifest) renderRadiusManifest {
 //
 // When the APIService does not exist, as on a fresh install, it only checks a retained ucp-apiserver-tls, as
 // checkRetainedUCPAPIServerTLS describes. When the APIService caBundle already holds only the key of
-// radius-apiserver-ca, it only refuses a ucp-apiserver-tls the release does not own and deletes one that CA did not issue. When manifest has no radius-apiserver-ca Certificate, as in charts before it, it
+// radius-apiserver-ca, it only deletes an active trust Secret that rad owns, refuses a ucp-apiserver-tls the release
+// does not own and deletes one that CA did not issue. When manifest has no radius-apiserver-ca Certificate, as in charts before it, it
 // only records the CAs of the live caBundle in the trust Secret. If cert-manager does not issue the CA in time, it
 // returns an error before Helm changes anything; running the command again resumes. When authorization will be off,
 // or the rendered chart serves UCP from the Secret ucp-cert of authorization off whatever its values say, as charts
@@ -188,6 +189,29 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 		return err
 	}
 	if current != nil && onlyKey(live, current) {
+		// The chart renders the APIService from an active trust Secret rather than from radius-apiserver-ca, so one
+		// that an interrupted uninstall or a failed install left behind would make Helm trust only its earlier CAs.
+		_, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+		if err != nil {
+			return err
+		}
+		if trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace) {
+			if err := i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace); err != nil {
+				return err
+			}
+			// deleteOwnedUCPAPIServerTrust only warns when the Secret changed under it, and a delete that a finalizer
+			// holds leaves it in place, so check that the chart can no longer render the APIService from it.
+			_, trust, err = readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+			if err != nil {
+				return err
+			}
+			if trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace) {
+				return fmt.Errorf("Secret %s/%s still exists with annotation %s=true, so the chart would make the API server trust only its earlier CAs instead of the CA UCP serves. "+
+					"Helm has not changed Radius. Run the command again once %s shows the Secret is gone",
+					radiusNamespace, ucpAPIServerTrustSecretName, allowDirectInjectionAnnotation,
+					kubectlCommand(kubeContext, radiusNamespace, "get secret "+ucpAPIServerTrustSecretName))
+			}
+		}
 		servingTLS, err := releaseUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace)
 		if err != nil {
 			return err
@@ -254,15 +278,16 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 		return err
 	}
 
-	if err := deleteStaleUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, servingTLS, ca); err != nil {
-		return err
-	}
-
 	trusted = unionCertificates(trusted, []*x509.Certificate{ca})
 	if _, err := writeUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, trusted); err != nil {
 		return err
 	}
-	return trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "both the current CA of UCP and "+ucpAPIServerCASecretName)
+	if err := trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "both the current CA of UCP and "+ucpAPIServerCASecretName); err != nil {
+		return err
+	}
+	// cert-manager reissues a deleted ucp-apiserver-tls from radius-apiserver-ca at once while Certificate ucp-cert
+	// exists, so delete it only once the API server trusts that CA.
+	return deleteStaleUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, servingTLS, ca)
 }
 
 // releaseUCPAPIServerTLS returns Secret ucp-apiserver-tls, or nil when it does not exist. It returns an error when the
