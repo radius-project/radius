@@ -36,16 +36,18 @@ Non-goals:
 
 ## Design
 
-A maintainer or on-call engineer runs the workflow with a release version, for example `0.62.0`. The version must be a published GitHub Release, not a draft; prereleases are allowed. By default the run covers every Radius-built image in the release, and the maintainer can list specific images instead. Which kind of patching applies depends on the image:
+A maintainer or on-call engineer runs the workflow with a release version, for example `0.62.0`. The version must be a published GitHub Release, not a draft. Published release candidates, such as `0.62.0-rc.1`, are allowed. By default the run covers every Radius-built image in the release, and the maintainer can list specific images instead. Which kind of patching applies depends on the image:
 
 - `applications-rp` and `dynamic-rp`: Alpine with Go binaries. OS patching and Go patching both apply.
 - `bicep`: Alpine with the Bicep CLI, not a Go binary. Only OS patching applies.
 - `controller`: Debian with a Go binary. OS patching covers it.
 - `ucpd` and `pre-upgrade`: distroless with almost no OS packages, so they're usually only patched when Go patching is on.
 
+Before scanning, the workflow checks that each image's `<version>` tag still points at the digest the release recorded in its image lock assets (`production-image-digests.json`, or `<image>-image-digests.json`). If the asset or the image's entry is missing, or the tag has moved, the run fails. This way only images the release actually published get patched and signed.
+
 For each image, the workflow:
 
-1. Scans every platform of the release image (amd64, arm64, arm/v7) with Trivy. Copa only upgrades the packages a scan report lists, so this scan tells it what to fix. Each platform gets its own scan because the platforms are separate images. The scan includes findings with unknown severity, because some Go advisories don't have a severity rating yet and copa would otherwise skip them. If no platform has a fixable HIGH or CRITICAL finding in the run's scope (OS packages, plus Go when Go patching is on), the image is skipped: it isn't patched or published, and the run summary lists it as skipped, nothing to fix. That isn't a failure.
+1. Scans every platform of the release image (amd64, arm64, arm/v7) with Trivy. Copa only upgrades the packages a scan report lists, so this scan tells it what to fix. Each platform gets its own scan because the platforms are separate images. The scan includes findings with unknown severity, because some Go advisories don't have a severity rating yet and copa would otherwise skip them. If no platform has a fixable HIGH or CRITICAL finding in the run's scope (OS packages, plus Go when Go patching is on), the image is skipped: it isn't patched or published, and the run summary lists it as skipped, nothing to fix, along with any Go or other-language findings this run doesn't patch. That isn't a failure, but listed Go findings mean a rerun with Go patching may help.
 2. Runs copa with those reports. By default copa only upgrades the vulnerable OS packages and leaves the Radius binaries untouched. This is copa's stable mode and takes seconds per image.
 3. Scans the patched image again. If any fixable HIGH or CRITICAL finding remains in what this run patches (OS packages, plus Go when Go patching is on), that image fails and isn't published. Findings outside that scope, such as other languages, are listed in the run summary but don't fail it.
 4. Pushes the image to a new tag, `ghcr.io/radius-project/<image>:<version>-patched.<N>`, where `<N>` is the next free number for that image and version (the first run is `.1`). No existing tag is ever overwritten. Rerunning a failed publish reuses the round that already holds the same image instead of adding another one.
@@ -59,18 +61,29 @@ gh attestation verify oci://ghcr.io/radius-project/<image>:<version>-patched.<N>
   --source-ref refs/heads/main
 ```
 
-The run summary then lists each published image and tag, and gives the exact install command for only those images, for example:
+The run summary then lists each published image and tag, and gives two commands that install only those images with the release's own chart. For example, after a run that published `applications-rp` and `bicep` for `0.62.0`:
 
 ```bash
-rad install kubernetes --reinstall --set rp.tag=0.62.0-patched.1 --set bicep.tag=0.62.0-patched.1
+helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0
+rad install kubernetes --reinstall --chart radius-0.62.0.tgz \
+  --set rp.tag=0.62.0-patched.1 --set bicep.tag=0.62.0-patched.1
 ```
 
-A user runs it with the `rad` CLI from the same release, which installs that release's chart. `--reinstall` replaces the images on a cluster that already runs Radius. The command sets a tag only for each image the run published, because a tag that doesn't exist would fail to pull. When `ucpd` or `pre-upgrade` is published, it also sets `controlPlaneReadiness.tag`, because the chart's readiness hook otherwise runs the `pre-upgrade` image with the `ucpd` tag.
+`--chart` pins the chart. Without it, `rad install` picks the newest chart in the CLI's channel, which can be a later patch release or a newer CLI's chart. `--chart` only takes a local file, so the chart is pulled first. `--reinstall` replaces the images on a cluster that already runs Radius.
+
+The command sets a tag only for each image the run published, because a tag that doesn't exist would fail to pull. When `ucpd` or `pre-upgrade` is published, it also sets `controlPlaneReadiness.tag`, because the chart's readiness hook otherwise runs the `pre-upgrade` image with the `ucpd` tag. On a run that publishes `ucpd` but not `pre-upgrade`, the readiness hook uses the newest patched `pre-upgrade` tag for that version if one exists, so an earlier patch isn't undone.
 
 - If Radius was installed with `--skip-contour-install`, pass it again. Radius doesn't store it, so `--reinstall` would install Contour.
 - If an image setting such as `rp.image` holds a full reference with a tag, the tag setting is ignored. Set the full patched reference instead, or mirror the patched image and point to the mirror.
 
-Patched tags are a stopgap. Once a newer patch release of the same minor version ships, users should move to it and drop the patched tags. Radius keeps `--set` values from earlier installs, so leaving the flags off would keep the old patched images. Clear every tag the install command set in the same command, for example `rad upgrade kubernetes --set rp.tag= --set bicep.tag=`, and the chart goes back to the release's own images. Don't use `--reset-values`: it also drops every other setting.
+Patched tags are a stopgap. Once a newer patch release of the same minor version ships, users should move to it and drop the patched tags. Radius keeps `--set` values from earlier installs, so leaving the flags off would keep the old patched images. Clear the patched tags when upgrading. The run summary prints this command:
+
+```bash
+rad upgrade kubernetes --set rp.tag= --set bicep.tag= --set controller.tag= \
+  --set dynamicrp.tag= --set preupgrade.tag= --set ucp.tag= --set controlPlaneReadiness.tag=
+```
+
+Each key set to an empty value falls back to the new chart's default, so every image and the readiness hook move to the new release, and other stored settings stay. Don't use `--reset-values`: it also drops every other setting.
 
 ### Go modules (opt-in)
 
@@ -83,6 +96,8 @@ The rebuild keeps the same build settings, so the version Radius reports doesn't
 Each image is handled on its own. An image is pushed only if it passes the second scan. Images that pass are still pushed and signed when another image fails; the run is marked failed, and each image's Publish job shows whether it was published.
 
 - If the version isn't a published GitHub Release, the run stops before patching anything.
+- If the release has no image lock asset, or the asset has no entry for a selected image, the run stops before patching anything.
+- If an image's `<version>` tag no longer points at the digest the release recorded, that image fails and isn't patched.
 - If a release image doesn't exist, that image fails.
 - If copa can't patch a package or a platform, that image fails and isn't pushed.
 - If Go patching is on and the rebuild fails, that image fails. The maintainer or on-call engineer can rerun with Go patching off to ship the OS fixes alone.
