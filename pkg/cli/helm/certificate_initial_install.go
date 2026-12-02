@@ -354,6 +354,13 @@ func (b *initialCertificateInstaller) run(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+		} else if b.state.Phase == "preparing" {
+			// A resumed bootstrap skips checkFresh, which would reject its own
+			// objects, but must still refuse a ucp-config that Helm will reject
+			// after trust is published.
+			if err := b.checkFreshProviderRecord(ctx); err != nil {
+				return err
+			}
 		}
 		if err := b.checkMaterial(ctx); err != nil {
 			return err
@@ -488,29 +495,31 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 		config.Labels[helmManagedByLabel] != helmManagedByValue ||
 		config.Annotations[helmReleaseNameAnnotation] != b.store.release ||
 		config.Annotations[helmReleaseNamespaceAnnotation] != b.store.namespace {
-		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity; %s", b.leftoverProviderRecordHint())
+		return fmt.Errorf("fresh certificate bootstrap cannot adopt ucp-config with foreign ownership or incomplete identity; %s", b.leftoverProviderRecordHint(config))
 	}
 	provider, found := config.Annotations["radius.io/tls-provider"]
 	if !found {
 		var settings map[string]any
 		raw := config.Data["ucp-config.yaml"]
 		if raw == "" || yaml.Unmarshal([]byte(raw), &settings) != nil || len(settings) == 0 {
-			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config; %s", b.leftoverProviderRecordHint())
+			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config; %s", b.leftoverProviderRecordHint(config))
 		}
 		authorization, active := settings["authorization"]
 		if !active {
 			// Older Off configurations carried no provider constraint.
 			return nil
 		}
-		if fields, ok := authorization.(map[string]any); ok {
-			provider, _ = fields["tlsProvider"].(string)
-			if _, explicit := fields["tlsProvider"]; !explicit && isA6AuthorizationRecord(fields, b.store.namespace) {
-				provider = "radius"
-			}
+		fields, ok := authorization.(map[string]any)
+		if mode, _ := fields["mode"].(string); !ok || (mode != "dryRun" && mode != "enforce") {
+			return fmt.Errorf("fresh certificate bootstrap cannot establish the TLS provider of existing ucp-config: legacy authorization must be a map with mode dryRun or enforce; %s", b.leftoverProviderRecordHint(config))
+		}
+		provider, _ = fields["tlsProvider"].(string)
+		if _, explicit := fields["tlsProvider"]; !explicit && isA6AuthorizationRecord(fields, b.store.namespace) {
+			provider = "radius"
 		}
 	}
 	if provider != b.state.Provider {
-		hint := b.leftoverProviderRecordHint()
+		hint := b.leftoverProviderRecordHint(config)
 		if provider == "radius" || provider == "external" {
 			hint = "to keep the recorded provider, retry the same rad command with --tls-provider " + provider + "; otherwise " + hint
 		}
@@ -519,13 +528,22 @@ func (b *initialCertificateInstaller) checkFreshProviderRecord(ctx context.Conte
 	return nil
 }
 
-// leftoverProviderRecordHint tells the operator how to clear a ucp-config left
-// in the namespace without a Radius release. Nothing has been written yet, so
-// retrying after removing it is safe.
-func (b *initialCertificateInstaller) leftoverProviderRecordHint() string {
-	return fmt.Sprintf("confirm that no Helm release owns it (%s), then remove it (%s) and retry",
-		secretDriverHelmCommand(b.kubeContext, b.store.namespace, "list --all"),
-		kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
+// leftoverProviderRecordHint gives read-only inspection guidance for a
+// conflicting ucp-config. It suggests removal only when no owner claims the
+// record; nothing has been published yet, so retrying afterwards is safe.
+func (b *initialCertificateInstaller) leftoverProviderRecordHint(config *corev1.ConfigMap) string {
+	inspect := kubectlCommand(b.kubeContext, b.store.namespace, "get configmap ucp-config -o yaml")
+	if len(config.OwnerReferences) != 0 {
+		owner := config.OwnerReferences[0]
+		return fmt.Sprintf("ucp-config is owned by %s %q; inspect it (%s) and coordinate with that owner instead of removing it", owner.Kind, owner.Name, inspect)
+	}
+	releases := secretDriverHelmCommand(b.kubeContext, b.store.namespace, "list --deployed --failed --pending --superseded --uninstalled --uninstalling")
+	if release := config.Annotations[helmReleaseNameAnnotation]; release != "" || config.Labels[helmManagedByLabel] != "" {
+		return fmt.Sprintf("inspect its owner references and Helm annotations (%s) and the Helm releases in the namespace (%s); if a Helm release (annotated %q) still claims it, preserve it and resolve the conflict through that release; remove it (%s) and retry only when no release claims it",
+			inspect, releases, release, kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
+	}
+	return fmt.Sprintf("inspect it (%s) and the Helm releases in the namespace (%s); if no release or other owner uses it, remove it (%s) and retry",
+		inspect, releases, kubectlCommand(b.kubeContext, b.store.namespace, "delete configmap ucp-config"))
 }
 
 // isA6AuthorizationRecord reports whether authorization is exactly the

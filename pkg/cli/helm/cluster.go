@@ -463,6 +463,11 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		if err := bootstrap.checkPrepared(ctx); err != nil {
 			return err
 		}
+		if bootstrap.state.Phase == "preparing" {
+			if err := bootstrap.checkFreshProviderRecord(ctx); err != nil {
+				return err
+			}
+		}
 	}
 	if bootstrap == nil {
 		if err := i.checkBeforeCertificateDependencies(ctx, clusterOptions, kubeContext, history, target); err != nil {
