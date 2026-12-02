@@ -144,10 +144,10 @@ export async function updateFrozenPreparation({ github, context, core }) {
   }
   const additions = [];
   const files = metadataFiles(version);
+  const migrate = core.getInput("MIGRATE_LEGACY_PLAN") === "true";
   // A pre-stable-only PR may have an RC changelog entry. Restore the base
   // copy during migration so its squash has just the three approved paths.
-  if (core.getInput("MIGRATE_LEGACY_PLAN") === "true")
-    files.push("CHANGELOG.md");
+  if (migrate) files.push("CHANGELOG.md");
   for (const file of files) {
     const contents = (await readFile(path.join(workspace, file))).toString(
       "base64"
@@ -179,12 +179,15 @@ export async function updateFrozenPreparation({ github, context, core }) {
       throw new Error("Preparation commit did not retain the reviewed PR head");
     }
   }
-  await github.rest.pulls.update({
-    owner,
-    repo,
-    pull_number: number,
-    body: await readFile(path.join(output, "release-pr-body.md"), "utf8")
-  });
+  // Keep reviewer checklist progress unless the reviewed content changed.
+  if (additions.length || migrate) {
+    await github.rest.pulls.update({
+      owner,
+      repo,
+      pull_number: number,
+      body: await readFile(path.join(output, "release-pr-body.md"), "utf8")
+    });
+  }
   core.setOutput("pull-request-url", pull.html_url);
 }
 

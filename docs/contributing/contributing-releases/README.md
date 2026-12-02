@@ -80,11 +80,11 @@ If an **unmerged first-RC plan** captured the wrong AWS commit, rerunning prepar
 3. Continue PM curation without racing `main`. For a frozen first RC, later product merges and merge-queue predecessors neither invalidate the plan nor enter the release. A rerun reuses the open PR's exact product SHA, sibling SHAs, and release date, and retains Highlights and Upgrading from that PR's head. It does not refresh the cutoff. A sibling head may advance while its frozen commit remains reachable. Conflicting release metadata or unreachable sources still fail. For an existing channel, the approved release-branch product SHA must still be its tip during preparation/queue validation; merge required backports before preparing, not afterward.
 4. Mark the release PR ready, obtain review, and **squash-merge** it to `main`. For a frozen first RC, this squash approves metadata; it is **not** the released product commit. After environment approval the controller copies exactly `versions.yaml`, `docs/release-notes/<version>.md`, and `.github/release-plans/<version>.yaml` from that squash onto the frozen product tree. `CHANGELOG.md` stays at the cutoff. For an existing channel, review and **rebase-merge** the generated metadata backport to `release/X.Y`; the initial controller run waits without mutation until that merge.
 
-For an explicitly selected first-RC cutoff, set `PRODUCT_COMMIT` to the reviewed full SHA and run:
+For an explicitly selected first-RC cutoff, set `PRODUCT_COMMIT` to the reviewed full SHA and run from any directory:
 
 ```bash
-gh workflow run prepare-release.yaml --ref main \
-  -f release-type=rc -f channel=0.62 -f product-commit="${PRODUCT_COMMIT}"
+gh workflow run prepare-release.yaml --repo radius-project/radius --ref main \
+  -f release-type=rc -f channel="${CHANNEL}" -f product-commit="${PRODUCT_COMMIT}"
 ```
 
 Omit `product-commit` on subsequent runs; the open first-RC plan supplies it. Existing first-RC updates append an App-signed commit with an atomic expected-head check instead of replacing the preparation branch; if a PM edits notes after the workflow's snapshot, the update fails and must be rerun. Supplying a different SHA for that existing plan fails rather than silently replacing the reviewed source or siblings. To change an unmerged cutoff deliberately, retire the old preparation PR and its preparation branch and start a newly reviewed preparation. Never delete a release source/state ref or a tag to refresh a release.

@@ -380,7 +380,7 @@ for (const scenario of [
         f.core.outputs["pull-request-url"],
         "https://example.test/pull/123"
       );
-      assert.equal(bodyWrites, 1);
+      assert.equal(bodyWrites, scenario === "unchanged" ? 0 : 1);
       if (scenario === "legacy changelog") {
         assert.deepEqual(f.state.mutations[0].fileChanges.additions.at(-1), {
           path: "CHANGELOG.md",
