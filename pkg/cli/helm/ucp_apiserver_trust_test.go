@@ -573,7 +573,9 @@ func Test_deleteUCPAPIServerTrust_KeepsSecretMountedByAdmittedPod(t *testing.T) 
 			Secret: &corev1.SecretVolumeSource{SecretName: ucpAPIServerTrustSecretName},
 		}}}},
 	}
-	kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), pod, &corev1.Secret{
+	replicaSet := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "ucp-1", Namespace: RadiusSystemNamespace, UID: "uid",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "ucp", UID: "ucp-uid", Controller: new(true)}}}}
+	kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), replicaSet, pod, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerTrustSecretName, Namespace: RadiusSystemNamespace, Annotations: trustSecretAnnotations()},
 		Data:       map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem},
 	})
@@ -604,7 +606,7 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 	// A controller's own template covers the ReplicaSets that it owns, but not references admission added to its Pods.
 	controlled := func(name string) metav1.ObjectMeta {
 		m := meta(name)
-		m.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "applications-rp", UID: "uid", Controller: new(true)}}
+		m.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "ucp", UID: "ucp-uid", Controller: new(true)}}
 		return m
 	}
 	tests := []struct {
@@ -636,6 +638,52 @@ func Test_workloadsReferenceSecret_ChecksEveryWorkload(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			kubeClient := kubefake.NewSimpleClientset(ucpDeployment(true), tt.workload)
 			referenced, err := workloadsReferenceSecret(t.Context(), kubeClient, RadiusSystemNamespace, secretName)
+			require.NoError(t, err)
+			require.Equal(t, tt.referenced, referenced)
+		})
+	}
+}
+
+// Right after helm uninstall the Pods of a deleted Deployment can exist without a deletionTimestamp until the garbage
+// collector reaches them, so a Pod whose controller chain is gone or being deleted does not keep the Secret.
+func Test_workloadsReferenceSecret_IgnoresPodsAwaitingGarbageCollection(t *testing.T) {
+	const secretName = "ucp-spiffe"
+	controller := func(kind, name string, uid types.UID) []metav1.OwnerReference {
+		apiVersion := "apps/v1"
+		if kind == "Job" || kind == "CronJob" {
+			apiVersion = "batch/v1"
+		}
+		return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: name, UID: uid, Controller: new(true)}}
+	}
+	pod := func(owners []metav1.OwnerReference) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "ucp-1-abcde", Namespace: RadiusSystemNamespace, OwnerReferences: owners},
+			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "svid", VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: secretName},
+			}}}},
+		}
+	}
+	replicaSet := func(deploymentUID types.UID) *appsv1.ReplicaSet {
+		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "ucp-1", Namespace: RadiusSystemNamespace, UID: "rs-uid",
+			OwnerReferences: controller("Deployment", "ucp", deploymentUID)}}
+	}
+	deletingDeployment := ucpDeployment(true)
+	deletingDeployment.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	tests := []struct {
+		name       string
+		objects    []runtime.Object
+		referenced bool
+	}{
+		{name: "live chain", objects: []runtime.Object{ucpDeployment(true), replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}, referenced: true},
+		{name: "missing ReplicaSet", objects: []runtime.Object{pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
+		{name: "missing Deployment", objects: []runtime.Object{replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
+		{name: "deleting Deployment", objects: []runtime.Object{deletingDeployment, replicaSet("ucp-uid"), pod(controller("ReplicaSet", "ucp-1", "rs-uid"))}},
+		{name: "missing Job", objects: []runtime.Object{pod(controller("Job", "migrate", "job-uid"))}},
+		{name: "unlisted controller kind", objects: []runtime.Object{pod([]metav1.OwnerReference{{APIVersion: "example.com/v1", Kind: "Widget", Name: "w", UID: "w-uid", Controller: new(true)}})}, referenced: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			referenced, err := workloadsReferenceSecret(t.Context(), kubefake.NewSimpleClientset(tt.objects...), RadiusSystemNamespace, secretName)
 			require.NoError(t, err)
 			require.Equal(t, tt.referenced, referenced)
 		})

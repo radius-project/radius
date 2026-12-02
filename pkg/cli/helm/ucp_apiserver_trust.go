@@ -34,6 +34,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -681,17 +682,21 @@ func ucpAPIServerTrustSource(radiusNamespace string) string {
 // of a Deployment, StatefulSet, DaemonSet, CronJob, unfinished Job or ReplicaSet without a controller, or the spec of
 // any nonterminal Pod. ReplicaSets that a controller owns are covered by the template of that controller, so a
 // historical template without live Pods does not keep the Secret. Every Pod is checked, controlled or not, because
-// admission can add references that no owner template contains. A pod can only use a Secret of its own namespace, and
-// authorization on mounts receiver Secrets into several Radius workloads besides ucp, so rad checks every workload
-// there.
+// admission can add references that no owner template contains. A controlled Pod whose controller chain is gone or
+// being deleted is waiting for garbage collection, as the Pods of a Deployment are right after helm uninstall, so it
+// does not keep the Secret. A controller of a kind that rad does not list counts as live. A pod can only use a Secret
+// of its own namespace, and authorization on mounts receiver Secrets into several Radius workloads besides ucp, so
+// rad checks every workload there.
 func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, radiusNamespace, secretName string) (bool, error) {
 	var specs []*corev1.PodSpec
 	live := func(object metav1.Object) bool { return object.GetDeletionTimestamp() == nil }
+	owners := map[types.UID]metav1.Object{}
 	deployments, err := client.AppsV1().Deployments(radiusNamespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return false, fmt.Errorf("failed to list Deployments in %s: %w", radiusNamespace, err)
 	}
 	for i := range deployments.Items {
+		owners[deployments.Items[i].UID] = &deployments.Items[i]
 		if live(&deployments.Items[i]) {
 			specs = append(specs, &deployments.Items[i].Spec.Template.Spec)
 		}
@@ -701,6 +706,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		return false, fmt.Errorf("failed to list StatefulSets in %s: %w", radiusNamespace, err)
 	}
 	for i := range statefulSets.Items {
+		owners[statefulSets.Items[i].UID] = &statefulSets.Items[i]
 		if live(&statefulSets.Items[i]) {
 			specs = append(specs, &statefulSets.Items[i].Spec.Template.Spec)
 		}
@@ -710,6 +716,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		return false, fmt.Errorf("failed to list DaemonSets in %s: %w", radiusNamespace, err)
 	}
 	for i := range daemonSets.Items {
+		owners[daemonSets.Items[i].UID] = &daemonSets.Items[i]
 		if live(&daemonSets.Items[i]) {
 			specs = append(specs, &daemonSets.Items[i].Spec.Template.Spec)
 		}
@@ -719,6 +726,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		return false, fmt.Errorf("failed to list ReplicaSets in %s: %w", radiusNamespace, err)
 	}
 	for i := range replicaSets.Items {
+		owners[replicaSets.Items[i].UID] = &replicaSets.Items[i]
 		if live(&replicaSets.Items[i]) && metav1.GetControllerOf(&replicaSets.Items[i]) == nil {
 			specs = append(specs, &replicaSets.Items[i].Spec.Template.Spec)
 		}
@@ -728,6 +736,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		return false, fmt.Errorf("failed to list CronJobs in %s: %w", radiusNamespace, err)
 	}
 	for i := range cronJobs.Items {
+		owners[cronJobs.Items[i].UID] = &cronJobs.Items[i]
 		if live(&cronJobs.Items[i]) {
 			specs = append(specs, &cronJobs.Items[i].Spec.JobTemplate.Spec.Template.Spec)
 		}
@@ -737,6 +746,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		return false, fmt.Errorf("failed to list Jobs in %s: %w", radiusNamespace, err)
 	}
 	for i := range jobs.Items {
+		owners[jobs.Items[i].UID] = &jobs.Items[i]
 		if live(&jobs.Items[i]) && !jobFinished(&jobs.Items[i]) {
 			specs = append(specs, &jobs.Items[i].Spec.Template.Spec)
 		}
@@ -747,7 +757,7 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 	}
 	for i := range pods.Items {
 		pod := &pods.Items[i]
-		if live(pod) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		if live(pod) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && controllerChainLive(pod, owners) {
 			specs = append(specs, &pod.Spec)
 		}
 	}
@@ -757,6 +767,38 @@ func workloadsReferenceSecret(ctx context.Context, client kubernetes.Interface, 
 		}
 	}
 	return false, nil
+}
+
+// listedControllerKinds are the controller kinds that workloadsReferenceSecret lists.
+var listedControllerKinds = map[schema.GroupKind]bool{
+	{Group: appsv1.GroupName, Kind: "Deployment"}:  true,
+	{Group: appsv1.GroupName, Kind: "StatefulSet"}: true,
+	{Group: appsv1.GroupName, Kind: "DaemonSet"}:   true,
+	{Group: appsv1.GroupName, Kind: "ReplicaSet"}:  true,
+	{Group: batchv1.GroupName, Kind: "Job"}:        true,
+	{Group: batchv1.GroupName, Kind: "CronJob"}:    true,
+}
+
+// controllerChainLive reports whether every controller above object exists in owners and is not being deleted. A
+// controller of a kind outside listedControllerKinds counts as live, because rad cannot tell whether it exists.
+func controllerChainLive(object metav1.Object, owners map[types.UID]metav1.Object) bool {
+	for range len(owners) + 1 {
+		ref := metav1.GetControllerOf(object)
+		if ref == nil {
+			return true
+		}
+		gv, err := schema.ParseGroupVersion(ref.APIVersion)
+		if err != nil || !listedControllerKinds[gv.WithKind(ref.Kind).GroupKind()] {
+			return true
+		}
+		owner, ok := owners[ref.UID]
+		if !ok || owner.GetDeletionTimestamp() != nil {
+			return false
+		}
+		object = owner
+	}
+	// An ownership cycle cannot be garbage collected, so treat it as live.
+	return true
 }
 
 // jobFinished reports whether job completed or failed, so it creates no more pods.
