@@ -197,7 +197,7 @@ func (h *MultiRegionAccessPointRoutes) Read(ctx context.Context, region string, 
 	}
 	routes, err := h.get(ctx, region, account, identifier)
 	if err != nil {
-		return nil, notFoundOrRejected(err, noSuchMrapCode)
+		return nil, readFailed(err, noSuchMrapCode)
 	}
 	list := []any{}
 	for _, r := range routes {
@@ -249,7 +249,7 @@ func (h *MultiRegionAccessPointRoutes) apply(ctx context.Context, region string,
 	}
 	current, err := h.get(ctx, region, account, mrap)
 	if err != nil {
-		return awsapi.Rejected(err)
+		return awsapi.RejectedRead(err)
 	}
 	listed := make([]bool, len(current))
 	for _, d := range desired {
@@ -299,7 +299,7 @@ func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, region string,
 	}
 	current, err := h.get(ctx, region, account, identifier)
 	if err != nil {
-		return notFoundOrRejected(err, noSuchMrapCode)
+		return readFailed(err, noSuchMrapCode)
 	}
 	updates := []types.MultiRegionAccessPointRoute{}
 	for _, c := range current {

@@ -59,10 +59,7 @@ func connReplayAPI(t *testing.T, s *awsreplay.Session) ConnectionAPI {
 // recording.
 func newConnReplayHandler(t *testing.T, s *awsreplay.Session, api ConnectionAPI) *OutboundConnection {
 	h := NewOutboundConnection(api, sts.NewFromConfig(s.Config(t.Context())))
-	h.pause = func(ctx context.Context, d time.Duration) error {
-		s.Wait(d)
-		return ctx.Err()
-	}
+	h.pause = func(ctx context.Context, d time.Duration) { s.Wait(d) }
 	return h
 }
 

@@ -99,26 +99,14 @@ type OutboundConnection struct {
 	api      ConnectionAPI
 	accounts ConnectionAccountAPI
 
-	// pause waits d, or until ctx ends, between Find's reads. Tests replace it.
-	pause func(ctx context.Context, d time.Duration) error
+	// pause waits between Find's reads.
+	pause pause
 }
 
 // NewOutboundConnection returns the handler for OpenSearch Service outbound connections. accounts gives the current
 // account, for a template that leaves out the source domain's owner.
 func NewOutboundConnection(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
 	return &OutboundConnection{api: api, accounts: accounts, pause: sleep}
-}
-
-// sleep waits d, or until ctx ends.
-func sleep(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // TypeName returns AWS::OpenSearchService::OutboundConnection.
@@ -588,9 +576,7 @@ func (h *OutboundConnection) Find(ctx context.Context, request native.CreateRequ
 	}
 	for read := range findReads {
 		if read > 0 {
-			if err := h.pause(ctx, findInterval); err != nil {
-				return "", err
-			}
+			h.pause(ctx, findInterval)
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err

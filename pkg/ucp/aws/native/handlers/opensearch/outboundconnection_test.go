@@ -739,22 +739,14 @@ func Test_OutboundConnection_FindSendsNothing(t *testing.T) {
 		h, f := newConnHandler()
 		ctx, cancel := context.WithCancel(t.Context())
 		waits := 0
-		h.pause = func(ctx context.Context, d time.Duration) error {
+		h.pause = func(ctx context.Context, d time.Duration) {
 			if waits++; waits == 3 {
 				cancel()
 			}
-			return nil
 		}
 		_, err := h.Find(ctx, connRequest(connTemplate(nil)))
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, 3, f.calls["DescribeOutboundConnections"], "Find checks the context before each read")
-	})
-	t.Run("pause fails", func(t *testing.T) {
-		h, f := newConnHandler()
-		h.pause = func(ctx context.Context, d time.Duration) error { return context.DeadlineExceeded }
-		_, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.Equal(t, 1, f.calls["DescribeOutboundConnections"])
 	})
 	t.Run("context already ended", func(t *testing.T) {
 		h, f := newConnHandler()
@@ -772,12 +764,6 @@ func Test_OutboundConnection_FindSendsNothing(t *testing.T) {
 		require.ErrorContains(t, err, "connection reset")
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
-	})
-	t.Run("sleep waits", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		require.ErrorIs(t, sleep(ctx, time.Hour), context.Canceled)
-		require.NoError(t, sleep(t.Context(), time.Millisecond))
 	})
 }
 
@@ -859,7 +845,12 @@ func Test_OutboundConnection_CreateHeld(t *testing.T) {
 		f.errs["DescribeOutboundConnections"] = connFault("ThrottlingException", "slow down")
 		f.calls["DescribeOutboundConnections"] = 0
 		_, err = h.Create(t.Context(), connRequest(connTemplate(nil)))
-		requireConnRejected(t, err, "slow down")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled, failure.Message)
+		require.False(t, failure.Conflict)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.Equal(t, 1, f.calls["CreateOutboundConnection"], "nothing more was sent")
 	})
 
 	t.Run("AWS answers with a connection it listed", func(t *testing.T) {
@@ -1523,16 +1514,13 @@ func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 // connCountPauses makes h record Find's pauses instead of waiting, and returns them.
 func connCountPauses(h *OutboundConnection) *[]time.Duration {
 	pauses := &[]time.Duration{}
-	h.pause = func(ctx context.Context, d time.Duration) error {
-		*pauses = append(*pauses, d)
-		return ctx.Err()
-	}
+	h.pause = func(ctx context.Context, d time.Duration) { *pauses = append(*pauses, d) }
 	return pauses
 }
 
 // newConnTestHandler returns the handler with api and accounts, whose Find doesn't wait between reads.
 func newConnTestHandler(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
 	h := NewOutboundConnection(api, accounts)
-	h.pause = func(ctx context.Context, d time.Duration) error { return ctx.Err() }
+	h.pause = func(ctx context.Context, d time.Duration) {}
 	return h
 }
