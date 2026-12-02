@@ -58,7 +58,7 @@ setup() {
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
-    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH \
+    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
         TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
@@ -170,11 +170,12 @@ echo "oras \$*" >> "\${CALLS}"
 case "\$1" in
   resolve)
     stored="\${REGISTRY_DIR}/\${2//\//_}"
-    if [[ "\$2" == *:0.62.0-patched.* && -n "\${ORAS_WRONG_DIGEST:-}" ]]; then
+    version="\${TEST_VERSION:-0.62.0}"
+    if [[ "\$2" == *:\${version}-patched.* && -n "\${ORAS_WRONG_DIGEST:-}" ]]; then
       echo "sha256:cccc"
     elif [[ -f "\${stored}" ]]; then
       cat "\${stored}"
-    elif [[ "\$2" == *:0.62.0 ]]; then
+    elif [[ "\$2" == *:\${version} ]]; then
       echo "${SOURCE_DIGEST}"
     else
       echo "not found" >&2; exit 1
@@ -186,7 +187,7 @@ case "\$1" in
     # The release tag, ORAS_TAGS, and every tag pushed to the fake registry.
     repository="\${3//\//_}"
     {
-      echo 0.62.0
+      echo "\${TEST_VERSION:-0.62.0}"
       [[ -z "\${ORAS_TAGS:-}" ]] || printf '%b\\n' "\${ORAS_TAGS}"
       find "\${REGISTRY_DIR}" -name "\${repository}:*" -exec basename {} \\; | sed 's/^.*://'
     } | sort -u
@@ -227,26 +228,26 @@ EOF
 }
 
 run_patch() {
-    bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+    bash "${SCRIPT}" patch --version "${TEST_VERSION:-0.62.0}" --image dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
         --builder radius-builder "$@"
 }
 
 run_push() {
-    bash "${SCRIPT}" push --version 0.62.0 --image dynamic-rp \
+    bash "${SCRIPT}" push --version "${TEST_VERSION:-0.62.0}" --image dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" --layout "${TEST_ROOT}/work/oci" \
         --subjects-output "${TEST_ROOT}/subjects.txt"
 }
 
 run_subjects() {
-    bash "${SCRIPT}" subjects --version 0.62.0 --images "${1:-bicep,dynamic-rp}" \
+    bash "${SCRIPT}" subjects --version "${TEST_VERSION:-0.62.0}" --images "${1:-bicep,dynamic-rp}" \
         --targets "${TEST_ROOT}/targets.json" --subjects-dir "${TEST_ROOT}/in" \
         --output "${TEST_ROOT}/subjects.txt"
 }
 
 # Records what <image>:<tag> resolves to in the fake registry.
 set_tag() {
-    printf '%s\n' "$2" > "${REGISTRY_DIR}/ghcr.io_radius-project_$1:${3:-0.62.0-patched.1}"
+    printf '%s\n' "$2" > "${REGISTRY_DIR}/ghcr.io_radius-project_$1:${3:-${TEST_VERSION:-0.62.0}-patched.1}"
 }
 
 # Writes a subject file as the publish job would.
@@ -345,10 +346,46 @@ test_push_fails_without_an_image_registry() {
     fi
 }
 
+test_release_candidates_are_patched_end_to_end() {
+    setup
+    export TEST_VERSION="0.62.0-rc.1"
+    local output
+    output="$(GH_RELEASE=prerelease bash "${SCRIPT}" images --version 0.62.0-rc.1 --images dynamic-rp \
+        --targets "${TEST_ROOT}/targets.json")" || fail_test "a published RC must pass selection"
+    [[ "${output}" == '["dynamic-rp"]' ]] || fail_test "unexpected RC selection: ${output}"
+    grep -q "gh api repos/radius-project/radius/releases/tags/v0.62.0-rc.1$" "${CALLS}" ||
+        fail_test "the RC release must be looked up by its tag"
+    if GH_RELEASE=draft bash "${SCRIPT}" images --version 0.62.0-rc.1 --images dynamic-rp \
+        --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "a draft RC must be rejected"
+    fi
+
+    export ORAS_TAGS='0.62.0-rc.1-patched.1\n0.62.0-rc.10-patched.5\n0.62.0-patched.9'
+    set_tag dynamic-rp "sha256:$(printf '1%.0s' {1..64})" 0.62.0-rc.1-patched.1
+    run_patch > /dev/null
+    run_push > /dev/null
+    grep -q "oras cp .* ghcr.io/radius-project/dynamic-rp:0.62.0-rc.1-patched.2$" "${CALLS}" ||
+        fail_test "an RC round must follow only that RC's rounds"
+
+    local digest
+    digest="$(cat "${REGISTRY_DIR}/ghcr.io_radius-project_dynamic-rp:0.62.0-rc.1-patched.2")"
+    mkdir -p "${TEST_ROOT}/in"
+    cp "${TEST_ROOT}/subjects.txt" "${TEST_ROOT}/in/dynamic-rp.txt"
+    run_subjects dynamic-rp > /dev/null || fail_test "subjects must accept an RC round tag"
+    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp" ]] ||
+        fail_test "unexpected RC subjects: $(cat "${TEST_ROOT}/subjects.txt")"
+
+    write_subject dynamic-rp "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp:0.62.0-rc.10-patched.5"
+    set_tag dynamic-rp "${digest}" 0.62.0-rc.10-patched.5
+    if run_subjects dynamic-rp > /dev/null 2>&1; then
+        fail_test "subjects must reject a round of another RC"
+    fi
+}
+
 test_patch_rejects_invalid_versions() {
     setup
     local version
-    for version in v0.62.0 0.62 0.62.0-rc1 "0.62.0;x" latest; do
+    for version in v0.62.0 0.62 0.62.0-rc.0 0.62.0-rc.01 0.62.0-beta.1 0.62.0-rc.1-rc.2 "0.62.0;x" latest; do
         if bash "${SCRIPT}" patch --version "${version}" --image dynamic-rp \
             --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
             2> /dev/null; then

@@ -46,6 +46,11 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+# shellcheck source=.github/scripts/release-version.sh
+source "${SCRIPT_DIR}/release-version.sh"
+
 readonly TAG_SUFFIX="-patched"
 readonly COPA_TIMEOUT="${COPA_TIMEOUT:-90m}"
 
@@ -136,8 +141,8 @@ list_images() {
 }
 
 validate_version() {
-    [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-        fail "--version must be a published release version such as 0.62.0, got '${VERSION}'"
+    is_radius_release_version "${VERSION}" ||
+        fail "--version must be a published release version such as 0.62.0 or 0.62.0-rc.1, got '${VERSION}'"
 }
 
 # Fails unless v<version> is a published GitHub Release. Release images are

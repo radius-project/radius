@@ -31,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Published release version to patch, such as 0.62.0.
+        description: Published release version to patch, such as 0.62.0 or 0.62.0-rc.1.
         type: string
         required: true
       images:
