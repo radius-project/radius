@@ -44,9 +44,14 @@ func loadCLIConfig() (*api.Config, error) {
 	return cfg, nil
 }
 
+// unnamedKubeContext is what ResolveKubeContext returns when the kubeconfig selects no current context. A flag value
+// cannot contain a NUL byte, so it never names a kubeconfig context.
+const unnamedKubeContext = "\x00unnamed"
+
 // ResolveKubeContext captures the current context when contextName is omitted. Callers must
 // pass the result to every step of a command so a current-context switch cannot retarget it.
-// No named context remains empty, preserving client-go's in-cluster fallback.
+// When the kubeconfig selects no context, the result keeps client-go's default target, such as
+// the in-cluster fallback, and IsUnnamedKubeContext reports true for it.
 func ResolveKubeContext(contextName string) (string, error) {
 	if contextName != "" {
 		return contextName, nil
@@ -55,7 +60,24 @@ func ResolveKubeContext(contextName string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve kubeconfig context: %w", err)
 	}
+	if config.CurrentContext == "" {
+		return unnamedKubeContext, nil
+	}
 	return config.CurrentContext, nil
+}
+
+// IsUnnamedKubeContext reports whether kubeContext names no kubeconfig context, either because it is empty or because
+// ResolveKubeContext found no current context.
+func IsUnnamedKubeContext(kubeContext string) bool {
+	return kubeContext == "" || kubeContext == unnamedKubeContext
+}
+
+// KubeContextName returns the kubeconfig context name that kubeContext selects, or "" when it names none.
+func KubeContextName(kubeContext string) string {
+	if kubeContext == unnamedKubeContext {
+		return ""
+	}
+	return kubeContext
 }
 
 // NewCLIClientConfig builds a Kubernetes client config for the rad CLI with the CLI QPS and Burst defaults. It selects
@@ -68,7 +90,7 @@ func ResolveKubeContext(contextName string) (string, error) {
 // Outside a pod, Helm falls back to http://localhost:8080 in those cases, and NewCLIClientConfig returns an error.
 func NewCLIClientConfig(contextName string) (*rest.Config, error) {
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
-	config, err := newCLIClientConfigLoader(rules, contextName).ClientConfig()
+	config, err := newCLIClientConfigLoader(rules, KubeContextName(contextName)).ClientConfig()
 	if clientcmd.IsEmptyConfig(err) {
 		// Keep client-go's error when kubeconfig files exist but no context is selected.
 		if raw, loadErr := rules.Load(); loadErr == nil && api.IsConfigEmpty(raw) {

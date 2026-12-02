@@ -595,7 +595,7 @@ type PendingCertManagerReleaseError struct{ *clierrors.ErrorMessage }
 
 func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions, kubeContext string) error {
 	target := "current kubeconfig context"
-	if kubeContext != "" {
+	if !clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		target = fmt.Sprintf("context %q", kubeContext)
 	}
 	recovery := "A pending install may have no successful revision to roll back to. Have the installation's operator inspect any partially created resources and plan recovery without removing shared resources."
@@ -608,7 +608,7 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 		recovery += " This release is not owned by rad; coordinate recovery with the installation's operator rather than taking ownership."
 	}
 	retry := retryRadCommand(kubeContext)
-	if kubeContext == "" {
+	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		recovery += " " + unnamedContextWarning
 	} else {
 		// rad init has no --kubecontext flag; it selects the context with a prompt.
@@ -635,9 +635,18 @@ func pendingCertManagerReleaseError(rel *releasev1.Release, options ChartOptions
 
 const unnamedContextWarning = "No named kubeconfig context was selected; before running any suggested command, explicitly select and verify the cluster that rad inspected."
 
+// UnnamedContextGuidance returns, preceded by a space, the warning to verify the target cluster before running a
+// suggested command when kubeContext names no kubeconfig context, which the command cannot carry; otherwise "".
+func UnnamedContextGuidance(kubeContext string) string {
+	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
+		return " " + unnamedContextWarning
+	}
+	return ""
+}
+
 // retryRadCommand tells the operator to retry rad against the cluster that kubeContext selects.
 func retryRadCommand(kubeContext string) string {
-	if kubeContext == "" {
+	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		return "retry the same rad command"
 	}
 	return "retry the same rad command with --kubecontext " + QuoteFlagValue(kubeContext)
@@ -762,6 +771,10 @@ func (i *Impl) certManagerUninstallCandidate(ctx context.Context, options ChartO
 	if errors.As(err, &pending) {
 		return CertManagerRelease{}, err
 	}
+	// A canceled or expired caller must stop the uninstall rather than proceed with cert-manager kept.
+	if err != nil && ctx.Err() != nil {
+		return CertManagerRelease{}, err
+	}
 	if err != nil {
 		i.logInfo("Keeping cert-manager: could not check whether rad installed it: %v", err)
 		return CertManagerRelease{}, nil
@@ -790,6 +803,9 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 	if err == nil {
 		foreign, err = foreignCertManagerResources(ctx, client, options.Radius.Namespace)
 	}
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
 	if err != nil {
 		i.logInfo("Keeping cert-manager: could not check whether other workloads use it: %v", err)
 		return nil
@@ -806,7 +822,7 @@ func (i *Impl) uninstallCertManager(ctx context.Context, options ClusterOptions,
 	if current != expected {
 		return certManagerRevisionChangedError(chartOptions, kubeContext, expected, current)
 	}
-	return i.uninstallHelmRelease("cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
+	return i.uninstallHelmRelease(ctx, "cert-manager", chartOptions.ReleaseName, chartOptions.Namespace, kubeContext)
 }
 
 // NewCertManagerRevisionChangedError reports that the default cert-manager release changed from the release that the
@@ -828,7 +844,7 @@ func certManagerRevisionChangedError(options ChartOptions, kubeContext string, c
 // against the cluster that kubeContext selects.
 func RetryAfterHelmOperationGuidance(kubeContext string) string {
 	message := "Confirm that no Helm operation is active, then " + retryRadCommand(kubeContext) + "."
-	if kubeContext == "" {
+	if clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		message += " " + unnamedContextWarning
 	}
 	return message

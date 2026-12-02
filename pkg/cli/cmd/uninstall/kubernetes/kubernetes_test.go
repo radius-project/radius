@@ -865,6 +865,57 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	require.NoError(t, newRunner().Run(ctx))
 }
 
+// When the purge fails after Helm removed Radius, for example because the kubeconfig selected another context, the
+// error says what a retry cannot finish and how to finish it on the original cluster.
+func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
+	for _, kubeContext := range []string{"test-context", ""} {
+		t.Run(fmt.Sprintf("context=%q", kubeContext), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: kubeContext,
+				AssumeYes:   true,
+				Purge:       true,
+			}
+			resolved := kubeContext
+			if kubeContext == "" {
+				kubeconfig := filepath.Join(t.TempDir(), "config")
+				require.NoError(t, os.WriteFile(kubeconfig, []byte("apiVersion: v1\nkind: Config\n"), 0o600))
+				t.Setenv("KUBECONFIG", kubeconfig)
+				var err error
+				resolved, err = kubernetes.ResolveKubeContext("")
+				require.NoError(t, err)
+			}
+			purgeErr := errors.New(`the kubeconfig selected context "other"`)
+
+			helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{RadiusInstalled: true}, nil)
+			helmMock.EXPECT().CertManagerInstalledByRad(resolved).Return(helm.CertManagerRelease{}, nil).Times(2)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
+			k8sMock.EXPECT().PerformRadiusCleanup(ctx, resolved, gomock.Any()).Return(purgeErr)
+
+			err := runner.Run(ctx)
+			require.ErrorIs(t, err, purgeErr)
+			require.ErrorContains(t, err, "Rerunning rad uninstall kubernetes --purge finds no Radius release")
+			if kubeContext == "" {
+				require.ErrorContains(t, err, "explicitly select and verify that cluster")
+				require.ErrorContains(t, err, "kubectl delete namespace radius-system --ignore-not-found")
+			} else {
+				require.ErrorContains(t, err, `kubectl --context "test-context" delete apiservice v1alpha3.api.ucp.dev --ignore-not-found; `)
+				require.ErrorContains(t, err, `kubectl --context "test-context" delete crd `+strings.Join(radiusCRDs, " "))
+				require.ErrorContains(t, err, `kubectl --context "test-context" delete namespace radius-system --ignore-not-found`)
+			}
+		})
+	}
+}
+
 func Test_Run_PendingCertManagerStopsBeforeChanges(t *testing.T) {
 	for _, purge := range []bool{false, true} {
 		t.Run(fmt.Sprintf("purge=%t", purge), func(t *testing.T) {

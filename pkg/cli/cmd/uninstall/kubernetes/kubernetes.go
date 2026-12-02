@@ -185,13 +185,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		// now. The namespace purge also removes the Radius objects whose cleanup failed.
 		var removed *helm.RadiusRemovedError
 		if r.Purge && errors.As(err, &removed) {
-			return errors.Join(err, r.purge(ctx, plan))
+			return errors.Join(err, r.purgeAfterRadiusRemoved(ctx, plan))
 		}
 		return err
 	}
 
 	if r.Purge {
-		if err := r.purge(ctx, plan); err != nil {
+		if err := r.purgeAfterRadiusRemoved(ctx, plan); err != nil {
 			return err
 		}
 		r.Output.LogInfo("Radius was fully uninstalled. All data has been removed.")
@@ -199,6 +199,39 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	r.Output.LogInfo("Radius was uninstalled successfully. Any existing data will be retained for future installations. Local configuration is also retained. Use the `rad workspace` command if updates are needed to your configuration.")
 	return nil
+}
+
+// purgeAfterRadiusRemoved runs purge and, when it fails, tells the user how to finish it: Helm already removed Radius,
+// so a retry finds no release and does not purge again.
+func (r *Runner) purgeAfterRadiusRemoved(ctx context.Context, plan cleanupPlan) error {
+	err := r.purge(ctx, plan)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w. %s", err, incompletePurgeGuidance(r.KubeContext, plan))
+}
+
+// incompletePurgeGuidance explains that a retry finds no Radius release and does not purge, and lists the commands
+// that delete the confirmed data.
+func incompletePurgeGuidance(kubeContext string, plan cleanupPlan) string {
+	kubectl := "kubectl"
+	target := "the cluster that rad uninstalled Radius from, which no named kubeconfig context selected; explicitly select and verify that cluster before running these commands"
+	if !kubernetes.IsUnnamedKubeContext(kubeContext) {
+		kubectl += " --context " + helm.QuoteFlagValue(kubeContext)
+		target = fmt.Sprintf("the cluster of context %q", kubeContext)
+	}
+	var commands []string
+	for _, step := range []struct {
+		kind  string
+		names []string
+	}{{"apiservice", plan.APIServices}, {"crd", plan.CRDs}, {"namespace", plan.Namespaces}} {
+		if len(step.names) > 0 {
+			commands = append(commands, fmt.Sprintf("%s delete %s %s --ignore-not-found", kubectl, step.kind, strings.Join(step.names, " ")))
+		}
+	}
+	return fmt.Sprintf("Helm already removed the Radius release, but rad did not finish deleting the confirmed Radius data. "+
+		"Rerunning rad uninstall kubernetes --purge finds no Radius release, so it resumes only the remaining UCP and cert-manager cleanup and does not delete this data. "+
+		"Inspect %s and delete what remains with: %s", target, strings.Join(commands, "; "))
 }
 
 // purge deletes the APIServices, CRDs and namespaces of plan, which the user confirmed, after Helm removed Radius.

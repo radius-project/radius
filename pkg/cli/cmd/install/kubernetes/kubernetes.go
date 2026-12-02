@@ -228,8 +228,8 @@ func (r *Runner) Run(ctx context.Context) error {
 				problem, action = fmt.Sprintf("The latest revision of the Contour release has the status %s.", state.ContourStatus), "repair"
 			}
 			r.Output.LogInfo("%s To %s Contour, run:\n    %s\n"+
-				"This also reinstalls Radius. If Contour cannot use the Gateway API CRDs in the cluster, the command stops before it changes anything and suggests the --contour-set values to add.",
-				problem, action, r.reinstallCommand())
+				"This also reinstalls Radius. If Contour cannot use the Gateway API CRDs in the cluster, the command stops before it changes anything and suggests the --contour-set values to add.%s",
+				problem, action, r.reinstallCommand(), helm.UnnamedContextGuidance(r.KubeContext))
 		}
 		return nil
 	}
@@ -256,7 +256,7 @@ func (r *Runner) Run(ctx context.Context) error {
 // and Contour flags of this invocation.
 func (r *Runner) reinstallCommand() string {
 	command := []string{"rad install kubernetes --reinstall"}
-	if r.KubeContext != "" {
+	if !clikubernetes.IsUnnamedKubeContext(r.KubeContext) {
 		command = append(command, "--kubecontext", helm.QuoteFlagValue(r.KubeContext))
 	}
 	if r.Chart != "" {

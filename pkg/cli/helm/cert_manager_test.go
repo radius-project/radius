@@ -1640,6 +1640,72 @@ func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testin
 	require.Contains(t, logs[0], "Keeping cert-manager: could not check whether rad installed it")
 }
 
+func Test_UninstallRadius_CanceledCertManagerRecheckStopsBeforeHelmUninstall(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+		Return(&releasev1.Release{Labels: radManagedByLabels(), Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil)
+	storage := k8sfake.NewSimpleClientset()
+	storage.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		cancel()
+		return true, nil, context.Canceled
+	})
+	impl := &Impl{
+		Helm:                        client,
+		newUCPAPIServerTrustClient:  uninstallTrustClient,
+		newCertManagerDynamicClient: uninstallStageClient,
+		newCertManagerStorageClient: func(string) (kubernetes.Interface, error) { return storage, nil },
+	}
+	err := impl.UninstallRadius(ctx, NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// Helm's uninstall does not take ctx, so a caller that cancels while rad checks cert-manager for the last time, or
+// while it lists the resources of other workloads, must stop rad before Helm removes cert-manager.
+func Test_UninstallCertManager_CanceledBeforeHelmUninstall(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		cancelOnList bool
+	}{
+		{name: "canceled during the final release check"},
+		{name: "canceled while listing other workloads", cancelOnList: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// Strict mocks fail the test on any RunHelmUninstall call.
+			client := NewMockHelmClient(gomock.NewController(t))
+			gets := 0
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
+				DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+					gets++
+					if gets == 2 {
+						cancel()
+					}
+					return &releasev1.Release{Name: certManagerReleaseName, Namespace: CertManagerNamespace, Labels: radManagedByLabels(),
+						Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil
+				}).MinTimes(1).MaxTimes(2)
+			impl := &Impl{Helm: client, newCertManagerDynamicClient: func(string) (dynamic.Interface, error) {
+				dynamicClient := fakeCertManagerDynamicClient(nil)
+				if tt.cancelOnList {
+					dynamicClient.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+						cancel()
+						return true, nil, context.Canceled
+					})
+				}
+				return dynamicClient, nil
+			}, newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1))}
+
+			err := impl.UninstallCertManager(ctx, NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
+
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
 func Test_UninstallRadius_CertManagerBecamePending(t *testing.T) {
 	t.Parallel()
 	client := NewMockHelmClient(gomock.NewController(t))
@@ -1691,18 +1757,28 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 			Version: version, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
 	}
 	tests := []struct {
-		name    string
+		name string
+		// unnamed selects a kubeconfig with no current context.
+		unnamed bool
 		planned *releasev1.Release
 		current *releasev1.Release
 		wantErr string
 		wantLog string
 	}{
 		{name: "revision settled during the prompt", planned: owned(1), current: owned(2), wantErr: "changed from revision 1 to 2 while rad checked it"},
-		{name: "owned release omitted from the plan", current: owned(1), wantLog: "Keeping cert-manager: it was not in the confirmed uninstall plan"},
+		{name: "owned release omitted from the plan", current: owned(1), wantLog: `Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, retry the same rad command with --kubecontext "test-context".`},
+		{name: "owned release omitted from the plan, unnamed context", unnamed: true, current: owned(1),
+			wantLog: "to remove it, retry the same rad command. " + unnamedContextWarning},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			kubeContext := "test-context"
+			if tt.unnamed {
+				k8sutil.IsolateKubeconfig(t)
+				kubeContext = ""
+			} else {
+				t.Parallel()
+			}
 			client := NewMockHelmClient(gomock.NewController(t))
 			current := tt.planned
 			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
@@ -1724,10 +1800,10 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
 				logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) }}
 
-			planned, err := impl.CertManagerInstalledByRad("test-context")
+			planned, err := impl.CertManagerInstalledByRad(kubeContext)
 			require.NoError(t, err)
 			current = tt.current
-			err = impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", planned)
+			err = impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), kubeContext, planned)
 			if tt.wantErr != "" {
 				// rad refuses before it uninstalls anything, so strict mocks fail the test on any Helm uninstall.
 				require.ErrorContains(t, err, tt.wantErr)

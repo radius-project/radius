@@ -277,3 +277,21 @@ func writeKubeconfigTestFile(t *testing.T, path string, contents string) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 }
+
+// A kubeconfig without a current context resolves to the unnamed sentinel, which client configs treat as no context.
+func Test_ResolveKubeContext_Unnamed(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+
+	resolved, err := ResolveKubeContext("")
+	require.NoError(t, err)
+	require.True(t, IsUnnamedKubeContext(resolved))
+	require.Empty(t, KubeContextName(resolved))
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	resolved, err = ResolveKubeContext("")
+	require.NoError(t, err)
+	require.False(t, IsUnnamedKubeContext(resolved))
+	require.Equal(t, "named", KubeContextName(resolved))
+}

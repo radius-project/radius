@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/cli/clierrors"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/retry"
 	goretry "github.com/sethvargo/go-retry"
@@ -373,7 +374,7 @@ func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, n
 	}
 	history, err := helmAction.HelmClient.RunHelmHistory(helmConf, releaseName)
 	if err != nil {
-		return false, "", nil, fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return false, "", nil, fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 	return true, version, reusedReleaseValues(release, history), nil
 }
@@ -412,7 +413,7 @@ func (helmAction *HelmActionImpl) getRelease(kubeContext, releaseName, namespace
 		// Release not found is not an error - it just means it's not installed
 		return nil, nil
 	} else if err != nil {
-		return nil, fmt.Errorf("failed to run helm get for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return nil, fmt.Errorf("failed to run helm get for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	return release, nil
@@ -457,7 +458,7 @@ func (helmAction *HelmActionImpl) GetPreviousReleaseVersion(kubeContext, release
 	// Get release history
 	releases, err := helmAction.HelmClient.RunHelmHistory(helmConf, releaseName)
 	if err != nil {
-		return "", fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return "", fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	// Find the most recent deployed or superseded release
@@ -483,8 +484,8 @@ func (helmAction *HelmActionImpl) LoadChart(chartPath string) (*chart.Chart, err
 // initHelmConfig initializes a helm configuration object and sets the backend storage driver to use kubernetes secrets,
 // returning the configuration object and an error if one occurs.
 func initHelmConfig(flags *genericclioptions.ConfigFlags) (*helm.Configuration, error) {
-	// If context is empty string, set it to nil to let Helm detect in-cluster config
-	if flags.Context != nil && *flags.Context == "" {
+	// An unnamed context lets Helm detect in-cluster config.
+	if flags.Context != nil && clikubernetes.IsUnnamedKubeContext(*flags.Context) {
 		flags.Context = nil
 	}
 
