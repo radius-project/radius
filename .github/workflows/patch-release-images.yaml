@@ -131,7 +131,9 @@ jobs:
         if: github.repository == 'radius-project/radius'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: patched-image-layout-${{ matrix.image }}
+          # A name per attempt keeps every upload listable; the publish job
+          # picks the one this job's latest attempt uploaded.
+          name: patched-image-layout-${{ matrix.image }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/patch/oci
           if-no-files-found: error
           retention-days: 1
@@ -152,6 +154,7 @@ jobs:
     # checks the layout itself before pushing.
     permissions:
       contents: read # Required for actions/checkout
+      actions: read # Required to find the layout the latest patch job uploaded
       packages: write # Required to push the patched image
     strategy:
       fail-fast: false
@@ -163,15 +166,36 @@ jobs:
         with:
           persist-credentials: false
 
-      # Fails when the image did not pass patching in this run.
+      - name: Install publish tools
+        run: make install-jq install-oras
+
+      # Fails unless the latest attempt of this image's patch job succeeded,
+      # so a layout from an earlier attempt is never published after a later
+      # attempt failed its scan.
+      - name: Find the patched layout
+        id: layout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ matrix.image }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[]' > "${RUNNER_TEMP}/jobs.json"
+          gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[]' > "${RUNNER_TEMP}/artifacts.json"
+          artifact="$(bash ./.github/scripts/patch-release-images.sh layout-artifact \
+            --image "${IMAGE}" \
+            --targets .github/release-parity/targets.json \
+            --jobs "${RUNNER_TEMP}/jobs.json" \
+            --artifacts "${RUNNER_TEMP}/artifacts.json")"
+          echo "artifact-id=${artifact}" >> "${GITHUB_OUTPUT}"
+
       - name: Download patched layout
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: patched-image-layout-${{ matrix.image }}
+          artifact-ids: ${{ steps.layout.outputs.artifact-id }}
           path: ${{ runner.temp }}/layout
-
-      - name: Install publish tools
-        run: make install-jq install-oras
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0

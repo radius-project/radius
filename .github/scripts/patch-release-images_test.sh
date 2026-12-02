@@ -382,6 +382,113 @@ test_patch_requires_the_recorded_source_digest() {
     fi
 }
 
+# Writes the latest attempt of one job: its name, conclusion, and the start and
+# end minute (as HH:MM) of its upload step, one per line.
+write_job() {
+    jq -nc --arg name "$1" --arg conclusion "$2" --arg start "$3" --arg end "$4" '{
+        id: 1, name: $name, run_attempt: 2,
+        status: (if $conclusion == "running" then "in_progress" else "completed" end),
+        conclusion: (if $conclusion == "running" then null else $conclusion end),
+        steps: [{name: "Upload patched layout", status: "completed", conclusion: "success",
+            started_at: "2026-12-02T\($start):00Z", completed_at: "2026-12-02T\($end):59Z"}]}' \
+        >> "${TEST_ROOT}/jobs.json"
+}
+
+# Writes an artifact of the run created at HH:MM.
+write_artifact() {
+    jq -nc --argjson id "$1" --arg name "$2" --arg at "$3" --argjson expired "${4:-false}" \
+        '{id: $id, name: $name, created_at: "2026-12-02T\($at):30Z", expired: $expired}' \
+        >> "${TEST_ROOT}/artifacts.json"
+}
+
+run_layout_artifact() {
+    bash "${SCRIPT}" layout-artifact --image dynamic-rp --targets "${TEST_ROOT}/targets.json" \
+        --jobs "${TEST_ROOT}/jobs.json" --artifacts "${TEST_ROOT}/artifacts.json"
+}
+
+# Seeds attempt 1 and attempt 2 layouts of dynamic-rp, a bicep layout in the
+# same window, and a latest patch job whose upload step ran at 10:05.
+seed_layouts() {
+    : > "${TEST_ROOT}/jobs.json"
+    : > "${TEST_ROOT}/artifacts.json"
+    write_artifact 11 patched-image-layout-dynamic-rp-1 10:01
+    write_artifact 12 patched-image-layout-dynamic-rp-2 10:05
+    write_artifact 13 patched-image-layout-bicep-2 10:05
+    write_job "Patch bicep" success 10:05 10:05
+}
+
+test_publish_uses_only_the_latest_patch_upload() {
+    setup
+    local output
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    output="$(run_layout_artifact)" || fail_test "the latest successful upload must be found"
+    [[ "${output}" == "12" ]] || fail_test "unexpected layout: ${output}"
+
+    # A partial rerun copies a job it didn't redo with its original step times.
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:01 10:01
+    output="$(run_layout_artifact)" || fail_test "a copied patch job must still publish its upload"
+    [[ "${output}" == "11" ]] || fail_test "a copied job must use its own upload: ${output}"
+
+    local -a failing=(
+        "failure 10:05 10:05|a failed rescan after an earlier upload"
+        "cancelled 10:05 10:05|a cancelled rerun"
+        "running 10:05 10:05|a rerun still in progress"
+        "success 10:03 10:03|an upload step with no layout in its window"
+        "success 10:00 10:06|an upload step whose window holds two layouts"
+    )
+    local entry spec reason conclusion start end
+    for entry in "${failing[@]}"; do
+        IFS='|' read -r spec reason <<< "${entry}"
+        read -r conclusion start end <<< "${spec}"
+        seed_layouts
+        write_job "Patch dynamic-rp" "${conclusion}" "${start}" "${end}"
+        if run_layout_artifact > /dev/null 2>&1; then
+            fail_test "publish must refuse ${reason}"
+        fi
+    done
+
+    seed_layouts
+    if run_layout_artifact > /dev/null 2>&1; then
+        fail_test "publish must refuse a run with no patch job for the image"
+    fi
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    if run_layout_artifact > /dev/null 2>&1; then
+        fail_test "publish must refuse two latest patch jobs for the image"
+    fi
+    seed_layouts
+    : > "${TEST_ROOT}/artifacts.json"
+    write_artifact 12 patched-image-layout-dynamic-rp-2 10:05 true
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    if run_layout_artifact > /dev/null 2>&1; then
+        fail_test "publish must refuse an expired layout"
+    fi
+}
+
+# The publish job must download the artifact the patch job of the attempt it
+# found uploaded.
+test_workflow_layout_artifact_names_match() {
+    local workflow
+    local upload
+    local download
+    workflow="$(cd "${SCRIPT_DIR}/../workflows" && pwd)/patch-release-images.yaml"
+    upload="$(yq '.jobs."patch-image".steps[] | select(.name == "Upload patched layout") | .with.name' "${workflow}")"
+    download="$(yq '.jobs."publish-image".steps[] | select(.name == "Download patched layout") | .with."artifact-ids"' "${workflow}")"
+    # shellcheck disable=SC2016
+    [[ "${upload}" == 'patched-image-layout-${{ matrix.image }}-${{ github.run_attempt }}' ]] ||
+        fail_test "unexpected upload name: ${upload}"
+    # shellcheck disable=SC2016
+    [[ "${download}" == '${{ steps.layout.outputs.artifact-id }}' ]] ||
+        fail_test "unexpected download IDs: ${download}"
+    [[ "$(yq '.jobs."patch-image".steps[] | select(.name == "Upload patched layout") | has("name")' "${workflow}")" == "true" ]] ||
+        fail_test "the upload step must keep the name layout-artifact looks for"
+    [[ "$(yq '.jobs."publish-image".permissions.actions' "${workflow}")" == "read" ]] ||
+        fail_test "the publish job must be able to list this run's jobs"
+}
+
 test_images_requires_a_published_release() {
     setup
     local state

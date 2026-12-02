@@ -35,6 +35,8 @@
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --source-digest <sha256:...> --work-dir <dir>
 #       [--builder <name>] [--go-patching true|false]
+#   patch-release-images.sh layout-artifact --image <name> --jobs <file>
+#       --artifacts <file>
 #   patch-release-images.sh push --version <x.y.z> --image <name>
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
@@ -68,6 +70,8 @@ SUBJECTS_DIR=""
 OUTPUT=""
 DIGESTS_OUTPUT=""
 SOURCE_DIGEST=""
+JOBS_FILE=""
+ARTIFACTS_FILE=""
 
 fail() {
     echo "Error: $*" >&2
@@ -87,7 +91,7 @@ parse_args() {
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
                 --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
-                --digests-output | --source-digest)
+                --digests-output | --source-digest | --jobs | --artifacts)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
                     --images) IMAGES="$2" ;;
@@ -103,6 +107,8 @@ parse_args() {
                     --output) OUTPUT="$2" ;;
                     --digests-output) DIGESTS_OUTPUT="$2" ;;
                     --source-digest) SOURCE_DIGEST="$2" ;;
+                    --jobs) JOBS_FILE="$2" ;;
+                    --artifacts) ARTIFACTS_FILE="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -599,6 +605,41 @@ verify_layout() {
     printf '%s\n' "${digest}"
 }
 
+# Prints the ID of the layout artifact to publish. The jobs file holds the
+# latest attempt of every job in this run and the artifacts file every artifact
+# of the run, one JSON object per line. The image's patch job must have
+# succeeded in its latest attempt, and exactly one layout artifact must have
+# been created during that job's upload step. So a layout from an earlier
+# attempt is never published after a later attempt failed its scan. A job a
+# partial rerun didn't redo is copied into the new attempt with its original
+# step times, so its own upload still matches.
+layout_artifact() {
+    local job
+    local artifact
+
+    [[ -f "${JOBS_FILE}" ]] || fail "--jobs is required"
+    [[ -f "${ARTIFACTS_FILE}" ]] || fail "--artifacts is required"
+    job="$(jq -sc --arg name "Patch ${IMAGE}" '[.[] | select(.name == $name)]
+        | if length == 1 then .[0] else error("expected one job, found \(length)") end' \
+        "${JOBS_FILE}")" || fail "this run has no single latest patch job for ${IMAGE}"
+    jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
+        fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
+    artifact="$(jq -sr --argjson job "${job}" --arg prefix "patched-image-layout-${IMAGE}-" '
+        ([$job.steps[]? | select(.name == "Upload patched layout"
+            and .status == "completed" and .conclusion == "success")]
+            | if length == 1 then .[0] else error("no successful upload step") end) as $step
+        | [.[] | select((.name | startswith($prefix))
+            and ((.name | ltrimstr($prefix)) | test("^[1-9][0-9]*$"))
+            and (.expired | not)
+            and (.created_at | fromdateiso8601) >= ($step.started_at | fromdateiso8601)
+            and (.created_at | fromdateiso8601) <= ($step.completed_at | fromdateiso8601))]
+        | if length == 1 then .[0].id else error("expected one layout, found \(length)") end' \
+        "${ARTIFACTS_FILE}")" ||
+        fail "could not find the one layout the latest patch job for ${IMAGE} uploaded"
+    [[ "${artifact}" =~ ^[1-9][0-9]*$ ]] || fail "invalid layout artifact ID: ${artifact}"
+    printf '%s\n' "${artifact}"
+}
+
 # Prints the Helm chart values key that sets an image's tag, or nothing for an
 # image the chart does not deploy under a known key.
 chart_key() {
@@ -808,6 +849,11 @@ main() {
             validate_image_args
             patch_image
             ;;
+        layout-artifact)
+            [[ -n "${IMAGE}" ]] || fail "--image is required"
+            image_platforms "${IMAGE}" > /dev/null
+            layout_artifact
+            ;;
         push)
             validate_image_args
             push_image
@@ -818,7 +864,7 @@ main() {
             ;;
         *)
             usage
-            fail "mode must be images, patch, push, or subjects"
+            fail "mode must be images, patch, layout-artifact, push, or subjects"
             ;;
     esac
 }
