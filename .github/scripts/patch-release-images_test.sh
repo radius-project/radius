@@ -57,6 +57,11 @@ setup() {
     export GITHUB_STEP_SUMMARY="${TEST_ROOT}/summary.md"
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
+    # The release's image locks, as the release workflow publishes them.
+    export RELEASE_ASSETS="${TEST_ROOT}/assets"
+    mkdir -p "${RELEASE_ASSETS}"
+    write_lock production-image-digests.json dynamic-rp pre-upgrade ucpd
+    write_lock bicep-image-digests.json bicep
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
@@ -66,13 +71,13 @@ setup() {
   "repository": "radius-project/radius",
   "imageRegistry": "ghcr.io/radius-project",
   "images": [
-    {"name": "bicep", "radiusBuild": true,
+    {"name": "bicep", "radiusBuild": true, "category": "non-go",
      "requiredPlatforms": ["linux/amd64"]},
-    {"name": "pre-upgrade", "radiusBuild": true,
+    {"name": "pre-upgrade", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64"]},
-    {"name": "ucpd", "radiusBuild": true,
+    {"name": "ucpd", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64"]},
-    {"name": "dynamic-rp", "radiusBuild": true,
+    {"name": "dynamic-rp", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
     {"name": "dashboard", "radiusBuild": false,
      "requiredPlatforms": ["linux/amd64"]}
@@ -225,6 +230,13 @@ EOF
 #!/bin/bash
 set -euo pipefail
 echo "gh $*" >> "${CALLS}"
+# gh release download <tag> --repo <repo> --pattern <asset> --output <file>
+# serves the release's image locks from RELEASE_ASSETS.
+if [[ "$1 $2" == "release download" ]]; then
+  [[ -f "${RELEASE_ASSETS}/$7" ]] || { echo "no assets match the file pattern" >&2; exit 1; }
+  cp "${RELEASE_ASSETS}/$7" "$9"
+  exit 0
+fi
 case "${GH_RELEASE:-published}" in
   published) echo '{"tag_name":"v0.62.0","draft":false,"prerelease":false}' ;;
   prerelease) echo '{"tag_name":"v0.62.0","draft":false,"prerelease":true}' ;;
@@ -237,10 +249,26 @@ EOF
     export PATH="${TEST_ROOT}/bin:${PATH}"
 }
 
+# Writes a release image lock asset that records SOURCE_DIGEST for each image.
+write_lock() {
+    local asset="$1"
+    shift
+    printf '%s\n' "$@" | jq -R --arg digest "${SOURCE_DIGEST}" '{name: ., digest: $digest,
+        immutableReference: ("ghcr.io/radius-project/" + . + "@" + $digest)}' |
+        jq -s . > "${RELEASE_ASSETS}/${asset}"
+}
+
+# Applies a jq edit to the production image lock.
+edit_lock() {
+    local lock="${RELEASE_ASSETS}/production-image-digests.json"
+    jq "$1" "${lock}" > "${lock}.new"
+    mv "${lock}.new" "${lock}"
+}
+
 run_patch() {
     bash "${SCRIPT}" patch --version "${TEST_VERSION:-0.62.0}" --image dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
-        --builder radius-builder "$@"
+        --source-digest "${SOURCE_DIGEST}" --builder radius-builder "$@"
 }
 
 run_push() {
@@ -293,6 +321,64 @@ test_images_validates_radius_built_images() {
     if bash "${SCRIPT}" images --version 0.62.0 --images "dynamic-rp,," \
         --targets "${TEST_ROOT}/targets.json" 2> /dev/null; then
         fail_test "empty entries must be rejected"
+    fi
+}
+
+test_images_reads_the_digests_the_release_recorded() {
+    setup
+    local output
+    output="$(bash "${SCRIPT}" images --version 0.62.0 --images bicep,dynamic-rp,ucpd \
+        --targets "${TEST_ROOT}/targets.json" --digests-output "${TEST_ROOT}/digests.json")" ||
+        fail_test "recorded digests must be read"
+    [[ "${output}" == '["bicep","dynamic-rp","ucpd"]' ]] || fail_test "unexpected images: ${output}"
+    [[ "$(jq -c . "${TEST_ROOT}/digests.json")" == "{\"bicep\":\"${SOURCE_DIGEST}\",\"dynamic-rp\":\"${SOURCE_DIGEST}\",\"ucpd\":\"${SOURCE_DIGEST}\"}" ]] ||
+        fail_test "unexpected digests: $(cat "${TEST_ROOT}/digests.json")"
+    [[ "$(grep -c "gh release download v0.62.0 --repo radius-project/radius --pattern production-image-digests.json" "${CALLS}")" == "1" ]] ||
+        fail_test "each lock asset must be downloaded once"
+
+    # Each change is expanded after its own setup, so it edits that test root.
+    # shellcheck disable=SC2016
+    local -a cases=(
+        'missing|bicep|rm "${RELEASE_ASSETS}/bicep-image-digests.json"'
+        'no entry|dynamic-rp|write_lock production-image-digests.json ucpd'
+        'two entries|dynamic-rp|write_lock production-image-digests.json dynamic-rp dynamic-rp'
+        'bad digest|dynamic-rp|edit_lock '"'"'.[0].digest = "sha256:abc" | .[0].immutableReference = "ghcr.io/radius-project/dynamic-rp@sha256:abc"'"'"
+        'other repository|dynamic-rp|edit_lock '"'"'.[0].immutableReference |= sub("radius-project"; "evil")'"'"
+    )
+    local entry name image change
+    for entry in "${cases[@]}"; do
+        IFS='|' read -r name image change <<< "${entry}"
+        setup
+        eval "${change}"
+        if bash "${SCRIPT}" images --version 0.62.0 --images "${image}" \
+            --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+            fail_test "a lock with ${name} must fail selection"
+        fi
+    done
+}
+
+test_patch_requires_the_recorded_source_digest() {
+    setup
+    local output
+    if output="$(bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+        --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
+        --source-digest "sha256:$(printf 'b%.0s' {1..64})" 2>&1)"; then
+        fail_test "a retagged release image must fail the run"
+    fi
+    grep -q "may have been retagged" <<< "${output}" || fail_test "a retag must be named: ${output}"
+    if grep -q "^trivy\|^copa" "${CALLS}"; then
+        fail_test "no scan or patch may run on a retagged image"
+    fi
+
+    setup
+    if output="$(bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+        --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" 2>&1)"; then
+        fail_test "patch mode must require the recorded source digest"
+    fi
+    grep -q -- "--source-digest must be" <<< "${output}" ||
+        fail_test "a missing source digest must be named: ${output}"
+    if grep -q "^oras" "${CALLS}"; then
+        fail_test "no registry call may run without a source digest"
     fi
 }
 
@@ -851,6 +937,7 @@ self_test_errexit() {
 }
 
 main() {
+    if [[ -n "${ONLY:-}" ]]; then run_test "${ONLY}"; return; fi
     local test_name
     local status
 

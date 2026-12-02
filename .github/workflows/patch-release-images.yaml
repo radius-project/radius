@@ -58,6 +58,7 @@ jobs:
       contents: read # Required for actions/checkout
     outputs:
       images: ${{ steps.images.outputs.images }}
+      digests: ${{ steps.images.outputs.digests }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,8 +75,10 @@ jobs:
           images="$(bash ./.github/scripts/patch-release-images.sh images \
             --version "${VERSION}" \
             --images "${IMAGES}" \
-            --targets .github/release-parity/targets.json)"
+            --targets .github/release-parity/targets.json \
+            --digests-output "${RUNNER_TEMP}/digests.json")"
           echo "images=${images}" >> "${GITHUB_OUTPUT}"
+          echo "digests=$(jq -c . "${RUNNER_TEMP}/digests.json")" >> "${GITHUB_OUTPUT}"
 
   patch-image:
     name: Patch ${{ matrix.image }}
@@ -112,11 +115,14 @@ jobs:
           IMAGE: ${{ matrix.image }}
           GO_PATCHING: ${{ inputs.go-patching }}
           BUILDER: ${{ steps.buildx.outputs.name }}
+          # Recorded by the release, read by the select job, which runs no patch tools.
+          SOURCE_DIGEST: ${{ fromJSON(needs.select-images.outputs.digests)[matrix.image] }}
         run: |
           bash ./.github/scripts/patch-release-images.sh patch \
             --version "${VERSION}" \
             --image "${IMAGE}" \
             --targets .github/release-parity/targets.json \
+            --source-digest "${SOURCE_DIGEST}" \
             --work-dir "${RUNNER_TEMP}/patch" \
             --builder "${BUILDER}" \
             --go-patching "${GO_PATCHING}"

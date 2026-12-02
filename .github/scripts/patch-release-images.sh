@@ -31,10 +31,10 @@
 #
 # Usage:
 #   patch-release-images.sh images --version <x.y.z> [--images <a,b>]
-#       --targets <file>
+#       --targets <file> [--digests-output <file>]
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
-#       --targets <file> --work-dir <dir> [--builder <name>]
-#       [--go-patching true|false]
+#       --targets <file> --source-digest <sha256:...> --work-dir <dir>
+#       [--builder <name>] [--go-patching true|false]
 #   patch-release-images.sh push --version <x.y.z> --image <name>
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
@@ -66,6 +66,8 @@ SUBJECTS_OUTPUT=""
 LAYOUT=""
 SUBJECTS_DIR=""
 OUTPUT=""
+DIGESTS_OUTPUT=""
+SOURCE_DIGEST=""
 
 fail() {
     echo "Error: $*" >&2
@@ -84,7 +86,8 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
-                --go-patching | --subjects-output | --layout | --subjects-dir | --output)
+                --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
+                --digests-output | --source-digest)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
                     --images) IMAGES="$2" ;;
@@ -98,6 +101,8 @@ parse_args() {
                     --layout) LAYOUT="$2" ;;
                     --subjects-dir) SUBJECTS_DIR="$2" ;;
                     --output) OUTPUT="$2" ;;
+                    --digests-output) DIGESTS_OUTPUT="$2" ;;
+                    --source-digest) SOURCE_DIGEST="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -159,6 +164,51 @@ check_published_release() {
         fail "${tag} is not a published GitHub Release of ${repository}, or the lookup failed"
     jq -e '.draft == false' <<< "${release}" > /dev/null ||
         fail "${tag} is still a draft release; only published releases can be patched"
+}
+
+# Prints a JSON object mapping each selected image to the digest the release
+# recorded for it, read from the same image locks the release workflow
+# attests: production-image-digests.json, or <image>-image-digests.json for
+# other Radius-built images. A missing asset or entry fails the run, so an
+# image is only patched from bytes the release itself published.
+recorded_digests() {
+    local selected="$1"
+    local repository
+    local registry
+    local name
+    local asset
+    local lock
+    local digest
+    local digests='{}'
+    local locks_dir
+
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    registry="$(jq -er '.imageRegistry' "${TARGETS_FILE}")" ||
+        fail "targets file has no imageRegistry"
+    locks_dir="$(mktemp -d)"
+    for name in $(jq -r '.[]' <<< "${selected}"); do
+        asset="$(jq -er --arg name "${name}" '.images[] | select(.name == $name)
+            | if .category == "production" then "production" else .name end' \
+            "${TARGETS_FILE}")-image-digests.json" ||
+            fail "could not find the image lock for ${name}"
+        lock="${locks_dir}/${asset}"
+        if [[ ! -f "${lock}" ]]; then
+            gh release download "v${VERSION}" --repo "${repository}" \
+                --pattern "${asset}" --output "${lock}" > /dev/null ||
+                fail "release v${VERSION} has no ${asset}, so its image digests can't be checked"
+        fi
+        digest="$(jq -er --arg name "${name}" --arg repository "${registry}/${name}" '
+            [.[] | select(.name == $name)]
+            | if length == 1 and (.[0].digest | test("^sha256:[0-9a-f]{64}$"))
+                and .[0].immutableReference == ($repository + "@" + .[0].digest)
+              then .[0].digest else error("bad entry") end' "${lock}")" ||
+            fail "${asset} of v${VERSION} has no valid digest for ${name}"
+        digests="$(jq -c --arg name "${name}" --arg digest "${digest}" '. + {($name): $digest}' \
+            <<< "${digests}")"
+    done
+    rm -rf "${locks_dir}"
+    printf '%s\n' "${digests}"
 }
 
 validate_image_args() {
@@ -430,8 +480,12 @@ patch_image() {
     repository="$(image_repository)"
     mkdir -p "${reports}"
 
+    [[ "${SOURCE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+        fail "--source-digest must be the digest the release recorded for ${IMAGE}"
     source_digest="$(oras resolve "${repository}:${VERSION}")" ||
         fail "release image ${repository}:${VERSION} was not found"
+    [[ "${source_digest}" == "${SOURCE_DIGEST}" ]] ||
+        fail "${repository}:${VERSION} now resolves to ${source_digest}, but release v${VERSION} recorded ${SOURCE_DIGEST}; it may have been retagged"
     source_ref="${repository}:${VERSION}@${source_digest}"
     media_type="$(oras manifest fetch --descriptor "${source_ref}" | jq -r '.mediaType')"
     case "${media_type}" in
@@ -709,13 +763,21 @@ write_subjects() {
 }
 
 main() {
+    local selected
+    local digests
+
     parse_args "$@"
     command -v jq > /dev/null || fail "required command not found: jq"
     case "${MODE}" in
         images)
             validate_version
             check_published_release
-            list_images
+            selected="$(list_images)"
+            digests="$(recorded_digests "${selected}")"
+            if [[ -n "${DIGESTS_OUTPUT}" ]]; then
+                printf '%s\n' "${digests}" > "${DIGESTS_OUTPUT}"
+            fi
+            printf '%s\n' "${selected}"
             ;;
         patch)
             validate_image_args
