@@ -118,6 +118,14 @@ test_shared_controller_contract() {
         assert_not_contains "${workflow}" "RADIUS_PUBLISHER_BOT_" \
             "current release controller must not pass or require publisher credentials"
     done
+    # The controller verifies the Deployment Engine image published by its own
+    # tag build; it never dispatches a second publisher or copies from ACR.
+    local publisher
+    for publisher in publish-deployment-engine.yml monitor-remote-workflow.mjs \
+        radiusdeploymentengine.azurecr.io; do
+        assert_not_contains "${CONTROLLER}" "${publisher}" \
+            "release controller must not use the retired Deployment Engine publisher (${publisher})"
+    done
     assert_yq "${APPROVE}" \
         '.jobs.dispatch.uses ==
         "./.github/workflows/__dispatch-release-controller.yaml"' \

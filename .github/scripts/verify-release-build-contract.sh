@@ -32,6 +32,7 @@ BICEP_DUAL_PIPELINE=false
 GHCR_ONLY=false
 REQUIRE_CURRENT_BICEP=false
 REQUIRE_CURRENT_ENGINE=false
+REQUIRE_CURRENT_COORDINATION=false
 
 fail() {
     echo "Error: $*" >&2
@@ -481,7 +482,7 @@ verify_historical_bicep_resume_gate() {
 main() {
     local job name
 
-    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine]"
+    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine] [--require-current-coordination]"
     local revision="$1"
     shift
     EXPECTED_TARGETS=""
@@ -490,6 +491,7 @@ main() {
             --require-sibling-releases) REQUIRE_SIBLING_RELEASES=true; shift ;;
             --require-current-bicep) REQUIRE_CURRENT_BICEP=true; shift ;;
             --require-current-engine) REQUIRE_CURRENT_ENGINE=true; shift ;;
+            --require-current-coordination) REQUIRE_CURRENT_COORDINATION=true; shift ;;
             --expected-targets)
                 [[ $# -ge 2 && -f "$2" ]] || fail "expected targets JSON is required"
                 EXPECTED_TARGETS="$2"; shift 2 ;;
@@ -555,6 +557,13 @@ main() {
             reject "also runs .github/workflows/${name} on tag pushes"
         fi
     done < <(git ls-tree --name-only "${COMMIT}:.github/workflows")
+
+    # docs and samples publish validated snapshots and no longer have upmerge
+    # workflows. Published releases may still resume with their tagged scripts.
+    if [[ "${REQUIRE_CURRENT_COORDINATION}" == true ]] &&
+        git grep -q -F 'upmerge.yaml' "${COMMIT}" -- .github/scripts/coordinate-release.mjs; then
+        reject "still coordinates retired docs and samples upmerges"
+    fi
 
     if [[ "${REQUIRE_BICEP_RECIPES:-false}" == true ]]; then
         yq_true "${BUILD_WORKFLOW}" '

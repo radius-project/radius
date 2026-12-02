@@ -9,59 +9,60 @@ const versionPattern = /^v\d+\.\d+\.\d+(?:-rc\.[1-9]\d*)?$/;
 const receiptEnvironment = "release-coordination";
 const receiptTask = (version, task) =>
   `release-coordination:${version}:${task.id}`;
-// The docs and samples upmerge workflows open a pull request into edge in a
-// step with this name; its conclusion tells whether a pull request exists.
-const pullRequestStep = "Create pull request";
-const upmergeBase = "edge";
-const upmergeBranchPrefix = "upmerge/";
-const pullRequestSlack = 5000;
+const commitPattern = /^[a-f0-9]{40}$/;
+// docs and samples develop on edge, which stays their default branch. Releases
+// never merge a stable branch back into it.
+const developmentBranch = "edge";
+// These runs test exactly the commit they ran on, and a rerun would keep that
+// commit, so a failure is replaced by a fresh run on the current branch.
+const validationTasks = new Set(["docs-validation", "sample-tests"]);
+const commitFields = { docs: "docsCommit", samples: "samplesCommit" };
 
-export function coordinationTasks(releaseType, version) {
+const channelBranch = (version) =>
+  `v${version.slice(1).split(".").slice(0, 2).join(".")}`;
+
+// An RC records the docs and samples commits it validated. Its final publishes
+// those snapshots with release configuration; patches test the stable branch.
+export function coordinationTasks(releaseType, version, snapshots = {}) {
   const inputs = { version: version.replace(/^v/, "") };
-  const tasks =
-    releaseType === "rc" ?
-      [
-        {
-          id: "docs-upmerge",
-          repo: "docs",
-          workflow: "upmerge.yaml",
-          inputs: {}
-        },
-        {
-          id: "samples-upmerge",
-          repo: "samples",
-          workflow: "upmerge.yaml",
-          inputs: {}
-        }
-      ]
-    : releaseType === "final" ?
-      [
-        {
-          id: "docs-release",
-          repo: "docs",
-          workflow: "release.yaml",
-          ref: "edge",
-          inputs
-        },
-        {
-          id: "samples-release",
-          repo: "samples",
-          workflow: "release.yaml",
-          ref: "edge",
-          inputs
-        }
-      ]
-    : [];
-  return [
-    ...tasks,
-    {
-      id: "sample-tests",
-      repo: "samples",
-      workflow: "test.yaml",
-      ref: "edge",
-      inputs
+  const tests = (ref) => ({
+    id: "sample-tests",
+    repo: "samples",
+    workflow: "test.yaml",
+    ref,
+    inputs
+  });
+  if (releaseType === "rc") {
+    return [
+      {
+        id: "docs-validation",
+        repo: "docs",
+        workflow: "validate-release.yaml",
+        ref: developmentBranch,
+        inputs
+      },
+      tests(developmentBranch)
+    ];
+  }
+  if (releaseType === "final") {
+    for (const repo of ["docs", "samples"]) {
+      if (!commitPattern.test(snapshots[repo] ?? ""))
+        throw new Error(
+          `A final publishes the ${repo} commit validated by its last RC`
+        );
     }
-  ];
+    return [
+      ...["docs", "samples"].map((repo) => ({
+        id: `${repo}-release`,
+        repo,
+        workflow: "release.yaml",
+        ref: developmentBranch,
+        inputs: { ...inputs, commit: snapshots[repo] }
+      })),
+      tests(channelBranch(version))
+    ];
+  }
+  return releaseType === "patch" ? [tests(channelBranch(version))] : [];
 }
 
 export async function tagCommit(github, context, version) {
@@ -96,98 +97,12 @@ async function deploymentFor(github, context, version, sourceSha, task) {
   return deployments[0];
 }
 
-function pullRequestUrl(context, task, number) {
-  return `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}/pull/${number}`;
+function repositoryUrl(context, task) {
+  return `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}`;
 }
 
-// Binds the pull request that a successful upmerge run opened. The workflow
-// exposes no identifier for it, so the pull request is the single upmerge
-// pull request into edge created while the run's pull-request step ran; the
-// binding is stored on the receipt and never searched for again. Returns null
-// when the run had nothing to merge and skipped the step.
-async function createdPullRequest(call, context, task, run) {
-  const { data: jobs } = await call(
-    "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs",
-    { run_id: run.id, filter: "latest", per_page: 100 }
-  );
-  const step = jobs.jobs
-    .flatMap((job) => job.steps ?? [])
-    .find((entry) => entry.name === pullRequestStep);
-  if (!step) {
-    throw new Error(
-      `${run.html_url} has no '${pullRequestStep}' step; bind its pull request as the receipt's environment URL before resuming`
-    );
-  }
-  if (step.conclusion === "skipped") return null;
-  if (step.conclusion !== "success") {
-    throw new Error(
-      `${run.html_url} did not create its pull request; reconcile the receipt before resuming`
-    );
-  }
-  const earliest = Date.parse(step.started_at) - pullRequestSlack;
-  const latest = Date.parse(step.completed_at) + pullRequestSlack;
-  const { data: pulls } = await call("GET /repos/{owner}/{repo}/pulls", {
-    base: upmergeBase,
-    state: "all",
-    sort: "created",
-    direction: "desc",
-    per_page: 100
-  });
-  const candidates = pulls.filter(
-    (pull) =>
-      pull.head.ref.startsWith(upmergeBranchPrefix) &&
-      Date.parse(pull.created_at) >= earliest &&
-      Date.parse(pull.created_at) <= latest
-  );
-  if (candidates.length !== 1) {
-    throw new Error(
-      `${candidates.length} upmerge pull requests match ${run.html_url}; bind the right one as the receipt's environment URL before resuming`
-    );
-  }
-  return candidates[0].html_url;
-}
-
-// An upmerge is complete when the pull request its run opened has merged.
-// docs and samples squash-merge, so the source commits never become
-// reachable from edge and cannot serve as the completion signal.
-async function verifyUpmerge({ call, context, task, run, status, record }) {
-  const prefix = pullRequestUrl(context, task, "");
-  let url = status?.environment_url;
-  if (!url?.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) {
-    url = await createdPullRequest(call, context, task, run);
-    if (!url) return null;
-  }
-  const number = Number(url.slice(prefix.length));
-  const { data: pull } = await call(
-    "GET /repos/{owner}/{repo}/pulls/{pull_number}",
-    { pull_number: number }
-  );
-  if (
-    pull.base.ref !== upmergeBase ||
-    !pull.head.ref.startsWith(upmergeBranchPrefix)
-  ) {
-    throw new Error(
-      `${url} is not an upmerge pull request into ${upmergeBase}`
-    );
-  }
-  if (pull.merged) return url;
-  if (pull.state === "closed") {
-    await record(
-      "failure",
-      run.html_url,
-      `Pull request #${number} closed without merging`,
-      url
-    );
-    return false;
-  }
-  await record(
-    "in_progress",
-    run.html_url,
-    `Waiting for pull request #${number} to merge`,
-    url
-  );
-  throw new Error(`Merge the ${task.repo} upmerge PR ${url}, then resume`);
-}
+const commitUrl = (context, task, sha) =>
+  `${repositoryUrl(context, task)}/commit/${sha}`;
 
 async function latestStatus(github, context, deployment) {
   const statuses = await github.paginate(
@@ -214,8 +129,23 @@ async function publishedRelease(github, context, version) {
   return matches[0];
 }
 
-export async function checkReleaseCandidate({ github, context, plan }) {
-  if (plan.releaseType !== "final") return;
+// The approved final plan pins the docs and samples commits its last RC
+// validated, so a later change to those receipts cannot change what ships.
+const snapshotFields = {
+  docs: "docsSourceCommit",
+  samples: "samplesSourceCommit"
+};
+
+// Returns the docs and samples commits the final's last RC validated. Each
+// successful validation receipt records its commit as the environment URL.
+// With requirePins, the final plan must pin exactly those commits.
+export async function checkReleaseCandidate({
+  github,
+  context,
+  plan,
+  requirePins = false
+}) {
+  if (plan.releaseType !== "final") return {};
   const version = plan.previousVersion;
   if (
     !/^v\d+\.\d+\.0-rc\.[1-9]\d*$/.test(version) ||
@@ -225,6 +155,7 @@ export async function checkReleaseCandidate({ github, context, plan }) {
   }
   await publishedRelease(github, context, version);
   const sourceSha = await tagCommit(github, context, version);
+  const snapshots = {};
   for (const task of coordinationTasks("rc", version)) {
     const deployment = await deploymentFor(
       github,
@@ -245,7 +176,37 @@ export async function checkReleaseCandidate({ github, context, plan }) {
         `${version}: ${task.id} is not verified; resume that RC before preparing the final release`
       );
     }
+    const commit = recordedCommit(context, task, status);
+    if (!commit) {
+      throw new Error(
+        `${version}: ${task.id} recorded no validated ${task.repo} commit; cut another RC`
+      );
+    }
+    snapshots[task.repo] = commit;
   }
+  for (const [repo, field] of Object.entries(snapshotFields)) {
+    if (!requirePins && !Object.hasOwn(plan, field)) continue;
+    if (!commitPattern.test(plan[field] ?? "")) {
+      throw new Error(
+        `The final plan has no valid ${field}; rerun Prepare Release`
+      );
+    }
+    if (plan[field] !== snapshots[repo]) {
+      throw new Error(
+        `The final plan pins ${repo} ${plan[field]}, but ${version} validated ${snapshots[repo]}; cut another RC and prepare the final again`
+      );
+    }
+  }
+  return snapshots;
+}
+
+function recordedCommit(context, task, status) {
+  const prefix = commitUrl(context, task, "");
+  const commit =
+    status?.environment_url?.startsWith(prefix) ?
+      status.environment_url.slice(prefix.length)
+    : "";
+  return commitPattern.test(commit) ? commit : undefined;
 }
 
 export async function coordinateTask({
@@ -279,8 +240,6 @@ export async function coordinateTask({
     task
   );
   if (!deployment) {
-    const ref =
-      task.ref || (await call("GET /repos/{owner}/{repo}")).data.default_branch;
     const request = {
       ...context.repo,
       ref: sourceSha,
@@ -290,7 +249,7 @@ export async function coordinateTask({
       required_contexts: [],
       production_environment: false,
       transient_environment: false,
-      payload: { version, sourceSha, task, ref },
+      payload: { version, sourceSha, task, ref: task.ref },
       request: { retries: 0 }
     };
     try {
@@ -310,7 +269,7 @@ export async function coordinateTask({
   if (
     deployment.sha !== sourceSha ||
     deployment.payload?.version !== version ||
-    (task.id === "bicep-recipes" && deployment.payload?.ref !== task.ref) ||
+    deployment.payload?.ref !== task.ref ||
     !isDeepStrictEqual(deployment.payload?.task, task)
   ) {
     throw new Error(
@@ -323,6 +282,27 @@ export async function coordinateTask({
     latest?.description?.startsWith("Dispatch rejected with HTTP ") ?
       undefined
     : latest;
+  const runPrefix = `${repositoryUrl(context, task)}/actions/runs/`;
+  // A successful validation is final. Rerunning its remote run later cannot
+  // change, or invalidate, the commit that the release validated.
+  const validated =
+    validationTasks.has(task.id) &&
+    status?.state === "success" &&
+    recordedCommit(context, task, status);
+  if (
+    validated &&
+    status.log_url?.startsWith(runPrefix) &&
+    /^\d+$/.test(status.log_url.slice(runPrefix.length))
+  ) {
+    return {
+      name: task.id,
+      state: "success",
+      runId: Number(status.log_url.slice(runPrefix.length)),
+      url: status.log_url,
+      [commitFields[task.repo]]: validated,
+      deploymentId: deployment.id
+    };
+  }
   const record = async (state, logUrl, description, environmentUrl) =>
     github.rest.repos.createDeploymentStatus({
       ...context.repo,
@@ -373,23 +353,22 @@ export async function coordinateTask({
       );
     await record(
       "in_progress",
-      `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}/actions/runs/${runID}`,
+      `${runPrefix}${runID}`,
       "Monitoring exact dispatched run"
     );
     return runID;
   };
   let runID;
   if (status) {
-    const prefix = `${context.serverUrl ?? "https://github.com"}/${context.repo.owner}/${task.repo}/actions/runs/`;
     if (
-      !status.log_url?.startsWith(prefix) ||
-      !/^\d+$/.test(status.log_url.slice(prefix.length))
+      !status.log_url?.startsWith(runPrefix) ||
+      !/^\d+$/.test(status.log_url.slice(runPrefix.length))
     ) {
       throw new Error(
         `Dispatch outcome unknown for deployment ${deployment.id}; bind its exact remote run URL before resuming. No duplicate was dispatched.`
       );
     }
-    runID = Number(status.log_url.slice(prefix.length));
+    runID = Number(status.log_url.slice(runPrefix.length));
   } else {
     runID = await dispatchRun();
   }
@@ -407,8 +386,8 @@ export async function coordinateTask({
         `Run ${runID} does not match the recorded workflow and ref`
       );
     }
-    if (task.id === "sample-tests" && !/^[a-f0-9]{40}$/.test(data.head_sha))
-      throw new Error(`Sample-test run ${runID} has no valid source commit`);
+    if (validationTasks.has(task.id) && !commitPattern.test(data.head_sha))
+      throw new Error(`Run ${runID} has no valid ${task.repo} commit`);
     if (task.runName && data.display_title !== task.runName)
       throw new Error(`Run ${runID} does not match '${task.runName}'`);
     return data;
@@ -419,41 +398,26 @@ export async function coordinateTask({
       Number(status.description.slice(20)) + 1
     : 0;
   if (
-    task.id === "sample-tests" &&
+    validationTasks.has(task.id) &&
     status &&
     status.state !== "success" &&
     run.status === "completed" &&
     run.conclusion !== "success" &&
     (!requiredAttempt || run.run_attempt >= requiredAttempt)
   ) {
-    // Reruns retain old workflow code; dispatch once per resume to refresh edge.
+    // Reruns retain old workflow code and content; dispatch once per resume
+    // so the replacement validates the branch's current commit.
     runID = await dispatchRun();
     status = undefined;
     requiredAttempt = 0;
     run = await getRun();
   }
-  let pullRequest;
-  if (
-    task.workflow === "upmerge.yaml" &&
-    run.status === "completed" &&
-    run.conclusion === "success" &&
-    !requiredAttempt
-  ) {
-    pullRequest = await verifyUpmerge({
-      call,
-      context,
-      task,
-      run,
-      status,
-      record
-    });
-  }
-  const replaceClosedUpmerge = pullRequest === false;
   if (
     run.status === "completed" &&
     !requiredAttempt &&
-    (replaceClosedUpmerge ||
-      (status && status.state !== "success" && run.conclusion !== "success"))
+    status &&
+    status.state !== "success" &&
+    run.conclusion !== "success"
   ) {
     requiredAttempt = run.run_attempt + 1;
     await record(
@@ -463,9 +427,7 @@ export async function coordinateTask({
     );
     try {
       await call(
-        replaceClosedUpmerge ?
-          "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun"
-        : "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+        "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
         { run_id: runID }
       );
     } catch (error) {
@@ -475,8 +437,7 @@ export async function coordinateTask({
         await record(
           "failure",
           run.html_url,
-          `Rerun rejected with HTTP ${httpStatus}; resume to retry`,
-          status?.environment_url
+          `Rerun rejected with HTTP ${httpStatus}; resume to retry`
         );
       }
       throw error;
@@ -498,50 +459,53 @@ export async function coordinateTask({
     );
     throw new Error(
       `${task.id} failed: ${run.html_url}` +
-        (task.id === "sample-tests" ? ` (samples commit ${run.head_sha})` : "")
+        (validationTasks.has(task.id) ?
+          ` (${task.repo} commit ${run.head_sha})`
+        : "")
     );
   }
-  if (
-    task.workflow === "upmerge.yaml" &&
-    (pullRequest === undefined || requiredAttempt)
-  ) {
-    pullRequest = await verifyUpmerge({
-      call,
-      context,
-      task,
-      run,
-      // A new attempt creates its own PR; never reuse the old attempt's binding.
-      status: requiredAttempt ? undefined : status,
-      record
-    });
-  }
-  if (pullRequest === false) {
-    throw new Error(
-      `${task.repo} replacement upmerge PR closed without merging; resume to create another pull request`
-    );
-  }
-  if (task.workflow === "release.yaml") {
-    const channel = `v${version.slice(1).split(".").slice(0, 2).join(".")}`;
+  let commit;
+  let environmentUrl;
+  if (validationTasks.has(task.id)) {
+    commit = run.head_sha;
+    environmentUrl = commitUrl(context, task, commit);
+  } else if (task.workflow === "release.yaml") {
+    const channel = channelBranch(version);
+    commit = task.inputs.commit;
     const { data } = await call("GET /repos/{owner}/{repo}");
-    if (data.default_branch !== channel)
-      throw new Error(`${task.repo} did not publish channel ${channel}`);
-    await call("GET /repos/{owner}/{repo}/git/ref/{ref}", {
-      ref: `heads/${channel}`
-    });
+    if (data.default_branch !== developmentBranch) {
+      throw new Error(
+        `${task.repo} default branch is ${data.default_branch}, not ${developmentBranch}`
+      );
+    }
+    // vX.Y must branch from the validated snapshot, not merely contain it:
+    // a channel cut from a newer edge commit also descends from the snapshot.
+    const { data: comparison } = await call(
+      "GET /repos/{owner}/{repo}/compare/{basehead}",
+      { basehead: `${developmentBranch}...${channel}` }
+    );
+    if (
+      comparison.merge_base_commit?.sha !== commit ||
+      !["ahead", "diverged"].includes(comparison.status)
+    ) {
+      throw new Error(
+        `${task.repo} ${channel} is not published from validated commit ${commit}`
+      );
+    }
+    environmentUrl = `${repositoryUrl(context, task)}/tree/${channel}`;
   }
   await record(
     "success",
     run.html_url,
     "Workflow and required destination verified",
-    pullRequest
+    environmentUrl
   );
   return {
     name: task.id,
     state: "success",
     runId: runID,
     url: run.html_url,
-    ...(task.id === "sample-tests" ? { samplesCommit: run.head_sha } : {}),
-    ...(pullRequest ? { pullRequest } : {}),
+    ...(commit ? { [commitFields[task.repo]]: commit } : {}),
     deploymentId: deployment.id
   };
 }
@@ -563,8 +527,14 @@ export default async function coordinateRelease({
     !["rc", "final", "patch"].includes(plan.releaseType)
   )
     throw new Error("Invalid release coordination plan");
+  if (core.getInput("MODE") === "read-rc") {
+    const snapshots = await checkReleaseCandidate({ github, context, plan });
+    core.setOutput("docs-commit", snapshots.docs ?? "");
+    core.setOutput("samples-commit", snapshots.samples ?? "");
+    return;
+  }
   if (core.getInput("MODE") === "check-rc") {
-    await checkReleaseCandidate({ github, context, plan });
+    await checkReleaseCandidate({ github, context, plan, requirePins: true });
     return;
   }
   const sourceSha = core.getInput("SOURCE_SHA", { required: true });
@@ -573,7 +543,11 @@ export default async function coordinateRelease({
   const release = await publishedRelease(github, context, plan.version);
   if ((await tagCommit(github, context, plan.version)) !== sourceSha)
     throw new Error("Release tag/source conflict");
-  const tasks = coordinationTasks(plan.releaseType, plan.version);
+  const tasks = coordinationTasks(
+    plan.releaseType,
+    plan.version,
+    await checkReleaseCandidate({ github, context, plan, requirePins: true })
+  );
   // Only new final plans opt in. Never infer a source for an older release.
   if (Object.hasOwn(plan, "recipeSourceCommit")) {
     if (
@@ -610,12 +584,13 @@ export default async function coordinateRelease({
   for (const task of tasks) {
     try {
       if (
-        plan.releaseType === "rc" &&
+        plan.releaseType === "final" &&
         task.id === "sample-tests" &&
-        results.some((result) => result.state !== "success")
+        results.find((result) => result.name === "samples-release")?.state !==
+          "success"
       ) {
         throw new Error(
-          "Sample tests wait for both upmerges to merge; resume the same RC afterward"
+          "Final sample tests wait for the samples release; resume the same final afterward"
         );
       }
       if (now() >= deadline)
