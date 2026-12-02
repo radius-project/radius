@@ -57,6 +57,7 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	oras "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote/errcode"
+	"oras.land/oras-go/v2/registry/remote/retry"
 )
 
 func Test_isTransientHelmChartError(t *testing.T) {
@@ -363,7 +364,7 @@ type fakeChartRegistry struct {
 // longer than the longest timeout that the tests try.
 const stalledResponseFallback = 30 * time.Second
 
-// newFakeChartRegistry returns a fake registry for the repository on the host. Install it with setDefaultTransport,
+// newFakeChartRegistry returns a fake registry for the repository on the host. Install it with setChartPullTransport,
 // so that OCI pulls reach it in-process without a network or TLS, or serve it with serveChartRegistry.
 func newFakeChartRegistry(t *testing.T, host, repository string) *fakeChartRegistry {
 	t.Helper()
@@ -403,18 +404,18 @@ func serveChartRegistry(t *testing.T, http2 bool, stallChart func() bool) string
 	// Closing the server waits for the stalled responses, so they end first.
 	t.Cleanup(func() { close(chartRegistry.stopStalls) })
 
-	// The registry client of each attempt copies http.DefaultTransport, which then trusts the server's certificate.
-	setDefaultTransport(t, server.Client().Transport)
+	// The server's client transport trusts the server's certificate.
+	setChartPullTransport(t, server.Client().Transport)
 	return host
 }
 
-// setDefaultTransport makes http.DefaultTransport, which Helm's registry client uses, send requests to rt for
-// the rest of the test.
-func setDefaultTransport(t *testing.T, rt http.RoundTripper) {
+// setChartPullTransport makes the registry clients of chart pulls send requests to rt for the rest of the test. Like
+// Helm's default registry transport, it retries some failed requests.
+func setChartPullTransport(t *testing.T, rt http.RoundTripper) {
 	t.Helper()
-	original := http.DefaultTransport
-	http.DefaultTransport = rt
-	t.Cleanup(func() { http.DefaultTransport = original })
+	original := newChartPullTransport
+	newChartPullTransport = func() http.RoundTripper { return retry.NewTransport(rt) }
+	t.Cleanup(func() { newChartPullTransport = original })
 }
 
 // registryCredentials returns a user Helm registry configuration with credentials for the registry on the host.
@@ -505,7 +506,7 @@ func Test_HelmChartFromContainerRegistry_OCICredentials(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(fakeChartRegistryHost, tt.password))
 			chartRegistry := newFakeChartRegistry(t, fakeChartRegistryHost, fakeChartRegistryRepository)
-			setDefaultTransport(t, chartRegistry)
+			setChartPullTransport(t, chartRegistry)
 
 			got, err := NewHelmAction(NewHelmClient()).HelmChartFromContainerRegistry(t.Context(), "0.1.0", &helm.Configuration{}, "oci://"+fakeChartRegistryHost+"/charts", "radius")
 			if tt.wantErr {
@@ -560,7 +561,7 @@ func Test_HelmChartFromContainerRegistry_OCIVersions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(tt.host, fakeChartRegistryPassword))
 			chartRegistry := newFakeChartRegistry(t, tt.host, tt.repository)
-			setDefaultTransport(t, chartRegistry)
+			setChartPullTransport(t, chartRegistry)
 
 			version, err := tt.pull(t.Context(), NewHelmClient())
 			require.NoError(t, err)
@@ -1019,7 +1020,7 @@ func Test_HelmChartFromContainerRegistry_OCITimeout(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(tt.host, fakeChartRegistryPassword))
-			setDefaultTransport(t, &slowTransport{next: newFakeChartRegistry(t, tt.host, tt.repository), delay: tt.delay})
+			setChartPullTransport(t, &slowTransport{next: newFakeChartRegistry(t, tt.host, tt.repository), delay: tt.delay})
 			logged := recordChartPullLog(t)
 
 			// Fake time lets the test use the production timeouts and retry window.

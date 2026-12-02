@@ -33,6 +33,7 @@ import (
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"amplify":                  "amplify",
 	"appsync":                  "appsync",
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
@@ -50,8 +51,10 @@ var iamPrefixes = map[string]string{
 	"kinesisanalyticsv2":       "kinesisanalytics",
 	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
+	"lambdamicrovms":           "lambda",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
+	"opensearch":               "es",
 	"quicksight":               "quicksight",
 	"rds":                      "rds",
 	"s3":                       "s3",
@@ -59,6 +62,8 @@ var iamPrefixes = map[string]string{
 	"s3tables":                 "s3tables",
 	"sagemaker":                "sagemaker",
 	"servicecatalog":           "servicecatalog",
+	"ses":                      "ses",
+	"sesv2":                    "ses",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
 }
@@ -211,6 +216,15 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
 	implied["read"] = append(implied["read"], "glue:GetTable")
 	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
+	// endpoint it manages in the caller's VPC.
+	opensearchEC2 := []string{
+		"ec2:CreateVpcEndpoint", "ec2:DescribeVpcEndpoints", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints", "ec2:CreateTags",
+		"ec2:DescribeTags", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcs",
+	}
+	for _, op := range []string{"create", "update", "delete"} {
+		implied[op] = append(implied[op], opensearchEC2...)
+	}
 	registry, err := NewRegistry(aws.Config{})
 	require.NoError(t, err)
 	unused := []string{}

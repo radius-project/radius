@@ -29,6 +29,7 @@ PASS=0
 FAIL=0
 LAST_OUTPUT=""
 LAST_STATUS=0
+PREPARATION_OPTIONS=()
 
 cleanup() {
     if [[ -n "${TEST_ROOT}" && -d "${TEST_ROOT}" ]]; then
@@ -43,12 +44,13 @@ fail_test() {
 }
 
 commit() {
-    git -C "${REPO}" commit -q --allow-empty -m "$1"
+    git -C "${REPO}" commit -q -a --allow-empty -m "$1"
 }
 
 setup_repo() {
     local version="$1"
     local previous_changelog_version="0.60.0"
+    PREPARATION_OPTIONS=()
 
     if [[ "${version}" == *-rc* ]]; then
         previous_changelog_version="0.59.0"
@@ -192,6 +194,8 @@ run_prepare() {
         cd "${REPO}" \
                      && GIT_CLIFF="${renderer}" \
                 RECIPE_SOURCE_COMMIT="${RECIPE_SOURCE_COMMIT-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee}" \
+                DOCS_SOURCE_COMMIT="${DOCS_SOURCE_COMMIT-dddddddddddddddddddddddddddddddddddddddd}" \
+                SAMPLES_SOURCE_COMMIT="${SAMPLES_SOURCE_COMMIT-5555555555555555555555555555555555555555}" \
                 CHANGELOG_RANGE_SCRIPT="${range_script}" \
                 bash "${SCRIPT}" \
                 --release-type "${release_type}" \
@@ -199,7 +203,8 @@ run_prepare() {
                 --backports-file backports.json \
                 --sibling-repositories-file siblings.json \
                 --output-dir out \
-                --release-date 2026-08-24 2>&1
+                --release-date 2026-08-24 \
+                "${PREPARATION_OPTIONS[@]}" 2>&1
     )"
     LAST_STATUS=$?
     set -e
@@ -230,6 +235,111 @@ assert_file_contains() {
         return 1
     fi
     return 0
+}
+
+test_first_rc_reviews_pin_without_writing_aws() {
+    local aws="${TEST_ROOT}/aws-pin-source" root="${SCRIPT_DIR}/../.."
+    local existing_plan="${TEST_ROOT}/existing-pin-plan.yaml"
+    local legacy_plan="${TEST_ROOT}/legacy-pin-plan.yaml"
+    local base product tree before
+    setup_repo v0.60.0
+    git init -q -b main "${aws}"
+    cat >"${aws}/.gitmodules" <<'EOF'
+[submodule "radius"]
+    path = radius
+    url = https://github.com/radius-project/radius.git
+EOF
+    git -C "${aws}" add .gitmodules
+    git -C "${aws}" update-index --add --cacheinfo \
+        "160000,6816fbfe9e9aeb84f7aba1046967061ce90f76c0,radius"
+    git -C "${aws}" -c user.name=Fixture -c user.email=fixture@example.invalid \
+        -c commit.gpgsign=false commit -qm "Frozen AWS source"
+    base="$(git -C "${aws}" rev-parse HEAD)"
+    before="$(git -C "${aws}" show-ref)"
+    jq --arg base "${base}" '.[2].sourceCommit = $base' "${REPO}/siblings.json" \
+        > "${REPO}/out/base.json"
+    cp "${REPO}/out/base.json" "${REPO}/siblings.json"
+    mkdir -p "${REPO}/.github/scripts" "${REPO}/.github/workflows"
+    cp "${SCRIPT_DIR}/aws-pin-receipt.mjs" \
+        "${SCRIPT_DIR}/stage-release-bicep.mjs" \
+        "${SCRIPT_DIR}/verify-release-manifest.mjs" \
+        "${SCRIPT_DIR}/verify-release-publication.sh" "${REPO}/.github/scripts/"
+    cp "${root}/.github/workflows/build-release.yaml" \
+        "${REPO}/.github/workflows/"
+    git -C "${REPO}" add .github siblings.json
+    git -C "${REPO}" commit -qm "Install receipt readers"
+    git -C "${REPO}" tag v0.60.0
+    product="$(git -C "${REPO}" rev-parse HEAD)"
+    git -C "${aws}" read-tree "${base}"
+    git -C "${aws}" update-index --cacheinfo \
+        "160000,${product},radius"
+    tree="$(git -C "${aws}" write-tree)"
+    PLAN_AWS_PIN=true GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.file://${aws}.insteadOf" \
+        GIT_CONFIG_VALUE_0=https://github.com/radius-project/bicep-types-aws.git \
+        run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.siblingRepositories[2].sourceCommit' "${base}" || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.siblingRepositories[2].radiusPin.productCommit' "${product}" || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.siblingRepositories[2].radiusPin.expectedTree' "${tree}" || return
+    if [[ "$(git -C "${aws}" show-ref)" != "${before}" ]]; then
+        fail_test "plan generation changed an AWS ref before approval"
+        return
+    fi
+    ((++PASS))
+
+    cp "${REPO}/out/release-plan.yaml" "${existing_plan}"
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    git -C "${REPO}" commit -q --allow-empty -m "fix: later Radius change"
+    git -C "${aws}" read-tree "${base}"
+    git -C "${aws}" -c user.name=Fixture -c user.email=fixture@example.invalid \
+        -c commit.gpgsign=false commit -q --allow-empty -m "Later AWS commit"
+    before="$(git -C "${aws}" show-ref)"
+    PREPARATION_OPTIONS=(--existing-plan "${existing_plan}")
+    PLAN_AWS_PIN=true GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.file://${aws}.insteadOf" \
+        GIT_CONFIG_VALUE_0=https://github.com/radius-project/bicep-types-aws.git \
+        run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    if ! cmp -s "${existing_plan}" "${REPO}/out/release-plan.yaml" ||
+        [[ "$(git -C "${aws}" show-ref)" != "${before}" ]]; then
+        fail_test "frozen rerun changed the approved pin plan or AWS refs"
+        return
+    fi
+    ((++PASS))
+
+    # Older plans already selected an AWS commit pinned to their product.
+    git -C "${aws}" update-index --cacheinfo "160000,${product},radius"
+    git -C "${aws}" -c user.name=Fixture -c user.email=fixture@example.invalid \
+        -c commit.gpgsign=false commit -qm "Previously reviewed Radius pin"
+    AWS_COMMIT="$(git -C "${aws}" rev-parse HEAD)" yq '
+        del(.siblingRepositories[2].radiusPin) |
+        .siblingRepositories[2].sourceCommit = strenv(AWS_COMMIT) |
+        .source.productRef = "HEAD" |
+        .source.releaseCommitResolution = "release PR squash commit on main"
+    ' "${existing_plan}" > "${legacy_plan}"
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    before="$(git -C "${aws}" show-ref)"
+    PREPARATION_OPTIONS=(--existing-plan "${legacy_plan}")
+    PLAN_AWS_PIN=true GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="url.file://${aws}.insteadOf" \
+        GIT_CONFIG_VALUE_0=https://github.com/radius-project/bicep-types-aws.git \
+        run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.source.productCommit' "${product}" || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.source.productRef' 'refs/heads/main' || return
+    if ! diff -u <(yq -o=json '.siblingRepositories' "${legacy_plan}") \
+        <(yq -o=json '.siblingRepositories' "${REPO}/out/release-plan.yaml") ||
+        [[ "$(git -C "${aws}" show-ref)" != "${before}" ]]; then
+        fail_test "legacy migration changed the reviewed AWS contract or refs"
+        return
+    fi
+    ((++PASS))
 }
 
 assert_changelog_entry() {
@@ -305,6 +415,7 @@ test_first_rc() {
     setup_repo "v0.60.0"
     cp "${SCRIPT_DIR}/../../docs/release-notes/template.md" \
         "${REPO}/docs/release-notes/template.md"
+    commit "docs: update release template"
     git -C "${REPO}" tag v0.60.0
     run_prepare rc 0.61
     assert_version "v0.61.0-rc.1" || return
@@ -339,7 +450,9 @@ test_first_rc() {
         '.source.releaseCommit' 'null' || return
     assert_yq_value "${REPO}/out/release-plan.yaml" \
         '.source.releaseCommitResolution' \
-        'release PR squash commit on main' || return
+        'frozen product commit plus approved release metadata' || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.source.productRef' 'refs/heads/main' || return
     assert_note_format "${REPO}/docs/release-notes/v0.61.0-rc.1.md" \
         v0.61.0-rc.1 v0.60.0 rc || return
     assert_file_contains "${REPO}/docs/release-notes/v0.61.0-rc.1.md" \
@@ -437,7 +550,7 @@ test_changelog_pins_product_commit() {
     if [[ "${release_type}" != final ]]; then
         commit "fix: selected source change"
     fi
-    if [[ "${source_ref}" != HEAD ]]; then
+    if [[ "${source_ref}" != refs/heads/main ]]; then
         git -C "${REPO}" update-ref "${source_ref}" HEAD
         commit "feat: main-only change"
     fi
@@ -647,14 +760,31 @@ test_final() {
         fail_test "final preparation must not guess a missing recipe source"
         return
     fi
+    for snapshot in DOCS_SOURCE_COMMIT SAMPLES_SOURCE_COMMIT; do
+        if [[ "${snapshot}" == DOCS_SOURCE_COMMIT ]]; then
+            DOCS_SOURCE_COMMIT=main run_prepare final 0.60
+        else
+            SAMPLES_SOURCE_COMMIT="" run_prepare final 0.60
+        fi
+        if [[ "${LAST_STATUS}" == 0 || "${LAST_OUTPUT}" != *"${snapshot}"* ]]; then
+            fail_test "final preparation must require the RC-validated ${snapshot}"
+            return
+        fi
+    done
     run_prepare final 0.60
     assert_version "v0.60.0" || return
     assert_file_contains "${REPO}/out/release-plan.yaml" \
         'releaseType: final' || return
     assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
         '.recipeSourceCommit' 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' || return
+    assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
+        '.docsSourceCommit' 'dddddddddddddddddddddddddddddddddddddddd' || return
+    assert_yq_value "${REPO}/.github/release-plans/v0.60.0.yaml" \
+        '.samplesSourceCommit' '5555555555555555555555555555555555555555' || return
     assert_file_contains "${REPO}/out/release-pr-body.md" \
         'recipeSourceCommit: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' || return
+    assert_file_contains "${REPO}/out/release-pr-body.md" \
+        'docs/commit/dddddddddddddddddddddddddddddddddddddddd' || return
     assert_file_contains "${REPO}/out/requires-backport.txt" 'true' || return
     assert_file_contains "${REPO}/docs/release-notes/v0.60.0.md" \
         '## Upgrading to Radius v0.60.0' || return
@@ -871,6 +1001,7 @@ test_publisher_uses_prepared_notes_for_every_release() {
 
 test_first_rc_rerun_preserves_curated_sections() {
     local existing="${TEST_ROOT}/existing-notes.md"
+    local existing_plan="${TEST_ROOT}/existing-plan.yaml"
     local notes="${REPO}/docs/release-notes/v0.61.0-rc.1.md"
     local first_commit second_commit
 
@@ -884,11 +1015,17 @@ test_first_rc_rerun_preserves_curated_sections() {
     sed -i 's/<!-- CURATE HIGHLIGHTS -->/Curated highlight./' "${notes}"
     sed -i 's/<!-- CURATE UPGRADING -->/Curated upgrade guidance./' "${notes}"
     cp "${notes}" "${existing}"
+    cp "${REPO}/out/release-plan.yaml" "${existing_plan}"
     first_commit="$(yq -r '.source.productCommit' "${REPO}/out/release-plan.yaml")"
 
     git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
     rm -rf "${REPO}/out" "${notes}"
     git -C "${REPO}" commit -q --allow-empty -m "fix: advance main"
+    jq '.[2].sourceCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' \
+        "${REPO}/siblings.json" >"${REPO}/siblings-new.json"
+    mv "${REPO}/siblings-new.json" "${REPO}/siblings.json"
+    PREPARATION_OPTIONS=(--existing-plan "${existing_plan}"
+        --release-date 2026-08-25)
     run_prepare rc 0.61
     [[ "${LAST_STATUS}" == "0" ]] || {
         fail_test "second preparation failed: ${LAST_OUTPUT}"
@@ -896,13 +1033,145 @@ test_first_rc_rerun_preserves_curated_sections() {
     }
     bash "${PRESERVE_SCRIPT}" "${notes}" "${existing}"
     second_commit="$(yq -r '.source.productCommit' "${REPO}/out/release-plan.yaml")"
-    if [[ "${first_commit}" == "${second_commit}" ]]; then
-        fail_test "rerun did not update the planned product commit"
+    if [[ "${first_commit}" != "${second_commit}" ]] ||
+        ! cmp -s "${existing_plan}" "${REPO}/out/release-plan.yaml"; then
+        fail_test "rerun changed the frozen product, siblings, date, or plan"
         return
     fi
     assert_file_contains "${notes}" 'Curated highlight.' || return
     assert_file_contains "${notes}" 'Curated upgrade guidance.' || return
     assert_file_contains "${notes}" 'Fix release preparation' || return
+    ((++PASS))
+}
+
+test_first_rc_explicit_cutoff() {
+    local cutoff
+
+    setup_repo "v0.60.0"
+    git -C "${REPO}" tag v0.60.0
+    cutoff="$(git -C "${REPO}" rev-parse HEAD)"
+    printf 'new configuration\n' >"${REPO}/cliff.toml"
+    commit "fix: later product and tooling change"
+    PREPARATION_OPTIONS=(--product-commit "${cutoff}")
+    run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.source.productCommit' "${cutoff}" || return
+    ((++PASS))
+}
+
+test_first_rc_rejects_invalid_cutoff() {
+    local variant="$1"
+    local cutoff expected old
+
+    setup_repo "v0.60.0"
+    git -C "${REPO}" tag v0.60.0
+    old="$(git -C "${REPO}" rev-parse HEAD)"
+    case "${variant}" in
+        short) cutoff="${old:0:7}"; expected="full commit SHA" ;;
+        ref) cutoff="main"; expected="full commit SHA" ;;
+        missing) cutoff="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            expected="not available" ;;
+        tree)
+            cutoff="$(git -C "${REPO}" rev-parse 'HEAD^{tree}')"
+            expected="must identify a commit"
+            ;;
+        tag)
+            git -C "${REPO}" tag -a cutoff-tag -m "Annotated cutoff"
+            cutoff="$(git -C "${REPO}" rev-parse refs/tags/cutoff-tag)"
+            expected="must identify a commit"
+            ;;
+        unreachable)
+            cutoff="$(git -C "${REPO}" commit-tree 'HEAD^{tree}' \
+                -m 'unrelated root')"
+            expected="not reachable"
+            ;;
+        metadata)
+            printf '\nNew release metadata\n' >>"${REPO}/CHANGELOG.md"
+            commit "chore(release): change release state"
+            cutoff="${old}"; expected="release metadata on main changed"
+            ;;
+    esac
+    PREPARATION_OPTIONS=(--product-commit "${cutoff}")
+    run_prepare rc 0.61
+    if [[ "${LAST_STATUS}" == 0 || "${LAST_OUTPUT}" != *"${expected}"* ]]; then
+        fail_test "${variant} cutoff must fail: ${LAST_OUTPUT}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_first_rc_legacy_adoption() {
+    local existing_plan="${TEST_ROOT}/legacy-plan.yaml"
+    local policy="${1:-stable-only}"
+    local cutoff
+
+    setup_repo "v0.60.0"
+    git -C "${REPO}" tag v0.60.0
+    cutoff="$(git -C "${REPO}" rev-parse HEAD)"
+    run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    yq '.source.productRef = "HEAD" | .source.releaseCommitResolution =
+        "release PR squash commit on main"' \
+        "${REPO}/out/release-plan.yaml" >"${existing_plan}"
+    if [[ "${policy}" == legacy ]]; then
+        yq -i 'del(.changelogPolicy)' "${existing_plan}"
+    fi
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    commit "fix: advance main after legacy preparation"
+    PREPARATION_OPTIONS=(--existing-plan "${existing_plan}")
+    run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.source.productCommit' "${cutoff}" || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.changelogPolicy' 'stable-only' || return
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    PREPARATION_OPTIONS+=(--product-commit "$(git -C "${REPO}" rev-parse HEAD)")
+    run_prepare rc 0.61
+    if [[ "${LAST_STATUS}" == 0 ||
+        "${LAST_OUTPUT}" != *"cannot change an existing release cutoff"* ]]; then
+        fail_test "adoption must not silently replace the original cutoff"
+        return
+    fi
+    ((++PASS))
+}
+
+test_existing_channel_rejects_main_cutoff() {
+    local release_type="$1"
+    local current="v0.60.0-rc.1"
+
+    [[ "${release_type}" != patch ]] || current="v0.60.0"
+    setup_repo "${current}"
+    make_release_branch 0.60
+    git -C "${REPO}" tag "${current}"
+    PREPARATION_OPTIONS=(--product-commit "$(git -C "${REPO}" rev-parse HEAD)")
+    run_prepare "${release_type}" 0.60
+    if [[ "${LAST_STATUS}" == 0 ||
+        "${LAST_OUTPUT}" != *"only valid for a first RC"* ]]; then
+        fail_test "${release_type} must retain its release-branch source: ${LAST_OUTPUT}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_rerun_rejects_tampered_aliased_plan() {
+    setup_repo "v0.60.0"
+    git -C "${REPO}" tag v0.60.0
+    run_prepare rc 0.61
+    assert_version v0.61.0-rc.1 || return
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    yq -i '.expectedOutputs.cliAssets[0].name = "unapproved-output"' \
+        "${REPO}/out/release-plan.yaml"
+    PREPARATION_OPTIONS=(--existing-plan out/release-plan.yaml)
+    run_prepare rc 0.61
+    if [[ "${LAST_STATUS}" == 0 ||
+        "${LAST_OUTPUT}" != *"existing frozen plan differs"* ]]; then
+        fail_test "an input/output path alias must not bypass plan tamper checks"
+        return
+    fi
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.expectedOutputs.cliAssets[0].name' 'unapproved-output' || return
     ((++PASS))
 }
 
@@ -933,6 +1202,8 @@ test_patch_rerun_needs_no_curated_sections() {
 }
 
 test_bicep_contract_is_frozen_in_plan() {
+    local cutoff
+
     setup_repo "v0.60.0"
     git -C "${REPO}" tag v0.60.0
     node --input-type=module - "${SCRIPT_DIR}" "${REPO}" <<'JS'
@@ -945,6 +1216,12 @@ outputs.bicepExtensionsContract = "ghcr-v1";
 outputs.ociArtifacts = bicepExtensionTargets;
 await writeFile(file, JSON.stringify(outputs));
 JS
+    commit "feat: enable the GHCR Bicep contract"
+    cutoff="$(git -C "${REPO}" rev-parse HEAD)"
+    git -C "${REPO}" show v0.60.0:.github/release-parity/targets.json \
+        > "${REPO}/.github/release-parity/targets.json"
+    commit "test: change the Bicep targets after the cutoff"
+    PREPARATION_OPTIONS=(--product-commit "${cutoff}")
     run_prepare rc 0.61
     assert_version "v0.61.0-rc.1" || return
     assert_yq_value "${REPO}/.github/release-plans/v0.61.0-rc.1.yaml" \
@@ -956,16 +1233,18 @@ JS
 }
 
 main() {
+    local variant
     TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/prepare-release-test-XXXXXX")"
 
     test_first_rc
+    test_first_rc_reviews_pin_without_writing_aws
     test_bicep_contract_is_frozen_in_plan
     test_first_rc_keeps_previous_stable_supported
     test_first_rc_requires_latest_stable
     test_pending_supported_release_blocks_preparation v0.60.0
     test_pending_supported_release_blocks_preparation v0.59.1
     test_subsequent_rc
-    test_changelog_pins_product_commit rc 0.61 v0.60.0 v0.61.0-rc.1 HEAD
+    test_changelog_pins_product_commit rc 0.61 v0.60.0 v0.61.0-rc.1 refs/heads/main
     test_changelog_pins_product_commit rc 0.60 v0.60.0-rc.1 \
         v0.60.0-rc.2 refs/remotes/origin/release/0.60
     test_changelog_pins_product_commit final 0.60 v0.60.0-rc.1 \
@@ -989,6 +1268,16 @@ main() {
     test_unmerged_backport_fails
     test_publisher_uses_prepared_notes_for_every_release
     test_first_rc_rerun_preserves_curated_sections
+    test_first_rc_explicit_cutoff
+    for variant in short ref missing tree tag unreachable metadata; do
+        test_first_rc_rejects_invalid_cutoff "${variant}"
+    done
+    test_first_rc_legacy_adoption
+    test_first_rc_legacy_adoption legacy
+    test_rerun_rejects_tampered_aliased_plan
+    for variant in rc final patch; do
+        test_existing_channel_rejects_main_cutoff "${variant}"
+    done
     test_patch_rerun_needs_no_curated_sections
 
     if ((FAIL > 0)); then
