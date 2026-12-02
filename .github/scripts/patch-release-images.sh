@@ -19,8 +19,8 @@
 # Patches OS package and Go module CVEs in a published Radius release image
 # with Copacetic (copa), without rebuilding Radius. The patched image is
 # scanned on every platform before anything is pushed, so an image that still
-# has fixable HIGH or CRITICAL findings is never published. The release tag is
-# never touched; the result goes to <version>-patched in the same repository.
+# has fixable HIGH or CRITICAL findings is never published. No existing tag is touched: each
+# run pushes <version>-patched.<N>, with the next free N for that image.
 #
 # Each mode runs in its own workflow job. Only push holds registry
 # credentials and only subjects feeds the signing job, and neither runs copa
@@ -464,25 +464,47 @@ verify_layout() {
     printf '%s\n' "${digest}"
 }
 
+# Prints the next free <version>-patched.<N> tag in a repository. Listing
+# errors fail the run, so an unreadable tag list can't lead to reusing a tag.
+next_round_tag() {
+    local repository="$1"
+    local pattern="^${VERSION//./\\.}${TAG_SUFFIX}\\.([1-9][0-9]*)$"
+    local tags
+    local tag
+    local round=0
+
+    tags="$(oras repo tags "${repository}")" || fail "could not list the tags of ${repository}"
+    while IFS= read -r tag; do
+        if [[ "${tag}" =~ ${pattern} ]] && ((10#${BASH_REMATCH[1]} > round)); then
+            round=$((10#${BASH_REMATCH[1]}))
+        fi
+    done <<< "${tags}"
+    printf '%s%s.%d\n' "${VERSION}" "${TAG_SUFFIX}" "$((round + 1))"
+}
+
 push_image() {
     local repository
-    local patched_tag="${VERSION}${TAG_SUFFIX}"
+    local layout_tag="${VERSION}${TAG_SUFFIX}"
+    local platforms
+    local round_tag
     local digest
     local pushed
 
     [[ -n "${LAYOUT}" ]] || fail "--layout is required"
     [[ -n "${SUBJECTS_OUTPUT}" ]] || fail "--subjects-output is required"
     repository="$(image_repository)"
-    digest="$(verify_layout "${patched_tag}" "$(image_platforms "${IMAGE}")")"
+    platforms="$(image_platforms "${IMAGE}")"
+    digest="$(verify_layout "${layout_tag}" "${platforms}")"
+    round_tag="$(next_round_tag "${repository}")"
 
-    oras cp --from-oci-layout "${LAYOUT}:${patched_tag}" "${repository}:${patched_tag}"
-    pushed="$(oras resolve "${repository}:${patched_tag}")"
+    oras cp --from-oci-layout "${LAYOUT}:${layout_tag}" "${repository}:${round_tag}"
+    pushed="$(oras resolve "${repository}:${round_tag}")"
     [[ "${pushed}" == "${digest}" ]] ||
-        fail "pushed ${repository}:${patched_tag} resolves to ${pushed}, expected ${digest}"
-    echo "Pushed ${repository}:${patched_tag}@${digest}"
+        fail "pushed ${repository}:${round_tag} resolves to ${pushed}, expected ${digest}"
+    echo "Pushed ${repository}:${round_tag}@${digest}"
 
     mkdir -p "$(dirname "${SUBJECTS_OUTPUT}")"
-    printf '%s  %s\n' "${digest#sha256:}" "${repository}" > "${SUBJECTS_OUTPUT}"
+    printf '%s  %s:%s\n' "${digest#sha256:}" "${repository}" "${round_tag}" > "${SUBJECTS_OUTPUT}"
 }
 
 resolve_digest() {
@@ -491,17 +513,19 @@ resolve_digest() {
 }
 
 # Writes the attestation subjects for this run. Each subject file must be
-# <image>.txt for an image selected in this run and hold exactly one line for
-# that image's repository, whose digest is what <version>-patched resolves to
-# now. Selected images without a subject file were not pushed and are skipped.
+# <image>.txt for an image selected in this run and hold exactly one line,
+# "<digest>  <repository>:<version>-patched.<N>", for that image's
+# repository, whose digest is what that tag resolves to now. Selected images
+# without a subject file were not pushed and are skipped.
 write_subjects() {
-    local patched_tag="${VERSION}${TAG_SUFFIX}"
+    local round_pattern="^${VERSION//./\\.}${TAG_SUFFIX}\\.[1-9][0-9]*$"
     local selected
     local file
     local name
     local repository
     local line
     local digest
+    local tag
     local current
     local -a lines=()
 
@@ -520,14 +544,17 @@ write_subjects() {
         [[ "$(wc -l < "${file}" | tr -d '[:space:]')" == "1" ]] ||
             fail "subject file for ${name} must hold exactly one line"
         line="$(cat "${file}")"
-        [[ "${line}" =~ ^([0-9a-f]{64})\ \ (.+)$ && "${BASH_REMATCH[2]}" == "${repository}" ]] ||
+        [[ "${line}" =~ ^([0-9a-f]{64})\ \ (.+):([^:/]+)$ && "${BASH_REMATCH[2]}" == "${repository}" ]] ||
             fail "invalid subject for ${name}: ${line}"
         digest="sha256:${BASH_REMATCH[1]}"
-        current="$(resolve_digest "${repository}:${patched_tag}")" ||
-            fail "could not resolve ${repository}:${patched_tag}"
+        tag="${BASH_REMATCH[3]}"
+        [[ "${tag}" =~ ${round_pattern} ]] ||
+            fail "subject tag for ${name} is not a ${VERSION}${TAG_SUFFIX}.<N> tag: ${tag}"
+        current="$(resolve_digest "${repository}:${tag}")" ||
+            fail "could not resolve ${repository}:${tag}"
         [[ "${current}" == "${digest}" ]] ||
-            fail "${repository}:${patched_tag} resolves to ${current}, not the pushed ${digest}"
-        lines+=("${line}")
+            fail "${repository}:${tag} resolves to ${current}, not the pushed ${digest}"
+        lines+=("${digest#sha256:}  ${repository}")
     done
     : > "${OUTPUT}"
     if [[ ${#lines[@]} -gt 0 ]]; then

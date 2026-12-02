@@ -15,9 +15,9 @@
 # ------------------------------------------------------------
 
 # Patches OS package and Go module CVEs in published Radius release images with
-# Copacetic (copa), without rebuilding Radius. Each patched image is scanned on
-# every platform before it is pushed to <version>-patched, then attested so it
-# carries the same build provenance as official release images. copa and Trivy
+# Copacetic (copa), without rebuilding Radius. Each patched image is scanned on every platform before it is pushed
+# to a new <version>-patched.<N> tag, then attested so it carries the same
+# build provenance as official release images. copa and Trivy
 # run in a job with no registry or signing permissions. Separate jobs that never
 # run them push and sign, and check what they receive first. Forks run the
 # patch and scan only.

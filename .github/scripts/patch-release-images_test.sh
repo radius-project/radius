@@ -59,7 +59,8 @@ setup() {
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH \
-        TRIVY_FINDINGS TRIVY_ERROR_PLATFORM || true
+        TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
+        ORAS_TAGS ORAS_TAGS_ERROR || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -128,13 +129,16 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-if [[ -z "${input}" ]]; then echo '{}' > "${output}"; exit 0; fi
-[[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
-platform="$(jq -r '.manifests[0].platform
-  | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' "${input}/index.json")"
-[[ "${platform}" != "${TRIVY_ERROR_PLATFORM:-}" ]] || { echo "FATAL db download failed" >&2; exit 1; }
-kinds=" ${TRIVY_FINDINGS-go other secret} "
-[[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || kinds+=" os "
+if [[ -z "${input}" ]]; then
+  echo '{}' > "${output}"; exit 0
+else
+  [[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
+  platform="$(jq -r '.manifests[0].platform
+    | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' "${input}/index.json")"
+  [[ "${platform}" != "${TRIVY_ERROR_PLATFORM:-}" ]] || { echo "FATAL db download failed" >&2; exit 1; }
+  kinds=" ${TRIVY_FINDINGS-go other secret} "
+  [[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || kinds+=" os "
+fi
 jq -n --arg kinds "${kinds}" '
   def vuln($name; $id): {PkgName: $name, InstalledVersion: "1.0.0", FixedVersion: "1.0.1",
     VulnerabilityID: $id, Severity: "HIGH"};
@@ -156,7 +160,7 @@ set -euo pipefail
 echo "oras \$*" >> "\${CALLS}"
 case "\$1" in
   resolve)
-    if [[ "\$2" == *:0.62.0-patched ]]; then
+    if [[ "\$2" == *:0.62.0-patched.* ]]; then
       if [[ -n "\${ORAS_WRONG_DIGEST:-}" ]]; then echo "sha256:cccc"; else cat "\${PUSHED_DIGEST_FILE}"; fi
     elif [[ "\$2" == *:0.62.0 ]]; then
       echo "${SOURCE_DIGEST}"
@@ -165,6 +169,10 @@ case "\$1" in
     fi
     ;;
   manifest) echo '{"mediaType":"application/vnd.oci.image.index.v1+json"}' ;;
+  repo)
+    [[ -z "\${ORAS_TAGS_ERROR:-}" ]] || { echo "unauthorized" >&2; exit 1; }
+    printf '%b\\n' "\${ORAS_TAGS:-0.62.0}"
+    ;;
   cp)
     layout="\${3%%:*}"
     jq -r '.manifests[0].digest' "\${layout}/index.json" > "\${PUSHED_DIGEST_FILE}"
@@ -217,9 +225,9 @@ run_subjects() {
         --output "${TEST_ROOT}/subjects.txt"
 }
 
-# Records what <image>:0.62.0-patched resolves to in the fake registry.
+# Records what <image>:<tag> resolves to in the fake registry.
 set_tag() {
-    printf '%s\n' "$2" > "${REGISTRY_DIR}/ghcr.io_radius-project_$1:0.62.0-patched"
+    printf '%s\n' "$2" > "${REGISTRY_DIR}/ghcr.io_radius-project_$1:${3:-0.62.0-patched.1}"
 }
 
 # Writes a subject file as the publish job would.
@@ -245,7 +253,7 @@ test_images_validates_radius_built_images() {
     setup
     local output
     output="$(bash "${SCRIPT}" images --version 0.62.0 --images " dynamic-rp , dynamic-rp" \
-        --targets "${TEST_ROOT}/targets.json")"
+        --targets "${TEST_ROOT}/targets.json")" || fail_test "a valid image list must be accepted"
     [[ "${output}" == '["dynamic-rp"]' ]] || fail_test "unexpected matrix: ${output}"
 
     if bash "${SCRIPT}" images --version 0.62.0 --images dashboard \
@@ -348,15 +356,15 @@ test_patch_pushes_scanned_image_and_records_subject() {
         fail_test "expected one vulnerability-only source report per platform"
     [[ "$(grep -c -- "--input .* --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format json" "${CALLS}")" == "3" ]] ||
         fail_test "expected one vulnerability-only gate scan per platform"
-    grep -q "oras cp --from-oci-layout ${TEST_ROOT}/work/oci:0.62.0-patched ghcr.io/radius-project/dynamic-rp:0.62.0-patched" "${CALLS}" ||
-        fail_test "patched image must be pushed to the -patched tag"
+    grep -q "oras cp --from-oci-layout ${TEST_ROOT}/work/oci:0.62.0-patched ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1$" "${CALLS}" ||
+        fail_test "the first round must be pushed to 0.62.0-patched.1"
     if grep -q "oras cp .*dynamic-rp:0.62.0$" "${CALLS}"; then
         fail_test "the release tag must never be written"
     fi
 
     local digest
     digest="$(cat "${PUSHED_DIGEST_FILE}")"
-    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp" ]] ||
+    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1" ]] ||
         fail_test "unexpected subject: $(cat "${TEST_ROOT}/subjects.txt")"
 }
 
@@ -527,10 +535,13 @@ test_subjects_keeps_only_verified_pushed_images() {
     setup
     local digest
     digest="$(printf 'a%.0s' {1..64})"
-    set_tag dynamic-rp "sha256:${digest}"
-    write_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp"
+    set_tag dynamic-rp "sha256:${digest}" 0.62.0-patched.2
+    set_tag bicep "sha256:${digest}"
+    write_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.2"
+    write_subject bicep "${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
     run_subjects > /dev/null
-    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
+    [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest}  ghcr.io/radius-project/bicep
+${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected subjects: $(cat "${TEST_ROOT}/subjects.txt")"
 
     rm -rf "${TEST_ROOT}/in"
@@ -556,26 +567,56 @@ test_subjects_rejects_untrusted_entries() {
             fail_test "subjects must reject $3"
         fi
     }
-    reject_subject dynamic-rp "${other}  ghcr.io/radius-project/dynamic-rp" "a digest that is not the current tag"
-    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/bicep" "a subject for another repository"
-    reject_subject dynamic-rp "${digest}  ghcr.io/evil/dynamic-rp" "a subject outside the registry"
-    reject_subject dynamic-rp "${digest:0:63}  ghcr.io/radius-project/dynamic-rp" "a short digest"
-    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp
-${digest}  ghcr.io/radius-project/bicep" "extra lines"
-    reject_subject dashboard "${digest}  ghcr.io/radius-project/dashboard" "an image not selected"
-    reject_subject controller "${digest}  ghcr.io/radius-project/controller" "an image not in the targets"
+    reject_subject dynamic-rp "${other}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1" "a digest that is not the current tag"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1" "a subject for another repository"
+    reject_subject dynamic-rp "${digest}  ghcr.io/evil/dynamic-rp:0.62.0-patched.1" "a subject outside the registry"
+    reject_subject dynamic-rp "${digest:0:63}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1" "a short digest"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched.1
+${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1" "extra lines"
+    reject_subject dashboard "${digest}  ghcr.io/radius-project/dashboard:0.62.0-patched.1" "an image not selected"
+    set_tag dynamic-rp "sha256:${digest}" 0.62.0
+    set_tag dynamic-rp "sha256:${digest}" 0.62.0-patched
+    set_tag dynamic-rp "sha256:${digest}" 0.63.0-patched.1
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp:0.62.0" "the release tag"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp:0.62.0-patched" "a tag without a round"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp:0.63.0-patched.1" "a round of another version"
+    reject_subject dynamic-rp "${digest}  ghcr.io/radius-project/dynamic-rp" "a subject without a tag"
+    reject_subject controller "${digest}  ghcr.io/radius-project/controller:0.62.0-patched.1" "an image not in the targets"
 
     rm -rf "${TEST_ROOT}/in"
-    write_subject bicep "${digest}  ghcr.io/radius-project/bicep"
+    write_subject bicep "${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
     touch "${TEST_ROOT}/in/notes"
     if run_subjects > /dev/null 2>&1; then
         fail_test "subjects must reject a file that is not a subject"
     fi
 
     rm -rf "${TEST_ROOT}/in"
-    write_subject bicep "${digest}  ghcr.io/radius-project/bicep"
+    write_subject bicep "${digest}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
     if run_subjects dynamic-rp > /dev/null 2>&1; then
         fail_test "subjects must reject an image not selected for this run"
+    fi
+}
+
+test_push_uses_the_next_free_round() {
+    setup
+    run_patch > /dev/null
+    export ORAS_TAGS='0.62.0\n0.62.0-patched\n0.62.0-patched.1\n0.62.0-patched.3\n0.62.0-patched.10x\n0.62.1-patched.7\nedge'
+    run_push > /dev/null
+    grep -q "oras cp .* ghcr.io/radius-project/dynamic-rp:0.62.0-patched.4$" "${CALLS}" ||
+        fail_test "push must use the round after the highest existing one"
+    grep -q "oras repo tags ghcr.io/radius-project/dynamic-rp$" "${CALLS}" ||
+        fail_test "push must list the repository's tags"
+}
+
+test_push_fails_when_tags_cannot_be_listed() {
+    setup
+    run_patch > /dev/null
+    export ORAS_TAGS_ERROR=true
+    if run_push > /dev/null 2>&1; then
+        fail_test "a tag listing error must fail the push"
+    fi
+    if grep -q "oras cp" "${CALLS}"; then
+        fail_test "nothing may be pushed when tags cannot be listed"
     fi
 }
 
@@ -591,8 +632,16 @@ test_patch_fails_when_pushed_digest_differs() {
 
 main() {
     local test_name
+    # Each test runs in a subshell so a step that exits early under set -e is
+    # reported as a failure instead of silently ending the run.
     for test_name in $(declare -F | awk '{ print $3 }' | grep '^test_'); do
-        "${test_name}"
+        if ! (
+            trap cleanup EXIT
+            "${test_name}"
+        ); then
+            echo "FAIL: ${test_name} exited early" >&2
+            exit 1
+        fi
         echo "PASS: ${test_name}"
     done
 }
