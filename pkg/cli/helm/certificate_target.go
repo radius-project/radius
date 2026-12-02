@@ -220,6 +220,13 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 		if err != nil {
 			return err
 		}
+		usesEnv, err := t.containersUseInternalSource(obj.Object, path[:len(path)-1])
+		if err != nil {
+			return err
+		}
+		if usesEnv {
+			return fmt.Errorf("external TLS provider cannot reference Radius internal certificate material from the environment in %s", obj.GetName())
+		}
 		for _, raw := range volumes {
 			v, _ := raw.(map[string]any)
 			if t.usesInternalSource(v, "secretName") {
@@ -242,6 +249,45 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 func (t *certificateTarget) internalSecret(name string) bool {
 	receiver, ok := strings.CutSuffix(name, "-spiffe")
 	return name == "radius-ca" || (ok && slices.Contains(t.allReceivers, receiver))
+}
+
+// containersUseInternalSource reports whether any container in the pod spec at specPath reads reserved internal
+// certificate material through env valueFrom or envFrom.
+func (t *certificateTarget) containersUseInternalSource(obj map[string]any, specPath []string) (bool, error) {
+	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		containers, _, err := unstructured.NestedSlice(obj, append(slices.Clone(specPath), field)...)
+		if err != nil {
+			return false, err
+		}
+		for _, raw := range containers {
+			c, _ := raw.(map[string]any)
+			env, _, err := unstructured.NestedSlice(c, "env")
+			if err != nil {
+				return false, err
+			}
+			for _, e := range env {
+				ev, _ := e.(map[string]any)
+				secret, _, _ := unstructured.NestedString(ev, "valueFrom", "secretKeyRef", "name")
+				cm, _, _ := unstructured.NestedString(ev, "valueFrom", "configMapKeyRef", "name")
+				if t.internalSecret(secret) || cm == "radius-mtls-ca" {
+					return true, nil
+				}
+			}
+			envFrom, _, err := unstructured.NestedSlice(c, "envFrom")
+			if err != nil {
+				return false, err
+			}
+			for _, e := range envFrom {
+				ev, _ := e.(map[string]any)
+				secret, _, _ := unstructured.NestedString(ev, "secretRef", "name")
+				cm, _, _ := unstructured.NestedString(ev, "configMapRef", "name")
+				if t.internalSecret(secret) || cm == "radius-mtls-ca" {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func (t *certificateTarget) usesInternalSource(source map[string]any, secretField string) bool {

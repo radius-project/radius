@@ -213,6 +213,9 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 	for _, tc := range []struct{ name, manifest, want string }{
 		{"certificate", "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: extra}\nspec: {secretName: bicep-de-spiffe}", "cannot issue"},
 		{"mount", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {volumes: [{name: tls, secret: {secretName: bicep-de-spiffe}}]}", "cannot mount"},
+		{"env configMapKeyRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}", "from the environment"},
+		{"init envFrom secretRef", "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: extra}\nspec: {template: {spec: {initContainers: [{name: c, envFrom: [{secretRef: {name: bicep-de-spiffe}}]}]}}}", "from the environment"},
+		{"unrelated configMapKeyRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: other-ca, key: ca.crt}}}]}]}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := certificateHelperChart(certificateTestChart(t))
@@ -224,7 +227,14 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 			client.EXPECT().LoadChart("chart").Return(c, nil)
 			expectRadiusBaseline(t, client, opts)
 			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
-			require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), tc.want)
+			if tc.want != "" {
+				require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), tc.want)
+				return
+			}
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound)
+			kube, ext := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, CertManagerChartDefaultVersion, "")}).clients()
+			impl.newCertManagerClients = func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil }
+			require.NoError(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"))
 		})
 	}
 }

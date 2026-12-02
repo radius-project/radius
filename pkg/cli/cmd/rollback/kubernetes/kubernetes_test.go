@@ -20,6 +20,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/cli/framework"
@@ -432,6 +435,74 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			require.NoError(t, json.Unmarshal(stdout.Bytes(), &actual))
 			require.Equal(t, tc.revisions, actual)
 			require.Contains(t, stderr.String(), "Current Radius version: 0.46.0")
+		})
+	}
+}
+
+func TestRunner_Run_PinsCurrentContext(t *testing.T) {
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	writeConfig := func(current string) {
+		content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: a
+  cluster: {server: "https://a.invalid"}
+- name: b
+  cluster: {server: "https://b.invalid"}
+contexts:
+- name: ctx-a
+  context: {cluster: a, user: u}
+- name: ctx-b
+  context: {cluster: b, user: u}
+users:
+- name: u
+  user: {}
+current-context: %s
+`, current)
+		require.NoError(t, os.WriteFile(kubeconfig, []byte(content), 0o600))
+	}
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	for _, tc := range []struct {
+		name   string
+		runner Runner
+		expect func(helmMock *helm.MockInterface)
+	}{
+		{
+			name:   "list revisions",
+			runner: Runner{ListRevisions: true, Format: output.FormatJson},
+			expect: func(helmMock *helm.MockInterface) {
+				helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "ctx-a").Return(nil, nil)
+			},
+		},
+		{
+			name: "previous version",
+			expect: func(helmMock *helm.MockInterface) {
+				helmMock.EXPECT().RollbackRadius(gomock.Any(), "ctx-a").Return(nil)
+			},
+		},
+		{
+			name:   "explicit revision",
+			runner: Runner{Revision: 3},
+			expect: func(helmMock *helm.MockInterface) {
+				helmMock.EXPECT().RollbackRadiusToRevision(gomock.Any(), "ctx-a", 3).Return(nil)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfig("ctx-a")
+			helmMock := helm.NewMockInterface(gomock.NewController(t))
+			helmMock.EXPECT().CheckRadiusInstall("ctx-a").
+				DoAndReturn(func(string) (helm.InstallState, error) {
+					// The user switches clusters in another terminal after the first read.
+					writeConfig("ctx-b")
+					return helm.InstallState{RadiusInstalled: true, RadiusVersion: "v0.46.0"}, nil
+				})
+			tc.expect(helmMock)
+			runner := tc.runner
+			runner.Helm = helmMock
+			runner.Output = &output.MockOutput{}
+			require.NoError(t, runner.Run(t.Context()))
 		})
 	}
 }
