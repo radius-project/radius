@@ -442,7 +442,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		// Self-signed installs may still need to install cert-manager's CRDs.
 		// Their connected root render follows dependency installation.
 		if target.Mode != "selfSigned" {
-			if _, err := i.renderBootstrapChart(ctx, initialCertificateValidationChart(radiusHelmChart), clusterOptions, radiusValues, kubeContext); err != nil {
+			if _, err := i.renderBootstrapChart(ctx, initialCertificateValidationChart(radiusHelmChart), clusterOptions, bootstrap.values, kubeContext); err != nil {
 				return err
 			}
 		}

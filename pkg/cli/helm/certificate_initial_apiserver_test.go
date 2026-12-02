@@ -293,6 +293,8 @@ spec:
 	recorded, err = impl.Helm.RunHelmGet(configuration, store.release)
 	require.NoError(t, err)
 	options.RadiusInstalled, options.Radius.Reinstall, options.RadiusReleaseValues = true, true, recorded.Config
+	// Reinstall keeps the saved provider when the retry omits it.
+	options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
 	inject()
 	reject()
 	after, err := impl.Helm.RunHelmGet(configuration, store.release)
@@ -310,6 +312,9 @@ spec:
 	require.Equal(t, 2, retried.Version)
 	require.Equal(t, releasecommon.StatusDeployed, retried.Info.Status)
 	require.Equal(t, state.ID, retried.Labels[initialCertificateIntent])
+	provider, _, err := unstructured.NestedString(retried.Config, "global", "rbac", "tls", "provider")
+	require.NoError(t, err)
+	require.Equal(t, "external", provider)
 }
 
 func checkHistoricalBootstrapRetry(t *testing.T, store *rotationStore, kubeconfig string) {

@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/radius-project/radius/pkg/authz"
 	helm "helm.sh/helm/v4/pkg/action"
+	valuesutil "helm.sh/helm/v4/pkg/chart/common/util"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -155,6 +156,16 @@ func (i *Impl) prepareAggregationBootstrap(ctx context.Context, options ClusterO
 			Sources: map[string]certificateTrustProjection{}, Issuers: map[string]certificateIssuerSnapshot{}}
 	}
 	return &initialCertificateInstaller{impl: i, store: store, options: options, selected: selected, helm: configuration,
-		values: values, kubeContext: kubeContext, importPlan: imported, target: target, state: initial, journal: journal,
+		values: bootstrapOverrides(options, values), kubeContext: kubeContext, importPlan: imported, target: target, state: initial, journal: journal,
 		retainedIntent: namespaceIntent != nil}, nil
+}
+
+// bootstrapOverrides returns the overrides a bootstrap render or upgrade applies. Bootstrap upgrades reset values, so
+// they carry the stored overrides the way Helm's ResetThenReuseValues would, matching the validated target values.
+func bootstrapOverrides(options ClusterOptions, current map[string]any) map[string]any {
+	stored := options.RadiusReleaseValues
+	if options.ResetValues || stored == nil {
+		return current
+	}
+	return valuesutil.CoalesceTables(copyValues(current), copyValues(stored))
 }
