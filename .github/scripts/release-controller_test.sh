@@ -364,7 +364,9 @@ test_release_build_contract() {
     # shellcheck disable=SC2016 # Assert the workflow's literal shell expression.
     assert_yq "${WORKFLOWS}/prepare-release.yaml" \
         '.jobs.prepare.steps[] | select(.id == "preflight") |
-        (.run | contains("\"${product_commit}\" --require-sibling-releases --require-current-bicep --expected-targets \"${targets}\""))' \
+        ((.run | contains("args=(\"${product_commit}\" --require-sibling-releases")) and
+          (.run | contains("--require-current-bicep --require-current-engine")) and
+          (.run | contains("--require-current-coordination --expected-targets \"${targets}\")")))' \
         "Prepare Release must check sibling publication and intended targets at the authoritative product cutoff"
     assert_contains "${ROOT}/.github/scripts/resolve-release-controller.mjs" \
         '"--expected-targets"' \

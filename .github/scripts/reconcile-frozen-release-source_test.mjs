@@ -759,8 +759,12 @@ test("offline lifecycle: A + curated metadata, never later main/queue B; immutab
               .split(" ")
               .slice(1)
               .map((sha) => ({ sha })),
-            author: { type: "Bot", login: "radius-release[bot]" },
-            committer: { login: "web-flow" },
+            author: {
+              type: "Bot",
+              login: "radius-release[bot]",
+              id: 294554884
+            },
+            committer: { type: "User", login: "web-flow", id: 19864447 },
             commit: {
               tree: { sha: git("rev-parse", `${ref}^{tree}`) },
               message: git("show", "-s", "--format=%B", ref),
@@ -804,7 +808,20 @@ test("offline lifecycle: A + curated metadata, never later main/queue B; immutab
         }
       }
     },
-    graphql: async (_query, { input }) => {
+    graphql: async (query, { input }) => {
+      if (query.includes("signature")) {
+        return {
+          repository: {
+            object: {
+              signature: {
+                isValid: verified,
+                wasSignedByGitHub: verified,
+                signer: { databaseId: 19864447 }
+              }
+            }
+          }
+        };
+      }
       assert.equal(reference(`heads/${branch}`), input.expectedHeadOid);
       sourceCreates++;
       const sha = apiCommit(
@@ -882,6 +899,8 @@ test("offline lifecycle: A + curated metadata, never later main/queue B; immutab
   // receipts for the product cutoff or the approved squash on main.
   let receiptSha = c;
   const receipts = [];
+  const validated = { docs: "d".repeat(40), samples: "9".repeat(40) };
+  const receiptRepos = { "docs-validation": "docs", "sample-tests": "samples" };
   const receiptGithub = {
     rest: {
       git: github.rest.git,
@@ -892,13 +911,22 @@ test("offline lifecycle: A + curated metadata, never later main/queue B; immutab
           receipts.push(id);
           return [
             {
-              id: 1,
+              id,
               sha: receiptSha,
               payload: { version, sourceSha: receiptSha, task: { id } }
             }
           ];
         },
-        listDeploymentStatuses: () => [{ id: 1, state: "success" }]
+        listDeploymentStatuses: ({ deployment_id: id }) => {
+          const repo = receiptRepos[id];
+          return [
+            {
+              id: 1,
+              state: "success",
+              environment_url: `https://github.com/radius-project/${repo}/commit/${validated[repo]}`
+            }
+          ];
+        }
       }
     },
     paginate: (fn, args) => fn(args)
@@ -913,8 +941,8 @@ test("offline lifecycle: A + curated metadata, never later main/queue B; immutab
         previousVersion: version
       }
     });
-  await checkFinal();
-  assert.equal(new Set(receipts).size, 3);
+  assert.deepEqual(await checkFinal(), validated);
+  assert.equal(new Set(receipts).size, 2);
   for (receiptSha of [a, m]) {
     await assert.rejects(checkFinal(), /Conflicting coordination receipt/);
   }
