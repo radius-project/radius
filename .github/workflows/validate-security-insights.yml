@@ -10,10 +10,12 @@ on:
     paths:
       - security-insights.yml
       - .github/workflows/validate-security-insights.yml
+      - .github/workflows/scorecard.yaml
   pull_request:
     paths:
       - security-insights.yml
       - .github/workflows/validate-security-insights.yml
+      - .github/workflows/scorecard.yaml
 
 permissions: {}
 
@@ -50,7 +52,19 @@ jobs:
           "$(go env GOPATH)/bin/cue" vet -d '#SecurityInsights' \
             "${RUNNER_TEMP}/schema.cue" security-insights.yml
 
-      - name: Validate parent
+      - name: Check Scorecard integration against workflow triggers
+        shell: bash
+        run: |
+          cue="$(go env GOPATH)/bin/cue"
+          expected=$("$cue" export .github/workflows/scorecard.yaml -e on |
+            jq '{adhoc: has("workflow_dispatch"), ci: (has("push") or has("pull_request"))}')
+          "$cue" export security-insights.yml -e repository.security.tools |
+            jq -e --argjson expected "$expected" '
+              map(select(.name == "OpenSSF Scorecard") | .integration | {adhoc, ci})
+              == [$expected] or error("Scorecard integration must match workflow triggers: \($expected)")
+            '
+
+      - name: Download declared parent
         run: |
           declared_parent=$(
             "$(go env GOPATH)/bin/cue" export security-insights.yml \
@@ -62,6 +76,9 @@ jobs:
           fi
           curl --fail --silent --show-error --location \
             "${PARENT_URL}" --output "${RUNNER_TEMP}/parent-security-insights.yml"
-          "$(go env GOPATH)/bin/cue" vet -d '#SecurityInsights' \
+
+      - name: Validate parent and require project metadata
+        run: |
+          "$(go env GOPATH)/bin/cue" vet -c -d '#SecurityInsights & {project!: _}' \
             "${RUNNER_TEMP}/schema.cue" \
             "${RUNNER_TEMP}/parent-security-insights.yml"

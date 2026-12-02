@@ -40,10 +40,9 @@ repository:
     tools:
       - name: CodeQL
         type: SAST
-        version: 4.38.3
         comment: |
-          Version is the pinned github/codeql-action release; query suites are
-          set in .github/configs/.codeql.yml. Runs through
+          The workflow pins github/codeql-action and uses query suites from
+          .github/configs/.codeql.yml. Workflow runs:
           https://github.com/radius-project/radius/actions/workflows/codeql.yml.
         rulesets:
           - security-extended
@@ -81,14 +80,13 @@ repository:
         results: {}
       - name: OpenSSF Scorecard
         type: other
-        version: 2.4.4
         comment: |
-          Runs through
+          The workflow pins ossf/scorecard-action. Workflow runs:
           https://github.com/radius-project/radius/actions/workflows/scorecard.yaml.
         rulesets:
           - default
         integration:
-          adhoc: true
+          adhoc: false
           ci: true
           release: false
         results: {}
@@ -99,4 +97,4 @@ repository:
         comment: Radius CLI binaries and checksums published through GitHub Releases.
       - uri: https://github.com/orgs/radius-project/packages?repo_name=radius
         comment: Radius container images and Helm chart packages published through GitHub Packages.
-    changelog: https://github.com/radius-project/radius/blob/main/docs/release-notes/v{version}.md
+    changelog: https://github.com/radius-project/radius/releases/tag/v{version}
