@@ -553,7 +553,7 @@ CI keeps `Test_TerraformCloudBackend_AzureRM` state in one long-lived storage ac
 
 A role assignment created during the run propagates inconsistently: blob calls can be allowed and then denied again for minutes. Terraform took the state lock and then got 403 releasing it ([#13545](https://github.com/radius-project/radius/issues/13545)), and a readiness probe cannot rule that out. An assignment made long before the run has finished propagating.
 
-- Set both variables or neither. They are trusted repository variables passed through the workflow environment, like `TEST_BICEP_TYPES_REGISTRY`. An invalid resource group or storage account name fails the test before any Azure call.
+- Set both variables or neither. They are trusted repository variables passed through the workflow environment, like `TEST_BICEP_TYPES_REGISTRY`. An invalid resource group or storage account name fails the test before any Azure call. The resource group must not start with `radtest-`, `samplestest-` or `tfrg`, because the scheduled purge deletes whole groups with those prefixes; the purge also skips the configured group by name.
 - Without them, the test uses the per-run account, container-scoped assignment and readiness probe described above. That path can still hit #13545, so CI should not depend on it.
 - With them, the test does not wait for propagation. A 403 `AuthorizationPermissionMismatch` means the account-scope assignment is missing. Check the assignment instead of retrying.
 - The scheduled `purge-azure-test-resources.yaml` workflow runs `.github/scripts/purge-terraform-state-containers.sh`, which deletes `tfstate-<20 hex>` containers older than six hours that a crashed run left behind. It never touches other containers.
