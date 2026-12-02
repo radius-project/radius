@@ -764,16 +764,43 @@ test_patch_fails_when_pushed_digest_differs() {
     [[ ! -e "${TEST_ROOT}/subjects.txt" ]] || fail_test "a digest mismatch must not record a subject"
 }
 
+# Runs one test in a child shell with errexit on. The caller turns errexit off
+# around this call instead of calling it from a condition (such as `if !` or
+# `||`): Bash ignores set -e for the whole call in that case, so a failing
+# step would not stop the test.
+run_test() {
+    (
+        set -e
+        trap cleanup EXIT
+        "$1"
+    )
+}
+
+# A failing step followed by a passing assertion must fail the test.
+self_test_errexit() {
+    false
+    true
+}
+
 main() {
     local test_name
-    # Each test runs in a subshell so a step that exits early under set -e is
-    # reported as a failure instead of silently ending the run.
+    local status
+
+    set +e
+    run_test self_test_errexit 2> /dev/null
+    status=$?
+    set -e
+    if [[ ${status} -eq 0 ]]; then
+        echo "FAIL: the test runner does not stop a test at a failing step" >&2
+        exit 1
+    fi
     for test_name in $(declare -F | awk '{ print $3 }' | grep '^test_'); do
-        if ! (
-            trap cleanup EXIT
-            "${test_name}"
-        ); then
-            echo "FAIL: ${test_name} exited early" >&2
+        set +e
+        run_test "${test_name}"
+        status=$?
+        set -e
+        if [[ ${status} -ne 0 ]]; then
+            echo "FAIL: ${test_name}" >&2
             exit 1
         fi
         echo "PASS: ${test_name}"
