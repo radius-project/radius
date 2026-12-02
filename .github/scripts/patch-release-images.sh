@@ -409,6 +409,30 @@ scan_platforms() {
     fi
 }
 
+# Lists the fixable findings this run does not patch, from the source reports
+# of a skipped image, so the operator can see whether a rerun with Go
+# patching would help.
+report_out_of_scope() {
+    local reports="$1"
+    local platforms="$2"
+    local platform
+    local report
+    local rows
+
+    while IFS= read -r platform; do
+        report="${reports}/$(platform_file "${platform}")"
+        if [[ "${GO_PATCHING}" != "true" ]]; then
+            rows="$(finding_rows "${report}" go)" ||
+                fail "could not read the trivy report for ${IMAGE} ${platform}"
+            print_findings "${IMAGE} ${platform}: Go findings not patched (Go patching is off)" "${rows}" true
+        fi
+        rows="$(finding_rows "${report}" other)" ||
+            fail "could not read the trivy report for ${IMAGE} ${platform}"
+        print_findings "${IMAGE} ${platform}: other library findings not patched (copa does not patch them here)" \
+            "${rows}" true
+    done <<< "${platforms}"
+}
+
 # Succeeds if any platform's source report has a fixable HIGH or CRITICAL
 # finding that this run patches: OS packages, plus Go with Go patching.
 has_findings_in_scope() {
@@ -511,6 +535,7 @@ patch_image() {
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
             echo "### ${IMAGE}: skipped, nothing to fix" >> "${GITHUB_STEP_SUMMARY}"
         fi
+        report_out_of_scope "${reports}" "${platforms}"
         return
     fi
 

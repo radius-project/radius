@@ -876,6 +876,12 @@ test_patch_skips_an_image_with_nothing_to_fix() {
         fi
         grep -qxF "### dynamic-rp: skipped, nothing to fix" "${GITHUB_STEP_SUMMARY}" ||
             fail_test "a skipped image must be listed in the summary (${findings})"
+        if [[ "${findings}" == "go other secret" ]]; then
+            [[ "$(grep -c "golang.org/x/net | 1.0.0 | 1.0.1 | CVE-0000-0001" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+                fail_test "a skipped image must list its Go findings per platform"
+            [[ "$(grep -c "System.Text.Json | 1.0.0 | 1.0.1 | CVE-0000-0020" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+                fail_test "a skipped image must list its other library findings per platform"
+        fi
         run_push > /dev/null || fail_test "push must accept a skipped image"
         if grep -q "oras cp" "${CALLS}"; then
             fail_test "a skipped image must not be pushed"
@@ -887,6 +893,15 @@ test_patch_skips_an_image_with_nothing_to_fix() {
     export TRIVY_SOURCE_FINDINGS="go"
     TRIVY_FINDINGS="" run_patch --go-patching true > /dev/null
     grep -q "^copa" "${CALLS}" || fail_test "Go findings must be in scope with Go patching"
+
+    setup
+    export TRIVY_SOURCE_FINDINGS="other"
+    run_patch --go-patching true > /dev/null
+    grep -q "other library findings not patched" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "a skipped Go-mode image must list its other library findings"
+    if grep -q "Go findings not patched" "${GITHUB_STEP_SUMMARY}"; then
+        fail_test "Go mode must not list Go findings as not patched"
+    fi
 }
 
 # chart_key must cover every Radius-built image in the real targets file, with
@@ -937,7 +952,11 @@ self_test_errexit() {
 }
 
 main() {
-    if [[ -n "${ONLY:-}" ]]; then run_test "${ONLY}"; return; fi
+    # ONLY=<test name> runs a single test.
+    if [[ -n "${ONLY:-}" ]]; then
+        run_test "${ONLY}"
+        return
+    fi
     local test_name
     local status
 
