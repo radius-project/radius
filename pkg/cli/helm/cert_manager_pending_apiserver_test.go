@@ -152,7 +152,7 @@ func TestCertManagerPendingReleaseWithHelmStorage(t *testing.T) {
 						_, err = kubeClient.CoreV1().ConfigMaps(RadiusSystemNamespace).Create(t.Context(), record, metav1.CreateOptions{})
 						require.NoError(t, err)
 						t.Cleanup(func() {
-							require.NoError(t, kubeClient.CoreV1().ConfigMaps(RadiusSystemNamespace).Delete(context.Background(), record.Name, metav1.DeleteOptions{}))
+							require.NoError(t, kubeClient.CoreV1().ConfigMaps(RadiusSystemNamespace).Delete(context.WithoutCancel(t.Context()), record.Name, metav1.DeleteOptions{}))
 						})
 						radiusBefore, err = helmClient.RunHelmHistory(radiusConfiguration, radiusReleaseName)
 						require.NoError(t, err)
