@@ -139,7 +139,11 @@ This only extracts identity from the public material; it does not verify issuanc
 {{- if or (eq $plane "aggregation") (eq (include "radius.authz.tls.provider" $) "radius") -}}
 {{- $name := "radius-ca-issuer" -}}{{- $signing := "radius-ca" -}}
 {{- if eq $plane "aggregation" -}}{{- $name = "radius-apiserver-issuer" -}}{{- $signing = "radius-apiserver-ca" -}}{{- end -}}
-{{- $existing := lookup "cert-manager.io/v1" "Issuer" $.Release.Namespace $name -}}
+{{- /* An Issuer cannot exist before cert-manager serves its API, such as when rad installs cert-manager during this upgrade. A served API keeps lookup errors fatal. */ -}}
+{{- $existing := dict -}}
+{{- if $.Capabilities.APIVersions.Has "cert-manager.io/v1" -}}
+{{- $existing = lookup "cert-manager.io/v1" "Issuer" $.Release.Namespace $name -}}
+{{- end -}}
 {{- if $existing -}}
 {{- $expected := $signing -}}{{- if eq $mode "caSecret" -}}{{- $expected = $c.caSecret -}}{{- end -}}
 {{- if or (eq $mode "issuerRef") (ne (dig "spec" "ca" "secretName" "" $existing) $expected) -}}

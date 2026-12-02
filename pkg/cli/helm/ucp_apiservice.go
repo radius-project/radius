@@ -672,6 +672,37 @@ func checkSteadyBYOCertificates(history []*releasev1.Release, target map[string]
 	return deployed, nil
 }
 
+// checkAttemptedCertificateSelections refuses target, of authorization mode mode, unless it keeps the BYO certificate
+// selection of deployed and of every newer revision. A failed or superseded attempt newer than deployed, such as a
+// failed first BYO transition, may already have changed the issuer or public trust, so returning to the settings of
+// deployed requires the certificate lifecycle as much as leaving deployed BYO settings does.
+func checkAttemptedCertificateSelections(history []*releasev1.Release, deployed *releasev1.Release, target map[string]any, mode authz.Mode) error {
+	after := 0
+	if deployed != nil {
+		after = deployed.Version
+	}
+	for _, observed := range history {
+		if observed == nil || (observed != deployed && observed.Version <= after) {
+			continue
+		}
+		var defaults map[string]any
+		if observed.Chart != nil {
+			defaults = observed.Chart.Values
+		}
+		previous := resolveEffectiveChartValues(defaults, nil, observed.Config)
+		if byoCertificateMode(previous) == "" {
+			continue
+		}
+		if err := unchangedCertificateSelection(previous, target); err != nil {
+			return fmt.Errorf("revision %d selected BYO certificates: %w", observed.Version, err)
+		}
+		if mode == authz.ModeOff {
+			return fmt.Errorf("turning off established BYO certificates requires the certificate lifecycle")
+		}
+	}
+	return nil
+}
+
 // radiusReleaseHistory returns the history of release releaseName, or none when the release does not exist.
 func (i *Impl) radiusReleaseHistory(helmConf *helm.Configuration, releaseName string) ([]*releasev1.Release, error) {
 	history, err := i.Helm.RunHelmHistory(helmConf, releaseName)
@@ -718,14 +749,14 @@ func (i *Impl) certManagerDynamicClient(kubeContext string) (dynamic.Interface, 
 	return client, nil
 }
 
-// waitForRolledBackUCPAPIService waits for the UCP APIService after rad rolls Radius back to revision of history, in the
-// mode in which that revision serves UCP's API server.
-func (i *Impl) waitForRolledBackUCPAPIService(ctx context.Context, kubeContext, radiusNamespace string, history []*releasev1.Release, revision int) error {
-	target := releaseRevision(history, revision)
-	if target == nil {
+// waitForRolledBackUCPAPIService waits for the UCP APIService after rad rolls Radius back, in the mode in which applied,
+// the release RunHelmRollback returned, serves UCP's API server. The rollback renders the target chart again as an
+// upgrade against the live cluster, so applied, not the target revision's stored manifest, declares what Helm now owns.
+func (i *Impl) waitForRolledBackUCPAPIService(ctx context.Context, kubeContext, radiusNamespace string, applied *releasev1.Release) error {
+	if applied == nil {
 		return nil
 	}
-	return i.waitForAppliedUCPAPIService(ctx, kubeContext, radiusNamespace, target)
+	return i.waitForAppliedUCPAPIService(ctx, kubeContext, radiusNamespace, applied)
 }
 
 // stageRolledBackUCPAPIServerCA stages UCP's API server certificate for revision of history before rad rolls Radius
@@ -735,6 +766,9 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 	target := releaseRevision(history, revision)
 	if target == nil {
 		return nil
+	}
+	if target.Chart == nil {
+		return fmt.Errorf("revision %d of release %s has no stored chart; it cannot be rolled back to", target.Version, radiusReleaseName)
 	}
 	// A chart that renders the Helm-generated Secret ucp-cert ignores the authorization values, so the target serves
 	// with authorization off whatever they say. Classify it before validating values it may have stored.
@@ -765,19 +799,8 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 			return err
 		}
 	}
-	for _, observed := range []*releasev1.Release{latest, deployed} {
-		if observed == nil || observed.Chart == nil {
-			continue
-		}
-		previous := resolveEffectiveChartValues(observed.Chart.Values, nil, observed.Config)
-		if byoCertificateMode(previous) != "" {
-			if err := unchangedCertificateSelection(previous, values); err != nil {
-				return err
-			}
-			if mode == authz.ModeOff {
-				return fmt.Errorf("turning off established BYO certificates requires the certificate lifecycle")
-			}
-		}
+	if err := checkAttemptedCertificateSelections(history, deployed, values, mode); err != nil {
+		return err
 	}
 	if mode != authz.ModeOff {
 		if err := i.checkInstalledCertManagerReady(ctx, kubeContext, radiusNamespace); err != nil {
@@ -806,7 +829,7 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 		}
 	} else {
 		render = renderOnce(render)
-		selected := &certificateTarget{Provider: stringValue(nestedValue(values, "global", "rbac", "tls", "provider")), mode: mode}
+		selected := &certificateTarget{Provider: stringValue(nestedValue(values, "global", "rbac", "tls", "provider")), mode: mode, namespace: radiusNamespace}
 		if err := selected.resolveReservedReceivers(target.Chart, values); err != nil {
 			return err
 		}
@@ -830,7 +853,11 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 	if !reflect.DeepEqual(latest, latestRevision(current)) || !reflect.DeepEqual(deployed, lastDeployedRevision(current)) || !reflect.DeepEqual(target, releaseRevision(current, revision)) {
 		return fmt.Errorf("Radius history changed since rollback preflight; retry the operation")
 	}
-	return plan.recheckSigningSecret(ctx)
+	if err := plan.recheckSigningSecret(ctx); err != nil {
+		return err
+	}
+	// RunHelmRollback takes no context, so a caller that gave up during the rechecks must stop before it.
+	return ctx.Err()
 }
 
 // deployedAuthzMode returns the mode in which the newest revision of history serves UCP's API server, which is the
@@ -899,6 +926,23 @@ func manifestObjectKey(group, kind, name string) string {
 	return group + "/" + kind + "/" + name
 }
 
+// namespacedSecretKey keys a Secret the manifest declares, directly or as the secretName of a Certificate, by the
+// namespace of the declaring object, which is "" when the manifest omits it.
+func namespacedSecretKey(kind, namespace, name string) string {
+	return manifestObjectKey("", kind, namespace+"/"+name)
+}
+
+// declaresSecret reports whether the set declares Secret name in namespace, the release namespace, either directly or
+// through a Certificate that writes it. An object without a namespace is applied in the release namespace.
+func (s manifestObjectSet) declaresSecret(namespace, name string) bool {
+	for _, ns := range []string{"", namespace} {
+		if s[namespacedSecretKey("Secret", ns, name)] || s[namespacedSecretKey("IssuedSecret", ns, name)] {
+			return true
+		}
+	}
+	return false
+}
+
 // has reports whether the set holds object, the object of ucpAPIServerCAStageObjects with that name.
 func (s manifestObjectSet) has(object stageInventoryObject) bool {
 	return s[manifestObjectKey(object.resource.Group, object.kind, object.name)]
@@ -922,13 +966,16 @@ func manifestObjects(manifest string) (manifestObjectSet, error) {
 		}
 		object := &unstructured.Unstructured{Object: document}
 		objects[manifestObjectKey(object.GroupVersionKind().Group, object.GetKind(), object.GetName())] = true
+		if object.GroupVersionKind().Group == "" && object.GetKind() == "Secret" {
+			objects[namespacedSecretKey("Secret", object.GetNamespace(), object.GetName())] = true
+		}
 		if object.GroupVersionKind().Group == "cert-manager.io" && object.GetKind() == "Certificate" {
 			name, _, err := unstructured.NestedString(document, "spec", "secretName")
 			if err != nil {
 				return nil, err
 			}
 			if name != "" {
-				objects[manifestObjectKey("", "IssuedSecret", name)] = true
+				objects[namespacedSecretKey("IssuedSecret", object.GetNamespace(), name)] = true
 			}
 		}
 	}

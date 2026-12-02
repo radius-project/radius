@@ -547,6 +547,34 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 			}
 		})
 	}
+	// Only a declaration in the release namespace, explicit or omitted, keeps the release's Secret ucp-apiserver-tls.
+	for _, declaration := range []string{
+		"apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: other, namespace: %s}\nspec: {secretName: " + ucpAPIServerTLSSecretName + "}\n",
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: " + ucpAPIServerTLSSecretName + ", namespace: %s}\n",
+	} {
+		for _, tt := range []struct {
+			namespace string
+			keep      bool
+		}{
+			{namespace: RadiusSystemNamespace, keep: true},
+			{namespace: "null", keep: true},
+			{namespace: "monitoring", keep: false},
+		} {
+			declared, err := manifestObjects(fmt.Sprintf(declaration, tt.namespace))
+			require.NoError(t, err)
+			kind := strings.Fields(strings.SplitN(declaration, "kind: ", 2)[1])[0]
+			t.Run(kind+" declared in namespace "+tt.namespace, func(t *testing.T) {
+				c := newOffAfterOnCluster(t)
+				require.NoError(t, c.impl(nil).ReconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, declared))
+				c.requireOffAPIService(t)
+				if tt.keep {
+					require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName))
+				} else {
+					require.Nil(t, c.secret(t, ucpAPIServerTLSSecretName), "a declaration in another namespace must not keep the release's Secret")
+				}
+			})
+		}
+	}
 }
 
 // ucpOffTestCertificate returns a cert-manager Certificate named name that writes Secret secretName.

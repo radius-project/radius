@@ -411,8 +411,8 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			t.Parallel()
 			ctrl := gomock.NewController(t)
 			helmMock := helm.NewMockInterface(ctrl)
-			helmMock.EXPECT().CheckRadiusInstall("").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
-			helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "").Return(tc.revisions, tc.err)
+			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "0.46.0"}, nil)
+			helmMock.EXPECT().GetRadiusRevisions(gomock.Any(), "test-context").Return(tc.revisions, tc.err)
 
 			var stdout, stderr bytes.Buffer
 			cmd, _ := NewCommand(&framework.Impl{
@@ -423,7 +423,7 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			cmd.SetErr(&stderr)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"--list-revisions", "--output", "json"})
+			cmd.SetArgs([]string{"--list-revisions", "--output", "json", "--kubecontext", "test-context"})
 			err := cmd.ExecuteContext(t.Context())
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)

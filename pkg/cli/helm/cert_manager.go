@@ -605,6 +605,7 @@ func (i *Impl) prepareCertManager(ctx context.Context, options ClusterOptions, k
 	}
 
 	if operation == certManagerUpgradePreflight {
+		output.LogInfo("cert-manager is not installed; the upgrade will install cert-manager %s before Radius and then repeat the checks that need its API.", chartOptions.ChartVersion)
 		return nil
 	}
 	output.LogInfo("Installing cert-manager %s...", chartOptions.ChartVersion)

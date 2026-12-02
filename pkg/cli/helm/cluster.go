@@ -441,7 +441,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	if err := i.stageOrdinaryCertificates(ctx, clusterOptions, kubeContext, radiusHelmConf, target, plan, reinstall, render); err != nil {
 		return err
 	}
-	applied, appliedRelease, err := helmAction.applyHelmChartRelease(kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
+	applied, appliedRelease, err := helmAction.applyHelmChartRelease(ctx, kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
 	if err != nil {
 		return fmt.Errorf("failed to apply Radius Helm chart, err: %w", err)
 	}
@@ -873,11 +873,11 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 	output.LogInfo("Rolling back Radius from version %s to version %s...", currentChartVersion, targetChartVersion)
 
 	// Perform the rollback
-	err = i.Helm.RunHelmRollback(helmConf, radiusReleaseName, targetRevision, true)
+	applied, err := i.Helm.RunHelmRollback(helmConf, radiusReleaseName, targetRevision, true)
 	if err != nil {
 		return fmt.Errorf("failed to rollback Radius: %w", err)
 	}
-	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, history, targetRevision); err != nil {
+	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, applied); err != nil {
 		return err
 	}
 
@@ -937,11 +937,11 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 	}
 
 	// Perform the rollback
-	err = i.Helm.RunHelmRollback(helmConf, radiusReleaseName, revision, true)
+	applied, err := i.Helm.RunHelmRollback(helmConf, radiusReleaseName, revision, true)
 	if err != nil {
 		return fmt.Errorf("failed to rollback Radius to revision %d: %w", revision, err)
 	}
-	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, history, revision); err != nil {
+	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, applied); err != nil {
 		return err
 	}
 

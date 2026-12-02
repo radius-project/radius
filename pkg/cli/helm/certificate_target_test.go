@@ -213,9 +213,17 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 	for _, tc := range []struct{ name, manifest, want string }{
 		{"certificate", "apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: extra}\nspec: {secretName: bicep-de-spiffe}", "cannot issue"},
 		{"mount", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {volumes: [{name: tls, secret: {secretName: bicep-de-spiffe}}]}", "cannot mount"},
+		{"csi nodePublishSecretRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {volumes: [{name: tls, csi: {driver: example.com/inert, nodePublishSecretRef: {name: bicep-de-spiffe}}}]}", "cannot mount"},
+		{"unrelated csi nodePublishSecretRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {volumes: [{name: tls, csi: {driver: example.com/inert, nodePublishSecretRef: {name: inert-credentials}}}]}", ""},
+		{"other namespace csi nodePublishSecretRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra, namespace: monitoring}\nspec: {volumes: [{name: tls, csi: {driver: example.com/inert, nodePublishSecretRef: {name: bicep-de-spiffe}}}]}", ""},
 		{"env configMapKeyRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}", "from the environment"},
 		{"init envFrom secretRef", "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: extra}\nspec: {template: {spec: {initContainers: [{name: c, envFrom: [{secretRef: {name: bicep-de-spiffe}}]}]}}}", "from the environment"},
 		{"unrelated configMapKeyRef", "apiVersion: v1\nkind: Pod\nmetadata: {name: extra}\nspec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: other-ca, key: ca.crt}}}]}]}", ""},
+		{"upgrade hook Job", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: extra, annotations: {helm.sh/hook: pre-upgrade}}\nspec: {template: {spec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}}}", "from the environment"},
+		{"release namespace Job", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: extra, namespace: radius-system}\nspec: {template: {spec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}}}", "from the environment"},
+		{"other namespace Job", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: extra, namespace: monitoring}\nspec: {template: {spec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}}}", ""},
+		{"other namespace upgrade hook", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: extra, namespace: monitoring, annotations: {helm.sh/hook: pre-upgrade}}\nspec: {template: {spec: {volumes: [{name: ca, configMap: {name: radius-mtls-ca}}], containers: [{name: c}]}}}", ""},
+		{"test hook Job", "apiVersion: batch/v1\nkind: Job\nmetadata: {name: extra, annotations: {helm.sh/hook: test}}\nspec: {template: {spec: {containers: [{name: c, env: [{name: CA, valueFrom: {configMapKeyRef: {name: radius-mtls-ca, key: ca.crt}}}]}]}}}", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := certificateHelperChart(certificateTestChart(t))
@@ -306,7 +314,7 @@ func TestBYOActionMatchesPreparedTarget(t *testing.T) {
 			var err error
 			if tc.action == "rollback" {
 				if tc.want == "dispatched" {
-					client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(errors.New(tc.want))
+					client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil, errors.New(tc.want))
 				}
 				err = impl.RollbackRadiusToRevision(t.Context(), "selected", 1)
 			} else {
@@ -332,6 +340,51 @@ func TestBYOActionMatchesPreparedTarget(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, tc.want)
 			}
+			require.Empty(t, cluster.clusterWrites())
+		})
+	}
+}
+
+func TestRollbackClassifiesReleaseNamespaceUCPCert(t *testing.T) {
+	ca, key, _ := testSigningCA(t, nil, nil, nil, nil)
+	const foreign = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n  namespace: other\ntype: kubernetes.io/tls\n---\n"
+	for _, tc := range []struct {
+		name, want string
+		local      bool
+	}{
+		{name: "automatic", want: "dispatched"},
+		{name: "revision", want: "dispatched"},
+		{name: "local off target", want: "requires the certificate lifecycle", local: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := issuerReleaseValues(ca)
+			certificateValues(values)["caBundle"] = strings.ReplaceAll(string(ca), "\n", "\r\n")
+			history := byoHistory(t, values)
+			for _, rel := range history {
+				template := rel.Chart.Templates[len(rel.Chart.Templates)-1]
+				template.Data = append([]byte(foreign), template.Data...)
+				rel.Manifest = foreign + rel.Manifest
+			}
+			if tc.local {
+				history[0].Manifest = foreign + "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n  namespace: " + RadiusSystemNamespace + "\ntype: kubernetes.io/tls\n"
+			}
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmHistory(gomock.Any(), "radius").Return(history, nil).MinTimes(1)
+			if !tc.local {
+				client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil, errors.New(tc.want))
+			}
+			cluster := newStageCluster(t, nil, false)
+			impl := cluster.impl(client)
+			impl.newCertificateClient = func(string) (kubernetes.Interface, error) {
+				return fake.NewClientset(caTLSSecret("operator-ca", ca, key)), nil
+			}
+			var err error
+			if tc.name == "automatic" {
+				err = impl.RollbackRadius(t.Context(), "selected")
+			} else {
+				err = impl.RollbackRadiusToRevision(t.Context(), "selected", 1)
+			}
+			require.ErrorContains(t, err, tc.want)
 			require.Empty(t, cluster.clusterWrites())
 		})
 	}
@@ -379,7 +432,7 @@ func TestRollbackCertificateObservations(t *testing.T) {
 						want = "history changed"
 					} else if change == "unchanged" {
 						want = "dispatched"
-						client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(errors.New(want))
+						client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil, errors.New(want))
 					}
 				}
 				client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).DoAndReturn(func(*helm.Configuration, string) ([]*releasev1.Release, error) { return history, nil }).MinTimes(1)
@@ -435,7 +488,7 @@ func TestRollbackPinsImplicitContext(t *testing.T) {
 				}
 				return history, nil
 			}).MinTimes(1)
-			client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(errors.New("dispatched"))
+			client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil, errors.New("dispatched"))
 			var err error
 			if revision {
 				err = impl.RollbackRadiusToRevision(t.Context(), "", 1)
@@ -957,4 +1010,78 @@ func TestCertificateTargetResetValues(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "radius", target.Provider, "reset must use the selected chart's provider default")
 	require.Equal(t, false, nestedValue(target.Values, "global", "rbac", "dryRun"))
+}
+
+// A failed first BYO transition is newer than the deployed Off revision; every action must refuse to return to the
+// deployed self-signed settings before writing, while an unchanged retry after a failed Off attempt still works.
+func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
+	ca, _, _ := testSigningCA(t, nil, nil, nil, nil)
+	attempted := byoHistory(t, issuerReleaseValues(ca))[1]
+	off := cloneChart(attempted.Chart)
+	off.Templates[len(off.Templates)-1] = &common.File{Name: "templates/serving.yaml", Data: []byte("apiVersion: v1\nkind: Secret\nmetadata: {name: ucp-cert}\n")}
+	for _, tc := range []struct {
+		action, failed, want string
+		neverDeployed        bool
+	}{
+		{action: "preflight", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
+		{action: "upgrade", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
+		{action: "reinstall", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
+		{action: "rollback", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
+		{action: "preflight", failed: "selfSigned"},
+		// With no deployed revision, a failed Off recovery attempt does not supersede an earlier failed BYO attempt.
+		{action: "preflight", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "upgrade", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "reinstall", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "rollback", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "preflight", failed: "selfSigned", neverDeployed: true},
+	} {
+		name := tc.action + "/" + tc.failed
+		if tc.neverDeployed {
+			name += "/never deployed"
+		}
+		t.Run(name, func(t *testing.T) {
+			deployed := &releasev1.Release{Name: "radius", Version: 1, Chart: off, Manifest: "apiVersion: v1\nkind: Secret\nmetadata: {name: ucp-cert}\n", Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+			failed := &releasev1.Release{Name: "radius", Version: 2, Chart: attempted.Chart, Config: attempted.Config, Manifest: attempted.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+			if tc.failed == "selfSigned" {
+				failed = &releasev1.Release{Name: "radius", Version: 2, Chart: off, Manifest: deployed.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+			}
+			history := []*releasev1.Release{deployed, failed}
+			rollbackTo := 1
+			if tc.neverDeployed {
+				// Revision 1 is the failed attempt and revision 2 a failed Off recovery attempt.
+				first := &releasev1.Release{Name: "radius", Version: 1, Chart: failed.Chart, Config: failed.Config, Manifest: failed.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+				recovery := &releasev1.Release{Name: "radius", Version: 2, Chart: off, Manifest: deployed.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusFailed}}
+				history, failed, rollbackTo = []*releasev1.Release{first, recovery}, recovery, 2
+			}
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmHistory(gomock.Any(), "radius").Return(history, nil).MinTimes(1)
+			cluster := newStageCluster(t, nil, false)
+			impl := cluster.impl(client)
+			opts := NewDefaultClusterOptions()
+			opts.Radius.ChartPath, opts.Contour.Disabled, opts.RadiusInstalled = "chart", true, true
+			var err error
+			switch tc.action {
+			case "rollback":
+				err = impl.RollbackRadiusToRevision(t.Context(), "selected", rollbackTo)
+			default:
+				client.EXPECT().LoadChart("chart").Return(off, nil)
+				run := impl.CheckRadiusCertificates
+				switch tc.action {
+				case "upgrade":
+					run = impl.UpgradeRadius
+				case "reinstall":
+					opts.Radius.Reinstall = true
+					client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(failed, nil).AnyTimes()
+					run = impl.InstallRadius
+				}
+				err = run(t.Context(), opts, "selected")
+			}
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+			require.Empty(t, cluster.clusterWrites())
+		})
+	}
 }

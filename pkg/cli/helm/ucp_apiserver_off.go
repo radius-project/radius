@@ -166,7 +166,7 @@ func (i *Impl) reconcileUCPOffAPIServerTrust(ctx context.Context, kubeContext, r
 	}
 	var leftovers []ucpOffLeftoverSecret
 	for _, entry := range ucpOffLeftoverSecrets {
-		if !declared[manifestObjectKey("", "Secret", entry.secret)] && !declared[manifestObjectKey("", "IssuedSecret", entry.secret)] {
+		if !declared.declaresSecret(radiusNamespace, entry.secret) {
 			leftovers = append(leftovers, entry)
 		}
 	}

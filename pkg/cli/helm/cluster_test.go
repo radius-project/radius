@@ -368,7 +368,7 @@ func Test_Helm_HistoryConsumers_RevisionOrder(t *testing.T) {
 				Return(nil, driver.ErrReleaseNotFound)
 			client.EXPECT().
 				RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", tt.expectedRollback, true).
-				Return(nil)
+				Return(nil, nil)
 			impl := withoutUCPAPIService(&Impl{Helm: client})
 
 			state, err := impl.CheckRadiusInstall("test-context")
@@ -914,7 +914,7 @@ func Test_Helm_RollbackRadius_Success(t *testing.T) {
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", 1, true).
-		Return(nil).
+		Return(history[0], nil).
 		Times(1)
 
 	err := impl.RollbackRadius(ctx, kubeContext)
@@ -984,7 +984,7 @@ func Test_Helm_RollbackRadius_PrereleaseOrdering(t *testing.T) {
 				Times(2)
 			mockHelmClient.EXPECT().
 				RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", testCase.revision, true).
-				Return(nil).
+				Return(releaseRevision(history, testCase.revision), nil).
 				Times(1)
 
 			require.NoError(t, impl.RollbackRadius(t.Context(), "test-context"))
@@ -1086,7 +1086,7 @@ func Test_Helm_RollbackRadiusToRevision_Success(t *testing.T) {
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", targetRevision, true).
-		Return(nil).
+		Return(releaseRevision(history, targetRevision), nil).
 		Times(1)
 
 	err := impl.RollbackRadiusToRevision(ctx, kubeContext, targetRevision)
@@ -1141,7 +1141,7 @@ func Test_Helm_RollbackRadiusToRevision_RollbackError(t *testing.T) {
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", targetRevision, true).
-		Return(fmt.Errorf("rollback failed")).
+		Return(nil, fmt.Errorf("rollback failed")).
 		Times(1)
 
 	err := impl.RollbackRadiusToRevision(ctx, kubeContext, targetRevision)

@@ -188,11 +188,13 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 	if t.Provider != "external" || t.mode == authz.ModeOff {
 		return nil
 	}
+	ctx, hooks := withRenderedHooks(ctx)
 	manifest, applied, err := render(ctx)
 	if err != nil || !applied {
 		return err
 	}
-	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
+	// Helm runs the action's hooks apart from the release manifest, and a hook Job can wait on internal material too.
+	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest+"\n---\n"+hooks.manifest), 4096)
 	for {
 		var obj unstructured.Unstructured
 		if err := decode.Decode(&obj.Object); err != nil {
@@ -200,6 +202,10 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 				return nil
 			}
 			return err
+		}
+		// Kubernetes resolves Secret and ConfigMap references in the consuming object's own namespace.
+		if namespace := obj.GetNamespace(); t.namespace != "" && namespace != "" && namespace != t.namespace {
+			continue
 		}
 		path := []string{"spec", "template", "spec", "volumes"}
 		switch obj.GetKind() {
@@ -229,7 +235,8 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 		}
 		for _, raw := range volumes {
 			v, _ := raw.(map[string]any)
-			if t.usesInternalSource(v, "secretName") {
+			csiSecret, _, _ := unstructured.NestedString(v, "csi", "nodePublishSecretRef", "name")
+			if t.usesInternalSource(v, "secretName") || t.internalSecret(csiSecret) {
 				return fmt.Errorf("external TLS provider cannot mount Radius internal certificate material in %s", obj.GetName())
 			}
 			sources, _, err := unstructured.NestedSlice(v, "projected", "sources")

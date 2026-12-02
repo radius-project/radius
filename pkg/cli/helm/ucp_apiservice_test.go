@@ -615,10 +615,12 @@ func Test_waitForRolledBackUCPAPIService(t *testing.T) {
 		},
 	}
 
+	// A rollback that applied no release does not wait.
+	require.NoError(t, impl.waitForRolledBackUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, nil))
 	// Rolling back to a revision with authorization off does not wait.
-	require.NoError(t, impl.waitForRolledBackUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, history, 1))
+	require.NoError(t, impl.waitForRolledBackUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, history[0]))
 	// Rolling back to a revision with authorization on waits for the API server CA.
-	err := impl.waitForRolledBackUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, history, 2)
+	err := impl.waitForRolledBackUCPAPIService(t.Context(), "test-context", RadiusSystemNamespace, history[1])
 	require.ErrorContains(t, err, "Secret radius-system/radius-apiserver-ca is not usable")
 }
 

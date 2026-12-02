@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
 	"helm.sh/helm/v4/pkg/chart/common"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -705,6 +706,17 @@ func TestRollbackCertificateModeBeforeStaging(t *testing.T) {
 			require.False(t, called)
 		})
 	}
+}
+
+func TestRollbackTargetWithoutChart(t *testing.T) {
+	history := []*releasev1.Release{
+		{Version: 1, Manifest: "apiVersion: v1\nkind: Secret\nmetadata: {name: ucp-cert}\n", Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
+		{Version: 2, Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
+	}
+	cluster := newStageCluster(t, nil, false)
+	err := cluster.impl(nil).stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, nil, history, 1)
+	require.ErrorContains(t, err, "revision 1 of release radius has no stored chart")
+	require.Empty(t, cluster.clusterWrites())
 }
 
 func TestMissingSignerAPIServicePin(t *testing.T) {

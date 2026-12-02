@@ -566,13 +566,14 @@ func (i *Impl) prepareIssuerCertificates(settings, current, deployed map[string]
 func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options ClusterOptions, selected *chart.Chart, source *helm.Configuration, current map[string]any, kubeContext string, installed bool) (*certificateTarget, *certificatePlan, error) {
 	var history []*releasev1.Release
 	var deployed map[string]any
+	var baseline *releasev1.Release
 	if installed {
 		var err error
 		history, err = i.Helm.RunHelmHistory(source, options.Radius.ReleaseName)
 		if err != nil {
 			return nil, nil, fmt.Errorf("cannot read Radius history for certificate selection: %w", err)
 		}
-		baseline, err := certificatePolicyBaseline(options, history)
+		baseline, err = certificatePolicyBaseline(options, history)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -583,6 +584,12 @@ func (i *Impl) prepareOrdinaryCertificates(ctx context.Context, options ClusterO
 	target, plan, err := i.prepareSelectedCertificates(ctx, options, selected, current, kubeContext, deployed)
 	if err != nil {
 		return nil, nil, err
+	}
+	if installed {
+		// Helm may fall back to a failed revision for values, but only a deployed revision supersedes earlier attempts.
+		if err := checkAttemptedCertificateSelections(history, lastDeployedRevision(history), target.Values, target.mode); err != nil {
+			return nil, nil, err
+		}
 	}
 	if target.Mode != "selfSigned" {
 		if target.steady, err = checkSteadyBYOCertificates(history, target.Values, options.Radius.Namespace); err != nil {
@@ -825,5 +832,10 @@ func (i *Impl) stageOrdinaryCertificates(ctx context.Context, options ClusterOpt
 	if err := i.applyCertificatePlan(ctx, plan); err != nil {
 		return err
 	}
-	return i.stageCertificateTarget(ctx, options, kubeContext, conf, target.Values, target.mode, upgrade, render)
+	if err := i.stageCertificateTarget(ctx, options, kubeContext, conf, target.Values, target.mode, upgrade, render); err != nil {
+		return err
+	}
+	// Staging can finish without observing the context, such as when authorization stays off, and Helm does not take
+	// it, so stop before the caller dispatches Helm when the command was canceled.
+	return ctx.Err()
 }

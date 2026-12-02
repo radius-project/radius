@@ -310,16 +310,20 @@ func isTransientHelmStatus(status int) bool {
 }
 
 func (helmAction *HelmActionImpl) ApplyHelmChart(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) error {
-	_, _, err := helmAction.applyHelmChartRelease(kubeContext, helmChart, helmConf, options, vals)
+	_, _, err := helmAction.applyHelmChartRelease(context.Background(), kubeContext, helmChart, helmConf, options, vals)
 	return err
 }
 
 // applyHelmChartRelease is ApplyHelmChart that also reports whether Helm applied the chart, which it does not when
 // the chart is installed and Reinstall is not set, and returns the release Helm applied, or nil when it applied none.
-func (helmAction *HelmActionImpl) applyHelmChartRelease(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
+func (helmAction *HelmActionImpl) applyHelmChartRelease(ctx context.Context, kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
 	chartInstalled, _, err := helmAction.QueryRelease(kubeContext, options.ReleaseName, options.Namespace)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to query Helm release, err: %w", err)
+	}
+	// Helm does not take the caller's context, so stop here when it was canceled during the lookup.
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
 	}
 
 	if !chartInstalled {
