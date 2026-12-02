@@ -26,6 +26,7 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
+        radius.io/profiler-enabled: {{ .Values.rp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
         checksum/database-url: {{ include "radius.database.url" (dict "ctx" . "name" "applications_rp") | sha256sum }}
