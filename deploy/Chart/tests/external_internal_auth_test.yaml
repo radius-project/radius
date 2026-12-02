@@ -131,3 +131,56 @@ tests:
           path: data["radius-self-host.yaml"]
           pattern: 'tlsProvider: "external"'
         template: dynamic-rp/configmaps.yaml
+
+  # External mode renders no spiffe or radius-ca volumes, so only projected token names and paths are reserved.
+  - it: allows managed-only CA and SPIFFE volume names and mount paths in external mode
+    templates:
+      - ucp/deployment.yaml
+      - rp/deployment.yaml
+      - dynamic-rp/deployment.yaml
+      - controller/deployment.yaml
+    set:
+      global.rbac.enabled: true
+      global.rbac.tls.provider: external
+      global.rootCA.cert: test-ca
+      global.rootCA.volumeName: radius-ca
+      global.rootCA.mountPath: /var/run/radius/ca
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/spiffe
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: radius-ca
+            secret:
+              secretName: root-ca-cert
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: radius-ca
+            mountPath: /var/run/radius/ca
+          any: true
+
+  - it: still rejects projected token volume names in external mode
+    templates:
+      - ucp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+      global.rbac.tls.provider: external
+      global.rootCA.cert: test-ca
+      global.rootCA.volumeName: token-ucp
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.volumeName must not be \"token-ucp\": Radius authorization reserves the pod volume names token-ucp, token-applications-rp, token-dynamic-rp"
+
+  - it: still rejects projected token mount paths in external mode
+    templates:
+      - ucp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+      global.rbac.tls.provider: external
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/tokens/ucp
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.mountPath must not be \"/var/run/radius/tokens/ucp\": Radius authorization mounts a projected ServiceAccount token there"

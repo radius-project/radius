@@ -25,9 +25,9 @@ global:
     # With authorization on, must not be a Secret that holds an authorization private key
     # (<receiver>-spiffe, radius-ca, radius-apiserver-ca, ucp-apiserver-tls).
     secretName: "root-ca-cert"
-    # Must not be a pod volume name the authorization settings add (spiffe, radius-ca, token-<receiver>).
+    # Must not be a pod volume name the authorization settings add (token-<receiver>; also spiffe and radius-ca with the radius TLS provider).
     volumeName: "root-ca-vol"
-    # Must not be an authorization mount path (/var/run/radius/spiffe, /var/run/radius/ca, /var/run/radius/tokens/<receiver>).
+    # Must not be an authorization mount path (/var/run/radius/tokens/<receiver>; also /var/run/radius/spiffe and /var/run/radius/ca with the radius TLS provider).
     mountPath: "/tmp/sslcerts"
     # SSL_CERT_DIR is used to override the default root CA location.
     # Dotnet runtime and Go use this environment variable to load the root CA.
@@ -106,8 +106,8 @@ global:
     secretName: "target-kubeconfig"
     secretKey: "kubeconfig"
     # With authorization on, neither this path nor mountPath/secretKey may be an authorization
-    # mount path in applications-rp or dynamic-rp: /var/run/radius/spiffe, /var/run/radius/ca, or
-    # /var/run/radius/tokens/ucp.
+    # mount path in applications-rp or dynamic-rp: /var/run/radius/tokens/ucp, and with the radius TLS
+    # provider also /var/run/radius/spiffe or /var/run/radius/ca.
     mountPath: "/etc/radius/target-kubeconfig"
 
   # Configure internal component authorization. Both settings are disabled by default.

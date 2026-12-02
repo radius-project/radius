@@ -440,10 +440,14 @@ TODO(D7): default to the application-template identity once the broker issues it
 
 {{/*
 Pod volume names the authorization helpers add, as a JSON list. Values that name pod volumes must
-not reuse them, or Kubernetes rejects the Deployment for duplicate volume names.
+not reuse them, or Kubernetes rejects the Deployment for duplicate volume names. The external
+provider adds only the projected token volumes.
 */}}
 {{- define "radius.authz.reservedVolumeNames" -}}
-{{- $names := list "spiffe" "radius-ca" -}}
+{{- $names := list -}}
+{{- if eq (include "radius.authz.tls.provider" .) "radius" -}}
+{{- $names = list "spiffe" "radius-ca" -}}
+{{- end -}}
 {{- range include "radius.authz.spiffe.receivers" . | fromJsonArray -}}
 {{- $names = append $names (printf "token-%s" .) -}}
 {{- end -}}
@@ -464,10 +468,14 @@ authorization mode is not off.
 
 {{/*
 Container mount paths the authorization helpers add, as a JSON object that maps each path to what is
-mounted there: the SPIFFE server certificate, the Radius CA bundle, and one projected token per receiver.
+mounted there: the SPIFFE server certificate and the Radius CA bundle (radius provider only), and one
+projected token per receiver.
 */}}
 {{- define "radius.authz.reservedMountPaths" -}}
-{{- $paths := dict (include "radius.authz.spiffe.mountPath" .) "the SPIFFE server certificate" (include "radius.authz.caBundle.mountPath" .) "the Radius CA bundle" -}}
+{{- $paths := dict -}}
+{{- if eq (include "radius.authz.tls.provider" .) "radius" -}}
+{{- $paths = dict (include "radius.authz.spiffe.mountPath" .) "the SPIFFE server certificate" (include "radius.authz.caBundle.mountPath" .) "the Radius CA bundle" -}}
+{{- end -}}
 {{- range include "radius.authz.spiffe.receivers" . | fromJsonArray -}}
 {{- $_ := set $paths (printf "%s/%s" (include "radius.authz.tokens.mountPath" $) .) "a projected ServiceAccount token" -}}
 {{- end -}}
@@ -477,11 +485,15 @@ mounted there: the SPIFFE server certificate, the Radius CA bundle, and one proj
 {{/*
 Authorization mount paths in the containers that mount the target-cluster kubeconfig, as a JSON
 object in the same form as radius.authz.reservedMountPaths. applications-rp and dynamic-rp mount the
-SPIFFE server certificate, the Radius CA bundle, and the ucp token; the Deployment Engine mounts no
-authorization paths. Keep in sync with the rp, dynamic-rp, and de deployment templates.
+SPIFFE server certificate and the Radius CA bundle (radius provider only), and the ucp token; the
+Deployment Engine mounts no authorization paths. Keep in sync with the rp, dynamic-rp, and de
+deployment templates.
 */}}
 {{- define "radius.authz.targetClusterReservedMountPaths" -}}
-{{- $paths := dict (include "radius.authz.spiffe.mountPath" .) "the SPIFFE server certificate" (include "radius.authz.caBundle.mountPath" .) "the Radius CA bundle" -}}
+{{- $paths := dict -}}
+{{- if eq (include "radius.authz.tls.provider" .) "radius" -}}
+{{- $paths = dict (include "radius.authz.spiffe.mountPath" .) "the SPIFFE server certificate" (include "radius.authz.caBundle.mountPath" .) "the Radius CA bundle" -}}
+{{- end -}}
 {{- $_ := set $paths (printf "%s/ucp" (include "radius.authz.tokens.mountPath" .)) "a projected ServiceAccount token" -}}
 {{- $paths | toJson -}}
 {{- end -}}

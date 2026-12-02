@@ -1075,6 +1075,10 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 		// A short alias may resolve elsewhere through the search list, so it dials the configured endpoint.
 		{configured: fqdn, requested: "dynamic-rp:8082", dialed: fqdn},
 		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc:8082", dialed: fqdn},
+		// A full name of a configured short endpoint dials the configured endpoint.
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: fqdn, dialed: "dynamic-rp." + testNamespace + ":8082"},
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: "ｄｙｎａｍｉｃ-rp." + testNamespace + ":8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
 	} {
 		t.Run(tc.requested, func(t *testing.T) {
 			recorder := &recordingTransport{}
@@ -1089,13 +1093,146 @@ func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
 			}}
 			req, err := http.NewRequest(http.MethodGet, "http://"+tc.requested+"/", nil)
 			require.NoError(t, err)
+			requested := req.URL.String()
 			resp, err := rt.RoundTrip(req)
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
 			require.ErrorIs(t, err, reached)
 			require.Equal(t, tc.dialed, dialed)
-			require.Equal(t, "http://"+tc.requested+"/", req.URL.String(), "caller's request is unchanged")
+			require.Equal(t, requested, req.URL.String(), "caller's request is unchanged")
+		})
+	}
+
+	t.Run("full name at another port", func(t *testing.T) {
+		rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"dynamic-rp"}, "http://dynamic-rp."+testNamespace+":8082")
+		require.NoError(t, err)
+		external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+		external.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("an unconfigured port must not be dialed")
+			return nil, nil
+		}}
+		req, err := http.NewRequest(http.MethodGet, "http://dynamic-rp."+testNamespace+".svc.cluster.local:9999/", nil)
+		require.NoError(t, err)
+		_, err = rt.RoundTrip(req)
+		require.ErrorContains(t, err, "refuses unconfigured destination")
+	})
+}
+
+// TestNewUpgradeTransport_ExternalEndpointsSharePort checks that, with two configured endpoints for
+// one component at the same port, an exact configured authority dials itself in either order and an
+// alias that names both is refused.
+func TestNewUpgradeTransport_ExternalEndpointsSharePort(t *testing.T) {
+	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+	writeToken(t, options.TokenDirectory, "dynamic-rp", mintToken(t, "ucp", "dynamic-rp"))
+	local := "dynamic-rp." + testNamespace + ".svc.cluster.local:8082"
+	remote := "dynamic-rp." + testNamespace + ".svc.remote.example:8082"
+	svc := "dynamic-rp." + testNamespace + ".svc:8082"
+
+	// dial sends a request for host through a transport configured with endpoints and returns
+	// the address dialed, or "" with the error when the request is refused.
+	dial := func(t *testing.T, host string, endpoints ...string) (string, error) {
+		rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"dynamic-rp"}, endpoints...)
+		require.NoError(t, err)
+		external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+		reached := errors.New("reached the network")
+		var dialed string
+		external.Transport = &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			dialed = addr
+			return nil, reached
+		}}
+		req, err := http.NewRequest(http.MethodGet, "http://"+host+"/", nil)
+		require.NoError(t, err)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if errors.Is(err, reached) {
+			return dialed, nil
+		}
+		require.Empty(t, dialed)
+		return "", err
+	}
+
+	for _, tc := range []struct{ configured [2]string }{{[2]string{local, remote}}, {[2]string{remote, local}}} {
+		endpoints := []string{"http://" + tc.configured[0], "http://" + tc.configured[1]}
+		t.Run(tc.configured[0], func(t *testing.T) {
+			for requested, want := range map[string]string{
+				local:  local,
+				remote: remote,
+				"DYNAMIC-RP." + testNamespace + ".svc.remote.example.:8082": remote,
+			} {
+				dialed, err := dial(t, requested, endpoints...)
+				require.NoError(t, err, requested)
+				require.Equal(t, want, dialed, requested)
+			}
+			for _, ambiguous := range []string{"dynamic-rp:8082", svc, "dynamic-rp." + testNamespace + ".svc.other.example:8082"} {
+				_, err := dial(t, ambiguous, endpoints...)
+				require.ErrorContains(t, err, "refuses unconfigured destination", ambiguous)
+			}
+		})
+	}
+
+	t.Run("exact authority wins over another endpoint's alias", func(t *testing.T) {
+		for _, order := range [][]string{{svc, local}, {local, svc}} {
+			for _, host := range []string{svc, local} {
+				dialed, err := dial(t, host, "http://"+order[0], "http://"+order[1])
+				require.NoError(t, err)
+				require.Equal(t, host, dialed)
+			}
+			// Another qualified spelling names both endpoints, so it is refused without dialing.
+			_, err := dial(t, "dynamic-rp."+testNamespace+".svc.other.example:8082", "http://"+order[0], "http://"+order[1])
+			require.ErrorContains(t, err, "refuses unconfigured destination")
+		}
+	})
+}
+
+// TestUpgradeTransport_IDNAEquivalentHosts checks that a component name spelled in a form net/http
+// maps to the component's ASCII name before dialing never takes the plain transport.
+func TestUpgradeTransport_IDNAEquivalentHosts(t *testing.T) {
+	equivalent := []string{
+		"http://ａｐｐｌｉｃａｔｉｏｎｓ-rp.radius-system:5443/a",
+		"http://applications-rp\u3002radius-system:5443/a",
+		"http://applications\u00ad-rp.radius-system.svc.cluster.local:5443/a",
+	}
+	for _, u := range equivalent {
+		reached := errors.New("reached the network")
+		var dialed string
+		dialer := &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			dialed = addr
+			return nil, reached
+		}}
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		require.NoError(t, err)
+		_, err = dialer.RoundTrip(req)
+		require.ErrorIs(t, err, reached)
+		require.True(t, strings.HasPrefix(dialed, "applications-rp.radius-system"), "net/http dials %q for %s", dialed, u)
+	}
+
+	ca := newCA(t)
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			plain, secure := &recordingTransport{}, &recordingTransport{}
+			rt, err := NewUpgradeTransport(clientOptions(t, ca.pem, mode), plain, []string{"applications-rp"})
+			require.NoError(t, err)
+			rt.(*upgradeTransport).secure["applications-rp"] = secure
+			for _, u := range equivalent {
+				req, err := http.NewRequest(http.MethodGet, u, nil)
+				require.NoError(t, err)
+				_, err = rt.RoundTrip(req)
+				require.NoError(t, err)
+			}
+			require.Empty(t, plain.urls)
+			require.Len(t, secure.urls, len(equivalent))
+
+			// A host net/http cannot convert would be dialed as spelled, so it is refused.
+			body := &closeRecorder{Reader: strings.NewReader("body")}
+			req, err := http.NewRequest(http.MethodGet, "http://applications-rp\u200d.radius-system:5443/a", body)
+			require.NoError(t, err)
+			_, err = rt.RoundTrip(req)
+			require.Error(t, err)
+			require.Empty(t, plain.urls)
+			require.True(t, body.closed.Load())
 		})
 	}
 }

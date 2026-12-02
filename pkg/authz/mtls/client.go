@@ -32,8 +32,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/net/idna"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/radius-project/radius/pkg/authz"
@@ -478,8 +480,11 @@ func (f *tokenFile) Token() (string, error) {
 // an http URL to https with the Radius provider, and sends all other requests through plain.
 // The external provider requires HTTP and never silently downgrades HTTPS. A component matches by any
 // of its DNS names: <component>, <component>.<namespace>, <component>.<namespace>.svc, or
-// <component>.<namespace>.svc.<cluster domain>, compared without case and without a trailing dot.
-// With the external provider, a request for any alias of a configured endpoint dials that endpoint.
+// <component>.<namespace>.svc.<cluster domain>, compared after the ASCII conversion net/http applies
+// before dialing, without case and without a trailing dot; a non-ASCII host that conversion rejects is
+// refused. With the external provider, a request for a configured endpoint dials that endpoint, and a
+// request for another of these names at the port of a configured endpoint dials that endpoint when it
+// is the only one the name identifies; a name that identifies several endpoints is refused.
 func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, components []string, endpoints ...string) (http.RoundTripper, error) {
 	if err := options.ValidateTLSProvider(); err != nil {
 		return nil, err
@@ -489,10 +494,18 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 	}
 
 	secure := map[string]http.RoundTripper{}
+	exact := map[string]bool{}
+	ambiguous := map[string]bool{}
 	for _, c := range components {
 		aliases := []string{c, c + "." + options.Namespace, c + "." + options.Namespace + ".svc"}
 		var authorities, targets []string
 		if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
+			// Configured authorities come first and dial themselves. An alias dials the endpoint it
+			// was derived from only when it is not itself configured and names a single endpoint;
+			// an alias shared by endpoints is ambiguous and is refused.
+			var aliasHosts []string
+			aliasTargets := map[string]map[string]bool{}
+			aliasTarget := map[string]string{}
 			for _, endpoint := range endpoints {
 				u, err := url.Parse(endpoint)
 				if err != nil || u.Scheme != "http" || componentForHost(u.Hostname(), options.Namespace, []string{c}) == "" {
@@ -500,15 +513,32 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 				}
 				authorities = append(authorities, u.Host)
 				targets = append(targets, u.Host)
+				exact[normalizeAuthority(u.Host)] = true
 				for _, alias := range aliases {
 					host := alias
 					if u.Port() != "" {
 						host = net.JoinHostPort(alias, u.Port())
 					}
 					// A short alias resolves through the search list and may name another host.
-					authorities = append(authorities, host)
-					targets = append(targets, u.Host)
+					key := normalizeAuthority(host)
+					if aliasTargets[key] == nil {
+						aliasTargets[key] = map[string]bool{}
+						aliasHosts = append(aliasHosts, host)
+						aliasTarget[key] = u.Host
+					}
+					aliasTargets[key][normalizeAuthority(u.Host)] = true
 				}
+			}
+			for _, host := range aliasHosts {
+				key := normalizeAuthority(host)
+				if len(aliasTargets[key]) > 1 {
+					ambiguous[key] = true
+				}
+				if exact[key] || len(aliasTargets[key]) != 1 {
+					continue
+				}
+				authorities = append(authorities, host)
+				targets = append(targets, aliasTarget[key])
 			}
 		}
 		transport, err := NewClientTransport(options, c, authorities...)
@@ -521,7 +551,7 @@ func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, compone
 
 		secure[c] = transport
 	}
-	return &upgradeTransport{plain: plain, secure: secure, namespace: options.Namespace, components: slices.Clone(components), external: options.EffectiveTLSProvider() == authz.TLSProviderExternal}, nil
+	return &upgradeTransport{plain: plain, secure: secure, namespace: options.Namespace, components: slices.Clone(components), external: options.EffectiveTLSProvider() == authz.TLSProviderExternal, exact: exact, ambiguous: ambiguous}, nil
 }
 
 type upgradeTransport struct {
@@ -531,29 +561,69 @@ type upgradeTransport struct {
 	namespace  string
 	components []string
 	external   bool
+	// exact holds the normalized configured external endpoint authorities.
+	exact map[string]bool
+	// ambiguous holds the normalized aliases that several configured external endpoints share.
+	ambiguous map[string]bool
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	secure, ok := t.secure[componentForHost(hostname(req.URL.Host), t.namespace, t.components)]
+	// Classify the host net/http dials, so no spelling of a component address reaches plain.
+	host, err := dialHost(hostname(req.URL.Host))
+	if err != nil {
+		return rejectRequest(req, fmt.Errorf("upgrade transport refuses host %q: %w", req.URL.Hostname(), err))
+	}
+	component := componentForHost(host, t.namespace, t.components)
+	secure, ok := t.secure[component]
 	if !ok {
 		return t.plain.RoundTrip(req)
 	}
 
-	if !t.external && req.URL.Scheme == "http" {
-		// A shallow copy keeps the caller's live req.Trailer; only the URL is replaced.
-		u := *req.URL
+	// A shallow copy keeps the caller's live req.Trailer; only the URL and Host are replaced.
+	original := req
+	req = req.WithContext(req.Context())
+	u := *req.URL
+	if t.external {
+		// A configured authority dials itself. Otherwise present the Service name without its
+		// cluster domain, so another spelling of the Service at a configured port dials the
+		// endpoint that alias names, if it names only one. The alias is checked for ambiguity
+		// before it is matched, since it may also be configured as an endpoint itself.
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		port := req.URL.Port()
+		if svc := component + "." + t.namespace + ".svc"; strings.HasPrefix(host, svc+".") && !t.exact[normalizeAuthority(joinHostPort(host, port))] {
+			if t.ambiguous[normalizeAuthority(joinHostPort(svc, port))] {
+				return rejectRequest(original, fmt.Errorf("upgrade transport refuses unconfigured destination %q: it names several endpoints", original.URL.Host))
+			}
+			host = svc
+		}
+		host = joinHostPort(host, port)
+		if original.Host != "" && normalizeAuthority(original.Host) == normalizeAuthority(original.URL.Host) {
+			req.Host = ""
+		}
+		u.Host = host
+	} else if u.Scheme == "http" {
 		u.Scheme = "https"
-		req = req.WithContext(req.Context())
-		req.URL = &u
 	}
+	req.URL = &u
 	return secure.RoundTrip(req)
 }
 
+// dialHost returns the ASCII form net/http dials for host, converting a non-ASCII host as
+// net/http does. net/http dials a host it cannot convert as spelled, so that is an error.
+func dialHost(host string) (string, error) {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= utf8.RuneSelf {
+			return idna.Lookup.ToASCII(host)
+		}
+	}
+	return host, nil
+}
+
 // componentForHost returns the component whose Service DNS name host spells, or "" when host
-// names none of them. Matching ignores case and a trailing dot, and accepts any cluster domain
-// after <component>.<namespace>.svc, so no spelling of a component address falls back to plain
-// HTTP. The Radius provider still verifies the server's SPIFFE ID, and the external provider its
+// names none of them. host must be the ASCII form from dialHost. Matching ignores case and a
+// trailing dot, and accepts any cluster domain after <component>.<namespace>.svc, so no spelling of
+// a component address falls back to plain HTTP. The Radius provider still verifies the server's SPIFFE ID, and the external provider its
 // configured authorities, before either sends a token.
 func componentForHost(host, namespace string, components []string) string {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
@@ -576,6 +646,14 @@ func normalizeAuthority(authority string) string {
 		return net.JoinHostPort(strings.TrimSuffix(host, "."), port)
 	}
 	return strings.TrimSuffix(authority, ".")
+}
+
+// joinHostPort joins host and port, or returns host when port is empty.
+func joinHostPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func hostname(hostport string) string {
