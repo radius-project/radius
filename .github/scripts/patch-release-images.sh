@@ -240,61 +240,101 @@ ${actual}"
     fi
 }
 
-# Lists fixable HIGH or CRITICAL Go findings that an OS-only run leaves in
-# place, in the log and the job summary, without failing the run.
-report_unpatched_go() {
-    local scan_dir="$1"
-    local platform="$2"
-    local findings
+# Prints the unique fixable findings of one group from a trivy JSON result as
+# Markdown table rows. Groups: os (OS packages), go (Go binaries and modules),
+# and other (every other language).
+finding_rows() {
+    jq -r --arg group "$2" '[.Results[]? | . as $result | .Vulnerabilities[]?
+        | select((if $result.Class == "os-pkgs" then "os"
+            elif ($result.Type == "gobinary" or $result.Type == "gomod") then "go"
+            else "other" end) == $group)
+        | "| \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) | \(.VulnerabilityID) | \(.Severity) |"]
+        | unique | .[]' "$1"
+}
 
-    findings="$(trivy image --quiet --input "${scan_dir}" --pkg-types library \
-        --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format json |
-        jq -r '[.Results[]?.Vulnerabilities[]?
-            | "| \(.PkgName) | \(.InstalledVersion) | \(.FixedVersion) | \(.VulnerabilityID) | \(.Severity) |"]
-            | unique | .[]')"
-    [[ -n "${findings}" ]] || return 0
-    echo "Not patched (Go patching is off) in ${IMAGE} ${platform}:"
-    echo "${findings}"
-    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+# Prints findings to the log and, for listed ones, to the job summary.
+print_findings() {
+    local title="$1"
+    local rows="$2"
+    local summary="$3"
+
+    [[ -n "${rows}" ]] || return 0
+    echo "${title}:"
+    echo "${rows}"
+    if [[ "${summary}" == "true" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         {
-            echo "### ${IMAGE} ${platform}: Go findings not patched"
+            echo "### ${title}"
             echo
             echo "| Package | Installed | Fixed | ID | Severity |"
             echo "| ------- | --------- | ----- | -- | -------- |"
-            echo "${findings}"
+            echo "${rows}"
             echo
         } >> "${GITHUB_STEP_SUMMARY}"
     fi
 }
 
-# Fails on fixable HIGH or CRITICAL findings in the package types that were
-# patched. Without Go patching, Go findings are listed but do not fail the run.
+# Scans every platform for fixable HIGH or CRITICAL vulnerabilities. OS
+# findings always block the image, and Go findings block it when Go patching
+# is on. Go findings without Go patching, and findings in other languages,
+# which copa does not patch here, are listed without blocking. Secrets are not
+# scanned. A trivy error blocks the image and is reported as a scan error, not
+# as a finding.
 scan_platforms() {
     local layout="$1"
     local platforms="$2"
     local platform
     local scan_dir
-    local gated_types="os"
-    local -a failed=()
+    local result
+    local rows
+    local os_rows
+    local go_rows
+    local other_rows
+    local blocks="OS packages"
+    local -a blocked=()
+    local -a errored=()
 
     if [[ "${GO_PATCHING}" == "true" ]]; then
-        gated_types="os,library"
+        blocks="OS packages and Go"
     fi
     while IFS= read -r platform; do
         scan_dir="${WORK_DIR}/scan/${platform//\//-}"
+        result="${scan_dir}.json"
         single_platform_layout "${layout}" "${platform}" "${scan_dir}"
-        echo "Scanning ${IMAGE} ${platform} (${gated_types}) for fixable HIGH and CRITICAL findings"
-        if ! trivy image --quiet --input "${scan_dir}" --pkg-types "${gated_types}" \
-            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-            --format table; then
-            failed+=("${platform}")
+        echo "Scanning ${IMAGE} ${platform}; fixable HIGH or CRITICAL findings in ${blocks} block the image"
+        if ! trivy image --quiet --input "${scan_dir}" --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+            --format json --output "${result}"; then
+            echo "Error: trivy could not scan ${IMAGE} ${platform}" >&2
+            errored+=("${platform}")
+            continue
         fi
-        if [[ "${GO_PATCHING}" != "true" ]]; then
-            report_unpatched_go "${scan_dir}" "${platform}"
+
+        os_rows="$(finding_rows "${result}" os)" ||
+            fail "could not read the trivy result for ${IMAGE} ${platform}"
+        go_rows="$(finding_rows "${result}" go)" ||
+            fail "could not read the trivy result for ${IMAGE} ${platform}"
+        other_rows="$(finding_rows "${result}" other)" ||
+            fail "could not read the trivy result for ${IMAGE} ${platform}"
+        rows="${os_rows}"
+        if [[ "${GO_PATCHING}" == "true" ]]; then
+            rows+="${rows:+${go_rows:+$'\n'}}${go_rows}"
+        else
+            print_findings "${IMAGE} ${platform}: Go findings not patched (Go patching is off)" \
+                "${go_rows}" true
+        fi
+        print_findings "${IMAGE} ${platform}: other library findings not patched (copa does not patch them here)" \
+            "${other_rows}" true
+        if [[ -n "${rows}" ]]; then
+            print_findings "${IMAGE} ${platform}: fixable findings that block the image" "${rows}" false
+            blocked+=("${platform}")
         fi
     done <<< "${platforms}"
-    if [[ ${#failed[@]} -gt 0 ]]; then
-        fail "${IMAGE} still has fixable HIGH or CRITICAL findings on ${failed[*]}; nothing was pushed"
+    if [[ ${#errored[@]} -gt 0 || ${#blocked[@]} -gt 0 ]]; then
+        [[ ${#errored[@]} -eq 0 ]] ||
+            echo "Error: trivy could not scan ${IMAGE} on ${errored[*]}" >&2
+        [[ ${#blocked[@]} -eq 0 ]] ||
+            echo "Error: ${IMAGE} still has fixable HIGH or CRITICAL findings on ${blocked[*]}" >&2
+        fail "${IMAGE} did not pass the scan; nothing was pushed"
     fi
 }
 
@@ -360,7 +400,7 @@ patch_image() {
     # can only fix what the report lists.
     while IFS= read -r platform; do
         trivy image --quiet --image-src remote --platform "${platform}" \
-            --format json --output "${reports}/$(platform_file "${platform}")" \
+            --scanners vuln --format json --output "${reports}/$(platform_file "${platform}")" \
             "${source_ref}"
     done <<< "${platforms}"
 

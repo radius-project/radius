@@ -58,7 +58,8 @@ setup() {
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     : > "${CALLS}"
-    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH || true
+    unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH \
+        TRIVY_FINDINGS TRIVY_ERROR_PLATFORM || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -110,11 +111,14 @@ jq -n --arg p "${platforms}" --arg annotated "${COPA_ANNOTATED_ARCH:-}" '{schema
       platform: {os: "linux", architecture: $annotated}}] end))}' > "${dir}/index.json"
 EOF
 
+    # Source scans (--image-src remote) write an empty report. Gate scans
+    # (--input) write a JSON result whose findings come from TRIVY_FINDINGS
+    # (os, go, other, secret), plus an OS finding on TRIVY_FAIL_PLATFORM.
+    # TRIVY_ERROR_PLATFORM makes the scan of that platform fail.
     cat > "${TEST_ROOT}/bin/trivy" << 'EOF'
 #!/bin/bash
 set -euo pipefail
 echo "trivy $*" >> "${CALLS}"
-args=" $* "
 input=""
 output=""
 while [[ $# -gt 0 ]]; do
@@ -124,15 +128,26 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
-if [[ -n "${output}" ]]; then echo '{}' > "${output}"; exit 0; fi
-if [[ "${args}" == *" library "* ]]; then
-  echo '{"Results":[{"Vulnerabilities":[{"PkgName":"golang.org/x/net","InstalledVersion":"v0.61.0","FixedVersion":"0.62.0","VulnerabilityID":"CVE-0000-0001","Severity":"HIGH"}]}]}'
-  exit 0
-fi
+if [[ -z "${input}" ]]; then echo '{}' > "${output}"; exit 0; fi
+[[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
 platform="$(jq -r '.manifests[0].platform
   | [.os, .architecture, .variant] | map(select(. != null)) | join("/")' "${input}/index.json")"
-[[ "$(jq '.manifests | length' "${input}/index.json")" == "1" ]] || exit 3
-[[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || exit 1
+[[ "${platform}" != "${TRIVY_ERROR_PLATFORM:-}" ]] || { echo "FATAL db download failed" >&2; exit 1; }
+kinds=" ${TRIVY_FINDINGS-go other secret} "
+[[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || kinds+=" os "
+jq -n --arg kinds "${kinds}" '
+  def vuln($name; $id): {PkgName: $name, InstalledVersion: "1.0.0", FixedVersion: "1.0.1",
+    VulnerabilityID: $id, Severity: "HIGH"};
+  ($kinds | split(" ")) as $k
+  | {Results: ([]
+    + (if $k | index("os") then [{Class: "os-pkgs", Type: "alpine",
+        Vulnerabilities: [vuln("zlib"; "CVE-0000-0010")]}] else [] end)
+    + (if $k | index("go") then [{Class: "lang-pkgs", Type: "gobinary",
+        Vulnerabilities: [vuln("golang.org/x/net"; "CVE-0000-0001")]}] else [] end)
+    + (if $k | index("other") then [{Class: "lang-pkgs", Type: "dotnet-core",
+        Vulnerabilities: [vuln("System.Text.Json"; "CVE-0000-0020")]}] else [] end)
+    + (if $k | index("secret") then [{Class: "secret",
+        Secrets: [{RuleID: "aws-access-key-id", Severity: "CRITICAL"}]}] else [] end))}' > "${output}"
 EOF
 
     cat > "${TEST_ROOT}/bin/oras" << EOF
@@ -318,7 +333,7 @@ test_patch_rejects_invalid_versions() {
 
 test_patch_pushes_scanned_image_and_records_subject() {
     setup
-    run_patch --go-patching true > /dev/null
+    TRIVY_FINDINGS="other secret" run_patch --go-patching true > /dev/null
     if grep -q "oras cp" "${CALLS}"; then
         fail_test "patch mode must not push"
     fi
@@ -329,10 +344,10 @@ test_patch_pushes_scanned_image_and_records_subject() {
     grep -q -- "--pkg-types os,library --library-patch-level minor --toolchain-patch-level patch --go-vcs-url https://github.com/radius-project/radius@v0.62.0" "${CALLS}" ||
         fail_test "Go patching flags missing"
     grep -q -- "--addr buildx://radius-builder" "${CALLS}" || fail_test "builder not passed"
-    [[ "$(grep -c -- "--image-src remote --platform" "${CALLS}")" == "3" ]] ||
-        fail_test "expected one source report per platform"
-    [[ "$(grep -c -- "--pkg-types os,library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1" "${CALLS}")" == "3" ]] ||
-        fail_test "expected one OS and Go gate scan per platform"
+    [[ "$(grep -c -- "--image-src remote --platform .* --scanners vuln" "${CALLS}")" == "3" ]] ||
+        fail_test "expected one vulnerability-only source report per platform"
+    [[ "$(grep -c -- "--input .* --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --format json" "${CALLS}")" == "3" ]] ||
+        fail_test "expected one vulnerability-only gate scan per platform"
     grep -q "oras cp --from-oci-layout ${TEST_ROOT}/work/oci:0.62.0-patched ghcr.io/radius-project/dynamic-rp:0.62.0-patched" "${CALLS}" ||
         fail_test "patched image must be pushed to the -patched tag"
     if grep -q "oras cp .*dynamic-rp:0.62.0$" "${CALLS}"; then
@@ -352,12 +367,54 @@ test_patch_defaults_to_os_only() {
     if grep "^copa" "${CALLS}" | grep -q -- "--pkg-types"; then
         fail_test "Go patching flags must be omitted by default"
     fi
-    [[ "$(grep -c -- "--pkg-types os --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1" "${CALLS}")" == "3" ]] ||
-        fail_test "expected one OS-only gate scan per platform"
-    [[ "$(grep -c -- "--pkg-types library --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0" "${CALLS}")" == "3" ]] ||
-        fail_test "expected Go findings to be listed without failing"
-    [[ "$(grep -c "golang.org/x/net | v0.61.0 | 0.62.0 | CVE-0000-0001" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+    [[ "$(grep -c "Go findings not patched (Go patching is off)" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
         fail_test "expected unpatched Go findings in the job summary"
+    [[ "$(grep -c "golang.org/x/net | 1.0.0 | 1.0.1 | CVE-0000-0001" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+        fail_test "expected the Go finding rows in the job summary"
+    [[ "$(grep -c "System.Text.Json | 1.0.0 | 1.0.1 | CVE-0000-0020" "${GITHUB_STEP_SUMMARY}")" == "3" ]] ||
+        fail_test "expected non-Go library findings listed in the job summary"
+}
+
+test_gate_blocks_go_only_with_go_patching() {
+    setup
+    TRIVY_FINDINGS="go" run_patch > /dev/null || fail_test "OS-only mode must not block on Go findings"
+
+    setup
+    if TRIVY_FINDINGS="go" run_patch --go-patching true > /dev/null 2>&1; then
+        fail_test "Go mode must block on Go findings"
+    fi
+
+    setup
+    TRIVY_FINDINGS="other" run_patch --go-patching true > /dev/null ||
+        fail_test "Go mode must not block on non-Go library findings"
+    grep -q "other library findings not patched" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "non-Go library findings must be listed in Go mode"
+    if grep -q "Go findings not patched" "${GITHUB_STEP_SUMMARY}"; then
+        fail_test "non-Go findings must not be reported as Go findings"
+    fi
+}
+
+test_gate_ignores_secrets() {
+    setup
+    TRIVY_FINDINGS="secret" run_patch > /dev/null || fail_test "a secret-only result must pass OS-only mode"
+    setup
+    TRIVY_FINDINGS="secret" run_patch --go-patching true > /dev/null ||
+        fail_test "a secret-only result must pass Go mode"
+}
+
+test_scan_error_is_not_reported_as_a_finding() {
+    setup
+    export TRIVY_FINDINGS=""
+    export TRIVY_ERROR_PLATFORM="linux/arm64"
+    local output
+    if output="$(run_patch 2>&1)"; then
+        fail_test "a trivy error must block the image"
+    fi
+    grep -q "trivy could not scan dynamic-rp on linux/arm64" <<< "${output}" ||
+        fail_test "a trivy error must be reported as a scan error"
+    if grep -q "still has fixable" <<< "${output}"; then
+        fail_test "a trivy error must not be reported as a finding"
+    fi
 }
 
 test_patch_does_not_push_when_scan_fails() {
