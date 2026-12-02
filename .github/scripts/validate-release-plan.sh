@@ -212,7 +212,7 @@ validate_generated_contents() {
     local release_date="$4"
     local plan_path="$5"
     local expected_backports planned_siblings expected_notes actual_notes
-    local recipe_commit="" plan_format='.'
+    local recipe_commit="" docs_commit="" samples_commit="" content_commits plan_format='.'
 
     expected_backports="${BACKPORTS_FILE}"
     canonical_json "${TEMP_DIR}/release-plan.yaml" '.includedBackports' \
@@ -231,10 +231,18 @@ validate_generated_contents() {
     if [[ "${release_type}" == final ]]; then
         recipe_commit="$(bash "${SCRIPT_DIR}/resolve-recipe-source.sh" \
             "${TEMP_DIR}/release-plan.yaml")"
+        # The build checks these pins against the last RC's receipts.
+        content_commits="$(yq -o=json -I=0 'to_entries' "${TEMP_DIR}/release-plan.yaml" | jq -ers '
+            select(length == 1) | .[0] | select(length == (unique_by(.key) | length)) |
+            from_entries | [.docsSourceCommit, .samplesSourceCommit] |
+            select(all(.[]; type == "string" and test("^[0-9a-f]{40}\\z"))) | join(" ")
+        ')" || fail "a final plan must pin unambiguous docsSourceCommit and samplesSourceCommit values"
+        read -r docs_commit samples_commit <<<"${content_commits}"
         # Keep duplicate top-level keys visible in the committed copy too.
         plan_format='to_entries | sort_by(.key)'
     fi
-    RECIPE_SOURCE_COMMIT="${recipe_commit}" regenerate_release \
+    RECIPE_SOURCE_COMMIT="${recipe_commit}" DOCS_SOURCE_COMMIT="${docs_commit}" \
+        SAMPLES_SOURCE_COMMIT="${samples_commit}" regenerate_release \
         "${release_type}" "${channel}" "${release_date}" \
         "${expected_backports}" "${planned_siblings}"
 
