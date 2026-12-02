@@ -19,6 +19,7 @@ package handlers
 
 import (
 	"github.com/aws/aws-sdk-go-v2/aws"
+	amplifysdk "github.com/aws/aws-sdk-go-v2/service/amplify"
 	appsyncsdk "github.com/aws/aws-sdk-go-v2/service/appsync"
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
@@ -36,6 +37,7 @@ import (
 	kinesisanalyticsv2sdk "github.com/aws/aws-sdk-go-v2/service/kinesisanalyticsv2"
 	kmssdk "github.com/aws/aws-sdk-go-v2/service/kms"
 	lakeformationsdk "github.com/aws/aws-sdk-go-v2/service/lakeformation"
+	lambdamicrovmssdk "github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -45,13 +47,17 @@ import (
 	s3tablessdk "github.com/aws/aws-sdk-go-v2/service/s3tables"
 	sagemakersdk "github.com/aws/aws-sdk-go-v2/service/sagemaker"
 	servicecatalogsdk "github.com/aws/aws-sdk-go-v2/service/servicecatalog"
+	sessdk "github.com/aws/aws-sdk-go-v2/service/ses"
+	sesv2sdk "github.com/aws/aws-sdk-go-v2/service/sesv2"
 	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	transfersdk "github.com/aws/aws-sdk-go-v2/service/transfer"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/amplify"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/appsync"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chime"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
@@ -67,6 +73,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kinesisanalyticsv2"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lakeformation"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lambda"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
@@ -75,6 +82,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/servicecatalog"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ses"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/transfer"
 )
 
@@ -87,6 +95,7 @@ func All(cfg aws.Config) []native.Handler {
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
 	rdsAPI := rdssdk.NewFromConfig(cfg)
 	s3API := s3sdk.NewFromConfig(cfg)
+	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
 	return []native.Handler{
@@ -112,8 +121,11 @@ func All(cfg aws.Config) []native.Handler {
 		cloudwatch.NewAnomalyDetector(cloudwatchsdk.NewFromConfig(cfg), stsAPI),
 		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
+		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
 		iam.NewUserToGroupAddition(iamsdk.NewFromConfig(cfg)),
+		amplify.NewBackendEnvironment(amplifysdk.NewFromConfig(cfg)),
+		lambda.NewMicrovm(lambdamicrovmssdk.NewFromConfig(cfg)),
 		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
 		glue.NewPartitionIndex(gluesdk.NewFromConfig(cfg)),
 		rds.NewActivityStream(rdsAPI),
@@ -129,6 +141,9 @@ func All(cfg aws.Config) []native.Handler {
 		chime.NewOrigination(chimeAPI),
 		chime.NewTermination(chimeAPI),
 		kms.NewGrant(kmssdk.NewFromConfig(cfg)),
+		ses.NewEmailIdentityPolicy(sesv2API),
+		ses.NewIdentityNotificationTopic(sessdk.NewFromConfig(cfg)),
+		ses.NewDedicatedIPAssignment(sesv2API),
 		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
 		opensearch.NewVpcEndpointAccess(opensearchAPI),
 	}

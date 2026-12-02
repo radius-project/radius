@@ -2,6 +2,8 @@
 
 - **Author**: Will Smith (@willdavsmith)
 
+> **Status:** The private `azure-octo/radius-publisher` writer is retired. No `radius-project` workflow may dispatch to it, mint a token for it or its App, or use `RADIUS_PUBLISHER_BOT_*`, and the Radius release controller rejects release sources, published or not, that still do. Sections below that describe the private receivers, historical-resume recovery, or retaining publisher credentials record the transition and are superseded.
+
 ## Overview
 
 Radius publishes the Radius and AWS Bicep extensions to Azure Container Registry (ACR) and generates `bicepconfig.json` files that reference those artifacts. [Bicep v0.45.6 added support for publishing and restoring extensions from generic OCI registries](https://github.com/Azure/bicep/pull/18956), including GitHub Container Registry (GHCR).
@@ -126,7 +128,7 @@ Work is split by repository and merged through explicit gates.
 
 The dual-publish handoffs below describe phases 3-5. **Phase 6 is a separate final retirement layer**, after required GHCR version/channel/RC/digest coverage, supported consumer rollout and completion of old work. Radius then removes main private-copy requests, release mirror staging/readback, the legacy dispatch workflow and private alias promotion helper. New receipts report GHCR-only publication; paired locks, AWS evidence, live source/digest verification, approvals, attestation, partial retry and GHCR alias eligibility remain required. No historical plan, lock or receipt is rewritten.
 
-Before retiring either source caller, finish unpublished legacy releases and transitional GHCR releases whose tagged workflows still require ACR mirrors, and drain old queued/running revisions. Current-main code cannot revoke old tagged workflows. The trusted controller rejects unpublished sources requiring the retired writer before approval/tag creation. Published historical recovery authenticates the exact Radius tag/source, retained verified release manifest and existing AWS tag, then checks the historical workflow contract. It never recreates that AWS tag or regenerates missing published AWS evidence; Bicep producers/finalizers stay skipped while unrelated downstream recovery remains available.
+Before retiring either source caller, finish unpublished legacy releases and transitional GHCR releases whose tagged workflows still require ACR mirrors, and drain old queued/running revisions. Current-main code cannot revoke old tagged workflows. The trusted controller rejects unpublished sources requiring the retired writer before approval/tag creation. *Superseded by the publisher retirement:* published historical recovery originally checked the historical workflow contract. The controller now requires the current writers for published resumes too, so historical sources that need the private publisher cannot resume. It still never recreates the AWS tag or regenerates missing published AWS evidence.
 
 Land both source caller retirements before the private production receiver guard: [radius-project/bicep-types-aws#389](https://github.com/radius-project/bicep-types-aws/pull/389) is the AWS companion and [azure-octo/radius-publisher#40](https://github.com/azure-octo/radius-publisher/pull/40) is last. Preserve explicit Test targets, unrelated images/recipes/private services, shared credentials and ACR resources. Missing versioned GHCR artifacts and external-consumer gates still block activation; local tests and this design are not evidence that those gates passed.
 
@@ -234,6 +236,8 @@ The following inventory was read from `biceptypes.azurecr.io` on September 9, 20
 Release branches and existing user repositories cannot be rewritten centrally. They remain the reason to retain ACR until the compatibility window ends.
 
 ### GitHub configuration cleanup
+
+> **Superseded:** the guidance in this section to keep publisher secrets, App access or `azure-octo/radius-publisher` credentials for historical tagged jobs no longer applies. The publisher is retired and the controller rejects every source that needs it, so remove `RADIUS_PUBLISHER_BOT_*` and the publisher App's access to `radius-project` repositories once the private publisher's own non-Radius consumers are accounted for.
 
 Remove settings only after their last workflow consumer is gone. The following retirement inventory applies after ACR compatibility ends, not at GHCR activation: retain the private Bicep exact-digest copy workflows, their Azure credentials, and scoped publisher App access throughout compatibility. Do not retire the private publisher wholesale.
 
