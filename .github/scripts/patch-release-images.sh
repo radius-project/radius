@@ -847,24 +847,29 @@ resolve_digest() {
 # A jq filter over the Radius Helm release's stored values that prints the
 # patch pins to clear as one --set value, "key1=,key2=". A key set empty falls
 # back to the new chart's default, so this keeps every other stored value,
-# including deliberate tag pins. It covers every stored tag that ends in
-# -patched.<N>, plus controlPlaneReadiness.tag when ucp.tag is a patch pin,
-# because the install command then sets the readiness tag, possibly to the
-# plain release tag. With nothing to clear it prints an empty line, and the
-# command upgrades without --set, since rad's preflight warns about an empty
-# --set value. With no stored values it prints nothing and fails (jq -e), so
-# the upgrade doesn't run on a failed read.
+# including deliberate tag pins. It covers only the keys the install command
+# sets: the <key>.tag of each chart_key when it ends in -patched.<N>, and
+# controlPlaneReadiness.tag when it ends in -patched.<N> or holds the release
+# a patched ucp.tag came from, as the install command sets it. Other charts'
+# tags, such as database.tag, and a custom readiness tag stay. With nothing to
+# clear it prints an empty line, and the command upgrades without --set,
+# since rad's preflight warns about an empty --set value. With no stored
+# values it prints nothing and fails (jq -e), so the upgrade doesn't run.
 # shellcheck disable=SC2016 # jq variables, not shell ones.
-readonly CLEAR_FILTER='"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")'
+readonly CLEAR_FILTER='"-patched\\.[1-9][0-9]*$" as $p | . as $v | ($v.ucp.tag? // "" | if type == "string" and test($p) then sub($p; "") else null end) as $ucp | [("rp", "dynamicrp", "bicep", "controller", "ucp", "preupgrade") as $k | $v[$k].tag? | select(type == "string" and test($p)) | $k] + [$v.controlPlaneReadiness.tag? | select(type == "string" and (test($p) or . == $ucp)) | "controlPlaneReadiness"] | map(. + ".tag=") | join(",")'
 
-# Prints the commands that clear patch pins on the next upgrade. They run in
-# the operator's shell, bash or zsh, so nothing in them expands here, and the
-# flags are one quoted argument that doesn't rely on word splitting.
+# Prints the commands that clear patch pins when upgrading to a later
+# release. They run in the operator's shell, bash or zsh, so nothing in them
+# expands here, and the flags are one quoted argument that doesn't rely on
+# word splitting. The operator sets target to the release to upgrade to: a
+# stable rad otherwise targets its own version, which is the patched release.
+# pipefail stops the upgrade if helm fails, even after partial output.
 # shellcheck disable=SC2016
 clear_tags_command() {
     printf '%s\n' \
-        "flags=\"\$(helm get values radius -n radius-system -o json | jq -er '${CLEAR_FILTER}')\" &&" \
-        '  if [ -n "${flags}" ]; then rad upgrade kubernetes --set "${flags}"; else rad upgrade kubernetes; fi'
+        'target=X.Y.Z' \
+        "flags=\"\$(set -o pipefail; helm get values radius -n radius-system -o json | jq -er '${CLEAR_FILTER}')\" &&" \
+        '  if [ -n "${flags}" ]; then rad upgrade kubernetes --version "${target}" --set "${flags}"; else rad upgrade kubernetes --version "${target}"; fi'
 }
 
 # Writes the published images, their tags, and the commands that install them
@@ -942,7 +947,7 @@ summarize_published() {
         echo
         echo "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag, the chart uses that tag and ignores <key>.tag, so put the patched tag there instead. Check the running images afterwards."
         echo
-        echo "When you upgrade to a later release, clear the patch pins so those images return to the new chart's defaults. This clears only stored tags that end in -patched.<N>; other stored settings, including other tag pins, stay:"
+        echo "When you upgrade to a later release, set target to that release and run these commands to clear the patch pins, so those images return to the new chart's defaults. They clear only the Radius image tags that end in -patched.<N> and the readiness tag the install command set; other stored settings, including other tag pins, stay:"
         echo
         echo '```bash'
         clear_tags_command

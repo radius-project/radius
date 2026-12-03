@@ -689,7 +689,7 @@ test_docs_clear_command_matches_summary() {
     local printed
     docs="$(cd "${SCRIPT_DIR}/../.." && pwd)/docs/contributing/contributing-releases/README.md"
     printed="$(bash -c "source <(sed -n '/^readonly CLEAR_FILTER=/p;/^clear_tags_command() {/,/^}/p' '${SCRIPT}'); clear_tags_command")"
-    [[ "$(grep -A1 '^flags=' "${docs}")" == "${printed}" ]] ||
+    [[ "$(grep -A2 '^target=X\.Y\.Z$' "${docs}")" == "${printed}" ]] ||
         fail_test "the documented clear command differs from the run summary"
 }
 
@@ -1103,14 +1103,21 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
 run_clear_command() {
     local shell="$1"
     local values="$2"
+    local target="${3:-0.62.1}"
     local commands
-    commands="$(sed -n '/^flags=/,/rad upgrade kubernetes; fi$/p' "${PUBLISHED_SUMMARY}")"
+    commands="$(sed -n '/^target=X\.Y\.Z$/,/rad upgrade kubernetes --version "${target}"; fi$/p' "${PUBLISHED_SUMMARY}")"
+    [[ "$(head -1 <<< "${commands}")" == "target=X.Y.Z" ]] || fail_test "the clear command must start with target=X.Y.Z"
+    if [[ "${target}" != "unedited" ]]; then
+        commands="target=${target}${commands#target=X.Y.Z}"
+    fi
     mkdir -p "${TEST_ROOT}/operator"
     printf '%s' "${values}" > "${TEST_ROOT}/operator/values.json"
+    # HELM_FAILS makes helm print the stored values and then fail.
     cat > "${TEST_ROOT}/operator/helm" << 'EOF'
 #!/bin/bash
 [[ "$*" == "get values radius -n radius-system -o json" ]] || exit 9
 cat "$(dirname "$0")/values.json"
+[[ -z "${HELM_FAILS:-}" ]] || exit 1
 EOF
     cat > "${TEST_ROOT}/operator/rad" << 'EOF'
 #!/bin/bash
@@ -1129,30 +1136,60 @@ check_clear_command() {
     if command -v zsh > /dev/null; then
         shells+=(zsh)
     fi
+    local up="[upgrade][kubernetes][--version][0.62.1]"
     for shell in "${shells[@]}"; do
         output="$(run_clear_command "${shell}" '{"bicep":{"tag":"0.61.0"},"controlPlaneReadiness":{"tag":"0.62.0-patched.2","timeoutSeconds":301},
 "dynamicrp":{"tag":"0.62.0-patched.1"},"rp":{"image":"mirror.example.com/radius/applications-rp","tag":"0.63.0-rc.1-patched.12"},
 "ucp":{"tag":"0.62.0-rc.5"},"controller":{"image":"mirror.example.com/radius/controller:0.62.0-patched.3","tag":"0.62.0-patched"},
-"preupgrade":{"tag":"0.62.0-patched.01"}}')"
-        [[ "${output}" == "[upgrade][kubernetes][--set][controlPlaneReadiness.tag=,dynamicrp.tag=,rp.tag=]" ]] ||
-            fail_test "${shell}: the clear command must clear only -patched.<N> tags: ${output}"
+"preupgrade":{"tag":"0.62.0-patched.01"},"database":{"tag":"16-alpine-patched.1"},"dashboard":{"tag":"0.62.0-patched.1"}}')"
+        [[ "${output}" == "${up}[--set][rp.tag=,dynamicrp.tag=,controlPlaneReadiness.tag=]" ]] ||
+            fail_test "${shell}: the clear command must clear only Radius -patched.<N> tags: ${output}"
+
+        # Another chart's patched tag, such as PostgreSQL's, stays.
+        output="$(run_clear_command "${shell}" '{"dynamicrp":{"tag":"0.62.0-patched.1"},"database":{"tag":"16-alpine-patched.1"}}')"
+        [[ "${output}" == "${up}[--set][dynamicrp.tag=]" ]] ||
+            fail_test "${shell}: database.tag must not be cleared: ${output}"
 
         # A ucpd-only install pins the readiness tag to the release tag.
         output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"0.62.0"},"ucp":{"tag":"0.62.0-patched.2"},"bicep":{"tag":"0.61.0"}}')"
-        [[ "${output}" == "[upgrade][kubernetes][--set][controlPlaneReadiness.tag=,ucp.tag=]" ]] ||
+        [[ "${output}" == "${up}[--set][ucp.tag=,controlPlaneReadiness.tag=]" ]] ||
             fail_test "${shell}: the readiness tag set with a patched ucpd must be cleared: ${output}"
 
-        output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"mine"},"bicep":{"tag":"0.61.0"}}')"
-        [[ "${output}" == "[upgrade][kubernetes]" ]] ||
+        # A readiness tag the install command didn't set stays.
+        output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"mine"},"ucp":{"tag":"0.62.0-patched.2"}}')"
+        [[ "${output}" == "${up}[--set][ucp.tag=]" ]] ||
+            fail_test "${shell}: a custom readiness tag must stay: ${output}"
+        output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"0.62.0"},"ucp":{"tag":"0.61.0"}}')"
+        [[ "${output}" == "${up}" ]] ||
+            fail_test "${shell}: a readiness tag without a patched ucp must stay: ${output}"
+
+        output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"mine"},"bicep":{"tag":"0.61.0"},"rp":"odd","dynamicrp":{"tag":5}}')"
+        [[ "${output}" == "${up}" ]] ||
             fail_test "${shell}: with no patch pins, nothing may be cleared: ${output}"
 
         output="$(run_clear_command "${shell}" 'null')"
-        [[ "${output}" == "[upgrade][kubernetes]" ]] ||
+        [[ "${output}" == "${up}" ]] ||
             fail_test "${shell}: a release without stored values must still upgrade: ${output}"
 
         output="$(run_clear_command "${shell}" '')"
         [[ "${output}" == "not run" ]] ||
             fail_test "${shell}: a failed read of the stored values must stop the upgrade: ${output}"
+
+        output="$(HELM_FAILS=true run_clear_command "${shell}" '{"rp":{"tag":"0.62.0-patched.1"}}')"
+        [[ "${output}" == "not run" ]] ||
+            fail_test "${shell}: a failed helm must stop the upgrade even after output: ${output}"
+        output="$(HELM_FAILS=true run_clear_command "${shell}" '{}')"
+        [[ "${output}" == "not run" ]] ||
+            fail_test "${shell}: a failed helm with nothing to clear must stop the upgrade: ${output}"
+
+        # The target goes to rad in both branches; an unedited one is passed
+        # as is, and rad rejects it as an invalid version before upgrading.
+        output="$(run_clear_command "${shell}" '{"rp":{"tag":"0.62.0-patched.1"}}' unedited)"
+        [[ "${output}" == "[upgrade][kubernetes][--version][X.Y.Z][--set][rp.tag=]" ]] ||
+            fail_test "${shell}: an unedited target must reach rad as is: ${output}"
+        output="$(run_clear_command "${shell}" '{}' 0.63.0)"
+        [[ "${output}" == "[upgrade][kubernetes][--version][0.63.0]" ]] ||
+            fail_test "${shell}: the target must reach rad without --set: ${output}"
     done
 }
 
@@ -1406,10 +1443,13 @@ test_every_radius_built_image_has_a_chart_key() {
     local root
     local name
     local key
+    local cleared
+    local -a keys=()
     root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
     while IFS= read -r name; do
         key="$(sed -n "s/^ *${name}) echo \\([a-z]*\\) ;;$/\\1/p" "${SCRIPT}")"
         [[ -n "${key}" ]] || fail_test "no chart key for ${name}"
+        keys+=("\"${key}\"")
         grep -q "^${key}:" "${root}/deploy/Chart/values.yaml" ||
             fail_test "chart key ${key} for ${name} is not in deploy/Chart/values.yaml"
         [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
@@ -1417,6 +1457,10 @@ test_every_radius_built_image_has_a_chart_key() {
             fail_test "chart key ${key} does not deploy ${name}"
     done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
         "${root}/.github/release-parity/targets.json")
+    # The clear command must clear exactly the keys the install command sets.
+    cleared="$(sed -n 's/^readonly CLEAR_FILTER=.*\[(\([^)]*\)) as \$k.*/\1/p' "${SCRIPT}" | tr -d ' ' | tr ',' '\n' | sort)"
+    [[ "${cleared}" == "$(printf '%s\n' "${keys[@]}" | sort)" ]] ||
+        fail_test "the clear command's keys differ from the chart keys: ${cleared}"
 }
 
 test_patch_fails_when_pushed_digest_differs() {
