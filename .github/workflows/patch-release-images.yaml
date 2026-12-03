@@ -20,8 +20,9 @@
 # to a new <version>-patched.<N> tag, then attested so it carries the same
 # build provenance as official release images. copa and Trivy
 # run in a job with no registry or signing permissions. Separate jobs that never
-# run them push and sign, and check what they receive first. Forks run the
-# patch and scan only.
+# run them push and sign, and check what they receive first. Only dispatches
+# from main in radius-project/radius publish and sign, because the documented
+# verification pins the main ref. Forks and other branches patch and scan only.
 
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 ---
@@ -128,7 +129,7 @@ jobs:
             --go-patching "${GO_PATCHING}"
 
       - name: Upload patched layout
-        if: github.repository == 'radius-project/radius'
+        if: github.repository == 'radius-project/radius' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # A name per attempt keeps every upload listable; the publish job
@@ -145,6 +146,7 @@ jobs:
     if: >-
       always() &&
       github.repository == 'radius-project/radius' &&
+      github.ref == 'refs/heads/main' &&
       needs.select-images.result == 'success' &&
       needs.patch-image.result != 'cancelled' &&
       needs.patch-image.result != 'skipped'
@@ -236,6 +238,7 @@ jobs:
     if: >-
       always() &&
       github.repository == 'radius-project/radius' &&
+      github.ref == 'refs/heads/main' &&
       needs.select-images.result == 'success' &&
       needs.publish-image.result != 'cancelled' &&
       needs.publish-image.result != 'skipped'

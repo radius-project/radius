@@ -502,6 +502,29 @@ test_workflow_layout_artifact_names_match() {
         fail_test "the publish job must be able to list this run's jobs"
 }
 
+# Only a dispatch from main may push or sign, since the documented
+# verification pins refs/heads/main. Patch and scan run from any ref.
+test_workflow_publishes_only_from_main() {
+    local workflow
+    local job
+    local condition
+    workflow="$(cd "${SCRIPT_DIR}/../workflows" && pwd)/patch-release-images.yaml"
+    for job in publish-image attest-patched-images; do
+        condition="$(yq ".jobs.\"${job}\".if" "${workflow}")"
+        grep -qF "github.ref == 'refs/heads/main'" <<< "${condition}" ||
+            fail_test "${job} must run only for dispatches from main: ${condition}"
+    done
+    condition="$(yq '.jobs."patch-image".steps[] | select(.name == "Upload patched layout") | .if' "${workflow}")"
+    grep -qF "github.ref == 'refs/heads/main'" <<< "${condition}" ||
+        fail_test "the layout must be uploaded only for dispatches from main: ${condition}"
+    for job in select-images patch-image; do
+        [[ "$(yq ".jobs.\"${job}\".if // \"\"" "${workflow}")" != *"github.ref"* ]] ||
+            fail_test "${job} must still run from any ref"
+    done
+    [[ "$(yq '[.jobs[] | select(.permissions.packages == "write" or .permissions."id-token" == "write")] | length' "${workflow}")" == "2" ]] ||
+        fail_test "only the publish and attest jobs may push or sign"
+}
+
 test_images_requires_a_published_release() {
     setup
     local state
