@@ -120,9 +120,17 @@ func TestDeploymentApprovalBindsRootRecord(t *testing.T) {
 	alice := requestHeaderContext(t, t.Context(), "alice")
 	next, transport := deploymentTransport(t)
 
+	// An inbound envelope makes the PUT a callback, so a forged one is
+	// denied rather than stripped and approved as a new deployment.
+	forged := deploymentRequest(alice, deploymentTarget, deploymentBody)
+	forged.Header.Set(model.EnvelopeHeader, "forged")
+	out, response := bindProxy(r, forged)
+	require.Nil(t, out)
+	requireHTTPCode(t, applyResponse(t, response), http.StatusForbidden, v1.CodeOperationNotAssigned)
+	require.Empty(t, storedRecords(t, r.options.Store))
+
 	req := deploymentRequest(alice, deploymentTarget, deploymentBody)
-	req.Header.Set(model.EnvelopeHeader, "forged")
-	out, response := bindProxy(r, req)
+	out, response = bindProxy(r, req)
 	require.Nil(t, response)
 	require.Empty(t, out.Header.Values(RecordHeader))
 	op := routedOp(out)
@@ -183,8 +191,9 @@ func TestDeploymentBoundIdentity(t *testing.T) {
 				Actions: []string{bound.Action},
 				Targets: []string{bound.Target},
 				Bounds:  []model.ActionTarget{bound},
+				Routes:  []model.ActionTarget{bound},
 			}
-			got, ok := matchBound(r.options.Catalog, approval, authorization.Check{Permission: action, Target: target})
+			got, ok := plannedRoute(r.options.Catalog, approval, authorization.Check{Permission: action, Target: target})
 			require.Equal(t, tc.want, ok)
 			if ok {
 				require.Equal(t, bound, got)

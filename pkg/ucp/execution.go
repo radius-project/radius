@@ -60,10 +60,10 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 // so their APIs fail closed with execution.ErrAdapterUnavailable. The work adapter is the
 // deployment engine's preflight endpoint, configured only when routing.authenticateDeploymentEngine
 // is set and a radius plane names a Microsoft.Resources endpoint, matched by its lowercased
-// canonical key. No production callback resolver
-// exists yet, so callbacks and child operations still report workCallback as missing.
-// Isolation readiness is also left unset until backend-access verification is
-// available, so even the lease API cannot activate or reuse an enforce epoch.
+// canonical key. The same resolver resolves callbacks and child operations from persisted record state, so
+// with it configured those APIs report no missing adapters.
+// Isolation readiness is left unset until backend-access verification is
+// available, so even with every adapter present no execution API can activate or reuse an enforce epoch.
 //
 // User authorization is an optional overlay, not an adapter. policy is nil unless
 // userAuthorization.enabled is set; then no user check runs. Otherwise execution.CheckUser reads
@@ -97,7 +97,7 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 		options.Policy = policy
 	}
 	// Like the router, an unusable engine configuration leaves the work adapter missing.
-	if work, err := newPreflightResolver(config); err == nil && work != nil {
+	if work, err := newPreflightResolver(config, catalog); err == nil && work != nil {
 		options.Work = work
 	}
 	if issuer := kubernetesIssuer(config); issuer != "" {
@@ -143,7 +143,7 @@ func PublishExecutionModeFence(ctx context.Context, config *Config, db database.
 // newPreflightResolver returns a resolver that preflights deployments with each radius plane's
 // Microsoft.Resources endpoint, or nil when the deployment engine is not authenticated. Preflight
 // results authorize work, so UCP trusts them only from an engine it authenticates.
-func newPreflightResolver(config *Config) (*execution.PreflightResolver, error) {
+func newPreflightResolver(config *Config, catalog *authorization.Catalog) (*execution.PreflightResolver, error) {
 	if !config.Routing.AuthenticateDeploymentEngine {
 		return nil, nil
 	}
@@ -163,7 +163,7 @@ func newPreflightResolver(config *Config) (*execution.PreflightResolver, error) 
 	if len(clients) == 0 {
 		return nil, nil
 	}
-	resolver, err := execution.NewPreflightResolver(clients, time.Now)
+	resolver, err := execution.NewPreflightResolver(clients, catalog, time.Now)
 	if err != nil {
 		return nil, err
 	}

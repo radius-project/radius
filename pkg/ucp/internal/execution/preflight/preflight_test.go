@@ -252,6 +252,79 @@ func TestDecodeResult(t *testing.T) {
 	}
 }
 
+// An operation reports the exact request body it will send, which UCP pins
+// by its canonical digest, or no body. Values the engine resolves only while
+// it runs are named by runtime slots.
+func TestDecodeResultBody(t *testing.T) {
+	t.Parallel()
+	write := preflighttest.Op(preflight.KindWrite, container).WithBody(`{ "properties": {"image": "x", "env": {"B": "2", "A": "1"}}}`)
+	r, err := preflight.DecodeResult(marshal(t, result(t, write)))
+	require.NoError(t, err)
+	body := r.Deployment.Operations[0].Body
+	require.NotNil(t, body)
+	require.Equal(t, `{"properties":{"env":{"A":"1","B":"2"},"image":"x"}}`, string(body.Content))
+	digest, err := preflight.Digest([]byte(`{"properties":{"image":"x","env":{"A":"1","B":"2"}}}`))
+	require.NoError(t, err)
+	require.Equal(t, digest, body.Digest, "the digest ignores member order and whitespace")
+	require.Empty(t, body.RuntimeSlots)
+	require.Nil(t, body.SecurePaths)
+
+	secured := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"password":{"$secure":true}}}`)
+	r, err = preflight.DecodeResult(marshal(t, result(t, secured)))
+	require.NoError(t, err)
+	require.Equal(t, []string{"/properties/password"}, r.Deployment.Operations[0].Body.SecurePaths, "secure paths come from the sentinels")
+
+	slotted := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"url":""}}`)
+	slotted.Body.RuntimeSlots = []preflighttest.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+	r, err = preflight.DecodeResult(marshal(t, result(t, slotted)))
+	require.NoError(t, err)
+	require.Equal(t, []preflight.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}, r.Deployment.Operations[0].Body.RuntimeSlots)
+
+	for name, change := range map[string]func(map[string]any){
+		"absent": func(op map[string]any) { delete(op, "body") },
+		"null":   func(op map[string]any) { op["body"] = nil },
+	} {
+		r := result(t, preflighttest.Op(preflight.KindWrite, container))
+		change(operation(r))
+		decoded, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
+		require.NoError(t, err, name)
+		require.Nil(t, decoded.Deployment.Operations[0].Body, name)
+	}
+
+	for name, change := range map[string]func(map[string]any){
+		"array content":   func(b map[string]any) { b["content"] = []any{} },
+		"string content":  func(b map[string]any) { b["content"] = "{}" },
+		"null content":    func(b map[string]any) { b["content"] = nil },
+		"missing content": func(b map[string]any) { delete(b, "content") },
+		"malformed secure": func(b map[string]any) {
+			b["content"] = map[string]any{"p": map[string]any{"$secure": true, "value": "s3cret"}}
+		},
+		"missing slots": func(b map[string]any) { delete(b, "runtimeSlots") },
+		"null slots":    func(b map[string]any) { b["runtimeSlots"] = nil },
+		"extra field":   func(b map[string]any) { b["value"] = "x" },
+		"slot path": func(b map[string]any) {
+			b["runtimeSlots"] = []any{map[string]any{"path": "a..b", "source": "db", "output": "url"}}
+		},
+		"slot source": func(b map[string]any) {
+			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "", "output": "url"}}
+		},
+		"slot output": func(b map[string]any) {
+			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": ""}}
+		},
+		"slot extra field": func(b map[string]any) {
+			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": "url", "x": 1}}
+		},
+		"not an object":     func(b map[string]any) { b["content"] = 1 },
+		"slot not object":   func(b map[string]any) { b["runtimeSlots"] = []any{"properties.url"} },
+		"slots not an list": func(b map[string]any) { b["runtimeSlots"] = map[string]any{} },
+	} {
+		r := result(t, preflighttest.Op(preflight.KindWrite, container))
+		change(operation(r)["body"].(map[string]any))
+		_, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
+		require.Error(t, err, name)
+	}
+}
+
 func TestDecodeResultRejects(t *testing.T) {
 	t.Parallel()
 	nested := func(depth int) preflighttest.Operation {

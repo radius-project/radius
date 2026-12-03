@@ -304,7 +304,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPlaneEndpoint(t *testing.T) {
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing, name)
 		require.NotContains(t, missing.Missing, execution.AdapterWork, name)
 
-		resolver, err := newPreflightResolver(config)
+		resolver, err := newPreflightResolver(config, preflightCatalog(t))
 		require.NoError(t, err, name)
 		require.NotNil(t, resolver, name)
 		require.ErrorIs(t, expand(t, resolver, "local"), execution.ErrMalformedDeployment, name)
@@ -379,7 +379,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 			t.Run(name+"/"+order, func(t *testing.T) {
 				config := *config
 				config.Initialization.Planes = planes
-				resolver, err := newPreflightResolver(&config)
+				resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 				require.NoError(t, err)
 				require.Nil(t, resolver, "no plane has an unambiguous client")
 				r, err := NewExecutionRuntime(&config, nil, nil)
@@ -389,7 +389,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 				require.Contains(t, missing.Missing, execution.AdapterWork)
 
 				config.Initialization.Planes = append(slices.Clone(planes), plane("staging", good))
-				resolver, err = newPreflightResolver(&config)
+				resolver, err = newPreflightResolver(&config, preflightCatalog(t))
 				require.NoError(t, err)
 				require.NotNil(t, resolver)
 				require.ErrorIs(t, expand(t, resolver, "staging"), execution.ErrMalformedDeployment, "another plane keeps its client")
@@ -407,7 +407,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 	for _, endpoint := range []string{"https://bicep-de.radius-test.svc:6443", "http://engine.example.com:6443"} {
 		config.Initialization.Planes = []Plane{plane("local", endpoint), plane("staging", good)}
 		require.False(t, workMissing(t), endpoint)
-		resolver, err := newPreflightResolver(config)
+		resolver, err := newPreflightResolver(config, preflightCatalog(t))
 		require.NoError(t, err)
 		require.ErrorIs(t, expand(t, resolver, "local"), execution.ErrAdapterUnavailable, endpoint)
 		require.ErrorIs(t, expand(t, resolver, "staging"), execution.ErrMalformedDeployment, endpoint)
@@ -415,7 +415,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 
 	// A plane name no deployment path can match does not remove another plane's client.
 	config.Initialization.Planes = []Plane{plane("bad name", good), plane("staging", good)}
-	resolver, err := newPreflightResolver(config)
+	resolver, err := newPreflightResolver(config, preflightCatalog(t))
 	require.NoError(t, err)
 	require.NotNil(t, resolver)
 	require.ErrorIs(t, expand(t, resolver, "staging"), execution.ErrMalformedDeployment)
@@ -466,7 +466,7 @@ func TestExecutionRuntimeWorkAdapterProviderNamespace(t *testing.T) {
 		config.Initialization.Planes = []Plane{{ID: "/planes/radius/local", Properties: PlaneProperties{
 			ResourceProviders: map[string]string{namespace: engine},
 		}}}
-		resolver, err := newPreflightResolver(&config)
+		resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 		require.NoError(t, err, namespace)
 		require.NotNil(t, resolver, namespace)
 		require.ErrorIs(t, expand(t, resolver, "local"), execution.ErrMalformedDeployment, namespace)
@@ -477,7 +477,7 @@ func TestExecutionRuntimeWorkAdapterProviderNamespace(t *testing.T) {
 	config.Initialization.Planes = []Plane{{ID: "/planes/radius/local", Properties: PlaneProperties{
 		ResourceProviders: map[string]string{"Micro\u017foft.Resources": engine},
 	}}}
-	resolver, err := newPreflightResolver(config)
+	resolver, err := newPreflightResolver(config, preflightCatalog(t))
 	require.NoError(t, err)
 	require.Nil(t, resolver)
 	require.False(t, sendable(t, config, engine))
@@ -487,14 +487,14 @@ func TestExecutionRuntimeWorkAdapterProviderNamespace(t *testing.T) {
 		"microsoft.resources": "http://bicep-de.radius-test.svc:8443",
 	}}}
 	config.Initialization.Planes = []Plane{ambiguous}
-	resolver, err = newPreflightResolver(config)
+	resolver, err = newPreflightResolver(config, preflightCatalog(t))
 	require.NoError(t, err)
 	require.Nil(t, resolver, "a plane with two engine endpoints has no client")
 
 	config.Initialization.Planes = []Plane{ambiguous, {ID: "/planes/radius/staging", Properties: PlaneProperties{
 		ResourceProviders: map[string]string{"Microsoft.Resources": engine},
 	}}}
-	resolver, err = newPreflightResolver(config)
+	resolver, err = newPreflightResolver(config, preflightCatalog(t))
 	require.NoError(t, err)
 	require.NotNil(t, resolver)
 	require.ErrorIs(t, expand(t, resolver, "staging"), execution.ErrMalformedDeployment)
@@ -553,7 +553,7 @@ func TestPreflightTransportAuthoritiesMatchClients(t *testing.T) {
 					}
 				}
 
-				resolver, err := newPreflightResolver(&config)
+				resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 				require.NoError(t, err)
 				require.NotNil(t, resolver)
 			})
@@ -625,7 +625,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPort(t *testing.T) {
 			config := *config
 			config.Initialization.Planes = []Plane{bad}
 			require.True(t, workMissing(t, &config))
-			resolver, err := newPreflightResolver(&config)
+			resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 			require.NoError(t, err)
 			require.Nil(t, resolver)
 		})
@@ -637,7 +637,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPort(t *testing.T) {
 				config := *config
 				config.Initialization.Planes = planes
 				require.False(t, workMissing(t, &config))
-				resolver, err := newPreflightResolver(&config)
+				resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 				require.NoError(t, err)
 				require.NotNil(t, resolver)
 				catalog, err := authorization.NewCatalog(nil)
@@ -749,4 +749,11 @@ func TestPreflightResolverTransportRefusesOtherHosts(t *testing.T) {
 	}
 	require.Error(t, err)
 	require.Empty(t, received)
+}
+
+func preflightCatalog(t *testing.T) *authorization.Catalog {
+	t.Helper()
+	catalog, err := authorization.NewCatalog(nil)
+	require.NoError(t, err)
+	return catalog
 }

@@ -20,11 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,6 +71,11 @@ func TestValidateNarrowing(t *testing.T) {
 	equal := rootApproval()
 	equal.ParentRecordID = recordB
 	require.NoError(t, ValidateNarrowing(parent, equal, parent.ExpiresAt), "an equal grant does not widen")
+	routed := &Record{ID: recordB, Approval: rootApproval(), Status: RecordActive, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	routed.Approval.Routes = []ActionTarget{{Action: writeAction, Target: testPath}}
+	routedChild := narrowed(recordB, rootApproval())
+	routedChild.Routes = []ActionTarget{{Action: writeAction, Target: testPath}}
+	require.NoError(t, ValidateNarrowing(routed, routedChild, routed.ExpiresAt), "a child may keep its parent's routes")
 
 	for name, change := range map[string]func(*Approval){
 		"no parent":    func(a *Approval) { a.ParentRecordID = "" },
@@ -87,6 +95,7 @@ func TestValidateNarrowing(t *testing.T) {
 		"no recipe":              func(a *Approval) { a.Recipe = nil },
 		"no bounds":              func(a *Approval) { a.Bounds = nil },
 		"widened bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
+		"widened route":          func(a *Approval) { a.Routes = append(a.Routes, ActionTarget{Action: readAction, Target: testPath}) },
 		"cross product bound":    func(a *Approval) { a.Bounds[0] = ActionTarget{Action: writeAction, Target: otherPath} },
 		"extra action":           func(a *Approval) { a.Actions = append(a.Actions, readAction) },
 		"extra target":           func(a *Approval) { a.Targets = append(a.Targets, otherPath) },
@@ -95,6 +104,9 @@ func TestValidateNarrowing(t *testing.T) {
 		"case-changed target": func(a *Approval) {
 			a.Bounds[0].Target = "/PLANES" + testPath[7:]
 			a.Targets = []string{a.Bounds[0].Target}
+		},
+		"bodies": func(a *Approval) {
+			a.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: "sha256:" + strings.Repeat("d", 64)}}
 		},
 		"no queue limit":     func(a *Approval) { a.QueueWaitLimit = nil },
 		"longer queue limit": func(a *Approval) { d := 2 * time.Hour; a.QueueWaitLimit = &d },
@@ -107,6 +119,9 @@ func TestValidateNarrowing(t *testing.T) {
 	require.ErrorIs(t, ValidateNarrowing(parent, child, parent.ExpiresAt.Add(time.Nanosecond)), &database.ErrInvalid{}, "outlives parent")
 	require.ErrorIs(t, ValidateNarrowing(parent, child, time.Time{}), &database.ErrInvalid{}, "no expiry")
 	require.ErrorIs(t, ValidateNarrowing(nil, child, parent.ExpiresAt), &database.ErrInvalid{}, "nil parent")
+	unrouted := *parent
+	unrouted.Approval.Routes = nil
+	require.ErrorIs(t, ValidateNarrowing(&unrouted, child, parent.ExpiresAt), &database.ErrInvalid{}, "a child cannot route a parent bound that is not a parent route")
 	unbounded := *parent
 	unbounded.Approval.Bounds = nil
 	require.ErrorIs(t, ValidateNarrowing(&unbounded, child, parent.ExpiresAt), &database.ErrInvalid{}, "legacy parent without pairs")
@@ -117,6 +132,110 @@ func TestValidateNarrowing(t *testing.T) {
 	noLimit := *parent
 	noLimit.Approval.QueueWaitLimit = nil
 	require.NoError(t, ValidateNarrowing(&noLimit, shorter, parent.ExpiresAt), "a child may add a limit")
+}
+
+// A nested deployment record keeps its own pinned digests and a subset of
+// its parent's property references, but only for a planned deployment write.
+func TestValidateNarrowingNestedDeployment(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	const deployment = "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child"
+	pinned := "sha256:" + strings.Repeat("a", 64)
+	parent := &Record{ID: recordB, Approval: rootApproval(), Status: RecordActive, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	parent.Approval.Routes = []ActionTarget{{Action: writeAction, Target: testPath}, {Action: NestedDeploymentAction, Target: deployment}}
+	valid := func() Approval {
+		a := narrowed(recordB, rootApproval())
+		a.NestedDeployment = "/PLANES" + deployment[7:]
+		a.TemplateDigest, a.ExpansionDigest, a.PropertyReferences = pinned, pinned, nil
+		return a
+	}
+	require.NoError(t, ValidateNarrowing(parent, valid(), parent.ExpiresAt))
+
+	for name, change := range map[string]func(*Approval){
+		"unplanned deployment": func(a *Approval) { a.NestedDeployment = deployment + "2" },
+		"unpinned template":    func(a *Approval) { a.TemplateDigest = "sha256:other" },
+		"no expansion":         func(a *Approval) { a.ExpansionDigest = "" },
+		"application":          func(a *Approval) { a.Application = "/app2" },
+		"recipe":               func(a *Approval) { a.Recipe = nil },
+		"widened bound":        func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
+		"foreign reference": func(a *Approval) {
+			a.PropertyReferences = []PropertyReference{{Source: testPath, Path: "properties.environment", Target: "/env2"}}
+		},
+		"foreign body": func(a *Approval) {
+			a.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: pinned}}
+		},
+	} {
+		child := valid()
+		change(&child)
+		require.ErrorIs(t, ValidateNarrowing(parent, child, parent.ExpiresAt), &database.ErrInvalid{}, name)
+	}
+	withBodies := *parent
+	body := ApprovedBody{Method: "PUT", Target: testPath, Digest: pinned}
+	withBodies.Approval.Bodies = []ApprovedBody{body, {Method: "PUT", Target: otherPath, Digest: pinned}}
+	child := valid()
+	child.Bodies = []ApprovedBody{body}
+	require.NoError(t, ValidateNarrowing(&withBodies, child, parent.ExpiresAt), "a nested deployment may pin a subset of its parent's bodies")
+	secured := withBodies
+	secured.Approval.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: pinned, SecurePaths: []string{"/properties/password"}}}
+	child.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: pinned, SecurePaths: []string{"/properties/password"}}}
+	require.NoError(t, ValidateNarrowing(&secured, child, parent.ExpiresAt), "secure paths are part of a parent body")
+	for name, paths := range map[string][]string{"none": nil, "other": {"/properties/image"}, "extra": {"/properties/image", "/properties/password"}} {
+		child.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: pinned, SecurePaths: paths}}
+		require.ErrorIs(t, ValidateNarrowing(&secured, child, parent.ExpiresAt), &database.ErrInvalid{}, "%s secure paths", name)
+	}
+	child.Bodies = []ApprovedBody{body}
+	unrouted := *parent
+	unrouted.Approval.Routes = parent.Approval.Routes[:1]
+	require.ErrorIs(t, ValidateNarrowing(&unrouted, valid(), parent.ExpiresAt), &database.ErrInvalid{}, "deployment write not a route")
+}
+
+func TestValidateNarrowingNestedDeploymentCanonicalIdentity(t *testing.T) {
+	t.Parallel()
+	const prefix = "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/"
+	for _, tt := range []struct {
+		name    string
+		planned string
+		child   string
+		same    bool
+	}{
+		{name: "ASCII case", planned: "SERVICE", child: "service", same: true},
+		{name: "long s child", planned: "service", child: "\u017fervice"},
+		{name: "long s parent", planned: "\u017fervice", child: "service"},
+		{name: "Kelvin sign child", planned: "kelvin", child: "\u212aelvin", same: true},
+		{name: "Kelvin sign parent", planned: "\u212aelvin", child: "kelvin", same: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			planned, childID := prefix+tt.planned, prefix+tt.child
+			_, err := resources.ParseResource(planned)
+			require.NoError(t, err)
+			_, err = resources.ParseResource(childID)
+			require.NoError(t, err)
+			within, err := authorization.ScopeContains(planned, childID)
+			require.NoError(t, err)
+			require.Equal(t, tt.same, within, "use the authorization canonical identity")
+			require.Equal(t, tt.same, strings.ToLower(planned) == strings.ToLower(childID)) //nolint:staticcheck // SA6005: compare canonical ToLower keys, not Unicode folding.
+
+			pinned := "sha256:" + strings.Repeat("a", 64)
+			parent := &Record{ID: recordB, Approval: rootApproval(), ExpiresAt: time.Date(2026, 11, 10, 1, 0, 0, 0, time.UTC)}
+			parent.Approval.TemplateDigest, parent.Approval.ExpansionDigest = pinned, pinned
+			route := ActionTarget{Action: NestedDeploymentAction, Target: planned}
+			parent.Approval.Actions = append(parent.Approval.Actions, route.Action)
+			parent.Approval.Targets = append(parent.Approval.Targets, route.Target)
+			parent.Approval.Bounds = append(parent.Approval.Bounds, route)
+			parent.Approval.Routes = []ActionTarget{route}
+			child := narrowed(recordB, parent.Approval)
+			child.Routes = nil
+			child.NestedDeployment = childID
+
+			err = ValidateNarrowing(parent, child, parent.ExpiresAt)
+			if tt.same {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, &database.ErrInvalid{}, "a different canonical deployment must not inherit approval")
+			}
+		})
+	}
 }
 
 // chainFixture stores recordC <- recordB <- recordA, each narrowing its parent.

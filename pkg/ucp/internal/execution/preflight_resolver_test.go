@@ -12,13 +12,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/corerp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
+	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	pt "github.com/radius-project/radius/pkg/ucp/internal/execution/preflight/preflighttest"
@@ -56,7 +61,7 @@ func pfOperations() []pt.Operation {
 	web.DependsOn = []string{"app"}
 	list := pt.Ref(preflight.ReferenceAction, pfSecret)
 	list.ActionName = str("listSecrets")
-	inner := pt.Op(preflight.KindNestedDeployment, pfNested)
+	inner := pt.Op(preflight.KindNestedDeployment, pfNested).WithBody(nestedBody)
 	db := pt.Op(preflight.KindWrite, pfDatabase)
 	db.References = []pt.Reference{list}
 	inner.Children = []pt.Operation{db}
@@ -79,7 +84,7 @@ func pfResolver(t *testing.T, server *pt.Server, now time.Time) *PreflightResolv
 	t.Helper()
 	client, err := preflight.NewClient(server.URL, http.DefaultTransport, time.Second)
 	require.NoError(t, err)
-	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, func() time.Time { return now })
+	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, testCatalog(t), func() time.Time { return now })
 	require.NoError(t, err)
 	return r
 }
@@ -114,6 +119,12 @@ func TestPreflightResolverExpand(t *testing.T) {
 	}, plan.Reads, "engine reads are read prerequisites, not executable routes")
 	require.Empty(t, plan.Checks)
 	require.Equal(t, now.Add(DefaultLifetime), plan.ExpiresAt)
+	require.ElementsMatch(t, []model.ApprovedBody{
+		approvedBody(t, http.MethodPut, pfApplication, "{}"),
+		approvedBody(t, http.MethodPut, pfContainer, "{}"),
+		approvedBody(t, http.MethodPut, pfNested, nestedBody),
+		approvedBody(t, http.MethodPut, pfDatabase, "{}"),
+	}, plan.Bodies, "every write pins the body the engine reported")
 
 	require.Equal(t, []pt.Request{{
 		Method: http.MethodPost, Path: pfDeployment + "/preflight", Query: "api-version=2020-10-01",
@@ -122,6 +133,111 @@ func TestPreflightResolverExpand(t *testing.T) {
 	restored, err := io.ReadAll(req.Body)
 	require.NoError(t, err)
 	require.Equal(t, body, restored, "the deployment body is still readable")
+}
+
+// A secure parameter's value reaches the engine only in the deployment body
+// UCP forwards. The engine reports it masked, and UCP pins only the masked
+// body's digest and where the secure values go, so no plan, pin or record
+// carries the value.
+func TestPreflightResolverExpandKeepsSecureValuesOut(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-7f3a91"
+	masked := `{"properties":{"image":"x","password":{"$secure":true}}}`
+	nestedMasked := `{"properties":{"mode":"Incremental","template":{},"parameters":{"password":{"value":{"$secure":true}}}}}`
+	ops := func() []pt.Operation {
+		app := pt.Op(preflight.KindWrite, pfApplication)
+		app.References = []pt.Reference{pt.Ref(preflight.ReferenceRead, pfEnvironment)}
+		web := pt.Op(preflight.KindWrite, pfContainer).WithBody(masked)
+		web.References = []pt.Reference{pt.Ref(preflight.ReferenceDependency, pfApplication)}
+		web.DependsOn = []string{"app"}
+		inner := pt.Op(preflight.KindNestedDeployment, pfNested).WithBody(nestedMasked)
+		return []pt.Operation{app, web, inner}
+	}
+	var responses [][]byte
+	server := pt.NewServer(t, func(w http.ResponseWriter, req pt.Request) {
+		data, err := json.Marshal(pt.Respond(pfDeployment, req.Body, ops()))
+		require.NoError(t, err)
+		responses = append(responses, data)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(data)
+	})
+	plan, err := pfResolver(t, server, time.Now()).Expand(t.Context(), pfRequest(pfBody(secret)))
+	require.NoError(t, err)
+	require.Len(t, responses, 1)
+	require.NotContains(t, string(responses[0]), secret)
+	require.Contains(t, string(server.Requests()[0].Body), secret, "the engine needs the value to deploy")
+
+	require.Subset(t, plan.Bodies, []model.ApprovedBody{
+		approvedBody(t, http.MethodPut, pfContainer, masked),
+		approvedBody(t, http.MethodPut, pfNested, nestedMasked),
+	})
+	pinned := func(target string) model.ApprovedBody {
+		return plan.Bodies[slices.IndexFunc(plan.Bodies, func(b model.ApprovedBody) bool { return b.Target == target })]
+	}
+	require.Equal(t, []string{"/properties/password"}, pinned(pfContainer).SecurePaths)
+	require.Equal(t, []string{"/properties/parameters/password/value"}, pinned(pfNested).SecurePaths, "nested parameter bindings are masked too")
+	record, err := json.Marshal(model.Record{Approval: model.Approval{Bodies: plan.Bodies}})
+	require.NoError(t, err)
+	planJSON, err := json.Marshal(plan)
+	require.NoError(t, err)
+	for _, data := range [][]byte{record, planJSON} {
+		require.NotContains(t, string(data), secret)
+		require.NotContains(t, string(data), `"image"`, "no body content is kept")
+	}
+
+	r := pfResolver(t, server, time.Now())
+	w := callbackWork(http.MethodPut, pfContainer, "", nil)
+	w.Record.Approval.Bodies = plan.Bodies
+	w.Request = httptest.NewRequest(http.MethodPut, pfContainer, strings.NewReader(`{"properties":{"image":"x","password":"`+secret+`"}}`))
+	_, _, err = r.Callback(t.Context(), w)
+	require.NoError(t, err, "the callback carrying the plaintext matches the masked pin")
+}
+
+// A write the engine plans without reporting its exact body, or with values it
+// resolves only while running, cannot be approved: UCP could not bind its
+// callback.
+func TestPreflightResolverExpandRequiresBodies(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ops  func() []pt.Operation
+		want error
+	}{
+		"write without body": {func() []pt.Operation {
+			web := pt.Op(preflight.KindWrite, pfContainer)
+			web.Body = nil
+			return []pt.Operation{web}
+		}, ErrUnreportedBody},
+		"nested without body": {func() []pt.Operation {
+			inner := pt.Op(preflight.KindNestedDeployment, pfNested)
+			inner.Body = nil
+			inner.Children = []pt.Operation{pt.Op(preflight.KindWrite, pfDatabase)}
+			return []pt.Operation{inner}
+		}, ErrUnreportedBody},
+		"runtime slot": {func() []pt.Operation {
+			web := pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"url":""}}`)
+			web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+			return []pt.Operation{web}
+		}, ErrRuntimeSlot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := pfResolver(t, pfEngine(t, tc.ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+			require.ErrorIs(t, err, tc.want)
+		})
+	}
+	t.Run("read with body", func(t *testing.T) {
+		t.Parallel()
+		ops := func() []pt.Operation { return []pt.Operation{pt.Op(preflight.KindRead, pfSecret).WithBody("{}")} }
+		_, err := pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+		require.Error(t, err)
+	})
+	t.Run("issuance is a bad request", func(t *testing.T) {
+		t.Parallel()
+		for _, cause := range []error{ErrUnreportedBody, ErrRuntimeSlot} {
+			_, ok := errors.AsType[*invalidRequestError](expandError(authorityRequest(), fmt.Errorf("x: %w", cause)))
+			require.True(t, ok, cause.Error())
+		}
+	})
 }
 
 func TestPreflightResolverSecureParameterSets(t *testing.T) {
@@ -270,22 +386,19 @@ func (c *recordingClient) Preflight(ctx context.Context, _ string, _ []byte) (*p
 func TestPreflightResolverCallsUnbound(t *testing.T) {
 	t.Parallel()
 	client := &recordingClient{err: errors.New("engine unavailable")}
-	r, err := NewPreflightResolver(map[string]PreflightClient{"Local": client}, time.Now)
+	r, err := NewPreflightResolver(map[string]PreflightClient{"Local": client}, testCatalog(t), time.Now)
 	require.NoError(t, err)
 	ctx := WithRoutedOperation(t.Context(), &model.Operation{ID: "op"})
 	_, err = r.Expand(ctx, pfRequest(pfBody("s1")))
 	require.ErrorContains(t, err, "engine unavailable")
 	_, bound := client.ctx.Value(routedOperationKey{}).(routedOperation)
 	require.False(t, bound, "preflight is not routed work for the caller's operation")
-
-	_, _, err = r.Callback(t.Context(), pfRequest(nil))
-	require.ErrorIs(t, err, ErrAdapterUnavailable)
 }
 
 func TestPreflightResolverUnusablePlaneShadowsClient(t *testing.T) {
 	t.Parallel()
 	client := &recordingClient{}
-	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, time.Now)
+	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, testCatalog(t), time.Now)
 	require.NoError(t, err)
 	_, err = r.WithUnusablePlanes("LOCAL").Expand(t.Context(), pfRequest(pfBody("s1")))
 	require.ErrorIs(t, err, ErrAdapterUnavailable)
@@ -297,7 +410,7 @@ func TestPreflightResolverUnusablePlaneShadowsClient(t *testing.T) {
 func TestPreflightResolverPlaneWithoutClient(t *testing.T) {
 	t.Parallel()
 	client := &recordingClient{}
-	r, err := NewPreflightResolver(map[string]PreflightClient{"other": client}, time.Now)
+	r, err := NewPreflightResolver(map[string]PreflightClient{"other": client}, testCatalog(t), time.Now)
 	require.NoError(t, err)
 	_, err = r.Expand(t.Context(), pfRequest(pfBody("s1")))
 	var unusable *UnusablePlaneError
@@ -316,7 +429,7 @@ func TestPreflightAuthorityUnusablePlane(t *testing.T) {
 	parent, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	client := &recordingClient{}
-	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, func() time.Time { return *f.now })
+	r, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, testCatalog(t), func() time.Time { return *f.now })
 	require.NoError(t, err)
 	a.options.Work = r.WithUnusablePlanes("LOCAL")
 
@@ -347,7 +460,7 @@ func TestPreflightAuthorityUnusablePlane(t *testing.T) {
 	// An engine failure that happens to wrap the sentinel keeps the generic
 	// response, so its text, such as an endpoint, is never exposed.
 	client = &recordingClient{err: fmt.Errorf("post %s: %w", endpoint, ErrAdapterUnavailable)}
-	a.options.Work, err = NewPreflightResolver(map[string]PreflightClient{"local": client}, func() time.Time { return *f.now })
+	a.options.Work, err = NewPreflightResolver(map[string]PreflightClient{"local": client}, testCatalog(t), func() time.Time { return *f.now })
 	require.NoError(t, err)
 	req := pfRequest(pfBody("s1"))
 	_, err = a.Issue(t.Context(), req)
@@ -577,7 +690,7 @@ func TestPreflightAuthorityIssue(t *testing.T) {
 		require.Contains(t, first.Approval.Bounds, bound)
 	}
 	read := model.ActionTarget{Action: "Applications.Core/environments/read", Target: strings.ToLower(pfEnvironment)}
-	require.NotContains(t, first.Approval.Routes, read, "an engine read is a prerequisite, not an executable route")
+	require.Contains(t, first.Approval.Routes, read, "an engine read is a planned read route")
 	require.Contains(t, first.Approval.Routes, model.ActionTarget{Action: "Applications.Core/containers/write", Target: strings.ToLower(pfContainer)})
 
 	second, err := a.Issue(t.Context(), pfRequest(pfBody("s2")))
@@ -599,11 +712,11 @@ func TestCallbackRequiresExpansionDigest(t *testing.T) {
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	require.Equal(t, f.bounds.ExpansionDigest, record.Approval.ExpansionDigest)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 
 	for _, digest := range []string{"", "sha256:" + strings.Repeat("2", 64)} {
 		f.bounds.ExpansionDigest = digest
-		requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeGrantScopeExceeded)
+		requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeGrantScopeExceeded)
 	}
 
 	f.plan.Bounds.ExpansionDigest = "sha256:ABC"
@@ -640,15 +753,150 @@ func TestPreflightSecureDeploymentOutputs(t *testing.T) {
 			f.bounds = approvedBounds(record.Approval)
 			a.options.Work = f
 			callback := httptest.NewRequest(http.MethodPost, pfNested+"/listOutputsWithSecureValues?api-version=2025-04-01", nil)
-			err = a.CheckCallback(t.Context(), record.ID, callback)
+			anchor := anchorFor(t, a, record.ID)
+			err = a.CheckCallback(t.Context(), anchor, callback)
 			if approved {
 				require.NoError(t, err)
 				require.Contains(t, f.policyChecks, check)
 				f.denied = true
-				requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, callback), v1.CodeAuthorizationFailed)
+				requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, callback), v1.CodeAuthorizationFailed)
 			} else {
 				requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
 			}
+		})
+	}
+}
+
+func TestCallbackSecureDeploymentOutputs(t *testing.T) {
+	const permission = "Microsoft.Resources/deployments/listOutputsWithSecureValues/action"
+	for _, scenario := range []string{"approved", "nested record", "unapproved", "policy denied", "wrong host", "wrong method", "other submitter action"} {
+		t.Run(scenario, func(t *testing.T) {
+			h := newContractHarness(t)
+			h.r.options.Router.(*routerFake).owners["microsoft.resources/deployments"] = h.f.component
+			ops := func() []pt.Operation {
+				operations := pfOperations()
+				if scenario != "unapproved" {
+					action := pt.Op(preflight.KindAction, pfNested)
+					action.ActionName = str("listOutputsWithSecureValues")
+					operations = append(operations, action)
+				}
+				return operations
+			}
+			server := pt.NewServer(t, func(w http.ResponseWriter, req pt.Request) {
+				pt.JSON(w, http.StatusOK, pt.Respond(strings.TrimSuffix(req.Path, "/preflight"), req.Body, ops()))
+			})
+			h.r.options.Work = pfResolver(t, server, *h.f.now)
+			a, err := h.r.authority()
+			require.NoError(t, err)
+			ctx := requestHeaderContext(t, t.Context(), "alice")
+			record, err := a.Issue(ctx, pfRequest(pfBody("secret")))
+			require.NoError(t, err)
+			anchor := rootAnchor(t, h.r.options.Store, record.ID)
+			if scenario == "nested record" {
+				req := stamped(t, h.submitter, anchor, http.MethodPut, "http://bicep-de"+pfNested+"?api-version=2020-10-01", nestedBody)
+				out, response := bindProxy(h.r, req)
+				require.Nil(t, response)
+				op := routedOp(out)
+				require.NotNil(t, op)
+				input, err := model.InputFromRequest(out, "", model.MaxRoutedBodyBytes)
+				require.NoError(t, err)
+				claim, err := h.r.options.Store.ClaimOperation(t.Context(), op.Envelope(), h.f.component,
+					model.RoutedWork{ResourceID: op.Approval.ResourceID, Action: op.Approval.Action, Input: input}, DefaultLeaseDuration)
+				require.NoError(t, err)
+				require.Equal(t, ClaimAcquired, claim.Outcome)
+				anchor = CallbackAnchor{Envelope: op.Envelope(), Attempt: claim.Attempt()}
+			}
+			h.f.denied = scenario == "policy denied"
+			host, method := "bicep-de", http.MethodPost
+			if scenario == "wrong host" {
+				host = "applications-rp"
+			}
+			if scenario == "wrong method" {
+				method = http.MethodGet
+			}
+			path := pfNested + "/listOutputsWithSecureValues"
+			if scenario == "other submitter action" {
+				path = pfSecret + "/listSecrets"
+				h.r.options.Router.(*routerFake).owners["applications.core/secretstores"] = h.f.component
+			}
+			req := stamped(t, h.submitter, anchor, method, "http://"+host+path+"?api-version=2025-04-01", "")
+			out, response := bindProxy(h.r, req)
+			if scenario == "other submitter action" {
+				require.NotNil(t, response)
+				status, code := denialOf(t, h.submitter, response)
+				require.Equal(t, http.StatusServiceUnavailable, status, code)
+				require.Zero(t, h.next.calls)
+				return
+			}
+			if scenario == "unapproved" || scenario == "policy denied" || scenario == "wrong method" {
+				require.NotNil(t, response)
+				status, code := denialOf(t, h.submitter, response)
+				require.Equal(t, http.StatusForbidden, status)
+				if scenario == "policy denied" {
+					require.Equal(t, v1.CodeAuthorizationFailed, code)
+				} else {
+					require.Equal(t, v1.CodeGrantScopeExceeded, code)
+				}
+				require.Zero(t, h.next.calls)
+				return
+			}
+			require.Nil(t, response, "an approved secure-output callback must bind")
+			require.Nil(t, routedOp(out), "a read-like action reserves no write operation")
+			resp, err := h.transport.RoundTrip(out)
+			if scenario == "wrong host" {
+				require.ErrorIs(t, err, ErrEnvelopeBindingMismatch)
+				require.Nil(t, resp)
+				require.Zero(t, h.next.calls)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			require.Equal(t, 1, h.next.calls)
+			require.Empty(t, h.next.req.Header.Get(model.EnvelopeHeader))
+			require.Contains(t, h.f.policyChecks, authorization.Check{Permission: permission, Target: strings.ToLower(pfNested)})
+		})
+	}
+}
+
+func TestPreflightInvalidPropertyReferenceIsCallerError(t *testing.T) {
+	const secret = "secret-invalid-reference"
+	for _, entry := range []string{"root", "nested callback", "root fallback", "nested callback fallback", "root known fallback"} {
+		t.Run(entry, func(t *testing.T) {
+			h, _, anchor := nestedHarness(t)
+			server := pt.NewServer(t, func(w http.ResponseWriter, req pt.Request) {
+				ops := pfOperations()
+				ref := pt.Prop("properties.environment", pfContainer+secret)
+				if strings.HasSuffix(entry, "fallback") {
+					target := pfScope + "/providers/Applications.Core/containerz/" + secret
+					if strings.Contains(entry, "known") {
+						target = pfContainer + secret
+					}
+					ref = pt.Prop("properties.container.env.TARGET.value", target)
+				}
+				ops[1].References = append(ops[1].References, ref)
+				pt.JSON(w, http.StatusOK, pt.Respond(strings.TrimSuffix(req.Path, "/preflight"), req.Body, ops))
+			})
+			h.r.options.Work = pfResolver(t, server, *h.f.now)
+			var response rest.Response
+			if strings.HasPrefix(entry, "root") {
+				a, err := h.r.authority()
+				require.NoError(t, err)
+				req := pfRequest(pfBody(secret))
+				record, err := a.Issue(requestHeaderContext(t, t.Context(), "alice"), req)
+				require.Nil(t, record)
+				require.Error(t, err)
+				response = ErrorResponse(t.Context(), err, req.Method, req.URL.Path)
+			} else {
+				_, response = bindProxy(h.r, nestedPut(t, h, anchor, "?api-version=2020-10-01", nestedBody))
+			}
+			require.NotNil(t, response)
+			w := httptest.NewRecorder()
+			req := pfRequest(nil)
+			require.NoError(t, response.Apply(t.Context(), w, req))
+			requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
+			require.NotContains(t, w.Body.String(), secret)
+			require.NotContains(t, w.Body.String(), "Try again later")
+			require.Zero(t, h.next.calls)
 		})
 	}
 }
@@ -895,10 +1143,12 @@ func TestNewPreflightResolverRejects(t *testing.T) {
 		"bad plane": {"a/b": client},
 		"duplicate": {"local": client, "LOCAL": client},
 	} {
-		_, err := NewPreflightResolver(clients, time.Now)
+		_, err := NewPreflightResolver(clients, testCatalog(t), time.Now)
 		require.Error(t, err, name)
 	}
-	_, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, nil)
+	_, err := NewPreflightResolver(map[string]PreflightClient{"local": client}, testCatalog(t), nil)
+	require.Error(t, err)
+	_, err = NewPreflightResolver(map[string]PreflightClient{"local": client}, nil, time.Now)
 	require.Error(t, err)
 }
 
@@ -920,8 +1170,21 @@ func TestPreflightResolverRejectsUnboundPropertyReferences(t *testing.T) {
 	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	server := pfEngine(t, pfLegacyOperations, nil)
 	plan, err := pfResolver(t, server, now).Expand(t.Context(), pfRequest(pfBody("s1")))
-	require.ErrorIs(t, err, ErrUnboundPropertyWrite)
-	require.Empty(t, plan)
+	require.NoError(t, err)
+	require.Equal(t, pfApplication, plan.Bounds.Application, "derived from a property reference")
+	require.Equal(t, pfEnvironment, plan.Bounds.Environment, "derived from a property reference")
+	require.Equal(t, []model.PropertyReference{
+		{Source: pfContainer, Path: "properties.application", Target: pfApplication},
+		{Source: pfContainer, Path: "properties.environment", Target: pfEnvironment},
+		{Source: pfContainer, Path: "properties.connections.db.source", Target: pfDatabase},
+	}, plan.Bounds.PropertyReferences)
+	require.Equal(t, []Route{{http.MethodPut, pfDeployment}, {http.MethodPut, pfContainer}}, plan.Requests,
+		"property references add no routes")
+	require.Equal(t, []authorization.Check{
+		{Permission: "Applications.Core/applications/write", Target: strings.ToLower(pfApplication)},
+		{Permission: "Applications.Core/environments/use/action", Target: strings.ToLower(pfEnvironment)},
+		{Permission: "Applications.Datastores/redisCaches/connect/action", Target: strings.ToLower(pfDatabase)},
+	}, plan.Checks, "each property reference adds its semantic check")
 
 	plan, err = pfResolver(t, pfEngine(t, pfOperations, nil), now).Expand(t.Context(), pfRequest(pfBody("s1")))
 	require.NoError(t, err)
@@ -1004,6 +1267,37 @@ func must[T any](v T, err error) T {
 	return v
 }
 
+// withReportedBodies adds an empty reported body to each write and nested
+// deployment of a preflight response that has none, and repins its
+// expansion digest, so a response recorded before the body contract still
+// exercises the rest of the contract.
+func withReportedBodies(t *testing.T, response string) string {
+	t.Helper()
+	decoder := json.NewDecoder(strings.NewReader(response))
+	decoder.UseNumber()
+	var doc map[string]any
+	require.NoError(t, decoder.Decode(&doc))
+	var walk func([]any)
+	walk = func(ops []any) {
+		for _, raw := range ops {
+			op := raw.(map[string]any)
+			if _, ok := op["body"]; !ok && (op["kind"] == "write" || op["kind"] == "nestedDeployment") {
+				op["body"] = map[string]any{"content": map[string]any{}, "runtimeSlots": []any{}}
+			}
+			children, _ := op["children"].([]any)
+			walk(children)
+		}
+	}
+	deployment := doc["deployment"].(map[string]any)
+	walk(deployment["operations"].([]any))
+	wire, err := json.Marshal(deployment)
+	require.NoError(t, err)
+	doc["expansionDigest"] = must(preflight.Digest(wire))
+	out, err := json.Marshal(doc)
+	require.NoError(t, err)
+	return string(out)
+}
+
 // TestPreflightResolverDeploymentEngineResponses serves responses the real
 // deployment engine (b1b8f0b0) returned for these bodies.
 func TestPreflightResolverDeploymentEngineResponses(t *testing.T) {
@@ -1022,8 +1316,10 @@ func TestPreflightResolverDeploymentEngineResponses(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(must(os.ReadFile("preflight/testdata/de_vectors.json")), &vectors))
 	const (
-		scope      = "/planes/radius/local/resourceGroups/rg"
-		deployment = scope + "/providers/Microsoft.Resources/deployments/d"
+		scope       = "/planes/radius/local/resourceGroups/rg"
+		deployment  = scope + "/providers/Microsoft.Resources/deployments/d"
+		application = scope + "/providers/Applications.Core/applications/myapp"
+		environment = scope + "/providers/Applications.Core/environments/myenv"
 	)
 	expand := func(body, response string) (DeploymentPlan, error) {
 		server := pt.NewServer(t, func(w http.ResponseWriter, _ pt.Request) {
@@ -1034,15 +1330,23 @@ func TestPreflightResolverDeploymentEngineResponses(t *testing.T) {
 		return pfResolver(t, server, time.Now()).Expand(t.Context(), req)
 	}
 
-	plan, err := expand(vectors.Inputs[0].Body, vectors.Response)
-	require.ErrorIs(t, err, ErrUnboundPropertyWrite)
-	require.Empty(t, plan)
+	// These responses predate the request-body contract, so the engine that
+	// returned them reports no bodies and UCP cannot bind its writes.
+	_, err := expand(vectors.Inputs[0].Body, vectors.Response)
+	require.ErrorIs(t, err, ErrUnreportedBody)
+
+	plan, err := expand(vectors.Inputs[0].Body, withReportedBodies(t, vectors.Response))
+	require.NoError(t, err)
+	require.Equal(t, application, plan.Bounds.Application)
+	require.Equal(t, environment, plan.Bounds.Environment)
+	require.Equal(t, []model.PropertyReference{{Source: application, Path: "properties.environment", Target: environment}},
+		plan.Bounds.PropertyReferences)
 
 	for _, v := range vectors.Properties {
-		plan, err := expand(v.Body, v.Response)
+		plan, err := expand(v.Body, withReportedBodies(t, v.Response))
 		switch v.Name {
 		case "property-literal":
-			require.ErrorIs(t, err, ErrUnboundPropertyWrite)
+			require.ErrorIs(t, err, ErrUnboundPropertyWrite, "properties.extra has no catalog check")
 			require.Empty(t, plan)
 		case "property-secure":
 			require.Error(t, err, "a secure-derived id denies")
@@ -1052,18 +1356,44 @@ func TestPreflightResolverDeploymentEngineResponses(t *testing.T) {
 	}
 }
 
-func TestPreflightAuthorityRejectsUnboundPropertyReferences(t *testing.T) {
-	for _, ref := range []pt.Reference{
-		pt.Prop("properties.environment", pfEnvironment),
-		pt.Prop("properties.application", pfApplication),
-		pt.Prop("properties.connections.db.source", pfDatabase),
+// TestPreflightAuthorityPropertyReferences checks that the record keeps the
+// property references and bounds their semantic checks, but routes no
+// request to them.
+func TestPreflightAuthorityPropertyReferences(t *testing.T) {
+	server := pfEngine(t, pfLegacyOperations, nil)
+	f, a := newAuthorityFixture(t)
+	a.options.Work = pfResolver(t, server, *f.now)
+	record, err := a.Issue(t.Context(), pfRequest(pfBody("s1")))
+	require.NoError(t, err)
+	require.Len(t, record.Approval.PropertyReferences, 3)
+	for _, route := range record.Approval.Routes {
+		require.NotEqual(t, strings.ToLower(pfDatabase), strings.ToLower(route.Target), "a property reference routes nothing")
+	}
+	require.Contains(t, record.Approval.Bounds, model.ActionTarget{
+		Action: "Applications.Datastores/redisCaches/connect/action", Target: strings.ToLower(pfDatabase),
+	})
+}
+
+// TestPreflightAuthorityPropertyReferenceChecks checks that root and nested
+// issuance bind each property reference to the semantic check the catalog
+// requires of it, and reject a reference no catalog rule checks, since route
+// write permission alone does not authorize what it grants.
+func TestPreflightAuthorityPropertyReferenceChecks(t *testing.T) {
+	for _, tc := range []struct {
+		ref   pt.Reference
+		check model.ActionTarget
+	}{
+		{pt.Prop("properties.environment", pfEnvironment), model.ActionTarget{Action: "Applications.Core/environments/use/action", Target: strings.ToLower(pfEnvironment)}},
+		{pt.Prop("properties.application", pfApplication), model.ActionTarget{Action: "Applications.Core/applications/write", Target: strings.ToLower(pfApplication)}},
+		{pt.Prop("properties.connections.db.source", pfDatabase), model.ActionTarget{Action: "Applications.Datastores/redisCaches/connect/action", Target: strings.ToLower(pfDatabase)}},
+		{pt.Prop("properties.container.env.DB.value", pfDatabase), model.ActionTarget{}},
 	} {
 		for _, nested := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/nested=%t", *ref.Path, nested), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/nested=%t", *tc.ref.Path, nested), func(t *testing.T) {
 				ops := func() []pt.Operation {
 					operations := pfOperations()
 					op := pt.Op(preflight.KindWrite, pfContainer)
-					op.References = []pt.Reference{ref}
+					op.References = []pt.Reference{tc.ref}
 					if nested {
 						operations[2].Children = append(operations[2].Children, op)
 					} else {
@@ -1075,12 +1405,17 @@ func TestPreflightAuthorityRejectsUnboundPropertyReferences(t *testing.T) {
 				a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
 				req := pfRequest(pfBody("s1"))
 				record, err := a.Issue(t.Context(), req)
+				if tc.check != (model.ActionTarget{}) {
+					require.NoError(t, err)
+					require.Contains(t, record.Approval.Bounds, tc.check)
+					return
+				}
 				require.Nil(t, record)
 				require.ErrorIs(t, err, ErrUnboundPropertyWrite)
 				w := httptest.NewRecorder()
 				require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
 				requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
-				require.NotContains(t, w.Body.String(), *ref.ID)
+				require.NotContains(t, w.Body.String(), *tc.ref.ID)
 			})
 		}
 	}
@@ -1099,11 +1434,11 @@ func TestCallbackRequiresPropertyReferences(t *testing.T) {
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	require.Equal(t, refs, record.Approval.PropertyReferences)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 
 	for _, changed := range [][]model.PropertyReference{nil, refs[:1], {refs[1], refs[0]}} {
 		f.bounds.PropertyReferences = changed
-		requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeGrantScopeExceeded)
+		requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeGrantScopeExceeded)
 	}
 
 	f.plan.Bounds.PropertyReferences = []model.PropertyReference{}
@@ -1158,4 +1493,179 @@ func TestPreflightAuthorityMalformedDeployment(t *testing.T) {
 	var invalid *invalidRequestError
 	require.ErrorAs(t, err, &invalid)
 	require.NotErrorIs(t, err, ErrMalformedDeployment)
+}
+
+func testCatalog(t *testing.T) *authorization.Catalog {
+	t.Helper()
+	catalog, err := authorization.NewCatalog(nil)
+	require.NoError(t, err)
+	return catalog
+}
+
+// An environment that declares a cloud provider needs credential use on the
+// trusted cloud plane, which a callback cannot establish from the IDs in its
+// body: an AWS scope is not a resource ID. The callback is refused before it
+// is sent whenever the catalog would require that check.
+func TestCallbackCloudProviders(t *testing.T) {
+	t.Parallel()
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	cloudPlanes := map[string]string{"aws": "/planes/aws/aws", "azure": "/planes/azure/azure"}
+	for _, typ := range []string{"Applications.Core/environments", "Radius.Core/environments"} {
+		target := authorityScope + "/providers/" + typ + "/env"
+		for name, tc := range map[string]struct {
+			body    string
+			refused bool
+		}{
+			"no cloud":      {body: `{"properties":{"compute":{"kind":"kubernetes","namespace":"default"}}}`},
+			"aws scope":     {body: `{"properties":{"providers":{"aws":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, refused: true},
+			"azure scope":   {body: `{"properties":{"providers":{"azure":{"scope":"/subscriptions/sub/resourceGroups/rg"}}}}`, refused: true},
+			"other casing":  {body: `{"Properties":{"Providers":{"AWS":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, refused: true},
+			"no providers":  {body: `{"properties":{"providers":{}}}`},
+			"empty request": {body: ``}, // a PUT always sends an approved body
+		} {
+			req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+target+"?api-version="+testAPIVersion, strings.NewReader(tc.body))
+			_, _, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, tc.body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
+			if tc.refused || tc.body == "" {
+				require.ErrorIs(t, err, ErrUnplannedBody, "%s %s", typ, name)
+			} else {
+				require.NoError(t, err, "%s %s", typ, name)
+			}
+
+			// The catalog's own decision requires the credential check exactly
+			// when the callback is refused.
+			if tc.body == "" || strings.Contains(tc.body, "Properties") {
+				continue
+			}
+			var doc map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &doc))
+			checks, err := r.catalog.ReferenceChecks(http.MethodPut, target, doc, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
+			require.NoError(t, err, "%s %s", typ, name)
+			credential := slices.ContainsFunc(checks, func(c authorization.Check) bool { return strings.HasSuffix(c.Permission, "/credentials/use/action") })
+			require.Equal(t, tc.refused, credential, "%s %s", typ, name)
+		}
+	}
+}
+
+// converterRetainsCloud reports whether the resource provider's own decoder
+// and converter for typ keep an Azure or AWS declaration from body, which is
+// what the provider would save. A body the converter refuses saves nothing.
+func converterRetainsCloud(t *testing.T, typ, body string) bool {
+	t.Helper()
+	switch typ {
+	case "Applications.Core/environments":
+		var env v20231001preview.EnvironmentResource
+		require.NoError(t, json.Unmarshal([]byte(body), &env), body)
+		if env.Properties == nil {
+			return false
+		}
+		converted, err := env.ConvertTo()
+		if err != nil {
+			return false
+		}
+		p := converted.(*datamodel.Environment).Properties.Providers
+		return p.Azure.Scope != "" || p.AWS.Scope != ""
+	case "Radius.Core/environments":
+		var env v20250801preview.EnvironmentResource
+		require.NoError(t, json.Unmarshal([]byte(body), &env), body)
+		if env.Properties == nil {
+			return false
+		}
+		converted, err := env.ConvertTo()
+		if err != nil {
+			return false
+		}
+		p := converted.(*datamodel.Environment_v20250801preview).Properties.Providers
+		return p != nil && (p.Azure != nil || p.AWS != nil)
+	}
+	t.Fatalf("no converter for %s", typ)
+	return false
+}
+
+// The resource providers decode an environment's controls by exact member
+// name, so where a body spells properties, providers or a cloud with case
+// variants, the one they keep may be any of them. A callback is refused
+// whenever a provider's converter would keep a cloud declaration, whatever
+// the member order, and the decision never depends on map iteration: every
+// spelling of each control is inspected and any cloud declaration refuses.
+// Case variants alone, and in unrelated dictionaries, do not refuse.
+func TestCallbackCloudProvidersAgreeWithConverters(t *testing.T) {
+	t.Parallel()
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	object := func(members ...string) string { return "{" + strings.Join(members, ",") + "}" }
+	member := func(name, value string) string { return `"` + name + `":` + value }
+	for typ, tc := range map[string]struct {
+		base       []string
+		clean      string
+		azure, aws string
+	}{
+		"Applications.Core/environments": {
+			base:  []string{member("compute", `{"kind":"kubernetes","namespace":"default"}`)},
+			clean: `{}`,
+			azure: `{"scope":"/subscriptions/sub/resourceGroups/rg"}`,
+			aws:   `{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}`,
+		},
+		"Radius.Core/environments": {
+			clean: `{"kubernetes":{"namespace":"default"}}`,
+			azure: `{"subscriptionId":"sub","resourceGroupName":"rg"}`,
+			aws:   `{"accountId":"123456789012","region":"us-west-2"}`,
+		},
+	} {
+		target := authorityScope + "/providers/" + typ + "/env"
+		props := func(providers ...string) string { return object(append(slices.Clone(tc.base), providers...)...) }
+		cloud := object(member("azure", tc.azure))
+		// Each place puts the members of a case where its spellings compete:
+		// the document, properties, providers or an unrelated dictionary.
+		document := func(members ...string) string { return object(members...) }
+		properties := func(members ...string) string { return object(member("properties", props(members...))) }
+		providers := func(members ...string) string {
+			return object(member("properties", props(member("providers", object(members...)))))
+		}
+		tags := func(members ...string) string {
+			return object(member("tags", object(members...)), member("properties", props(member("providers", tc.clean))))
+		}
+		// retained is what the provider's converter keeps, checked on its own
+		// before refused, which is UCP's decision.
+		cases := map[string]struct {
+			place             func(...string) string
+			members           []string
+			retained, refused bool
+		}{
+			"no cloud":                {place: properties, members: []string{member("providers", tc.clean)}},
+			"unrelated variants":      {place: tags, members: []string{member("team", `"a"`), member("Team", `"b"`)}},
+			"clean properties alias":  {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", tc.clean)))}},
+			"clean providers alias":   {place: properties, members: []string{member("Providers", tc.clean), member("providers", tc.clean)}},
+			"azure":                   {place: properties, members: []string{member("providers", cloud)}, retained: true, refused: true},
+			"aws":                     {place: properties, members: []string{member("providers", object(member("aws", tc.aws)))}, retained: true, refused: true},
+			"other casing":            {place: document, members: []string{member("PROPERTIES", props(member("Providers", object(member("AWS", tc.aws)))))}, refused: true},
+			"properties alias":        {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", cloud)))}, retained: true, refused: true},
+			"properties variant only": {place: document, members: []string{member("Properties", props(member("providers", cloud))), member("properties", props(member("providers", tc.clean)))}, refused: true},
+			"providers alias":         {place: properties, members: []string{member("Providers", tc.clean), member("providers", cloud)}, retained: true, refused: true},
+			"providers variant only":  {place: properties, members: []string{member("Providers", cloud), member("providers", tc.clean)}, refused: true},
+			"cloud alias":             {place: providers, members: []string{member("AZURE", `{}`), member("azure", tc.azure)}, retained: true, refused: true},
+		}
+		for name, c := range cases {
+			bodies := []string{c.place(c.members...)}
+			if len(c.members) > 1 {
+				reversed := slices.Clone(c.members)
+				slices.Reverse(reversed)
+				bodies = append(bodies, c.place(reversed...))
+				require.NotEqual(t, bodies[0], bodies[1], "%s %s: both member orders", typ, name)
+			}
+			for _, body := range bodies {
+				label := fmt.Sprintf("%s %s: %s", typ, name, body)
+				require.Equal(t, c.retained, converterRetainsCloud(t, typ, body), "the converter's cloud declaration: %s", label)
+				// Go randomizes map iteration, so a decision that depended
+				// on it would differ across these attempts.
+				for range 64 {
+					req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+target+"?api-version="+testAPIVersion, strings.NewReader(body))
+					_, _, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
+					if c.refused {
+						require.ErrorIs(t, err, ErrUnplannedBody, label)
+					} else {
+						require.NoError(t, err, label)
+					}
+				}
+			}
+		}
+	}
 }

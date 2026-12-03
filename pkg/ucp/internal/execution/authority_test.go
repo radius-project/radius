@@ -9,7 +9,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +52,9 @@ type authorityFixture struct {
 	workErr      error
 	extra        []authorization.Check
 	incomplete   bool
+	callbacksMu  sync.Mutex
+	callbacks    []CallbackWork
+	expanded     []*http.Request
 }
 
 func newAuthorityFixture(t *testing.T) (*authorityFixture, *Authority) {
@@ -88,11 +93,57 @@ func (f *authorityFixture) Resolve(context.Context, api.Principal) (authorizatio
 	f.resolves++
 	return f.identity, f.resolveErr
 }
-func (f *authorityFixture) Expand(context.Context, *http.Request) (DeploymentPlan, error) {
+func (f *authorityFixture) Expand(_ context.Context, req *http.Request) (DeploymentPlan, error) {
+	f.callbacksMu.Lock()
+	f.expanded = append(f.expanded, req)
+	f.callbacksMu.Unlock()
 	return f.plan, f.workErr
 }
-func (f *authorityFixture) Callback(context.Context, *http.Request) (WorkBounds, []authorization.Check, error) {
+func (f *authorityFixture) Callback(_ context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
+	f.callbacksMu.Lock()
+	f.callbacks = append(f.callbacks, work)
+	f.callbacksMu.Unlock()
 	return f.bounds, f.extra, f.workErr
+}
+
+// anchorFor queues and claims a root operation of recordID for the record's
+// submitter, as the deployment engine holds its deployment, and returns the
+// callback anchor naming it.
+func anchorFor(t *testing.T, a interface{ store() *Store }, recordID string) CallbackAnchor {
+	t.Helper()
+	return rootAnchor(t, a.store(), recordID)
+}
+
+func (a *Authority) store() *Store { return unwrapStore(a.options.Store) }
+
+func unwrapStore(s recordStore) *Store {
+	switch s := s.(type) {
+	case *Store:
+		return s
+	case *authorityStoreProbe:
+		return unwrapStore(s.recordStore)
+	}
+	panic("unknown record store")
+}
+
+func rootAnchor(t *testing.T, s *Store, recordID string) CallbackAnchor {
+	t.Helper()
+	r, etag, err := s.GetRecord(t.Context(), recordID)
+	require.NoError(t, err)
+	// The anchor must be an executable pair: a route that is also a bound.
+	i := slices.IndexFunc(r.Approval.Routes, func(route model.ActionTarget) bool { return slices.Contains(r.Approval.Bounds, route) })
+	require.GreaterOrEqual(t, i, 0, "record has no executable route")
+	bound := r.Approval.Routes[i]
+	input := writeInput(bound.Target)
+	binding, err := model.BindInput(bound.Target, bound.Action, r.Approval.Submitter, input)
+	require.NoError(t, err)
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, binding)
+	require.NoError(t, err)
+	c, err := s.ClaimOperation(t.Context(), op.Envelope(), r.Approval.Submitter,
+		model.RoutedWork{ResourceID: bound.Target, Action: bound.Action, Input: input}, DefaultLeaseDuration)
+	require.NoError(t, err)
+	require.Equal(t, ClaimAcquired, c.Outcome)
+	return CallbackAnchor{Envelope: op.Envelope(), Attempt: c.Attempt()}
 }
 
 // EvaluateChecks follows the PolicyRuntime contract: unavailable policy fails
@@ -156,7 +207,7 @@ func TestAuthorityExactApprovedWork(t *testing.T) {
 	require.NotEmpty(t, record.Approval.Bounds)
 	before, etag, err := f.store.GetRecord(t.Context(), record.ID)
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 	require.Equal(t, []authorization.Check{{Permission: "Applications.Core/containers/write", Target: "/planes/radius/local/resourcegroups/dev/providers/applications.core/containers/web"}}, f.policyChecks)
 	after, newETag, err := f.store.GetRecord(t.Context(), record.ID)
 	require.NoError(t, err)
@@ -169,8 +220,9 @@ func TestAuthorityPrerequisitesDoNotAuthorizeRoutes(t *testing.T) {
 	f.plan.Checks = []authorization.Check{{Permission: "Applications.Core/applications/write", Target: f.bounds.Application}}
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID,
+	anchor := anchorFor(t, a, record.ID)
+	require.NoError(t, a.CheckCallback(t.Context(), anchor, authorityRequest()))
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor,
 		httptest.NewRequest(http.MethodPut, f.bounds.Application, nil)), v1.CodeGrantScopeExceeded)
 	_, etag, err := f.store.GetRecord(t.Context(), record.ID)
 	require.NoError(t, err)
@@ -187,14 +239,19 @@ func TestAuthorityPrerequisitesDoNotAuthorizeRoutes(t *testing.T) {
 	require.ErrorIs(t, err, &database.ErrInvalid{})
 	page, err := f.store.db.Query(t.Context(), database.Query{RootScope: model.RootScope, ResourceType: model.OperationType})
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
+	require.Len(t, page.Items, 2, "only the anchor and the routed container write exist")
+	for _, item := range page.Items {
+		var op model.Operation
+		require.NoError(t, item.As(&op))
+		require.NotEqual(t, "Applications.Core/applications/write", op.Approval.Action)
+	}
 }
 
 func TestCallbackAdmissionAndDeliveryInputAreSeparate(t *testing.T) {
 	f, a := newAuthorityFixture(t)
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 	_, etag, err := f.store.GetRecord(t.Context(), record.ID)
 	require.NoError(t, err)
 	input := model.Input{Method: http.MethodPut, Path: authorityTarget, APIVersion: "2023-10-01-preview", Body: []byte(`{"properties":{"image":"approved"}}`)}
@@ -223,7 +280,7 @@ func TestAuthorityBoundsCompareResourceIDs(t *testing.T) {
 			} else {
 				f.bounds.Environment = strings.ToLower(f.bounds.Environment)
 			}
-			require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+			require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 		})
 	}
 }
@@ -233,7 +290,7 @@ func TestAuthorityRejectsReadRoutesButChecksReadPrerequisites(t *testing.T) {
 	f.plan.Checks = []authorization.Check{{Permission: "Applications.Core/containers/read", Target: authorityTarget}}
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 	f.plan.Requests[0].Method = http.MethodGet
 	record, err = a.Issue(t.Context(), authorityRequest())
 	require.Nil(t, record)
@@ -246,12 +303,14 @@ type finalReadFailure struct {
 	err   error
 }
 
-func (s *finalReadFailure) GetRecord(ctx context.Context, id string) (*model.Record, string, error) {
+// GetOperation fails the callback's final anchor read, after the first read
+// and policy evaluation succeeded.
+func (s *finalReadFailure) GetOperation(ctx context.Context, recordID, operationID string) (*model.OperationRead, error) {
 	s.reads++
 	if s.reads > 1 {
-		return nil, "", s.err
+		return nil, s.err
 	}
-	return s.recordStore.GetRecord(ctx, id)
+	return s.recordStore.GetOperation(ctx, recordID, operationID)
 }
 
 func TestAuthorityFinalReadErrorCodes(t *testing.T) {
@@ -260,16 +319,19 @@ func TestAuthorityFinalReadErrorCodes(t *testing.T) {
 		err  error
 		code string
 	}{
-		{"missing", &database.ErrNotFound{}, v1.CodeExecutionRecordNotActive},
-		{"invalid", &database.ErrInvalid{}, v1.CodeGrantScopeExceeded},
+		{"missing", &database.ErrNotFound{}, v1.CodeOperationNotAssigned},
+		{"invalid", &database.ErrInvalid{}, v1.CodeOperationNotAssigned},
 		{"outage", errors.New("backend unavailable"), v1.CodeAuthorizationUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, a := newAuthorityFixture(t)
 			record, err := a.Issue(t.Context(), authorityRequest())
 			require.NoError(t, err)
-			a.options.Store = &finalReadFailure{recordStore: a.options.Store, err: tc.err}
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), tc.code)
+			anchor := anchorFor(t, a, record.ID)
+			store := &finalReadFailure{recordStore: a.options.Store, err: tc.err}
+			a.options.Store = store
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), tc.code)
+			require.Equal(t, 2, store.reads, "the final anchor read failed")
 		})
 	}
 }
@@ -337,9 +399,10 @@ func TestAuthorityCallbackDenials(t *testing.T) {
 			f, a := newAuthorityFixture(t)
 			record, err := a.Issue(t.Context(), authorityRequest())
 			require.NoError(t, err)
+			anchor := anchorFor(t, a, record.ID)
 			req := authorityRequest()
 			tc.change(t, f, record, req)
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, req), tc.code)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, req), tc.code)
 		})
 	}
 }
@@ -402,7 +465,7 @@ func TestAuthorityPrincipalPreservesUTF8(t *testing.T) {
 				principal, err := decodeSubject(persisted.Approval.Subject)
 				require.NoError(t, err)
 				require.Equal(t, f.identity.Principal, principal)
-				require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+				require.NoError(t, a.CheckCallback(t.Context(), rootAnchor(t, f.store, record.ID), authorityRequest()))
 			})
 		}
 	}
@@ -417,7 +480,7 @@ func TestAuthorityRejectsProjectedRouteTargets(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, a := newAuthorityFixture(t)
-			f.plan.Requests = []Route{{Method: http.MethodGet, Path: tc.approved}}
+			f.plan.Requests, f.plan.Reads = nil, []Route{{Method: http.MethodGet, Path: tc.approved}}
 			probe := &authorityStoreProbe{recordStore: a.options.Store}
 			a.options.Store = probe
 			record, err := a.Issue(t.Context(), authorityRequest())
@@ -439,9 +502,20 @@ func TestAuthorityRejectsProjectedRouteTargets(t *testing.T) {
 				approval.Actions = append(approval.Actions, check.Permission)
 				approval.Targets = append(approval.Targets, check.Target)
 			}
+			// The projected read stays unrouted; a separate executable write
+			// route lets the submitter hold the anchoring root operation.
+			write, err := a.options.Catalog.MapRequest(http.MethodPut, authorityTarget)
+			require.NoError(t, err)
+			for _, check := range write.Checks {
+				pair := model.ActionTarget{Action: check.Permission, Target: check.Target}
+				approval.Bounds = append(approval.Bounds, pair)
+				approval.Routes = append(approval.Routes, pair)
+				approval.Actions = append(approval.Actions, check.Permission)
+				approval.Targets = append(approval.Targets, check.Target)
+			}
 			record, _, err = f.store.CreateRecord(t.Context(), approval, f.plan.ExpiresAt)
 			require.NoError(t, err)
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID,
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID),
 				httptest.NewRequest(http.MethodGet, tc.callback, nil)), v1.CodeGrantScopeExceeded)
 		})
 	}
@@ -453,7 +527,7 @@ func TestAuthorityAcceptsConcretePostAction(t *testing.T) {
 	f.plan.Requests = []Route{{Method: http.MethodPost, Path: path}}
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, httptest.NewRequest(http.MethodPost, path, nil)))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), httptest.NewRequest(http.MethodPost, path, nil)))
 }
 
 func TestAuthorityNoCartesianWidening(t *testing.T) {
@@ -463,9 +537,9 @@ func TestAuthorityNoCartesianWidening(t *testing.T) {
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodDelete, authorityTarget, nil)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, req), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), req), v1.CodeGrantScopeExceeded)
 	req.URL.Path = other
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, req))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), req))
 }
 
 func TestAuthorityInactiveModesCannotMintAuthority(t *testing.T) {
@@ -484,7 +558,7 @@ func TestAuthorityInactiveModesCannotMintAuthority(t *testing.T) {
 				record, err := a.Issue(t.Context(), authorityRequest())
 				require.Nil(t, record)
 				require.ErrorIs(t, err, ErrEnforcementDisabled)
-				require.ErrorIs(t, a.CheckCallback(t.Context(), "", authorityRequest()), ErrEnforcementDisabled)
+				require.ErrorIs(t, a.CheckCallback(t.Context(), CallbackAnchor{}, authorityRequest()), ErrEnforcementDisabled)
 				require.Zero(t, probe.creates)
 				require.Zero(t, f.resolves+f.evaluations)
 			})
@@ -516,14 +590,14 @@ func TestAuthorityWithoutUserPolicy(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, f.identity.Principal, principal)
 			require.NotEmpty(t, record.Approval.Bounds)
-			require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+			require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 			require.Zero(t, f.resolves+f.evaluations)
 			// Bounds still constrain the component without user policy.
 			outside := authorityRequest()
 			outside.URL.Path = authorityTarget + "2"
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, outside), v1.CodeGrantScopeExceeded)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), outside), v1.CodeGrantScopeExceeded)
 			f.component = "applications-rp.radius-system.svc"
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationFailed)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationFailed)
 		})
 	}
 }
@@ -534,14 +608,14 @@ func TestAuthorityUserPolicyDryRun(t *testing.T) {
 	f.denied = true
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 	require.Equal(t, 2, f.evaluations)
 	require.Equal(t, 1, f.resolves)
 	// DryRun cannot decide without fresh policy or current groups.
 	f.resolveErr = errors.New("groups unavailable")
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationUnavailable)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationUnavailable)
 	f.resolveErr, f.policyErr = nil, errors.New("stale policy")
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationUnavailable)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationUnavailable)
 	_, err = a.Issue(t.Context(), authorityRequest())
 	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
 }
@@ -551,9 +625,9 @@ func TestAuthorityUserPolicyRequiresSubjectResolver(t *testing.T) {
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	a.options.Subjects = nil
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationUnavailable)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationUnavailable)
 	f.mode = api.UserAuthorizationModeDisabled
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 }
 
 func TestCheckUser(t *testing.T) {
@@ -652,35 +726,40 @@ func (s authorityReadFailure) GetRecord(context.Context, string) (*model.Record,
 	return nil, "", s.err
 }
 
+func (s authorityReadFailure) GetOperation(context.Context, string, string) (*model.OperationRead, error) {
+	return nil, s.err
+}
+
 func TestAuthorityBackendAndDependencyFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
 		code string
 	}{
-		{"missing record", &database.ErrNotFound{}, v1.CodeExecutionRecordNotActive},
+		{"missing operation", &database.ErrNotFound{}, v1.CodeOperationNotAssigned},
 		{"backend down", errors.New("backend down"), v1.CodeAuthorizationUnavailable},
-		{"invalid persisted record", &database.ErrInvalid{}, v1.CodeGrantScopeExceeded},
+		{"invalid anchor", &database.ErrInvalid{}, v1.CodeOperationNotAssigned},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, a := newAuthorityFixture(t)
 			a.options.Store = authorityReadFailure{recordStore: a.options.Store, err: tc.err}
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), "opaque-id", authorityRequest()), tc.code)
+			anchor := CallbackAnchor{Envelope: model.Envelope{RecordID: "opaque-id", OperationID: "opaque-id"}}
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), tc.code)
 		})
 	}
 	f, a := newAuthorityFixture(t)
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	f.workErr = errors.New("cannot resolve routed body")
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationUnavailable)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationUnavailable)
 	_, err = a.Issue(t.Context(), authorityRequest())
 	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
 	f.workErr = nil
 	f.incomplete = true
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationUnavailable)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationUnavailable)
 	f.incomplete = false
 	f.extra = []authorization.Check{{Permission: "Applications.Core/containers/read", Target: authorityTarget}}
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeGrantScopeExceeded)
 }
 
 func TestAuthorityIssuanceExpiryAndWriteFailure(t *testing.T) {
@@ -717,7 +796,7 @@ func TestAuthorityRechecksAfterPolicy(t *testing.T) {
 				_, err = f.store.EndRecord(t.Context(), record.ID, etag, model.RecordRevoked)
 				require.NoError(t, err)
 			}
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeExecutionRecordNotActive)
 		})
 	}
 }
@@ -741,14 +820,16 @@ func TestAuthorityRejectsLegacyParentAndTamperedRecords(t *testing.T) {
 			f, a := newAuthorityFixture(t)
 			record, err := a.Issue(t.Context(), authorityRequest())
 			require.NoError(t, err)
+			anchor := anchorFor(t, a, record.ID)
+			record, etag, err := f.store.GetRecord(t.Context(), record.ID)
+			require.NoError(t, err)
 			tc.change(&record.Approval)
 			// Bypass writer validation to exercise invalid persisted state.
-			record.ID = uuid.NewString()
 			key, err := model.RecordKey(record.ID)
 			require.NoError(t, err)
-			_, err = f.store.save(t.Context(), key, record, database.WithCreateOnly())
+			_, err = f.store.save(t.Context(), key, record, database.WithETag(etag))
 			require.NoError(t, err)
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), tc.code)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), tc.code)
 		})
 	}
 }
@@ -760,7 +841,7 @@ func TestAuthorityPrincipalMetadata(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, record.Approval.Subject, "old label")
 	f.identity.Principal.DisplayName = to.Ptr("new label")
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 }
 
 func TestAuthorityBoundsStoreInvariant(t *testing.T) {
@@ -786,11 +867,11 @@ func TestAuthorityUsesExistingPolicyAndResolvedGroups(t *testing.T) {
 	record, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	require.NotContains(t, record.Approval.Subject, "developers")
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 	// Only the subject resolver supplies groups on a later callback. This is
 	// a unit boundary test, not proof of a real group-refresh implementation.
 	f.identity.Groups = nil
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeAuthorizationFailed)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeAuthorizationFailed)
 }
 
 func TestAuthorityRejectsIncompleteConfiguration(t *testing.T) {
@@ -850,20 +931,21 @@ func TestAuthorityIssueNested(t *testing.T) {
 	require.Equal(t, []model.ActionTarget{parent.Approval.Bounds[0]}, child.Approval.Bounds)
 	require.Len(t, f.policyChecks, 1, "the user's current permission is rechecked")
 
-	require.NoError(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()))
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
-	require.NoError(t, a.CheckCallback(t.Context(), parent.ID, httptest.NewRequest(http.MethodDelete, nestedOther, nil)))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, child.ID), authorityRequest()))
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, child.ID), httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, parent.ID), httptest.NewRequest(http.MethodDelete, nestedOther, nil)))
 
 	f.plan.ExpiresAt = f.now.Add(30 * time.Minute)
 	grandchild, err := a.IssueNested(t.Context(), child.ID, authorityRequest())
 	require.NoError(t, err)
 	require.Equal(t, f.plan.ExpiresAt, grandchild.ExpiresAt, "an earlier plan expiry is kept")
-	require.NoError(t, a.CheckCallback(t.Context(), grandchild.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, grandchild.ID), authorityRequest()))
 
+	anchors := map[string]CallbackAnchor{child.ID: anchorFor(t, a, child.ID), grandchild.ID: anchorFor(t, a, grandchild.ID)}
 	_, err = f.store.EndRecord(t.Context(), parent.ID, etagOf(t, f.store, parent.ID), model.RecordRevoked)
 	require.NoError(t, err)
 	for _, id := range []string{child.ID, grandchild.ID} {
-		requireAuthorityCode(t, a.CheckCallback(t.Context(), id, authorityRequest()), v1.CodeExecutionRecordNotActive)
+		requireAuthorityCode(t, a.CheckCallback(t.Context(), anchors[id], authorityRequest()), v1.CodeExecutionRecordNotActive)
 		require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, id))
 	}
 }
@@ -1001,14 +1083,15 @@ func TestAuthorityNestedCallbackRechecksAncestors(t *testing.T) {
 	parent := issueParent(t, f, a)
 	child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
 	require.NoError(t, err)
+	anchor := anchorFor(t, a, child.ID)
 	f.onEvaluate = func() {
 		f.onEvaluate = nil
 		// End the root without its cascade so only the ancestor check can deny.
 		endDirectly(t, f.store, parent.ID, model.RecordRevoked)
 	}
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), v1.CodeExecutionRecordNotActive)
 	require.Equal(t, model.RecordActive, recordStatus(t, f.store, child.ID))
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), v1.CodeExecutionRecordNotActive)
 }
 
 func requireNoActiveChild(t *testing.T, s *Store, parentID string) {
