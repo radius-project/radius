@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"time"
 
@@ -66,9 +67,9 @@ type RecordGetter interface {
 // ValidateNarrowing reports whether child, expiring at expiresAt, is a narrowed
 // copy of parent. The child must name parent, keep the parent's subject,
 // submitter, application, environment, template and expansion digests, property
-// references, recipe, provenance and delete-only restriction exactly, carry
-// exact parent bounds whose actions and targets are exactly its summaries,
-// expire no later than the parent, and wait no longer in the queue. It does not
+// references, bodies, recipe, provenance and delete-only restriction exactly, carry
+// exact parent bounds whose actions and targets are exactly its summaries and
+// routes that are parent routes, expire no later than the parent, and wait no longer in the queue. It does not
 // check either record's status. Violations return database.ErrInvalid.
 func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) error {
 	if parent == nil || child.ParentRecordID == "" || child.ParentRecordID != parent.ID {
@@ -76,10 +77,16 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	}
 	p := parent.Approval
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.Application != p.Application ||
-		child.Environment != p.Environment || child.TemplateDigest != p.TemplateDigest ||
-		child.ExpansionDigest != p.ExpansionDigest || !reflect.DeepEqual(child.Recipe, p.Recipe) ||
-		!reflect.DeepEqual(child.PropertyReferences, p.PropertyReferences) {
-		return narrowing("nested record must keep its parent's subject, submitter, application, environment, digests, property references and recipe")
+		child.Environment != p.Environment || !reflect.DeepEqual(child.Recipe, p.Recipe) {
+		return narrowing("nested record must keep its parent's subject, submitter, application, environment and recipe")
+	}
+	if child.NestedDeployment == "" {
+		if child.TemplateDigest != p.TemplateDigest || child.ExpansionDigest != p.ExpansionDigest ||
+			!reflect.DeepEqual(child.PropertyReferences, p.PropertyReferences) || !reflect.DeepEqual(child.Bodies, p.Bodies) {
+			return narrowing("nested record must keep its parent's digests, property references and bodies")
+		}
+	} else if err := validateNestedDeployment(p, child); err != nil {
+		return err
 	}
 	if !sameProvenance(child.Provenance, p.Provenance) || child.DeleteOnly != p.DeleteOnly {
 		return narrowing("nested record must keep its parent's provenance and delete-only restriction")
@@ -97,6 +104,11 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 		}
 		if !slices.Contains(targets, bound.Target) {
 			targets = append(targets, bound.Target)
+		}
+	}
+	for _, route := range child.Routes {
+		if !slices.Contains(p.Routes, route) {
+			return narrowing("nested record routes must be parent routes")
 		}
 	}
 	if !sameSet(child.Actions, actions) || !sameSet(child.Targets, targets) {
@@ -175,6 +187,39 @@ func AncestorDenialCode(err error) string {
 }
 
 func narrowing(message string) error { return &database.ErrInvalid{Message: message} }
+
+// NestedDeploymentAction is the permission a planned nested deployment PUT
+// maps to.
+const NestedDeploymentAction = "Microsoft.Resources/deployments/write"
+
+var pinnedDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// validateNestedDeployment checks a nested deployment record against its
+// parent p: the deployment must be a planned deployment write of p, the
+// child's own template and expansion digests must be pinned, and its
+// property references and bodies must be p's.
+func validateNestedDeployment(p, child Approval) error {
+	planned := slices.ContainsFunc(p.Routes, func(route ActionTarget) bool {
+		return SameID(route.Action, NestedDeploymentAction) && SameID(route.Target, child.NestedDeployment)
+	})
+	if !planned {
+		return narrowing("nested deployment record must name a planned deployment write of its parent")
+	}
+	if !pinnedDigestPattern.MatchString(child.TemplateDigest) || !pinnedDigestPattern.MatchString(child.ExpansionDigest) {
+		return narrowing("nested deployment record requires pinned template and expansion digests")
+	}
+	for _, ref := range child.PropertyReferences {
+		if !slices.Contains(p.PropertyReferences, ref) {
+			return narrowing("nested deployment property references must be parent property references")
+		}
+	}
+	for _, body := range child.Bodies {
+		if !ContainsBody(p.Bodies, body) {
+			return narrowing("nested deployment bodies must be parent bodies")
+		}
+	}
+	return nil
+}
 
 func sameSet(got, want []string) bool {
 	if len(got) != len(want) {

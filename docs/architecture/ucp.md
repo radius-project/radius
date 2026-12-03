@@ -141,7 +141,7 @@ Cleanup reports malformed rows by storage key and continues with unrelated rows 
 
 #### Approval checks
 
-The approval library issues a record from the fully expanded plan and stores exact permission and target pairs in `Bounds`. `Routes` contains only the executable pairs, not semantic prerequisites. Callback admission checks the authenticated submitter, active record, resolved deployment bounds, executable route and optional live user policy. Application and environment IDs use canonical lowercase comparison; template digests, recipe pins and recorded identities remain exact. Read permissions may be prerequisites, but this layer admits only write methods as executable routes.
+The approval library issues a record from the fully expanded plan and stores exact permission and target pairs in `Bounds`. `Routes` contains only the executable pairs, not semantic prerequisites. Callback admission checks the authenticated submitter, active record, resolved deployment bounds, executable route and optional live user policy. Application and environment IDs use canonical lowercase comparison; template digests, recipe pins and recorded identities remain exact. Read permissions may be prerequisites. Only write routes create operations; deployment callbacks admit planned reads without one (see [Deployments](#deployments)).
 
 Operation creation separately requires the operation's action and resource to match a pair in both its owning record's `Routes` and `Bounds`; prerequisites alone cannot authorize executable work. Receivers verify both memberships again and compare the delivered input hash. Callback admission alone does not verify a body or operation input. These are library boundaries; production issuance and dispatch are not installed here.
 
@@ -155,7 +155,7 @@ Each successful acquisition returns a fresh 256-bit proof only through `Claim.At
 
 #### Nested records
 
-A submitter can issue a nested record for a sub-step. The nested record must narrow its parent: a subset of the approval and no later expiry. Ending a record ends its descendants.
+A submitter can issue a nested record for a sub-step, such as a nested deployment. The nested record must narrow its parent: a subset of the approval and no later expiry. Ending a record ends its descendants.
 
 #### Ownership and provenance
 
@@ -180,11 +180,13 @@ Child-operation input bodies are limited to 4 MiB before admission; the larger e
 
 #### Deployments
 
-In `enforce`, UCP uses the deployment engine's side-effect-free preflight endpoint to expand a user's deployment `PUT`, pins its input and expansion digests in a root approval, and binds the forwarded request to the deployment engine's operation. Nested issuance still rejects this expand-only resolver; callback resolution and the engine's consumption of the envelope remain pending.
+In `enforce`, UCP uses the deployment engine's side-effect-free preflight endpoint to expand a user's deployment `PUT`, pins its input and expansion digests in a root approval, and binds the forwarded request to the deployment engine's operation. Nested deployments are expanded through the same preflight and must narrow their parent.
 
-The resolver rejects writes with property references until their semantic permission checks can be resolved; route write permission alone does not authorize environment use, application attachment, or connections.
+Route write permission alone does not authorize environment use, application attachment, or connections. For each property reference in a write, at root and nested issuance and again at each callback, the resolver adds the check the catalog requires of that reference, such as `use/action` on an environment, `write` on an application, or `connect/action` on a connection source. It rejects a reference that no catalog rule checks with `400`.
 
-In `enforce`, UCP approves each user's deployment `PUT`, writes the root record and an operation for the deployment engine, and forwards the request with its envelope; in `dryRun`, it logs the preview and forwards the request unchanged. A new approval revokes the same user's previous approval of that deployment. Approval passes the same isolation-readiness gate as the execution APIs and validates the route before activating the fence, so until production supplies a readiness check an `enforce` deployment `PUT` returns `503 AuthorizationUnavailable`. The deployment engine does not consume the envelope yet, so the root operation stays queued until the record expires.
+In `enforce`, UCP approves each user's deployment `PUT`, writes the root record and an operation for the deployment engine, and forwards the request with its envelope; in `dryRun`, it logs the preview and forwards the request unchanged. A new approval revokes the same user's previous approval of that deployment. Approval passes the same isolation-readiness gate as the execution APIs and validates the route before activating the fence, so until production supplies a readiness check an `enforce` deployment `PUT` returns `503 AuthorizationUnavailable`. Until the deployment engine implements callbacks, the root operation stays queued until the record expires.
+
+The engine claims the root operation and sends each callback through UCP with its envelope and exactly one `X-Radius-Execution-Attempt: v=2;attemptId=<lowercase UUID>;generation=<n>;proof=<base64url>` header. The header must name the attempt and generation of the lease the engine currently holds on the root operation and carry the proof UCP returned only to that claim's winner; a missing, repeated, malformed, proofless (`v=1`), wrong-proof or stale header is denied with `OperationNotAssigned`. UCP keeps the proof in memory only and strips the header before forwarding, so a provider never receives the engine's proof. A callback body must match a digest pinned at preflight, so a changed non-secure value is denied. Deployments whose request bodies depend on another resource's runtime output are refused for now. Each callback step is identified by its route and approved body digest, and a route holds at most one open operation. A body that already succeeded on its route is not forwarded again (`409`), and an older body cannot follow newer work on that route, so a redelivered body can't overwrite a later write. A failed step can retry while it is still the route's latest. A callback `GET` is a read: it is admitted when the preflight planned it, or when it reads a resource the approval plans to write, and it is checked but creates no operation. A provider status or result poll whose body cannot be read in full, or is not a JSON object, leaves the operation open.
 
 ### User Authorization Policy Lifecycle
 

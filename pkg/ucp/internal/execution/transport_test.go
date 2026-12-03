@@ -117,6 +117,35 @@ func TestEnvelopeTransportStripsInboundHeader(t *testing.T) {
 	require.Len(t, req.Header.Values(model.EnvelopeHeader), 1, "the caller's request is not mutated")
 }
 
+func TestEnvelopeTransportReadDestinationHostMatching(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]error{
+		"dynamic-rp": nil, "dynamic-rp.radius-system": nil, "dynamic-rp.radius-system.svc": nil,
+		"Dynamic-RP.Radius-System.svc.cluster.local.": nil,
+		"ｄｙｎａｍｉｃ-rp.radius-system":                    nil, "dynamic-rp\u3002radius-system": nil,
+		"dynamic-rp.other-ns.svc.cluster.local": ErrEnvelopeBindingMismatch,
+		"applications-rp.radius-system.svc":     ErrEnvelopeBindingMismatch,
+		"applications-rp\u3002radius-system":    ErrEnvelopeBindingMismatch,
+		"unknown":                               ErrEnvelopeBindingMismatch,
+		"dynamic-rp\u200d.radius-system":        ErrEnvelopeBindingInvalid,
+	} {
+		t.Run(host, func(t *testing.T) {
+			next := &recorder{}
+			transport := newTransport(t, next)
+			req := routedRequest(t, http.MethodGet, "http://"+host+":8082/resource", "")
+			req = req.WithContext(withReadDestination(req.Context(), "dynamic-rp.radius-system.svc"))
+			_, err := transport.RoundTrip(req)
+			if want != nil {
+				require.ErrorIs(t, err, want)
+				require.Empty(t, next.requests)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, next.requests, 1)
+			}
+		})
+	}
+}
+
 func TestEnvelopeTransportAttachesBoundEnvelope(t *testing.T) {
 	t.Parallel()
 	_, op := boundOperation(t)

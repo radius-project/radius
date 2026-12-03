@@ -28,8 +28,9 @@ import (
 
 // Cleanup performs one retryable pass. It first completes interrupted
 // cascades: it ends every active nested record whose ancestor ended, expired,
-// is missing or is invalid, and cancels open operations of every
-// record that is no longer effectively active. It then deletes operations
+// is missing or is invalid, cancels open operations of every
+// record that is no longer effectively active, and revokes the nested record
+// of every failed or cancelled nested deployment. It then deletes operations
 // before records. Orphaned operations from interrupted creation or a concurrent
 // record deletion are removed on the next pass. A nested record outlives a
 // deleted parent only as a denied record, since readers fail closed on a
@@ -105,6 +106,35 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	if approvalErr != nil && !errors.As(approvalErr, &rowErrors) {
 		return errors.Join(operationErr, approvalErr)
 	}
+	// A status path index entry goes with its record.
+	statusErr := s.sweep(ctx, callbackStatusType, func(obj database.Object) (bool, error) {
+		var c callbackStatus
+		if err := obj.As(&c); err != nil {
+			return false, &cleanupRowError{err: fmt.Errorf("decode cleanup callback status path: %w", err)}
+		}
+		key, err := c.key()
+		if err != nil || key != obj.ID {
+			return false, &cleanupRowError{err: invalid("invalid cleanup callback status path identity")}
+		}
+		r, _, err := s.GetRecord(ctx, c.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return true, nil
+		}
+		if err != nil {
+			if errors.Is(err, &database.ErrInvalid{}) {
+				return false, &cleanupRowError{err: err}
+			}
+			return false, err
+		}
+		due, err := cleanupDue(r, now)
+		if err != nil {
+			return false, &cleanupRowError{err: err}
+		}
+		return due, nil
+	})
+	if statusErr != nil && !errors.As(statusErr, &rowErrors) {
+		return errors.Join(operationErr, approvalErr, statusErr)
+	}
 	recordErr := s.sweep(ctx, model.RecordType, func(obj database.Object) (bool, error) {
 		var r model.Record
 		if err := obj.As(&r); err != nil {
@@ -120,7 +150,7 @@ func (s *Store) Cleanup(ctx context.Context) error {
 		}
 		return due, nil
 	})
-	return errors.Join(operationErr, approvalErr, recordErr)
+	return errors.Join(operationErr, approvalErr, statusErr, recordErr)
 }
 
 // Only malformed row data is recoverable within a pass; listing and storage
@@ -168,7 +198,8 @@ func (s *Store) sweep(ctx context.Context, kind string, due func(database.Object
 
 // recoverCascades ends active nested records whose ancestors no longer grant
 // anything, then cancels open operations of records that are not effectively
-// active. Each scan collects work first and writes after it finishes.
+// active, and revokes the nested record of each failed or cancelled nested
+// deployment. Each scan collects work first and writes after it finishes.
 func (s *Store) recoverCascades(ctx context.Context) error {
 	now := s.now()
 	var orphaned []string
@@ -201,16 +232,22 @@ func (s *Store) recoverCascades(ctx context.Context) error {
 	}
 	type open struct{ recordID, operationID string }
 	var cancel []open
+	var failed []model.Operation
 	if err := s.each(ctx, model.OperationType, func(obj database.Object) error {
 		var op struct {
-			ID       string                `json:"operationId"`
-			RecordID string                `json:"recordId"`
-			Status   model.OperationStatus `json:"status"`
+			ID             string                `json:"operationId"`
+			RecordID       string                `json:"recordId"`
+			Status         model.OperationStatus `json:"status"`
+			NestedRecordID string                `json:"nestedRecordId"`
 		}
 		if err := obj.As(&op); err != nil {
 			return nil
 		}
 		if (model.Operation{Status: op.Status}).Final() {
+			// A failed nested deployment whose revocation was interrupted.
+			if op.NestedRecordID != "" && op.Status != model.OperationSucceeded {
+				failed = append(failed, model.Operation{ID: op.ID, Status: op.Status, NestedRecordID: op.NestedRecordID})
+			}
 			return nil
 		}
 		r, _, err := s.GetRecord(ctx, op.RecordID)
@@ -235,6 +272,11 @@ func (s *Store) recoverCascades(ctx context.Context) error {
 	}
 	for _, c := range cancel {
 		if err := s.cancelOperation(ctx, c.recordID, c.operationID); err != nil && !errors.Is(err, &database.ErrNotFound{}) {
+			return err
+		}
+	}
+	for i := range failed {
+		if err := s.endFailedNested(ctx, &failed[i]); err != nil && !errors.Is(err, &database.ErrNotFound{}) {
 			return err
 		}
 	}
