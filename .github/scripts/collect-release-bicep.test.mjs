@@ -891,6 +891,41 @@ test("a publisher timeout retains its request for discovery-only recovery", asyn
   assert.equal(f.state.refWrites, 1);
 });
 
+test("incomplete confirmation history retries without accepting a partial result or redispatching", async () => {
+  for (const reappears of [true, false]) {
+    const f = fixture();
+    const actions = f.github.rest.actions;
+    const [publisher] = await actions.listWorkflowRuns();
+    const other = { ...publisher, id: 12, conclusion: "failure" };
+    let time = 0;
+    let scans = 0;
+    actions.listWorkflowRuns = async () => {
+      scans++;
+      if (scans === 1) return [{ ...publisher, status: "in_progress" }, other];
+      if (scans === 2) return [];
+      return reappears && scans >= 4 ? [publisher, other] : [publisher];
+    };
+    actions.getWorkflowRunAttempt = async () => ({ data: publisher });
+    const receipt = selectAwsPublication(f.github, plan, sourceSha, {
+      dispatch: async () => assert.fail("must not redispatch"),
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      }
+    });
+    if (reappears) {
+      assert.deepEqual(await receipt, f.evidence.publishing);
+      assert.equal(scans, 4);
+    } else {
+      await assert.rejects(
+        receipt,
+        /Timed out confirming AWS publishing attempts/
+      );
+      assert.equal(time, 35 * 60_000);
+    }
+  }
+});
+
 test("a different successful attempt cannot replace the publisher after waiting", async () => {
   const f = fixture();
   const actions = f.github.rest.actions;

@@ -190,15 +190,20 @@ export async function selectAwsPublication(
     for (const run of matching)
       await validateRun(github, run, expected, run.run_attempt, main);
     checkDeadline();
-    const attempts = matching
-      .map((run) => `${run.id}/${run.run_attempt}/${run.head_sha}`)
-      .sort();
+    const attempts = matching.map(
+      (run) => `${run.id}/${run.run_attempt}/${run.head_sha}`
+    );
     if (discovered) {
-      assert.deepEqual(
-        attempts,
-        discovered,
+      const missing = new Set(discovered);
+      assert.ok(
+        attempts.every((attempt) => missing.delete(attempt)),
         "AWS publishing runs changed while waiting; reconcile original evidence before resuming"
       );
+      if (missing.size) {
+        timeoutMessage = `Timed out confirming AWS publishing attempts (${[...missing].join(", ")}); inspect the runs and resume without redispatch`;
+        await sleep(10_000);
+        continue;
+      }
     }
     const successful = matching.filter(
       (run) => run.status === "completed" && run.conclusion === "success"
