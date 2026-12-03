@@ -43,6 +43,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/emr v1.71.4
 	github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/glue v1.177.1
+	github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7
 	github.com/aws/aws-sdk-go-v2/service/iam v1.68.1
 	github.com/aws/aws-sdk-go-v2/service/iot v1.84.13
 	github.com/aws/aws-sdk-go-v2/service/kafka v1.66.1

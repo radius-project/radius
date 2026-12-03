@@ -34,6 +34,7 @@ import (
 	emrsdk "github.com/aws/aws-sdk-go-v2/service/emr"
 	fsxsdk "github.com/aws/aws-sdk-go-v2/service/fsx"
 	gluesdk "github.com/aws/aws-sdk-go-v2/service/glue"
+	grafanasdk "github.com/aws/aws-sdk-go-v2/service/grafana"
 	iamsdk "github.com/aws/aws-sdk-go-v2/service/iam"
 	iotsdk "github.com/aws/aws-sdk-go-v2/service/iot"
 	kinesisanalyticsv2sdk "github.com/aws/aws-sdk-go-v2/service/kinesisanalyticsv2"
@@ -72,6 +73,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/emr"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/fsx"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/glue"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/grafana"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iam"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iot"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kinesisanalyticsv2"
@@ -97,6 +99,7 @@ import (
 func All(cfg aws.Config) []native.Handler {
 	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), awsapi.RecordAttempts)
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
+	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
@@ -126,7 +129,8 @@ func All(cfg aws.Config) []native.Handler {
 		codebuild.NewProject(codebuildsdk.NewFromConfig(cfg)),
 		medialive.NewChannel(medialivesdk.NewFromConfig(cfg)),
 		appsync.NewGraphQLSchema(appsyncsdk.NewFromConfig(cfg), s3API),
-		cloudwatch.NewAnomalyDetector(cloudwatchsdk.NewFromConfig(cfg), stsAPI),
+		cloudwatch.NewAnomalyDetector(cloudwatchAPI, stsAPI),
+		cloudwatch.NewManagedInsightRule(cloudwatchAPI, stsAPI),
 		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
@@ -159,6 +163,7 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
+		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
 	}
 }
 
