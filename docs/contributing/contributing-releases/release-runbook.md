@@ -74,7 +74,18 @@ Add `-f backport-pr-numbers="<pr-number>,<pr-number>"` for an existing channel, 
 
 Open the run, then **Summary > Release pull request**. If the CLI printed no run URL, find your run on the workflow's Actions page.
 
-To rerun while the first-RC PR is open, use the same type and channel and omit `product-commit`. The rerun keeps the cutoff, sibling commits, AWS pin intent, release date, and curated Highlights/Upgrading. A different cutoff is rejected: to change it, close the preparation PR, delete only its `automation/prepare-release-*` branch, and prepare again. If preparation reports a pending backport, merge it and rerun. If you edit the notes while a rerun is in progress, the update fails; rerun it.
+### Rerun Prepare Release (only if needed)
+
+The release PR stays open and unmerged until step 3. Rerun Prepare Release with the same `release-type` and `channel` when the PR needs regenerating before you merge it:
+
+- Preparation reported a pending backport: merge that backport, then rerun.
+- The generated PR is stale or wrong, for example a sibling repository fix landed after preparation, the PR can't merge because the base advanced, or a check on it failed because of a source that has since been fixed.
+
+Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product cutoff, sibling commits, AWS pin intent, release date, and the Highlights and Upgrading you already wrote, and regenerates everything else. Then re-check the PR (step 3).
+
+- If the PR shows the wrong product cutoff, rerunning fails because a different cutoff is rejected. Close the PR, delete only its `automation/prepare-release-*` branch, and run Prepare Release again with the right `product-commit`.
+- If you edited the notes while a rerun was running, the update fails. Rerun it.
+- If the PR is already merged, do not rerun. Continue with step 4, or use Resume (step 6) if a stage failed.
 
 ### 3. Review and merge the release PR
 
