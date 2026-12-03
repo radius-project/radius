@@ -30,7 +30,14 @@ SOURCE_COMMIT=<full-40-char-SHA>
 - [ ] One-time setup is done (first release only): [setup and readiness](./README.md#prerequisites).
 - [ ] Every `supported` version in [`versions.yaml`](../../../versions.yaml) already has a Radius Git tag.
 - [ ] AWS channel prerequisites are in place and no AWS backports merge between preparation and tagging: [AWS prerequisites](./README.md#verify-the-approved-aws-source).
-- [ ] For an existing channel: each fix is merged to `main`, labeled `backport release/X.Y`, and its generated backport PR is **rebase-merged**. Do the same in `bicep-types-aws`, `dashboard`, and `recipes` if they have fixes.
+- [ ] **Existing channel only (a patch, or a later RC):** every fix you want in the release is backported. A *backport* is a copy of a fix already merged to `main` onto the release branch `release/X.Y`, so the release gets the fix without taking everything else on `main`. For each fix:
+  1. Merge the fix to `main` first.
+  2. Add the label `backport release/X.Y` to the merged PR. Automation opens a backport PR targeting `release/X.Y`.
+  3. Review that backport PR, then **rebase-merge** it (not squash or merge commit, so the cherry-pick trailer is kept).
+  4. Repeat in `bicep-types-aws`, `dashboard`, and `recipes` if they have fixes for this release.
+  5. Note the `main` PR numbers; you pass them to Prepare Release as `backport-pr-numbers` in step 2.
+
+  A first RC of a new channel has no backports: it releases from `main`.
 
 ## Steps
 
