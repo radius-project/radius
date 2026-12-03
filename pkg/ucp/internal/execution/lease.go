@@ -199,7 +199,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	if op.FinishedDelete != nil {
 		op.Status = model.OperationSucceeded
-		etag, err := s.saveOperation(ctx, op, read.ETag)
+		etag, err := s.saveHeld(ctx, read)
 		if err != nil {
 			return nil, err
 		}
@@ -218,7 +218,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 		ExpiresAt:   leaseExpiry(now, lease, record),
 		ProofDigest: attempt.ProofDigest(),
 	}
-	etag, err := s.saveHeld(ctx, op, read.ETag)
+	etag, err := s.saveHeld(ctx, read)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func (s *Store) ExtendLease(ctx context.Context, envelope model.Envelope, compon
 	if expiry := leaseExpiry(now, lease, read.Record); expiry.After(op.Lease.ExpiresAt) {
 		op.Lease.ExpiresAt = expiry
 	}
-	if _, err := s.saveHeld(ctx, op, read.ETag); err != nil {
+	if _, err := s.saveHeld(ctx, read); err != nil {
 		return nil, err
 	}
 	return op.Lease, nil
@@ -297,7 +297,7 @@ func (s *Store) ReleaseLease(ctx context.Context, envelope model.Envelope, compo
 	}
 	op.Status = model.OperationQueued
 	op.Lease.ExpiresAt = now
-	_, err = s.saveHeld(ctx, op, read.ETag)
+	_, err = s.saveHeld(ctx, read)
 	return err
 }
 
@@ -331,7 +331,7 @@ func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, 
 		return nil, ErrNotLeaseHolder
 	}
 	op.Status, op.Result = status, result
-	if _, err := s.saveHeld(ctx, op, read.ETag); err != nil {
+	if _, err := s.saveHeld(ctx, read); err != nil {
 		return nil, err
 	}
 	return op, nil
@@ -385,6 +385,11 @@ func (s *Store) CancelOpenOperations(ctx context.Context, recordID string) error
 func (s *Store) cancelOperation(ctx context.Context, recordID, operationID string) error {
 	for range cancelAttempts {
 		read, err := s.GetOperation(ctx, recordID, operationID)
+		if errors.Is(err, &database.ErrInvalid{}) {
+			if legacy, lerr := s.originless(ctx, recordID, operationID); lerr != nil || legacy {
+				return lerr
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -392,12 +397,35 @@ func (s *Store) cancelOperation(ctx context.Context, recordID, operationID strin
 			return nil
 		}
 		read.Operation.Status = model.OperationCancelled
-		_, err = s.saveOperation(ctx, read.Operation, read.ETag)
+		_, err = s.saveOperation(ctx, read)
 		if !errors.Is(err, &database.ErrConcurrency{}) {
 			return err
 		}
 	}
 	return fmt.Errorf("cancel execution operation %s: %w", operationID, &database.ErrConcurrency{})
+}
+
+// originless reports whether the stored operation is one the base store wrote
+// under recordID before operations carried an origin. Readers reject such an
+// operation, so it can never be claimed or written by a holder; cancellation
+// leaves it unchanged and retention deletes it with its record.
+func (s *Store) originless(ctx context.Context, recordID, operationID string) (bool, error) {
+	key, err := model.OperationKey(operationID)
+	if err != nil {
+		return false, err
+	}
+	obj, err := s.db.Get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	var doc map[string]any
+	if err := obj.As(&doc); err != nil {
+		return false, nil
+	}
+	id, _ := doc["operationId"].(string)
+	record, _ := doc["recordId"].(string)
+	_, hasOrigin := doc["origin"]
+	return id == operationID && record == recordID && !hasOrigin, nil
 }
 
 // checkHolderAuthority applies the checks every holder write shares: an active
@@ -445,17 +473,24 @@ func leaseExpiry(now time.Time, lease time.Duration, record *model.Record) time.
 
 // saveHeld is a holder's conditional operation write. Losing the condition
 // is ErrOperationChanged, wrapping the database.ErrConcurrency.
-func (s *Store) saveHeld(ctx context.Context, op *model.Operation, etag string) (string, error) {
-	newETag, err := s.saveOperation(ctx, op, etag)
+func (s *Store) saveHeld(ctx context.Context, read *model.OperationRead) (string, error) {
+	newETag, err := s.saveOperation(ctx, read)
 	if errors.Is(err, &database.ErrConcurrency{}) {
 		return "", fmt.Errorf("%w: %w", ErrOperationChanged, err)
 	}
 	return newETag, err
 }
 
-func (s *Store) saveOperation(ctx context.Context, op *model.Operation, etag string) (string, error) {
+// saveOperation conditionally writes read.Operation back over the version read.
+// It rejects any write whose origin differs from the one UCP derived at
+// creation, which equals OriginFor of the immutable record approval.
+func (s *Store) saveOperation(ctx context.Context, read *model.OperationRead) (string, error) {
+	op, etag := read.Operation, read.ETag
 	if etag == "" {
 		return "", invalid("execution mutation requires an ETag")
+	}
+	if !op.Origin.Equal(model.OriginFor(read.Record.Approval)) {
+		return "", errOriginMismatch
 	}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {

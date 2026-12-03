@@ -153,6 +153,9 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 		}
 		return nil, err
 	}
+	if !operation.Origin.Equal(OriginFor(record.Approval)) {
+		return nil, &database.ErrInvalid{Message: "execution operation origin does not match its record"}
+	}
 	return &OperationRead{Record: record, Operation: &operation, ETag: obj.ETag}, nil
 }
 
@@ -164,6 +167,9 @@ func validateOperationState(op Operation) error {
 	}
 	if op.ParentOperationID != "" && (!canonicalUUID(op.ParentOperationID) || op.ParentOperationID == op.ID) {
 		return &database.ErrInvalid{Message: "execution operation has an invalid parent operation ID"}
+	}
+	if !op.Origin.Valid() {
+		return &database.ErrInvalid{Message: "execution operation has no valid origin"}
 	}
 	// A queued operation may keep the lease its last holder released, so the
 	// next claim's generation keeps increasing. Only a running operation's

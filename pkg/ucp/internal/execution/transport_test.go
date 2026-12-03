@@ -123,9 +123,13 @@ func TestEnvelopeTransportAttachesBoundEnvelope(t *testing.T) {
 	want, err := op.Envelope().MarshalHeader()
 	require.NoError(t, err)
 
+	// The authenticated transport underneath accepts every spelling of the
+	// Service DNS name, so binding must accept the same spellings.
 	for _, host := range []string{"dynamic-rp:8082", "dynamic-rp.radius-system:8082", "dynamic-rp.radius-system.svc",
 		"dynamic-rp.radius-system.svc.cluster.local", "DYNAMIC-RP.radius-system.svc", "dynamic-rp.radius-system.svc.",
 		"dynamic-rp.radius-system.svc.custom.cluster:8082",
+		"dynamic-rp.radius-system.svc.cluster.local:8082", "Dynamic-RP.Radius-System.SVC:8082", "dynamic-rp.radius-system.svc.:8082",
+		"DYNAMIC-RP.radius-system.svc.cluster.local.:8082",
 		"ｄｙｎａｍｉｃ-rp.radius-system:5443", "dynamic-rp\u3002radius-system:5443",
 		"dynamic\u00ad-rp.radius-system.svc.cluster.local:5443"} {
 		t.Run(host, func(t *testing.T) {
@@ -161,6 +165,10 @@ func TestEnvelopeTransportFailsClosedOnBindingMismatch(t *testing.T) {
 		"invalid IDNA":         {op, http.MethodPut, "http://dynamic-rp\u200d.radius-system:5443/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingInvalid},
 		"IDNA other body":      {op, http.MethodPut, "http://dynamic-rp\u3002radius-system:5443/resource?api-version=2023-10-01-preview", `{"properties":{"x":1}}`, ErrEnvelopeBindingMismatch},
 		"unknown host":         {op, http.MethodPut, "http://dynamic-rp.other-ns:8082/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
+		"other component FQDN": {op, http.MethodPut, "http://Applications-RP.radius-system.svc.cluster.local.:8080/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
+		"other namespace FQDN": {op, http.MethodPut, "http://dynamic-rp.other-ns.svc.cluster.local:8082/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
+		"svc label prefix":     {op, http.MethodPut, "http://dynamic-rp.radius-system.svcx:8082/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
+		"component suffix":     {op, http.MethodPut, "http://x-dynamic-rp.radius-system.svc:8082/resource?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
 		"other body":           {op, http.MethodPut, routedURL, `{"properties":{"x":1}}`, ErrEnvelopeBindingMismatch},
 		"other path":           {op, http.MethodPut, "http://dynamic-rp:8082/other?api-version=2023-10-01-preview", routedBody, ErrEnvelopeBindingMismatch},
 		"other method":         {op, http.MethodPatch, routedURL, routedBody, ErrEnvelopeBindingMismatch},

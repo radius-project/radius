@@ -19,14 +19,23 @@ package ucp
 import (
 	"context"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/dependency"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -48,8 +57,11 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 
 // NewExecutionRuntime builds the execution API runtime when component authorization is not off,
 // and returns nil when it is off. Adapters UCP cannot build from its configuration are left unset
-// so their APIs fail closed with execution.ErrAdapterUnavailable: no production WorkResolver
-// exists yet, so record issuance, callbacks and child operations report work as missing.
+// so their APIs fail closed with execution.ErrAdapterUnavailable. The work adapter is the
+// deployment engine's preflight endpoint, configured only when routing.authenticateDeploymentEngine
+// is set and a radius plane names a Microsoft.Resources endpoint, matched by its lowercased
+// canonical key. No production callback resolver
+// exists yet, so callbacks and child operations still report workCallback as missing.
 // Isolation readiness is also left unset until backend-access verification is
 // available, so even the lease API cannot activate or reuse an enforce epoch.
 //
@@ -83,6 +95,10 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	// Avoid a typed-nil interface, so an unconfigured policy runtime means no overlay.
 	if policy != nil {
 		options.Policy = policy
+	}
+	// Like the router, an unusable engine configuration leaves the work adapter missing.
+	if work, err := newPreflightResolver(config); err == nil && work != nil {
+		options.Work = work
 	}
 	if issuer := kubernetesIssuer(config); issuer != "" {
 		subjects, err := execution.NewKubernetesSubjectResolver(issuer)
@@ -122,6 +138,174 @@ func PublishExecutionModeFence(ctx context.Context, config *Config, db database.
 	logger.Info("Published the non-enforce execution mode latch; enforce mode stays closed until "+
 		"this UCP has stopped and the token is confirmed", "epoch", fence.Epoch, "token", fence.NonEnforceToken)
 	return nil
+}
+
+// newPreflightResolver returns a resolver that preflights deployments with each radius plane's
+// Microsoft.Resources endpoint, or nil when the deployment engine is not authenticated. Preflight
+// results authorize work, so UCP trusts them only from an engine it authenticates.
+func newPreflightResolver(config *Config) (*execution.PreflightResolver, error) {
+	if !config.Routing.AuthenticateDeploymentEngine {
+		return nil, nil
+	}
+	accepted, unusable := preflightEndpoints(config)
+	transport, err := newEngineTransport(config, accepted)
+	if err != nil {
+		return nil, err
+	}
+	clients := map[string]execution.PreflightClient{}
+	for key, endpoint := range accepted {
+		client, err := preflight.NewClient(endpoint, transport, 0)
+		if err != nil {
+			return nil, err
+		}
+		clients[key] = client
+	}
+	if len(clients) == 0 {
+		return nil, nil
+	}
+	resolver, err := execution.NewPreflightResolver(clients, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	return resolver.WithUnusablePlanes(unusable...), nil
+}
+
+// preflightEndpoints decides each plane in preflightPlanes once. accepted maps the planes that
+// get a client to their endpoint: one that is unique, names the engine, has a sendable scheme
+// and that the preflight client accepts. unusable lists the other planes. The clients and the
+// transport's destinations both come from accepted.
+func preflightEndpoints(config *Config) (accepted map[string]string, unusable []string) {
+	accepted = map[string]string{}
+	for key, plane := range preflightPlanes(config) {
+		if _, err := preflight.ParseEndpoint(plane.endpoint); err != nil || !plane.unique ||
+			!isEngineEndpoint(plane.endpoint, config.Authorization.Namespace) || !sendableScheme(config, plane.endpoint) {
+			unusable = append(unusable, key)
+			continue
+		}
+		accepted[key] = plane.endpoint
+	}
+	return accepted, unusable
+}
+
+// preflightPlane is the deployment engine endpoint that one radius plane declares.
+type preflightPlane struct {
+	endpoint string
+	// unique is false when more than one entry declares the plane.
+	unique bool
+}
+
+// preflightPlanes returns the radius planes that a deployment path can name and that declare a
+// Microsoft.Resources endpoint, are declared more than once or declare that namespace under more
+// than one spelling of its lowercased canonical key (execution.SameID), keyed by lowercase name. Plane
+// names match without regard to ASCII case, so two entries for one name are ambiguous, whichever
+// is valid, and the plane gets no client. Each plane is decided once, so whether work is
+// available and which client a deployment selects come from the same table.
+func preflightPlanes(config *Config) map[string]preflightPlane {
+	planes := map[string]preflightPlane{}
+	declared := map[string]bool{}
+	for _, plane := range config.Initialization.Planes {
+		name, ok := radiusPlaneName(plane.ID)
+		if !ok || !execution.ValidPlaneName(name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if declared[key] {
+			planes[key] = preflightPlane{}
+			continue
+		}
+		declared[key] = true
+		endpoint, ambiguous := EngineEndpoint(plane)
+		if ambiguous {
+			planes[key] = preflightPlane{}
+		} else if endpoint != "" {
+			planes[key] = preflightPlane{endpoint: endpoint, unique: true}
+		}
+	}
+	return planes
+}
+
+// EngineEndpoint returns the plane's Microsoft.Resources endpoint. Provider namespaces match
+// by their lowercased canonical keys, so ambiguous is true when the plane declares the namespace
+// under more than one spelling; then the plane has no usable endpoint. It is the single matcher
+// for the preflight and for the endpoint the initializer registers for the engine.
+func EngineEndpoint(plane Plane) (endpoint string, ambiguous bool) {
+	found := false
+	for namespace, value := range plane.Properties.ResourceProviders {
+		if !model.SameID(namespace, "Microsoft.Resources") {
+			continue
+		}
+		if found {
+			return "", true
+		}
+		found, endpoint = true, value
+	}
+	return endpoint, false
+}
+
+// newPreflightTransport returns the transport for the endpoints preflightEndpoints accepts.
+func newPreflightTransport(config *Config) (http.RoundTripper, error) {
+	accepted, _ := preflightEndpoints(config)
+	return newEngineTransport(config, accepted)
+}
+
+// newEngineTransport returns a transport that sends requests only to the deployment engine, with
+// the engine's projected token. A request to any other host fails without being sent, so a
+// preflight is never answered by a downstream UCP does not authenticate as the engine. The
+// external provider also admits only the hosts and ports of accepted, through every engine alias;
+// the managed provider admits any port of an engine alias and verifies the engine's identity.
+func newEngineTransport(config *Config, accepted map[string]string) (http.RoundTripper, error) {
+	endpoints := slices.Sorted(maps.Values(accepted))
+	transport, err := mtls.NewUpgradeTransport(config.Authorization, refuseTransport{}, []string{deploymentEngine}, endpoints...)
+	if err != nil {
+		return nil, err
+	}
+	return otelhttp.NewTransport(transport), nil
+}
+
+// deploymentEngine is the component name of the deployment engine.
+const deploymentEngine = "bicep-de"
+
+// isEngineEndpoint reports whether endpoint names the deployment engine by a DNS name its
+// transport authenticates, as decided by that transport's own matcher, mtls.NormalizeComponentHost.
+// A host that is not valid IDNA names no component.
+func isEngineEndpoint(endpoint, namespace string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	_, component, err := mtls.NormalizeComponentHost(u.Hostname(), namespace, []string{deploymentEngine})
+	return err == nil && component == deploymentEngine
+}
+
+// sendableScheme reports whether the deployment engine transport can send to endpoint's scheme.
+// The external provider sends only http, under operator encryption, and never downgrades https,
+// so an https engine with that provider would fail every request.
+func sendableScheme(config *Config, endpoint string) bool {
+	if config.Authorization.EffectiveTLSProvider() != authz.TLSProviderExternal {
+		return true
+	}
+	u, err := url.Parse(endpoint)
+	return err == nil && u.Scheme == "http"
+}
+
+// refuseTransport fails every request without sending it.
+type refuseTransport struct{}
+
+func (refuseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("deployment preflight host %q is not the authenticated deployment engine", req.URL.Host)
+}
+
+// radiusPlaneName returns name for a /planes/radius/{name} plane ID.
+func radiusPlaneName(id string) (string, bool) {
+	const prefix = "/planes/radius/"
+	if len(id) <= len(prefix) || !model.SameID(id[:len(prefix)], prefix) {
+		return "", false
+	}
+	name := id[len(prefix):]
+	return name, !strings.Contains(name, "/")
 }
 
 func kubernetesIssuer(config *Config) string {

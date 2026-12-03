@@ -22,6 +22,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -62,19 +63,29 @@ type Route struct {
 
 // WorkBounds are trusted resolved facts, including body-derived associations.
 // TemplateDigest pins the template, not the per-operation canonical input.
+// ExpansionDigest, when set, pins the engine's complete expansion of that
+// input, so a change that only the expansion reveals (for example a secure
+// parameter value) is not the same approved work.
 type WorkBounds struct {
-	Application    string
-	Environment    string
-	TemplateDigest string
-	Recipe         *model.RecipeReference
+	Application     string
+	Environment     string
+	TemplateDigest  string
+	ExpansionDigest string
+	// PropertyReferences are body-derived resource IDs the expansion contains.
+	// They add no actions or targets; nil when there are none.
+	PropertyReferences []model.PropertyReference
+	Recipe             *model.RecipeReference
 }
 
 // DeploymentPlan must describe complete expanded work before any side effects.
-// Checks includes semantic requirements (references, administrative safety, etc.)
-// that cannot be inferred from resource routes alone.
+// Requests are the executable write routes. Reads are named-resource GETs the
+// expansion performs; they are approved read prerequisites, never executable
+// routes. Checks includes semantic requirements (references, administrative
+// safety, etc.) that cannot be inferred from resource routes alone.
 type DeploymentPlan struct {
 	Bounds    WorkBounds
 	Requests  []Route
+	Reads     []Route
 	Checks    []authorization.Check
 	ExpiresAt time.Time
 }
@@ -139,6 +150,15 @@ func NewAuthority(options AuthorityOptions) (*Authority, error) {
 }
 
 var pinnedDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// approvedBounds returns the work bounds an approval pins. Resolved work must
+// equal them exactly, including both digests.
+func approvedBounds(a model.Approval) WorkBounds {
+	return WorkBounds{
+		Application: a.Application, Environment: a.Environment, TemplateDigest: a.TemplateDigest,
+		ExpansionDigest: a.ExpansionDigest, PropertyReferences: a.PropertyReferences, Recipe: a.Recipe,
+	}
+}
 
 // Issue creates a root record only after complete expansion and, when the user
 // overlay is on, user authorization. The caller cannot select submitter, subject
@@ -227,7 +247,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	}
 	plan, err := a.options.Work.Expand(ctx, req)
 	if err != nil {
-		return model.Approval{}, time.Time{}, denial(v1.CodeAuthorizationUnavailable, req, err)
+		return model.Approval{}, time.Time{}, expandError(req, err)
 	}
 	if !validBounds(plan.Bounds) || len(plan.Requests) == 0 {
 		return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, nil)
@@ -244,10 +264,15 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 		}
 		routes = append(routes, mapped...)
 	}
-	checks := append(slices.Clone(plan.Checks), routes...)
+	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	if err != nil {
+		return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	checks := slices.Concat(plan.Checks, reads, routes)
 	approval := model.Approval{
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
+		ExpansionDigest: plan.Bounds.ExpansionDigest, PropertyReferences: plan.Bounds.PropertyReferences,
 		Recipe: plan.Bounds.Recipe,
 	}
 	for _, check := range checks {
@@ -307,7 +332,8 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 // other than the submitter, or a policy denial, is AuthorizationFailed; an
 // inactive, missing or concurrently changed parent or ancestor is
 // ExecutionRecordNotActive; widened or mismatched work, an invalid chain or
-// too deep a chain is GrantScopeExceeded; other failures are
+// too deep a chain is GrantScopeExceeded; a deployment the resolver rejects
+// as malformed is an invalidRequestError; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req *http.Request) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
@@ -351,9 +377,9 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	}
 	plan, err := a.options.Work.Expand(ctx, req)
 	if err != nil {
-		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+		return nil, expandError(req, err)
 	}
-	expected := WorkBounds{p.Application, p.Environment, p.TemplateDigest, p.Recipe}
+	expected := approvedBounds(p)
 	if !validBounds(plan.Bounds) || !reflect.DeepEqual(plan.Bounds, expected) || len(plan.Requests) == 0 {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
@@ -365,10 +391,16 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 		}
 		routes = append(routes, mapped...)
 	}
-	checks := append(slices.Clone(plan.Checks), routes...)
+	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	if err != nil {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	checks := slices.Concat(plan.Checks, reads, routes)
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
-		TemplateDigest: p.TemplateDigest, Recipe: p.Recipe, QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
+		TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
+		PropertyReferences: p.PropertyReferences, Recipe: p.Recipe,
+		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly,
 	}
 	for _, check := range checks {
@@ -477,9 +509,13 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if err != nil {
 		return denial(v1.CodeAuthorizationUnavailable, req, err)
 	}
-	if !validBounds(bounds) || !model.SameID(bounds.Application, approval.Application) ||
-		!model.SameID(bounds.Environment, approval.Environment) ||
-		bounds.TemplateDigest != approval.TemplateDigest || !reflect.DeepEqual(bounds.Recipe, approval.Recipe) {
+	// Application and environment compare as canonical IDs; every other
+	// bound is exact.
+	expected := approvedBounds(approval)
+	sameScope := validBounds(bounds) && model.SameID(bounds.Application, expected.Application) &&
+		model.SameID(bounds.Environment, expected.Environment)
+	bounds.Application, bounds.Environment = expected.Application, expected.Environment
+	if !sameScope || !reflect.DeepEqual(bounds, expected) {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
@@ -549,6 +585,26 @@ func mapRoute(catalog *authorization.Catalog, route Route) ([]authorization.Chec
 	if !model.SupportsInputMethod(route.Method) {
 		return nil, fmt.Errorf("execution routes require a write method")
 	}
+	return mapRequest(catalog, route)
+}
+
+// mapReads maps planned named-resource GETs to read prerequisites.
+func mapReads(catalog *authorization.Catalog, reads []Route) ([]authorization.Check, error) {
+	var checks []authorization.Check
+	for _, read := range reads {
+		if read.Method != http.MethodGet {
+			return nil, fmt.Errorf("planned reads require the GET method")
+		}
+		mapped, err := mapRequest(catalog, read)
+		if err != nil {
+			return nil, err
+		}
+		checks = append(checks, mapped...)
+	}
+	return checks, nil
+}
+
+func mapRequest(catalog *authorization.Catalog, route Route) ([]authorization.Check, error) {
 	mapping, err := catalog.MapRequest(route.Method, route.Path)
 	if err != nil {
 		return nil, err
@@ -640,7 +696,9 @@ func validBounds(bounds WorkBounds) bool {
 	}
 	env, err := resources.Parse(bounds.Environment)
 	if err != nil || !slices.Contains([]string{"applications.core/environments", "radius.core/environments"}, strings.ToLower(env.Type())) ||
-		!pinnedDigest.MatchString(bounds.TemplateDigest) {
+		!pinnedDigest.MatchString(bounds.TemplateDigest) ||
+		(bounds.ExpansionDigest != "" && !pinnedDigest.MatchString(bounds.ExpansionDigest)) ||
+		validPropertyReferences(bounds.PropertyReferences) != nil {
 		return false
 	}
 	if bounds.Recipe != nil {
@@ -681,6 +739,39 @@ func decodeSubject(subject string) (api.Principal, error) {
 		return principal, fmt.Errorf("noncanonical execution subject")
 	}
 	return principal, nil
+}
+
+// expandError maps an Expand failure. A deployment rejected locally as
+// malformed is a caller error; its cause is dropped because it can quote
+// request values, including secure ones. Incomplete expansion and deterministic
+// engine rejections expose only validated reason codes. A plane whose engine
+// endpoint UCP cannot use is an unavailable adapter that names only the plane.
+// Other failures are generic denials that never return engine or transport text.
+func expandError(req *http.Request, err error) error {
+	if errors.Is(err, ErrMalformedDeployment) {
+		return badRequest(ErrMalformedDeployment)
+	}
+	if errors.Is(err, ErrPlanScope) {
+		return badRequest(ErrPlanScope)
+	}
+	if errors.Is(err, ErrUnboundCredentialWrite) {
+		return badRequest(ErrUnboundCredentialWrite)
+	}
+	if errors.Is(err, ErrUnboundPropertyWrite) {
+		return badRequest(ErrUnboundPropertyWrite)
+	}
+	if incomplete, ok := errors.AsType[*PreflightIncompleteError](err); ok {
+		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason})
+	}
+	if rejected, ok := errors.AsType[*preflight.RejectedError](err); ok &&
+		rejected.StatusCode == http.StatusBadRequest &&
+		(rejected.Code == "Invalid" || rejected.Code == "PreflightSideEffectBlocked") {
+		return badRequest(fmt.Errorf("the deployment engine rejected the deployment: %s", rejected.Code))
+	}
+	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
+		return &UnusablePlaneError{Plane: unusable.Plane}
+	}
+	return denial(v1.CodeAuthorizationUnavailable, req, err)
 }
 
 func denial(code string, req *http.Request, cause error) error {

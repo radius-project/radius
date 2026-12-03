@@ -526,6 +526,6 @@ func (s *Store) recordFinishedDelete(ctx context.Context, token model.PendingDel
 		return nil
 	}
 	op.FinishedDelete = &token
-	_, err = s.saveOperation(ctx, op, read.ETag)
+	_, err = s.saveHeld(ctx, read)
 	return err
 }

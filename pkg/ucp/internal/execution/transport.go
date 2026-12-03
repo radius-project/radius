@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/authz/mtls"
@@ -47,19 +48,19 @@ type routedOperation struct{ op *model.Operation }
 // ErrEnvelopeBindingMismatch or ErrEnvelopeBindingInvalid and sends nothing.
 // An unbound request is forwarded without reading its body.
 //
-// namespace and components name the destinations next authenticates; each
-// accepts the same service DNS aliases as the authenticating mTLS transport.
+// namespace and components name the destinations next authenticates. A
+// destination host names a component exactly when mtls.NormalizeComponentHost,
+// the authenticated transport's own matcher, says it does.
 func NewEnvelopeTransport(next http.RoundTripper, namespace string, components []string) (http.RoundTripper, error) {
 	if next == nil || namespace == "" || len(components) == 0 {
 		return nil, errors.New("envelope transport requires a next transport, namespace and components")
 	}
 	for _, c := range components {
-		name := c + "." + namespace + ".svc"
-		if !model.ValidComponentName(name) {
+		if !model.ValidComponentName(c + "." + namespace + ".svc") {
 			return nil, fmt.Errorf("envelope transport component %q is not canonical", c)
 		}
 	}
-	return &envelopeTransport{next: next, namespace: namespace, components: append([]string(nil), components...)}, nil
+	return &envelopeTransport{next: next, namespace: namespace, components: slices.Clone(components)}, nil
 }
 
 type envelopeTransport struct {
