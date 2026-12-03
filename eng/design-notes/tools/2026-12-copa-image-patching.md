@@ -52,7 +52,7 @@ For each image, the workflow:
 3. Scans the patched image again. If any fixable HIGH or CRITICAL finding remains in what this run patches (OS packages, plus Go when Go patching is on), that image fails and isn't published. Findings outside that scope, such as other languages, are listed in the run summary but don't fail it.
 4. Pushes the image to a new tag, `ghcr.io/radius-project/<image>:<version>-patched.<N>`, where `<N>` is the next free number for that image and version (the first run is `.1`). No existing tag is ever overwritten. Rerunning a failed publish reuses the round that already holds the same image instead of adding another one.
 
-copa and Trivy run in a job that can't push or sign. Separate jobs that never run them push and sign the images. The signing job signs each pushed image with GitHub's build provenance. It's the only job allowed to sign as the Radius repo, so copa and Trivy can't sign anything, even if one of those tools were compromised. The release workflow signs official images the same way today. A user checks the signature with:
+copa and Trivy run in a job that can't push or sign. Separate jobs that never run them push and sign the images. The signing job signs each pushed image with GitHub's build provenance. It's the only job allowed to sign as the Radius repo, so copa and Trivy can't sign anything, even if one of those tools were compromised. The release workflow signs official images the same way today. Only a run dispatched from `main` publishes and signs, because the check below pins `refs/heads/main`. Forks and runs from other branches patch and scan only. A user checks the signature with:
 
 ```bash
 gh attestation verify oci://ghcr.io/radius-project/<image>:<version>-patched.<N> \
@@ -71,23 +71,24 @@ rad install kubernetes --reinstall --chart radius-0.62.0.tgz \
 
 `--chart` pins the chart. Without it, `rad install` picks the newest chart in the CLI's channel, which can be a later patch release or a newer CLI's chart. `--chart` only takes a local file, so the chart is pulled first. `--reinstall` replaces the images on a cluster that already runs Radius.
 
-The command sets a tag only for each image the run published, because a tag that doesn't exist would fail to pull. When `ucpd` or `pre-upgrade` is published, it also sets `controlPlaneReadiness.tag`, because the chart's readiness hook otherwise runs the `pre-upgrade` image with the `ucpd` tag. On a run that publishes `ucpd` but not `pre-upgrade`, the readiness hook uses the newest patched `pre-upgrade` tag for that version if one exists, so an earlier patch isn't undone.
+The command sets a tag only for each image the run published, because a tag that doesn't exist would fail to pull. When `ucpd` or `pre-upgrade` is published, it also sets `controlPlaneReadiness.tag`, because the chart's readiness hook otherwise runs the `pre-upgrade` image with the `ucpd` tag. On a run that publishes `ucpd` but not `pre-upgrade`, the readiness hook uses the newest patched `pre-upgrade` tag for that version that carries this workflow's signature, so an earlier patch isn't undone. If there is none, it uses the release tag.
 
-- If Radius was installed with `--skip-contour-install`, pass it again. Radius doesn't store it, so `--reinstall` would install Contour.
-- If an image setting such as `rp.image` holds a full reference with a tag, the tag setting is ignored. Set the full patched reference instead, or mirror the patched image and point to the mirror.
+If Radius was installed with `--skip-contour-install`, pass it again. Radius doesn't store it, so `--reinstall` would install Contour.
+
+If you mirror Radius images into your own registry, copy each patched tag into the mirror before installing. If a stored `<key>.image` value includes a tag, for example `controller.image=myregistry.example.com/radius/controller:0.62.0`, the chart uses that tag and ignores `<key>.tag`, so put the patched tag in `<key>.image` instead. Either way, check the running images afterwards with `kubectl get deployments -n radius-system -o jsonpath='{..image}'`.
 
 Patched tags are a stopgap. Once a newer patch release of the same minor version ships, users should move to it and drop the patched tags. Radius keeps `--set` values from earlier installs, so leaving the flags off would keep the old patched images. Clear the patched tags when upgrading. The run summary prints this command:
 
 ```bash
-rad upgrade kubernetes --set rp.tag= --set bicep.tag= --set controller.tag= \
-  --set dynamicrp.tag= --set preupgrade.tag= --set ucp.tag= --set controlPlaneReadiness.tag=
+flags="$(helm get values radius -n radius-system -o json | jq -er '"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")')" &&
+  if [ -n "${flags}" ]; then rad upgrade kubernetes --set "${flags}"; else rad upgrade kubernetes; fi
 ```
 
-Each key set to an empty value falls back to the new chart's default, so every image and the readiness hook move to the new release, and other stored settings stay. Don't use `--reset-values`: it also drops every other setting.
+It reads the stored values and sets only the tags that end in `-patched.<N>` to empty, plus `controlPlaneReadiness.tag` when `ucpd` was patched, so they fall back to the new chart's defaults. Every other stored value stays, including tags you set yourself. It works in bash and zsh, and if it can't read the stored values, it doesn't upgrade. Don't use `--reset-values`: it also drops every other setting.
 
 ### Go modules (opt-in)
 
-If a scanner flags Go modules, the maintainer or on-call engineer turns on Go patching. Copa then also rebuilds the Radius binaries from the release's own source tag, with the vulnerable modules upgraded (up to a newer minor version when the fix needs it) and Go moved to the latest patch of the release's Go version. Many runs won't need this: scanners don't all flag the same Go findings, and some report only OS packages for these images. Go findings also often affect parts of a module the Radius binaries don't use. It's off by default because it's an experimental copa feature and takes about 25 minutes, mostly for arm/v7.
+If a scanner flags Go modules, the maintainer or on-call engineer turns on Go patching. Copa then also rebuilds the Radius binaries from the source commit the release recorded in its image lock, not the movable release tag, with the vulnerable modules upgraded (up to a newer minor version when the fix needs it) and Go moved to the latest patch of the release's Go version. Many runs won't need this: scanners don't all flag the same Go findings, and some report only OS packages for these images. Go findings also often affect parts of a module the Radius binaries don't use. It's off by default because it's an experimental copa feature and takes about 25 minutes, mostly for arm/v7.
 
 The rebuild keeps the same build settings, so the version Radius reports doesn't change. One thing a user may notice: the rebuilt binaries report their module version with `+dirty` added, for example `v0.62.0+dirty`, in their build info. Go adds `+dirty` whenever the source was changed before the build, which is true here because the dependency list was bumped. It only shows up in tools that read Go build info.
 
@@ -100,6 +101,7 @@ Each image is handled on its own. An image is pushed only if it passes the secon
 - If an image's `<version>` tag no longer points at the digest the release recorded, that image fails and isn't patched.
 - If a release image doesn't exist, that image fails.
 - If copa can't patch a package or a platform, that image fails and isn't pushed.
+- If Go patching is on and the release's image lock has no full source commit for an image, that image fails before copa runs.
 - If Go patching is on and the rebuild fails, that image fails. The maintainer or on-call engineer can rerun with Go patching off to ship the OS fixes alone.
 - If the second scan still finds a fixable HIGH or CRITICAL issue, that image fails and the run lists the findings.
 - If Trivy itself fails, that image fails and the run reports a scan error for that platform.
@@ -109,7 +111,7 @@ Each image is handled on its own. An image is pushed only if it passes the secon
 
 - Done locally on 0.62.0: copa patched `applications-rp`, `dynamic-rp`, and `bicep` on all three platforms, with and without Go patching. With Go patching, Trivy found nothing at any severity afterward. Without it, every Alpine package finding with a fix available is fixed. The patched images keep the same user and entrypoint, and the binaries start.
 - Done locally: installed 0.62.0 on a throwaway k3d cluster with only those three patched images swapped in. Deployed a Radius.* app with Bicep recipes, a user-defined type with a Terraform recipe, an Applications.Core app, and a GitOps deployment that runs the patched Bicep image. All worked, with no errors from either resource provider.
-- Before merging: run the workflow from a fork. The push and signing steps only run in the Radius repo, so a fork run patches and scans every platform without publishing anything. The signature is checked on the first real run after merge.
+- Before merging: run the workflow from a fork or a branch. Only a run dispatched from `main` in the Radius repo publishes and signs, so this run patches and scans every platform without publishing anything. The signature is checked on the first real run after merge.
 
 ## Open questions
 
