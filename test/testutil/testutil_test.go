@@ -108,13 +108,30 @@ func TestFindReadyPod(t *testing.T) {
 			Spec:       corev1.PodSpec{NodeName: node},
 			Status:     corev1.PodStatus{Phase: phase},
 		}
+		allReady := true
 		for i, containerReady := range ready {
 			containerName := fmt.Sprintf("c%d", i)
 			pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: containerName})
 			if phase == corev1.PodRunning {
 				pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{Name: containerName, Ready: containerReady})
 			}
+			allReady = allReady && containerReady
 		}
+		// Like the kubelet, only report the Ready condition once the pod is running on a node.
+		if phase == corev1.PodRunning {
+			readyStatus := corev1.ConditionFalse
+			if allReady {
+				readyStatus = corev1.ConditionTrue
+			}
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: readyStatus}}
+		}
+		return pod
+	}
+
+	// When a node goes NotReady, Kubernetes sets PodReady to False but leaves container statuses unchanged.
+	newPodOnNotReadyNode := func(name string) *corev1.Pod {
+		pod := newPod(name, envoyLabels, corev1.PodRunning, "node-3", true, true)
+		pod.Status.Conditions[0].Status = corev1.ConditionFalse
 		return pod
 	}
 
@@ -138,6 +155,14 @@ func TestFindReadyPod(t *testing.T) {
 			want: "contour-envoy-bbb",
 		},
 		{
+			name: "skips pod on not ready node with all containers ready",
+			pods: []*corev1.Pod{
+				newPodOnNotReadyNode("contour-envoy-aaa"),
+				newPod("contour-envoy-bbb", envoyLabels, corev1.PodRunning, "node-1", true, true),
+			},
+			want: "contour-envoy-bbb",
+		},
+		{
 			name: "ignores ready pod outside selector",
 			pods: []*corev1.Pod{
 				newPod("contour-aaa", map[string]string{"app.kubernetes.io/component": "contour"}, corev1.PodRunning, "node-1", true),
@@ -152,11 +177,13 @@ func TestFindReadyPod(t *testing.T) {
 				newPod("contour-envoy-aaa", envoyLabels, corev1.PodPending, "", false, false),
 				newPod("contour-envoy-bbb", envoyLabels, corev1.PodRunning, "node-1", true, false),
 				terminating,
+				newPodOnNotReadyNode("contour-envoy-ddd"),
 			},
 			wantErr: "no running and ready pods for selector app.kubernetes.io/component=envoy in namespace radius-system: " +
-				"contour-envoy-aaa (phase Pending, node <none>, ready 0/2); " +
-				"contour-envoy-bbb (phase Running, node node-1, ready 1/2); " +
-				"contour-envoy-ccc (phase Running, node node-2, ready 2/2, terminating)",
+				"contour-envoy-aaa (phase Pending, node <none>, Ready condition <none>, containers ready 0/2); " +
+				"contour-envoy-bbb (phase Running, node node-1, Ready condition False, containers ready 1/2); " +
+				"contour-envoy-ccc (phase Running, node node-2, Ready condition True, containers ready 2/2, terminating); " +
+				"contour-envoy-ddd (phase Running, node node-3, Ready condition False, containers ready 2/2)",
 		},
 		{
 			name:    "no matching pods",

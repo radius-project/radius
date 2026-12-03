@@ -269,11 +269,22 @@ func findReadyPod(ctx context.Context, client k8s.Interface, namespace string, s
 	return nil, fmt.Errorf("no running and ready pods for selector %s in namespace %s: %s", selector, namespace, strings.Join(candidates, "; "))
 }
 
+// isPodReady checks the PodReady condition, not container statuses: when a node goes NotReady, Kubernetes sets
+// PodReady to False but leaves each container's Ready flag unchanged.
 func isPodReady(pod *corev1.Pod) bool {
 	return pod.DeletionTimestamp == nil &&
 		pod.Status.Phase == corev1.PodRunning &&
-		len(pod.Spec.Containers) > 0 &&
-		readyContainerCount(pod) == len(pod.Spec.Containers)
+		podReadyConditionStatus(pod) == corev1.ConditionTrue
+}
+
+func podReadyConditionStatus(pod *corev1.Pod) corev1.ConditionStatus {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status
+		}
+	}
+
+	return ""
 }
 
 func readyContainerCount(pod *corev1.Pod) int {
@@ -293,7 +304,12 @@ func describePod(pod *corev1.Pod) string {
 		node = "<none>"
 	}
 
-	description := fmt.Sprintf("%s (phase %s, node %s, ready %d/%d", pod.Name, pod.Status.Phase, node, readyContainerCount(pod), len(pod.Spec.Containers))
+	readyCondition := string(podReadyConditionStatus(pod))
+	if readyCondition == "" {
+		readyCondition = "<none>"
+	}
+
+	description := fmt.Sprintf("%s (phase %s, node %s, Ready condition %s, containers ready %d/%d", pod.Name, pod.Status.Phase, node, readyCondition, readyContainerCount(pod), len(pod.Spec.Containers))
 	if pod.DeletionTimestamp != nil {
 		description += ", terminating"
 	}
