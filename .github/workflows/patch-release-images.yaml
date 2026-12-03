@@ -117,13 +117,15 @@ jobs:
           GO_PATCHING: ${{ inputs.go-patching }}
           BUILDER: ${{ steps.buildx.outputs.name }}
           # Recorded by the release, read by the select job, which runs no patch tools.
-          SOURCE_DIGEST: ${{ fromJSON(needs.select-images.outputs.digests)[matrix.image] }}
+          SOURCE_DIGEST: ${{ fromJSON(needs.select-images.outputs.digests)[matrix.image].digest }}
+          SOURCE_COMMIT: ${{ fromJSON(needs.select-images.outputs.digests)[matrix.image].commit }}
         run: |
           bash ./.github/scripts/patch-release-images.sh patch \
             --version "${VERSION}" \
             --image "${IMAGE}" \
             --targets .github/release-parity/targets.json \
             --source-digest "${SOURCE_DIGEST}" \
+            --source-commit "${SOURCE_COMMIT}" \
             --work-dir "${RUNNER_TEMP}/patch" \
             --builder "${BUILDER}" \
             --go-patching "${GO_PATCHING}"

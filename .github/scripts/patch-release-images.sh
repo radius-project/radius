@@ -34,7 +34,7 @@
 #       --targets <file> [--digests-output <file>]
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --source-digest <sha256:...> --work-dir <dir>
-#       [--builder <name>] [--go-patching true|false]
+#       [--builder <name>] [--go-patching true --source-commit <sha>]
 #   patch-release-images.sh layout-artifact --image <name> --jobs <file>
 #       --artifacts <file>
 #   patch-release-images.sh push --version <x.y.z> --image <name>
@@ -70,6 +70,7 @@ SUBJECTS_DIR=""
 OUTPUT=""
 DIGESTS_OUTPUT=""
 SOURCE_DIGEST=""
+SOURCE_COMMIT=""
 JOBS_FILE=""
 ARTIFACTS_FILE=""
 
@@ -91,7 +92,7 @@ parse_args() {
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
                 --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
-                --digests-output | --source-digest | --jobs | --artifacts)
+                --digests-output | --source-digest | --source-commit | --jobs | --artifacts)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
                     --images) IMAGES="$2" ;;
@@ -107,6 +108,7 @@ parse_args() {
                     --output) OUTPUT="$2" ;;
                     --digests-output) DIGESTS_OUTPUT="$2" ;;
                     --source-digest) SOURCE_DIGEST="$2" ;;
+                    --source-commit) SOURCE_COMMIT="$2" ;;
                     --jobs) JOBS_FILE="$2" ;;
                     --artifacts) ARTIFACTS_FILE="$2" ;;
                 esac
@@ -172,11 +174,13 @@ check_published_release() {
         fail "${tag} is still a draft release; only published releases can be patched"
 }
 
-# Prints a JSON object mapping each selected image to the digest the release
-# recorded for it, read from the same image locks the release workflow
-# attests: production-image-digests.json, or <image>-image-digests.json for
-# other Radius-built images. A missing asset or entry fails the run, so an
-# image is only patched from bytes the release itself published.
+# Prints a JSON object mapping each selected image to the digest and source
+# commit the release recorded for it, as {"digest": ..., "commit": ...}, read
+# from the same image locks the release workflow attests:
+# production-image-digests.json, or <image>-image-digests.json for other
+# Radius-built images. A missing asset or entry fails the run, so an image is
+# only patched from bytes the release itself published. The commit is empty
+# if the lock has no full commit SHA; Go patching then refuses to run.
 recorded_digests() {
     local selected="$1"
     local repository
@@ -204,13 +208,15 @@ recorded_digests() {
                 --pattern "${asset}" --output "${lock}" > /dev/null ||
                 fail "release v${VERSION} has no ${asset}, so its image digests can't be checked"
         fi
-        digest="$(jq -er --arg name "${name}" --arg repository "${registry}/${name}" '
+        digest="$(jq -ec --arg name "${name}" --arg repository "${registry}/${name}" '
             [.[] | select(.name == $name)]
             | if length == 1 and (.[0].digest | test("^sha256:[0-9a-f]{64}$"))
                 and .[0].immutableReference == ($repository + "@" + .[0].digest)
-              then .[0].digest else error("bad entry") end' "${lock}")" ||
+              then {digest: .[0].digest,
+                commit: (.[0].sourceSha // "" | if test("^[0-9a-f]{40}$") then . else "" end)}
+              else error("bad entry") end' "${lock}")" ||
             fail "${asset} of v${VERSION} has no valid digest for ${name}"
-        digests="$(jq -c --arg name "${name}" --arg digest "${digest}" '. + {($name): $digest}' \
+        digests="$(jq -c --arg name "${name}" --argjson entry "${digest}" '. + {($name): $entry}' \
             <<< "${digests}")"
     done
     rm -rf "${locks_dir}"
@@ -222,6 +228,9 @@ validate_image_args() {
     [[ -n "${IMAGE}" ]] || fail "--image is required"
     [[ "${GO_PATCHING}" == "true" || "${GO_PATCHING}" == "false" ]] ||
         fail "--go-patching must be true or false"
+    if [[ "${GO_PATCHING}" == "true" && ! "${SOURCE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+        fail "Go patching needs --source-commit, the full commit the release recorded for ${IMAGE}; its image lock has none"
+    fi
     image_platforms "${IMAGE}" > /dev/null
 }
 
@@ -560,11 +569,12 @@ patch_image() {
         # Minor module upgrades are needed because some Go fixes, such as
         # golang.org/x/net, ship only in a newer minor version. The toolchain
         # stays on the release's Go minor version for standard library fixes.
+        # The source is the commit the release recorded, not the movable tag.
         copa_args+=(
             --pkg-types "os,library"
             --library-patch-level minor
             --toolchain-patch-level patch
-            --go-vcs-url "https://github.com/radius-project/radius@v${VERSION}"
+            --go-vcs-url "https://github.com/$(jq -er '.repository' "${TARGETS_FILE}")@${SOURCE_COMMIT}"
         )
         COPA_EXPERIMENTAL=1 copa patch "${copa_args[@]}"
     else

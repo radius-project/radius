@@ -22,6 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 readonly SCRIPT="${SCRIPT_DIR}/patch-release-images.sh"
 readonly SOURCE_DIGEST="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+readonly SOURCE_COMMIT="cccccccccccccccccccccccccccccccccccccccc"
 
 TEST_ROOT=""
 
@@ -254,7 +255,8 @@ EOF
 write_lock() {
     local asset="$1"
     shift
-    printf '%s\n' "$@" | jq -R --arg digest "${SOURCE_DIGEST}" '{name: ., digest: $digest,
+    printf '%s\n' "$@" | jq -R --arg digest "${SOURCE_DIGEST}" --arg commit "${SOURCE_COMMIT}" '{
+        name: ., digest: $digest, sourceSha: $commit,
         immutableReference: ("ghcr.io/radius-project/" + . + "@" + $digest)}' |
         jq -s . > "${RELEASE_ASSETS}/${asset}"
 }
@@ -269,7 +271,8 @@ edit_lock() {
 run_patch() {
     bash "${SCRIPT}" patch --version "${TEST_VERSION:-0.62.0}" --image dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
-        --source-digest "${SOURCE_DIGEST}" --builder radius-builder "$@"
+        --source-digest "${SOURCE_DIGEST}" --source-commit "${SOURCE_COMMIT}" \
+        --builder radius-builder "$@"
 }
 
 run_push() {
@@ -332,7 +335,8 @@ test_images_reads_the_digests_the_release_recorded() {
         --targets "${TEST_ROOT}/targets.json" --digests-output "${TEST_ROOT}/digests.json")" ||
         fail_test "recorded digests must be read"
     [[ "${output}" == '["bicep","dynamic-rp","ucpd"]' ]] || fail_test "unexpected images: ${output}"
-    [[ "$(jq -c . "${TEST_ROOT}/digests.json")" == "{\"bicep\":\"${SOURCE_DIGEST}\",\"dynamic-rp\":\"${SOURCE_DIGEST}\",\"ucpd\":\"${SOURCE_DIGEST}\"}" ]] ||
+    local entry="{\"digest\":\"${SOURCE_DIGEST}\",\"commit\":\"${SOURCE_COMMIT}\"}"
+    [[ "$(jq -c . "${TEST_ROOT}/digests.json")" == "{\"bicep\":${entry},\"dynamic-rp\":${entry},\"ucpd\":${entry}}" ]] ||
         fail_test "unexpected digests: $(cat "${TEST_ROOT}/digests.json")"
     [[ "$(grep -c "gh release download v0.62.0 --repo radius-project/radius --pattern production-image-digests.json" "${CALLS}")" == "1" ]] ||
         fail_test "each lock asset must be downloaded once"
@@ -525,6 +529,37 @@ test_workflow_publishes_only_from_main() {
         fail_test "only the publish and attest jobs may push or sign"
 }
 
+# Go mode rebuilds from the commit the release recorded, never from the tag,
+# which a writer can move while the image digest stays the same.
+test_go_patching_requires_the_recorded_commit() {
+    setup
+    local commit
+    local output
+    for commit in "" "v0.62.0" "${SOURCE_COMMIT:0:12}" "${SOURCE_COMMIT}0" "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"; do
+        rm -rf "${TEST_ROOT}/work"
+        if output="$(bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" --source-digest "${SOURCE_DIGEST}" \
+            --source-commit "${commit}" --work-dir "${TEST_ROOT}/work" --go-patching true 2>&1)"; then
+            fail_test "Go patching must refuse source commit '${commit}'"
+        fi
+        grep -q "Go patching needs --source-commit" <<< "${output}" ||
+            fail_test "a bad source commit must be named: ${output}"
+    done
+    [[ ! -s "${CALLS}" ]] || fail_test "no tool may run without a source commit"
+
+    rm -rf "${TEST_ROOT}/work"
+    run_patch > /dev/null || fail_test "OS-only patching must not need a source commit"
+
+    # A lock without a usable commit records an empty one.
+    setup
+    jq '.[0].sourceSha = "v0.62.0"' "${RELEASE_ASSETS}/production-image-digests.json" > "${TEST_ROOT}/l"
+    mv "${TEST_ROOT}/l" "${RELEASE_ASSETS}/production-image-digests.json"
+    bash "${SCRIPT}" images --version 0.62.0 --images dynamic-rp --targets "${TEST_ROOT}/targets.json" \
+        --digests-output "${TEST_ROOT}/digests.json" > /dev/null || fail_test "selection must not need a commit"
+    [[ "$(jq -r '."dynamic-rp".commit' "${TEST_ROOT}/digests.json")" == "" ]] ||
+        fail_test "a tag in sourceSha must not be used as a commit"
+}
+
 test_images_requires_a_published_release() {
     setup
     local state
@@ -658,7 +693,7 @@ test_patch_pushes_scanned_image_and_records_subject() {
 
     grep -q "copa COPA_EXPERIMENTAL=1 patch --image ghcr.io/radius-project/dynamic-rp:0.62.0@${SOURCE_DIGEST}" "${CALLS}" ||
         fail_test "copa must patch the release index by digest"
-    grep -q -- "--pkg-types os,library --library-patch-level minor --toolchain-patch-level patch --go-vcs-url https://github.com/radius-project/radius@v0.62.0" "${CALLS}" ||
+    grep -q -- "--pkg-types os,library --library-patch-level minor --toolchain-patch-level patch --go-vcs-url https://github.com/radius-project/radius@${SOURCE_COMMIT}$" "${CALLS}" ||
         fail_test "Go patching flags missing"
     grep -q -- "--addr buildx://radius-builder" "${CALLS}" || fail_test "builder not passed"
     [[ "$(grep -c -- "--image-src remote --platform .* --scanners vuln" "${CALLS}")" == "3" ]] ||
