@@ -488,9 +488,10 @@ write_copa_reports() {
     mkdir -p "${copa_reports}"
     while IFS= read -r platform; do
         file="$(platform_file "${platform}")"
-        jq --arg go "${GO_PATCHING}" '.Results |= map(select(.Class == "os-pkgs"
+        # Trivy leaves Results out when it has nothing to report.
+        jq --arg go "${GO_PATCHING}" '.Results = [.Results[]? | select(.Class == "os-pkgs"
             or ($go == "true" and .Class == "lang-pkgs"
-                and (.Type == "gobinary" or .Type == "gomod"))))' \
+                and (.Type == "gobinary" or .Type == "gomod")))]' \
             "${reports}/${file}" > "${copa_reports}/${file}" ||
             fail "could not prepare the copa report for ${IMAGE} ${platform}"
     done <<< "${platforms}"

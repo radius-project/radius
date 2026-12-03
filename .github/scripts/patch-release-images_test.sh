@@ -66,7 +66,7 @@ setup() {
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -158,6 +158,12 @@ else
   [[ "${platform}" != "${TRIVY_ERROR_PLATFORM:-}" ]] || { echo "FATAL db download failed" >&2; exit 1; }
   kinds=" ${TRIVY_FINDINGS-go other secret} "
   [[ "${platform}" != "${TRIVY_FAIL_PLATFORM:-}" ]] || kinds+=" os "
+fi
+# TRIVY_NO_RESULTS=<platform> writes a source report without Results, as
+# Trivy does when it has nothing to report.
+if [[ -z "${input}" && "${platform}" == "${TRIVY_NO_RESULTS:-}" ]]; then
+  jq -n '{SchemaVersion: 2, ArtifactName: "remote"}' > "${output}"
+  exit 0
 fi
 # TRIVY_BAD_REPORT=<source|gate>:<platform>:<empty|braces> exits 0 without a
 # usable report for that scan.
@@ -820,6 +826,13 @@ test_copa_receives_only_patched_languages() {
         fail_test "Go-mode copa must see only OS and Go results: $(cat "${CALLS}.copa-types")"
     grep -q "System.Text.Json | 1.0.0 | 1.0.1 | CVE-0000-0020" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "the .NET finding must still be listed as not patched"
+
+    # A platform whose source report has no Results still reaches copa.
+    setup
+    export TRIVY_NO_RESULTS="linux/arm64"
+    TRIVY_FINDINGS="" run_patch --go-patching true > /dev/null || fail_test "a report without Results must not fail the run"
+    [[ "$(jq -c '.Results' "${TEST_ROOT}/work/copa-reports/linux-arm64.json")" == "[]" ]] ||
+        fail_test "a report without Results must reach copa with no results"
 }
 
 test_scan_error_is_not_reported_as_a_finding() {
