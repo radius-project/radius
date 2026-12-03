@@ -743,7 +743,8 @@ jobs:
     name: Reconcile sibling repositories
     needs: [validate, reconcile-source, publish-deployment-engine]
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    # Allow for sibling pin reconciliation, publisher discovery/completion and evidence verification.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:
