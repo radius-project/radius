@@ -115,7 +115,6 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		return finishedResult(rec), nil
 	}
 	if !sameRequest(rec.Properties.RequestToken, request.OperationID) {
-		releaseDequeued(ctx, store, id)
 		return superseded(id), nil
 	}
 
@@ -318,13 +317,9 @@ func finishedResult(rec *datamodel.AWSResource) ctrl.Result {
 }
 
 // superseded returns the result of an operation that a newer operation on the record replaced, so this one is no
-// longer tracked.
+// longer tracked. The record no longer shows the operation, so the worker leaves its state alone (see OwnsResource).
 func superseded(id resources.ID) ctrl.Result {
-	result := ctrl.NewCanceledResult(fmt.Sprintf("A newer operation on the AWS resource %q replaced this one.", id.Name()))
-	// The record shows the newer operation. Setting its state to Canceled would let another request start while the
-	// newer operation runs.
-	result.KeepResourceState = true
-	return result
+	return ctrl.NewCanceledResult(fmt.Sprintf("A newer operation on the AWS resource %q replaced this one.", id.Name()))
 }
 
 // update reads the record, applies change, and saves it. When change returns true, it removes the record instead. It
@@ -363,22 +358,6 @@ func updateFound(ctx context.Context, store *records.Store, id resources.ID, ope
 		return rec, err
 	}
 	return nil, errors.New("the record kept changing")
-}
-
-// releaseDequeued sets a record that has no operation in progress back to Canceled when the async worker marked it
-// Updating as it picked up an operation a newer request replaced, such as one that waited to send its first call.
-// Otherwise the record would look busy, and every request would get 409 until it went stale. A record a request
-// changed meanwhile is left alone.
-func releaseDequeued(ctx context.Context, store *records.Store, id resources.ID) {
-	rec, etag, err := store.Get(ctx, id)
-	if err != nil || rec == nil || rec.ProvisioningState() != v1.ProvisioningStateUpdating ||
-		rec.Properties.PendingOperation != "" || rec.Properties.RequestToken != "" {
-		return
-	}
-	rec.SetProvisioningState(v1.ProvisioningStateCanceled)
-	if _, err := store.Save(ctx, rec, etag); err != nil && !errors.Is(err, &database.ErrConcurrency{}) {
-		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to save the record of a replaced AWS operation", "alias", id.Name())
-	}
 }
 
 // heartbeat saves the record every interval until the returned function is called.

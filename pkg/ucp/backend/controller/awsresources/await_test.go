@@ -353,6 +353,17 @@ func Test_Worker_ReplacedOperation(t *testing.T) {
 			setup: func(f *fixture) { f.accept(records.OperationUpdate) },
 			state: v1.ProvisioningStateCanceled,
 		},
+		// A request replaced the operation and failed with an unknown outcome, so the record has a pending operation
+		// and no request token (#13964). The worker must not mark the record Updating when it picks up the old one.
+		"replaced by a request that left no request token": {
+			setup: func(f *fixture) {
+				f.saveWith(func(rec *datamodel.AWSResource) {
+					rec.Properties.RequestToken = ""
+					rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+				})
+			},
+			state: v1.ProvisioningStateCanceled,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
