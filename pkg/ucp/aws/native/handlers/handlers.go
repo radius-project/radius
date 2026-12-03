@@ -157,6 +157,8 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
 		opensearch.NewVpcEndpointAccess(opensearchAPI),
 		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
+		opensearch.NewPackage(opensearchAPI, stsAPI),
+		opensearch.NewPackageAssociation(opensearchAPI),
 	}
 }
 
