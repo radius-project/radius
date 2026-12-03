@@ -127,6 +127,18 @@ The production rotation entrypoint performs read-only A9 target preparation and 
 
 Fresh enabled CLI bootstrap uses Kubernetes/cert-manager public state to stage roots and permanent public trust before applying the full chart; it does not require workload observer credentials. Legacy rotation/bootstrap implementations are removed, and any legacy journal or namespace creation marker requires recovery with the matching pre-token release. The shared [operation guard](../../pkg/cli/helm/certificate_rotation_operation.go) protects supported writes with ownership, cancellation and conditional-write checks. A11 provider journals remain fail-closed without their full validator. Automatic issuer transitions and expired-anchor recovery remain unsupported. See [the chart's lifecycle limits](../../deploy/Chart/README.md#internal-service-certificate-modes); no local fixture establishes live issuance, compatible-image, HA, compromise-recovery or full incident-response acceptance.
 
+### Execution records and operations
+
+An execution record lets UCP delegate one approved piece of work to other Radius components without giving them standing authority. It pins the approval: the submitter, the initiating subject, the approved actions and targets, the application, the environment and the template digest. An operation is one step of a record, assigned to one component.
+
+Any component can read records through [`pkg/authz/execution`](../../pkg/authz/execution), but only UCP writes them, through [`pkg/ucp/internal/execution`](../../pkg/ucp/internal/execution). Changes to stored fields follow the [reader-before-writer release rule](../contributing/contributing-releases/README.md#prerequisites).
+
+Records expire and cannot be extended, and closing, revoking or expiring a record is terminal. UCP periodically deletes ended records and their operations. Record IDs are not credentials and do not replace backend write isolation between components.
+
+If operation creation commits but approval revalidation fails, `OperationCommittedError` carries the operation ID and ETag for recovery. The caller must reread and revalidate that operation instead of creating another; the error grants no permission to execute. Final results must be valid UTF-8 JSON to preserve their bytes on duplicate reads.
+
+Cleanup reports malformed rows by storage key and continues with unrelated rows and records; listing, storage and cancellation failures stop the pass. PostgreSQL pagination uses `(created_at, id)` to retain tied rows. The Kubernetes query still loads the full matching set, so its requested page size does not bound memory.
+
 ### User Authorization Policy Lifecycle
 
 `userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.
