@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -132,18 +133,32 @@ func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.Rec
 	return s.save(ctx, key, r, database.WithETag(etag))
 }
 
-// CreateOperation stores UCP-assigned work. etag identifies the owning record,
+// CreateOperation stores UCP-assigned work bound with model.BindInput from the
+// routed request; send only op.Envelope() with the work. etag identifies the owning record,
 // while the returned ETag belongs to the new operation. Post-create validation
 // can fail after persistence; cleanup removes such non-authoritative leftovers.
 func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, string, error) {
 	if etag == "" {
 		return nil, "", invalid("execution mutation requires an ETag")
 	}
-	if !nonempty(approval.ResourceID, approval.Action, approval.AssignedComponent, approval.InputHash) {
-		return nil, "", invalid("operation approval fields are required")
+	// Legacy opaque hashes and noncanonical bindings fail closed: receivers
+	// can only re-derive the current canonical input hash.
+	if err := approval.Validate(); err != nil {
+		return nil, "", invalid(err.Error())
 	}
-	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+	record, current, err := s.GetRecord(ctx, recordID)
+	if err != nil {
 		return nil, "", err
+	}
+	if !record.Active(s.now()) {
+		return nil, "", ErrNotActive
+	}
+	if err := matchETag(etag, current); err != nil {
+		return nil, "", err
+	}
+	if !model.ContainsPair(record.Approval.Bounds, approval.Action, approval.ResourceID) ||
+		!model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
+		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
 	op := &model.Operation{ID: uuid.NewString(), RecordID: recordID, Approval: approval, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
 	key, err := model.OperationKey(op.ID)
@@ -254,6 +269,16 @@ func validateApproval(a model.Approval) error {
 	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
 		return invalid("execution approval fields are required")
+	}
+	for _, bound := range a.Bounds {
+		if !slices.Contains(a.Actions, bound.Action) || !slices.Contains(a.Targets, bound.Target) {
+			return invalid("execution bounds must match approved actions and targets")
+		}
+	}
+	for _, route := range a.Routes {
+		if !slices.Contains(a.Bounds, route) {
+			return invalid("execution routes must be approved bounds")
+		}
 	}
 	if a.ParentRecordID != "" {
 		if _, err := model.RecordKey(a.ParentRecordID); err != nil {

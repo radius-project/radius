@@ -1,0 +1,597 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package execution
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	ucpComponent   = "ucp.radius-system.svc"
+	rpComponent    = "applications-rp.radius-system.svc"
+	otherComponent = "dynamic-rp.radius-system.svc"
+	writeAction    = "Applications.Core/containers/write"
+	recordA        = "00000000-0000-0000-0000-00000000000a"
+	recordB        = "00000000-0000-0000-0000-00000000000b"
+	operation1     = "00000000-0000-0000-0000-000000000001"
+	operation2     = "00000000-0000-0000-0000-000000000002"
+	operation3     = "00000000-0000-0000-0000-000000000003"
+	operation4     = "00000000-0000-0000-0000-000000000004"
+	approvedBody   = `{"properties":{"image":"nginx"}}`
+	approvedRecipe = "ghcr.io/radius-project/recipes/redis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
+
+type identity struct {
+	name     string
+	verified bool
+}
+
+func (i identity) VerifiedComponent(context.Context) (string, bool) { return i.name, i.verified }
+
+type failingReader struct{ err error }
+
+func (f failingReader) GetRecord(context.Context, string) (*Record, string, error) {
+	return nil, "", f.err
+}
+
+func (f failingReader) GetOperation(context.Context, string, string) (*OperationRead, error) {
+	return nil, f.err
+}
+
+type verifyFunc func(context.Context, Envelope, RoutedWork) (*OperationRead, error)
+
+type fixture struct {
+	db  database.Client
+	now time.Time
+}
+
+func newFixture(t *testing.T) *fixture {
+	f := &fixture{db: inmemory.NewClient(), now: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)}
+	for _, id := range []string{recordA, recordB} {
+		f.saveRecord(t, Record{ID: id, Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour),
+			Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
+	}
+	f.saveOperation(t, recordA, operation1, approvedBody, OperationQueued)
+	f.saveOperation(t, recordA, operation2, `{"properties":{"image":"other"}}`, OperationQueued)
+	f.saveOperation(t, recordB, operation3, approvedBody, OperationQueued)
+	f.saveInput(t, recordA, operation4, recipeWork(&RecipeReference{Reference: approvedRecipe}).Input, OperationQueued)
+	return f
+}
+
+func (f *fixture) saveRecord(t *testing.T, r Record) {
+	key, err := RecordKey(r.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: r}))
+}
+
+func (f *fixture) saveOperation(t *testing.T, recordID, id, body string, status OperationStatus) {
+	f.saveInput(t, recordID, id, testInput(body), status)
+}
+
+func (f *fixture) saveInput(t *testing.T, recordID, id string, in Input, status OperationStatus) {
+	approval, err := BindInput(testPath, writeAction, rpComponent, in)
+	require.NoError(t, err)
+	f.save(t, Operation{ID: id, RecordID: recordID, Approval: approval, CreatedAt: f.now, Status: status})
+}
+
+func (f *fixture) save(t *testing.T, op Operation) {
+	key, err := OperationKey(op.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: op}))
+}
+
+func (f *fixture) clock() time.Time { return f.now }
+
+func (f *fixture) fromUCP(t *testing.T, caller identity, self string) verifyFunc {
+	v, err := NewUCPRequestVerifier(NewReader(f.db), caller, f.clock, ucpComponent, self)
+	require.NoError(t, err)
+	return v.VerifyFromUCP
+}
+
+func (f *fixture) queued(t *testing.T, self string) verifyFunc {
+	v, err := NewQueuedWorkVerifier(NewReader(f.db), f.clock, self)
+	require.NoError(t, err)
+	return v.VerifyQueued
+}
+
+func (f *fixture) assigned(t *testing.T, caller identity) verifyFunc {
+	v, err := NewAssignedCallerVerifier(NewReader(f.db), caller, f.clock)
+	require.NoError(t, err)
+	return v.VerifyAssignedCaller
+}
+
+// modes builds each receiver mode with the identity and self name that make
+// the stored operations (assigned to rpComponent) acceptable.
+func (f *fixture) modes(t *testing.T) map[string]verifyFunc {
+	return map[string]verifyFunc{
+		"from UCP":        f.fromUCP(t, identity{ucpComponent, true}, rpComponent),
+		"queued":          f.queued(t, rpComponent),
+		"assigned caller": f.assigned(t, identity{rpComponent, true}),
+	}
+}
+
+func work(body string) RoutedWork {
+	return RoutedWork{ResourceID: testPath, Action: writeAction, Input: testInput(body)}
+}
+
+func recipeWork(recipe *RecipeReference) RoutedWork {
+	w := work(approvedBody)
+	w.Input.Recipe = recipe
+	return w
+}
+
+func requireDenied(t *testing.T, err error, code string) {
+	t.Helper()
+	denied, ok := errors.AsType[*authz.DeniedError](err)
+	require.True(t, ok, "expected denial, got %v", err)
+	require.Equal(t, code, denied.Code)
+}
+
+func (f *fixture) operation(t *testing.T, recordID, id string) Operation {
+	read, err := NewReader(f.db).GetOperation(t.Context(), recordID, id)
+	require.NoError(t, err)
+	return *read.Operation
+}
+
+func TestVerifierConstructorsRequireExplicitConfiguration(t *testing.T) {
+	t.Parallel()
+	now := time.Now
+	reader := NewReader(inmemory.NewClient())
+	caller := identity{ucpComponent, true}
+
+	_, err := NewUCPRequestVerifier(reader, caller, now, ucpComponent, rpComponent)
+	require.NoError(t, err)
+	for name, args := range map[string]struct {
+		reader    Reader
+		identity  ComponentIdentity
+		now       func() time.Time
+		ucp, self string
+	}{
+		"nil reader":         {nil, caller, now, ucpComponent, rpComponent},
+		"nil identity":       {reader, nil, now, ucpComponent, rpComponent},
+		"nil clock":          {reader, caller, nil, ucpComponent, rpComponent},
+		"missing UCP":        {reader, caller, now, "", rpComponent},
+		"noncanonical UCP":   {reader, caller, now, "ucp", rpComponent},
+		"missing self":       {reader, caller, now, ucpComponent, ""},
+		"noncanonical self":  {reader, caller, now, ucpComponent, "applications-rp"},
+		"self is UCP itself": {reader, caller, now, ucpComponent, ucpComponent},
+	} {
+		_, err := NewUCPRequestVerifier(args.reader, args.identity, args.now, args.ucp, args.self)
+		require.Error(t, err, name)
+	}
+
+	_, err = NewQueuedWorkVerifier(reader, now, rpComponent)
+	require.NoError(t, err)
+	for name, args := range map[string]struct {
+		reader Reader
+		now    func() time.Time
+		self   string
+	}{
+		"nil reader":        {nil, now, rpComponent},
+		"nil clock":         {reader, nil, rpComponent},
+		"missing self":      {reader, now, ""},
+		"noncanonical self": {reader, now, "applications-rp"},
+	} {
+		_, err := NewQueuedWorkVerifier(args.reader, args.now, args.self)
+		require.Error(t, err, name)
+	}
+
+	_, err = NewAssignedCallerVerifier(reader, caller, now)
+	require.NoError(t, err)
+	for name, args := range map[string]struct {
+		reader   Reader
+		identity ComponentIdentity
+		now      func() time.Time
+	}{
+		"nil reader":   {nil, caller, now},
+		"nil identity": {reader, nil, now},
+		"nil clock":    {reader, caller, nil},
+	} {
+		_, err := NewAssignedCallerVerifier(args.reader, args.identity, args.now)
+		require.Error(t, err, name)
+	}
+}
+
+func TestVerifyAcceptsApprovedInputAndRetries(t *testing.T) {
+	t.Parallel()
+	for mode := range newFixture(t).modes(t) {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			verify := f.modes(t)[mode]
+			envelope := Envelope{RecordID: recordA, OperationID: operation1}
+
+			read, err := verify(t.Context(), envelope, work(approvedBody))
+			require.NoError(t, err)
+			require.Equal(t, operation1, read.Operation.ID)
+
+			// A retry presents the same envelope and identical approved input,
+			// including an equivalent encoding with reordered keys and whitespace.
+			_, err = verify(t.Context(), envelope, work(` { "properties" : { "image" : "nginx" } } `))
+			require.NoError(t, err)
+
+			// Lowercased actions match; the hash still binds exact path bytes.
+			w := work(approvedBody)
+			w.Action = "applications.core/containers/WRITE"
+			_, err = verify(t.Context(), envelope, w)
+			require.NoError(t, err)
+
+			running := f.operation(t, recordA, operation1)
+			running.Status = OperationRunning
+			f.save(t, running)
+			_, err = verify(t.Context(), envelope, work(approvedBody))
+			require.NoError(t, err, "a running operation's retry is accepted; claims are a separate layer")
+
+			require.Equal(t, envelope, running.Envelope())
+		})
+	}
+
+}
+
+func TestVerifyRejectsChangedWritePreconditions(t *testing.T) {
+	t.Parallel()
+	input := func(etag string) Input {
+		req := httptest.NewRequest(http.MethodPut, testPath+"?api-version=2023-10-01-preview", strings.NewReader(approvedBody))
+		if etag != "" {
+			req.Header.Set("If-Match", etag)
+		}
+		in, err := InputFromRequest(req, "", 1024)
+		require.NoError(t, err)
+		return in
+	}
+	f := newFixture(t)
+	f.saveInput(t, recordA, operation1, input(`"e1"`), OperationQueued)
+	verify := f.fromUCP(t, identity{ucpComponent, true}, rpComponent)
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	for _, etag := range []string{`"e1"`, "", `"e2"`} {
+		w := work(approvedBody)
+		w.Input = input(etag)
+		_, err := verify(t.Context(), envelope, w)
+		if etag == `"e1"` {
+			require.NoError(t, err)
+		} else {
+			requireDenied(t, err, v1.CodeOperationInputMismatch)
+		}
+	}
+}
+
+func TestVerifyResourceIDUsesCanonicalCase(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	resourceID := testPath + "-sk"
+	f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
+		Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: resourceID}}, Routes: []ActionTarget{{Action: writeAction, Target: resourceID}}}})
+	in := testInput(approvedBody)
+	in.Path = resourceID
+	approval, err := BindInput(resourceID, writeAction, rpComponent, in)
+	require.NoError(t, err)
+	f.save(t, Operation{ID: operation1, RecordID: recordA, Approval: approval, CreatedAt: f.now, Status: OperationQueued})
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	for mode, verify := range f.modes(t) {
+		for name, resource := range map[string]string{
+			"exact":      resourceID,
+			"ASCII case": strings.ToUpper(resourceID),
+			"long s":     testPath + "-\u017fk",
+			"Kelvin":     testPath + "-s\u212a",
+		} {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				w := RoutedWork{ResourceID: resource, Action: writeAction, Input: in}
+				read, err := verify(t.Context(), envelope, w)
+				if name != "long s" {
+					require.NoError(t, err)
+					require.Equal(t, operation1, read.Operation.ID)
+				} else {
+					require.Nil(t, read)
+					requireDenied(t, err, v1.CodeGrantScopeExceeded)
+				}
+			})
+		}
+	}
+}
+
+func TestVerifyRequiresRecordPair(t *testing.T) {
+	for mode := range newFixture(t).modes(t) {
+		for _, pairs := range [][]ActionTarget{
+			nil,
+			{{Action: writeAction, Target: testPath + "2"}},
+			{{Action: "Applications.Core/containers/delete", Target: testPath}},
+		} {
+			f := newFixture(t)
+			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
+				Approval: Approval{Bounds: pairs, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
+			read, err := f.modes(t)[mode](t.Context(), Envelope{RecordID: recordA, OperationID: operation1}, work(approvedBody))
+			require.Nil(t, read)
+			requireDenied(t, err, v1.CodeGrantScopeExceeded)
+		}
+	}
+}
+
+func TestVerifyRequiresExecutableRoute(t *testing.T) {
+	for _, routes := range [][]ActionTarget{
+		nil,
+		{{Action: writeAction, Target: testPath + "2"}},
+		{{Action: "Applications.Core/containers/delete", Target: testPath}},
+		{{Action: writeAction, Target: testPath}},
+	} {
+		f := newFixture(t)
+		f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
+			Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: routes}})
+		for mode, verify := range f.modes(t) {
+			t.Run(mode+"/"+fmt.Sprint(routes), func(t *testing.T) {
+				read, err := verify(t.Context(), Envelope{RecordID: recordA, OperationID: operation1}, work(approvedBody))
+				if len(routes) == 1 && routes[0].Action == writeAction && routes[0].Target == testPath {
+					require.NoError(t, err)
+					require.NotNil(t, read)
+				} else {
+					require.Nil(t, read)
+					requireDenied(t, err, v1.CodeGrantScopeExceeded)
+				}
+			})
+		}
+	}
+}
+
+func TestVerifyRejectsAlteredAndReplayedWork(t *testing.T) {
+	t.Parallel()
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	cases := map[string]struct {
+		envelope Envelope
+		mutate   func(*RoutedWork)
+		code     string
+	}{
+		"tampered body": {envelope, func(w *RoutedWork) {
+			w.Input.Body = []byte(`{"properties":{"image":"evil"}}`)
+		}, v1.CodeOperationInputMismatch},
+		"duplicate keys in received body": {envelope, func(w *RoutedWork) {
+			w.Input.Body = []byte(`{"properties":{"image":"nginx","image":"evil"}}`)
+		}, v1.CodeOperationInputMismatch},
+		"tampered api version": {envelope, func(w *RoutedWork) {
+			w.Input.APIVersion = "2025-08-01-preview"
+		}, v1.CodeOperationInputMismatch},
+		"tampered method": {envelope, func(w *RoutedWork) {
+			w.Input.Method = "PATCH"
+		}, v1.CodeOperationInputMismatch},
+		"added recipe reference": {envelope, func(w *RoutedWork) {
+			w.Input.Recipe = &RecipeReference{Reference: approvedRecipe}
+		}, v1.CodeOperationInputMismatch},
+		"different resource": {envelope, func(w *RoutedWork) {
+			w.ResourceID = testPath + "2"
+		}, v1.CodeGrantScopeExceeded},
+		"different action": {envelope, func(w *RoutedWork) {
+			w.Action = "Applications.Core/containers/delete"
+		}, v1.CodeGrantScopeExceeded},
+		"Unicode action alias": {envelope, func(w *RoutedWork) {
+			w.Action = "Applications.Core/container\u017f/write"
+		}, v1.CodeGrantScopeExceeded},
+		"replayed onto another operation": {Envelope{RecordID: recordA, OperationID: operation2}, nil, v1.CodeOperationInputMismatch},
+		"operation under another record":  {Envelope{RecordID: recordB, OperationID: operation1}, nil, v1.CodeOperationNotAssigned},
+		"unknown operation":               {Envelope{RecordID: recordA, OperationID: "00000000-0000-0000-0000-0000000000ff"}, nil, v1.CodeOperationNotAssigned},
+		"malformed envelope":              {Envelope{RecordID: recordA, OperationID: "../" + operation1}, nil, v1.CodeOperationNotAssigned},
+	}
+	f := newFixture(t)
+	for mode, verify := range f.modes(t) {
+		for name, tc := range cases {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				w := work(approvedBody)
+				if tc.mutate != nil {
+					tc.mutate(&w)
+				}
+				_, err := verify(t.Context(), tc.envelope, w)
+				requireDenied(t, err, tc.code)
+			})
+		}
+	}
+}
+
+func TestVerifyFromUCPRequiresUCPCallerAndSelfAssignment(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+
+	for name, caller := range map[string]identity{
+		"missing context":    {"", false},
+		"unverified UCP":     {ucpComponent, false},
+		"noncanonical name":  {"ucp", true},
+		"asserted but empty": {"", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.fromUCP(t, caller, rpComponent)(t.Context(), envelope, work(approvedBody))
+			requireDenied(t, err, v1.CodeInvalidAuthenticationInfo)
+		})
+	}
+	for name, caller := range map[string]string{
+		"assigned component calls directly": rpComponent,
+		"another component":                 otherComponent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.fromUCP(t, identity{caller, true}, rpComponent)(t.Context(), envelope, work(approvedBody))
+			requireDenied(t, err, v1.CodeAuthorizationFailed)
+		})
+	}
+	t.Run("misdirected to another provider", func(t *testing.T) {
+		_, err := f.fromUCP(t, identity{ucpComponent, true}, otherComponent)(t.Context(), envelope, work(approvedBody))
+		requireDenied(t, err, v1.CodeOperationNotAssigned)
+	})
+}
+
+func TestVerifyQueuedBindsSelfAndRecipeWithoutCaller(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	envelope := Envelope{RecordID: recordA, OperationID: operation4}
+	verify := f.queued(t, rpComponent)
+
+	// Queued work has no caller; the context carries no identity at all.
+	read, err := verify(t.Context(), envelope, recipeWork(&RecipeReference{Reference: approvedRecipe}))
+	require.NoError(t, err)
+	require.Equal(t, operation4, read.Operation.ID)
+
+	for name, recipe := range map[string]*RecipeReference{
+		"absent recipe":    nil,
+		"empty recipe":     {},
+		"different recipe": {Reference: "ghcr.io/radius-project/recipes/redis:1.1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := verify(t.Context(), envelope, recipeWork(recipe))
+			requireDenied(t, err, v1.CodeOperationInputMismatch)
+		})
+	}
+	t.Run("assigned to another component", func(t *testing.T) {
+		_, err := f.queued(t, otherComponent)(t.Context(), envelope, recipeWork(&RecipeReference{Reference: approvedRecipe}))
+		requireDenied(t, err, v1.CodeOperationNotAssigned)
+	})
+}
+
+func TestVerifyBindsResolvedParametersAndHeaders(t *testing.T) {
+	for mode := range newFixture(t).modes(t) {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			w := recipeWork(&RecipeReference{Reference: approvedRecipe})
+			w.Input.RecipeParameters = []byte(`{"name":"approved","count":1}`)
+			w.Input.ContentType = "application/json"
+			w.Input.SystemData = `{"lastModifiedBy":"alice"}`
+			f.saveInput(t, recordA, operation4, w.Input, OperationQueued)
+			verify := f.modes(t)[mode]
+			envelope := Envelope{RecordID: recordA, OperationID: operation4}
+			_, err := verify(t.Context(), envelope, w)
+			require.NoError(t, err)
+			w.Input.RecipeParameters = []byte(`{"count":1,"name":"approved"}`)
+			_, err = verify(t.Context(), envelope, w)
+			require.NoError(t, err)
+			for _, mutate := range []func(*Input){
+				func(in *Input) { in.RecipeParameters = []byte(`{"name":"changed","count":1}`) },
+				func(in *Input) { in.ContentType = "" },
+				func(in *Input) { in.SystemData = `{"lastModifiedBy":"mallory"}` },
+			} {
+				altered := w
+				mutate(&altered.Input)
+				_, err := verify(t.Context(), envelope, altered)
+				requireDenied(t, err, v1.CodeOperationInputMismatch)
+			}
+		})
+	}
+}
+
+func TestVerifyAssignedCallerRequiresCallerEqualAssignedComponent(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	for name, caller := range map[string]identity{
+		"missing context":        {"", false},
+		"unverified name":        {rpComponent, false},
+		"noncanonical component": {"applications-rp", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.assigned(t, caller)(t.Context(), envelope, work(approvedBody))
+			requireDenied(t, err, v1.CodeInvalidAuthenticationInfo)
+		})
+	}
+	for name, caller := range map[string]string{
+		"misdirected to another component": otherComponent,
+		"UCP is not the assigned caller":   ucpComponent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := f.assigned(t, identity{caller, true})(t.Context(), envelope, work(approvedBody))
+			requireDenied(t, err, v1.CodeOperationNotAssigned)
+		})
+	}
+}
+
+func TestVerifyFailsClosedOnStoredState(t *testing.T) {
+	t.Parallel()
+	envelope := Envelope{RecordID: recordA, OperationID: operation1}
+	ended := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
+	cases := map[string]struct {
+		mutate func(*testing.T, *fixture)
+		code   string
+	}{
+		"legacy empty hash": {func(t *testing.T, f *fixture) {
+			op := f.operation(t, recordA, operation1)
+			op.Approval.InputHash = ""
+			f.save(t, op)
+		}, v1.CodeOperationInputMismatch},
+		"legacy opaque hash": {func(t *testing.T, f *fixture) {
+			op := f.operation(t, recordA, operation1)
+			op.Approval.InputHash = "canonical-input-contract-pending"
+			f.save(t, op)
+		}, v1.CodeOperationInputMismatch},
+		"revoked record": {func(t *testing.T, f *fixture) {
+			f.saveRecord(t, Record{ID: recordA, Status: RecordRevoked, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour), EndedAt: &ended})
+		}, v1.CodeExecutionRecordNotActive},
+		"closed record": {func(t *testing.T, f *fixture) {
+			f.saveRecord(t, Record{ID: recordA, Status: RecordClosed, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour), EndedAt: &ended})
+		}, v1.CodeExecutionRecordNotActive},
+		"expired but not materialized": {func(t *testing.T, f *fixture) {
+			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, CreatedAt: f.now.Add(-time.Hour), ExpiresAt: f.now})
+		}, v1.CodeExecutionRecordNotActive},
+		"parent-bearing record": {func(t *testing.T, f *fixture) {
+			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour),
+				Approval: Approval{ParentRecordID: recordB}})
+		}, v1.CodeGrantScopeExceeded},
+		"final operation": {func(t *testing.T, f *fixture) {
+			f.saveOperation(t, recordA, operation1, approvedBody, OperationSucceeded)
+		}, v1.CodeOperationNotAssigned},
+		"cancelled operation": {func(t *testing.T, f *fixture) {
+			f.saveOperation(t, recordA, operation1, approvedBody, OperationCancelled)
+		}, v1.CodeOperationNotAssigned},
+		"missing record": {func(t *testing.T, f *fixture) {
+			key, err := RecordKey(recordA)
+			require.NoError(t, err)
+			require.NoError(t, f.db.Delete(t.Context(), key))
+		}, v1.CodeExecutionRecordNotActive},
+	}
+	for mode := range newFixture(t).modes(t) {
+		for name, tc := range cases {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				f := newFixture(t)
+				tc.mutate(t, f)
+				_, err := f.modes(t)[mode](t.Context(), envelope, work(approvedBody))
+				requireDenied(t, err, tc.code)
+			})
+		}
+	}
+}
+
+func TestVerifyStoreUnavailable(t *testing.T) {
+	t.Parallel()
+	reader := failingReader{errors.New("backend down")}
+	fromUCP, err := NewUCPRequestVerifier(reader, identity{ucpComponent, true}, time.Now, ucpComponent, rpComponent)
+	require.NoError(t, err)
+	queued, err := NewQueuedWorkVerifier(reader, time.Now, rpComponent)
+	require.NoError(t, err)
+	assigned, err := NewAssignedCallerVerifier(reader, identity{rpComponent, true}, time.Now)
+	require.NoError(t, err)
+	for mode, verify := range map[string]verifyFunc{
+		"from UCP": fromUCP.VerifyFromUCP, "queued": queued.VerifyQueued, "assigned caller": assigned.VerifyAssignedCaller,
+	} {
+		_, err := verify(t.Context(), Envelope{RecordID: recordA, OperationID: operation1}, work(approvedBody))
+		requireDenied(t, err, v1.CodeAuthorizationUnavailable)
+		require.ErrorContains(t, err, "backend down", mode)
+	}
+}

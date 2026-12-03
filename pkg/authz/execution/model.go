@@ -20,8 +20,15 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
+
+// SameID compares case-insensitive identifiers using strings.ToLower, matching
+// UCP and policy canonical keys rather than Unicode simple case folding.
+func SameID(a, b string) bool {
+	return strings.ToLower(a) == strings.ToLower(b) //nolint:staticcheck // SA6005: EqualFold folds more than the canonical ToLower keys.
+}
 
 // RecordStatus is an approval's lifecycle state.
 type RecordStatus string
@@ -57,16 +64,37 @@ type RecipeReference struct {
 // The identity layer maps verified audience-bound ServiceAccount tokens to those
 // names; neither tokens nor client certificates are persisted approval authority.
 type Approval struct {
-	Subject        string           `json:"subject"`
-	Submitter      string           `json:"submitter"`
-	Application    string           `json:"application"`
-	Environment    string           `json:"environment"`
-	Actions        []string         `json:"actions"`
-	Targets        []string         `json:"targets"`
+	Subject     string         `json:"subject"`
+	Submitter   string         `json:"submitter"`
+	Application string         `json:"application"`
+	Environment string         `json:"environment"`
+	Actions     []string       `json:"actions"`
+	Targets     []string       `json:"targets"`
+	Bounds      []ActionTarget `json:"bounds,omitempty"`
+	// Routes contains executable Bounds, excluding prerequisite-only checks.
+	Routes         []ActionTarget   `json:"routes,omitempty"`
 	TemplateDigest string           `json:"templateDigest"`
 	Recipe         *RecipeReference `json:"recipe,omitempty"`
 	ParentRecordID string           `json:"parentRecordId,omitempty"`
 	QueueWaitLimit *time.Duration   `json:"queueWaitLimit,omitempty"`
+}
+
+// ContainsPair reports exact action/target membership under canonical ID casing.
+func ContainsPair(pairs []ActionTarget, action, target string) bool {
+	for _, pair := range pairs {
+		if SameID(pair.Action, action) && SameID(pair.Target, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// ActionTarget preserves an approved permission/target pair. Actions and Targets
+// alone must never be interpreted as their Cartesian product. Older records
+// without Bounds are not accepted by UCP's callback authority.
+type ActionTarget struct {
+	Action string `json:"action"`
+	Target string `json:"target"`
 }
 
 // Record holds UCP's approval and its non-renewable hard expiry.
@@ -86,7 +114,7 @@ func (r Record) Active(now time.Time) bool {
 }
 
 // OperationApproval binds immutable work to UCP's selected component.
-// InputHash is opaque until the canonical-input protocol is defined.
+// InputHash is the versioned canonical hash from Input.Hash; see BindInput.
 type OperationApproval struct {
 	ResourceID        string `json:"resourceId"`
 	Action            string `json:"action"`
