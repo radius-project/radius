@@ -17,9 +17,13 @@ limitations under the License.
 package kubernetes
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/radius-project/radius/test/k8sutil"
@@ -47,6 +51,54 @@ func TestEnsureNamespace(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.CoreV1().Namespaces().Get(ctx, "radius-test", meta_v1.GetOptions{})
 	require.NoError(t, err)
+}
+
+// PerformRadiusCleanup runs after Helm removed Radius, so a canceled caller must stop it from deleting more data and
+// must not see success.
+func TestPerformRadiusCleanup_StopsWhenCanceled(t *testing.T) {
+	plan := CleanupPlan{
+		APIServices: []string{"v1alpha3.api.ucp.dev"},
+		CRDs:        []string{"recipes.radapp.io"},
+		Namespaces:  []string{"radius-system"},
+	}
+	for _, tt := range []struct {
+		name          string
+		cancelFirst   bool
+		wantDeletions int
+	}{
+		{name: "canceled before the cleanup", cancelFirst: true, wantDeletions: 0},
+		{name: "canceled during the first deletion", wantDeletions: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var mu sync.Mutex
+			var deletions []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					mu.Lock()
+					deletions = append(deletions, r.URL.Path)
+					mu.Unlock()
+					cancel()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+			}))
+			defer server.Close()
+			k8sutil.WriteKubeconfig(t, k8sutil.IsolateKubeconfig(t), "test-context", map[string]string{"test-context": server.URL})
+			if tt.cancelFirst {
+				cancel()
+			}
+
+			err := (&Impl{}).PerformRadiusCleanup(ctx, "test-context", plan)
+
+			require.ErrorIs(t, err, context.Canceled)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, deletions, tt.wantDeletions)
+		})
+	}
 }
 
 func TestDeleteNamespace(t *testing.T) {

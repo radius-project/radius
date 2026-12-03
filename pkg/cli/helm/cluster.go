@@ -28,15 +28,18 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/Masterminds/semver/v3"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/version"
 )
 
 type CLIClusterOptions struct {
-	Radius  ChartOptions
-	Contour ChartOptions
+	Certificates CertificateOptions
+	Radius       ChartOptions
+	Contour      ChartOptions
 
 	// ResetValues, when true, instructs `UpgradeRadius` to discard the user-supplied
 	// values stored on the previous Helm release and use only the current invocation's
@@ -47,9 +50,12 @@ type CLIClusterOptions struct {
 }
 
 type ClusterOptions struct {
-	Radius      RadiusChartOptions
-	Contour     ContourChartOptions
-	CertManager CertManagerChartOptions
+	Certificates       CertificateOptions
+	RadiusInstalled    bool
+	RadiusReleaseChart *chart.Chart
+	Radius             RadiusChartOptions
+	Contour            ContourChartOptions
+	CertManager        CertManagerChartOptions
 
 	// ResetValues mirrors CLIClusterOptions.ResetValues. See its documentation.
 	ResetValues bool
@@ -114,6 +120,7 @@ func NewDefaultClusterOptions() ClusterOptions {
 // ClusterOptions object with the CLI options overriding the default options if they are provided.
 func PopulateDefaultClusterOptions(cliOptions CLIClusterOptions) ClusterOptions {
 	options := NewDefaultClusterOptions()
+	options.Certificates = cliOptions.Certificates
 
 	// If any of the Radius CLI options are provided, override the default options.
 	if cliOptions.Radius.Reinstall {
@@ -195,6 +202,7 @@ type InstallState struct {
 
 	// RadiusValues are the user-supplied values stored on the Radius release. Will be nil if Radius is not installed.
 	RadiusValues map[string]any
+	RadiusChart  *chart.Chart
 
 	// ContourStatus is the status of the latest revision of the Contour helm chart, such as deployed or failed. Will be
 	// blank if Contour is not installed.
@@ -231,11 +239,17 @@ type RevisionInfo struct {
 
 // Interface provides an abstraction over Helm operations for installing Radius.
 type Interface interface {
+	// CheckRadiusCertificates validates the selected certificates against an upgrade dry run without applying changes.
+	CheckRadiusCertificates(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+
 	// InstallRadius installs Radius on the cluster, based on the specified Kubernetes context.
 	InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
 
-	// UninstallRadius uninstalls Radius from the cluster based on the specified Kubernetes context. Will succeed regardless of whether Radius is installed.
-	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+	// UninstallRadius uninstalls Radius and its dependencies. A missing Radius release is not an error.
+	// certManager is the rad-owned cert-manager release that the user confirmed, as returned by
+	// CertManagerInstalledByRad; the zero value keeps cert-manager. UninstallRadius refuses to remove any other
+	// revision or installation.
+	UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, certManager CertManagerRelease) error
 
 	// UpgradeRadius upgrades the Radius installation on the cluster, based on the specified Kubernetes context.
 	UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
@@ -250,11 +264,20 @@ type Interface interface {
 	// GetLatestRadiusVersion gets the latest available version of the Radius chart from the Helm repository.
 	GetLatestRadiusVersion(ctx context.Context) (string, error)
 
-	// CertManagerInstalledByRad reports whether the cluster has a cert-manager release that rad installed.
-	CertManagerInstalledByRad(kubeContext string) (bool, error)
+	// CertManagerInstalledByRad returns the settled cert-manager release that rad installed, or the zero value when
+	// rad does not own one. It reports an error for an owned pending release.
+	CertManagerInstalledByRad(kubeContext string) (CertManagerRelease, error)
 
-	// UninstallCertManager uninstalls cert-manager only when rad installed it and no other workload uses it.
-	UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error
+	// UninstallCertManager uninstalls cert-manager only when rad installed it, no other workload uses it, and it is
+	// still certManager, as returned by CertManagerInstalledByRad. The zero value removes nothing.
+	UninstallCertManager(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, certManager CertManagerRelease) error
+
+	// RadiusUninstallLeftovers lists the objects that UninstallRadius deletes after Helm uninstalls Radius and that
+	// remain, for example because that cleanup failed. It only reads the cluster.
+	RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error)
+
+	// DeleteRadiusUninstallLeftovers deletes the leftovers that RadiusUninstallLeftovers listed, unless they changed since.
+	DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext string, leftovers []UninstallLeftover) error
 
 	// RollbackRadius rolls back the Radius installation to the previous revision.
 	RollbackRadius(ctx context.Context, kubeContext string) error
@@ -267,6 +290,7 @@ type Interface interface {
 }
 
 type Impl struct {
+	newCertificateClient func(string) (kubernetes.Interface, error)
 	// HelmClient is the Helm client used to interact with the Kubernetes cluster.
 	Helm HelmClient
 
@@ -290,6 +314,12 @@ type Impl struct {
 	contourCharts               map[contourChartSource]*chart.Chart
 	newCertManagerClients       certManagerClientsFunc
 	newCertManagerDynamicClient func(kubeContext string) (dynamic.Interface, error)
+	// newCertManagerStorageClient returns the client that reads the Secrets in which Helm stores the cert-manager
+	// release. Nil uses the cluster that the Kubernetes context selects.
+	newCertManagerStorageClient func(kubeContext string) (kubernetes.Interface, error)
+	// newUCPAPIServerTrustClient returns the client that reads and writes the UCP API server trust Secret. Nil uses
+	// the cluster that the Kubernetes context selects.
+	newUCPAPIServerTrustClient func(kubeContext string) (kubernetes.Interface, error)
 }
 
 var _ Interface = &Impl{}
@@ -332,6 +362,10 @@ func (i *Impl) logInfo(format string, v ...any) {
 // cert-manager, Contour, Radius, and the Radius Contour
 // Gateway in that order.
 func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	// Do note: the namespace passed in to rad install kubernetes
 	// doesn't match the namespace where we deploy radius.
 	// The RPs and other resources are all deployed to the
@@ -345,6 +379,16 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return fmt.Errorf("failed to prepare Radius Helm chart, err: %w", err)
 	}
 
+	installed := clusterOptions.RadiusInstalled || clusterOptions.RadiusReleaseValues != nil
+	// A release appearing after fresh-install preflight has not passed the installed
+	// history checks. Do not let --reinstall upgrade it as a side effect.
+	reinstallRequested := clusterOptions.Radius.Reinstall
+	clusterOptions.Radius.Reinstall = installed && clusterOptions.Radius.Reinstall
+	target, plan, err := i.prepareOrdinaryCertificates(ctx, clusterOptions, radiusHelmChart, radiusHelmConf, radiusValues, kubeContext, installed)
+	if err != nil {
+		return err
+	}
+
 	// Check Contour before installing anything, so that a Contour problem leaves the cluster unchanged.
 	var contour *contourPlan
 	if !clusterOptions.Contour.Disabled {
@@ -354,7 +398,11 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		}
 	}
 
-	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, clusterOptions.RadiusReleaseValues, clusterOptions.Radius.Reinstall); err != nil {
+	render := i.renderRadiusInstall(kubeContext, helmAction, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ChartOptions)
+	if err := i.checkSteadyBYOTarget(ctx, target, clusterOptions, kubeContext, renderOnce(render)); err != nil {
+		return err
+	}
+	if err := i.ensureSelectedCertManager(ctx, target, clusterOptions, kubeContext, radiusHelmChart.Values, clusterOptions.RadiusReleaseValues, radiusValues, clusterOptions.Radius.Reinstall, render); err != nil {
 		return err
 	}
 
@@ -380,14 +428,34 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 	}
 
 	// Install Radius
-	if clusterOptions.Radius.Reinstall {
+
+	reinstall := clusterOptions.Radius.Reinstall
+	if reinstall {
+		if err := plan.recheck(); err != nil {
+			return err
+		}
 		if err := i.Helm.MigrateControllerStrategy(ctx, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true); err != nil {
 			return fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
 		}
 	}
-	err = helmAction.ApplyHelmChart(kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
+	if err := i.stageOrdinaryCertificates(ctx, clusterOptions, kubeContext, radiusHelmConf, target, plan, reinstall, render); err != nil {
+		return err
+	}
+	applied, appliedRelease, err := helmAction.applyHelmChartRelease(ctx, kubeContext, radiusHelmChart, radiusHelmConf, clusterOptions.Radius.ChartOptions, radiusValues)
 	if err != nil {
 		return fmt.Errorf("failed to apply Radius Helm chart, err: %w", err)
+	}
+	if !applied && reinstallRequested {
+		// Without an observed installed release, the checks above validated a fresh install, so the existing release
+		// was left unchanged. Report that instead of claiming the reinstall succeeded.
+		return fmt.Errorf("Radius release %s in namespace %s was not reinstalled because the install was prepared for a cluster without Radius; set ClusterOptions.RadiusInstalled and RadiusReleaseValues from the installed release and retry", clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace)
+	}
+	// When Helm left an installed release unchanged, the authorization mode of radiusValues did not take effect, so
+	// there is no APIService change to wait for or reconcile.
+	if applied {
+		if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, appliedRelease, radiusHelmChart.Values, clusterOptions.RadiusReleaseValues, radiusValues); err != nil {
+			return err
+		}
 	}
 
 	if clusterOptions.Contour.Disabled {
@@ -403,27 +471,77 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 }
 
 // UninstallRadius uninstalls Radius and its dependencies (Contour, and cert-manager if rad installed it) from the cluster using the provided options.
-func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+// confirmed is the cert-manager release that the user confirmed; the zero value keeps cert-manager.
+func (i *Impl) UninstallRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string, confirmed CertManagerRelease) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
+	certManager, err := i.certManagerUninstallCandidate(ctx, clusterOptions.CertManager.ChartOptions, kubeContext)
+	if err != nil {
+		return err
+	}
+	// The release can change while the user confirms the uninstall. Remove only the revision the user confirmed, and
+	// refuse before changing the cluster if it changed.
+	if certManager.Revision > 0 {
+		switch {
+		case confirmed.Revision <= 0:
+			i.logInfo("Keeping cert-manager: it was not in the confirmed uninstall plan; to remove it, %s.%s",
+				retryRadCommand(kubeContext), UnnamedContextGuidance(kubeContext))
+			certManager = CertManagerRelease{}
+		case certManager != confirmed:
+			return certManagerRevisionChangedError(clusterOptions.CertManager.ChartOptions, kubeContext, confirmed, certManager)
+		}
+	}
+	// Build the clients for the cleanup before Helm uninstalls anything.
+	if _, _, err := i.ucpAPIServerTrustClients(kubeContext); err != nil {
+		return err
+	}
 	// Uninstall Radius
-	if err := i.uninstallHelmRelease("Radius", radiusReleaseName, clusterOptions.Radius.Namespace, kubeContext); err != nil {
+	if err := i.uninstallHelmRelease(ctx, "Radius", radiusReleaseName, clusterOptions.Radius.Namespace, kubeContext); err != nil {
+		return err
+	}
+	// rad stages objects before the Helm upgrade that adopts them, and cert-manager issues Secrets that Helm does not
+	// own; an interrupted upgrade or the uninstall itself can leave them outside the release. A retried uninstall finds
+	// no Radius release and resumes only this cleanup, so a failure here still removes Contour, and keeps cert-manager,
+	// which the cleanup needs, before returning the error.
+	if cleanupErr := i.deleteUCPAPIServerLeftovers(ctx, kubeContext, clusterOptions.Radius.Namespace); cleanupErr != nil {
+		return &RadiusRemovedError{Err: errors.Join(cleanupErr, i.uninstallContour(ctx, clusterOptions, kubeContext))}
+	}
+	if err := i.uninstallContour(ctx, clusterOptions, kubeContext); err != nil {
 		return err
 	}
 
+	// Recheck ownership, status and revision: another Helm operation could have started or finished while Radius was
+	// being removed.
+	if certManager.Revision > 0 {
+		if err := i.uninstallCertManager(ctx, clusterOptions, kubeContext, certManager); err != nil {
+			return &RadiusRemovedError{Err: err}
+		}
+	}
+	return nil
+}
+
+// RadiusRemovedError reports that UninstallRadius failed after Helm uninstalled the Radius release, so the caller can
+// still finish the steps that depend only on Radius being gone.
+type RadiusRemovedError struct {
+	Err error
+}
+
+func (e *RadiusRemovedError) Error() string { return e.Err.Error() }
+
+func (e *RadiusRemovedError) Unwrap() error { return e.Err }
+
+// uninstallContour deletes the Radius Contour Gateway and uninstalls the Contour release.
+func (i *Impl) uninstallContour(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
 	output.LogInfo("Deleting Radius Contour Gateway...")
 	if err := i.removeContourGateway(ctx, kubeContext); err != nil {
 		return fmt.Errorf("failed to delete Radius Contour Gateway, err: %w", err)
 	}
-
-	// Uninstall Contour
-	if err := i.uninstallHelmRelease("Contour", contourReleaseName, clusterOptions.Contour.Namespace, kubeContext); err != nil {
-		return err
-	}
-
-	// Uninstall cert-manager only if rad installed it.
-	return i.uninstallCertManager(ctx, clusterOptions, kubeContext)
+	return i.uninstallHelmRelease(ctx, "Contour", contourReleaseName, clusterOptions.Contour.Namespace, kubeContext)
 }
 
-func (i *Impl) uninstallHelmRelease(componentName, releaseName, namespace, kubeContext string) error {
+func (i *Impl) uninstallHelmRelease(ctx context.Context, componentName, releaseName, namespace, kubeContext string) error {
 	output.LogInfo("Uninstalling %s...", componentName)
 
 	flags := genericclioptions.ConfigFlags{
@@ -434,6 +552,10 @@ func (i *Impl) uninstallHelmRelease(componentName, releaseName, namespace, kubeC
 	helmConf, err := initHelmConfig(&flags)
 	if err != nil {
 		return fmt.Errorf("failed to get helm config for %s, err: %w", componentName, err)
+	}
+	// Helm's uninstall does not take ctx, so stop here if the caller canceled.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	_, err = i.Helm.RunHelmUninstall(helmConf, releaseName, namespace, true)
@@ -455,10 +577,10 @@ func (i *Impl) CheckRadiusInstall(kubeContext string) (InstallState, error) {
 	helmAction := NewHelmAction(i.Helm)
 
 	// Check if Radius is installed
-	radiusInstalled, radiusVersion, radiusValues, err := helmAction.queryReleaseValues(kubeContext, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace)
+	radiusInstalled, radiusVersion, baseline, err := helmAction.queryReleaseBaseline(kubeContext, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace)
 	if err != nil {
 		return InstallState{}, fmt.Errorf("failed to check Radius installation (release: %s, namespace: %s, context: %s): %w",
-			clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, kubeContext, err)
+			clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	// If Radius is installed, check if we're in an upgrade scenario
@@ -484,13 +606,15 @@ func (i *Impl) CheckRadiusInstall(kubeContext string) (InstallState, error) {
 	}
 	if err != nil {
 		return InstallState{}, fmt.Errorf("failed to check Contour installation (release: %s, namespace: %s, context: %s): %w",
-			clusterOptions.Contour.ReleaseName, clusterOptions.Contour.Namespace, kubeContext, err)
+			clusterOptions.Contour.ReleaseName, clusterOptions.Contour.Namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	state := InstallState{
 		RadiusInstalled: radiusInstalled,
 		RadiusVersion:   radiusVersion,
-		RadiusValues:    radiusValues,
+	}
+	if baseline != nil {
+		state.RadiusValues, state.RadiusChart = baseline.Config, baseline.Chart
 	}
 	if contourRelease != nil {
 		state.ContourInstalled = true
@@ -510,6 +634,10 @@ func (i *Impl) CheckRadiusInstall(kubeContext string) (InstallState, error) {
 // See the Helm upgrade documentation for details on ResetThenReuseValues behavior:
 // https://helm.sh/docs/helm/helm_upgrade/#options
 func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	helmAction := NewHelmAction(i.Helm)
 
 	// reuseValues is the inverse of the user-facing --reset-values flag: by default we
@@ -527,6 +655,11 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		return fmt.Errorf("failed to prepare Radius Helm chart, err: %w", err)
 	}
 
+	target, plan, err := i.prepareOrdinaryCertificates(ctx, clusterOptions, radiusHelmChart, radiusHelmConf, radiusValues, kubeContext, true)
+	if err != nil {
+		return err
+	}
+
 	// Check the Contour upgrade before upgrading anything, so that a Contour problem leaves the cluster unchanged.
 	var contour *contourPlan
 	if !clusterOptions.Contour.Disabled {
@@ -536,17 +669,29 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 		}
 	}
 
-	if err := i.ensureCertManager(ctx, clusterOptions, kubeContext, storedValues, true); err != nil {
+	render := i.renderRadiusUpgrade(kubeContext, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues)
+	if err := i.checkSteadyBYOTarget(ctx, target, clusterOptions, kubeContext, renderOnce(render)); err != nil {
 		return err
 	}
-
+	if err := i.ensureSelectedCertManager(ctx, target, clusterOptions, kubeContext, radiusHelmChart.Values, storedValues, radiusValues, true, render); err != nil {
+		return err
+	}
+	if err := plan.recheck(); err != nil {
+		return err
+	}
 	if err := i.Helm.MigrateControllerStrategy(ctx, radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, reuseValues); err != nil {
 		return fmt.Errorf("failed to prepare Radius controller upgrade: %w", err)
 	}
+	if err := i.stageOrdinaryCertificates(ctx, clusterOptions, kubeContext, radiusHelmConf, target, plan, true, render); err != nil {
+		return err
+	}
 
-	_, err = i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, reuseValues, clusterOptions.Radius.Timeout)
+	upgraded, err := i.Helm.RunHelmUpgrade(radiusHelmConf, radiusHelmChart, radiusValues, clusterOptions.Radius.ReleaseName, clusterOptions.Radius.Namespace, true, reuseValues, clusterOptions.Radius.Timeout)
 	if err != nil {
 		return fmt.Errorf("failed to upgrade Radius, err: %w", err)
+	}
+	if err := i.waitForInstalledUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, upgraded, radiusHelmChart.Values, storedValues, radiusValues); err != nil {
+		return err
 	}
 	output.LogInfo("Radius upgrade complete")
 
@@ -620,6 +765,10 @@ func (i *Impl) GetLatestRadiusVersion(ctx context.Context) (string, error) {
 
 // RollbackRadius rolls back the Radius installation to the previous revision.
 func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	clusterOptions := NewDefaultClusterOptions()
 
 	// Initialize helm configuration
@@ -717,12 +866,19 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 		}
 	}
 
+	if err := i.stageRolledBackUCPAPIServerCA(ctx, kubeContext, clusterOptions.Radius.Namespace, helmConf, history, targetRevision); err != nil {
+		return err
+	}
+
 	output.LogInfo("Rolling back Radius from version %s to version %s...", currentChartVersion, targetChartVersion)
 
 	// Perform the rollback
-	err = i.Helm.RunHelmRollback(helmConf, radiusReleaseName, targetRevision, true)
+	applied, err := i.Helm.RunHelmRollback(helmConf, radiusReleaseName, targetRevision, true)
 	if err != nil {
 		return fmt.Errorf("failed to rollback Radius: %w", err)
+	}
+	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, applied); err != nil {
+		return err
 	}
 
 	output.LogInfo("Radius rollback completed successfully!")
@@ -731,6 +887,10 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 
 // RollbackRadiusToRevision rolls back the Radius installation to a specific revision.
 func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string, revision int) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
+	if err != nil {
+		return err
+	}
 	clusterOptions := NewDefaultClusterOptions()
 
 	// Initialize helm configuration
@@ -766,6 +926,10 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 		return fmt.Errorf("revision %d not found in release history", revision)
 	}
 
+	if err := i.stageRolledBackUCPAPIServerCA(ctx, kubeContext, clusterOptions.Radius.Namespace, helmConf, history, revision); err != nil {
+		return err
+	}
+
 	if targetChartVersion != "" {
 		output.LogInfo("Rolling back Radius to revision %d (version %s)...", revision, targetChartVersion)
 	} else {
@@ -773,9 +937,12 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 	}
 
 	// Perform the rollback
-	err = i.Helm.RunHelmRollback(helmConf, radiusReleaseName, revision, true)
+	applied, err := i.Helm.RunHelmRollback(helmConf, radiusReleaseName, revision, true)
 	if err != nil {
 		return fmt.Errorf("failed to rollback Radius to revision %d: %w", revision, err)
+	}
+	if err := i.waitForRolledBackUCPAPIService(ctx, kubeContext, clusterOptions.Radius.Namespace, applied); err != nil {
+		return err
 	}
 
 	output.LogInfo("Radius rollback completed successfully!")

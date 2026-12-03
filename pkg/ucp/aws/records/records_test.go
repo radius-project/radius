@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -100,6 +101,53 @@ func Test_Store_Errors(t *testing.T) {
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: vpcID}, Data: map[string]any{"properties": "x"}}))
 	_, _, err = NewStore(db).Get(t.Context(), parse(t, vpcID))
 	require.ErrorContains(t, err, "failed to read the record")
+}
+
+// Test_Store_LegacyUnresolvedPaths reads a record that UCP saved before it escaped keys in paths. Its unresolved paths
+// stay as they are, apart from new ones, until AWS has the values of a deploy.
+func Test_Store_LegacyUnresolvedPaths(t *testing.T) {
+	db := inmemory.NewClient()
+	data := map[string]any{
+		"id":   vpcID,
+		"name": "app-vpc",
+		"type": "AWS.EC2/VPC",
+		"properties": map[string]any{
+			"owner":           "owner",
+			"lastApplied":     map[string]any{"Labels": map[string]any{"tenant/id": "a"}},
+			"unresolvedPaths": []any{"Labels/tenant/id", "Labels/a~1b"},
+		},
+	}
+	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: vpcID}, Data: data}))
+	store := NewStore(db)
+
+	rec, etag, err := store.Get(t.Context(), parse(t, vpcID))
+	require.NoError(t, err)
+	require.Equal(t, []string{"Labels/tenant/id", "Labels/a~1b"}, rec.Properties.LegacyUnresolvedPaths)
+	require.Empty(t, rec.Properties.UnresolvedPaths)
+	require.True(t, HasUnresolved(rec))
+
+	// An interrupted update adds new paths in the escaped form and keeps the legacy ones.
+	rec.Properties.PendingLastApplied = map[string]any{"Labels": map[string]any{"tenant/id": "b"}}
+	KeepPending(rec)
+	_, err = store.Save(t.Context(), rec, etag)
+	require.NoError(t, err)
+	obj, err := db.Get(t.Context(), vpcID)
+	require.NoError(t, err)
+	properties := obj.Data.(map[string]any)["properties"].(map[string]any)
+	require.Equal(t, []any{"Labels/tenant/id", "Labels/a~1b"}, properties["unresolvedPaths"])
+	require.Equal(t, []any{"Labels/tenant~1id"}, properties["unresolvedPropertyPaths"])
+
+	others, err := store.Others(t.Context(), parse(t, otherID), schemas.IdentityScopeRegion)
+	require.NoError(t, err)
+	require.Len(t, others, 1)
+	require.Equal(t, []string{"Labels/tenant/id", "Labels/a~1b"}, others[0].Properties.LegacyUnresolvedPaths)
+
+	// A deploy AWS applied clears both.
+	rec.Properties.PendingLastApplied = map[string]any{"Labels": map[string]any{"tenant/id": "c"}}
+	ApplyPending(rec)
+	require.Nil(t, rec.Properties.UnresolvedPaths)
+	require.Nil(t, rec.Properties.LegacyUnresolvedPaths)
+	require.False(t, HasUnresolved(rec))
 }
 
 func Test_FindByIdentifier(t *testing.T) {
@@ -367,6 +415,12 @@ func Test_KeepPending_Unresolved(t *testing.T) {
 	KeepPending(rec)
 	require.Equal(t, []string{"Earlier", "Mode", "Nested/C", "Videos"}, rec.Properties.UnresolvedPaths, "changed paths are added to earlier ones, sorted, once each")
 
+	// A map key that holds "/" or "~" stays one segment of its path.
+	rec = NewRecord(parse(t, vpcID), "owner")
+	rec.Properties.LastApplied = map[string]any{"Labels": map[string]any{"tenant/id": "a", "a~b": "x"}}
+	rec.Properties.PendingLastApplied = map[string]any{"Labels": map[string]any{"tenant/id": "b", "a~b": "y"}}
+	KeepPending(rec)
+	require.Equal(t, []string{"Labels/a~0b", "Labels/tenant~1id"}, rec.Properties.UnresolvedPaths)
 	for _, outcome := range []native.Outcome{native.OutcomePartial, native.OutcomeUnknown} {
 		rec = interrupted()
 		Settle(rec, outcome)
@@ -467,4 +521,148 @@ type concurrentSave struct{ database.Client }
 
 func (concurrentSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
 	return &database.ErrConcurrency{}
+}
+
+// Test_StartFailed checks how the record is settled after the call that starts an operation fails, at the request or
+// in the worker after it waited.
+func Test_StartFailed(t *testing.T) {
+	withOperation := func(op string) *datamodel.AWSResource {
+		rec := NewRecord(parse(t, vpcID), "owner")
+		rec.Properties.PendingOperation = op
+		rec.Properties.LastApplied = map[string]any{"Size": 1}
+		rec.Properties.PendingLastApplied = map[string]any{"Size": 2}
+		rec.Properties.UpdateToken = "update-token"
+		rec.Properties.StartState, rec.Properties.StartReason = StartWaiting, "busy"
+		rec.Properties.StartPatch = []map[string]any{{"op": "replace"}}
+		rec.Properties.StartCurrent = map[string]any{"Size": 1}
+		if op == OperationCreate {
+			rec.Properties.ClientToken = "client-token"
+			rec.Properties.LastApplied = nil
+		}
+		return rec
+	}
+	requireNoStart := func(t *testing.T, rec *datamodel.AWSResource) {
+		require.Empty(t, rec.Properties.StartState)
+		require.Empty(t, rec.Properties.StartReason)
+		require.Nil(t, rec.Properties.StartPatch)
+		require.Nil(t, rec.Properties.StartCurrent)
+	}
+
+	t.Run("a rejected first create removes the record", func(t *testing.T) {
+		rec := withOperation(OperationCreate)
+		require.True(t, StartFailed(rec, OperationCreate, native.OutcomeRejected, "", false))
+		require.True(t, DropWaiting(withOperation(OperationCreate)))
+	})
+
+	t.Run("a rejected resent create keeps the record", func(t *testing.T) {
+		rec := withOperation(OperationCreate)
+		require.False(t, StartFailed(rec, OperationCreate, native.OutcomeRejected, "", true))
+		require.Equal(t, "client-token", rec.Properties.ClientToken)
+		requireNoStart(t, rec)
+	})
+
+	t.Run("a create AWS fully applied is finished", func(t *testing.T) {
+		rec := withOperation(OperationCreate)
+		require.False(t, StartFailed(rec, OperationCreate, native.OutcomeApplied, "id-1", false))
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.Equal(t, map[string]any{"Size": 2}, rec.Properties.LastApplied)
+	})
+
+	t.Run("a create with an unknown outcome keeps its values to find it", func(t *testing.T) {
+		rec := withOperation(OperationCreate)
+		require.False(t, StartFailed(rec, OperationCreate, native.OutcomeUnknown, "", false))
+		require.Equal(t, "client-token", rec.Properties.ClientToken)
+		require.Equal(t, map[string]any{"Size": 2}, rec.Properties.PendingLastApplied)
+	})
+
+	t.Run("a rejected first update drops its values and token", func(t *testing.T) {
+		rec := withOperation(OperationUpdate)
+		require.False(t, DropWaiting(rec))
+		require.Nil(t, rec.Properties.PendingLastApplied)
+		require.Empty(t, rec.Properties.UpdateToken)
+		require.Equal(t, map[string]any{"Size": 1}, rec.Properties.LastApplied)
+		requireNoStart(t, rec)
+	})
+
+	t.Run("a rejected resent update keeps its token", func(t *testing.T) {
+		rec := withOperation(OperationUpdate)
+		require.False(t, StartFailed(rec, OperationUpdate, native.OutcomeRejected, "", true))
+		require.Equal(t, "update-token", rec.Properties.UpdateToken)
+	})
+
+	t.Run("an update with an unknown outcome keeps its values as possibly applied", func(t *testing.T) {
+		rec := withOperation(OperationUpdate)
+		require.False(t, StartFailed(rec, OperationUpdate, native.OutcomeUnknown, "", false))
+		require.Equal(t, "update-token", rec.Properties.UpdateToken)
+		require.Equal(t, map[string]any{"Size": 2}, rec.Properties.LastApplied)
+		require.Equal(t, []string{"Size"}, rec.Properties.UnresolvedPaths)
+	})
+
+	t.Run("a delete drops its values, and one AWS fully applied removes the record", func(t *testing.T) {
+		rec := withOperation(OperationDelete)
+		require.False(t, StartFailed(rec, OperationDelete, native.OutcomeUnknown, "", false))
+		require.Nil(t, rec.Properties.PendingLastApplied)
+		require.Empty(t, rec.Properties.PendingOperation)
+		require.True(t, StartFailed(withOperation(OperationDelete), OperationDelete, native.OutcomeApplied, "", false))
+	})
+
+	t.Run("a failed delete keeps its token, and a dropped waiting one clears it", func(t *testing.T) {
+		rec := withOperation(OperationDelete)
+		rec.Properties.DeleteToken = "final-1"
+		StartFailed(rec, OperationDelete, native.OutcomeRejected, "", false)
+		require.Equal(t, "final-1", rec.Properties.DeleteToken, "an earlier attempt may have taken it")
+
+		rec = withOperation(OperationDelete)
+		rec.Properties.DeleteToken = "final-1"
+		require.False(t, DropWaiting(rec))
+		require.Empty(t, rec.Properties.DeleteToken)
+	})
+}
+
+func Test_FailStart(t *testing.T) {
+	rec := NewRecord(parse(t, vpcID), "owner")
+	rec.Properties.RequestToken = "op-1"
+	rec.Properties.PendingLastApplied = map[string]any{"Size": 2}
+	rec.Properties.StartState = StartSending
+	FailStart(rec, &v1.ErrorDetails{Message: "failed"})
+	require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+	require.Equal(t, "op-1", rec.Properties.LastRequestToken)
+	require.Empty(t, rec.Properties.RequestToken)
+	require.Empty(t, rec.Properties.StartState)
+	require.False(t, IsWaiting(rec))
+	require.Equal(t, map[string]any{"Size": 2}, rec.Properties.PendingLastApplied, "a create AWS may have keeps the values it is found with")
+}
+
+func Test_OutcomeOf(t *testing.T) {
+	require.Equal(t, native.OutcomeRejected, OutcomeOf(&native.NotReady{Reason: "the parent is busy"}))
+	require.Equal(t, native.OutcomePartial, OutcomeOf(&native.Failure{Outcome: native.OutcomePartial}))
+	require.Equal(t, native.OutcomeRejected, OutcomeOf(nativefake.ClientError("ValidationException", "bad value")))
+	require.Equal(t, native.OutcomeUnknown, OutcomeOf(nativefake.ServerError("InternalFailure", "unavailable")))
+	require.Equal(t, native.OutcomeUnknown, OutcomeOf(errors.New("connection reset")))
+	require.Equal(t, native.OutcomeRejected, OutcomeOf(&native.OtherProductError{Identifier: "id-1", Product: "aurora"}))
+}
+
+func Test_DropCreate(t *testing.T) {
+	rec := NewRecord(parse(t, vpcID), "owner")
+	rec.Properties.ClientToken = "client-token"
+	rec.Properties.AWSIdentifier = "app-vpc"
+	rec.Properties.PendingOperation = OperationCreate
+	rec.Properties.PendingLastApplied = map[string]any{"Size": 1}
+	DropCreate(rec)
+	require.False(t, IsFirstCreate(rec))
+	require.Empty(t, rec.Properties.AWSIdentifier, "no other alias is kept from the identifier")
+	require.Nil(t, rec.Properties.PendingLastApplied)
+	require.Empty(t, rec.Properties.PendingOperation)
+	require.Equal(t, "owner", rec.Properties.Owner)
+}
+
+func Test_ClearStart(t *testing.T) {
+	rec := NewRecord(parse(t, vpcID), "owner")
+	rec.Properties.StartState, rec.Properties.StartReason = StartSending, "busy"
+	rec.Properties.StartHolder, rec.Properties.StartRenewal = "worker-1", 3
+	ClearStart(rec)
+	require.Empty(t, rec.Properties.StartState)
+	require.Empty(t, rec.Properties.StartHolder)
+	require.Zero(t, rec.Properties.StartRenewal)
 }

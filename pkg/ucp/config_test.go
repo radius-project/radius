@@ -17,11 +17,47 @@ limitations under the License.
 package ucp
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDeploymentEngineAuthenticationGate(t *testing.T) {
+	t.Parallel()
+	config, err := LoadConfig([]byte("routing:\n  authenticateDeploymentEngine: true\n"))
+	require.NoError(t, err)
+	_, err = NewDownstreamTransport(config)
+	require.ErrorContains(t, err, "requires a non-off authorization mode")
+
+	config.Authorization = authz.Options{
+		Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal,
+		Namespace: "radius-test", TokenDirectory: t.TempDir(),
+	}
+	for _, receiver := range authenticatedDownstreams {
+		require.NoError(t, os.Mkdir(filepath.Join(config.Authorization.TokenDirectory, receiver), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, receiver, mtls.TokenFile), []byte("test-token"), 0o600))
+	}
+	_, err = NewDownstreamTransport(config)
+	require.ErrorContains(t, err, filepath.Join("bicep-de", mtls.TokenFile), "opt-in must require the engine receiver token")
+	config.Routing.AuthenticateDeploymentEngine = false
+	_, err = NewDownstreamTransport(config)
+	require.NoError(t, err, "gate-off must not require a token for the legacy engine")
+
+	config.Routing.AuthenticateDeploymentEngine = true
+	require.NoError(t, os.Mkdir(filepath.Join(config.Authorization.TokenDirectory, "bicep-de"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, "bicep-de", mtls.TokenFile), []byte("test-token"), 0o600))
+	transport, err := NewDownstreamTransport(config)
+	require.NoError(t, err)
+	request, err := http.NewRequest(http.MethodGet, "https://bicep-de.radius-test.svc:6443/deployments", nil)
+	require.NoError(t, err)
+	_, err = transport.RoundTrip(request)
+	require.ErrorContains(t, err, "external token transport requires http", "engine must use the authenticated provider transport")
+}
 
 func Test_LoadConfig_AuthorizationMode(t *testing.T) {
 	t.Parallel()
@@ -106,4 +142,23 @@ func Test_LoadConfig_KubernetesCallerAuthentication(t *testing.T) {
 
 	_, err = LoadConfig([]byte("kubernetesCallerAuthentication:\n  allowUnverifiedHeaders: true\n"))
 	require.ErrorContains(t, err, "field allowUnverifiedHeaders not found")
+}
+
+func Test_LoadConfig_UserAuthorization(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		input   string
+		enabled bool
+	}{
+		{input: "logging:\n  level: info\n"},
+		{input: "userAuthorization:\n  enabled: true\n", enabled: true},
+		{input: "userAuthorization:\n  enabled: false\n"},
+	} {
+		config, err := LoadConfig([]byte(tt.input))
+		require.NoError(t, err)
+		require.Equal(t, tt.enabled, config.UserAuthorization.Enabled)
+		require.Equal(t, authz.ModeOff, config.Authorization.EffectiveMode())
+	}
+	_, err := LoadConfig([]byte("userAuthorization:\n  mode: Disabled\n"))
+	require.ErrorContains(t, err, "field mode not found")
 }

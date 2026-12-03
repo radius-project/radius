@@ -137,7 +137,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -165,6 +164,7 @@ GCP
 GH
 GOARCH
 GODEBUG
+GOPATH
 GPG
 GPUs
 GVK
@@ -276,6 +276,7 @@ NodeJS
 Nowak
 OAuth
 OCC
+OSPS
 OSS
 ObserverFunc
 ObserverResult
@@ -403,6 +404,7 @@ Sidekiq
 SignalR
 Snyk
 SPIFFE
+SPIFFEID
 SplitNamespace
 SqlDatabase
 SqlDatabaseListSecretsResult
@@ -561,6 +563,7 @@ buildctl
 buildkitd
 buildx
 caBundle
+cainjector
 camelCased
 cancelled
 carte
@@ -987,6 +990,7 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
 pg_trgm
@@ -1348,6 +1352,7 @@ rolname
 dbregistrykey
 sumdb
 jqlang
+ltrimstr
 tfrg
 dessant
 dkdkkdkfkkd

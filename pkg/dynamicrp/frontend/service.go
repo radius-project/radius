@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
@@ -112,8 +113,9 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 	app = middleware.RemoveRemoteAddr(app)
 
 	server := &http.Server{
-		Addr:    fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.Port),
-		Handler: app,
+		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.Port),
+		Handler:           app,
+		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},
@@ -140,7 +142,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	logger.Info(fmt.Sprintf("listening on: '%s'...", server.Addr))
 	// Only UCP routes requests to dynamic-rp.
-	err = mtls.ListenAndServe(ctx, server, s.options.Config.Authorization, []string{"ucp"})
+	err = mtls.ListenAndServe(ctx, server, s.options.Config.Authorization, mtls.Receiver{Name: "dynamic-rp", AllowedCallers: []string{"ucp"}})
 	if err == http.ErrServerClosed {
 		// We expect this, safe to ignore.
 		logger.Info("Server stopped...")

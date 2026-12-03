@@ -56,7 +56,10 @@ type environmentCleanup struct {
 }
 
 type cleanupPlan struct {
-	HelmReleases        []string
+	HelmReleases []string
+	// CertManager is the rad-owned cert-manager release in HelmReleases, or the zero value when the plan
+	// keeps cert-manager.
+	CertManager         helm.CertManagerRelease
 	Environments        []environmentCleanup
 	Namespaces          []string
 	ProtectedNamespaces []string
@@ -133,6 +136,12 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // if successful. When Radius is not installed, it only removes a cert-manager that rad installed, after confirmation.
 // It returns an error if an error occurs during the uninstallation.
 func (r *Runner) Run(ctx context.Context) error {
+	kubeContext, err := kubernetes.ResolveKubeContext(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	r.KubeContext = kubeContext
+
 	state, err := r.Helm.CheckRadiusInstall(r.KubeContext)
 	if err != nil {
 		return err
@@ -143,7 +152,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	plan, err := r.buildCleanupPlan(ctx, state)
 	if err != nil {
-		r.Output.LogInfo("%s: %v", logWarningPrefix, err)
+		return err
 	}
 
 	r.describeCleanupPlan(plan)
@@ -157,6 +166,10 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	if r.Purge {
+		// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
+		if _, err := r.checkCertManagerUninstall(plan.CertManager); err != nil {
+			return err
+		}
 		if plan.EnvDiscoveryFailed {
 			r.Output.LogInfo("%s: skipping Radius environment deletion because the Radius management APIs could not be reached", logWarningPrefix)
 		} else if err := r.deleteEnvironments(ctx, plan.Environments); err != nil {
@@ -165,34 +178,20 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	err = r.Helm.UninstallRadius(ctx, helm.NewDefaultClusterOptions(), r.KubeContext)
+	// UninstallRadius removes only the cert-manager release the user confirmed.
+	err = r.Helm.UninstallRadius(ctx, helm.NewDefaultClusterOptions(), r.KubeContext, plan.CertManager)
 	if err != nil {
+		// Helm already removed Radius, and a retry finds no release and never purges, so purge what the user confirmed
+		// now. The namespace purge also removes the Radius objects whose cleanup failed.
+		var removed *helm.RadiusRemovedError
+		if r.Purge && errors.As(err, &removed) {
+			return errors.Join(err, r.purgeAfterRadiusRemoved(ctx, plan))
+		}
 		return err
 	}
 
 	if r.Purge {
-		if len(plan.APIServices) > 0 {
-			for _, svc := range plan.APIServices {
-				r.Output.LogInfo("Removing APIService %s", svc)
-			}
-		}
-		if len(plan.CRDs) > 0 {
-			r.Output.LogInfo("Removing Radius custom resource definitions")
-		}
-		for _, ns := range plan.Namespaces {
-			r.Output.LogInfo("Deleting namespace %s", ns)
-		}
-		for _, ns := range plan.ProtectedNamespaces {
-			r.Output.LogInfo("Skipping deletion of namespace %s because Kubernetes does not allow deletion", ns)
-		}
-		r.Output.LogInfo("Waiting for resource deletions to finish...")
-
-		cleanupPlan := kubernetes.CleanupPlan{
-			Namespaces:  plan.Namespaces,
-			APIServices: plan.APIServices,
-			CRDs:        plan.CRDs,
-		}
-		if err := r.Kubernetes.PerformRadiusCleanup(ctx, r.KubeContext, cleanupPlan); err != nil {
+		if err := r.purgeAfterRadiusRemoved(ctx, plan); err != nil {
 			return err
 		}
 		r.Output.LogInfo("Radius was fully uninstalled. All data has been removed.")
@@ -202,19 +201,77 @@ func (r *Runner) Run(ctx context.Context) error {
 	return nil
 }
 
-// uninstallCertManagerOnly handles a cluster without Radius. It removes a cert-manager that rad installed, which
-// can remain when a Radius install fails after cert-manager is installed or a previous cert-manager removal failed.
-// It never touches the Radius or Contour releases or any Radius data.
+// purgeAfterRadiusRemoved runs purge and, when it fails, tells the user how to finish it: Helm already removed Radius,
+// so a retry finds no release and does not purge again.
+func (r *Runner) purgeAfterRadiusRemoved(ctx context.Context, plan cleanupPlan) error {
+	err := r.purge(ctx, plan)
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w. %s", err, incompletePurgeGuidance(r.KubeContext, plan))
+}
+
+// incompletePurgeGuidance explains that a retry finds no Radius release and does not purge, and lists the commands
+// that delete the confirmed data.
+func incompletePurgeGuidance(kubeContext string, plan cleanupPlan) string {
+	kubectl := "kubectl"
+	target := "the cluster that rad uninstalled Radius from, which no named kubeconfig context selected; explicitly select and verify that cluster before running these commands"
+	if !kubernetes.IsUnnamedKubeContext(kubeContext) {
+		kubectl += " --context " + helm.QuoteFlagValue(kubeContext)
+		target = fmt.Sprintf("the cluster of context %q", kubeContext)
+	}
+	var commands []string
+	for _, step := range []struct {
+		kind  string
+		names []string
+	}{{"apiservice", plan.APIServices}, {"crd", plan.CRDs}, {"namespace", plan.Namespaces}} {
+		if len(step.names) > 0 {
+			commands = append(commands, fmt.Sprintf("%s delete %s %s --ignore-not-found", kubectl, step.kind, strings.Join(step.names, " ")))
+		}
+	}
+	return fmt.Sprintf("Helm already removed the Radius release, but rad did not finish deleting the confirmed Radius data. "+
+		"Rerunning rad uninstall kubernetes --purge finds no Radius release, so it resumes only the remaining UCP and cert-manager cleanup and does not delete this data. "+
+		"Inspect %s and delete what remains with: %s", target, strings.Join(commands, "; "))
+}
+
+// purge deletes the APIServices, CRDs and namespaces of plan, which the user confirmed, after Helm removed Radius.
+func (r *Runner) purge(ctx context.Context, plan cleanupPlan) error {
+	for _, svc := range plan.APIServices {
+		r.Output.LogInfo("Removing APIService %s", svc)
+	}
+	if len(plan.CRDs) > 0 {
+		r.Output.LogInfo("Removing Radius custom resource definitions")
+	}
+	for _, ns := range plan.Namespaces {
+		r.Output.LogInfo("Deleting namespace %s", ns)
+	}
+	for _, ns := range plan.ProtectedNamespaces {
+		r.Output.LogInfo("Skipping deletion of namespace %s because Kubernetes does not allow deletion", ns)
+	}
+	r.Output.LogInfo("Waiting for resource deletions to finish...")
+
+	return r.Kubernetes.PerformRadiusCleanup(ctx, r.KubeContext, kubernetes.CleanupPlan{
+		Namespaces:  plan.Namespaces,
+		APIServices: plan.APIServices,
+		CRDs:        plan.CRDs,
+	})
+}
+
+// uninstallCertManagerOnly handles a cluster without Radius. It first resumes the cleanup of a previous uninstall that
+// failed after Helm removed Radius, then removes a cert-manager that rad installed, which can remain when a Radius
+// install fails after cert-manager is installed or a previous cert-manager removal failed. It never touches the
+// Contour release or any Radius data.
 func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 	r.Output.LogInfo("Radius is not installed on the Kubernetes cluster")
 
-	owned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+	// A pending cert-manager release stops the command before it resumes any cleanup.
+	certManager, err := r.checkCertManagerUninstall(helm.CertManagerRelease{})
 	if err != nil {
-		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
-		return nil
+		return err
 	}
-	if !owned {
-		return nil
+	resumed, err := r.resumeRadiusUninstall(ctx, certManager)
+	if err != nil || !resumed || certManager.Revision == 0 {
+		return err
 	}
 
 	r.Output.LogInfo("Found a cert-manager installed by rad. This will remove only:")
@@ -228,12 +285,48 @@ func (r *Runner) uninstallCertManagerOnly(ctx context.Context) error {
 		return nil
 	}
 
-	// UninstallCertManager re-checks ownership and keeps cert-manager when other workloads use it.
-	if err := r.Helm.UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), r.KubeContext); err != nil {
+	// UninstallCertManager re-checks ownership and revision and keeps cert-manager when other workloads use it.
+	if err := r.Helm.UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), r.KubeContext, certManager); err != nil {
 		return err
 	}
 	r.Output.LogInfo("cert-manager cleanup finished.")
 	return nil
+}
+
+// resumeRadiusUninstall deletes what a previous uninstall left after Helm removed Radius, for example because a
+// Kubernetes call failed, so a retried uninstall finishes that cleanup instead of reporting success without it. It
+// returns false when the user cancels. certManager is the rad-owned cert-manager release found before the prompt.
+func (r *Runner) resumeRadiusUninstall(ctx context.Context, certManager helm.CertManagerRelease) (bool, error) {
+	clusterOptions := helm.NewDefaultClusterOptions()
+	leftovers, err := r.Helm.RadiusUninstallLeftovers(ctx, clusterOptions, r.KubeContext)
+	if err != nil {
+		return false, fmt.Errorf("failed to check for objects that a previous Radius uninstall left: %w", err)
+	}
+	if len(leftovers) == 0 {
+		return true, nil
+	}
+
+	r.Output.LogInfo("A previous Radius uninstall did not finish. This will remove only:")
+	for _, leftover := range leftovers {
+		r.Output.LogInfo("- %s", leftover)
+	}
+	confirmed, err := r.confirm("Continue removing these objects?")
+	if err != nil {
+		return false, err
+	}
+	if !confirmed {
+		r.Output.LogInfo("Uninstall cancelled.")
+		return false, nil
+	}
+	// A Helm operation can start on cert-manager during the prompt; recheck before deleting anything.
+	if _, err := r.checkCertManagerUninstall(certManager); err != nil {
+		return false, err
+	}
+	if err := r.Helm.DeleteRadiusUninstallLeftovers(ctx, r.KubeContext, leftovers); err != nil {
+		return false, err
+	}
+	r.Output.LogInfo("Finished the previous Radius uninstall.")
+	return true, nil
 }
 
 // confirm asks the user to confirm an uninstall step, or skips the prompt when --yes was provided.
@@ -248,18 +341,43 @@ func (r *Runner) confirm(message string) (bool, error) {
 	return prompt.YesOrNoPrompt(message, prompt.ConfirmNo, r.Prompter)
 }
 
+// checkCertManagerUninstall returns the settled cert-manager release that rad installed, or the zero value when rad
+// does not own one or, when planned is the zero value, ownership cannot be checked. planned is the release that an
+// earlier check found; when that check found one, a failed check stops the command, because a pending operation that
+// rad cannot see now would stop UninstallRadius after rad deleted data. A different settled release that rad
+// installed also stops the command, because the user confirmed planned.
+func (r *Runner) checkCertManagerUninstall(planned helm.CertManagerRelease) (helm.CertManagerRelease, error) {
+	current, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+	var pending *helm.PendingCertManagerReleaseError
+	if errors.As(err, &pending) {
+		return helm.CertManagerRelease{}, err
+	}
+	if err != nil && planned.Revision > 0 {
+		return helm.CertManagerRelease{}, fmt.Errorf("failed to check the cert-manager release that rad installed again: %w. rad has not changed the cluster. %s",
+			err, helm.RetryAfterHelmOperationGuidance(r.KubeContext))
+	}
+	if err != nil {
+		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
+		return helm.CertManagerRelease{}, nil
+	}
+	if planned.Revision > 0 && current.Revision > 0 && current != planned {
+		return helm.CertManagerRelease{}, helm.NewCertManagerRevisionChangedError(r.KubeContext, planned, current)
+	}
+	return current, nil
+}
+
 func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) (cleanupPlan, error) {
 	plan := cleanupPlan{}
 	plan.HelmReleases = append(plan.HelmReleases, "radius")
 	if state.ContourInstalled {
 		plan.HelmReleases = append(plan.HelmReleases, "contour")
 	}
-	// The uninstall re-checks cert-manager ownership itself, so a failed lookup only affects this plan.
-	certManagerOwned, err := r.Helm.CertManagerInstalledByRad(r.KubeContext)
+	var err error
+	plan.CertManager, err = r.checkCertManagerUninstall(helm.CertManagerRelease{})
 	if err != nil {
-		r.Output.LogInfo("%s: unable to check for a cert-manager installed by rad: %v", logWarningPrefix, err)
+		return plan, err
 	}
-	if certManagerOwned {
+	if plan.CertManager.Revision > 0 {
 		plan.HelmReleases = append(plan.HelmReleases, "cert-manager")
 	}
 
