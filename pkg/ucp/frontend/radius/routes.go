@@ -27,7 +27,6 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
-	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -406,10 +405,9 @@ func operationResultGetHandler(ctx context.Context, ctrlOptions controller.Optio
 // authorization is not off. Without a configured runtime, a runtime without adapters makes
 // every request that names an execution record fail closed.
 func executionProxyOptions(options *ucp.Options) []radius_ctrl.ProxyOption {
-	mode := options.Config.Authorization.EffectiveMode()
-	if mode == authz.ModeOff {
+	runtime := ucp.ExecutionRuntimeOrFallback(options)
+	if runtime == nil {
 		return nil
 	}
-	runtime := ucp.ExecutionRuntimeOrFallback(options)
 	return []radius_ctrl.ProxyOption{radius_ctrl.WithRequestBinder(runtime)}
 }

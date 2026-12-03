@@ -47,6 +47,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/aws/servicecontext"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -277,7 +278,9 @@ func (e *engine) checkRecord(ctx context.Context, r *request, rec *datamodel.AWS
 //
 //   - update: the properties of the interrupted update may now be in AWS, so they count as applied and Radius owns
 //     them. A later deploy that omits one clears it. The request continues.
-//   - delete: the delete is sent again. A DELETE gets its response; a PUT gets 409 and retries when it finishes.
+//   - delete: the delete is sent again. A DELETE gets its response; a PUT gets 409 and retries when it finishes. A PUT
+//     bound to a record gets 409 without the delete, which its record did not approve, unless the delete stopped
+//     while finding a create whose recovery may create: that delete never reached AWS, so the PUT resumes the create.
 //   - create: the record keeps its client token and pending values, and the request continues. A PUT sends the create
 //     again with the same token, and a DELETE recovers the create first (see recoverCreate).
 func (e *engine) resume(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, method v1.OperationMethod) (*datamodel.AWSResource, string, armrpc_rest.Response, error) {
@@ -288,6 +291,17 @@ func (e *engine) resume(ctx context.Context, r *request, rec *datamodel.AWSResou
 		logger.Info("Recovering an AWS operation that UCP reserved but did not track", "alias", r.id.Name(), "operation", op)
 		switch op {
 		case records.OperationDelete:
+			if method != v1.OperationDelete && isBound(ctx) {
+				if rec.Properties.AWSIdentifier != "" || !records.IsFirstCreate(rec) || !createRecoveryMayCreate(r) {
+					// The request's record approves a write, not the delete UCP would send again.
+					return nil, "", conflict("An interrupted delete of the AWS resource %q must be resumed by a request approved to delete it.", r.id.Name()), nil
+				}
+				// The delete stopped before it found the create, so it never reached AWS: there was no identifier to
+				// delete. Finding the create may send a create, which this request may, so it resumes the create.
+				rec.Properties.PendingOperation = records.OperationCreate
+				rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+				break
+			}
 			resp, err := e.startDelete(ctx, r, rec, etag)
 			if err != nil || method == v1.OperationDelete || !deleteStarted(resp) {
 				return nil, "", resp, err
@@ -922,6 +936,10 @@ func (e *engine) track(ctx context.Context, r *request, rec *datamodel.AWSResour
 		return uuid.UUID{}, fmt.Errorf("AWS Cloud Control returned the request token %q, which is not a UUID: %w", requestToken, err)
 	}
 
+	// A retry of the same operation must retain its authority, including for mutating native cleanup.
+	if rec.Properties.RequestToken != requestToken {
+		rec.Properties.Execution = trackedExecution(ctx, r, op, requestToken)
+	}
 	rec.Properties.RequestToken = requestToken
 	rec.Properties.PendingOperation = op
 	rec.SetProvisioningState(records.StateOf(op))
@@ -938,6 +956,31 @@ func (e *engine) track(ctx context.Context, r *request, rec *datamodel.AWSResour
 		return uuid.UUID{}, err
 	}
 	return operationID, nil
+}
+
+// boundAWSPlaneWork reads the execution record work of a request. Tests replace it.
+var boundAWSPlaneWork = execution.BoundAWSPlaneWork
+
+// isBound reports whether the request is bound to an execution record.
+func isBound(ctx context.Context) bool {
+	_, ok := boundAWSPlaneWork(ctx)
+	return ok
+}
+
+// trackedExecution is the execution record work of the request that queues the operation requestToken names, or nil
+// when the request is not bound to this resource and to the action of op. The backend binds the operation to it, so
+// the operation continues only work that request's record approved. A request that resumes an operation of another
+// action, which AWS already accepted, does not lend that operation its approval.
+func trackedExecution(ctx context.Context, r *request, op string, requestToken string) *datamodel.AWSExecution {
+	verb := execution.AWSPlaneWrite
+	if op == records.OperationDelete {
+		verb = execution.AWSPlaneDelete
+	}
+	work, ok := boundAWSPlaneWork(ctx)
+	if !ok || work.ResourceID != strings.ToLower(r.id.String()) || work.Action != execution.AWSPlaneAction(r.id, verb) {
+		return nil
+	}
+	return &datamodel.AWSExecution{RecordID: work.RecordID, Action: work.Action, RequestToken: requestToken}
 }
 
 // queue queues the operation on UCP's async backend, which runs it for at most timeout. The Cloud Control request
@@ -1009,7 +1052,7 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 // leave keeps the record and returns 204, and reset has the native handler reset the resource instead of deleting it (see startDeleteCall). Neither
 // nothing nor leave calls AWS. reject returns 400 and changes nothing when AWS has the resource, and removes the record
 // when it doesn't: a record whose create may have reached AWS finds the resource first, as for any delete, except that
-// it never sends the create again, so a create only a resend could find removes only the record.
+// it never uses recovery that may create, so such an interrupted create removes only the record.
 func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (armrpc_rest.Response, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
@@ -1042,11 +1085,16 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		}
 		return rejected(r), nil
 	}
-	if onDelete(r) == schemas.OnDeleteReject && rec.Properties.AWSIdentifier == "" && records.IsFirstCreate(rec) && findsCreateByResend(r) {
-		// The only way to find this create is to send it again, which creates the resource when AWS never had it, and a
+	if onDelete(r) == schemas.OnDeleteReject && rec.Properties.AWSIdentifier == "" && records.IsFirstCreate(rec) && createRecoveryMayCreate(r) {
+		// Finding this create may create the resource when AWS never had it, and a
 		// DELETE never creates one. Nothing Radius can show it made exists, so only the record is removed.
-		logger.Info("Removing the record of an interrupted create that only a resend could find", "alias", r.id.Name())
+		logger.Info("Removing the record of an interrupted create whose recovery may create", "alias", r.id.Name())
 		return e.removeRecord(ctx, r, etag)
+	}
+
+	if rec.Properties.AWSIdentifier == "" && records.IsFirstCreate(rec) && createRecoveryMayCreate(r) && isBound(ctx) {
+		// Finding the create may send a create, a write the request's record did not approve.
+		return conflict("An interrupted create of the AWS resource %q must be resumed by a request approved to write it.", r.id.Name()), nil
 	}
 
 	// A delete whose earlier attempt may have reached AWS keeps its delete token, or its reservation, which a resumed

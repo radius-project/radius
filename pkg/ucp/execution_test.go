@@ -757,3 +757,34 @@ func preflightCatalog(t *testing.T) *authorization.Catalog {
 	require.NoError(t, err)
 	return catalog
 }
+
+// ExecutionRuntimeOrFallback is nil only when component authorization is off. Without a
+// configured runtime it returns one that fails closed.
+func TestExecutionRuntimeOrFallback(t *testing.T) {
+	off := &Options{Config: &Config{Authorization: authz.Options{Mode: authz.ModeOff}}}
+	require.Nil(t, ExecutionRuntimeOrFallback(off))
+
+	configured := &Options{Config: &Config{Authorization: authz.Options{Mode: authz.ModeEnforce}}, Execution: execution.NewRuntime(execution.RuntimeOptions{})}
+	require.Same(t, configured.Execution, ExecutionRuntimeOrFallback(configured))
+
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		fallback := ExecutionRuntimeOrFallback(&Options{Config: &Config{Authorization: authz.Options{Mode: mode, Namespace: "radius-test"}}})
+		require.NotNil(t, fallback)
+		require.Equal(t, mode, fallback.Mode())
+		require.Error(t, fallback.Missing(execution.APIAWSPlane))
+		ctx := authz.WithIdentity(t.Context(), authz.Identity{Component: "bicep-de", Namespace: "radius-test"})
+		req := httptest.NewRequest(http.MethodPut, "/planes/aws/aws/accounts/123456789012/regions/us-east-1/providers/AWS.S3/Bucket/b1", strings.NewReader("{}")).WithContext(ctx)
+		bound, response := fallback.BindAWSPlaneRequest(req, "")
+		if mode == authz.ModeEnforce {
+			require.Nil(t, bound)
+			require.NotNil(t, response)
+			w := httptest.NewRecorder()
+			require.NoError(t, response.Apply(ctx, w, req))
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), "ExecutionRecordNotActive")
+		} else {
+			require.Nil(t, response)
+			require.Same(t, req, bound)
+		}
+	}
+}

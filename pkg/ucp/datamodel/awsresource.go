@@ -148,6 +148,21 @@ type AWSResourceProperties struct {
 	// AWS again.
 	LastRequestToken string           `json:"lastRequestToken,omitempty"`
 	LastRequestError *v1.ErrorDetails `json:"lastRequestError,omitempty"`
+
+	// Execution is the execution record work of the request that queued the operation RequestToken names, or nil
+	// when that request was not bound to a record. The backend binds the operation to it only while its RequestToken
+	// is still the record's. It grants nothing: the backend checks the record again first.
+	Execution *AWSExecution `json:"execution,omitempty"`
+}
+
+// AWSExecution is the execution record work a queued AWS operation continues.
+type AWSExecution struct {
+	// RecordID is the execution record that approved the request.
+	RecordID string `json:"recordId"`
+	// Action is the approved AWS-plane action, such as aws.s3/bucket/write.
+	Action string `json:"action"`
+	// RequestToken is the operation the request queued.
+	RequestToken string `json:"requestToken"`
 }
 
 // AWSFingerprints are keyed fingerprints of write-only property values, such as passwords. The values themselves are

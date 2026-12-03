@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -36,6 +37,9 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -45,6 +49,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization/routetest"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
 
 const pathBase = "/some-path-base"
@@ -286,4 +291,41 @@ func newTestOptions(t *testing.T) *ucp.Options {
 		SecretProvider:   secretProvider,
 		StatusManager:    statusmanager.NewMockStatusManager(ctrl),
 	}
+}
+
+// In enforce mode, AWS resource requests that name an execution record are
+// bound to it, and status requests drop the header instead. Without
+// adapters, binding fails closed.
+func Test_Routes_ExecutionBinding(t *testing.T) {
+	const resource = "/planes/aws/aws/accounts/0000000/regions/some-region/providers/AWS.Kinesis/Stream"
+	const status = "/planes/aws/aws/accounts/0000000/regions/some-region/providers/AWS.Kinesis/locations/global/operationStatuses/00000000-0000-0000-0000-000000000000"
+	options := newTestOptions(t)
+	options.Config.Authorization = authz.Options{Mode: authz.ModeEnforce}
+	router, err := NewModule(options).Initialize(t.Context())
+	require.NoError(t, err)
+	handler := servicecontext.ARMRequestCtx(pathBase, "global")(router)
+
+	serve := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, pathBase+path, nil)
+		req.Header.Set(execution.RecordHeader, "00000000-0000-0000-0000-000000000001")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPut, resource + "/some-stream"},
+		{http.MethodDelete, resource + "/some-stream"},
+		{http.MethodGet, resource + "/some-stream"},
+		{http.MethodGet, resource},
+		{http.MethodPost, resource + "/:get"},
+	} {
+		w := serve(tc.method, tc.path)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code, "%s %s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), execution.CodeExecutionAdapterUnavailable)
+	}
+
+	options.StatusManager.(*statusmanager.MockStatusManager).EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, &database.ErrNotFound{})
+	w := serve(http.MethodGet, status)
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }

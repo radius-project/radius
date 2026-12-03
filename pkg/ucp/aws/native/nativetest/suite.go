@@ -48,6 +48,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/authz"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -64,6 +65,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -2582,11 +2584,13 @@ func (h *harness) dequeue() (*queue.Message, *ctrl.Request) {
 	return msg, req
 }
 
-// run runs one queued operation the way UCP's worker does.
+// run runs one queued operation the way UCP's worker does with authorization off: the worker always has an execution
+// binder, and one with authorization off lets a handler's cleanup (native.Cleaner) run unbound.
 func (h *harness) run(ctx context.Context, req *ctrl.Request) (ctrl.Result, error) {
 	armCtx, err := req.ARMRequestContext()
 	require.NoError(h.t, err)
-	controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients, armCtx.OperationType.Method)
+	off := execution.NewRuntime(execution.RuntimeOptions{ComponentMode: authz.ModeOff})
+	controller, err := awsresources.NewBoundAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients, off, armCtx.OperationType.Method)
 	require.NoError(h.t, err)
 	return controller.Run(ctx, req)
 }
