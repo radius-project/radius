@@ -330,6 +330,8 @@ Each component gets two kinds of permission, and they are chosen differently:
 
 A request succeeds only when both allow it: the caller's standing permissions allow the call, and the grant covers the target.
 
+UCP enforces the route-level part of these standing permissions with a static allow list in [`components.go`](../../../pkg/ucp/authorization/components.go). The list reflects the routes each component calls today, so it is broader than the table below. It narrows as grants and execution records replace direct calls.
+
 | Component                                  | Standing permissions                                                                                                                                                                               | Not permitted                                                                                   |
 |--------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
 | UCP                                        | Authorize user requests, issue and validate grants, route operations to resource providers, and manage its own plane and resource-group records.                                                   | Do resource provider work itself or use cloud credentials directly.                             |
