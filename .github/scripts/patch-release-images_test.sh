@@ -400,6 +400,20 @@ test_patch_requires_the_recorded_source_digest() {
         fail_test "no scan or patch may run on a retagged image"
     fi
 
+    # After the tag check, every read uses the lock's immutableReference and
+    # never the tag, so a tag moved after validation is never read.
+    setup
+    run_patch > /dev/null || fail_test "patching the recorded digest must succeed"
+    local reference="ghcr.io/radius-project/dynamic-rp@${SOURCE_DIGEST}"
+    [[ "$(grep -c "ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}")" == "1" ]] &&
+        grep -qx "oras resolve ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}" ||
+        fail_test "only the tag check may read the release tag: $(cat "${CALLS}")"
+    grep -qx "oras manifest fetch --descriptor ${reference}" "${CALLS}" ||
+        fail_test "the index must be read by digest"
+    [[ "$(grep -c "^trivy image .*--image-src remote .* ${reference}$" "${CALLS}")" == "3" ]] ||
+        fail_test "every source scan must read the digest"
+    grep -q "^copa .*patch --image ${reference} " "${CALLS}" || fail_test "copa must read the digest"
+
     setup
     if output="$(bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
         --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" 2>&1)"; then
@@ -775,7 +789,7 @@ test_patch_pushes_scanned_image_and_records_subject() {
     fi
     run_push > /dev/null
 
-    grep -q "copa COPA_EXPERIMENTAL=1 patch --image ghcr.io/radius-project/dynamic-rp:0.62.0@${SOURCE_DIGEST}" "${CALLS}" ||
+    grep -q "copa COPA_EXPERIMENTAL=1 patch --image ghcr.io/radius-project/dynamic-rp@${SOURCE_DIGEST}" "${CALLS}" ||
         fail_test "copa must patch the release index by digest"
     grep -q -- "--pkg-types os,library --library-patch-level minor --toolchain-patch-level patch --go-vcs-url https://github.com/radius-project/radius@${SOURCE_COMMIT}$" "${CALLS}" ||
         fail_test "Go patching flags missing"

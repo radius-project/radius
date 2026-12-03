@@ -550,7 +550,9 @@ patch_image() {
         fail "release image ${repository}:${VERSION} was not found"
     [[ "${source_digest}" == "${SOURCE_DIGEST}" ]] ||
         fail "${repository}:${VERSION} now resolves to ${source_digest}, but release v${VERSION} recorded ${SOURCE_DIGEST}; it may have been retagged"
-    source_ref="${repository}:${VERSION}@${source_digest}"
+    # Every later read uses the lock's immutableReference, so moving the tag
+    # after this check can't change what is scanned or patched.
+    source_ref="${repository}@${SOURCE_DIGEST}"
     media_type="$(oras manifest fetch --descriptor "${source_ref}" | jq -r '.mediaType')"
     case "${media_type}" in
         application/vnd.oci.image.index.v1+json | \
