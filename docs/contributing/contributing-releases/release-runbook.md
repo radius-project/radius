@@ -51,7 +51,7 @@ SOURCE_COMMIT=<full-40-char-SHA>
 6. For a later RC or patch, label that PR `backport release/X.Y` and rebase-merge its backport into `release/X.Y`.
 7. Post the namespace and pack releases and the merged PR in the Teams release thread.
 
-Stop if the update is missing or incomplete. If nothing changed and Radius already has the intended pins, no PR is needed.
+Stop if the update is missing or incomplete. If nothing changed and Radius already has the intended pins, no PR is needed. If a workflow or the generated PR fails, see [Troubleshooting](#troubleshooting).
 
 ### 2. Prepare the release
 
@@ -161,6 +161,9 @@ Never move approved tags, delete locks, overwrite published artifacts, edit an a
 
 | Symptom                                    | Fix                                                                                                                                                       |
 |--------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Release Namespace or Release Recipe Pack failed | Open the failed run and fix the reported cause (for example, a recipe image in a pack that can't be pulled). Run the workflow again from `main`. Nothing is published to Radius until it succeeds. |
+| Notify Radius failed, or no `chore(resource-types-contrib): updates` PR appeared | Update Resource Types only runs when Notify Radius dispatches it, so re-run the failed Notify Radius run from its Actions page, then check Radius's [Update Resource Types](https://github.com/radius-project/radius/actions/workflows/update-resource-types.yaml) runs. If the PR still doesn't appear, stop and ask in the release thread; do not edit `deploy/manifest/defaults.yaml` by hand. |
+| The generated update PR pins the wrong release, or misses the `kubernetes` pack pin | Don't merge it. Release the missing namespace or pack (step 1), wait for Notify Radius to refresh the same PR, and re-review it. |
 | A stage failed or was interrupted          | Fix the cause, then run the resume command from step 6 using the failed summary's version and source commit. |
 | Controller never started after merge       | [Manual-start recovery](./README.md#controller-never-started-after-merge), then run Approve Release.                                                      |
 | Open first-RC prep predates frozen-source support | Rerun step 2 once with the same type and channel (see [Approve the plan](./README.md#approve-the-plan)); the PR returns to draft for review. Do not reprepare a merged or tagged release; resume it. |
