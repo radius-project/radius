@@ -55,6 +55,8 @@ excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
     Test_AuthzMode_LoggedByEveryComponent
+    Test_TerraformCloudBackend_S3
+    Test_TerraformCloudBackend_AzureRM
 )
 included=(
     Test_RabbitMQ
@@ -67,6 +69,8 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_TerraformCloudBackend_S3_RejectsStateEndpointOverride
+    Test_TerraformCloudBackend_AzureRM_RejectsConflictingStateAuth
 )
 for name in "${excluded[@]}"; do
     printf 'func %s(t *testing.T) { t.Fatal("must be excluded in LRT") }\n' \
