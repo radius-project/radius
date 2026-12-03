@@ -180,6 +180,8 @@ func providerFixtureOn(t *testing.T, nested bool) (*providerFixture, *ProviderAu
 	t.Helper()
 	f, _ := newAuthorityFixture(t)
 	db := &failingDB{Client: inmemory.NewClient()}
+	_, err := model.ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
 	f.store = NewStore(db, func() time.Time { return *f.now })
 	p := &providerFixture{
 		authorityFixture: f, db: db, caller: &providerCaller{name: containerOwner, verified: true},

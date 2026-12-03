@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -106,6 +107,40 @@ func (v *UCPRequestVerifier) VerifyFromUCP(ctx context.Context, envelope Envelop
 		return nil, deny(work, v1.CodeAuthorizationFailed, nil)
 	}
 	return v.check.verify(ctx, envelope, work, v.check.self)
+}
+
+// VerifyRequestFromUCP reads the envelope from header and applies
+// VerifyFromUCP. The caller is checked first, so an unauthenticated or non-UCP
+// caller is denied before the header is parsed. A missing or malformed header
+// is denied as OperationNotAssigned and wraps the envelope's sentinel error.
+func (v *UCPRequestVerifier) VerifyRequestFromUCP(ctx context.Context, header http.Header, work RoutedWork) (*OperationRead, error) {
+	caller, err := verifiedCaller(ctx, v.identity, work)
+	if err != nil {
+		return nil, err
+	}
+	if caller != v.ucp {
+		return nil, deny(work, v1.CodeAuthorizationFailed, nil)
+	}
+	envelope, err := EnvelopeFromHeader(header)
+	if err != nil {
+		return nil, deny(work, v1.CodeOperationNotAssigned, err)
+	}
+	return v.VerifyFromUCP(ctx, envelope, work)
+}
+
+// ContextIdentity is the ComponentIdentity for receivers behind Radius
+// component authentication. It reads only authz.IdentityFromContext, which the
+// authenticating middleware sets, and returns the canonical
+// <component>.<namespace>.svc name.
+type ContextIdentity struct{}
+
+// VerifiedComponent implements ComponentIdentity.
+func (ContextIdentity) VerifiedComponent(ctx context.Context) (string, bool) {
+	identity, ok := authz.IdentityFromContext(ctx)
+	if !ok || !ValidComponentName(identity.String()) {
+		return "", false
+	}
+	return identity.String(), true
 }
 
 // QueuedWorkVerifier is a worker's check for work it dequeued. Queued work has

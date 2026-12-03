@@ -59,6 +59,9 @@ type Config struct {
 	// Database is the configuration for the database used for resource data.
 	Database databaseprovider.Options `yaml:"databaseProvider"`
 
+	// ExecutionModeFence confirms the end of a component-authorization non-enforce latch.
+	ExecutionModeFence ExecutionModeFenceConfig `yaml:"executionModeFence,omitempty"`
+
 	// Environment is the configuration for the hosting environment.
 	Environment hostoptions.EnvironmentOptions `yaml:"environment"`
 
@@ -122,6 +125,16 @@ type AWSConfig struct {
 	// Defaults to the path where the Helm chart mounts the key. Set it to use a different key file, such as when
 	// running UCP as a local process.
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
+}
+
+// ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.
+type ExecutionModeFenceConfig struct {
+	// ConfirmNonEnforceStopped is the token of the current non-enforce latch. Set it only after
+	// every UCP that served outside enforce mode has stopped and the work it forwarded has
+	// finished. Resource providers are fenced by credential revocation, which must complete
+	// before activation. Enforce mode then starts a new epoch on its first execution API request. A token from an earlier publication never matches, so a
+	// later non-enforce UCP latches again. Empty never ends a latch.
+	ConfirmNonEnforceStopped string `yaml:"confirmNonEnforceStopped,omitempty"`
 }
 
 // RoutingConfig provides configuration for UCP routing.

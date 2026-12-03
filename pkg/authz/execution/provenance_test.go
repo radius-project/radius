@@ -192,6 +192,7 @@ func testOutput() OwnedOutput {
 		Subject: "principal:v1:alice", Application: "/app", Environment: "/env",
 		Evidence: CreationEvidence{RecordID: uuid.NewString(), OperationID: uuid.NewString(), AttemptID: uuid.NewString(),
 			Generation: 1, Component: "applications-rp.radius-system.svc", PreparationID: uuid.NewString(), CreatedAt: time.Unix(1, 0).UTC()},
+		FenceEpoch: 1,
 	}
 }
 

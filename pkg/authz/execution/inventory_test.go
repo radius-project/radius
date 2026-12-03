@@ -97,10 +97,12 @@ func TestInventoryReaderPendingEntries(t *testing.T) {
 	t.Parallel()
 	db := inmemory.NewClient()
 	reader := NewInventoryReader(db)
+	_, err := ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
 	prior := testOutput()
 	saveEntry(t, db, InventoryEntry{ID: prior.ID, ResourceID: testOwned, Owned: &prior, Pending: testPending()})
 
-	_, _, err := reader.GetOwnedOutput(t.Context(), testOwned)
+	_, _, err = reader.GetOwnedOutput(t.Context(), testOwned)
 	require.ErrorIs(t, err, ErrOutputPending, "a superseded owner is not returned as owned")
 	listed, err := reader.ListOwnedOutputs(t.Context(), prior.Origin)
 	require.NoError(t, err)

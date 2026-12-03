@@ -187,13 +187,21 @@ func retryable(err error) bool {
 // also drops the owner, because the attempt may already have saved. Every call
 // writes a fresh preparation, even without provenance or prior inventory.
 // Confirm and abort must name its returned ID, not merely the holder attempt.
-// A malformed entry is database.ErrInvalid and blocks the create.
+// A malformed entry is database.ErrInvalid and blocks the create. The
+// preparation carries the mode fence epoch read before it is saved, and the
+// confirmed owner inherits it; a fence read failure blocks the create.
 func (s *Store) PrepareCreate(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, resourceID string) (string, error) {
 	w, err := s.checkHolderWrite(ctx, envelope, component, attempt, resourceID)
 	if err != nil {
 		return "", err
 	}
-	token := model.PendingCreate{InventoryHolder: w.holder, ID: uuid.NewString(), PreparedAt: s.now().UTC()}
+	// The epoch is read before the entry is saved, so a later non-enforce
+	// publication fences this create whenever it is confirmed.
+	epoch, _, err := model.FenceEpoch(ctx, s.db)
+	if err != nil {
+		return "", err
+	}
+	token := model.PendingCreate{InventoryHolder: w.holder, ID: uuid.NewString(), PreparedAt: s.now().UTC(), FenceEpoch: epoch}
 	if err := token.Validate(); err != nil {
 		return "", err
 	}
@@ -275,6 +283,7 @@ func (s *Store) RecordOwnedOutput(ctx context.Context, envelope model.Envelope, 
 					PreparationID: preparationID,
 					CreatedAt:     entry.Pending.PreparedAt,
 				},
+				FenceEpoch: entry.Pending.FenceEpoch,
 			}
 			if err := out.Validate(); err != nil {
 				return nil, err
@@ -397,6 +406,13 @@ func (s *Store) prepareDelete(ctx context.Context, resourceID string, w *holderW
 			p := w.record.Approval.Provenance
 			if entry == nil || !entry.Deletable() || p == nil || entry.Owned.Origin != p.Ref() {
 				return "", model.ErrOutsideBounds
+			}
+			// Read after the entry: a non-enforce publication since the
+			// owner's create was prepared fences it.
+			if err := model.CheckOwnerFence(ctx, s.db, entry.Owned); errors.Is(err, model.ErrInventoryFenced) {
+				return "", fmt.Errorf("%w: %w", model.ErrOutsideBounds, err)
+			} else if err != nil {
+				return "", err
 			}
 		}
 		next := model.InventoryEntry{ID: model.OwnedOutputID(resourceID), ResourceID: resourceID, PendingDelete: token}

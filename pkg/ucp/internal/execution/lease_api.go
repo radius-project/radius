@@ -35,8 +35,7 @@ var ErrUnauthenticated = errors.New("execution lease request has no verified com
 // directly: a UCP handler authenticates the worker and calls these methods,
 // which take the holder's component name only from the verified identity.
 //
-// It is not wired to any route yet. Exposing it requires a UCP HTTP handler,
-// the production component identity source, and worker clients.
+// UCP serves it on the execution lease routes. Worker clients are not wired yet.
 type WorkerLeaseAPI struct {
 	store    *Store
 	identity model.ComponentIdentity

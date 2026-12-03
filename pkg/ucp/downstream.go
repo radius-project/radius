@@ -22,6 +22,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -34,6 +35,11 @@ var authenticatedDownstreams = []string{"applications-rp", "dynamic-rp"}
 // deployment engine receive UCP's projected token for that receiver. The radius provider uses
 // HTTPS and verifies the receiver's SPIFFE certificate; external uses HTTP and relies on
 // operator-managed transport security. Other downstreams are unchanged.
+//
+// When the mode is not off, the transport also removes any inbound
+// X-Radius-Execution-Envelope header from every forwarded request and attaches
+// UCP's own envelope only to a request bound with execution.WithRoutedOperation.
+// In off mode the transport is unchanged.
 func NewDownstreamTransport(config *Config) (http.RoundTripper, error) {
 	components := append([]string(nil), authenticatedDownstreams...)
 	if config.Routing.AuthenticateDeploymentEngine {
@@ -51,6 +57,12 @@ func NewDownstreamTransport(config *Config) (http.RoundTripper, error) {
 	transport, err := mtls.NewUpgradeTransport(config.Authorization, http.DefaultTransport, components, endpoints...)
 	if err != nil {
 		return nil, err
+	}
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		transport, err = execution.NewEnvelopeTransport(transport, config.Authorization.Namespace, components)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return otelhttp.NewTransport(transport), nil
 }

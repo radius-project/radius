@@ -77,6 +77,11 @@ data:
     workerServer:
       dequeueInterval: {{ . | quote }}
     {{- end }}
+    {{- with dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp }}
+
+    executionModeFence:
+      confirmNonEnforceStopped: {{ . | quote }}
+    {{- end }}
 
     ucp:
       kind: kubernetes
