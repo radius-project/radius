@@ -137,7 +137,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -381,6 +380,7 @@ SLSA
 SMIL
 SNI
 SNS
+SPDY
 SQLServer
 SQS
 SRE
@@ -1277,6 +1277,7 @@ untagged
 untrusted
 untyped
 unvalidated
+unwired
 upc
 upgradeable
 upmerge

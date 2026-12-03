@@ -19,6 +19,7 @@ package kubernetes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +33,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
@@ -111,6 +113,36 @@ func TestDeleteNamespace(t *testing.T) {
 	err = deleteNamespace(ctx, f, namespace)
 	require.NoError(t, err)
 	_, err = f.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "expected not found error but got %v", err)
+}
+
+// A namespace that replaced the one the user confirmed for purge must survive the purge.
+func TestDeleteNamespaceUID(t *testing.T) {
+	namespace := "radius-test"
+	ctx := t.Context()
+
+	replaced := k8sfake.NewClientset(&v1.Namespace{Name: namespace, UID: "replacement"})
+	// The fake tracker ignores delete preconditions, so enforce the UID precondition as the API server does.
+	replaced.PrependReactor("delete", "namespaces", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		preconditions := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
+		if preconditions == nil || preconditions.UID == nil || *preconditions.UID == "replacement" {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewConflict(v1.Resource("namespaces"), namespace, errors.New("UID precondition failed"))
+	})
+	uids, err := namespaceUIDs(ctx, replaced, []string{namespace, "missing"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]types.UID{namespace: "replacement"}, uids)
+	err = deleteNamespaceUID(ctx, replaced, namespace, "confirmed")
+	require.ErrorContains(t, err, "was replaced after it was confirmed")
+	// PerformRadiusCleanup joins the refusal with other cleanup errors; the command must still find it.
+	require.Equal(t, []string{namespace}, ReplacedNamespaces(fmt.Errorf("purge: %w", errors.Join(errors.New("other"), err))))
+	_, err = replaced.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
+	require.NoError(t, err, "rad must keep the replacement namespace")
+
+	confirmed := k8sfake.NewClientset(&v1.Namespace{Name: namespace, UID: "confirmed"})
+	require.NoError(t, deleteNamespaceUID(ctx, confirmed, namespace, "confirmed"))
+	_, err = confirmed.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err), "expected not found error but got %v", err)
 }
 

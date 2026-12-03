@@ -36,7 +36,7 @@ test-cli-download: ## Test CLI download for specified OS and ARCH (defaults to l
 
 # Will be set by our build workflow, this is just a default
 TEST_TIMEOUT ?=1h
-# Helm unit tests start isolated API servers serially, so the package needs more than go test's 10m default.
+# Helm unit tests start isolated API servers serially, including under -race.
 UNIT_TEST_TIMEOUT ?=30m
 RADIUS_CONTAINER_LOG_PATH ?=./dist/container_logs
 REL_VERSION ?=latest
@@ -57,7 +57,7 @@ GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR
 
 .PHONY: test
 test: test-get-envtools test-helm test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs unit tests, excluding kubernetes controller tests
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 .PHONY: test-azure-oidc-login
 test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
@@ -282,6 +282,12 @@ test-docker-build: ## Tests image architecture selection without Docker
 
 test: test-docker-build
 
+.PHONY: test-argocd-plugin
+test-argocd-plugin: build-rad ## Tests the Argo CD CMP sidecar script and plugin manifest
+	@bash ./deploy/argocd-plugin/radius-generate_test.sh
+
+test: test-argocd-plugin
+
 .PHONY: test-compile
 test-compile: test-get-envtools ## Compiles all tests without running them
 	@echo "$(ARROW) Compiling unit tests..."
@@ -448,7 +454,3 @@ test-helm: ## Runs Helm chart unit tests
 	@helm plugin list | grep -q unittest || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
 	@echo "$(ARROW) Running Helm unit tests..."
 	cd deploy/Chart && helm unittest .
-
-.PHONY: test-deploy-lrt-cluster
-test-deploy-aks-cluster: ## Deploys an AKS cluster to Azure for the long-running tests. Optional parameters: [TEST_AKS_AZURE_LOCATION=<location>] [TEST_AKS_RG=<resource group name>]
-	@bash ./build/test.sh
