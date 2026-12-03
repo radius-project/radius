@@ -529,10 +529,23 @@ func TestRadiusCertificateImportRetainedAfterUninstall(t *testing.T) {
 
 func TestLocalChartImportInputsStayOutsideHelm(t *testing.T) {
 	t.Parallel()
-	cert, key, _ := testSigningCA(t, nil, nil, nil, nil)
-	for _, scenario := range []string{"key in chart", "symlinked key", "embedded key", "key in dependency", "helmignored key"} {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	ecCert, ecPEM, _ := testSigningCA(t, ecKey, nil, nil, nil)
+	rsaCert, rsaPEM, _ := testSigningCA(t, rsaKey, nil, nil, nil)
+	sec1, err := x509.MarshalECPrivateKey(ecKey)
+	require.NoError(t, err)
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	require.NoError(t, err)
+	for _, scenario := range []string{"key in chart", "symlinked key", "embedded key", "key in dependency", "SEC1 copy", "PKCS1 copy", "DER copy", "helmignored key"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
+			cert, key := ecCert, ecPEM
+			if scenario == "PKCS1 copy" {
+				cert, key = rsaCert, rsaPEM
+			}
 			outside := t.TempDir()
 			certPath, keyPath := filepath.Join(outside, "ca.pem"), filepath.Join(outside, "ca.key")
 			require.NoError(t, os.WriteFile(certPath, cert, 0600))
@@ -556,6 +569,12 @@ func TestLocalChartImportInputsStayOutsideHelm(t *testing.T) {
 				require.NoError(t, os.MkdirAll(dependency, 0700))
 				require.NoError(t, os.WriteFile(filepath.Join(dependency, "Chart.yaml"), []byte("apiVersion: v2\nname: extra\nversion: 0.1.0\n"), 0600))
 				require.NoError(t, os.WriteFile(filepath.Join(dependency, "key.pem"), key, 0600))
+			case "SEC1 copy":
+				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "ec.pem"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1}), 0600))
+			case "PKCS1 copy":
+				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "rsa.pem"), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}), 0600))
+			case "DER copy":
+				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "ca.der"), pkcs8, 0600))
 			}
 			selected, err := loader.Load(chartDir)
 			require.NoError(t, err)
