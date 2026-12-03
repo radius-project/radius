@@ -528,6 +528,44 @@ func TestSecretInputFailureDoesNotReusePreviousSuccess(t *testing.T) {
 	require.Nil(t, stored.Status.Operation)
 }
 
+func TestSecretFailureStillProjectsCommittedOutputs(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			deployment := referenceDeployment(t)
+			id := "/planes/radius/local/resourceGroups/default/providers/Applications.Core/containers/output"
+			deployment.Status.Coordinator.Outputs = []radapp.DeploymentOutputStatus{{ID: id, State: outputCurrent}}
+			deployment.Status.OutputResources = []string{id}
+			deployment.Status.StatusHash = "committed-spec"
+			deployment.Status.AppliedInputRevision = "committed-inputs"
+			if invalid {
+				deployment.Spec.Template = `{"parameters":{"password":{"type":"string"},"application":{"type":"string"}}}`
+			}
+			c := secretTestClient(t, deployment)
+			r := &DeploymentTemplateReconciler{
+				Client: c, Scheme: c.Scheme(), EventRecorder: record.NewFakeRecorder(20),
+				SecretInputs: resolverForTest(c),
+				// No engine client is configured: committed outputs need no submission.
+			}
+			coordinatorStep(t, r, deployment)
+			require.Equal(t, coordinatorRetryWaiting, deployment.Status.Coordinator.Phase)
+			require.Equal(t, radapp.DeploymentTemplatePhraseFailed, deployment.Status.Phrase)
+			require.Equal(t, "committed-inputs", deployment.Status.AppliedInputRevision)
+			require.Equal(t, []radapp.DeploymentOutputStatus{{ID: id, State: outputCurrent}}, deployment.Status.Coordinator.Outputs)
+			trackers := &radapp.DeploymentResourceList{}
+			require.NoError(t, c.List(t.Context(), trackers))
+			require.Len(t, trackers.Items, 1)
+			require.Equal(t, id, trackers.Items[0].Spec.Id)
+			require.Equal(t, id, trackers.Items[0].Status.ProvisionedResourceID)
+			require.Equal(t, deployment.UID, trackers.Items[0].OwnerReferences[0].UID)
+			deployment.Status.Coordinator.RetryAfter = &metav1.Time{Time: time.Now().Add(-time.Minute)}
+			require.NoError(t, c.Status().Update(t.Context(), deployment))
+			coordinatorStep(t, r, deployment)
+			require.NoError(t, c.List(t.Context(), trackers))
+			require.Len(t, trackers.Items, 1, "input retries must preserve the existing projection")
+		})
+	}
+}
+
 func TestSecretOperationOutputTrackingRetry(t *testing.T) {
 	deployment := referenceDeployment(t)
 	deployment.UID = "deployment-uid"

@@ -267,6 +267,13 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, nil
 	}
+	for _, output := range owner.Status.Coordinator.Outputs {
+		if output.State == outputCurrent && isTrackedOutputResource(output.ID) {
+			if err := r.ensureTracker(ctx, owner, output.ID, children); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
 	parameters := convertToARMJSONParameters(owner.Spec.Parameters)
 	inputRevision := ""
 	if len(owner.Spec.ParameterReferences) != 0 {
@@ -282,13 +289,6 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	stored := owner.Status.StatusHash
 	if !isUpToDate(owner) || owner.Status.AppliedInputRevision != inputRevision {
 		return r.dispatchPut(ctx, owner, parameters, inputRevision)
-	}
-	for _, output := range owner.Status.Coordinator.Outputs {
-		if output.State == outputCurrent && isTrackedOutputResource(output.ID) {
-			if err := r.ensureTracker(ctx, owner, output.ID, children); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
 	}
 	phrase := radappiov1alpha3.DeploymentTemplatePhraseReady
 	for _, output := range owner.Status.Coordinator.Outputs {
