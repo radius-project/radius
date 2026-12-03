@@ -24,7 +24,7 @@ PLUGIN_YAML="${SCRIPT_DIR}/plugin.yaml"
 DOCKERFILE="${SCRIPT_DIR}/Dockerfile"
 
 TEST_ROOT="$(mktemp -d)"
-trap 'rm -rf "${TEST_ROOT}"' EXIT
+trap 'chmod -R u+w "${TEST_ROOT}"; rm -rf "${TEST_ROOT}"' EXIT
 
 PASS_COUNT=0
 
@@ -79,6 +79,14 @@ if [[ "${1:-}" != "bicep" || "${2:-}" != "generate-kubernetes-manifest" ]]; then
     exit 1
 fi
 shift 2
+
+if [[ "${VERIFY_CACHE:-}" == "true" ]]; then
+    [[ -f "${HOME}/.bicep/ready" && -f "${HOME}/.rad/ready" ]] || {
+        echo "compiler reached an incomplete cache" >&2
+        exit 1
+    }
+    printf '%s\n' "${HOME}" >"${CACHE_HOME_LOG}"
+fi
 
 bicep_file="${1:-}"
 if [[ -z "${bicep_file}" || ! -f "${bicep_file}" ]]; then
@@ -146,8 +154,7 @@ if [[ "${dest}" != "-" ]]; then
 fi
 
 if [[ -z "${name}" ]]; then
-    stem="$(basename "${bicep_file}" .bicep)"
-    name="$(printf '%s' "${stem}" | tr '[:upper:]_.' '[:lower:]--')"
+    name="$(basename "${bicep_file}")"
 fi
 
 param_file=""
@@ -200,7 +207,7 @@ test_static_manifests() {
     grep -Fq 'apiVersion: argoproj.io/v1alpha1' "${PLUGIN_YAML}" || fail "plugin.yaml missing apiVersion"
     grep -Fq 'kind: ConfigManagementPlugin' "${PLUGIN_YAML}" || fail "plugin.yaml missing kind"
     grep -Fq 'name: radius-bicep' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-bicep name"
-    grep -Fq 'fileName: "*.bicep"' "${PLUGIN_YAML}" || fail "plugin.yaml missing *.bicep discover rule"
+    [[ "$(yq '.spec.discover.fileName' "${PLUGIN_YAML}")" == "null" ]] || fail "fileName must not override recursive discovery"
     grep -Fq -- '- radius-generate.sh' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-generate.sh command"
     for param in resourceGroup bicepFiles; do
         grep -Fq "name: ${param}" "${PLUGIN_YAML}" || fail "plugin.yaml missing parameter ${param}"
@@ -244,7 +251,7 @@ kind: DeploymentTemplate
 metadata:
   annotations:
     radapp.io/source-revision: 9f8e7d6c5b4a
-  name: payments-app
+  name: argocd-payments-app
 spec:
   providerConfig:
     deployments:
@@ -277,6 +284,164 @@ EXPECTED
     )"
     assert_eq "${expected}" "${actual_explicit_single}" "single-file PARAM_BICEPFILES uses ARGOCD_APP_NAME and omits sync-wave"
     pass "single-file discovery and golden DeploymentTemplate output"
+}
+
+test_application_identity() {
+    local workdir="${TEST_ROOT}/app-identity"
+    mkdir -p "${workdir}"
+    printf 'extension radius\n' >"${workdir}/app.bicep"
+
+    local identity out
+    for identity in payments:payments team-a_payments:team-a-payments; do
+        out="$(
+            cd "${workdir}" &&
+                env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" \
+                    ARGOCD_APP_NAME="${identity%%:*}" \
+                    ARGOCD_APP_NAMESPACE="workloads" \
+                    "${GENERATE_SCRIPT}"
+        )"
+        assert_eq "${identity#*:}" "$(printf '%s\n' "${out}" |
+            yq -r '.metadata.name')" \
+            "Application identity must not depend on destination namespace"
+    done
+    pass "Application and destination namespaces may differ"
+}
+
+test_nested_discovery() {
+    local workdir="${TEST_ROOT}/nested"
+    mkdir -p "${workdir}/infra" "${workdir}/app"
+    printf 'extension radius\n' >"${workdir}/infra/env.bicep"
+    printf 'extension radius\n' >"${workdir}/app/main.bicep"
+
+    local arg discovery out
+    local -a discover_command=()
+    while IFS= read -r arg; do
+        discover_command+=("${arg}")
+    done < <(yq -r '.spec.discover.find.command[]' "${PLUGIN_YAML}")
+    [[ "${#discover_command[@]}" -gt 0 ]] || fail "missing discovery command"
+    discovery="$(cd "${workdir}" && "${discover_command[@]}")"
+    [[ -n "${discovery}" ]] || fail "nested-only source was not discovered"
+    out="$(
+        cd "${workdir}" &&
+            env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" \
+                PARAM_BICEPFILES="infra/env.bicep,app/main.bicep" \
+                "${GENERATE_SCRIPT}"
+    )"
+    assert_contains "${out}" "  name: env.bicep" "nested environment input"
+    assert_contains "${out}" "  name: main.bicep" "nested application input"
+    pass "discovery and rendering with only nested Bicep inputs"
+}
+
+wait_for_file() {
+    local i
+    for ((i = 0; i < 100; i++)); do
+        if [[ -f "$1" ]]; then
+            return
+        fi
+        sleep 0.05
+    done
+    fail "timed out waiting for $1"
+}
+
+test_cache_initialization() {
+    local workdir="${TEST_ROOT}/cache"
+    mkdir -p "${workdir}/home/.bicep" "${workdir}/home/.rad" \
+        "${workdir}/tmp" "${workdir}/bin"
+    touch "${workdir}/home/.bicep/ready" "${workdir}/home/.rad/ready"
+    printf 'extension radius\n' >"${workdir}/app.bicep"
+    cp "${SCRIPT_DIR}/prefetch/bicepconfig.json" \
+        "${workdir}/bicepconfig.json"
+    chmod a-w "${workdir}/home/.bicep"
+    [[ ! -w "${workdir}/home/.bicep" ]] ||
+        fail "read-only cache tests must run as an unprivileged user"
+
+    cat >"${workdir}/bin/cp" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$2" == "${HOME}/.bicep" ]]; then
+    mkdir -p "$3"
+    printf '%s\n' "$3" >"${CACHE_COPY_LOG}"
+    case "${CACHE_COPY_MODE:-}" in
+    block)
+        touch "${CACHE_CONTROL}/started"
+        for ((i = 0; i < 100; i++)); do
+            [[ ! -f "${CACHE_CONTROL}/release" ]] || break
+            sleep 0.05
+        done
+        [[ -f "${CACHE_CONTROL}/release" ]] || exit 1
+        ;;
+    interrupt)
+        kill -TERM "$$"
+        ;;
+    esac
+    # Copy contents after creating the destination, like a partially completed cp.
+    /bin/cp -R "$2/." "$3"
+else
+    /bin/cp "$@"
+fi
+EOF
+    chmod +x "${workdir}/bin/cp"
+
+    (
+        cd "${workdir}"
+        env -i PATH="${workdir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" \
+            HOME="${workdir}/home" TMPDIR="${workdir}/tmp" \
+            VERIFY_CACHE=true CACHE_HOME_LOG="${workdir}/first-home" \
+            CACHE_COPY_LOG="${workdir}/first-copy" \
+            CACHE_COPY_MODE=block CACHE_CONTROL="${workdir}" \
+            "${GENERATE_SCRIPT}" >"${workdir}/first.yaml"
+    ) &
+    local first_pid=$!
+    wait_for_file "${workdir}/started"
+
+    (
+        cd "${workdir}"
+        env -i PATH="${workdir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" \
+            HOME="${workdir}/home" TMPDIR="${workdir}/tmp" \
+            VERIFY_CACHE=true CACHE_HOME_LOG="${workdir}/second-home" \
+            CACHE_COPY_LOG="${workdir}/second-copy" \
+            "${GENERATE_SCRIPT}" >"${workdir}/second.yaml"
+    )
+    [[ ! -f "${workdir}/first-home" ]] ||
+        fail "first compiler ran before cache initialization completed"
+    touch "${workdir}/release"
+    wait "${first_pid}"
+    [[ "$(cat "${workdir}/first-home")" != "$(cat "${workdir}/second-home")" ]] ||
+        fail "concurrent renders shared a writable home"
+    [[ ! -d "$(cat "${workdir}/first-home")" &&
+        ! -d "$(cat "${workdir}/second-home")" ]] ||
+        fail "per-render caches were not cleaned up"
+    assert_eq "$(cat "${workdir}/first.yaml")" \
+        "$(cat "${workdir}/second.yaml")" "concurrent render output"
+
+    if (
+        cd "${workdir}"
+        env -i PATH="${workdir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" \
+            HOME="${workdir}/home" TMPDIR="${workdir}/tmp" \
+            VERIFY_CACHE=true CACHE_HOME_LOG="${workdir}/interrupted-home" \
+            CACHE_COPY_LOG="${workdir}/interrupted-copy" \
+            CACHE_COPY_MODE=interrupt \
+            "${GENERATE_SCRIPT}" >"${workdir}/interrupted.yaml" \
+            2>"${workdir}/interrupted.stderr"
+    ); then
+        fail "interrupted copy unexpectedly succeeded"
+    fi
+    [[ ! -s "${workdir}/interrupted.yaml" &&
+        ! -f "${workdir}/interrupted-home" ]] ||
+        fail "interrupted initialization reached the compiler"
+    [[ ! -d "$(dirname "$(cat "${workdir}/interrupted-copy")")" ]] ||
+        fail "interrupted initialization left a partial cache"
+    (
+        cd "${workdir}"
+        env -i PATH="${workdir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" \
+            HOME="${workdir}/home" TMPDIR="${workdir}/tmp" \
+            VERIFY_CACHE=true CACHE_HOME_LOG="${workdir}/retry-home" \
+            CACHE_COPY_LOG="${workdir}/retry-copy" \
+            "${GENERATE_SCRIPT}" >"${workdir}/retry.yaml"
+    )
+    assert_eq "$(cat "${workdir}/first.yaml")" \
+        "$(cat "${workdir}/retry.yaml")" "render after interrupted initialization"
+    pass "concurrent and interrupted cache initialization"
 }
 
 # ---------------------------------------------------------------------------
@@ -343,7 +508,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "0"
     radapp.io/source-revision: rev-42
-  name: env
+  name: env.bicep
 spec:
   providerConfig:
     deployments:
@@ -365,7 +530,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "1"
     radapp.io/source-revision: rev-42
-  name: database
+  name: database.bicep
 spec:
   providerConfig:
     deployments:
@@ -387,7 +552,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "2"
     radapp.io/source-revision: rev-42
-  name: frontend
+  name: frontend.bicep
 spec:
   parameters:
     fromFile: frontend.bicepparam
@@ -417,8 +582,8 @@ EXPECTED
                 ARGOCD_ENV_PARAM_BICEPFILES=$'infra/env.bicep\ndatabase.bicep' \
                 "${GENERATE_SCRIPT}"
     )"
-    assert_contains "${out_without_rev}" $'metadata:\n  annotations:\n    argocd.argoproj.io/sync-wave: "0"\n  name: env' "sync-wave 0 without source-revision"
-    assert_contains "${out_without_rev}" $'metadata:\n  annotations:\n    argocd.argoproj.io/sync-wave: "1"\n  name: database' "sync-wave 1 without source-revision"
+    assert_contains "${out_without_rev}" $'metadata:\n  annotations:\n    argocd.argoproj.io/sync-wave: "0"\n  name: env.bicep' "sync-wave 0 without source-revision"
+    assert_contains "${out_without_rev}" $'metadata:\n  annotations:\n    argocd.argoproj.io/sync-wave: "1"\n  name: database.bicep' "sync-wave 1 without source-revision"
     pass "multi-file bicepFiles ordering and sync-wave annotations"
 }
 
@@ -471,7 +636,7 @@ test_error_handling() {
         fail "expected failure when bicepFiles has duplicate basenames"
     fi
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5e)"
-    assert_contains "$(cat "${stderr_file}")" "produce duplicate DeploymentTemplate name 'main'" "error message for duplicate basenames in bicepFiles"
+    assert_contains "$(cat "${stderr_file}")" "produce duplicate DeploymentTemplate name 'main.bicep'" "error message for duplicate basenames in bicepFiles"
 
     # 5f. Failure on a later file in multi-file compilation must leave stdout completely empty
     printf 'extension radius\n// FAIL_COMPILATION\n' >"${multi_err_dir}/broken.bicep"
@@ -567,11 +732,27 @@ BICEPPARAM
     assert_contains "${real_out}" 'argocd.argoproj.io/sync-wave: "1"' "real rad wave 1"
     assert_contains "${real_out}" 'radapp.io/source-revision: 1a2b3c4d' "real rad source-revision"
     assert_contains "${real_out}" 'configured-from-bicepparam' "real rad .bicepparam parameter value"
+
+    cp "${workdir}/env.bicep" "${workdir}/app.part.bicep"
+    cp "${workdir}/env.bicep" "${workdir}/app-part.bicep"
+    real_out="$(
+        cd "${workdir}" &&
+            env -i PATH="${PATH}" HOME="${HOME}" \
+                RAD_BIN="${real_rad}" BICEP="${real_bicep}" \
+                PARAM_BICEPFILES="app.part.bicep,app-part.bicep" \
+                "${GENERATE_SCRIPT}"
+    )"
+    assert_eq $'app.part.bicep\napp-part.bicep' \
+        "$(printf '%s\n' "${real_out}" | yq -N -r '.metadata.name')" \
+        "real rad emits distinct names with dots, hyphens and the .bicep suffix"
     pass "real rad + bicep end-to-end compilation"
 }
 
 test_static_manifests
 test_single_file_golden
+test_application_identity
+test_nested_discovery
+test_cache_initialization
 test_parameter_matching
 test_multi_file_sync_waves
 test_error_handling

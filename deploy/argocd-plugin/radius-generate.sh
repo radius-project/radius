@@ -26,18 +26,30 @@ export HOME="${HOME:-/home/argocd}"
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="${DOTNET_SYSTEM_GLOBALIZATION_INVARIANT:-1}"
 export DOTNET_BUNDLE_EXTRACT_BASE_DIR="${DOTNET_BUNDLE_EXTRACT_BASE_DIR:-/tmp/.dotnet}"
 
+declare -a TEMP_FILES=()
+WRITABLE_HOME=""
+cleanup() {
+    local f
+    for f in "${TEMP_FILES[@]+"${TEMP_FILES[@]}"}"; do
+        rm -f "${f}"
+    done
+    if [[ -n "${WRITABLE_HOME}" ]]; then
+        rm -rf "${WRITABLE_HOME}"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 if [[ ! -w "${HOME}/.bicep" ]]; then
-    WRITABLE_HOME="${TMPDIR:-/tmp}/argocd-home"
-    if [[ ! -d "${WRITABLE_HOME}/.bicep" ]]; then
-        mkdir -p "${WRITABLE_HOME}"
-        if [[ -d "${HOME}/.bicep" ]]; then
-            cp -R "${HOME}/.bicep" "${WRITABLE_HOME}/.bicep"
-        else
-            mkdir -p "${WRITABLE_HOME}/.bicep"
-        fi
-        if [[ -d "${HOME}/.rad" ]]; then
-            cp -R "${HOME}/.rad" "${WRITABLE_HOME}/.rad"
-        fi
+    WRITABLE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/argocd-home.XXXXXX")"
+    if [[ -d "${HOME}/.bicep" ]]; then
+        cp -R "${HOME}/.bicep" "${WRITABLE_HOME}/.bicep"
+    else
+        mkdir -p "${WRITABLE_HOME}/.bicep"
+    fi
+    if [[ -d "${HOME}/.rad" ]]; then
+        cp -R "${HOME}/.rad" "${WRITABLE_HOME}/.rad"
     fi
     export HOME="${WRITABLE_HOME}"
 fi
@@ -48,15 +60,6 @@ FALLBACK_BICEPCONFIG="${RADIUS_BICEPCONFIG_FALLBACK:-/etc/radius/bicepconfig.jso
 if [[ ! -f "${FALLBACK_BICEPCONFIG}" && -f "${SCRIPT_DIR}/prefetch/bicepconfig.json" ]]; then
     FALLBACK_BICEPCONFIG="${SCRIPT_DIR}/prefetch/bicepconfig.json"
 fi
-
-declare -a TEMP_FILES=()
-cleanup() {
-    local f
-    for f in "${TEMP_FILES[@]+"${TEMP_FILES[@]}"}"; do
-        rm -f "${f}"
-    done
-}
-trap cleanup EXIT
 
 # get_param resolves a plugin parameter from Argo CD CMP v2 environment variables.
 # Argo CD exposes spec.source.plugin.parameters as PARAM_<NAME> and spec.source.plugin.env
@@ -167,9 +170,9 @@ main() {
     bicep_files_raw="$(get_param "" PARAM_BICEPFILES ARGOCD_ENV_PARAM_BICEPFILES ARGOCD_ENV_BICEP_FILES ARGOCD_ENV_BICEPFILES)"
 
     local app_name="${ARGOCD_APP_NAME:-}"
-    if [[ -n "${ARGOCD_APP_NAMESPACE:-}" && "${app_name}" == "${ARGOCD_APP_NAMESPACE}_"* ]]; then
-        app_name="${app_name#"${ARGOCD_APP_NAMESPACE}_"}"
-    fi
+    # Argo CD prefixes non-default Application namespaces with an underscore.
+    # Preserve that identity independently of the destination namespace.
+    app_name="${app_name//_/-}"
     local source_revision="${ARGOCD_APP_REVISION:-}"
 
     local -a bicep_files=()
@@ -189,7 +192,7 @@ main() {
             exit 1
         fi
 
-        local f stem resource_name idx
+        local f resource_name idx
         local -a seen_names=()
         local -a seen_files=()
         for f in "${bicep_files[@]}"; do
@@ -197,9 +200,7 @@ main() {
                 echo "Error: bicep file '${f}' listed in bicepFiles does not exist in $(pwd)" >&2
                 exit 1
             fi
-            stem="$(basename "${f}")"
-            stem="${stem%.bicep}"
-            resource_name="$(printf '%s' "${stem}" | tr '[:upper:]_.' '[:lower:]--')"
+            resource_name="$(basename "${f}")"
             for ((idx = 0; idx < ${#seen_names[@]}; idx++)); do
                 if [[ "${seen_names[$idx]}" == "${resource_name}" ]]; then
                     echo "Error: bicepFiles entries '${seen_files[$idx]}' and '${f}' produce duplicate DeploymentTemplate name '${resource_name}'" >&2
