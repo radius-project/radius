@@ -41,7 +41,7 @@
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
 #       --targets <file> --subjects-dir <dir> --output <file>
-#       --summary-output <file>
+#       --summary-output <file> [--go-patching true]
 #
 # Requires jq. images also requires gh; patch requires oras, trivy and copa;
 # push requires oras; subjects requires docker buildx, oras, and gh. Go
@@ -912,6 +912,12 @@ summarize_published() {
     {
         echo "### Published patched images"
         echo
+        if [[ "${GO_PATCHING}" == "true" ]]; then
+            echo "Patched package types: OS packages and Go modules (experimental Go patching)."
+        else
+            echo "Patched package types: OS packages. Each run patches the release image, not an earlier round, so if an earlier round of an image used Go patching, keep go-patching on, or this round's tag won't have those Go fixes."
+        fi
+        echo
         echo "| Image | Tag | Digest |"
         echo "| ----- | --- | ------ |"
         for entry in "${published[@]}"; do
@@ -1075,6 +1081,8 @@ main() {
             ;;
         subjects)
             validate_version
+            [[ "${GO_PATCHING}" == "true" || "${GO_PATCHING}" == "false" ]] ||
+                fail "--go-patching must be true or false"
             write_subjects
             ;;
         *)

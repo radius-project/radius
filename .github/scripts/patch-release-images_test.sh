@@ -618,6 +618,11 @@ Write install instructions" ]] || fail_test "install instructions must come righ
     yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
         grep -qF -- '--summary-output "${RUNNER_TEMP}/published.md"' ||
         fail_test "subjects mode must write the summary file the later step reads"
+    # shellcheck disable=SC2016
+    [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .env.GO_PATCHING' "${workflow}")" == '${{ inputs.go-patching }}' ]] &&
+        yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
+        grep -qF -- '--go-patching "${GO_PATCHING}"' ||
+        fail_test "the summary must know whether this run patched Go"
 }
 
 # Runs for one version are serialized, so two dispatches can't both pick the
@@ -1088,6 +1093,19 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "the summary must list each published image, tag and digest"
     [[ ! -s "${GITHUB_STEP_SUMMARY}" ]] ||
         fail_test "subjects mode must not write the job summary before signing: $(cat "${GITHUB_STEP_SUMMARY}")"
+    # Each round starts from the release, so the summary records its scope.
+    grep -q "^Patched package types: OS packages. Each run patches the release image, not an earlier round" "${PUBLISHED_SUMMARY}" ||
+        fail_test "an OS-only round must say it has no Go fixes from earlier rounds"
+    bash "${SCRIPT}" subjects --version 0.62.0 --images bicep,dynamic-rp --targets "${TEST_ROOT}/targets.json" \
+        --subjects-dir "${TEST_ROOT}/in" --output "${TEST_ROOT}/go-subjects.txt" \
+        --summary-output "${TEST_ROOT}/go-published.md" --go-patching true > /dev/null
+    grep -qxF "Patched package types: OS packages and Go modules (experimental Go patching)." "${TEST_ROOT}/go-published.md" ||
+        fail_test "a Go round must say it patched Go modules"
+    if bash "${SCRIPT}" subjects --version 0.62.0 --images bicep --targets "${TEST_ROOT}/targets.json" \
+        --subjects-dir "${TEST_ROOT}/in" --output "${TEST_ROOT}/x.txt" \
+        --summary-output "${TEST_ROOT}/x.md" --go-patching yes > /dev/null 2>&1; then
+        fail_test "subjects must reject an invalid --go-patching"
+    fi
     if grep -q "controlPlaneReadiness.image" "${PUBLISHED_SUMMARY}"; then
         fail_test "without a readiness override, the summary must not mention dropping it"
     fi

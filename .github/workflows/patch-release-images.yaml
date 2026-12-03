@@ -278,6 +278,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           IMAGES: ${{ join(fromJSON(needs.select-images.outputs.images), ',') }}
+          GO_PATCHING: ${{ inputs.go-patching }}
         run: |
           mkdir -p "${RUNNER_TEMP}/subjects"
           bash ./.github/scripts/patch-release-images.sh subjects \
@@ -286,7 +287,8 @@ jobs:
             --targets .github/release-parity/targets.json \
             --subjects-dir "${RUNNER_TEMP}/subjects" \
             --output "${RUNNER_TEMP}/subjects.txt" \
-            --summary-output "${RUNNER_TEMP}/published.md"
+            --summary-output "${RUNNER_TEMP}/published.md" \
+            --go-patching "${GO_PATCHING}"
           if [[ -s "${RUNNER_TEMP}/subjects.txt" ]]; then
             echo "found=true" >> "${GITHUB_OUTPUT}"
           else
