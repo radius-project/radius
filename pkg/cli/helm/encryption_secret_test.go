@@ -290,7 +290,8 @@ func TestEncryptionSecretRollback(t *testing.T) {
 				before, err := secrets.Get(t.Context(), encryption.DefaultEncryptionKeySecretName, metav1.GetOptions{})
 				require.NoError(t, err)
 
-				require.NoError(t, radiusClient.RunHelmRollback(configuration, "radius", revisionA.Version, false))
+				_, err = radiusClient.RunHelmRollback(configuration, "radius", revisionA.Version, false)
+				require.NoError(t, err)
 
 				after, err := secrets.Get(t.Context(), before.Name, metav1.GetOptions{})
 				require.NoError(t, err)

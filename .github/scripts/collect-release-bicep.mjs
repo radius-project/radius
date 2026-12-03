@@ -143,6 +143,7 @@ export async function selectAwsPublication(
   {
     dispatch,
     now = Date.now,
+    log = console.info,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   } = {}
 ) {
@@ -158,9 +159,14 @@ export async function selectAwsPublication(
     "AWS tag differs from frozen source"
   );
   await validatePlannedSource(github, plan, expected);
-  const deadline = now() + 600_000;
+  let deadline = now() + 10 * 60_000;
+  let discovered;
+  let timeoutMessage =
+    "AWS discovery budget exhausted; dispatch acceptance may be unknown. Inspect AWS runs and reconcile manually; never clear the request marker to retry";
+  const checkDeadline = () => assert.ok(now() < deadline, timeoutMessage);
   let firstDiscovery = true;
   while (true) {
+    checkDeadline();
     const runs = await github.paginate(
       github.rest.actions.listWorkflowRuns,
       {
@@ -170,7 +176,7 @@ export async function selectAwsPublication(
         request: request()
       },
       (response) => {
-        assert.ok(now() < deadline, "AWS discovery budget exhausted");
+        checkDeadline();
         return response.data;
       }
     );
@@ -183,6 +189,22 @@ export async function selectAwsPublication(
     const main = await mainCommit(github);
     for (const run of matching)
       await validateRun(github, run, expected, run.run_attempt, main);
+    checkDeadline();
+    const attempts = matching.map(
+      (run) => `${run.id}/${run.run_attempt}/${run.head_sha}`
+    );
+    if (discovered) {
+      const missing = new Set(discovered);
+      assert.ok(
+        attempts.every((attempt) => missing.delete(attempt)),
+        "AWS publishing runs changed while waiting; reconcile original evidence before resuming"
+      );
+      if (missing.size) {
+        timeoutMessage = `Timed out confirming AWS publishing attempts (${[...missing].join(", ")}); inspect the runs and resume without redispatch`;
+        await sleep(10_000);
+        continue;
+      }
+    }
     const successful = matching.filter(
       (run) => run.status === "completed" && run.conclusion === "success"
     );
@@ -261,18 +283,47 @@ export async function selectAwsPublication(
       throw new Error(
         "AWS publishing failed; recover the original capture in the source-owned producer"
       );
-    if (firstDiscovery && matching.length === 0 && dispatch) {
-      assert.ok(
-        now() < deadline,
-        "AWS discovery budget exhausted before dispatch"
-      );
-      await dispatch();
+    if (matching.length) {
+      if (!discovered) {
+        discovered = attempts;
+        deadline = now() + 35 * 60_000;
+      }
+      for (const candidate of matching.filter(
+        (run) => run.status !== "completed"
+      )) {
+        const url = `https://github.com/${expected.source.repository}/actions/runs/${candidate.id}/attempts/${candidate.run_attempt}`;
+        let run = candidate;
+        let lastStatus;
+        while (run.status !== "completed") {
+          if (run.status !== lastStatus) {
+            const approval =
+              run.status === "waiting" ?
+                "; check pending environment approvals"
+              : "";
+            log(`AWS publisher ${url}: ${run.status}${approval}`);
+            lastStatus = run.status;
+          }
+          timeoutMessage = `Timed out waiting for AWS publisher ${url} (${run.status}); inspect the run and resume without redispatch`;
+          await sleep(30_000);
+          checkDeadline();
+          ({ data: run } = await github.rest.actions.getWorkflowRunAttempt({
+            ...aws,
+            run_id: candidate.id,
+            attempt_number: candidate.run_attempt,
+            request: request()
+          }));
+          assert.equal(run.id, candidate.id);
+          assert.equal(run.run_attempt, candidate.run_attempt);
+          assert.equal(run.head_sha, candidate.head_sha);
+        }
+        log(`AWS publisher ${url}: completed (${run.conclusion})`);
+      }
+      // Re-scan before accepting evidence: another matching run may have appeared.
+      continue;
     }
+    if (firstDiscovery && dispatch) await dispatch();
     firstDiscovery = false;
-    assert.ok(
-      now() < deadline,
-      "AWS publication evidence not ready; dispatch acceptance may be unknown. Inspect AWS runs and reconcile manually; never clear the request marker to retry"
-    );
+    checkDeadline();
     await sleep(10_000);
   }
 }
