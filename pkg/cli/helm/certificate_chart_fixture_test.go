@@ -119,6 +119,50 @@ func TestExternalIssuerReadiness(t *testing.T) {
 	}
 }
 
+// An Off to selfSigned upgrade on a cluster without cert-manager renders before rad installs
+// cert-manager, so the chart must not discover Issuers then. A served but unreadable API still fails.
+func TestSelfSignedRenderBeforeCertManagerAPI(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		served        bool
+		forbiddenPath string
+		want          string
+	}{
+		{name: "planned cert-manager install"},
+		{name: "served API remains checked", served: true, forbiddenPath: "/apis/cert-manager.io/v1", want: "forbidden"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCertificateChartFixture(t)
+			f.upgrade, f.forbiddenPath = true, tt.forbiddenPath
+			if !tt.served {
+				objects := f.objects[:0]
+				for _, object := range f.objects {
+					if object.GetAPIVersion() != "cert-manager.io/v1" {
+						objects = append(objects, object)
+					}
+				}
+				f.objects = objects
+			}
+			rbac := f.values["global"].(map[string]any)["rbac"].(map[string]any)
+			rbac["enabled"], rbac["dryRun"] = false, true
+			rbac["certificates"] = map[string]any{"mode": "selfSigned"}
+			rendered, err := f.renderChart(t)
+			if tt.want != "" {
+				require.ErrorContains(t, err, tt.want)
+				return
+			}
+			require.NoError(t, err)
+			issuers := 0
+			for _, object := range chartObjects(t, rendered) {
+				if object.GetKind() == "Issuer" {
+					issuers++
+				}
+			}
+			require.NotZero(t, issuers)
+		})
+	}
+}
+
 func newCertificateChartFixture(t *testing.T) *certificateChartFixture {
 	t.Helper()
 	f := &certificateChartFixture{}
@@ -237,6 +281,10 @@ func (f *certificateChartFixture) renderChart(t *testing.T, extraTemplates ...*c
 	require.NoError(t, err)
 	eng := engine.New(&rest.Config{Host: server.URL})
 	caps := common.DefaultCapabilities.Copy()
+	// Capabilities follow the fixture's discovery, as Helm's server-connected render does.
+	for key, resource := range resources {
+		caps.APIVersions = append(caps.APIVersions, strings.TrimSuffix(key, "/"+resource.Kind), key)
+	}
 
 	return eng.RenderWithContext(t.Context(), chart, common.Values{
 		"Values": values, "Capabilities": caps,

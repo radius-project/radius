@@ -308,16 +308,20 @@ func isTransientHelmStatus(status int) bool {
 }
 
 func (helmAction *HelmActionImpl) ApplyHelmChart(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) error {
-	_, _, err := helmAction.applyHelmChartRelease(kubeContext, helmChart, helmConf, options, vals)
+	_, _, err := helmAction.applyHelmChartRelease(context.Background(), kubeContext, helmChart, helmConf, options, vals)
 	return err
 }
 
 // applyHelmChartRelease is ApplyHelmChart that also reports whether Helm applied the chart, which it does not when
 // the chart is installed and Reinstall is not set, and returns the release Helm applied, or nil when it applied none.
-func (helmAction *HelmActionImpl) applyHelmChartRelease(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
+func (helmAction *HelmActionImpl) applyHelmChartRelease(ctx context.Context, kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
 	chartInstalled, _, err := helmAction.QueryRelease(kubeContext, options.ReleaseName, options.Namespace)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to query Helm release, err: %w", err)
+	}
+	// Helm does not take the caller's context, so stop here when it was canceled during the lookup.
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
 	}
 
 	if !chartInstalled {
@@ -351,6 +355,15 @@ func (helmAction *HelmActionImpl) QueryRelease(kubeContext, releaseName, namespa
 
 // queryReleaseValues is QueryRelease that also returns the user-supplied values Helm upgrade will reuse.
 func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, namespace string) (bool, string, map[string]any, error) {
+	installed, version, baseline, err := helmAction.queryReleaseBaseline(kubeContext, releaseName, namespace)
+	if baseline == nil {
+		return installed, version, nil, err
+	}
+	return installed, version, baseline.Config, err
+}
+
+// queryReleaseBaseline returns the chart and Config from the same revision Helm reuses.
+func (helmAction *HelmActionImpl) queryReleaseBaseline(kubeContext, releaseName, namespace string) (bool, string, *releasev1.Release, error) {
 	release, err := helmAction.getRelease(kubeContext, releaseName, namespace)
 	if err != nil || release == nil {
 		return false, "", nil, err
@@ -364,7 +377,7 @@ func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, n
 	// deployed revision, falling back to the latest revision when none is deployed. A nil Info is treated as
 	// deployed so the history lookup only happens after a failed or pending revision.
 	if release.Info == nil || release.Info.Status == releasecommon.StatusDeployed {
-		return true, version, release.Config, nil
+		return true, version, release, nil
 	}
 	helmConf, err := initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &kubeContext})
 	if err != nil {
@@ -374,17 +387,17 @@ func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, n
 	if err != nil {
 		return false, "", nil, fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
-	return true, version, reusedReleaseValues(release, history), nil
+	return true, version, reusedRelease(release, history), nil
 }
 
-// reusedReleaseValues applies Helm upgrade's release selection to history, which is in ascending revision order.
-func reusedReleaseValues(latest *releasev1.Release, history []*releasev1.Release) map[string]any {
+// reusedRelease applies Helm upgrade's release selection to history, which is in ascending revision order.
+func reusedRelease(latest *releasev1.Release, history []*releasev1.Release) *releasev1.Release {
 	for _, rel := range slices.Backward(history) {
 		if rel.Info != nil && rel.Info.Status == releasecommon.StatusDeployed {
-			return rel.Config
+			return rel
 		}
 	}
-	return latest.Config
+	return latest
 }
 
 func releaseAppVersion(release *releasev1.Release) (string, error) {

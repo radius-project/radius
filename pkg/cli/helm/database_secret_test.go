@@ -76,7 +76,8 @@ func TestDatabasePasswordAcrossEngineRollout(t *testing.T) {
 	require.NotEqual(t, initialChecksum, upgradedChecksum)
 	require.True(t, bytes.Equal(initialPassword, upgradedPassword), "upgraded UCP must receive the password used to initialize the database")
 
-	require.NoError(t, rad.RunHelmRollback(configuration, "radius", 1, false))
+	_, err = rad.RunHelmRollback(configuration, "radius", 1, false)
+	require.NoError(t, err)
 	rollbackChecksum, rollbackPassword := startupConfig()
 	require.Equal(t, initialChecksum, rollbackChecksum)
 	require.True(t, bytes.Equal(initialPassword, rollbackPassword), "rolled-back UCP must receive the original password")

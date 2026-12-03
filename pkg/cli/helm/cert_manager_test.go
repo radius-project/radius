@@ -701,7 +701,7 @@ func Test_Helm_InstallRadius_CertManagerTooOld_StopsBeforeRadius(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockHelmClient := NewMockHelmClient(ctrl)
 	mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound)
-	mockHelmClient.EXPECT().LoadChart("radius-chart").Return(&chart.Chart{}, nil)
+	mockHelmClient.EXPECT().LoadChart("radius-chart").Return(certificateTestChart(t), nil)
 
 	impl := &Impl{
 		Helm: mockHelmClient,
@@ -752,7 +752,10 @@ func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
 							release.Labels = radManagedByLabels()
 						}
 						client := NewMockHelmClient(gomock.NewController(t))
-						client.EXPECT().LoadChart(options.Radius.ChartPath).Return(&chart.Chart{}, nil)
+						if command != "install" {
+							expectRadiusBaseline(t, client, options)
+						}
+						client.EXPECT().LoadChart(options.Radius.ChartPath).Return(certificateTestChart(t), nil)
 						client.EXPECT().RunHelmGet(gomock.Any(), options.CertManager.ReleaseName).Return(release, nil)
 						impl := &Impl{
 							Helm: client,
@@ -931,9 +934,11 @@ func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T)
 			options.Contour.Disabled = true
 			options.Radius.ChartPath = "chart"
 			options.Radius.Reinstall = command == "reinstall"
+			options.RadiusInstalled = command != "install"
 			options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
 			client := NewMockHelmClient(gomock.NewController(t))
-			client.EXPECT().LoadChart("chart").Return(&chart.Chart{}, nil)
+			selected := &chart.Chart{Metadata: &chart.Metadata{Name: "radius", Version: "1.0.0"}}
+			client.EXPECT().LoadChart("chart").Return(selected, nil)
 			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
 				DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
 					checkConfig(config)
@@ -941,25 +946,36 @@ func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T)
 					return nil, driver.ErrReleaseNotFound
 				})
 			applied := &releasev1.Release{Version: 1, Manifest: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n"}
+			installed := &releasev1.Release{Version: 1, Chart: selected, Manifest: applied.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
 			if command != "install" {
+				client.EXPECT().RunHelmHistory(gomock.Any(), "radius").
+					DoAndReturn(func(config *helm.Configuration, _ string) ([]*releasev1.Release, error) {
+						checkConfig(config)
+						return []*releasev1.Release{installed}, nil
+					}).Times(3)
 				client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true).
 					DoAndReturn(func(_ context.Context, config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool) error {
 						checkConfig(config)
 						return nil
 					})
 			}
-			if command == "upgrade" {
+			if command != "upgrade" {
+				client.EXPECT().RunHelmGet(gomock.Any(), "radius").
+					DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+						checkConfig(config)
+						if command == "reinstall" {
+							return installed, nil
+						}
+						return nil, driver.ErrReleaseNotFound
+					})
+			}
+			if command != "install" {
 				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, true, gomock.Any()).
 					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _, _ bool, _ time.Duration) (*releasev1.Release, error) {
 						checkConfig(config)
 						return applied, nil
 					})
 			} else {
-				client.EXPECT().RunHelmGet(gomock.Any(), "radius").
-					DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
-						checkConfig(config)
-						return nil, driver.ErrReleaseNotFound
-					})
 				client.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, gomock.Any(), gomock.Nil()).
 					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool, _ time.Duration, _ map[string]string) (*releasev1.Release, error) {
 						checkConfig(config)

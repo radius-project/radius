@@ -454,6 +454,10 @@ func imageTag(image string) string {
 // storedValues and chartDefaults, the values.yaml of the Radius chart rad applies, turn it on. With authorization off
 // it returns without contacting the cluster.
 func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, kubeContext string, chartDefaults, storedValues, userValues map[string]any, upgrade bool) error {
+	return i.ensureCertManagerForRender(ctx, options, kubeContext, chartDefaults, storedValues, userValues, upgrade, nil)
+}
+
+func (i *Impl) ensureCertManagerForRender(ctx context.Context, options ClusterOptions, kubeContext string, chartDefaults, storedValues, userValues map[string]any, upgrade bool, checkProvider func() error) error {
 	mode, err := resolveAuthzMode(chartDefaults, storedValues, userValues)
 	if err != nil {
 		return err
@@ -462,7 +466,23 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 		return nil
 	}
 
-	kubeContext, err = clikubernetes.ResolveKubeContext(kubeContext)
+	operation := certManagerInstall
+	if upgrade {
+		operation = certManagerUpgrade
+	}
+	return i.prepareCertManager(ctx, options, kubeContext, operation, checkProvider)
+}
+
+type certManagerOperation int
+
+const (
+	certManagerInstall certManagerOperation = iota
+	certManagerUpgrade
+	certManagerUpgradePreflight
+)
+
+func (i *Impl) prepareCertManager(ctx context.Context, options ClusterOptions, kubeContext string, operation certManagerOperation, checkProvider func() error) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(kubeContext)
 	if err != nil {
 		return err
 	}
@@ -510,7 +530,7 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 			return fmt.Errorf("invalid cert-manager target chart version: %w", err)
 		}
 		newer := installedVersion.GreaterThan(targetVersion)
-		if !upgrade || newer {
+		if operation == certManagerInstall || newer {
 			healthy := ownedRelease.Info != nil && ownedRelease.Info.Status == releasecommon.StatusDeployed
 			if healthy {
 				existing, err := detect()
@@ -532,8 +552,22 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 				return fmt.Errorf("rad-owned cert-manager v%s is newer than target v%s but is not healthy. Repair it at its current version and retry; rad will not downgrade it", installedVersion, targetVersion)
 			}
 			output.LogInfo("Repairing cert-manager installed by rad...")
-		} else {
+		} else if operation != certManagerUpgradePreflight {
 			output.LogInfo("Upgrading cert-manager...")
+		}
+		if checkProvider != nil {
+			existing, err := detect()
+			if err != nil && !errors.Is(err, errCertManagerControllerMissing) {
+				return err
+			}
+			if existing.Installed && err == nil {
+				if err := checkProvider(); err != nil {
+					return err
+				}
+			}
+		}
+		if operation == certManagerUpgradePreflight {
+			return nil
 		}
 		helmChart, helmConf, err := loadChart(ctx, helmAction, chartOptions, kubeContext)
 		if err != nil {
@@ -570,6 +604,10 @@ func (i *Impl) ensureCertManager(ctx context.Context, options ClusterOptions, ku
 		return nil
 	}
 
+	if operation == certManagerUpgradePreflight {
+		output.LogInfo("cert-manager is not installed; the upgrade will install cert-manager %s before Radius and then repeat the checks that need its API.", chartOptions.ChartVersion)
+		return nil
+	}
 	output.LogInfo("Installing cert-manager %s...", chartOptions.ChartVersion)
 	helmChart, helmConf, err := loadChart(ctx, helmAction, chartOptions, kubeContext)
 	if err != nil {

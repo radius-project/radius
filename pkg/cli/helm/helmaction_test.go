@@ -1755,7 +1755,7 @@ func Test_ApplyHelmChart_TimeoutPropagation(t *testing.T) {
 					Return(existingRelease, nil).Times(1)
 			}
 
-			applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+			applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 				ReleaseName: "myrelease",
 				Namespace:   "myns",
 				Wait:        true,
@@ -1825,7 +1825,7 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 		RunHelmUpgrade(gomock.AssignableToTypeOf(&helm.Configuration{}), helmChart, vals, "myrelease", "myns", true, true, gomock.Any()).
 		Return(existingRelease, nil).Times(1)
 
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
@@ -1833,6 +1833,33 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 	}, vals)
 	require.NoError(t, err)
 	require.True(t, applied)
+}
+
+func Test_ApplyHelmChart_CanceledDuringReleaseLookup(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
+			mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+			helmAction := NewHelmAction(mockHelmClient)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), "myrelease").
+				DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+					cancel()
+					if !installed {
+						return nil, driver.ErrReleaseNotFound
+					}
+					return &releasev1.Release{Name: "myrelease", Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.1.0"}},
+						Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil
+				})
+			mockHelmClient.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			mockHelmClient.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			applied, _, err := helmAction.applyHelmChartRelease(ctx, "", &chart.Chart{}, &helm.Configuration{},
+				ChartOptions{ReleaseName: "myrelease", Namespace: "myns", Reinstall: true}, map[string]any{})
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, applied)
+		})
+	}
 }
 
 func Test_ApplyHelmChart_ReinstallError(t *testing.T) {
@@ -1895,7 +1922,7 @@ func Test_ApplyHelmChart_AlreadyInstalled_NoReinstall(t *testing.T) {
 		Return(existingRelease, nil).Times(1)
 
 	// No install or upgrade should be called
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,

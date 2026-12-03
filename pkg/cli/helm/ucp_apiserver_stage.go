@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	helm "helm.sh/helm/v4/pkg/action"
@@ -83,17 +84,52 @@ type stageInventoryObject struct {
 // that call does not change the release, so there is nothing to stage.
 type renderRadiusManifest func(ctx context.Context) (manifest string, ok bool, err error)
 
+// renderedHooks receives the manifests of the Helm hooks that the rendered action runs. Helm keeps hooks out of the
+// release manifest, so trust checks never see them; only callers that inspect workloads ask for them.
+type renderedHooks struct{ manifest string }
+
+type renderedHooksKey struct{}
+
+// withRenderedHooks returns a context whose renders record the hooks of the action they render in the returned value.
+func withRenderedHooks(ctx context.Context) (context.Context, *renderedHooks) {
+	hooks := &renderedHooks{}
+	return context.WithValue(ctx, renderedHooksKey{}, hooks), hooks
+}
+
+func recordRenderedHooks(ctx context.Context, manifest string) {
+	if hooks, ok := ctx.Value(renderedHooksKey{}).(*renderedHooks); ok {
+		hooks.manifest = manifest
+	}
+}
+
+// actionHookManifests joins the manifests of the hooks of rel that Helm runs for event, unless hooks are disabled.
+func actionHookManifests(rel *releasev1.Release, disableHooks bool, events ...releasev1.HookEvent) string {
+	if rel == nil || disableHooks {
+		return ""
+	}
+	var manifests []string
+	for _, hook := range rel.Hooks {
+		if hook != nil && slices.ContainsFunc(hook.Events, func(event releasev1.HookEvent) bool { return slices.Contains(events, event) }) {
+			manifests = append(manifests, hook.Manifest)
+		}
+	}
+	return strings.Join(manifests, "\n---\n")
+}
+
 // renderOnce returns a renderRadiusManifest that calls render at most once and then returns its first result.
 func renderOnce(render renderRadiusManifest) renderRadiusManifest {
 	var done bool
-	var manifest string
+	var manifest, hooks string
 	var ok bool
 	var err error
 	return func(ctx context.Context) (string, bool, error) {
 		if !done {
-			manifest, ok, err = render(ctx)
+			renderCtx, recorded := withRenderedHooks(ctx)
+			manifest, ok, err = render(renderCtx)
+			hooks = recorded.manifest
 			done = true
 		}
+		recordRenderedHooks(ctx, hooks)
 		return manifest, ok, err
 	}
 }
@@ -705,7 +741,8 @@ func releaseUCPAPIService(ctx context.Context, kubeContext string, dynamicClient
 		return nil, fmt.Errorf("failed to read APIService %s: %w", ucpAPIServiceName, err)
 	}
 	if problem := foreignUCPAPIServiceProblem(apiService, radiusNamespace, releaseName); problem != "" {
-		return nil, fmt.Errorf("APIService %s %s, so rad will not change it. Helm has not changed Radius. "+
+		return nil, fmt.Errorf("APIService %s %s, so rad will not change it or apply the Radius Helm release. "+
+			"Any cert-manager, Contour or controller strategy change this command already made is safe to keep for a retry. "+
 			"Check which installation owns it with %s",
 			ucpAPIServiceName, problem, kubectlCommand(kubeContext, "", "get apiservice "+ucpAPIServiceName+" -o yaml"))
 	}
@@ -1056,6 +1093,7 @@ func (i *Impl) dryRunRadiusUpgrade(ctx context.Context, kubeContext string, hist
 	if err != nil {
 		return "", err
 	}
+	recordRenderedHooks(ctx, actionHookManifests(rendered, disableHooks, releasev1.HookPreUpgrade, releasev1.HookPostUpgrade))
 	return rendered.Manifest, nil
 }
 
@@ -1089,6 +1127,7 @@ func (i *Impl) renderRadiusInstall(kubeContext string, helmAction HelmAction, he
 		if err != nil {
 			return "", false, err
 		}
+		recordRenderedHooks(ctx, actionHookManifests(rendered, false, releasev1.HookPreInstall, releasev1.HookPostInstall))
 		return rendered.Manifest, true, nil
 	}
 }
