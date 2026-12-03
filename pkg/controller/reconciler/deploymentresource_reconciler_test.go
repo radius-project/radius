@@ -852,3 +852,60 @@ func Test_DeploymentTemplateReconciler_DeleteOutput_ScopeEligibilityPrecedesAPIV
 		})
 	}
 }
+
+func Test_DeploymentResourceReconciler_SyncsDisplayLabelsOnReconcileAndDelete(t *testing.T) {
+	t.Parallel()
+
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, radappiov1alpha3.AddToScheme(s))
+
+	owner := &radappiov1alpha3.DeploymentTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dt",
+			Namespace: "default",
+			UID:       "owner-uid",
+		},
+	}
+	const resourceID = "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Compute/containers/frontend"
+	child := &radappiov1alpha3.DeploymentResource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "dr",
+			Namespace:  "default",
+			Finalizers: []string{DeploymentResourceFinalizer},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: radappiov1alpha3.GroupVersion.String(),
+				Kind:       deploymentTemplateKind,
+				Name:       owner.Name,
+				UID:        owner.UID,
+				Controller: new(true),
+			}},
+		},
+		Spec: radappiov1alpha3.DeploymentResourceSpec{Id: resourceID},
+	}
+
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, child).WithStatusSubresource(owner, child).Build()
+	r := &DeploymentResourceReconciler{Client: c, EventRecorder: record.NewFakeRecorder(10)}
+	key := k8sClient.ObjectKeyFromObject(child)
+
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), key, child))
+	require.Equal(t, radappiov1alpha3.DeploymentResourcePhraseReady, child.Status.Phrase)
+	require.Equal(t, map[string]string{
+		DeploymentResourceTypeLabel:   "Radius.Compute.containers",
+		DeploymentResourcePhraseLabel: "Ready",
+	}, child.Labels)
+
+	// Deleting the child while owned by an active DeploymentTemplate retains the finalizer and syncs display labels.
+	child.Status.Phrase = radappiov1alpha3.DeploymentResourcePhraseDeleting
+	require.NoError(t, c.Status().Update(t.Context(), child))
+	require.NoError(t, c.Delete(t.Context(), child))
+
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), key, child))
+	require.Contains(t, child.Finalizers, DeploymentResourceFinalizer)
+	require.Equal(t, "Deleting", child.Labels[DeploymentResourcePhraseLabel])
+	require.Equal(t, "Radius.Compute.containers", child.Labels[DeploymentResourceTypeLabel])
+}

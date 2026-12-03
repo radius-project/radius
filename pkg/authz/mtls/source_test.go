@@ -18,9 +18,14 @@ package mtls
 
 import (
 	"context"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,12 +117,158 @@ func TestNewSource_Errors(t *testing.T) {
 	})
 }
 
+func TestSource_DedicatedIntermediateCA(t *testing.T) {
+	t.Parallel()
+	root := newCA(t)
+	newIntermediate := func(t *testing.T, parent testCA, name string) testCA {
+		t.Helper()
+		key := ecKey(t, elliptic.P256())
+		template := &x509.Certificate{
+			SerialNumber:                big.NewInt(2),
+			Subject:                     pkix.Name{CommonName: name},
+			NotBefore:                   parent.cert.NotBefore,
+			NotAfter:                    parent.cert.NotAfter,
+			IsCA:                        true,
+			BasicConstraintsValid:       true,
+			MaxPathLenZero:              true,
+			KeyUsage:                    x509.KeyUsageCertSign,
+			PermittedDNSDomainsCritical: true,
+			PermittedDNSDomains:         []string{testNamespace + ".svc"},
+			PermittedURIDomains:         []string{DefaultTrustDomain},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, template, parent.cert, key.Public(), parent.key)
+		require.NoError(t, err)
+		cert, err := x509.ParseCertificate(der)
+		require.NoError(t, err)
+		return testCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
+	}
+	dedicated := newIntermediate(t, root, "radius-dedicated-ca")
+	sibling := newIntermediate(t, root, "other-team-ca")
+
+	newSource := func(t *testing.T, ca testCA, component string, trust []byte) *Source {
+		t.Helper()
+		cert := ca.issue(t, certOptions{uris: spiffeURIs(component)})
+		// cert-manager may return the organization chain in tls.crt. Only the
+		// separately projected dedicated CA is a trust anchor, not that chain.
+		cert.certPEM = append(cert.certPEM, ca.pem...)
+		cert.certPEM = append(cert.certPEM, root.pem...)
+		dir := t.TempDir()
+		writeFiles(t, dir, cert, trust)
+		src, err := NewSource(dir)
+		require.NoError(t, err)
+		return src
+	}
+	server := newSource(t, dedicated, "ucp", dedicated.pem)
+	caDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(caDir, CAFile), dedicated.pem, 0o600))
+	client, err := NewTrustSource(caDir)
+	require.NoError(t, err)
+	var verified []*x509.Certificate
+	config, err := client.clientConfig(spiffeID("ucp"), func(chain []*x509.Certificate) { verified = chain })
+	require.NoError(t, err)
+	result := handshake(t, server.ServerConfig(), config)
+	require.NoError(t, result.serverErr)
+	require.NoError(t, result.clientErr)
+	require.Len(t, verified, 2)
+	require.Equal(t, dedicated.cert.Raw, verified[1].Raw)
+	require.Empty(t, result.serverState.PeerCertificates, "callers never present a component client certificate")
+	dnsLeaf := dedicated.issue(t, certOptions{dnsNames: []string{"ucp." + testNamespace + ".svc"}})
+	roots := x509.NewCertPool()
+	roots.AddCert(dedicated.cert)
+	_, err = dnsLeaf.cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: "ucp." + testNamespace + ".svc"})
+	require.NoError(t, err, "the same provided intermediate supports the distinct aggregation DNS profile")
+
+	for _, tt := range []struct {
+		name string
+		ca   testCA
+	}{
+		{name: "organization root", ca: root},
+		{name: "sibling intermediate", ca: sibling},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// A canonical URI under a sibling or organization root is not trusted.
+			otherServer := newSource(t, tt.ca, "ucp", root.pem)
+			result := handshake(t, otherServer.ServerConfig(), clientConfig(t, client, "ucp"))
+			require.ErrorContains(t, result.clientErr, "unknown authority")
+		})
+	}
+
+	t.Run("name constraint rejects another namespace", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		cert := dedicated.issue(t, certOptions{dnsNames: []string{"ucp.other-system.svc"}})
+		writeFiles(t, dir, cert, dedicated.pem)
+		_, err := NewSource(dir)
+		require.ErrorContains(t, err, "not issued by the CA bundle")
+	})
+
+	t.Run("URI constraint rejects another trust domain", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		cert := dedicated.issue(t, certOptions{uris: []string{"spiffe://other.example/ns/" + testNamespace + "/sa/ucp"}})
+		writeFiles(t, dir, cert, dedicated.pem)
+		_, err := NewSource(dir)
+		require.ErrorContains(t, err, "not issued by the CA bundle")
+	})
+
+	t.Run("path length zero rejects a subordinate CA", func(t *testing.T) {
+		t.Parallel()
+		subordinate := newIntermediate(t, dedicated, "subordinate-ca")
+		cert := subordinate.issue(t, certOptions{uris: spiffeURIs("ucp")})
+		cert.certPEM = append(cert.certPEM, subordinate.pem...)
+		dir := t.TempDir()
+		writeFiles(t, dir, cert, dedicated.pem)
+		_, err := NewSource(dir)
+		require.ErrorContains(t, err, "too many intermediates")
+	})
+}
+
 func TestSource_CertificateExpiresAfterLoad(t *testing.T) {
 	t.Parallel()
 	src := newTestSource(t, newCA(t), "ucp")
 	src.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 
 	_, err := src.load()
+	requireCode(t, err, "CertificateExpired")
+}
+
+func TestServingPairReload(t *testing.T) {
+	t.Parallel()
+	ca := newCA(t)
+	first := ca.issue(t, certOptions{})
+	second := newCA(t).issue(t, certOptions{})
+	dir := newKubeletDir(t, first, ca.pem)
+	require.NoError(t, os.Remove(filepath.Join(dir.root, CAFile)))
+	src, err := NewCertificateSource(dir.root)
+	require.NoError(t, err)
+	config := src.ServerConfigFrom(nil)
+	before, err := config.GetConfigForClient(nil)
+	require.NoError(t, err)
+
+	// A mismatched key cannot displace the last known good pair.
+	key, err := os.ReadFile(filepath.Join(dir.root, KeyFile))
+	require.NoError(t, err)
+	dir.update(t, second, nil)
+	require.NoError(t, os.WriteFile(filepath.Join(dir.root, KeyFile), key, 0o600))
+	changed, err := src.Reload()
+	require.Error(t, err)
+	require.False(t, changed)
+	stillFirst, err := config.GetConfigForClient(nil)
+	require.NoError(t, err)
+	require.Equal(t, first.cert.Raw, stillFirst.Certificates[0].Leaf.Raw)
+
+	dir.update(t, second, nil)
+	changed, err = src.Reload()
+	require.NoError(t, err)
+	require.True(t, changed)
+	after, err := config.GetConfigForClient(nil)
+	require.NoError(t, err)
+	require.Equal(t, second.cert.Raw, after.Certificates[0].Leaf.Raw)
+	require.Equal(t, first.cert.Raw, before.Certificates[0].Leaf.Raw)
+
+	src.now = func() time.Time { return second.cert.NotAfter.Add(time.Second) }
+	_, err = config.GetConfigForClient(nil)
 	requireCode(t, err, "CertificateExpired")
 }
 

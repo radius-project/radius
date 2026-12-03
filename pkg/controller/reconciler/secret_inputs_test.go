@@ -687,6 +687,48 @@ func TestSecretSuccessfulGetRequiresExplicitInventory(t *testing.T) {
 	}
 }
 
+func TestSecretGetProgressAndSafeFailure(t *testing.T) {
+	deployment := referenceDeployment(t)
+	deployment.Status.Coordinator.Phase = coordinatorPutRunning
+	deployment.Status.Coordinator.ResourceID = "/deployment"
+	deployment.Status.AttemptedInputRevision = "attempt"
+	deployment.Status.Operation = &radapp.ResourceOperation{OperationKind: radapp.OperationKindPut, DeploymentID: "/deployment"}
+	child := &radapp.DeploymentResource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "output", Namespace: deployment.Namespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: radapp.GroupVersion.String(), Kind: "DeploymentTemplate",
+				Name: deployment.Name, UID: deployment.UID, Controller: new(true),
+			}},
+		},
+	}
+	c := secretTestClient(t, deployment, child)
+	state := armdeployments.ProvisioningStateRunning
+	events := record.NewFakeRecorder(10)
+	r := &DeploymentTemplateReconciler{
+		Client: c, EventRecorder: events,
+		ResourceDeploymentsClient: &inputDeploymentClient{
+			get: func(string) (sdkclients.ClientCreateOrUpdateResponse, error) {
+				return sdkclients.ClientCreateOrUpdateResponse{DeploymentExtended: armdeployments.DeploymentExtended{
+					Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &state},
+				}}, nil
+			},
+		},
+	}
+	coordinatorStep(t, r, deployment)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(child), child))
+	require.Equal(t, "1", child.Annotations[DeploymentResourceDeployingAnnotation])
+	_, err := r.failedPutInventoryPending(t.Context(), deployment, errors.New("engine echoes resolved-secret-marker"))
+	require.NoError(t, err)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(child), child))
+	require.NotContains(t, child.Annotations, DeploymentResourceDeployingAnnotation)
+	require.NotContains(t, deployment.Status.Coordinator.Message, "resolved-secret-marker")
+	require.Contains(t, deployment.Status.Coordinator.Message, "restricted engine diagnostics")
+	for len(events.Events) > 0 {
+		require.NotContains(t, <-events.Events, "resolved-secret-marker")
+	}
+}
+
 func TestSecretRotationDuringOperationAndDeletion(t *testing.T) {
 	deployment := referenceDeployment(t)
 	deployment.Status.Operation = &radapp.ResourceOperation{OperationKind: radapp.OperationKindPut, DeploymentID: "/deployment"}
