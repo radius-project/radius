@@ -303,7 +303,13 @@ func (i *Impl) deleteUnadoptedStagedObject(ctx context.Context, kubeContext stri
 // stagedForRelease reports whether object has the Helm ownership metadata rad sets when it stages an object for
 // release releaseName in releaseNamespace, and Helm would delete it with the release.
 func stagedForRelease(object *unstructured.Unstructured, releaseNamespace, releaseName string) bool {
-	return helmOwned(object, releaseNamespace, releaseName) && object.GetAnnotations()[helmResourcePolicyAnnotation] != "keep"
+	return helmOwned(object, releaseNamespace, releaseName) && !helmKept(object)
+}
+
+// helmKept reports whether object has the helm.sh/resource-policy annotation that makes Helm leave it when it uninstalls
+// the release. Like Helm, it ignores case and surrounding space in the value.
+func helmKept(object metav1.Object) bool {
+	return strings.ToLower(strings.TrimSpace(object.GetAnnotations()[helmResourcePolicyAnnotation])) == "keep"
 }
 
 // helmOwned reports whether object has the Helm ownership metadata of release releaseName in releaseNamespace, which
