@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -43,6 +44,12 @@ var ErrRecordNotFound = errors.New("owning execution record not found")
 // NewReader exposes no mutation API. Database credentials must still be isolated
 // by the host; a Go interface is not a backend security boundary.
 func NewReader(db database.Client) Reader { return &reader{db: db} }
+
+// GetOwnedOutput lets verifiers built from NewReader check delete-only
+// records against the inventory.
+func (r *reader) GetOwnedOutput(ctx context.Context, resourceID string) (*OwnedOutput, string, error) {
+	return inventoryReader{db: r.db}.GetOwnedOutput(ctx, resourceID)
+}
 
 // RecordKey returns a storage key for a canonical, lowercase UUID.
 func RecordKey(id string) (string, error) { return key(RecordType, id) }
@@ -89,6 +96,16 @@ func (r *reader) GetRecord(ctx context.Context, id string) (*Record, string, err
 		}
 	default:
 		return nil, "", &database.ErrInvalid{Message: "unknown execution record status"}
+	}
+	// Readers validate provenance before any writer stores it, so a
+	// malformed envelope fails closed instead of being ignored.
+	if p := record.Approval.Provenance; p != nil {
+		if err := p.Validate(); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := ValidateDeleteOnly(record.Approval); err != nil {
+		return nil, "", err
 	}
 	return &record, obj.ETag, nil
 }
@@ -156,6 +173,17 @@ func validateOperationState(op Operation) error {
 		return &database.ErrInvalid{Message: "running execution operation has no lease"}
 	case op.Lease != nil && !validLease(*op.Lease, op.Approval.AssignedComponent):
 		return &database.ErrInvalid{Message: "execution operation has an invalid lease"}
+	}
+	if p := op.FinishedDelete; p != nil {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+		if p.Holder == nil || p.Holder.RecordID != op.RecordID || p.Holder.OperationID != op.ID ||
+			p.Holder.Component != op.Approval.AssignedComponent || op.Lease == nil ||
+			p.Holder.AttemptID != op.Lease.AttemptID || p.Holder.Generation != op.Lease.Generation ||
+			!strings.HasSuffix(strings.ToLower(op.Approval.Action), "/delete") {
+			return &database.ErrInvalid{Message: "execution delete completion does not match its operation"}
+		}
 	}
 	return nil
 }

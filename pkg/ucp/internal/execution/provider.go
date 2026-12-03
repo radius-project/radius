@@ -52,6 +52,9 @@ type ProviderAuthorityOptions struct {
 	Policy        PolicyEvaluator
 	Now           func() time.Time
 	ComponentMode authz.Mode
+	// Controller must match the Authority's. When nil, work under a record
+	// that carries provenance is denied.
+	Controller *ControllerSources
 }
 
 // ProviderAuthority checks requests a resource provider makes to UCP while it
@@ -87,6 +90,9 @@ func NewProviderAuthority(options ProviderAuthorityOptions) (*ProviderAuthority,
 	if options.Store == nil || options.Catalog == nil || options.Identity == nil || options.Router == nil ||
 		options.Dependencies == nil || options.Work == nil || options.Now == nil {
 		return nil, fmt.Errorf("provider authority requires trusted dependencies")
+	}
+	if err := options.Controller.validate(""); err != nil {
+		return nil, err
 	}
 	return &ProviderAuthority{options: options}, nil
 }
@@ -126,6 +132,9 @@ func (a *ProviderAuthority) CheckDependencyRead(ctx context.Context, read Depend
 	if err != nil {
 		return err
 	}
+	if err := checkSource(ctx, a.options.Controller, held.Record.Approval, action, read.Target); err != nil {
+		return err
+	}
 	declared, err := a.options.Dependencies.Dependencies(ctx, *held.Operation, read.Parent.Work.Input)
 	if err != nil {
 		return deny(v1.CodeAuthorizationUnavailable, action, read.Target, err)
@@ -156,6 +165,9 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, err
 	}
 	approval := held.Record.Approval
+	if err := checkSource(ctx, a.options.Controller, approval, method, target); err != nil {
+		return nil, err
+	}
 	if _, err := input.Hash(); err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -189,6 +201,9 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 			return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
 		}
 	}
+	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, method, target); err != nil {
+		return nil, err
+	}
 	id, err := resources.ParseResource(check.Target)
 	if err != nil {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
@@ -218,6 +233,12 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest, a.options.Now()); err != nil {
 		return nil, deny(model.AncestorDenialCode(err), method, target, err)
 	}
+	if err := checkSource(ctx, a.options.Controller, latest.Approval, method, target); err != nil {
+		return nil, err
+	}
+	if err := checkDeleteOnly(ctx, a.options.Store, latest.Approval, checks, method, target); err != nil {
+		return nil, err
+	}
 	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
@@ -227,6 +248,8 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		code := v1.CodeAuthorizationUnavailable
 		if errors.Is(err, ErrNotActive) || errors.Is(err, &database.ErrConcurrency{}) {
 			code = v1.CodeExecutionRecordNotActive
+		} else if errors.Is(err, model.ErrOutsideBounds) {
+			code = v1.CodeGrantScopeExceeded
 		}
 		return nil, deny(code, method, target, err)
 	}

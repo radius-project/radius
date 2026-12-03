@@ -92,6 +92,10 @@ type recordStore interface {
 	GetRecord(context.Context, string) (*model.Record, string, error)
 	CreateRecord(context.Context, model.Approval, time.Time) (*model.Record, string, error)
 	CreateNestedRecord(context.Context, string, string, model.Approval, time.Time) (*model.Record, string, error)
+	CreateSourceRecord(context.Context, model.Approval, time.Time, Admission) (*model.Record, string, error)
+	FindActiveRecord(context.Context, model.Approval) (*model.Record, string, error)
+	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
+	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -109,6 +113,9 @@ type AuthorityOptions struct {
 	Submitter     string
 	Now           func() time.Time
 	ComponentMode authz.Mode
+	// Controller enables source-bound records. When nil, every record that
+	// carries provenance is denied.
+	Controller *ControllerSources
 }
 
 // Authority implements admission-time approval decisions only. It installs no
@@ -125,6 +132,9 @@ func NewAuthority(options AuthorityOptions) (*Authority, error) {
 		!model.ValidComponentName(options.Submitter) {
 		return nil, fmt.Errorf("execution authority requires trusted dependencies and a canonical submitter")
 	}
+	if err := options.Controller.validate(options.Submitter); err != nil {
+		return nil, err
+	}
 	return &Authority{options: options}, nil
 }
 
@@ -137,39 +147,112 @@ func (a *Authority) Issue(ctx context.Context, req *http.Request) (*model.Record
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
-	identity, verified := a.options.Identities.Initiator(ctx)
-	subject, err := encodeSubject(identity.Principal)
-	if !verified || err != nil {
-		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, err)
+	approval, expiresAt, err := a.plan(ctx, req, a.options.Submitter, nil)
+	if err != nil {
+		return nil, err
 	}
-	plan, err := a.options.Work.Expand(ctx, req)
+	record, _, err := a.options.Store.CreateRecord(ctx, approval, expiresAt)
 	if err != nil {
 		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
 	}
+	return record, nil
+}
+
+// IssueSource creates a root record for work the configured controller
+// requests on behalf of a cluster source object. Only the controller, verified
+// as the calling component, may call it, and it becomes the submitter. prov
+// must come from the controller host's trusted reads, never from the request
+// body; UCP checks its shape and cluster, verifies the source and owners live,
+// and stores it unchanged. The initiator identity is the subject, as for
+// Issue. admit is the current namespace policy; it runs before and after the
+// write alongside a live source check (see Store.CreateSourceRecord).
+func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov model.Provenance, admit Admission) (*model.Record, error) {
+	if err := a.enabled(); err != nil {
+		return nil, err
+	}
+	controller := a.options.Controller
+	component, verified := a.options.Identities.Component(ctx)
+	if !verified || !model.ValidComponentName(component) {
+		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, nil)
+	}
+	if controller == nil || component != controller.Component {
+		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
+	}
+	if admit == nil {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, invalid("source-bound execution records require an admission check"))
+	}
+	approval, expiresAt, err := a.plan(ctx, req, controller.Component, &prov)
+	if err != nil {
+		return nil, err
+	}
+	var sourceErr error
+	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, expiresAt, func(ctx context.Context, current model.Approval) error {
+		if err := admit(ctx, current); err != nil {
+			return err
+		}
+		sourceErr = checkSource(ctx, controller, current, req.Method, req.URL.Path)
+		return sourceErr
+	})
+	var sourceDenial *authz.DeniedError
+	switch {
+	case err == nil:
+		return record, nil
+	case errors.As(sourceErr, &sourceDenial):
+		return nil, denial(sourceDenial.Code, req, err)
+	case errors.Is(err, ErrNotAdmitted):
+		return nil, denial(v1.CodeAuthorizationFailed, req, err)
+	case errors.Is(err, &database.ErrInvalid{}):
+		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+	default:
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+}
+
+// plan expands req into an authorized approval for submitter. With prov it
+// binds the approval to prov and checks the source before and after policy
+// evaluation.
+func (a *Authority) plan(ctx context.Context, req *http.Request, submitter string, prov *model.Provenance) (model.Approval, time.Time, error) {
+	if prov != nil {
+		if err := prov.Validate(); err != nil {
+			return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, err)
+		}
+		p := *prov
+		p.Owners = slices.Clone(p.Owners)
+		prov = &p
+	}
+	identity, verified := a.options.Identities.Initiator(ctx)
+	subject, err := encodeSubject(identity.Principal)
+	if !verified || err != nil {
+		return model.Approval{}, time.Time{}, denial(v1.CodeInvalidAuthenticationInfo, req, err)
+	}
+	plan, err := a.options.Work.Expand(ctx, req)
+	if err != nil {
+		return model.Approval{}, time.Time{}, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
 	if !validBounds(plan.Bounds) || len(plan.Requests) == 0 {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	now := a.options.Now()
 	if !plan.ExpiresAt.After(now) || plan.ExpiresAt.After(now.Add(DefaultLifetime)) {
-		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+		return model.Approval{}, time.Time{}, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
 	var routes []authorization.Check
 	for _, route := range plan.Requests {
 		mapped, err := mapRoute(a.options.Catalog, route)
 		if err != nil {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+			return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, err)
 		}
 		routes = append(routes, mapped...)
 	}
 	checks := append(slices.Clone(plan.Checks), routes...)
 	approval := model.Approval{
-		Subject: subject, Submitter: a.options.Submitter, Application: plan.Bounds.Application,
+		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
 		Recipe: plan.Bounds.Recipe,
 	}
 	for _, check := range checks {
 		if err := validCheck(a.options.Catalog, check); err != nil {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+			return model.Approval{}, time.Time{}, denial(v1.CodeGrantScopeExceeded, req, err)
 		}
 		approval.Bounds = append(approval.Bounds, model.ActionTarget{Action: check.Permission, Target: check.Target})
 		if !slices.Contains(approval.Actions, check.Permission) {
@@ -185,21 +268,27 @@ func (a *Authority) Issue(ctx context.Context, req *http.Request) (*model.Record
 			approval.Routes = append(approval.Routes, pair)
 		}
 	}
+	if prov != nil {
+		if err := checkSource(ctx, a.options.Controller, approval, req.Method, req.URL.Path); err != nil {
+			return model.Approval{}, time.Time{}, err
+		}
+	}
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return identity, nil
 	}, checks, req.Method, req.URL.Path); err != nil {
-		return nil, err
+		return model.Approval{}, time.Time{}, err
 	}
 	// Policy/expansion may block. Do not let the store's default expiry renew
 	// authority, or persist work whose explicit deadline has already passed.
 	if !plan.ExpiresAt.After(a.options.Now()) {
-		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+		return model.Approval{}, time.Time{}, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	record, _, err := a.options.Store.CreateRecord(ctx, approval, plan.ExpiresAt)
-	if err != nil {
-		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	if prov != nil {
+		if err := checkSource(ctx, a.options.Controller, approval, req.Method, req.URL.Path); err != nil {
+			return model.Approval{}, time.Time{}, err
+		}
 	}
-	return record, nil
+	return approval, plan.ExpiresAt, nil
 }
 
 // IssueNested creates a narrowed child of parentRecordID for the work req
@@ -253,6 +342,9 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	if depth+1 > model.MaxNestingDepth {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
+	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
+		return nil, err
+	}
 	principal, err := decodeSubject(p.Subject)
 	if err != nil {
 		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, err)
@@ -277,6 +369,7 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
 		TemplateDigest: p.TemplateDigest, Recipe: p.Recipe, QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
+		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly,
 	}
 	for _, check := range checks {
 		bound, ok := matchBound(a.options.Catalog, p, check)
@@ -305,6 +398,9 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 			approval.Routes = append(approval.Routes, bound)
 		}
 	}
+	if err := checkDeleteOnly(ctx, a.options.Store, p, checks, req.Method, req.URL.Path); err != nil {
+		return nil, err
+	}
 	expiresAt := parent.ExpiresAt
 	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(expiresAt) {
 		expiresAt = plan.ExpiresAt
@@ -315,6 +411,9 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
 	}, checks, req.Method, req.URL.Path); err != nil {
+		return nil, err
+	}
+	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
 		return nil, err
 	}
 	if !expiresAt.After(a.options.Now()) {
@@ -367,6 +466,9 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if _, err := model.CheckAncestors(ctx, a.options.Store, record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
 	}
+	if err := checkSource(ctx, a.options.Controller, approval, req.Method, req.URL.Path); err != nil {
+		return err
+	}
 	principal, err := decodeSubject(approval.Subject)
 	if err != nil {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, err)
@@ -395,6 +497,9 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 			return denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
 	}
+	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, req.Method, req.URL.Path); err != nil {
+		return err
+	}
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
 	}, checks, req.Method, req.URL.Path); err != nil {
@@ -415,7 +520,10 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
 	}
-	return nil
+	if err := checkSource(ctx, a.options.Controller, latest.Approval, req.Method, req.URL.Path); err != nil {
+		return err
+	}
+	return checkDeleteOnly(ctx, a.options.Store, latest.Approval, checks, req.Method, req.URL.Path)
 }
 
 // recordReadCode maps a record read failure to a denial code.

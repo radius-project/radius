@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/trace/traceservice"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
@@ -131,6 +132,11 @@ type RoutingConfig struct {
 	// DefaultDownstreamEndpoint is the default destination when a resource provider does not provide a downstream endpoint.
 	// In practice, this points to the URL of dynamic-rp.
 	DefaultDownstreamEndpoint string `yaml:"defaultDownstreamEndpoint"`
+
+	// ComponentOwners maps resource types to the component that owns them for internal component
+	// authorization. It is read once at startup and is the only source of ownership: route URLs and
+	// resource type registrations never assign an owner. A type no entry covers is unowned.
+	ComponentOwners []execution.ComponentOwnership `yaml:"componentOwners,omitempty"`
 }
 
 // InitializeConfig defines the configuration for initializing the UCP server.

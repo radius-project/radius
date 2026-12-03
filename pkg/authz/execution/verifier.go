@@ -171,7 +171,7 @@ func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envel
 		return nil, err
 	}
 	op := read.Operation
-	if op.Status != OperationRunning || op.Lease == nil || !op.Lease.HeldBy(caller, attempt, v.check.now()) {
+	if op.FinishedDelete != nil || op.Status != OperationRunning || op.Lease == nil || !op.Lease.HeldBy(caller, attempt, v.check.now()) {
 		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
 	}
 	return read, nil
@@ -179,8 +179,11 @@ func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envel
 
 type inputCheck struct {
 	reader Reader
-	now    func() time.Time
-	self   string
+	// inventory is nil when reader does not expose owned outputs; delete-only
+	// records then fail closed as unavailable.
+	inventory OwnedOutputGetter
+	now       func() time.Time
+	self      string
 }
 
 // newInputCheck leaves self empty for the assigned-caller mode, which compares
@@ -189,7 +192,8 @@ func newInputCheck(reader Reader, now func() time.Time, self string) (inputCheck
 	if reader == nil || now == nil {
 		return inputCheck{}, errors.New("execution input verifier requires a reader and clock")
 	}
-	return inputCheck{reader: reader, now: now, self: self}, nil
+	inventory, _ := reader.(OwnedOutputGetter)
+	return inputCheck{reader: reader, inventory: inventory, now: now, self: self}, nil
 }
 
 func verifiedCaller(ctx context.Context, identity ComponentIdentity, work RoutedWork) (string, error) {
@@ -251,9 +255,22 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	if !SameID(op.Approval.ResourceID, work.ResourceID) || !SameID(op.Approval.Action, work.Action) {
 		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
 	}
-	if !ContainsPair(record.Approval.Bounds, op.Approval.Action, op.Approval.ResourceID) ||
-		!ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
-		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+	// Receivers admit terminal work and known successful deletes only for
+	// completion replay. Holder checks never use this exception.
+	var scopeErr error
+	if c.self != "" && (op.Status == OperationSucceeded || op.Status == OperationFailed || op.FinishedDelete != nil) {
+		scopeErr = CheckReplayScope(record.Approval, op.Approval.Action, op.Approval.ResourceID)
+	} else {
+		scopeErr = CheckWorkScope(ctx, c.inventory, record.Approval, op.Approval.Action, op.Approval.ResourceID)
+	}
+	if scopeErr != nil {
+		if errors.Is(scopeErr, ErrOutsideBounds) {
+			return nil, deny(work, v1.CodeGrantScopeExceeded, scopeErr)
+		}
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, scopeErr)
+	}
+	if !ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
+		return nil, deny(work, v1.CodeGrantScopeExceeded, fmt.Errorf("%w: the operation is not an executable route of its record", ErrOutsideBounds))
 	}
 	if op.Approval.InputHash != received {
 		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
