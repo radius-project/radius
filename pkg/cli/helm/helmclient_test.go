@@ -254,10 +254,13 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			configuration := setup(t)
-			require.NoError(t, NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false))
+			applied, err := NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false)
+			require.NoError(t, err)
 
 			latest, err := NewHelmClient().RunHelmGet(configuration, "radius")
 			require.NoError(t, err)
+			require.Equal(t, latest.Version, applied.Version, "RunHelmRollback must return the release Helm applied")
+			require.Equal(t, latest.Manifest, applied.Manifest)
 			require.Equal(t, 3, latest.Version)
 			require.Equal(t, releasecommon.StatusDeployed, latest.Info.Status)
 			require.Equal(t, "Rollback to 1", latest.Info.Description)
@@ -270,10 +273,10 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		client := NewHelmClient()
-		require.ErrorContains(t, client.RunHelmRollback(nil, "radius", 1, false), "not initialized")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(nil, "radius", 1, false)), "not initialized")
 		configuration := setup(t)
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", -1, false), "invalid revision")
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", 9, false), "failed to get revision 9")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", -1, false)), "invalid revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", 9, false)), "failed to get revision 9")
 
 		installedOnly := &helm.Configuration{
 			Releases:     storage.Init(driver.NewMemory()),
@@ -282,7 +285,7 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		}
 		_, err := client.RunHelmInstall(installedOnly, newChart("0.61.0"), nil, "radius", "radius-system", false, time.Minute, nil)
 		require.NoError(t, err)
-		require.ErrorContains(t, client.RunHelmRollback(installedOnly, "radius", 0, false), "no previous revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(installedOnly, "radius", 0, false)), "no previous revision")
 	})
 }
 
@@ -407,7 +410,7 @@ func TestHelmClient_MockCompatibility(t *testing.T) {
 	require.NotNil(t, historyFunc)
 
 	// Test RunHelmRollback method signature
-	var rollbackFunc func(*helm.Configuration, string, int, bool) error = client.RunHelmRollback
+	var rollbackFunc func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) = client.RunHelmRollback
 	require.NotNil(t, rollbackFunc)
 }
 
@@ -841,4 +844,8 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 			})
 		}
 	}
+}
+
+func rollbackErr(_ *releasev1.Release, err error) error {
+	return err
 }

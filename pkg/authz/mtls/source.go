@@ -95,6 +95,17 @@ func NewCertificateSource(dir string) (*Source, error) {
 	return s, nil
 }
 
+// NewServingConfig loads only tls.crt and tls.key and reloads them until ctx is
+// canceled. Peer trust (including request-header client CAs) belongs to base.
+func NewServingConfig(ctx context.Context, dir string, base *tls.Config) (*tls.Config, error) {
+	s, err := NewCertificateSource(dir)
+	if err != nil {
+		return nil, err
+	}
+	go s.Start(ctx, DefaultPollInterval)
+	return s.ServerConfigFrom(base), nil
+}
+
 // NewTrustSource loads only the CA bundle (ca.crt) from dir. Clients use it to verify
 // servers; they do not present a certificate.
 func NewTrustSource(dir string) (*Source, error) {

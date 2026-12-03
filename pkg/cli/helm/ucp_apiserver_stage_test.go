@@ -354,7 +354,7 @@ func (c *stageCluster) requireTrusts(t *testing.T, leaf *x509.Certificate, who s
 	bundle, err := base64.StdEncoding.DecodeString(encoded)
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
-	for _, ca := range caCertificates(bundle) {
+	for _, ca := range testCACertificates(t, bundle) {
 		roots.AddCert(ca)
 	}
 	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
@@ -452,7 +452,7 @@ func (c *stageCluster) cainjectorMerges(t *testing.T, apiService *unstructured.U
 		return bundle
 	}
 	require.NoError(t, err)
-	return encodeCertificates(unionCertificates(caCertificates(bundle), caCertificates(secret.Data[caCertificateKey])))
+	return encodeCertificates(unionCertificates(testCACertificates(t, bundle), testCACertificates(t, secret.Data[caCertificateKey])))
 }
 
 // requireOffTrust checks the state rad leaves after authorization turns off: the APIService has none of the
@@ -467,7 +467,7 @@ func (c *stageCluster) requireOffTrust(t *testing.T) {
 	}
 	offCertificate, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpOffCertificateSecretName, metav1.GetOptions{})
 	require.NoError(t, err)
-	require.Equal(t, pemSubjects(t, encodeCertificates(caCertificates(offCertificate.Data[caCertificateKey]))), apiServiceCABundle(t, c.dynamic),
+	require.Equal(t, pemSubjects(t, encodeCertificates(testCACertificates(t, offCertificate.Data[caCertificateKey]))), apiServiceCABundle(t, c.dynamic),
 		"the caBundle must hold only the CA of Secret %s", ucpOffCertificateSecretName)
 	c.requireTrusts(t, c.servedLeaf(t), "UCP")
 	for _, name := range []string{ucpAPIServerCASecretName, ucpAPIServerTLSSecretName, ucpAPIServerTrustSecretName} {
@@ -497,7 +497,7 @@ func requireStagedOffCertificate(t *testing.T, secret *corev1.Secret) {
 	require.Equal(t, RadiusSystemNamespace, secret.Annotations["meta.helm.sh/release-namespace"])
 	leaf, err := firstCertificate(secret.Data[corev1.TLSCertKey])
 	require.NoError(t, err)
-	cas := caCertificates(secret.Data[caCertificateKey])
+	cas := testCACertificates(t, secret.Data[caCertificateKey])
 	require.Len(t, cas, 1)
 	require.True(t, verifiesUCPCertificate(leaf, nil, cas[0], RadiusSystemNamespace))
 }
@@ -609,6 +609,39 @@ func (u *stageUpgrade) run(t *testing.T, impl *Impl, setArgs []string) error {
 		return impl.InstallRadius(t.Context(), options, "test-context")
 	default:
 		return impl.InstallRadius(t.Context(), options, "test-context")
+	}
+}
+
+func Test_ControllerMigrationFailurePreventsUCPTrustStaging(t *testing.T) {
+	for _, command := range []string{"upgrade", "upgrade --reset-values", "install --reinstall"} {
+		t.Run(command, func(t *testing.T) {
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().LoadChart("chart").Return(loadStageTestChart(t), nil)
+			client.EXPECT().RunHelmGet(gomock.Any(), NewDefaultClusterOptions().CertManager.ReleaseName).Return(nil, driver.ErrReleaseNotFound)
+			failure := errors.New("controller migration denied")
+			client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+				"radius", RadiusSystemNamespace, command != "upgrade --reset-values").Return(failure)
+
+			c := newStageCluster(t, nil, true)
+			impl := c.impl(client)
+			options := NewDefaultClusterOptions()
+			options.Contour.Disabled = true
+			options.Radius.ChartPath = "chart"
+			options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+			options.ResetValues = command == "upgrade --reset-values"
+			options.RadiusInstalled = true
+			expectRadiusBaseline(t, client, options)
+			var err error
+			if command == "install --reinstall" {
+				options.Radius.Reinstall = true
+				err = impl.InstallRadius(t.Context(), options, "test-context")
+			} else {
+				err = impl.UpgradeRadius(t.Context(), options, "test-context")
+			}
+			require.ErrorIs(t, err, failure)
+			require.Empty(t, c.kube.Actions(), "migration failure must precede trust Secret access")
+			require.Empty(t, c.dynamic.Actions(), "migration failure must precede APIService and issuer access")
+		})
 	}
 }
 
@@ -769,7 +802,7 @@ func Test_UpgradeRadius_RefusesForeignUCPAPIService(t *testing.T) {
 
 				err = u.run(t, c.impl(u.mock(t, 0, func() {})), setArgs)
 				require.ErrorContains(t, err, "APIService "+ucpAPIServiceName)
-				require.ErrorContains(t, err, "Helm has not changed Radius")
+				require.ErrorContains(t, err, "will not change it or apply the Radius Helm release")
 				after, err := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
 				require.NoError(t, err)
 				require.Equal(t, before, after)
@@ -902,9 +935,7 @@ func Test_UpgradeRadius_StageUCPAPIServerCAWaitsForAValidCA(t *testing.T) {
 	u := newStageUpgrade(t, map[string]any{}, "upgrade")
 	c := newStageCluster(t, nil, false)
 	require.NoError(t, c.dynamic.Tracker().Add(c.offAPIService(t)))
-	expired := apiServerCASecret(c.apiServerCA)
-	pem := expiredTestCA(t, "radius-apiserver-ca")
-	expired.Data[corev1.TLSCertKey], expired.Data[caCertificateKey] = pem, pem
+	expired := apiServerCASecret(reissueTestCA(t, c.apiServerCA, time.Now().Add(-time.Hour)))
 	_, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Create(t.Context(), expired, metav1.CreateOptions{})
 	require.NoError(t, err)
 
@@ -922,9 +953,7 @@ func Test_UpgradeRadius_StageUCPAPIServerCATimeoutNamesTheProblem(t *testing.T) 
 	u := newStageUpgrade(t, map[string]any{}, "upgrade")
 	c := newStageCluster(t, nil, false)
 	require.NoError(t, c.dynamic.Tracker().Add(c.offAPIService(t)))
-	expired := apiServerCASecret(c.apiServerCA)
-	pem := expiredTestCA(t, "radius-apiserver-ca")
-	expired.Data[corev1.TLSCertKey], expired.Data[caCertificateKey] = pem, pem
+	expired := apiServerCASecret(reissueTestCA(t, c.apiServerCA, time.Now().Add(-time.Hour)))
 	_, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Create(t.Context(), expired, metav1.CreateOptions{})
 	require.NoError(t, err)
 	// rad applies the Certificate radius-apiserver-ca just before it waits for its Secret. The first read in the wait
@@ -1149,7 +1178,9 @@ func Test_stageUCPAPIServerCA_KeepsStaleUCPAPIServerTLSUntilTrusted(t *testing.T
 			} `json:"spec"`
 		}
 		require.NoError(t, json.Unmarshal(action.(clienttesting.PatchAction).GetPatch(), &patch))
-		for _, ca := range caCertificates(patch.Spec.CABundle) {
+		cas, err := caCertificates(patch.Spec.CABundle)
+		require.NoError(t, err)
+		for _, ca := range cas {
 			if ca.Subject.CommonName == "radius-apiserver-ca" {
 				return true, nil, errors.New("connection reset")
 			}
@@ -1200,6 +1231,56 @@ func Test_UpgradeRadius_OffToOffRemovesLeftoverTrust(t *testing.T) {
 			client := u.mock(t, 1, func() { c.helmAppliesOff(t, nil, nil) })
 			require.NoError(t, u.run(t, c.impl(client), []string{"global.rbac.enabled=false"}))
 			c.requireOffTrust(t)
+		})
+	}
+}
+
+// A command canceled after controller migration stops before Helm, even when keeping authorization off leaves nothing
+// to stage that would observe the canceled context.
+func Test_UpgradeRadius_OffToOffCanceledBeforeDispatch(t *testing.T) {
+	for _, command := range []string{"upgrade", "install --reinstall"} {
+		t.Run(command, func(t *testing.T) {
+			u := newStageUpgrade(t, map[string]any{}, command)
+			c := newStageCluster(t, nil, true)
+			c.onUCP(t)
+			c.helmAppliesOff(t, nil, nil)
+			impl := c.impl(u.mock(t, 0, func() {}))
+			state, err := impl.CheckRadiusInstall("test-context")
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().
+				DoAndReturn(func(_ *helm.Configuration, name string) (*releasev1.Release, error) {
+					return u.helmClient.RunHelmGet(u.configuration, name)
+				})
+			client.EXPECT().RunHelmHistory(gomock.Any(), gomock.Any()).AnyTimes().
+				DoAndReturn(func(_ *helm.Configuration, name string) ([]*releasev1.Release, error) {
+					return u.helmClient.RunHelmHistory(u.configuration, name)
+				})
+			client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
+				DoAndReturn(func(string) (*chart.Chart, error) { return loadStageTestChart(t), nil })
+			client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, gomock.Any()).
+				DoAndReturn(func(context.Context, *helm.Configuration, *chart.Chart, map[string]any, string, string, bool) error {
+					cancel()
+					return nil
+				})
+			client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			options := NewDefaultClusterOptions()
+			options.Radius.ChartPath = "chart"
+			options.Radius.SetArgs = []string{"global.rbac.enabled=false"}
+			options.Contour.Disabled = true
+			options.RadiusReleaseValues = state.RadiusValues
+			impl = c.impl(client)
+			if command == "upgrade" {
+				err = impl.UpgradeRadius(ctx, options, "test-context")
+			} else {
+				options.Radius.Reinstall = true
+				err = impl.InstallRadius(ctx, options, "test-context")
+			}
+			require.ErrorIs(t, err, context.Canceled)
 		})
 	}
 }
@@ -1546,7 +1627,7 @@ func Test_StageUCPOffCertificate_RollsOutAChangedCertificate(t *testing.T) {
 	first := renderStageTestManifest(t, map[string]any{})
 	require.NoError(t, c.impl(nil).stageUCPOffCertificate(t.Context(), "test-context", RadiusSystemNamespace, "radius",
 		func(context.Context) (string, bool, error) { return first, true, nil }))
-	servedCA := caCertificates(c.stagedOffCertificate(t).Data[caCertificateKey])
+	servedCA := testCACertificates(t, c.stagedOffCertificate(t).Data[caCertificateKey])
 	require.Len(t, servedCA, 1)
 	require.Equal(t, ucpOffCertificateSecretName, ucpCertificateSecret(c.deployment(t)))
 
@@ -1697,6 +1778,11 @@ func Test_UpgradeRadius_StageUCPOffCertificateTimeout(t *testing.T) {
 	c.requireOffTrust(t)
 }
 
+// appliedRollback returns the release RunHelmRollback applies when the rollback renders manifest.
+func appliedRollback(manifest string) *releasev1.Release {
+	return &releasev1.Release{Version: 3, Manifest: manifest, Info: &releasev1.Info{Status: releasecommon.StatusDeployed, Description: "Rollback to 1"}}
+}
+
 // (b): a rollback from a revision with authorization off to one with it on stages radius-apiserver-ca from the
 // target revision's manifest before Helm rolls back, after the rollback issuer guard and the dependency reconcile.
 func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
@@ -1719,13 +1805,13 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 				c := newStageCluster(t, nil, true)
 				c.addOffAPIService(t, variant)
 				m := NewMockHelmClient(gomock.NewController(t))
-				m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history(manifest), nil)
+				m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history(manifest), nil).Times(2)
 				rollbacks := 0
-				m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) error {
+				m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
 					rollbacks++
 					c.requireStagedCA(t, rendered)
 					c.helmReissuesUCPCertificate(t)
-					return nil
+					return appliedRollback(manifest), nil
 				})
 
 				var err error
@@ -1765,16 +1851,16 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 				m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{
 					{Version: 1, Config: map[string]any{}, Manifest: storedOffManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 					{Version: 2, Config: values, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
-				}, nil)
+				}, nil).Times(2)
 				m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
 				rollbacks := 0
-				m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) error {
+				m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
 					rollbacks++
 					staged := c.stagedOffCertificate(t)
 					c.helmAppliesOff(t, offSecret, offCABundle)
 					requireStagedOffCertificate(t, staged)
 					require.Equal(t, offSecret.Data, staged.Data, "rad must stage the Secret %s that the rollback renders, not the one the target revision stored", ucpOffCertificateSecretName)
-					return nil
+					return appliedRollback(offManifest), nil
 				})
 
 				var err error
@@ -1803,11 +1889,11 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 		}
 		mock := func(rollbacks int, beforeHelm func()) *MockHelmClient {
 			m := NewMockHelmClient(gomock.NewController(t))
-			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(releases, nil)
+			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(releases, nil).Times(1 + rollbacks)
 			m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
-			m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Times(rollbacks).DoAndReturn(func(*helm.Configuration, string, int, bool) error {
+			m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Times(rollbacks).DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
 				beforeHelm()
-				return nil
+				return appliedRollback(offManifest), nil
 			})
 			return m
 		}
@@ -1845,11 +1931,11 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 		}
 		mock := func(beforeHelm func()) *MockHelmClient {
 			m := NewMockHelmClient(gomock.NewController(t))
-			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(releases, nil)
+			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(releases, nil).Times(2)
 			m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
-			m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) error {
+			m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
 				beforeHelm()
-				return nil
+				return appliedRollback(offManifest), nil
 			})
 			return m
 		}
@@ -1882,9 +1968,9 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 		m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{
 			{Version: 1, Config: authzOnValues, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 			{Version: 2, Config: map[string]any{}, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
-		}, nil)
+		}, nil).Times(2)
 		m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
-		m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil)
+		m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(appliedRollback(offManifest), nil)
 
 		require.NoError(t, c.impl(m).RollbackRadiusToRevision(t.Context(), "test-context", 1))
 		require.Empty(t, c.clusterWrites()[writes:], "rad must not stage or wait for radius-apiserver-ca for a chart that does not implement authorization")
@@ -1906,14 +1992,92 @@ func Test_RollbackRadius_StagesUCPAPIServerCABeforeHelm(t *testing.T) {
 		m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{
 			{Version: 1, Config: conflicting, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 			{Version: 2, Config: conflicting, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
-		}, nil)
+		}, nil).Times(2)
 		m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
-		m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(nil)
+		m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).Return(appliedRollback(offManifest), nil)
 
 		require.NoError(t, c.impl(m).RollbackRadiusToRevision(t.Context(), "test-context", 1))
 		require.Empty(t, c.clusterWrites()[writes:])
 		c.requireOffTrust(t)
 	})
+}
+
+// RunHelmRollback takes no context, so a caller that gives up during the last history recheck must stop before it
+// dispatches a rollback, even when nothing else rad rechecks reads the context.
+func Test_RollbackRadius_CanceledBeforeDispatch(t *testing.T) {
+	offManifest := renderStageTestManifest(t, map[string]any{})
+	offChart := manifestTestChart(t, offManifest)
+	for _, toRevision := range []bool{false, true} {
+		t.Run(fmt.Sprintf("toRevision=%t", toRevision), func(t *testing.T) {
+			c := newStageCluster(t, nil, true)
+			c.onUCP(t)
+			c.helmAppliesOff(t, nil, nil)
+			require.NoError(t, c.impl(&MockHelmClient{}).ReconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, nil))
+			history := []*releasev1.Release{
+				{Version: 1, Config: map[string]any{}, Manifest: offManifest, Chart: offChart, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
+				{Version: 2, Config: map[string]any{}, Manifest: offManifest, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			m := NewMockHelmClient(gomock.NewController(t))
+			first := m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
+			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).After(first.Call).DoAndReturn(func(*helm.Configuration, string) ([]*releasev1.Release, error) {
+				cancel()
+				return history, nil
+			})
+			m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
+			m.EXPECT().RunHelmRollback(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			var err error
+			if toRevision {
+				err = c.impl(m).RollbackRadiusToRevision(ctx, "test-context", 1)
+			} else {
+				err = c.impl(m).RollbackRadius(ctx, "test-context")
+			}
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+// A rollback renders the target chart again as an upgrade, so its manifest can declare other objects than the target
+// revision stored, such as from a template that depends on .Release.IsUpgrade. Cleanup after authorization off keeps
+// what the applied release declares, not what the stored revision declared.
+func Test_RollbackRadius_OffCleanupUsesAppliedRelease(t *testing.T) {
+	offManifest := renderStageTestManifest(t, map[string]any{})
+	offSecret, offCABundle := renderedOffCertificate(t, offManifest)
+	declaresTLS := offManifest + "\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: " + ucpAPIServerTLSSecretName + "\n  namespace: " + RadiusSystemNamespace + "\n"
+	for _, tt := range []struct {
+		name              string
+		stored, applied   string
+		wantKeptTLSSecret bool
+	}{
+		{name: "applied release declares the Secret", stored: offManifest, applied: declaresTLS, wantKeptTLSSecret: true},
+		{name: "only the stored revision declared the Secret", stored: declaresTLS, applied: offManifest, wantKeptTLSSecret: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			shortenUCPAPIServiceWait(t)
+			c := newStageCluster(t, nil, true)
+			c.onUCP(t)
+			m := NewMockHelmClient(gomock.NewController(t))
+			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{
+				{Version: 1, Config: map[string]any{}, Manifest: tt.stored, Chart: manifestTestChart(t, offManifest), Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
+				{Version: 2, Config: authzOnValues, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
+			}, nil).Times(2)
+			m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
+			m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
+				c.helmAppliesOff(t, offSecret, offCABundle)
+				return appliedRollback(tt.applied), nil
+			})
+
+			require.NoError(t, c.impl(m).RollbackRadiusToRevision(t.Context(), "test-context", 1))
+			_, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerTLSSecretName, metav1.GetOptions{})
+			if tt.wantKeptTLSSecret {
+				require.NoError(t, err, "rad must keep Secret %s that the applied release declares", ucpAPIServerTLSSecretName)
+			} else {
+				require.True(t, apierrors.IsNotFound(err), "rad must delete Secret %s that the applied release no longer declares, got %v", ucpAPIServerTLSSecretName, err)
+			}
+		})
+	}
 }
 
 // A rollback to a chart with authorization on whose Radius Certificate ucp-cert writes Secret ucp-mtls leaves Secret
@@ -1977,16 +2141,20 @@ func Test_RollbackRadiusToRevision_DeletesRetiredUCPAPIServerTLSSecret(t *testin
 				require.NoError(t, err)
 			}
 			m := NewMockHelmClient(gomock.NewController(t))
+			historyReads := 2
+			if tt.unmarked {
+				historyReads = 1 // Staging refuses the foreign Secret before the pre-dispatch recheck.
+			}
 			m.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{
 				{Version: 1, Config: authzOnValues, Manifest: parentManifest, Chart: manifestTestChart(t, parentManifest), Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 				{Version: 2, Config: authzOnValues, Manifest: manifest, Chart: manifestTestChart(t, manifest), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
-			}, nil)
+			}, nil).Times(historyReads)
 			m.EXPECT().RunHelmGet(gomock.Any(), gomock.Any()).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
 			rollback := m.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true)
 			if tt.unmarked {
 				rollback.Times(0)
 			}
-			rollback.DoAndReturn(func(*helm.Configuration, string, int, bool) error {
+			rollback.DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
 				certificate := stagedUCPAPIServerObject("Certificate", ucpAPIServerCertificateName, radiusReleaseName, nil)
 				require.NoError(t, unstructured.SetNestedField(certificate.Object, "ucp-mtls", "spec", "secretName"))
 				if tt.moveUCP {
@@ -2005,7 +2173,7 @@ func Test_RollbackRadiusToRevision_DeletesRetiredUCPAPIServerTLSSecret(t *testin
 					_, err = c.kube.AppsV1().Deployments(RadiusSystemNamespace).Update(t.Context(), deployment, metav1.UpdateOptions{})
 					require.NoError(t, err)
 				}
-				return c.dynamic.Tracker().Add(certificate)
+				return appliedRollback(parentManifest), c.dynamic.Tracker().Add(certificate)
 			})
 
 			err := c.impl(m).RollbackRadiusToRevision(t.Context(), "test-context", 1)

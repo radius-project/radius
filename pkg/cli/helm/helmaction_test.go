@@ -43,6 +43,8 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
+	"github.com/radius-project/radius/test/k8sutil"
 	goretry "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,6 +57,7 @@ import (
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	"k8s.io/cli-runtime/pkg/genericclioptions"
 	oras "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 	"oras.land/oras-go/v2/registry/remote/retry"
@@ -1752,7 +1755,7 @@ func Test_ApplyHelmChart_TimeoutPropagation(t *testing.T) {
 					Return(existingRelease, nil).Times(1)
 			}
 
-			applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+			applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 				ReleaseName: "myrelease",
 				Namespace:   "myns",
 				Wait:        true,
@@ -1822,7 +1825,7 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 		RunHelmUpgrade(gomock.AssignableToTypeOf(&helm.Configuration{}), helmChart, vals, "myrelease", "myns", true, true, gomock.Any()).
 		Return(existingRelease, nil).Times(1)
 
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
@@ -1830,6 +1833,33 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 	}, vals)
 	require.NoError(t, err)
 	require.True(t, applied)
+}
+
+func Test_ApplyHelmChart_CanceledDuringReleaseLookup(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
+			mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+			helmAction := NewHelmAction(mockHelmClient)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), "myrelease").
+				DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+					cancel()
+					if !installed {
+						return nil, driver.ErrReleaseNotFound
+					}
+					return &releasev1.Release{Name: "myrelease", Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.1.0"}},
+						Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil
+				})
+			mockHelmClient.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			mockHelmClient.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			applied, _, err := helmAction.applyHelmChartRelease(ctx, "", &chart.Chart{}, &helm.Configuration{},
+				ChartOptions{ReleaseName: "myrelease", Namespace: "myns", Reinstall: true}, map[string]any{})
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, applied)
+		})
+	}
 }
 
 func Test_ApplyHelmChart_ReinstallError(t *testing.T) {
@@ -1892,7 +1922,7 @@ func Test_ApplyHelmChart_AlreadyInstalled_NoReinstall(t *testing.T) {
 		Return(existingRelease, nil).Times(1)
 
 	// No install or upgrade should be called
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
@@ -1970,4 +2000,21 @@ func Test_queryReleaseValues_ReleaseSelection(t *testing.T) {
 			require.Equal(t, tt.want.Config, values)
 		})
 	}
+}
+
+// Helm must not pick up a current context selected after the command found none.
+func Test_initHelmConfig_UnnamedRefusesLaterCurrentContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+
+	namespace := "radius-system"
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.NoError(t, err)
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.ErrorContains(t, err, `now selects "named"`)
 }
