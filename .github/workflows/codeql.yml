@@ -121,7 +121,7 @@ jobs:
           analysis-kinds: code-scanning,code-quality
 
       # Build every package rather than every release binary: CodeQL traces each
-      # compile, so `make build` recompiles shared dependencies once per binary and
+      # compile, so `make build` compiles shared dependencies again for each binary and
       # can exceed the job timeout. testrp and magpiego are separate modules that
       # `go build ./...` does not reach, so build them explicitly.
       - name: Build Go
