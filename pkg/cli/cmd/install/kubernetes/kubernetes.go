@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/helm"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/version"
 	"github.com/spf13/cobra"
@@ -192,6 +193,11 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 // depending on the "Reinstall" flag. If no installation is found, it installs the version of Radius corresponding
 // to the cli version. It then returns any errors that occur during the installation.
 func (r *Runner) Run(ctx context.Context) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	r.KubeContext = kubeContext
 	cliOptions := helm.CLIClusterOptions{
 		Radius: helm.ChartOptions{
 			Reinstall:   r.Reinstall,
@@ -222,8 +228,8 @@ func (r *Runner) Run(ctx context.Context) error {
 				problem, action = fmt.Sprintf("The latest revision of the Contour release has the status %s.", state.ContourStatus), "repair"
 			}
 			r.Output.LogInfo("%s To %s Contour, run:\n    %s\n"+
-				"This also reinstalls Radius. If Contour cannot use the Gateway API CRDs in the cluster, the command stops before it changes anything and suggests the --contour-set values to add.",
-				problem, action, r.reinstallCommand())
+				"This also reinstalls Radius. If Contour cannot use the Gateway API CRDs in the cluster, the command stops before it changes anything and suggests the --contour-set values to add.%s",
+				problem, action, r.reinstallCommand(), helm.UnnamedContextGuidance(r.KubeContext))
 		}
 		return nil
 	}
@@ -250,7 +256,7 @@ func (r *Runner) Run(ctx context.Context) error {
 // and Contour flags of this invocation.
 func (r *Runner) reinstallCommand() string {
 	command := []string{"rad install kubernetes --reinstall"}
-	if r.KubeContext != "" {
+	if !clikubernetes.IsUnnamedKubeContext(r.KubeContext) {
 		command = append(command, "--kubecontext", helm.QuoteFlagValue(r.KubeContext))
 	}
 	if r.Chart != "" {

@@ -13,31 +13,31 @@ invent their own hosting, routing, validation, and async patterns.
 
 ## Quick Reference
 
-| Topic | Start Here |
-|------|------------|
-| Host lifecycle | `pkg/components/hosting/hosting.go` |
-| Shared HTTP server | `pkg/armrpc/frontend/server/server.go` |
-| Namespace/API registration | `pkg/armrpc/builder/builder.go` |
-| Async status | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
-| Async worker | `pkg/armrpc/asyncoperation/worker/...` |
+| Topic                      | Start Here                                                 |
+|----------------------------|------------------------------------------------------------|
+| Host lifecycle             | `pkg/components/hosting/hosting.go`                        |
+| Shared HTTP server         | `pkg/armrpc/frontend/server/server.go`                     |
+| Namespace/API registration | `pkg/armrpc/builder/builder.go`                            |
+| Async status               | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
+| Async worker               | `pkg/armrpc/asyncoperation/worker/...`                     |
 
-| Test Focus | Packages |
-|-----------|----------|
-| Shared runtime and builder logic | `./pkg/armrpc/...` |
-| Shared API/async host usage | `./pkg/server/...` |
-| Broad downstream impact check | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
+| Test Focus                       | Packages                                                   |
+|----------------------------------|------------------------------------------------------------|
+| Shared runtime and builder logic | `./pkg/armrpc/...`                                         |
+| Shared API/async host usage      | `./pkg/server/...`                                         |
+| Broad downstream impact check    | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
 
 ## Main Building Blocks
 
-| Package | Responsibility |
-|--------|----------------|
-| `pkg/armrpc/hostoptions` | turns config files and environment into runtime options |
-| `pkg/components/hosting` | starts and supervises one or more long-running services |
-| `pkg/armrpc/frontend/server` | shared HTTP server creation, middleware, version and health routes |
-| `pkg/armrpc/builder` | namespace-based API and async controller registration |
-| `pkg/armrpc/frontend/controller` | controller contracts for HTTP operations |
-| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages |
-| `pkg/armrpc/asyncoperation/worker` | dequeues and executes async controllers |
+| Package                                   | Responsibility                                                     |
+|-------------------------------------------|--------------------------------------------------------------------|
+| `pkg/armrpc/hostoptions`                  | turns config files and environment into runtime options            |
+| `pkg/components/hosting`                  | starts and supervises one or more long-running services            |
+| `pkg/armrpc/frontend/server`              | shared HTTP server creation, middleware, version and health routes |
+| `pkg/armrpc/builder`                      | namespace-based API and async controller registration              |
+| `pkg/armrpc/frontend/controller`          | controller contracts for HTTP operations                           |
+| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages  |
+| `pkg/armrpc/asyncoperation/worker`        | dequeues and executes async controllers                            |
 
 ## End-To-End Shape
 
