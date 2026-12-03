@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
@@ -42,12 +43,14 @@ func Test_Helm_InstallRadius(t *testing.T) {
 	gatewayCalls := &defaultContourGatewayCalls{}
 	impl := withoutUCPAPIService(&Impl{
 		Helm:                           mockHelmClient,
+		newRotationStore:               emptyRotationTestStore,
 		configureDefaultContourGateway: gatewayCalls.configure,
 		contourCluster:                 staticCRDs(),
 	})
 	ctx := t.Context()
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
+	options.Radius.Reinstall = true // No history: expect install, never migrate or upgrade.
 
 	// Mock Helm Pull
 	mockHelmClient.EXPECT().
@@ -140,7 +143,8 @@ func Test_Helm_UninstallRadius(t *testing.T) {
 		Return(nil, driver.ErrReleaseNotFound).
 		Times(1)
 
-	err := impl.UninstallRadius(ctx, options, kubeContext)
+	setupUninstallStore(t, impl)
+	err := impl.UninstallRadius(ctx, options, kubeContext, CertManagerRelease{})
 	require.NoError(t, err)
 	require.Equal(t, 1, gatewayCalls.removeCalls)
 	require.Equal(t, kubeContext, gatewayCalls.kubeContext)
@@ -185,8 +189,32 @@ func Test_Helm_UninstallRadius_ReleaseNotFound(t *testing.T) {
 		Return(nil, driver.ErrReleaseNotFound).
 		Times(1)
 
-	err := impl.UninstallRadius(ctx, options, kubeContext)
+	setupUninstallStore(t, impl)
+	err := impl.UninstallRadius(ctx, options, kubeContext, CertManagerRelease{})
 	require.NoError(t, err) // ErrReleaseNotFound should be swallowed
+}
+
+func Test_Helm_InstallRadius_ReinstallWithoutObservedReleaseFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockHelmClient := NewMockHelmClient(ctrl)
+	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
+	options := NewDefaultClusterOptions()
+	options.Contour.Disabled = true
+	options.Radius.Reinstall = true
+
+	mockHelmClient.EXPECT().
+		RunHelmPull(gomock.Any(), fmt.Sprintf("%s/%s", options.Radius.ChartRepo, options.Radius.ReleaseName)).
+		DoAndReturn(func(pullopts []helm.PullOpt, chartRef string) (string, error) {
+			pull := helm.NewPull(pullopts...)
+			require.NoError(t, os.WriteFile(filepath.Join(pull.DestDir, "Chart.yaml"), []byte("name: radius\nversion: 0.1.0"), 0644))
+			return "Pulled", nil
+		}).Times(1)
+	existing := &releasev1.Release{Name: options.Radius.ReleaseName, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.1.0"}}}
+	mockHelmClient.EXPECT().LoadChart(gomock.Any()).Return(&chart.Chart{Metadata: &chart.Metadata{Name: "radius", Version: "0.1.0"}}, nil).Times(1)
+	mockHelmClient.EXPECT().RunHelmGet(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").Return(existing, nil).Times(1)
+
+	err := impl.InstallRadius(t.Context(), options, "test-context")
+	require.ErrorContains(t, err, "was not reinstalled")
 }
 
 func Test_Helm_CheckRadiusInstall(t *testing.T) {
@@ -196,7 +224,7 @@ func Test_Helm_CheckRadiusInstall(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
 
@@ -269,7 +297,7 @@ func Test_Helm_CheckRadiusInstall_ContourStatus(t *testing.T) {
 				Return(&releasev1.Release{Name: options.Contour.ReleaseName, Version: 1, Chart: contourChart, Info: &releasev1.Info{Status: tt.status}}, nil).
 				Times(1)
 
-			state, err := (&Impl{Helm: mockHelmClient}).CheckRadiusInstall("test-context")
+			state, err := (&Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}).CheckRadiusInstall("test-context")
 			if tt.wantErr != "" {
 				require.ErrorContains(t, err, "failed to check Contour installation (release: contour, namespace: radius-system, context: test-context)")
 				require.ErrorContains(t, err, tt.wantErr)
@@ -335,7 +363,7 @@ func Test_Helm_HistoryConsumers_RevisionOrder(t *testing.T) {
 				RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 				DoAndReturn(func(_ *helm.Configuration, name string) ([]*releasev1.Release, error) {
 					return NewHelmClient().RunHelmHistory(configuration, name)
-				}).Times(4) // The latest revision is failed, so stored values come from history too.
+				}).Times(5) // Includes failed-release value recovery and the final rollback history check.
 			client.EXPECT().
 				RunHelmGet(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 				Return(failed, nil)
@@ -344,8 +372,8 @@ func Test_Helm_HistoryConsumers_RevisionOrder(t *testing.T) {
 				Return(nil, driver.ErrReleaseNotFound)
 			client.EXPECT().
 				RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", tt.expectedRollback, true).
-				Return(nil)
-			impl := withoutUCPAPIService(&Impl{Helm: client})
+				Return(nil, nil)
+			impl := withoutUCPAPIService(&Impl{Helm: client, newRotationStore: emptyRotationTestStore})
 
 			state, err := impl.CheckRadiusInstall("test-context")
 			require.NoError(t, err)
@@ -389,7 +417,7 @@ func Test_Helm_CheckRadiusInstall_ErrorOnQuery(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
 
@@ -411,12 +439,11 @@ func Test_Helm_UpgradeRadius(t *testing.T) {
 
 	mockHelmClient := NewMockHelmClient(ctrl)
 
-	expectNoRadiusHistory(mockHelmClient)
 	gatewayCalls := &defaultContourGatewayCalls{}
 	impl := withoutUCPAPIService(&Impl{
 		Helm:                           mockHelmClient,
 		configureDefaultContourGateway: gatewayCalls.configure,
-		contourCluster:                 staticCRDs(contourBundleCRDs()...),
+		contourCluster:                 staticCRDs(contourBundleCRDs()...), newRotationStore: emptyRotationTestStore,
 	})
 	ctx := t.Context()
 	kubeContext := "test-context"
@@ -487,6 +514,7 @@ func Test_Helm_UpgradeRadius(t *testing.T) {
 			return contourRelease, nil
 		}).Times(1)
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.NoError(t, err)
 	require.Equal(t, 1, gatewayCalls.configureCalls)
@@ -504,7 +532,6 @@ func Test_Helm_UpgradeRadius_ContourNotInstalled(t *testing.T) {
 
 	mockHelmClient := NewMockHelmClient(ctrl)
 
-	expectNoRadiusHistory(mockHelmClient)
 	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
 	ctx := t.Context()
 	kubeContext := "test-context"
@@ -546,6 +573,7 @@ func Test_Helm_UpgradeRadius_ContourNotInstalled(t *testing.T) {
 
 	// No Contour-related mocks should be called since Contour is not installed
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.NoError(t, err)
 }
@@ -661,7 +689,6 @@ func Test_Helm_UpgradeRadius_RadiusUpgradeError(t *testing.T) {
 
 	mockHelmClient := NewMockHelmClient(ctrl)
 
-	expectNoRadiusHistory(mockHelmClient)
 	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
 	ctx := t.Context()
 	kubeContext := "test-context"
@@ -692,6 +719,7 @@ func Test_Helm_UpgradeRadius_RadiusUpgradeError(t *testing.T) {
 		Return(nil, fmt.Errorf("upgrade failed")).
 		Times(1)
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to upgrade Radius")
@@ -705,7 +733,6 @@ func Test_Helm_UpgradeRadius_ContourUpgradeError(t *testing.T) {
 
 	mockHelmClient := NewMockHelmClient(ctrl)
 
-	expectNoRadiusHistory(mockHelmClient)
 	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient, contourCluster: staticCRDs()})
 	ctx := t.Context()
 	kubeContext := "test-context"
@@ -768,6 +795,7 @@ func Test_Helm_UpgradeRadius_ContourUpgradeError(t *testing.T) {
 		Return(nil, fmt.Errorf("contour upgrade failed")).
 		Times(1)
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to upgrade Contour")
@@ -780,7 +808,7 @@ func Test_Helm_UpgradeRadius_CheckInstallError(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
@@ -803,6 +831,7 @@ func Test_Helm_UpgradeRadius_CheckInstallError(t *testing.T) {
 		RunHelmGet(gomock.AssignableToTypeOf(&helm.Configuration{}), options.Contour.ReleaseName).
 		Return(nil, fmt.Errorf("connection error")).Times(1)
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "failed to check Contour installation status")
@@ -819,12 +848,17 @@ func Test_Helm_UpgradeRadius_ResetValues(t *testing.T) {
 
 	mockHelmClient := NewMockHelmClient(ctrl)
 
-	expectNoRadiusHistory(mockHelmClient)
 	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
 	ctx := t.Context()
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
 	options.ResetValues = true
+	// The deployed chart ignored this provider override. A reset must neither
+	// validate it against the target chart nor reuse its enabled mode.
+	options.RadiusReleaseChart = &chart.Chart{Metadata: &chart.Metadata{Name: "radius"}}
+	options.RadiusReleaseValues = map[string]any{"global": map[string]any{"rbac": map[string]any{
+		"enabled": true, "tls": map[string]any{"provider": "external"},
+	}}}
 
 	newRel := func(name, ver string) *releasev1.Release {
 		return &releasev1.Release{
@@ -858,6 +892,7 @@ func Test_Helm_UpgradeRadius_ResetValues(t *testing.T) {
 		RunHelmGet(gomock.AssignableToTypeOf(&helm.Configuration{}), options.Contour.ReleaseName).
 		Return(nil, driver.ErrReleaseNotFound).Times(1)
 
+	expectRadiusBaseline(t, mockHelmClient, options)
 	err := impl.UpgradeRadius(ctx, options, kubeContext)
 	require.NoError(t, err)
 }
@@ -867,7 +902,7 @@ func Test_Helm_RollbackRadius_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
+	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore})
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -880,11 +915,11 @@ func Test_Helm_RollbackRadius_Success(t *testing.T) {
 	mockHelmClient.EXPECT().
 		RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 		Return(history, nil).
-		Times(1)
+		Times(2)
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", 1, true).
-		Return(nil).
+		Return(history[0], nil).
 		Times(1)
 
 	err := impl.RollbackRadius(ctx, kubeContext)
@@ -937,7 +972,7 @@ func Test_Helm_RollbackRadius_PrereleaseOrdering(t *testing.T) {
 
 			ctrl := gomock.NewController(t)
 			mockHelmClient := NewMockHelmClient(ctrl)
-			impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
+			impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore})
 			history := make([]*releasev1.Release, 0, len(testCase.versions))
 			for index, chartVersion := range testCase.versions {
 				history = append(history, &releasev1.Release{
@@ -951,10 +986,10 @@ func Test_Helm_RollbackRadius_PrereleaseOrdering(t *testing.T) {
 			mockHelmClient.EXPECT().
 				RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 				Return(history, nil).
-				Times(1)
+				Times(2)
 			mockHelmClient.EXPECT().
 				RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", testCase.revision, true).
-				Return(nil).
+				Return(releaseRevision(history, testCase.revision), nil).
 				Times(1)
 
 			require.NoError(t, impl.RollbackRadius(t.Context(), "test-context"))
@@ -970,7 +1005,7 @@ func Test_Helm_RollbackRadius_NoOlderVersion(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -993,7 +1028,7 @@ func Test_Helm_RollbackRadius_SameVersionSkipped(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1017,7 +1052,7 @@ func Test_Helm_RollbackRadius_HistoryError(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1036,7 +1071,7 @@ func Test_Helm_RollbackRadiusToRevision_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient})
+	impl := withoutUCPAPIService(&Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore})
 	ctx := t.Context()
 	kubeContext := "test-context"
 	targetRevision := 3
@@ -1048,14 +1083,15 @@ func Test_Helm_RollbackRadiusToRevision_Success(t *testing.T) {
 		{Version: 3, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.45.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 		{Version: 4, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
 	}
+
 	mockHelmClient.EXPECT().
 		RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 		Return(history, nil).
-		Times(1)
+		Times(2)
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", targetRevision, true).
-		Return(nil).
+		Return(releaseRevision(history, targetRevision), nil).
 		Times(1)
 
 	err := impl.RollbackRadiusToRevision(ctx, kubeContext, targetRevision)
@@ -1067,7 +1103,7 @@ func Test_Helm_RollbackRadiusToRevision_RevisionNotFound(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 	targetRevision := 999
@@ -1106,11 +1142,11 @@ func Test_Helm_RollbackRadiusToRevision_RollbackError(t *testing.T) {
 	mockHelmClient.EXPECT().
 		RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 		Return(history, nil).
-		Times(1)
+		Times(2)
 
 	mockHelmClient.EXPECT().
 		RunHelmRollback(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius", targetRevision, true).
-		Return(fmt.Errorf("rollback failed")).
+		Return(nil, fmt.Errorf("rollback failed")).
 		Times(1)
 
 	err := impl.RollbackRadiusToRevision(ctx, kubeContext, targetRevision)
@@ -1123,7 +1159,7 @@ func Test_Helm_GetRadiusRevisions_Success(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1179,7 +1215,7 @@ func Test_Helm_GetRadiusRevisions_NoRevisions(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1201,7 +1237,7 @@ func Test_Helm_GetRadiusRevisions_HistoryError(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1220,7 +1256,7 @@ func Test_Helm_GetRadiusRevisions_MultipleUpgradesWithDifferentTimestamps(t *tes
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	ctx := t.Context()
 	kubeContext := "test-context"
 
@@ -1307,7 +1343,7 @@ func Test_Helm_CheckRadiusInstall_UsesAppVersion(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockHelmClient := NewMockHelmClient(ctrl)
-	impl := &Impl{Helm: mockHelmClient}
+	impl := &Impl{Helm: mockHelmClient, newRotationStore: emptyRotationTestStore}
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
 
@@ -1345,8 +1381,47 @@ func Test_Helm_CheckRadiusInstall_UsesAppVersion(t *testing.T) {
 	require.Equal(t, "", state.ContourVersion)
 }
 
-// expectNoRadiusHistory lets rad read the history of the Radius release, which it does before it upgrades Radius with
-// authorization off, and returns none, which deployedAuthzMode reads as a release with authorization off.
-func expectNoRadiusHistory(client *MockHelmClient) {
-	client.EXPECT().RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").Return(nil, nil).AnyTimes()
+func TestRadiusActionModeValidatesEngineAPIServer(t *testing.T) {
+	selected := loadStageTestChart(t)
+	for _, tc := range []struct {
+		apiServer string
+		valid     bool
+	}{
+		{apiServer: "", valid: true},
+		{apiServer: "https://10.96.0.1:443", valid: true},
+		{apiServer: "https://[fd00::1]:6443", valid: true},
+		{apiServer: "https://kubernetes.default.svc", valid: true},
+		{apiServer: "http://10.96.0.1:443"},
+		{apiServer: "https://:443"},
+		{apiServer: "https://10.96.0.1:"},
+		{apiServer: "https://10.96.0.1:0"},
+		{apiServer: "https://10.96.0.1:70000"},
+	} {
+		t.Run(tc.apiServer, func(t *testing.T) {
+			values := map[string]any{
+				"global": map[string]any{"rbac": map[string]any{"enabled": true}},
+				"de":     map[string]any{"tag": "test-fixture", "internalAuth": map[string]any{"enabled": true, "apiServer": tc.apiServer}},
+			}
+			mode, err := radiusActionMode(selected, values, nil, ChartOptions{ReleaseName: radiusReleaseName, Namespace: RadiusSystemNamespace}, false)
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, authz.ModeEnforce, mode)
+				return
+			}
+			require.ErrorContains(t, err, "de.internalAuth.apiServer must be an https URL with only a host and optional port")
+		})
+	}
+}
+
+func TestRollbackRejectsUnsupportedEngineProviderBeforeTrustChanges(t *testing.T) {
+	client := NewMockHelmClient(gomock.NewController(t))
+	history := []*releasev1.Release{{
+		Version: 1, Chart: manifestTestChart(t, ""),
+		Config: map[string]any{"global": map[string]any{"rbac": map[string]any{
+			"enabled": true, "tls": map[string]any{"provider": "external"},
+		}}},
+	}, {Version: 2, Chart: manifestTestChart(t, ""), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}}
+	client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
+	impl := &Impl{Helm: client, newRotationStore: emptyRotationTestStore}
+	require.ErrorContains(t, impl.RollbackRadiusToRevision(t.Context(), "test-context", 1), "selected Radius chart does not support global.rbac.tls")
 }
