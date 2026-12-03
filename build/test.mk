@@ -277,6 +277,12 @@ test-docker-build: ## Tests image architecture selection without Docker
 
 test: test-docker-build
 
+.PHONY: test-argocd-plugin
+test-argocd-plugin: build-rad ## Tests the Argo CD CMP sidecar script and plugin manifest
+	@bash ./deploy/argocd-plugin/radius-generate_test.sh
+
+test: test-argocd-plugin
+
 .PHONY: test-compile
 test-compile: test-get-envtools ## Compiles all tests without running them
 	@echo "$(ARROW) Compiling unit tests..."
