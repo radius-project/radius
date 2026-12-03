@@ -22,10 +22,10 @@
 # Kubernetes cluster (kind), while 'e2e-azure-test' is executed on an AKS cluster
 # focusing on performance and reliability.
 #
-# The test AKS cluster is pre-provisioned with various monitoring tools using the
-# Bicep template in /test/infra/azure. Additionally, this cluster has a
-# monitoring and alerting system in place, configured to notify the team of any
-# abnormalities during the test.
+# The test AKS cluster and its monitoring (Azure Monitor and Grafana) are
+# provisioned with OpenTofu in radius-project/wellknown, which is the source of
+# truth for the cluster configuration:
+# https://github.com/radius-project/wellknown/tree/main/modules/20-functional-tests/submodules/lrtest
 #
 # The workflow installs the Radius CLI from the official release and intelligently
 # manages the control plane installation:
