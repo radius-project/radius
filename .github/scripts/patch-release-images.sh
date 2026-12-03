@@ -56,6 +56,7 @@ source "${SCRIPT_DIR}/release-version.sh"
 readonly TAG_SUFFIX="-patched"
 readonly SIGNER_WORKFLOW_PATH=".github/workflows/patch-release-images.yaml"
 readonly COPA_TIMEOUT="${COPA_TIMEOUT:-90m}"
+readonly VERIFY_RETRY_SECONDS="${VERIFY_RETRY_SECONDS:-5}"
 
 MODE=""
 IMAGES=""
@@ -715,12 +716,45 @@ round_numbers() {
     done <<< "${tags}" | sort -n
 }
 
+# Prints signed, unsigned, or unknown for one tag: whether it carries this
+# workflow's build provenance from main. gh reports a missing attestation as
+# HTTP 404 and one that fails the policy as "verifying with issuer". Any
+# other error, such as HTTP 429 or 503 or a timeout, is retried and then
+# reported as unknown, so an outage never makes a signed round look unsigned.
+round_signature() {
+    local reference="$1"
+    local github_repository="$2"
+    local attempt
+    local output
+
+    for attempt in 1 2 3; do
+        if output="$(gh attestation verify "oci://${reference}" --repo "${github_repository}" \
+            --signer-workflow "${github_repository}/${SIGNER_WORKFLOW_PATH}" \
+            --source-ref refs/heads/main 2>&1)"; then
+            echo signed
+            return
+        fi
+        if grep -qE 'HTTP 404|verifying with issuer' <<< "${output}"; then
+            echo unsigned
+            return
+        fi
+        echo "Checking the signature of ${reference} failed (attempt ${attempt} of 3): ${output}" >&2
+        if [[ ${attempt} -lt 3 ]]; then
+            sleep "$((attempt * VERIFY_RETRY_SECONDS))"
+        fi
+    done
+    echo unknown
+}
+
 # Prints the newest round tag of an image that carries this workflow's build
 # provenance from main, or nothing if no round does. A round that was pushed
 # but never signed, for example because the attest job failed, is skipped and
-# its tag is printed to stderr.
+# its tag is added to the file named by the second argument. Fails if the
+# tags can't be listed or a round's signature can't be checked, rather than
+# fall back to an older round.
 newest_signed_round() {
     local name="$1"
+    local unsigned_file="$2"
     local repository
     local github_repository
     local rounds
@@ -734,13 +768,14 @@ newest_signed_round() {
     while IFS= read -r round; do
         [[ -n "${round}" ]] || continue
         tag="${VERSION}${TAG_SUFFIX}.${round}"
-        if gh attestation verify "oci://${repository}:${tag}" --repo "${github_repository}" \
-            --signer-workflow "${github_repository}/${SIGNER_WORKFLOW_PATH}" \
-            --source-ref refs/heads/main > /dev/null 2>&1; then
-            printf '%s\n' "${tag}"
-            return 0
-        fi
-        echo "${tag}" >&2
+        case "$(round_signature "${repository}:${tag}" "${github_repository}")" in
+            signed)
+                printf '%s\n' "${tag}"
+                return 0
+                ;;
+            unsigned) echo "${tag}" >> "${unsigned_file}" ;;
+            *) return 1 ;;
+        esac
     done < <(sort -rn <<< "${rounds}")
 }
 
@@ -877,14 +912,14 @@ summarize_published() {
         # only ucpd is published, keep the newest signed patched pre-upgrade
         # so an earlier patch isn't undone, and fall back to the release tag.
         if [[ -z "${readiness_tag}" && "${ucpd_published}" == "true" ]]; then
-            if rounds="$(newest_signed_round pre-upgrade 2> "${unsigned_file}")"; then
+            if rounds="$(newest_signed_round pre-upgrade "${unsigned_file}")"; then
                 readiness_tag="${rounds:-${VERSION}}"
                 if [[ -s "${unsigned_file}" ]]; then
                     readiness_note="Skipped pre-upgrade tags without this workflow's signature: $(paste -sd ' ' "${unsigned_file}")."
                 fi
             else
                 readiness_tag="${VERSION}"
-                readiness_note="Could not list the pre-upgrade tags, so the readiness hook uses ${VERSION}. If a patched pre-upgrade is installed, set controlPlaneReadiness.tag to its tag instead."
+                readiness_note="Could not list the pre-upgrade tags or check their signatures, so the readiness hook uses ${VERSION}. If a patched pre-upgrade is installed, set controlPlaneReadiness.tag to its tag instead."
             fi
         fi
         if [[ -n "${readiness_tag}" ]]; then

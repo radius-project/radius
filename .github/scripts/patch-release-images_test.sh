@@ -66,7 +66,8 @@ setup() {
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS GH_VERIFY_ERROR || true
+    export VERIFY_RETRY_SECONDS=0
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -254,8 +255,19 @@ if [[ "$1 $2" == "release download" ]]; then
   exit 0
 fi
 # gh attestation verify oci://<ref> ... succeeds only for refs in SIGNED_REFS.
+# GH_VERIFY_ERROR="<ref>|<times>|<message>" fails that ref with the message
+# the first <times> calls, or every call with "always".
 if [[ "$1 $2" == "attestation verify" ]]; then
   ref="${3#oci://}"
+  if [[ -n "${GH_VERIFY_ERROR:-}" && "${GH_VERIFY_ERROR%%|*}" == "${ref}" ]]; then
+    times="${GH_VERIFY_ERROR#*|}"
+    times="${times%%|*}"
+    echo x >> "${CALLS}.verify-errors"
+    if [[ "${times}" == always || "$(wc -l < "${CALLS}.verify-errors")" -le "${times}" ]]; then
+      echo "${GH_VERIFY_ERROR##*|}" >&2
+      exit 1
+    fi
+  fi
   [[ " ${SIGNED_REFS:-} " == *" ${ref} "* ]] || { echo "HTTP 404: Not Found" >&2; exit 1; }
   [[ "$*" == *"--signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml --source-ref refs/heads/main"* ]] || exit 2
   exit 0
@@ -1172,6 +1184,45 @@ test_install_command_sets_the_readiness_hook_tag() {
         "${GITHUB_STEP_SUMMARY}" || fail_test "a tag listing error must fall back to the release tag"
     grep -q "Could not list the pre-upgrade tags" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "a tag listing error must be explained in the summary"
+
+    # A signed round whose check fails with a transient error is retried, and
+    # a lasting error stops the search instead of picking an older round.
+    local signed_ref="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3"
+    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${CALLS}"
+    GH_VERIFY_ERROR="${signed_ref}|2|HTTP 503: Service Unavailable" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1 ||
+        fail_test "a transient verify error must not block signing"
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a signed round must be found after a transient error"
+    [[ "$(grep -c "attestation verify oci://${signed_ref} " "${CALLS}")" == "3" ]] ||
+        fail_test "a transient verify error must be retried"
+    grep -qxF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "a round that couldn't be checked must not be called unsigned"
+
+    local error
+    for error in "HTTP 503: Service Unavailable" "HTTP 429: Too Many Requests" "context deadline exceeded"; do
+        : > "${GITHUB_STEP_SUMMARY}"
+        : > "${CALLS}"
+        export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 ${signed_ref}"
+        GH_VERIFY_ERROR="${signed_ref}|always|${error}" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1 ||
+            fail_test "a lasting verify error must not block signing"
+        grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+            "${GITHUB_STEP_SUMMARY}" || fail_test "a lasting '${error}' must not pick an older round"
+        grep -q "Could not list the pre-upgrade tags or check their signatures" "${GITHUB_STEP_SUMMARY}" ||
+            fail_test "a lasting '${error}' must be explained in the summary"
+        if grep -q "attestation verify oci://ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 " "${CALLS}"; then
+            fail_test "after a lasting '${error}', older rounds must not be checked"
+        fi
+        rm -f "${CALLS}.verify-errors"
+    done
+
+    # A policy failure means the round isn't this workflow's from main.
+    : > "${GITHUB_STEP_SUMMARY}"
+    GH_VERIFY_ERROR="${signed_ref}|always|Error: verifying with issuer \"sigstore.dev\"" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a round that fails the policy must be skipped"
+    grep -qF "0.62.0-patched.3" <<< "$(grep "Skipped pre-upgrade tags" "${GITHUB_STEP_SUMMARY}")" ||
+        fail_test "a round that fails the policy must be named as unsigned"
 }
 
 test_subjects_rejects_untrusted_entries() {
