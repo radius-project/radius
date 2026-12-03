@@ -4,7 +4,14 @@
 
 Release maintainers approve an immutable release plan, monitor its publication, and resume failed stages without changing the approved version or source. The same procedure covers RC, final, and patch releases across `radius-project/resource-types-contrib`, `radius-project/radius`, `radius-project/docs`, `radius-project/samples`, and `radius-project/deployment-engine`. Automation creates Radius and sibling tags, stages artifacts, verifies installation, publishes the release, and coordinates docs and samples.
 
-This guide explains why the release process works as it does, the one-time setup, and recovery procedures. To run a release, follow the step-by-step [Release runbook](./release-runbook.md) instead.
+> [!IMPORTANT]
+> This guide is background reading. It is **not** the procedure for running a release. To ship an RC, final, or patch, follow the [release runbook](./release-runbook.md) from start to finish.
+
+This guide explains why the release process works as it does. Read it when you want to understand a step, set up the release infrastructure for the first time, or recover from a failure that the runbook's troubleshooting table points here for. Use the sections below as follows:
+
+- **One-time setup** ([Prerequisites](#prerequisites)): do once, before the first release.
+- **How a release works**: the reasoning behind the runbook's steps.
+- **Verification, Troubleshooting, and break-glass recovery**: reference material when a stage fails or something looks wrong.
 
 Backport selection, collection, preparation, and their tests live only in the [shared custom action](https://github.com/radius-project/.github/tree/main/.github/actions/release-backport). Radius keeps no helper copies: Prepare Release and both release-plan validation paths call its read-only `collect` operation directly. The Radius validator requires the resulting JSON through `--backports-file` and still verifies that live backports match the plan. Run backport behavior tests in the shared repository; Radius's `test-release-plan` and release-branch provenance checks remain local.
 

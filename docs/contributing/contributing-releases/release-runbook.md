@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Steps to ship a Radius RC, final, or patch release. For background, setup, and recovery, see the [release guide](./README.md).
+This is the procedure for shipping a Radius RC, final, or patch release. Follow it top to bottom. The [release guide](./README.md) is background only (why each step exists, one-time setup, and recovery); you do not need it to run a normal release.
 
 Run each workflow from its **Run workflow** button in the GitHub Actions UI (branch `main`). Every workflow step also lists the equivalent `gh` command. Those commands use shell variables; set them once in your terminal, and replace any other `<placeholder>` with your value:
 
