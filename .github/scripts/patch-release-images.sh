@@ -945,6 +945,10 @@ summarize_published() {
         echo "${command}"
         echo '```'
         echo
+        if [[ -n "${readiness_tag}" ]]; then
+            echo "The command sets controlPlaneReadiness.tag because the chart's readiness hook otherwise runs the pre-upgrade image with the ucp tag. If you set controlPlaneReadiness.image or a custom preupgrade.image, remove that --set, so the hook keeps its own tag."
+            echo
+        fi
         echo "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag, the chart uses that tag and ignores <key>.tag, so put the patched tag there instead. Check the running images afterwards."
         echo
         echo "When you upgrade to a later release, set target to that release and run these commands to clear the patch pins, so those images return to the new chart's defaults. They clear only the Radius image tags that end in -patched.<N> and the readiness tag the install command set; other stored settings, including other tag pins, stay:"

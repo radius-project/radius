@@ -1081,6 +1081,9 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "the summary must list each published image and tag"
     [[ ! -s "${GITHUB_STEP_SUMMARY}" ]] ||
         fail_test "subjects mode must not write the job summary before signing: $(cat "${GITHUB_STEP_SUMMARY}")"
+    if grep -q "controlPlaneReadiness.image" "${PUBLISHED_SUMMARY}"; then
+        fail_test "without a readiness override, the summary must not mention dropping it"
+    fi
     run_subjects > /dev/null
     [[ "$(grep -c "^rad install kubernetes" "${PUBLISHED_SUMMARY}")" == "1" ]] ||
         fail_test "a rerun must replace the summary file, not append to it"
@@ -1202,6 +1205,11 @@ test_install_command_sets_the_readiness_hook_tag() {
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
         "${PUBLISHED_SUMMARY}" || fail_test "without a patched pre-upgrade, the hook must use the release tag"
+    # The command can't see a custom readiness or pre-upgrade image, so the
+    # summary says when to drop the readiness override.
+    local custom_note="If you set controlPlaneReadiness.image or a custom preupgrade.image, remove that --set, so the hook keeps its own tag."
+    [[ "$(grep -cF "${custom_note}" "${PUBLISHED_SUMMARY}")" == "1" ]] ||
+        fail_test "a readiness override must say when to drop it"
 
     : > "${PUBLISHED_SUMMARY}"
     set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
