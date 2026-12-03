@@ -145,10 +145,10 @@ list_images() {
             fail "could not read the Radius-built images from ${TARGETS_FILE}"
         return
     fi
+    # read -a drops a trailing empty field, so check the whole list first.
+    [[ "${IMAGES//[[:space:]]/}" =~ ^[^,]+(,[^,]+)*$ ]] || fail "--images has an empty entry"
     IFS=',' read -r -a names <<< "${IMAGES//[[:space:]]/}"
-    [[ ${#names[@]} -gt 0 ]] || fail "--images must name at least one image"
     for name in "${names[@]}"; do
-        [[ -n "${name}" ]] || fail "--images has an empty entry"
         image_platforms "${name}" > /dev/null
     done
     printf '%s\n' "${names[@]}" | jq -Rsc 'split("\n") | map(select(length > 0)) | unique'

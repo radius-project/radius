@@ -343,10 +343,14 @@ test_images_validates_radius_built_images() {
         --targets "${TEST_ROOT}/targets.json" 2> /dev/null; then
         fail_test "downstream images must be rejected"
     fi
-    if bash "${SCRIPT}" images --version 0.62.0 --images "dynamic-rp,," \
-        --targets "${TEST_ROOT}/targets.json" 2> /dev/null; then
-        fail_test "empty entries must be rejected"
-    fi
+    local images
+    for images in "dynamic-rp," "dynamic-rp , " ",dynamic-rp" "dynamic-rp,,bicep" "dynamic-rp,," ","; do
+        if output="$(bash "${SCRIPT}" images --version 0.62.0 --images "${images}" \
+            --targets "${TEST_ROOT}/targets.json" 2>&1)"; then
+            fail_test "empty entries must be rejected: '${images}'"
+        fi
+        grep -q "has an empty entry" <<< "${output}" || fail_test "unexpected error for '${images}': ${output}"
+    done
 }
 
 test_images_reads_the_digests_the_release_recorded() {
