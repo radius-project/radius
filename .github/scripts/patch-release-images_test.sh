@@ -604,8 +604,25 @@ test_go_patching_requires_the_recorded_commit() {
     done
     [[ ! -s "${CALLS}" ]] || fail_test "no tool may run without a source commit"
 
-    rm -rf "${TEST_ROOT}/work"
-    run_patch > /dev/null || fail_test "OS-only patching must not need a source commit"
+    # OS-only patching needs no commit, whether the flag is omitted or empty.
+    local -a commit_args
+    for commit in omitted ""; do
+        commit_args=(--source-commit "${commit}")
+        [[ "${commit}" != omitted ]] || commit_args=()
+        rm -rf "${TEST_ROOT}/work"
+        bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" --source-digest "${SOURCE_DIGEST}" \
+            --work-dir "${TEST_ROOT}/work" ${commit_args[@]+"${commit_args[@]}"} > /dev/null ||
+            fail_test "OS-only patching must not need a source commit (${commit:-empty})"
+        [[ -f "${TEST_ROOT}/work/oci/index.json" ]] || fail_test "OS-only patching must write a layout"
+        if output="$(bash "${SCRIPT}" patch --version 0.62.0 --image dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" --source-digest "${SOURCE_DIGEST}" \
+            --work-dir "${TEST_ROOT}/go-work" --go-patching true ${commit_args[@]+"${commit_args[@]}"} 2>&1)"; then
+            fail_test "Go patching must refuse a missing commit (${commit:-empty})"
+        fi
+        grep -q "Go patching needs --source-commit" <<< "${output}" ||
+            fail_test "a missing commit must be named: ${output}"
+    done
 
     # A lock without a usable commit records an empty one.
     setup
