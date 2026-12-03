@@ -188,6 +188,25 @@ status:
 			want: healthResult{Status: "Degraded", Message: "Failed (generation 0): invalid template JSON"},
 		},
 		{
+			name: "invalid update after a successful deploy reports Degraded",
+			obj: `
+metadata:
+  generation: 2
+  annotations:
+    radapp.io/source-revision: def5678
+status:
+  phrase: Failed
+  observedGeneration: 2
+  outputResources:
+    - a
+  coordinator:
+    message: "invalid template: unexpected end of JSON input"
+    outputs:
+      - id: a
+`,
+			want: healthResult{Status: "Degraded", Message: "Failed (def5678): invalid template: unexpected end of JSON input"},
+		},
+		{
 			name: "deletionTimestamp with active delete reports Progressing",
 			obj: `
 metadata:
