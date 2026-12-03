@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +32,8 @@ type ComponentRouter interface {
 // DependencyResolver returns the resource IDs that op's bound input declares
 // as connections or dependencies. input has already been verified against the
 // operation's input hash. It must fail rather than return a partial list.
-// No production resolver is installed by this layer.
+// dependency.Resolver is UCP's server-owned implementation; this layer does
+// not install it in any request path.
 type DependencyResolver interface {
 	Dependencies(ctx context.Context, op model.Operation, input model.Input) ([]string, error)
 }
@@ -97,54 +97,15 @@ func NewProviderAuthority(options ProviderAuthorityOptions) (*ProviderAuthority,
 	return &ProviderAuthority{options: options}, nil
 }
 
-// CheckDependencyRead allows a provider to read a resource of a type it owns.
-// Any other resource is readable only through a running operation the caller
-// holds under an effectively active record, and only when the operation's bound input
-// declares the target or the record's targets include it. Reads are not
-// otherwise limited by deployment.
+// CheckDependencyRead applies DependencyReadAuthority.CheckDependencyRead
+// with this authority's current options.
 func (a *ProviderAuthority) CheckDependencyRead(ctx context.Context, read DependencyRead) error {
-	if a.options.ComponentMode != authz.ModeEnforce {
-		return ErrEnforcementDisabled
-	}
-	const action = http.MethodGet
-	caller, verified := a.options.Identity.VerifiedComponent(ctx)
-	if !verified || !model.ValidComponentName(caller) {
-		return deny(v1.CodeInvalidAuthenticationInfo, action, read.Target, nil)
-	}
-	id, err := resources.ParseResource(read.Target)
-	if err != nil || !id.IsResource() {
-		return deny(v1.CodeGrantScopeExceeded, action, read.Target, err)
-	}
-	owner, err := a.options.Router.ComponentFor(ctx, id.Type())
-	if err != nil {
-		return deny(v1.CodeAuthorizationUnavailable, action, read.Target, err)
-	}
-	if owner != "" && !model.ValidComponentName(owner) {
-		return deny(v1.CodeAuthorizationUnavailable, action, read.Target, fmt.Errorf("noncanonical owner"))
-	}
-	if owner == caller {
-		return nil
-	}
-	if read.Parent == nil {
-		return deny(v1.CodeOperationNotAssigned, action, read.Target, nil)
-	}
-	held, err := a.verifyParent(ctx, *read.Parent)
-	if err != nil {
-		return err
-	}
-	if err := checkSource(ctx, a.options.Controller, held.Record.Approval, action, read.Target); err != nil {
-		return err
-	}
-	declared, err := a.options.Dependencies.Dependencies(ctx, *held.Operation, read.Parent.Work.Input)
-	if err != nil {
-		return deny(v1.CodeAuthorizationUnavailable, action, read.Target, err)
-	}
-	for _, target := range slices.Concat(declared, held.Record.Approval.Targets) {
-		if model.SameID(target, read.Target) {
-			return nil
-		}
-	}
-	return deny(v1.CodeGrantScopeExceeded, action, read.Target, nil)
+	reads := DependencyReadAuthority{options: DependencyReadOptions{
+		Store: a.options.Store, Identity: a.options.Identity, Router: a.options.Router,
+		Dependencies: a.options.Dependencies, Now: a.options.Now, ComponentMode: a.options.ComponentMode,
+		Controller: a.options.Controller,
+	}}
+	return reads.CheckDependencyRead(ctx, read)
 }
 
 // CreateChildOperation creates queued child work under the parent's record.
@@ -256,14 +217,8 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	return child, nil
 }
 
-// verifyParent requires the verified caller to hold the parent's lease on a
-// running operation under an active record whose ancestors are all active.
 func (a *ProviderAuthority) verifyParent(ctx context.Context, parent ParentWork) (*model.OperationRead, error) {
-	verifier, err := model.NewAssignedCallerVerifier(a.options.Store.Reader, a.options.Identity, a.options.Now)
-	if err != nil {
-		return nil, deny(v1.CodeAuthorizationUnavailable, parent.Work.Input.Method, parent.Work.Input.Path, err)
-	}
-	return verifier.VerifyAssignedCaller(ctx, parent.Envelope, parent.Attempt, parent.Work)
+	return verifyParent(ctx, a.options.Store, a.options.Identity, a.options.Now, parent)
 }
 
 // recheckUser applies the user-policy overlay to the recorded user, as

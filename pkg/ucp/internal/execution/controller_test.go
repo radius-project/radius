@@ -95,6 +95,17 @@ func TestNewAuthorityValidatesController(t *testing.T) {
 	f, _ := newAuthorityFixture(t)
 	catalog, err := authorization.NewCatalog(nil)
 	require.NoError(t, err)
+	options := func(c *ControllerSources) AuthorityOptions {
+		return AuthorityOptions{
+			Store: f.store, Catalog: catalog, Identities: f, Subjects: f, Work: f, Policy: f,
+			Now: func() time.Time { return *f.now }, Submitter: f.component,
+			ComponentMode: authz.ModeEnforce, Controller: c,
+		}
+	}
+	// Every other dependency is valid, so each failure below comes from
+	// controller validation.
+	_, err = NewAuthority(options(&ControllerSources{Component: controllerComponent, ClusterID: sourceCluster, Verifier: &stubVerifier{}}))
+	require.NoError(t, err)
 	for name, c := range map[string]ControllerSources{
 		"submitter":     {Component: f.component, ClusterID: sourceCluster, Verifier: &stubVerifier{}},
 		"noncanonical":  {Component: "Controller", ClusterID: sourceCluster, Verifier: &stubVerifier{}},
@@ -104,11 +115,8 @@ func TestNewAuthorityValidatesController(t *testing.T) {
 		"control chars": {Component: controllerComponent, ClusterID: "cluster\n", Verifier: &stubVerifier{}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewAuthority(AuthorityOptions{
-				Store: f.store, Catalog: catalog, Identities: f, Subjects: f, Work: f, Policy: f,
-				Submitter: f.component, ComponentMode: authz.ModeEnforce, Controller: &c,
-			})
-			require.Error(t, err)
+			_, err := NewAuthority(options(&c))
+			require.ErrorContains(t, err, "controller sources")
 		})
 	}
 }
@@ -854,7 +862,9 @@ func sourceProviderFixture(t *testing.T) (*providerFixture, *ProviderAuthority, 
 func TestProviderChecksSourceRecord(t *testing.T) {
 	input := childInput(cacheTarget, `{"properties":{}}`)
 	p, a, v := sourceProviderFixture(t)
-	require.NoError(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
+	for name, reader := range readVariants {
+		require.NoError(t, reader(t, a).CheckDependencyRead(t.Context(), p.read(cacheTarget)), name)
+	}
 	child, err := a.CreateChildOperation(t.Context(), p.child(input))
 	require.NoError(t, err)
 	require.Equal(t, p.record.ID, child.RecordID, "child work stays under the source record")
@@ -869,7 +879,9 @@ func TestProviderChecksSourceRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p, a, v := sourceProviderFixture(t)
 			v.fail(tc.err)
-			requireAuthorityCode(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)), tc.code)
+			for _, reader := range readVariants {
+				requireAuthorityCode(t, reader(t, a).CheckDependencyRead(t.Context(), p.read(cacheTarget)), tc.code)
+			}
 			_, err := a.CreateChildOperation(t.Context(), p.child(input))
 			requireAuthorityCode(t, err, tc.code)
 			for _, op := range p.operations(t) {
@@ -885,7 +897,9 @@ func TestProviderChecksSourceRecord(t *testing.T) {
 		p, _, _ := sourceProviderFixture(t)
 		_, plain := newProviderFixture(t)
 		plain.options.Store = p.store
-		requireAuthorityCode(t, plain.CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeGrantScopeExceeded)
+		for _, reader := range readVariants {
+			requireAuthorityCode(t, reader(t, plain).CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeGrantScopeExceeded)
+		}
 		_, err := plain.CreateChildOperation(t.Context(), p.child(input))
 		requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
 	})
