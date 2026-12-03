@@ -419,9 +419,10 @@ test_patch_requires_the_recorded_source_digest() {
     setup
     run_patch > /dev/null || fail_test "patching the recorded digest must succeed"
     local reference="ghcr.io/radius-project/dynamic-rp@${SOURCE_DIGEST}"
-    [[ "$(grep -c "ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}")" == "1" ]] &&
-        grep -qx "oras resolve ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}" ||
+    if [[ "$(grep -c "ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}")" != "1" ]] ||
+        ! grep -qx "oras resolve ghcr.io/radius-project/dynamic-rp:0.62.0" "${CALLS}"; then
         fail_test "only the tag check may read the release tag: $(cat "${CALLS}")"
+    fi
     grep -qx "oras manifest fetch --descriptor ${reference}" "${CALLS}" ||
         fail_test "the index must be read by digest"
     [[ "$(grep -c "^trivy image .*--image-src remote .* ${reference}$" "${CALLS}")" == "3" ]] ||
@@ -615,14 +616,16 @@ Write install instructions" ]] || fail_test "install instructions must come righ
     # shellcheck disable=SC2016
     [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Write install instructions") | .run' "${workflow}")" == 'cat "${RUNNER_TEMP}/published.md" >> "${GITHUB_STEP_SUMMARY}"' ]] ||
         fail_test "the install instructions step must append the summary file"
+    # shellcheck disable=SC2016
     yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
         grep -qF -- '--summary-output "${RUNNER_TEMP}/published.md"' ||
         fail_test "subjects mode must write the summary file the later step reads"
     # shellcheck disable=SC2016
-    [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .env.GO_PATCHING' "${workflow}")" == '${{ inputs.go-patching }}' ]] &&
-        yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
-        grep -qF -- '--go-patching "${GO_PATCHING}"' ||
+    if [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .env.GO_PATCHING' "${workflow}")" != '${{ inputs.go-patching }}' ]] ||
+        ! yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
+        grep -qF -- '--go-patching "${GO_PATCHING}"'; then
         fail_test "the summary must know whether this run patched Go"
+    fi
 }
 
 # Runs for one version are serialized, so two dispatches can't both pick the
@@ -1133,6 +1136,7 @@ run_clear_command() {
     local values="$2"
     local target="${3:-0.62.1}"
     local commands
+    # shellcheck disable=SC2016
     commands="$(sed -n '/^target=X\.Y\.Z$/,/rad upgrade kubernetes --version "${target}"; fi$/p' "${PUBLISHED_SUMMARY}")"
     [[ "$(head -1 <<< "${commands}")" == "target=X.Y.Z" ]] || fail_test "the clear command must start with target=X.Y.Z"
     if [[ "${target}" != "unedited" ]]; then
@@ -1496,6 +1500,7 @@ test_every_radius_built_image_has_a_chart_key() {
     done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
         "${root}/.github/release-parity/targets.json")
     # The clear command must clear exactly the keys the install command sets.
+    # shellcheck disable=SC2016
     cleared="$(sed -n 's/^readonly CLEAR_FILTER=.*\[(\([^)]*\)) as \$k.*/\1/p' "${SCRIPT}" | tr -d ' ' | tr ',' '\n' | sort)"
     [[ "${cleared}" == "$(printf '%s\n' "${keys[@]}" | sort)" ]] ||
         fail_test "the clear command's keys differ from the chart keys: ${cleared}"
