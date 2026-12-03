@@ -175,6 +175,22 @@ func bindRecord(ctx context.Context, store *records.Store, req *http.Request, ca
 		if !isDeploymentPut {
 			return parent, "", nil
 		}
+		if parent.UserApproval != nil && RecipeDeployment(ctx, store, req, caller, parent, target) {
+			// The child covers only the recipe deployment, not the user's approved resources.
+			child := store.NewRecord(records.Record{
+				Subject:    parent.Subject,
+				Submitter:  ComponentDeploymentEngine,
+				Actions:    []string{records.ActionAll},
+				Targets:    []string{target},
+				ParentID:   parent.ID,
+				Deployment: target,
+				ExpiresAt:  parent.ExpiresAt,
+			})
+			if _, err := store.SaveRecord(ctx, child, ""); err != nil {
+				return nil, "", err
+			}
+			return child, "", nil
+		}
 		// B4: a nested deployment gets a child record that must be a subset of its parent.
 		child := store.NewRecord(records.Record{
 			Subject:    parent.Subject,
@@ -247,6 +263,9 @@ func bindComponentRecord(ctx context.Context, store *records.Store, req *http.Re
 	if !rec.Active(store.CurrentTime()) {
 		return nil, v1.CodeExecutionRecordNotActive, nil
 	}
+	if rec.UserApproval != nil && RecipeDeployment(ctx, store, req, caller, rec, target) {
+		return rec, "", nil
+	}
 	if !rec.Covers(action, target) {
 		return nil, v1.CodeGrantScopeExceeded, nil
 	}
@@ -262,6 +281,36 @@ func bindComponentRecord(ctx context.Context, store *records.Store, req *http.Re
 		}
 	}
 	return nil, v1.CodeAuthorizationFailed, nil
+}
+
+// RecipeDeployment reports whether a provider is putting the recipe deployment for an open
+// operation that UCP assigned to it under rec, in the same resource group. PROTOTYPE
+// SHORTCUT: the record does not pin the recipe digest, so the recipe template is trusted
+// as the environment's registered recipe.
+func RecipeDeployment(ctx context.Context, store *records.Store, req *http.Request, caller Caller, rec *records.Record, target string) bool {
+	if req.Method != http.MethodPut || caller.Kind != CallerComponent {
+		return false
+	}
+	id, err := resources.Parse(target)
+	if err != nil || !strings.EqualFold(id.Type(), deploymentType) || !strings.HasPrefix(strings.ToLower(id.Name()), "recipe") {
+		return false
+	}
+	opID := req.Header.Get(records.HeaderOperation)
+	if opID == "" {
+		return false
+	}
+	op, _, err := store.GetOperation(ctx, opID)
+	if err != nil || !records.SameResource(op.RecordID, rec.ID) || !op.Open() || !strings.EqualFold(op.AssignedComponent, caller.Name) {
+		return false
+	}
+	resource, err := resources.Parse(op.ResourceID)
+	if err != nil || !strings.EqualFold(resource.RootScope(), id.RootScope()) {
+		return false
+	}
+	ucplog.FromContextOrDiscard(ctx).Info("allowed recipe deployment for an approved operation",
+		LogFieldPrototypeExemption, "recipe deployment not pinned to an approved recipe digest",
+		LogFieldRecord, rec.ID, LogFieldOperation, op.ID, LogFieldCallerName, caller.Name)
+	return true
 }
 
 // bindEngineRecord is the PROTOTYPE SHORTCUT for engine calls that carry no record ID.

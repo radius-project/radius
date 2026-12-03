@@ -85,6 +85,8 @@ Resume skips initialization and the initial Disabled/DryRun scenarios; it repeat
 
 These are impersonated test identities, not separate logins. Setup creates the fixtures; the following steps run `rad` directly.
 
+For a presentation-style walkthrough of an administrator, a platform engineer, and a developer, use the [user RBAC team demo](../../../../hack/user-rbac/demo/README.md) on a fresh cluster instead of `test`.
+
 ### 2. Set the CLI paths
 
 Use the same terminal for all test commands:

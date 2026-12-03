@@ -401,3 +401,49 @@ func TestDiscoveryAndScopeWrite(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code)
 	}
 }
+
+func TestRecipeDeploymentRequiresAssignedOperation(t *testing.T) {
+	t.Parallel()
+	r, h, writes := testRuntime(t)
+	setMode(t, h, "Enforce")
+	cache := groupPath + "/providers/Radius.Data/redisCaches/cache"
+	recipe := groupPath + "/providers/Microsoft.Resources/deployments/recipe123"
+	store := records.NewStore(r.DB)
+	record := store.NewRecord(records.Record{Subject: "verified-developer", Submitter: authzcheck.ComponentDeploymentEngine,
+		Actions: []string{"Radius.Data/redisCaches/write"}, Targets: []string{cache},
+		UserApproval: &records.UserApproval{Identity: "{}", Resources: []records.ResourceApproval{{
+			ResourceID: cache, Action: "Radius.Data/redisCaches/write",
+		}}},
+	})
+	_, err := store.SaveRecord(t.Context(), record, "")
+	require.NoError(t, err)
+	operation := func(resourceID, component string, status records.OperationStatus) string {
+		op := &records.Operation{RecordID: record.ID, ResourceID: resourceID, Action: "Radius.Data/redisCaches/write", AssignedComponent: component, Status: status}
+		require.NoError(t, store.CreateOperation(t.Context(), op))
+		return op.ID
+	}
+	open := operation(cache, "dynamic-rp", "")
+	execute := func(path, component, operationID string) int {
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(`{"properties":{"mode":"Incremental","template":{}}}`))
+		req.Header.Set(records.HeaderRecord, record.ID)
+		if operationID != "" {
+			req.Header.Set(records.HeaderOperation, operationID)
+		}
+		req = req.WithContext(authzcheck.WithCaller(req.Context(), authzcheck.Caller{Kind: authzcheck.CallerComponent, Name: component}))
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		return response.Code
+	}
+	require.Equal(t, http.StatusOK, execute(recipe, "dynamic-rp", open))
+	require.Equal(t, 1, *writes)
+	for name, code := range map[string]int{
+		"no operation":         execute(recipe, "dynamic-rp", ""),
+		"other component":      execute(recipe, "applications-rp", open),
+		"not a recipe":         execute(groupPath+"/providers/Microsoft.Resources/deployments/other", "dynamic-rp", open),
+		"other resource group": execute("/planes/radius/local/resourceGroups/platform/providers/Microsoft.Resources/deployments/recipe123", "dynamic-rp", open),
+		"finished operation":   execute(recipe, "dynamic-rp", operation(cache, "dynamic-rp", records.OperationSucceeded)),
+	} {
+		require.Equal(t, http.StatusForbidden, code, name)
+	}
+	require.Equal(t, 1, *writes)
+}

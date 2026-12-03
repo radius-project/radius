@@ -1,0 +1,43 @@
+# Demo-only OCI registry that stores the platform engineer's recipe.
+# Plain HTTP and in-cluster only; never use this outside a disposable cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rbac-demo-registry
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  namespace: rbac-demo-registry
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: registry
+  template:
+    metadata:
+      labels:
+        app: registry
+    spec:
+      containers:
+        - name: registry
+          image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          ports:
+            - containerPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: 5000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry
+  namespace: rbac-demo-registry
+spec:
+  selector:
+    app: registry
+  ports:
+    - port: 5000
+      targetPort: 5000

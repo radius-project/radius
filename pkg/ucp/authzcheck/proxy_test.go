@@ -153,6 +153,36 @@ func TestAuthorizeProxyWrite(t *testing.T) {
 		require.Equal(t, v1.CodeAuthorizationFailed, deniedCode(t, err))
 	})
 
+	t.Run("rp runs a recipe for a user-approved operation", func(t *testing.T) {
+		setMode(t, authz.ModeEnforce)
+		db := inmemory.NewClient()
+		approved := records.WithUserApproval(ctx, records.UserApproval{Identity: "{}", Resources: []records.ResourceApproval{{ResourceID: devApp, Action: "Applications.Core/applications/write"}}})
+		g, err := AuthorizeProxyWrite(approved, db, write(t, approved, user, http.MethodPut, devApp, nil), resources.MustParse(devApp), rpURL)
+		require.NoError(t, err)
+
+		recipe := devRG + "/providers/Microsoft.Resources/deployments/recipe123"
+		headers := map[string]string{records.HeaderRecord: g.RecordID, records.HeaderOperation: g.OperationID}
+		g2, err := AuthorizeProxyWrite(ctx, db, write(t, ctx, rp, http.MethodPut, recipe, headers), resources.MustParse(recipe), deURL)
+		require.NoError(t, err)
+		child, _, err := records.NewStore(db).GetRecord(ctx, g2.RecordID)
+		require.NoError(t, err)
+		require.Equal(t, []string{recipe}, child.Targets, "the child record covers only the recipe deployment")
+
+		for name, id := range map[string]string{
+			"not a recipe":         devDeploy,
+			"other resource group": prodRG + "/providers/Microsoft.Resources/deployments/recipe123",
+		} {
+			_, err = AuthorizeProxyWrite(ctx, db, write(t, ctx, rp, http.MethodPut, id, headers), resources.MustParse(id), deURL)
+			require.Equal(t, v1.CodeGrantScopeExceeded, deniedCode(t, err), name)
+		}
+		other := Caller{Kind: CallerComponent, Name: "dynamic-rp"}
+		_, err = AuthorizeProxyWrite(ctx, db, write(t, ctx, other, http.MethodPut, recipe, headers), resources.MustParse(recipe), deURL)
+		require.Equal(t, v1.CodeGrantScopeExceeded, deniedCode(t, err))
+		delete(headers, records.HeaderOperation)
+		_, err = AuthorizeProxyWrite(ctx, db, write(t, ctx, rp, http.MethodPut, recipe, headers), resources.MustParse(recipe), deURL)
+		require.Equal(t, v1.CodeGrantScopeExceeded, deniedCode(t, err))
+	})
+
 	t.Run("closed record", func(t *testing.T) {
 		setMode(t, authz.ModeEnforce)
 		db := inmemory.NewClient()

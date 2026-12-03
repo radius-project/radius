@@ -20,4 +20,6 @@ bash hack/user-rbac/poc.sh down
 
 Use Bicep templates for manual and CLI deployment scenarios. The backing walkthrough explains initial administrator bootstrap, repeat runs, and isolated configuration; the `rad` wrapper selects a prepared test identity without rerunning setup.
 
+For the administrator, platform engineer, and developer demo, run `bash hack/user-rbac/demo.sh` after `up` on a fresh cluster instead of `test`; see `hack/user-rbac/demo/README.md`.
+
 Never target shared clusters, change the user's kube context, publish credentials, or claim that skipped opt-in scenarios passed. Diagnose setup failures using the backing doc; do not alter machine-wide runtime settings.

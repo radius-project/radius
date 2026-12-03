@@ -445,6 +445,11 @@ func (r *Runtime) component(w http.ResponseWriter, req *http.Request, next http.
 		deny(fmt.Errorf("AuthorizationFailed: active user-approved execution record required"))
 		return
 	}
+	if authzcheck.RecipeDeployment(req.Context(), store, req, caller, record, path) {
+		req.Header.Set(records.HeaderRecord, record.ID)
+		next.ServeHTTP(w, req)
+		return
+	}
 	mapping, err := r.Catalog.MapRequest(req.Method, path)
 	if err != nil {
 		deny(fmt.Errorf("AuthorizationIndeterminate: %w", err))

@@ -1,0 +1,364 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Radius Authors.
+# Licensed under the Apache License, Version 2.0.
+# Run the user-facing RBAC demo on a cluster installed by poc.sh up.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CLUSTER="${RBAC_POC_CLUSTER:-radius-user-rbac-poc}"
+STATE="${ROOT}/dist/user-rbac-poc"
+if [[ "${CLUSTER}" != radius-user-rbac-poc ]]; then
+    STATE="${ROOT}/dist/${CLUSTER}"
+fi
+CONTEXT="kind-${CLUSTER}"
+DEMO="${STATE}/demo"
+LOG="${DEMO}/demo.log"
+export GOMAXPROCS="${GOMAXPROCS:-4}"
+
+PLANE=/planes/radius/local
+PLATFORM="${PLANE}/resourceGroups/rbac-demo-platform"
+TEAM="${PLANE}/resourceGroups/rbac-demo-team"
+STAGING="${PLATFORM}/providers/Radius.Core/environments/staging"
+PRODUCTION="${PLATFORM}/providers/Radius.Core/environments/production"
+API=/apis/api.ucp.dev/v1alpha3
+API_VERSION=2025-08-01-preview
+PASSED=0
+FAILED=0
+
+usage() {
+    cat <<'EOF'
+Usage: bash hack/user-rbac/demo.sh
+
+Runs the user-facing RBAC demo on a fresh cluster from poc.sh up:
+  1. The Radius administrator defines roles and assigns them with Bicep.
+  2. The platform engineer (alice) deploys environments and edits a recipe.
+  3. The developer (bob) deploys an application that uses the recipe.
+  4. Denials: bob cannot create environments or recipes or use production;
+     alice cannot create roles or grant access.
+
+Environment:
+  RBAC_POC_CLUSTER  Cluster created by poc.sh up (default radius-user-rbac-poc).
+  DEMO_PAUSE=true   Wait for Enter before each step.
+  DEMO_SKIP_BUILD=true Reuse the built rad binary and Bicep extension.
+
+The demo initializes authorization, so run it once per fresh cluster.
+Output: dist/<cluster>/demo/demo.log
+EOF
+}
+
+die() {
+    echo "[ERROR] $*" >&2
+    exit 1
+}
+
+log() {
+    printf '%s\n' "$*" | tee -a "${LOG}"
+}
+
+step() {
+    log ""
+    log "=== $* ==="
+    if [[ "${DEMO_PAUSE:-false}" == true ]]; then
+        read -r -p "Press Enter to continue..." </dev/tty
+    fi
+}
+
+record() {
+    local verdict="$1" description="$2"
+    if [[ "${verdict}" == PASS ]]; then
+        PASSED=$((PASSED + 1))
+    else
+        FAILED=$((FAILED + 1))
+    fi
+    log "[${verdict}] ${description}"
+}
+
+# rad_as runs the built CLI as one demo identity in that identity's workspace.
+rad_as() {
+    local identity="$1"
+    shift
+    local workspace=(--config "${DEMO}/rad.json" --workspace "${identity}")
+    # rad bicep commands only talk to registries and take no workspace.
+    if [[ "$1" == bicep ]]; then
+        workspace=()
+    fi
+    (
+        cd "${DEMO}"
+        HOME="${DEMO}/home" KUBECONFIG="${DEMO}/home/.kube/config" \
+            RADIUS_PREVIEW=false "${RAD}" "$@" ${workspace[@]+"${workspace[@]}"}
+    )
+}
+
+# run_as prints the command and its output, and returns rad's exit status.
+run_as() {
+    local identity="$1" status=0
+    shift
+    log "\$ rad $* (as ${identity})"
+    OUTPUT="$(rad_as "${identity}" "$@" 2>&1)" || status=$?
+    printf '%s\n' "${OUTPUT}" | sed 's/^/    /' | tee -a "${LOG}"
+    log "    exit status: ${status}"
+    return "${status}"
+}
+
+expect_success() {
+    local description="$1"
+    shift
+    if run_as "$@"; then
+        record PASS "${description}"
+    else
+        record FAIL "${description}"
+    fi
+}
+
+expect_denied() {
+    local description="$1" permission="$2"
+    shift 2
+    if run_as "$@"; then
+        record FAIL "${description}: the command succeeded"
+    elif grep -q AuthorizationFailed <<<"${OUTPUT}" &&
+        grep -qiF "${permission}" <<<"${OUTPUT}"; then
+        record PASS "${description}: denied, missing ${permission}"
+    else
+        record FAIL "${description}: failed without an AuthorizationFailed for ${permission}"
+    fi
+}
+
+# api calls the Radius API as one identity through Kubernetes aggregation.
+api() {
+    local identity="$1" verb="$2" path="$3" body="${4:-}"
+    local args=(--kubeconfig "${DEMO}/home/.kube/config" --context "demo-${identity}"
+        "${verb}" --raw "${API}${path}?api-version=${API_VERSION}")
+    if [[ -n "${body}" ]]; then
+        printf '%s\n' "${body}" >"${DEMO}/request.json"
+        args+=(-f "${DEMO}/request.json")
+    fi
+    kubectl "${args[@]}"
+}
+
+# cluster runs kubectl with the cluster-admin credentials for setup and checks.
+cluster() {
+    kubectl --kubeconfig "${STATE}/kubeconfig" --context "${CONTEXT}" "$@"
+}
+
+owned() {
+    [[ -f "${STATE}/owner" ]] || die "no ownership marker; run poc.sh up first"
+    [[ "$(cat "${STATE}/owner")" == "${CLUSTER}" ]] ||
+        die "ownership marker names another cluster"
+}
+
+prepare_cli() {
+    RAD="${ROOT}/dist/$(go env GOOS)_$(go env GOARCH)/release/rad"
+    command -v bicep >/dev/null || die "missing bicep; run make install-bicep"
+    export BICEP="${BICEP:-$(command -v bicep)}"
+    if [[ "${DEMO_SKIP_BUILD:-false}" != true ]]; then
+        make -C "${ROOT}" build-rad
+        go run "${ROOT}/pkg/ucp/authorization/internal/bicepgen" \
+            --types "${ROOT}/hack/bicep-types-radius/generated/radius/radius.core/2025-08-01-preview/types.json"
+        "${BICEP}" publish-extension "${ROOT}/hack/bicep-types-radius/generated/index.json" \
+            --target "${DEMO}/radius.tgz" --force
+    fi
+    [[ -x "${RAD}" ]] || die "rad is not built; rerun without DEMO_SKIP_BUILD"
+    [[ -f "${DEMO}/radius.tgz" ]] || die "Bicep extension missing; rerun without DEMO_SKIP_BUILD"
+    cp "${ROOT}"/hack/user-rbac/demo/*.bicep "${DEMO}/"
+    jq -n --arg extension "${DEMO}/radius.tgz" '{extensions: {radius: $extension}}' \
+        >"${DEMO}/bicepconfig.json"
+
+    # One impersonating kubeconfig context per person. Impersonation is only
+    # the demo's sign-in; Radius sees the user and groups through the API server.
+    mkdir -p "${DEMO}/home/.kube"
+    cluster config view --minify --flatten -o json |
+        jq '.clusters[0].name as $cluster | .users[0].user as $user |
+            def person($name; $group): {
+                context: {name: "demo-\($name)", context: {cluster: $cluster, user: $name}},
+                user: {name: $name, user: ($user + {as: $name,
+                    "as-groups": ["system:authenticated", $group]})}};
+            [person("radius-admin"; "radius-admins"),
+             person("alice"; "platform-engineers"),
+             person("bob"; "app-developers")] as $people |
+            .contexts = [$people[].context] | .users = [$people[].user] |
+            ."current-context" = "demo-bob"' >"${DEMO}/home/.kube/config"
+    chmod 600 "${DEMO}/home/.kube/config"
+    jq -n --arg platform "${PLATFORM}" --arg team "${TEAM}" \
+        --arg staging "${STAGING}" '
+        def workspace($name; $scope): {connection: {kind: "kubernetes", context: "demo-\($name)"}, scope: $scope};
+        {workspaces: {default: "bob", items: {
+            "radius-admin": workspace("radius-admin"; $platform),
+            alice: workspace("alice"; $platform),
+            bob: (workspace("bob"; $team) + {environment: $staging})}}}' >"${DEMO}/rad.json"
+}
+
+publish_recipe() {
+    cluster apply -f "${ROOT}/hack/user-rbac/demo/registry.yaml"
+    for namespace in rbac-demo-staging rbac-demo-production; do
+        cluster create namespace "${namespace}" --dry-run=client -o yaml | cluster apply -f -
+    done
+    cluster -n rbac-demo-registry rollout status deployment/registry --timeout=180s
+    local pid port attempt
+    cluster -n rbac-demo-registry port-forward --address 127.0.0.1 service/registry :5000 \
+        >"${DEMO}/registry-forward.log" 2>&1 &
+    pid=$!
+    for ((attempt = 0; attempt < 30; attempt++)); do
+        port="$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\).*$/\1/p' \
+            "${DEMO}/registry-forward.log" | head -1)"
+        [[ -z "${port}" ]] || break
+        sleep 1
+    done
+    if [[ -z "${port}" ]]; then
+        kill "${pid}" 2>/dev/null || true
+        die "registry port-forward failed; see ${DEMO}/registry-forward.log"
+    fi
+    local status=0
+    expect_success "Platform engineer publishes the Redis recipe" alice bicep publish \
+        --file "${DEMO}/redis-recipe.bicep" \
+        --target "br:localhost:${port}/recipes/redis:1.0" --plain-http || status=$?
+    kill "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+    return "${status}"
+}
+
+bootstrap() {
+    local issuer
+    issuer="$(cat "${STATE}/issuer")"
+    # The Kubernetes binding only lets radius-admin call initialization.
+    cluster create clusterrolebinding radius-demo-bootstrap \
+        --clusterrole radius-rbac-bootstrap --user radius-admin \
+        --dry-run=client -o yaml | cluster apply -f -
+    log "\$ POST ${API}/providers/Radius.Core/initializeAuthorization (as radius-admin)"
+    api radius-admin create /providers/Radius.Core/initializeAuthorization '{}' >/dev/null
+    log "\$ PUT /providers/Radius.Core/roleAssignments/radius-admins (as radius-admin)"
+    api radius-admin replace /providers/Radius.Core/roleAssignments/radius-admins \
+        "$(jq -cn --arg issuer "${issuer}" '{properties: {
+            roleDefinitionId: "/providers/Radius.Core/roleDefinitions/radius-administrator",
+            principal: {type: "group", issuer: $issuer, subject: "radius-admins"}}}')" >/dev/null
+    expect_success "Administrator previews enforcement" radius-admin auth enforcement preview --yes
+    expect_success "Administrator enables enforcement" radius-admin auth enforcement enable --yes
+}
+
+main() {
+    [[ "${CLUSTER}" =~ ^radius-user-rbac-poc(-[a-z0-9-]+)?$ ]] ||
+        die "use a clearly dedicated radius-user-rbac-poc[-suffix] name"
+    owned
+    for tool in go make kubectl jq; do
+        command -v "${tool}" >/dev/null || die "missing ${tool}"
+    done
+    mkdir -p "${DEMO}"
+    chmod 700 "${DEMO}"
+    : >"${LOG}"
+    prepare_cli
+    local issuer source
+    issuer="$(cat "${STATE}/issuer")"
+    source="registry.rbac-demo-registry.svc.cluster.local:5000/recipes/redis:1.0"
+
+    step "Setup: publish the platform engineer's recipe to an in-cluster registry"
+    publish_recipe
+
+    step "1. The Radius administrator turns on user authorization"
+    bootstrap
+    expect_success "Administrator signs in" radius-admin auth whoami
+
+    step "2. The administrator creates resource groups, roles, and assignments with Bicep"
+    for group in rbac-demo-platform rbac-demo-team; do
+        expect_success "Administrator creates resource group ${group}" \
+            radius-admin group create "${group}"
+    done
+    expect_success "Administrator deploys platform-access.bicep (alice, and bob in staging)" \
+        radius-admin deploy "${DEMO}/platform-access.bicep" --group rbac-demo-platform --yes \
+        --parameters "identityIssuer=${issuer}" --parameters "stagingEnvironment=${STAGING}"
+    expect_success "Administrator deploys developer-access.bicep (bob)" \
+        radius-admin deploy "${DEMO}/developer-access.bicep" --group rbac-demo-team --yes \
+        --parameters "identityIssuer=${issuer}"
+    # rad deploy lists resource providers. Bicep assignments must be scoped
+    # inside the deployment's resource group, so this plane grant uses rad.
+    expect_success "Administrator creates the resource-type-discovery role" radius-admin auth role \
+        create resource-type-discovery --scope "${PLANE}" \
+        --permission System.Resources/providers/read --yes
+    expect_success "Administrator lets signed-in users discover resource types" radius-admin \
+        auth assignment create signed-in-discovery --scope "${PLANE}" \
+        --role "${PLANE}/providers/Radius.Core/roleDefinitions/resource-type-discovery" \
+        --principal group:system:authenticated --issuer "${issuer}" --yes
+    expect_success "Administrator lists the platform roles and assignments" \
+        radius-admin auth assignment list --scope "${PLATFORM}"
+    expect_success "Administrator lists the team roles and assignments" \
+        radius-admin auth assignment list --scope "${TEAM}"
+
+    step "3. The platform engineer deploys environments that use her recipe pack"
+    expect_success "Alice signs in" alice auth whoami
+    expect_success "Alice deploys platform.bicep" alice deploy "${DEMO}/platform.bicep" \
+        --parameters "recipeSource=${source}"
+    expect_success "Alice lists environments" alice env list
+
+    step "4. The platform engineer edits the recipe"
+    expect_success "Alice changes the recipe's maxMemory to 128mb" alice deploy \
+        "${DEMO}/platform.bicep" --parameters "recipeSource=${source}" \
+        --parameters maxMemory=128mb
+    if run_as alice recipe-pack show redis-pack -o json && grep -q 128mb <<<"${OUTPUT}"; then
+        record PASS "The recipe pack now passes maxMemory=128mb"
+    else
+        record FAIL "The recipe pack does not show maxMemory=128mb"
+    fi
+
+    step "5. The developer cannot create environments or recipes"
+    expect_success "Bob signs in" bob auth whoami
+    expect_denied "Bob deploys his own environment" Radius.Core/environments/write \
+        bob deploy "${DEMO}/developer-environment.bicep" \
+        --parameters "recipePack=${PLATFORM}/providers/Radius.Core/recipePacks/redis-pack"
+    expect_denied "Bob publishes his own recipe pack" Radius.Core/recipePacks/write \
+        bob deploy "${DEMO}/developer-recipe-pack.bicep" --parameters "recipeSource=${source}"
+
+    step "6. The developer deploys an application that uses the recipe in staging"
+    expect_success "Bob deploys storefront.bicep to staging" bob deploy "${DEMO}/storefront.bicep"
+    expect_success "Bob shows his application" bob app show storefront
+    expect_success "Bob shows the Redis cache the recipe created" bob resource show \
+        Radius.Data/redisCaches storefront-cache -o json
+    log "\$ kubectl get deployments -n rbac-demo-staging (cluster administrator)"
+    # The recipe labels only the pod template, not the Deployment.
+    if cluster -n rbac-demo-staging get deployments \
+        -o jsonpath='{range .items[?(@.spec.template.metadata.labels.resource=="storefront-cache")]}{.metadata.name} args={.spec.template.spec.containers[0].args}{"\n"}{end}' |
+        tee -a "${LOG}" | grep -q 128mb; then
+        record PASS "The recipe ran Redis in staging with alice's edited maxMemory"
+    else
+        record FAIL "No Redis deployment with maxMemory=128mb in rbac-demo-staging"
+    fi
+
+    step "7. The developer cannot deploy outside staging"
+    # rad deploy reads the environment first; bob cannot even see production.
+    expect_denied "Bob deploys storefront to production" Radius.Core/environments/read \
+        bob deploy "${DEMO}/storefront.bicep" --environment "${PRODUCTION}" \
+        --parameters applicationName=storefront-prod
+    log "\$ GET ${TEAM}/providers/Radius.Core/applications/storefront-prod (as radius-admin)"
+    if api radius-admin get "${TEAM}/providers/Radius.Core/applications/storefront-prod" \
+        >/dev/null 2>"${DEMO}/missing.log"; then
+        record FAIL "The denied production application exists"
+    elif grep -qiE 'not ?found' "${DEMO}/missing.log"; then
+        record PASS "The denied production application was not created"
+    else
+        record FAIL "Could not confirm the production application is absent"
+    fi
+    expect_success "Administrator explains bob's production denial" radius-admin auth access explain \
+        --principal user:bob --issuer "${issuer}" \
+        --action Radius.Core/environments/use/action --target "${PRODUCTION}" --scope "${PRODUCTION}"
+
+    step "8. Only the administrator can create roles or grant access"
+    expect_denied "Alice deploys a role and grants it to herself" Radius.Core/roleDefinitions/write \
+        alice deploy "${DEMO}/platform-self-grant.bicep" --yes \
+        --parameters "identityIssuer=${issuer}" --parameters "assignmentScope=${PLATFORM}"
+    expect_denied "Alice creates a role with rad" Radius.Core/roleDefinitions/write \
+        alice auth role create alice-viewer --scope "${PLATFORM}" \
+        --permission Radius.Core/environments/read --yes
+    expect_denied "Alice assigns her role to bob" Radius.Core/roleAssignments/write \
+        alice auth assignment create bob-platform --scope "${PLATFORM}" \
+        --role "${PLATFORM}/providers/Radius.Core/roleDefinitions/platform-engineer" \
+        --principal user:bob --issuer "${issuer}" --yes
+    expect_success "Administrator creates the same role" radius-admin auth role create \
+        environment-viewer --scope "${PLATFORM}" --permission Radius.Core/environments/read --yes
+
+    log ""
+    log "Demo finished: ${PASSED} passed, ${FAILED} failed. Log: ${LOG}"
+    [[ "${FAILED}" -eq 0 ]]
+}
+
+case "${1:-run}" in
+    run) main ;;
+    -h | --help) usage ;;
+    *) usage; exit 1 ;;
+esac
