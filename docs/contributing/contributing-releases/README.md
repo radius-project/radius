@@ -289,11 +289,13 @@ rad install kubernetes --reinstall --chart radius-0.62.0.tgz \
   --set rp.tag=0.62.0-patched.1 --set bicep.tag=0.62.0-patched.1
 ```
 
-The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` keeps stored values, so a later upgrade would keep the patched images. When upgrading to a later release, clear the patched tags. Each key set to an empty value falls back to the new chart's default, and other stored settings stay. The run summary prints this command:
+If you mirror Radius images into your own registry, copy each patched tag into the mirror before installing. If a stored `<key>.image` value includes a tag, for example `controller.image=myregistry.example.com/radius/controller:0.62.0`, the chart uses that tag and ignores `<key>.tag`, so put the patched tag in `<key>.image` instead. Either way, check the running images afterwards with `kubectl get deployments -n radius-system -o jsonpath='{..image}'`.
+
+The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` keeps stored values, so a later upgrade would keep the patched images. When upgrading to a later release, clear the patch pins. These commands, which the run summary also prints, read the stored values and set only the tags that end in `-patched.<N>` to empty, which falls back to the new chart's defaults. Other stored settings, including tag pins you set yourself, stay:
 
 ```bash
-rad upgrade kubernetes --set rp.tag= --set bicep.tag= --set controller.tag= \
-  --set dynamicrp.tag= --set preupgrade.tag= --set ucp.tag= --set controlPlaneReadiness.tag=
+flags="$(helm get values radius -n radius-system -o json | jq -r '[paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test("-patched\\.[1-9][0-9]*$"))) | "--set \($p | join("."))="] | join(" ")')"
+rad upgrade kubernetes ${flags}
 ```
 
 To check a patched image:

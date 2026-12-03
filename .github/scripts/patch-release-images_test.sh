@@ -567,6 +567,16 @@ test_go_patching_requires_the_recorded_commit() {
         fail_test "a tag in sourceSha must not be used as a commit"
 }
 
+# The documented clear command must be exactly what the run summary prints.
+test_docs_clear_command_matches_summary() {
+    local docs
+    local printed
+    docs="$(cd "${SCRIPT_DIR}/../.." && pwd)/docs/contributing/contributing-releases/README.md"
+    printed="$(bash -c "source <(sed -n '/^readonly CLEAR_FILTER=/p;/^clear_tags_command() {/,/^}/p' '${SCRIPT}'); clear_tags_command")"
+    [[ "$(grep -A1 '^flags=' "${docs}")" == "${printed}" ]] ||
+        fail_test "the documented clear command differs from the run summary"
+}
+
 test_images_requires_a_published_release() {
     setup
     local state
@@ -919,8 +929,12 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must give the install command for the published images"
     grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "the summary must pull this release's exact chart"
-    grep -qxF "rad upgrade kubernetes --set bicep.tag= --set dynamicrp.tag= --set preupgrade.tag= --set ucp.tag= --set controlPlaneReadiness.tag=" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must clear every patched tag, not only this run's"
+    grep -q "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must warn about mirrors and embedded tags"
+    # shellcheck disable=SC2016 # The operator's shell expands these.
+    grep -qxF 'rad upgrade kubernetes ${flags}' "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "the summary must give the clear command"
+    check_clear_command
     grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${GITHUB_STEP_SUMMARY}" ||
         fail_test "the summary must list each published image and tag"
 
@@ -936,6 +950,30 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
 }
 
 # Each case is "<file name>" then the file content, then why it is rejected.
+# Runs the summary's printed clear command against stored values, as the
+# operator would, with helm stubbed to print them, and checks the flags.
+check_clear_command() {
+    local line
+    local flags
+    # shellcheck disable=SC2016 # The operator's shell expands these.
+    line="$(grep -F 'flags="$(helm get values radius -n radius-system -o json | jq -r ' "${GITHUB_STEP_SUMMARY}")" ||
+        fail_test "the summary must read the stored values to clear"
+    mkdir -p "${TEST_ROOT}/operator"
+    cat > "${TEST_ROOT}/operator/helm" << 'EOF'
+#!/bin/bash
+[[ "$*" == "get values radius -n radius-system -o json" ]] || exit 9
+echo '{"bicep":{"tag":"0.61.0"},"controlPlaneReadiness":{"tag":"0.62.0-patched.2","timeoutSeconds":301},
+"dynamicrp":{"tag":"0.62.0-patched.1"},"rp":{"image":"mirror.example.com/radius/applications-rp","tag":"0.63.0-rc.1-patched.12"},
+"ucp":{"tag":"0.62.0-rc.5"},"controller":{"image":"mirror.example.com/radius/controller:0.62.0-patched.3","tag":"0.62.0-patched"},
+"preupgrade":{"tag":"0.62.0-patched.01"}}'
+EOF
+    chmod +x "${TEST_ROOT}/operator/helm"
+    flags="$(PATH="${TEST_ROOT}/operator:${PATH}" bash -c "set -euo pipefail; ${line}; printf '%s' \"\${flags}\"")" ||
+        fail_test "the printed clear command must run"
+    [[ "${flags}" == "--set controlPlaneReadiness.tag= --set dynamicrp.tag= --set rp.tag=" ]] ||
+        fail_test "the clear command must clear only -patched.<N> tags: ${flags}"
+}
+
 test_install_command_sets_the_readiness_hook_tag() {
     setup
     local digest

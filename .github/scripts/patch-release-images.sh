@@ -778,19 +778,20 @@ resolve_digest() {
         jq -er '.digest'
 }
 
-# Prints the command that clears every patched tag pin on the next upgrade:
-# each Radius-built image's chart key and the readiness hook tag, set empty so
-# the new chart's defaults apply while other stored values stay.
-clear_tags_command() {
-    local command="rad upgrade kubernetes"
-    local name
-    local key
+# A jq filter over the Radius Helm release's stored values that prints a
+# "--set <key>=" flag for every stored tag that ends in -patched.<N>. Setting a
+# key empty falls back to the new chart's default, so this clears only patch
+# pins and keeps every other stored value, including deliberate tag pins.
+# shellcheck disable=SC2016 # jq variables, not shell ones.
+readonly CLEAR_FILTER='[paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test("-patched\\.[1-9][0-9]*$"))) | "--set \($p | join("."))="] | join(" ")'
 
-    for name in $(jq -r '.images[] | select(.radiusBuild == true) | .name' "${TARGETS_FILE}" | sort); do
-        key="$(chart_key "${name}")"
-        [[ -z "${key}" ]] || command+=" --set ${key}.tag="
-    done
-    printf '%s --set controlPlaneReadiness.tag=\n' "${command}"
+# Prints the commands that clear patch pins on the next upgrade. They run in
+# the operator's shell, so nothing in them expands here.
+# shellcheck disable=SC2016
+clear_tags_command() {
+    printf '%s\n' \
+        "flags=\"\$(helm get values radius -n radius-system -o json | jq -r '${CLEAR_FILTER}')\"" \
+        'rad upgrade kubernetes ${flags}'
 }
 
 # Writes the published images, their tags, and the commands that install them
@@ -863,7 +864,9 @@ summarize_published() {
         echo "${command}"
         echo '```'
         echo
-        echo "When you upgrade to a later release, clear the patched tags so every image returns to the new chart's defaults. Other stored settings stay:"
+        echo "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag, the chart uses that tag and ignores <key>.tag, so put the patched tag there instead. Check the running images afterwards."
+        echo
+        echo "When you upgrade to a later release, clear the patch pins so those images return to the new chart's defaults. This clears only stored tags that end in -patched.<N>; other stored settings, including other tag pins, stay:"
         echo
         echo '```bash'
         clear_tags_command
