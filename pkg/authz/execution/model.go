@@ -183,15 +183,19 @@ func (l Lease) HeldBy(component string, attempt Attempt, now time.Time) bool {
 // AsyncOperationID is assigned once by UCP when the operation is created. The
 // RP uses it as its async (statusmanager) operation ID. It is never supplied by
 // a caller, is not part of the Envelope, and is not equal to ID.
+// ParentOperationID names the operation whose lease holder asked UCP for this
+// child work. It is lineage only and grants nothing; authority comes from the
+// shared record.
 type Operation struct {
-	ID               string            `json:"operationId"`
-	RecordID         string            `json:"recordId"`
-	AsyncOperationID string            `json:"asyncOperationId"`
-	Approval         OperationApproval `json:"approval"`
-	CreatedAt        time.Time         `json:"createdAt"`
-	Status           OperationStatus   `json:"status"`
-	Lease            *Lease            `json:"lease,omitempty"`
-	Result           json.RawMessage   `json:"result,omitempty"`
+	ID                string            `json:"operationId"`
+	RecordID          string            `json:"recordId"`
+	ParentOperationID string            `json:"parentOperationId,omitempty"`
+	AsyncOperationID  string            `json:"asyncOperationId"`
+	Approval          OperationApproval `json:"approval"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	Status            OperationStatus   `json:"status"`
+	Lease             *Lease            `json:"lease,omitempty"`
+	Result            json.RawMessage   `json:"result,omitempty"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode

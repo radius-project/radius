@@ -71,9 +71,6 @@ var (
 	ErrNotLeaseHolder = errors.New("execution operation lease is not held by this attempt")
 	// ErrLeaseExpired means the holder's lease expired and cannot be extended.
 	ErrLeaseExpired = errors.New("execution operation lease has expired")
-	// ErrParentAuthority means the record is nested; effective parent authority
-	// is not implemented, so its operations are never claimed.
-	ErrParentAuthority = errors.New("nested execution records cannot be claimed")
 )
 
 // ClaimOutcome tells a worker what to do after ClaimOperation succeeds.
@@ -110,9 +107,9 @@ func (c Claim) Attempt() model.Attempt {
 
 // ClaimOperation is a conditional write by the operation's assigned component.
 // It follows the design's claim table:
-//   - an inactive record, nested record, misdirected or altered work, a
-//     cancelled operation, or a queued operation past its queue-wait limit is
-//     rejected;
+//   - an inactive record, a nested record with an inactive or missing
+//     ancestor, misdirected or altered work, a cancelled operation, or a
+//     queued operation past its queue-wait limit is rejected;
 //   - a succeeded or failed operation returns ClaimCompleted and its stored
 //     result without a write, so duplicate delivery never reruns the work.
 //     The record is checked first, so a duplicate after the record ends
@@ -144,7 +141,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	now := s.now().UTC()
 	record, op := read.Record, read.Operation
-	if err := checkHolderAuthority(record, op, component, now); err != nil {
+	if err := s.checkHolderAuthority(ctx, record, op, component); err != nil {
 		return nil, err
 	}
 	if !model.ContainsPair(record.Approval.Bounds, op.Approval.Action, op.Approval.ResourceID) ||
@@ -214,7 +211,7 @@ func (s *Store) ExtendLease(ctx context.Context, envelope model.Envelope, compon
 	}
 	now := s.now().UTC()
 	op := read.Operation
-	if err := checkHolderAuthority(read.Record, op, component, now); err != nil {
+	if err := s.checkHolderAuthority(ctx, read.Record, op, component); err != nil {
 		return nil, err
 	}
 	if err := checkHolder(op, component, attempt); err != nil {
@@ -292,7 +289,7 @@ func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, 
 	}
 	now := s.now().UTC()
 	op := read.Operation
-	if err := checkHolderAuthority(read.Record, op, component, now); err != nil {
+	if err := s.checkHolderAuthority(ctx, read.Record, op, component); err != nil {
 		return nil, err
 	}
 	if err := checkHolder(op, component, attempt); err != nil {
@@ -309,7 +306,7 @@ func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, 
 }
 
 // CancelOpenOperations cancels every queued or running operation of a record
-// that is no longer active, so the next claim, extension or completion sees a
+// that is no longer effectively active (it or an ancestor ended), so the next claim, extension or completion sees a
 // final state. Succeeded and failed operations keep their results. Each
 // cancellation is a conditional write retried if a holder wrote concurrently;
 // a holder write admitted before the record ended may finish, and the record
@@ -321,8 +318,12 @@ func (s *Store) CancelOpenOperations(ctx context.Context, recordID string) error
 	if err != nil {
 		return err
 	}
-	if r.Active(s.now()) {
+	_, err = s.checkEffective(ctx, r)
+	switch {
+	case err == nil:
 		return invalid("an active execution record's operations are not cancelled")
+	case !errors.Is(err, ErrNotActive) && !errors.Is(err, &database.ErrInvalid{}):
+		return err
 	}
 	return s.each(ctx, model.OperationType, func(obj database.Object) error {
 		var ref struct {
@@ -367,14 +368,12 @@ func (s *Store) cancelOperation(ctx context.Context, recordID, operationID strin
 	return fmt.Errorf("cancel execution operation %s: %w", operationID, &database.ErrConcurrency{})
 }
 
-// checkHolderAuthority applies the checks every holder write shares: an active,
-// non-nested record and the assigned component. Callers check operation state.
-func checkHolderAuthority(record *model.Record, op *model.Operation, component string, now time.Time) error {
-	if !record.Active(now) {
-		return ErrNotActive
-	}
-	if record.Approval.ParentRecordID != "" {
-		return ErrParentAuthority
+// checkHolderAuthority applies the checks every holder write shares: an active
+// record whose ancestors are all active, and the assigned component. Callers
+// check operation state.
+func (s *Store) checkHolderAuthority(ctx context.Context, record *model.Record, op *model.Operation, component string) error {
+	if _, err := s.checkEffective(ctx, record); err != nil {
+		return err
 	}
 	if op.Approval.AssignedComponent != component {
 		return ErrNotAssigned

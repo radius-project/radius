@@ -447,7 +447,7 @@ type pagedDB struct {
 func (d *pagedDB) Query(ctx context.Context, q database.Query, opts ...database.QueryOptions) (*database.ObjectQueryResult, error) {
 	d.queries++
 	cfg := database.NewQueryConfig(opts...)
-	if cfg.PaginationToken == "" {
+	if cfg.MaxQueryItemCount > 0 && cfg.PaginationToken == "" {
 		return &database.ObjectQueryResult{PaginationToken: "page2"}, nil
 	}
 	return d.Client.Query(ctx, q, opts...)
@@ -474,7 +474,9 @@ func TestCleanupPaginationAndLateOrphan(t *testing.T) {
 	pageDB := &pagedDB{Client: db}
 	s = NewStore(pageDB, func() time.Time { return now })
 	require.NoError(t, s.Cleanup(t.Context()))
-	require.Equal(t, 4, pageDB.queries)
+	// Two bounded pages each for recovery records and operations, then for
+	// deletion operations and records.
+	require.Equal(t, 8, pageDB.queries)
 	_, err = s.GetOperation(t.Context(), r.ID, op.ID)
 	require.ErrorIs(t, err, &database.ErrNotFound{}) // An orphan is not authority.
 	_, err = db.Get(t.Context(), key)

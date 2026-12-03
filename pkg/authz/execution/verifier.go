@@ -237,10 +237,10 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	if !record.Active(c.now()) {
 		return nil, deny(work, v1.CodeExecutionRecordNotActive, nil)
 	}
-	// Effective parent authority is not implemented; never treat a nested
-	// record's local status as sufficient.
-	if record.Approval.ParentRecordID != "" {
-		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+	// A nested record's own status is never sufficient: every ancestor must
+	// be active, read after the record.
+	if _, err := CheckAncestors(ctx, c.reader, record, c.now()); err != nil {
+		return nil, deny(work, AncestorDenialCode(err), err)
 	}
 	if op.Status == OperationCancelled || op.Approval.AssignedComponent != assignedTo {
 		return nil, deny(work, v1.CodeOperationNotAssigned, nil)

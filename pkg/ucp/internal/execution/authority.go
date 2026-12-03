@@ -91,6 +91,7 @@ type WorkResolver interface {
 type recordStore interface {
 	GetRecord(context.Context, string) (*model.Record, string, error)
 	CreateRecord(context.Context, model.Approval, time.Time) (*model.Record, string, error)
+	CreateNestedRecord(context.Context, string, string, model.Approval, time.Time) (*model.Record, string, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -154,7 +155,7 @@ func (a *Authority) Issue(ctx context.Context, req *http.Request) (*model.Record
 	}
 	var routes []authorization.Check
 	for _, route := range plan.Requests {
-		mapped, err := a.mapRoute(route)
+		mapped, err := mapRoute(a.options.Catalog, route)
 		if err != nil {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 		}
@@ -167,7 +168,7 @@ func (a *Authority) Issue(ctx context.Context, req *http.Request) (*model.Record
 		Recipe: plan.Bounds.Recipe,
 	}
 	for _, check := range checks {
-		if err := a.validCheck(check); err != nil {
+		if err := validCheck(a.options.Catalog, check); err != nil {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 		}
 		approval.Bounds = append(approval.Bounds, model.ActionTarget{Action: check.Permission, Target: check.Target})
@@ -201,9 +202,143 @@ func (a *Authority) Issue(ctx context.Context, req *http.Request) (*model.Record
 	return record, nil
 }
 
+// IssueNested creates a narrowed child of parentRecordID for the work req
+// expands to. Only the parent's submitter, verified as the calling component,
+// may request it; the caller cannot select the subject, submitter, bounds or
+// expiry. The parent and every ancestor must be active. The expanded work must
+// have the parent's application, environment, template and recipe, and every
+// check must be an exact parent pair. The child keeps the parent's subject,
+// submitter and queue-wait limit and expires at the plan's expiry, clamped to
+// the parent's (the parent's when the plan has none). When the user overlay is
+// on, the parent's subject must still hold every child check under current
+// policy. UCP writes the record with CreateNestedRecord, conditioned on the
+// parent ETag read here.
+//
+// Denials: an unverified component is InvalidAuthenticationInfo; a component
+// other than the submitter, or a policy denial, is AuthorizationFailed; an
+// inactive, missing or concurrently changed parent or ancestor is
+// ExecutionRecordNotActive; widened or mismatched work, an invalid chain or
+// too deep a chain is GrantScopeExceeded; other failures are
+// AuthorizationUnavailable.
+func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req *http.Request) (*model.Record, error) {
+	if err := a.enabled(); err != nil {
+		return nil, err
+	}
+	component, verified := a.options.Identities.Component(ctx)
+	if !verified || !model.ValidComponentName(component) {
+		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, nil)
+	}
+	parent, parentETag, err := a.options.Store.GetRecord(ctx, parentRecordID)
+	if err != nil {
+		return nil, denial(recordReadCode(err), req, err)
+	}
+	if parent == nil {
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, nil)
+	}
+	now := a.options.Now()
+	if !parent.Active(now) {
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+	}
+	p := parent.Approval
+	if component != p.Submitter {
+		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
+	}
+	if len(p.Bounds) == 0 {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	depth, err := model.CheckAncestors(ctx, a.options.Store, parent, now)
+	if err != nil {
+		return nil, denial(model.AncestorDenialCode(err), req, err)
+	}
+	if depth+1 > model.MaxNestingDepth {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	principal, err := decodeSubject(p.Subject)
+	if err != nil {
+		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, err)
+	}
+	plan, err := a.options.Work.Expand(ctx, req)
+	if err != nil {
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+	expected := WorkBounds{p.Application, p.Environment, p.TemplateDigest, p.Recipe}
+	if !validBounds(plan.Bounds) || !reflect.DeepEqual(plan.Bounds, expected) || len(plan.Requests) == 0 {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	var routes []authorization.Check
+	for _, route := range plan.Requests {
+		mapped, err := mapRoute(a.options.Catalog, route)
+		if err != nil {
+			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+		}
+		routes = append(routes, mapped...)
+	}
+	checks := append(slices.Clone(plan.Checks), routes...)
+	approval := model.Approval{
+		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
+		TemplateDigest: p.TemplateDigest, Recipe: p.Recipe, QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
+	}
+	for _, check := range checks {
+		bound, ok := matchBound(a.options.Catalog, p, check)
+		if !ok {
+			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		}
+		if slices.Contains(approval.Bounds, bound) {
+			continue
+		}
+		approval.Bounds = append(approval.Bounds, bound)
+		if !slices.Contains(approval.Actions, bound.Action) {
+			approval.Actions = append(approval.Actions, bound.Action)
+		}
+		if !slices.Contains(approval.Targets, bound.Target) {
+			approval.Targets = append(approval.Targets, bound.Target)
+		}
+	}
+	// A child's routes are parent routes: a parent's prerequisite never
+	// becomes a request the child may make.
+	for _, route := range routes {
+		bound, ok := matchBound(a.options.Catalog, p, route)
+		if !ok || !model.ContainsPair(p.Routes, bound.Action, bound.Target) {
+			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+		}
+		if !slices.Contains(approval.Routes, bound) {
+			approval.Routes = append(approval.Routes, bound)
+		}
+	}
+	expiresAt := parent.ExpiresAt
+	if !plan.ExpiresAt.IsZero() && plan.ExpiresAt.Before(expiresAt) {
+		expiresAt = plan.ExpiresAt
+	}
+	if !expiresAt.After(now) {
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+	}
+	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
+	}, checks, req.Method, req.URL.Path); err != nil {
+		return nil, err
+	}
+	if !expiresAt.After(a.options.Now()) {
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+	}
+	// The store rechecks the parent ETag and every ancestor before and after
+	// the write, so a parent revoked during the user-policy check is not missed.
+	record, _, err := a.options.Store.CreateNestedRecord(ctx, parent.ID, parentETag, approval, expiresAt)
+	switch {
+	case err == nil:
+		return record, nil
+	case errors.Is(err, ErrNotActive), errors.Is(err, &database.ErrConcurrency{}), errors.Is(err, &database.ErrNotFound{}):
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, err)
+	case errors.Is(err, &database.ErrInvalid{}):
+		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+	default:
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+}
+
 // CheckCallback checks authenticated submitter, immutable bounds and, when the
-// user overlay is on, current user permissions. It never writes a record or extends its expiry. Parent-bearing
-// records are rejected until effective-parent authorization is implemented.
+// user overlay is on, current user permissions. It never writes a record or
+// extends its expiry. A nested record also requires every ancestor to be
+// active, checked after the record and again after the user-policy check.
 func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *http.Request) error {
 	if err := a.enabled(); err != nil {
 		return err
@@ -226,8 +361,11 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if component != approval.Submitter {
 		return denial(v1.CodeAuthorizationFailed, req, nil)
 	}
-	if approval.ParentRecordID != "" || len(approval.Bounds) == 0 {
+	if len(approval.Bounds) == 0 {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	if _, err := model.CheckAncestors(ctx, a.options.Store, record, a.options.Now()); err != nil {
+		return denial(model.AncestorDenialCode(err), req, err)
 	}
 	principal, err := decodeSubject(approval.Subject)
 	if err != nil {
@@ -242,7 +380,7 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 		bounds.TemplateDigest != approval.TemplateDigest || !reflect.DeepEqual(bounds.Recipe, approval.Recipe) {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
-	checks, err := a.mapRoute(Route{Method: req.Method, Path: req.URL.EscapedPath()})
+	checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
 	if err != nil {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}
@@ -253,12 +391,12 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	}
 	checks = append(checks, extra...)
 	for _, check := range checks {
-		if !a.contains(approval, check) {
+		if !contains(a.options.Catalog, approval, check) {
 			return denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
 	}
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
-		return a.resolveSubject(ctx, principal, approval.Subject, req)
+		return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, req.Method, req.URL.Path)
 	}, checks, req.Method, req.URL.Path); err != nil {
 		return err
 	}
@@ -274,9 +412,13 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if !reflect.DeepEqual(latest.Approval, approval) {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
+	if _, err := model.CheckAncestors(ctx, a.options.Store, latest, a.options.Now()); err != nil {
+		return denial(model.AncestorDenialCode(err), req, err)
+	}
 	return nil
 }
 
+// recordReadCode maps a record read failure to a denial code.
 func recordReadCode(err error) string {
 	switch {
 	case errors.Is(err, &database.ErrNotFound{}):
@@ -295,11 +437,11 @@ func (a *Authority) enabled() error {
 	return nil
 }
 
-func (a *Authority) mapRoute(route Route) ([]authorization.Check, error) {
+func mapRoute(catalog *authorization.Catalog, route Route) ([]authorization.Check, error) {
 	if !model.SupportsInputMethod(route.Method) {
 		return nil, fmt.Errorf("execution routes require a write method")
 	}
-	mapping, err := a.options.Catalog.MapRequest(route.Method, route.Path)
+	mapping, err := catalog.MapRequest(route.Method, route.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -328,17 +470,23 @@ func (a *Authority) mapRoute(route Route) ([]authorization.Check, error) {
 	return mapping.Checks, nil
 }
 
-func (a *Authority) validCheck(check authorization.Check) error {
-	if err := a.options.Catalog.ValidatePermissions([]string{check.Permission}); err != nil {
+func validCheck(catalog *authorization.Catalog, check authorization.Check) error {
+	if err := catalog.ValidatePermissions([]string{check.Permission}); err != nil {
 		return err
 	}
 	_, err := authorization.ScopeContains(check.Target, check.Target)
 	return err
 }
 
-func (a *Authority) contains(approval model.Approval, check authorization.Check) bool {
-	if a.validCheck(check) != nil {
-		return false
+func contains(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) bool {
+	_, ok := matchBound(catalog, approval, check)
+	return ok
+}
+
+// matchBound returns the approval's stored pair that check exactly matches.
+func matchBound(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) (model.ActionTarget, bool) {
+	if validCheck(catalog, check) != nil {
+		return model.ActionTarget{}, false
 	}
 	for _, bound := range approval.Bounds {
 		if !model.SameID(bound.Action, check.Permission) {
@@ -349,25 +497,25 @@ func (a *Authority) contains(approval model.Approval, check authorization.Check)
 		within, err := authorization.ScopeContains(bound.Target, check.Target)
 		if err == nil && within && model.SameID(bound.Target, check.Target) &&
 			slices.Contains(approval.Actions, bound.Action) && slices.Contains(approval.Targets, bound.Target) {
-			return true
+			return bound, true
 		}
 	}
-	return false
+	return model.ActionTarget{}, false
 }
 
 // resolveSubject returns the recorded principal's current identity for the user
 // overlay. Missing resolution fails closed as unavailable.
-func (a *Authority) resolveSubject(ctx context.Context, principal api.Principal, recorded string, req *http.Request) (authorization.Identity, error) {
-	if a.options.Subjects == nil {
+func resolveSubject(ctx context.Context, subjects SubjectResolver, principal api.Principal, recorded, method, target string) (authorization.Identity, error) {
+	if subjects == nil {
 		return authorization.Identity{}, fmt.Errorf("user authorization requires a subject resolver")
 	}
-	identity, err := a.options.Subjects.Resolve(ctx, principal)
+	identity, err := subjects.Resolve(ctx, principal)
 	if err != nil {
 		return identity, err
 	}
 	subject, err := encodeSubject(identity.Principal)
 	if err != nil || subject != recorded {
-		return identity, denial(v1.CodeInvalidAuthenticationInfo, req, err)
+		return identity, deny(v1.CodeInvalidAuthenticationInfo, method, target, err)
 	}
 	return identity, nil
 }
@@ -428,7 +576,11 @@ func decodeSubject(subject string) (api.Principal, error) {
 }
 
 func denial(code string, req *http.Request, cause error) error {
-	err := &authz.DeniedError{Code: code, Action: req.Method, Target: req.URL.Path}
+	return deny(code, req.Method, req.URL.Path, cause)
+}
+
+func deny(code, method, target string, cause error) error {
+	err := &authz.DeniedError{Code: code, Action: method, Target: target}
 	if cause != nil {
 		return fmt.Errorf("%w: %w", err, cause)
 	}
