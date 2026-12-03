@@ -606,12 +606,21 @@ test_release_candidates_are_patched_end_to_end() {
 test_patch_rejects_invalid_versions() {
     setup
     local version
+    local work
+    local output
+    local n=0
     for version in v0.62.0 0.62 0.62.0-rc.0 0.62.0-rc.01 0.62.0-beta.1 0.62.0-rc.1-rc.2 "0.62.0;x" latest; do
-        if bash "${SCRIPT}" patch --version "${version}" --image dynamic-rp \
-            --targets "${TEST_ROOT}/targets.json" --work-dir "${TEST_ROOT}/work" \
-            2> /dev/null; then
+        # Every other input is valid, so only the version can fail the call.
+        n=$((n + 1))
+        work="${TEST_ROOT}/work-${n}"
+        if output="$(bash "${SCRIPT}" patch --version "${version}" --image dynamic-rp \
+            --targets "${TEST_ROOT}/targets.json" --source-digest "${SOURCE_DIGEST}" \
+            --work-dir "${work}" 2>&1)"; then
             fail_test "version ${version} must be rejected"
         fi
+        grep -qF -- "--version must be a published release version" <<< "${output}" ||
+            fail_test "version ${version} must fail the version check: ${output}"
+        [[ ! -e "${work}" ]] || fail_test "nothing may be written for version ${version}"
     done
     [[ ! -s "${CALLS}" ]] || fail_test "no tool may run for an invalid version"
 }

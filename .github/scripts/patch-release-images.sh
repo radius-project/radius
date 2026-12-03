@@ -886,7 +886,8 @@ write_subjects() {
         printf '%s\n' "${lines[@]}" > "${OUTPUT}"
     fi
     echo "Prepared ${#lines[@]} attestation subjects"
-    summarize_published "${published[@]}"
+    # bash 3.2 treats an empty array as unset under set -u.
+    summarize_published ${published[@]+"${published[@]}"}
 }
 
 main() {

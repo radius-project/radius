@@ -208,8 +208,9 @@ test-capture-release-image-digests: ## Tests production release image digest cap
 	@bash ./.github/scripts/capture-release-image-digests_test.sh
 
 .PHONY: test-patch-release-images
-test-patch-release-images: ## Tests patching, scanning, and pushing of release images with copa
-	@bash ./.github/scripts/patch-release-images_test.sh
+test-patch-release-images: install-yq ## Tests patching, scanning, and pushing of release images with copa (requires jq; installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+		bash ./.github/scripts/patch-release-images_test.sh
 
 .PHONY: test-release-cutover
 test-release-cutover: ## Tests the GoReleaser tag cutover workflow contract
