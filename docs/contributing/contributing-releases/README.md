@@ -61,6 +61,14 @@ The AWS types must use the frozen Radius `source.productCommit`, not the later r
 
 A first-RC rerun retains its product cutoff, sibling commits, pin intent, and release date. Migrating an older open first-RC plan also retains its sibling contract: a plan without a pin intent must already reference a matching AWS commit. Only historical sources that never had the submodule have no pin to check. To deliberately change an unmerged cutoff or sibling selection, start a newly reviewed preparation as described below. Never edit a merged plan or move a tag.
 
+### Release types and why there are RCs
+
+- **RC (release candidate):** a versioned build of a new minor release that is validated before it becomes stable. Each RC runs the full publication pipeline plus docs validation and sample tests against its exact content, so problems surface while the version is still disposable. If something is wrong, you fix it and cut another RC (`-rc.2`, and so on) rather than changing a tag.
+- **Final:** promotes the last validated RC. It ships only what that RC validated (product code, Deployment Engine, docs and samples), which is why untested changes require another RC instead.
+- **Patch:** fixes on an existing stable channel, using backports into `release/X.Y`.
+
+A release PR may need regenerating before it merges because the plan freezes sources at preparation time: a pending backport, a sibling-repository fix that landed afterwards, a base that advanced, or a wrong cutoff. The plan is immutable once approved, so these are fixed by rerunning preparation (or retiring the unmerged PR), never by editing the plan or moving a tag. When reviewing the PR, check the version, product and sibling commits, selected backports, and the expected outputs in the plan.
+
 ### Approve the plan
 
 Prepare Release computes the version, freezes the product commit and sibling-repository commits, collects the selected backports, and opens a draft release PR containing the schema-v2 plan under `.github/release-plans/`, `versions.yaml`, and the release notes.
