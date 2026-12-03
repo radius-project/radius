@@ -784,9 +784,10 @@ resolve_digest() {
 # including deliberate tag pins. It covers every stored tag that ends in
 # -patched.<N>, plus controlPlaneReadiness.tag when ucp.tag is a patch pin,
 # because the install command then sets the readiness tag, possibly to the
-# plain release tag. With nothing to clear it prints an empty line, which
-# --set ignores. With no stored values it prints nothing and fails (jq -e),
-# so the upgrade doesn't run on a failed read.
+# plain release tag. With nothing to clear it prints an empty line, and the
+# command upgrades without --set, since rad's preflight warns about an empty
+# --set value. With no stored values it prints nothing and fails (jq -e), so
+# the upgrade doesn't run on a failed read.
 # shellcheck disable=SC2016 # jq variables, not shell ones.
 readonly CLEAR_FILTER='"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")'
 
@@ -797,7 +798,7 @@ readonly CLEAR_FILTER='"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(ty
 clear_tags_command() {
     printf '%s\n' \
         "flags=\"\$(helm get values radius -n radius-system -o json | jq -er '${CLEAR_FILTER}')\" &&" \
-        '  rad upgrade kubernetes --set "${flags}"'
+        '  if [ -n "${flags}" ]; then rad upgrade kubernetes --set "${flags}"; else rad upgrade kubernetes; fi'
 }
 
 # Writes the published images, their tags, and the commands that install them

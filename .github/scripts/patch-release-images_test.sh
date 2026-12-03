@@ -954,7 +954,7 @@ run_clear_command() {
     local shell="$1"
     local values="$2"
     local commands
-    commands="$(sed -n '/^flags=/,/rad upgrade kubernetes/p' "${GITHUB_STEP_SUMMARY}")"
+    commands="$(sed -n '/^flags=/,/rad upgrade kubernetes; fi$/p' "${GITHUB_STEP_SUMMARY}")"
     mkdir -p "${TEST_ROOT}/operator"
     printf '%s' "${values}" > "${TEST_ROOT}/operator/values.json"
     cat > "${TEST_ROOT}/operator/helm" << 'EOF'
@@ -993,11 +993,11 @@ check_clear_command() {
             fail_test "${shell}: the readiness tag set with a patched ucpd must be cleared: ${output}"
 
         output="$(run_clear_command "${shell}" '{"controlPlaneReadiness":{"tag":"mine"},"bicep":{"tag":"0.61.0"}}')"
-        [[ "${output}" == "[upgrade][kubernetes][--set][]" ]] ||
+        [[ "${output}" == "[upgrade][kubernetes]" ]] ||
             fail_test "${shell}: with no patch pins, nothing may be cleared: ${output}"
 
         output="$(run_clear_command "${shell}" 'null')"
-        [[ "${output}" == "[upgrade][kubernetes][--set][]" ]] ||
+        [[ "${output}" == "[upgrade][kubernetes]" ]] ||
             fail_test "${shell}: a release without stored values must still upgrade: ${output}"
 
         output="$(run_clear_command "${shell}" '')"

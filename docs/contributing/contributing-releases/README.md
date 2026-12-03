@@ -295,7 +295,7 @@ The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` 
 
 ```bash
 flags="$(helm get values radius -n radius-system -o json | jq -er '"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")')" &&
-  rad upgrade kubernetes --set "${flags}"
+  if [ -n "${flags}" ]; then rad upgrade kubernetes --set "${flags}"; else rad upgrade kubernetes; fi
 ```
 
 To check a patched image:
