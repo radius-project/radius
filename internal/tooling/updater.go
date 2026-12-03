@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,10 +162,7 @@ func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (Up
 		}
 
 		updatedChecksums := make(map[string]string, len(tool.Platforms))
-		for _, platform := range manifest.Platforms {
-			if len(tool.Platforms) == 0 {
-				break
-			}
+		for _, platform := range slices.Sorted(maps.Keys(tool.Platforms)) {
 			checksum, err := client.Checksum(ctx, *tool, platform, targetVersion)
 			if err != nil {
 				return UpdateResult{}, fmt.Errorf("check %s %s checksum: %w", tool.Name, platform, err)

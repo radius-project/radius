@@ -45,7 +45,7 @@ Use `bin/tool-updater` instead of `bin/tool-updater.exe` on non-Windows systems.
 bin/tool-updater.exe generate-make --manifest build/tools.yaml --output build/tools.generated.mk
 ```
 
-There is no separate Make target for regeneration only. The `generate-make` subcommand is the binary-level equivalent. Make does not regenerate the include automatically, so `make install-<tool>` works without Go. After you edit the manifest by hand, run `make update-tools` or `generate-make`. The `internal/tooling` tests fail when the committed include is stale.
+There is no separate Make target for regeneration only. The `generate-make` subcommand is the binary-level equivalent. Make does not regenerate the include automatically, so `make install-<tool>` works without Go. After you edit the manifest by hand, run `make update-tools` to refresh all consumers; `generate-make` only updates the Make include, not `versionFiles`. The `internal/tooling` tests fail when the committed include is stale.
 
 ## Manifest reference
 
@@ -55,7 +55,7 @@ The manifest is YAML with the following top-level properties:
 |-----------------|-----------------|----------------------------------------------------------------------------------------------------|--------------------------------------------------------|
 | `schemaVersion` | integer         | `1`                                                                                                | Manifest schema version.                               |
 | `cooldownDays`  | integer         | Non-negative integer; omitted or `0` disables the cooldown                                         | Minimum age, in days, before a release is adopted.     |
-| `platforms`     | list of strings | One or more unique values matching `linux_amd64`, `linux_arm64`, `darwin_amd64`, or `darwin_arm64` | Platforms for which checksums and assets are recorded. |
+| `platforms`     | list of strings | One or more unique `<os>_<arch>` values; OS is `linux`, `darwin`, or `windows`, architecture is `amd64` or `arm64` | Required platforms for every tool and generated Make metadata. |
 | `tools`         | list of objects | One or more tools                                                                                  | Tool definitions described below.                      |
 
 ### Tool properties
@@ -69,7 +69,7 @@ The manifest is YAML with the following top-level properties:
 | `notes`            | string  | Optional                                                                              | Human-readable compatibility or pinning rationale.                                                |
 | `source`           | object  | Required                                                                              | Describes how the latest version is discovered.                                                   |
 | `downloadTemplate` | string  | Required unless `checksumSource.type` is `none`                                       | URL template for an asset download.                                                               |
-| `platforms`        | map     | Required for checksum-bearing tools; must contain every top-level platform            | Asset and checksum data for each supported platform.                                              |
+| `platforms`        | map     | Required for checksum-bearing tools; must contain every top-level platform; may add tool-specific platforms | Asset and checksum data for each supported platform.                                              |
 | `checksumSource`   | object  | Required                                                                              | Describes how the updater obtains or computes SHA-256 checksums.                                  |
 | `versionFiles`     | list    | Optional                                                                              | Additional repository files whose embedded version must stay synchronized.                        |
 
@@ -131,11 +131,11 @@ A `versionFiles` entry keeps another repository file synchronized when a tool ve
 | Property | Type   | Allowed or required values                | Description                                                               |
 |----------|--------|-------------------------------------------|---------------------------------------------------------------------------|
 | `path`   | string | Repository-relative path                  | File to update. Paths outside the repository are rejected.                |
-| `format` | string | `plain` or `replace`                      | Replace the whole file with the version, or replace text between markers. |
-| `prefix` | string | Required for `replace`; empty for `plain` | Text immediately before the embedded version.                             |
-| `suffix` | string | Required for `replace`; empty for `plain` | Text immediately after the embedded version.                              |
+| `format` | string | `plain`, `replace`, or `go-checksums` | Replace the whole file with the version, replace a version between markers, or populate a Go checksum map between markers. |
+| `prefix` | string | Required for `replace` and `go-checksums`; empty for `plain` | Text immediately before the embedded version or map entries. |
+| `suffix` | string | Required for `replace` and `go-checksums`; empty for `plain` | Text immediately after the embedded version or map entries. |
 
-The `replace` prefix must occur exactly once. Terraform uses `versionFiles` for `.terraform-version`, the Go fallback, and the Helm chart default. Bicep uses it for the `rad bicep download` version in `pkg/cli/bicep/tools/download_tools.go`.
+The `replace` and `go-checksums` prefixes must occur exactly once. Terraform uses `versionFiles` for `.terraform-version`, the Go fallback, and the Helm chart default. Bicep uses it for the `rad bicep download` version and SHA-256 map in `pkg/cli/bicep/tools/download_tools.go`. The `go-checksums` format generates entries keyed by expanded asset name, ordered by platform, and formats the Go file. It includes tool-specific platforms, so Bicep's Windows pins are refreshed and embedded without requiring Windows assets for other tools or changing the build installer's supported platforms.
 
 ## Update behavior
 

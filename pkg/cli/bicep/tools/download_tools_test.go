@@ -46,9 +46,10 @@ func TestDownloadToFolder(t *testing.T) {
 		wantErr          string
 	}{
 		{name: "success", status: http.StatusOK, expectedChecksum: checksum},
+		{name: "uppercase checksum", status: http.StatusOK, expectedChecksum: strings.ToUpper(checksum)},
 		{name: "checksum mismatch", status: http.StatusOK, expectedChecksum: strings.Repeat("0", 64), wantErr: "checksum verification failed"},
 		{name: "missing checksum", status: http.StatusOK, wantErr: "no pinned SHA-256 checksum"},
-		{name: "malformed checksum", status: http.StatusOK, expectedChecksum: "invalid", wantErr: "checksum verification failed"},
+		{name: "malformed checksum", status: http.StatusOK, expectedChecksum: "invalid", wantErr: "invalid pinned SHA-256 checksum"},
 		{name: "not found", status: http.StatusNotFound, expectedChecksum: checksum, wantErr: "404 Not Found"},
 		{name: "gateway timeout", status: http.StatusGatewayTimeout, expectedChecksum: checksum, wantErr: "504 Gateway Timeout"},
 		{name: "partial content", status: http.StatusPartialContent, expectedChecksum: checksum, wantErr: "206 Partial Content"},
@@ -58,6 +59,9 @@ func TestDownloadToFolder(t *testing.T) {
 			t.Parallel()
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.expectedChecksum == "" || tt.expectedChecksum == "invalid" {
+					t.Error("download attempted without a valid checksum pin")
+				}
 				if tt.truncated {
 					w.Header().Set("Content-Length", fmt.Sprint(len(contents)+10))
 				}
@@ -92,6 +96,9 @@ func TestDownloadToFolder(t *testing.T) {
 					} else {
 						require.ErrorContains(t, err, tt.wantErr)
 						require.ErrorContains(t, err, server.URL)
+						if tt.status == http.StatusOK && !tt.truncated {
+							require.ErrorIs(t, err, ErrChecksum)
+						}
 						if installed {
 							actual, err := os.ReadFile(filename)
 							require.NoError(t, err)
@@ -131,6 +138,9 @@ func TestBicepToolManifest(t *testing.T) {
 				require.True(t, ok)
 				asset, err := GetValidPlatform(currentOS, currentArch)
 				require.NoError(t, err)
+				if currentOS == "windows" {
+					asset += ".exe"
+				}
 				require.Equal(t, entry.Asset, asset, "the installer and distributed CLI must download the same asset")
 				require.Equal(t, entry.Checksum, bicepChecksums[asset], "the build and distributed CLI must pin the same Bicep checksum")
 				values, err := tool.TemplateValues(platform, tool.Version)
@@ -140,6 +150,16 @@ func TestBicepToolManifest(t *testing.T) {
 				require.Equal(t, downloadURL, binaryRepo+asset)
 			})
 		}
+		root := t.TempDir()
+		sourcePath := filepath.Join("pkg", "cli", "bicep", "tools", "download_tools.go")
+		contents, err := os.ReadFile("download_tools.go")
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, sourcePath)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, sourcePath), contents, 0o644))
+		require.NoError(t, tooling.SyncVersionFiles(root, tool))
+		generated, err := os.ReadFile(filepath.Join(root, sourcePath))
+		require.NoError(t, err)
+		require.Equal(t, string(contents), string(generated), "run make update-tools to synchronize the embedded Bicep pins")
 		return
 	}
 
@@ -201,6 +221,9 @@ func TestGetValidPlatform(t *testing.T) {
 			}
 			require.Equal(t, tc.out, platform, "GetValidPlatform() got = %v, want %v", platform, tc.out)
 			if tc.err == nil {
+				if tc.currentOS == "windows" {
+					platform += ".exe"
+				}
 				checksum, err := hex.DecodeString(bicepChecksums[platform])
 				require.NoError(t, err)
 				require.Len(t, checksum, sha256.Size, "every supported platform must have a pinned SHA-256 checksum")
