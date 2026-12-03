@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/authz/mtls"
@@ -36,9 +37,21 @@ func WithRoutedOperation(ctx context.Context, op *model.Operation) context.Conte
 	return context.WithValue(ctx, routedOperationKey{}, routedOperation{op: op})
 }
 
+// withRoutedPath binds req, as WithRoutedOperation does, and records the
+// escaped path op's input was bound from. The transport then accepts the
+// request under a downstream path base, such as the one a custom deployment
+// engine URL adds, and removes that base before hashing.
+func withRoutedPath(req *http.Request, op *model.Operation) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), routedOperationKey{}, routedOperation{op: op, path: req.URL.EscapedPath()}))
+}
+
 // routedOperation distinguishes a bound nil operation, which fails closed, from
-// an unbound request.
-type routedOperation struct{ op *model.Operation }
+// an unbound request. path, when set, is the escaped path op's input was bound
+// from.
+type routedOperation struct {
+	op   *model.Operation
+	path string
+}
 
 // NewEnvelopeTransport returns a transport that removes every inbound copy of
 // model.EnvelopeHeader, so an external caller can never supply one. A request
@@ -78,7 +91,7 @@ func (t *envelopeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if !ok {
 		return t.next.RoundTrip(out)
 	}
-	value, err := t.bind(out, bound.op)
+	value, err := t.bind(out, bound)
 	if err != nil {
 		// RoundTrip must close the body even when it returns an error.
 		if out.Body != nil {
@@ -90,9 +103,10 @@ func (t *envelopeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.next.RoundTrip(out)
 }
 
-// bind checks that out is op's approved work and returns op's envelope. On
-// success out.Body is replaced with the bytes that were hashed.
-func (t *envelopeTransport) bind(out *http.Request, op *model.Operation) (string, error) {
+// bind checks that out is the bound operation's approved work and returns its
+// envelope. On success out.Body is replaced with the bytes that were hashed.
+func (t *envelopeTransport) bind(out *http.Request, bound routedOperation) (string, error) {
+	op := bound.op
 	if op == nil {
 		return "", fmt.Errorf("%w: no operation", ErrEnvelopeBindingInvalid)
 	}
@@ -107,9 +121,18 @@ func (t *envelopeTransport) bind(out *http.Request, op *model.Operation) (string
 	if component == "" || component+"."+t.namespace+".svc" != op.Approval.AssignedComponent {
 		return "", fmt.Errorf("%w: destination is not the assigned component", ErrEnvelopeBindingMismatch)
 	}
-	// The proxy has already removed UCP's path base, so the path is the one
-	// the resource provider receives.
-	in, err := model.InputFromRequest(out, "", model.MaxRoutedBodyBytes)
+	// The proxy has already removed UCP's path base. It then adds the
+	// downstream URL's path base, if any, in front of the bound path; only
+	// that base is removed before hashing.
+	base := ""
+	if bound.path != "" {
+		prefix, ok := strings.CutSuffix(out.URL.EscapedPath(), bound.path)
+		if !ok || (prefix != "" && (!strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/"))) {
+			return "", fmt.Errorf("%w: path is not the bound path under a path base", ErrEnvelopeBindingMismatch)
+		}
+		base = prefix
+	}
+	in, err := model.InputFromRequest(out, base, model.MaxRoutedBodyBytes)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrEnvelopeBindingInvalid, err)
 	}
