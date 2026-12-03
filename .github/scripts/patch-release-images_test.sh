@@ -550,6 +550,38 @@ test_workflow_publishes_only_from_main() {
         fail_test "only the publish and attest jobs may push or sign"
 }
 
+# A cancelled run must not start or continue a push or a signing. GitHub
+# keeps running a job whose condition is always() after a cancel, while
+# !cancelled() is false then and still true when a sibling scan failed.
+test_workflow_stops_publishing_on_cancel() {
+    local workflow
+    local job
+    local condition
+    workflow="$(cd "${SCRIPT_DIR}/../workflows" && pwd)/patch-release-images.yaml"
+    for job in publish-image attest-patched-images; do
+        condition="$(yq ".jobs.\"${job}\".if" "${workflow}")"
+        [[ "${condition}" == '!cancelled() &&'* ]] ||
+            fail_test "${job} must start with !cancelled(): ${condition}"
+    done
+    ! grep -q 'always()' <(yq '.. | select(tag == "!!str")' "${workflow}") ||
+        fail_test "no job or step may use always()"
+}
+
+# Runs for one version are serialized, so two dispatches can't both pick the
+# same free round and push over each other. A queued run waits for the
+# running one instead of cancelling it.
+test_workflow_serializes_runs_per_version() {
+    local workflow
+    workflow="$(cd "${SCRIPT_DIR}/../workflows" && pwd)/patch-release-images.yaml"
+    # shellcheck disable=SC2016
+    [[ "$(yq '.concurrency.group' "${workflow}")" == 'patch-release-images-${{ inputs.version }}' ]] ||
+        fail_test "runs must be grouped by version: $(yq '.concurrency' "${workflow}")"
+    [[ "$(yq '.concurrency."cancel-in-progress"' "${workflow}")" == "false" ]] ||
+        fail_test "a new run must not cancel one that is publishing"
+    [[ "$(yq '[.jobs[] | select(has("concurrency"))] | length' "${workflow}")" == "0" ]] ||
+        fail_test "a job-level concurrency group would replace the per-version one"
+}
+
 # Go mode rebuilds from the commit the release recorded, never from the tag,
 # which a writer can move while the image digest stays the same.
 test_go_patching_requires_the_recorded_commit() {

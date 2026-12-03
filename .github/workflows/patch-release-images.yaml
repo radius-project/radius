@@ -145,8 +145,9 @@ jobs:
     name: Publish ${{ matrix.image }}
     needs: [select-images, patch-image]
     # Publish every image that passed its scan, even if another image failed.
+    # !cancelled(), not always(), so a cancelled run stops before any push.
     if: >-
-      always() &&
+      !cancelled() &&
       github.repository == 'radius-project/radius' &&
       github.ref == 'refs/heads/main' &&
       needs.select-images.result == 'success' &&
@@ -238,7 +239,7 @@ jobs:
     needs: [select-images, publish-image]
     # Attest every image that was pushed, even if another image failed.
     if: >-
-      always() &&
+      !cancelled() &&
       github.repository == 'radius-project/radius' &&
       github.ref == 'refs/heads/main' &&
       needs.select-images.result == 'success' &&
