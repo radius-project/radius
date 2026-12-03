@@ -473,6 +473,29 @@ has_findings_in_scope() {
     return 1
 }
 
+# Writes the reports copa patches from: only OS results, plus Go results when
+# Go patching is on. copa starts a language manager for every package type in
+# a report (Python, Node.js, Go, .NET), and --pkg-types can't narrow library
+# patching to Go, so other languages must never reach it. The full reports
+# stay for the skip decision and the summary.
+write_copa_reports() {
+    local reports="$1"
+    local copa_reports="$2"
+    local platforms="$3"
+    local platform
+    local file
+
+    mkdir -p "${copa_reports}"
+    while IFS= read -r platform; do
+        file="$(platform_file "${platform}")"
+        jq --arg go "${GO_PATCHING}" '.Results |= map(select(.Class == "os-pkgs"
+            or ($go == "true" and .Class == "lang-pkgs"
+                and (.Type == "gobinary" or .Type == "gomod"))))' \
+            "${reports}/${file}" > "${copa_reports}/${file}" ||
+            fail "could not prepare the copa report for ${IMAGE} ${platform}"
+    done <<< "${platforms}"
+}
+
 # copa writes the platform manifests straight into index.json, so store that
 # index as a blob and tag it. The blob is what gets pushed and attested. The
 # digest goes to a file, not stdout, so the caller doesn't run this in a
@@ -555,9 +578,10 @@ patch_image() {
         return
     fi
 
+    write_copa_reports "${reports}" "${WORK_DIR}/copa-reports" "${platforms}"
     copa_args=(
         --image "${source_ref}"
-        --report "${reports}"
+        --report "${WORK_DIR}/copa-reports"
         --tag "${patched_tag}"
         --oci-dir "${layout}"
         --timeout "${COPA_TIMEOUT}"

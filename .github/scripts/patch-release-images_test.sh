@@ -92,6 +92,9 @@ EOF
 #!/bin/bash
 set -euo pipefail
 echo "copa COPA_EXPERIMENTAL=${COPA_EXPERIMENTAL:-} $*" >> "${CALLS}"
+# Records the package types in every report copa receives.
+report_dir="$(sed -n 's/.*--report \([^ ]*\).*/\1/p' <<< "$*")"
+jq -r '.Results[]? | "\(.Class):\(.Type)"' "${report_dir}"/*.json | sort -u > "${CALLS}.copa-types"
 dir=""
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == "--oci-dir" ]]; then dir="$2"; fi
@@ -176,6 +179,11 @@ jq -n --arg kinds "${kinds}" --arg name "${input:-remote}" '
         Vulnerabilities: [vuln("golang.org/x/net"; "CVE-0000-0001")]}] else [] end)
     + (if $k | index("other") then [{Class: "lang-pkgs", Type: "dotnet-core",
         Vulnerabilities: [vuln("System.Text.Json"; "CVE-0000-0020")]}] else [] end)
+    + (if $k | index("languages") then [
+        {Class: "lang-pkgs", Type: "python-pkg", Vulnerabilities: [vuln("urllib3"; "CVE-0000-0030")]},
+        {Class: "lang-pkgs", Type: "node-pkg", Vulnerabilities: [vuln("lodash"; "CVE-0000-0031")]},
+        {Class: "lang-pkgs", Type: "gomod", Vulnerabilities: [vuln("golang.org/x/crypto"; "CVE-0000-0032")]}]
+      else [] end)
     + (if $k | index("secret") then [{Class: "secret",
         Secrets: [{RuleID: "aws-access-key-id", Severity: "CRITICAL"}]}] else [] end))}' > "${output}"
 EOF
@@ -790,6 +798,28 @@ test_unusable_reports_fail_the_run() {
             fail_test "an unusable report must not produce a patched image (${bad})"
         fi
     done
+}
+
+# copa starts a manager for every language in its report, so it must only see
+# OS results, plus Go results in Go mode, while the summary still lists the rest.
+test_copa_receives_only_patched_languages() {
+    setup
+    export TRIVY_SOURCE_FINDINGS="os go other languages secret"
+    run_patch > /dev/null
+    [[ "$(cat "${CALLS}.copa-types")" == "os-pkgs:alpine" ]] ||
+        fail_test "OS-only copa must see only OS results: $(cat "${CALLS}.copa-types")"
+    [[ "$(jq -r '.Results[] | select(.Class != "secret") | .Type' "${TEST_ROOT}/work/reports/linux-amd64.json" |
+        sort | tr '\n' ' ')" == \
+        "alpine dotnet-core gobinary gomod node-pkg python-pkg " ]] ||
+        fail_test "the full source report must keep every language"
+
+    setup
+    export TRIVY_SOURCE_FINDINGS="os go other languages secret"
+    TRIVY_FINDINGS="other" run_patch --go-patching true > /dev/null
+    [[ "$(cat "${CALLS}.copa-types" | tr '\n' ' ')" == "lang-pkgs:gobinary lang-pkgs:gomod os-pkgs:alpine " ]] ||
+        fail_test "Go-mode copa must see only OS and Go results: $(cat "${CALLS}.copa-types")"
+    grep -q "System.Text.Json | 1.0.0 | 1.0.1 | CVE-0000-0020" "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "the .NET finding must still be listed as not patched"
 }
 
 test_scan_error_is_not_reported_as_a_finding() {
