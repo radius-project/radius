@@ -164,7 +164,7 @@ prepare_cli() {
         >"${DEMO}/bicepconfig.json"
 
     # One impersonating kubeconfig context per person. Impersonation is only
-    # the demo's sign-in; Radius sees the user and groups through the API server.
+    # how the demo acts as each person; Radius sees the user and groups through the API server.
     mkdir -p "${DEMO}/home/.kube"
     cluster config view --minify --flatten -o json |
         jq '.clusters[0].name as $cluster | .users[0].user as $user |
@@ -254,7 +254,7 @@ main() {
 
     step "1. The Radius administrator turns on user authorization"
     bootstrap
-    expect_success "Administrator signs in" radius-admin auth whoami
+    expect_success "Administrator checks the identity Radius sees" radius-admin auth whoami
 
     step "2. The administrator creates resource groups, roles, and assignments with Bicep"
     for group in rbac-demo-platform rbac-demo-team; do
@@ -272,7 +272,7 @@ main() {
     expect_success "Administrator creates the resource-type-discovery role" radius-admin auth role \
         create resource-type-discovery --scope "${PLANE}" \
         --permission System.Resources/providers/read --yes
-    expect_success "Administrator lets signed-in users discover resource types" radius-admin \
+    expect_success "Administrator lets authenticated Kubernetes users discover resource types" radius-admin \
         auth assignment create signed-in-discovery --scope "${PLANE}" \
         --role "${PLANE}/providers/Radius.Core/roleDefinitions/resource-type-discovery" \
         --principal group:system:authenticated --issuer "${issuer}" --yes
@@ -282,7 +282,7 @@ main() {
         radius-admin auth assignment list --scope "${TEAM}"
 
     step "3. The platform engineer deploys environments that use her recipe pack"
-    expect_success "Alice signs in" alice auth whoami
+    expect_success "Alice checks the identity Radius sees" alice auth whoami
     expect_success "Alice deploys platform.bicep" alice deploy "${DEMO}/platform.bicep" \
         --parameters "recipeSource=${source}"
     expect_success "Alice lists environments" alice env list
@@ -298,7 +298,7 @@ main() {
     fi
 
     step "5. The developer cannot create environments or recipes"
-    expect_success "Bob signs in" bob auth whoami
+    expect_success "Bob checks the identity Radius sees" bob auth whoami
     expect_denied "Bob deploys his own environment" Radius.Core/environments/write \
         bob deploy "${DEMO}/developer-environment.bicep" \
         --parameters "recipePack=${PLATFORM}/providers/Radius.Core/recipePacks/redis-pack"

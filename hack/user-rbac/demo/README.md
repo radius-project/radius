@@ -4,7 +4,7 @@
 
 Show user-facing Radius RBAC with three people on one team:
 
-| Person         | Kubernetes sign-in                         | Radius access                                                                                                                        |
+| Person         | Kubernetes identity                        | Radius access                                                                                                                        |
 |----------------|--------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
 | `radius-admin` | user `radius-admin`, group `radius-admins` | Radius administrator for the installation                                                                                            |
 | `alice`        | user `alice`                               | Custom `platform-engineer` role on the platform resource group                                                                       |
@@ -69,7 +69,7 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 
 ## Prototype limits
 
-- Sign-in is Kubernetes impersonation from one kubeconfig. Radius receives the user and groups from the Kubernetes API server. A real installation uses the cluster's identity provider.
+- Users never sign in to Radius. Radius uses the user and groups the Kubernetes API server authenticated. The demo has no real cluster users, so one administrator kubeconfig impersonates each person (`as: alice`). A real cluster authenticates users with its own identity provider, and Radius behaves the same.
 - The bootstrap uses the `initializeAuthorization` API directly; `rad` has no bootstrap command yet.
 - Kubernetes `system:authenticated` users get a discovery role so `rad deploy` can list resource providers. The script grants it with `rad auth`, because a Bicep role assignment's scope must be inside the deployment's resource group, and this one is at the plane.
 - `rad deploy` reads the target environment before deploying, so bob's production denial names `Radius.Core/environments/read` rather than `Radius.Core/environments/use/action`.
