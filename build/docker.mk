@@ -33,6 +33,17 @@ docker-publish-bicep: build-bicep-linux-amd64 build-bicep-linux-arm64 build-bice
 		--label org.opencontainers.image.revision="$(GIT_COMMIT)" \
 		--push $(OUT_DIR)
 
+.PHONY: docker-publish-argocd-plugin
+docker-publish-argocd-plugin: build-argocd-plugin-linux-amd64 build-argocd-plugin-linux-arm64 ## Publish the Argo CD CMP sidecar image for all supported platforms
+	docker buildx build --file deploy/argocd-plugin/Dockerfile \
+		--platform linux/amd64,linux/arm64 \
+		--tag "$(DOCKER_REGISTRY)/argocd-plugin:$(DOCKER_TAG_VERSION)" \
+		--label org.opencontainers.image.source="$(IMAGE_SRC)" \
+		--label org.opencontainers.image.description=argocd-plugin \
+		--label org.opencontainers.image.version="$(REL_VERSION)" \
+		--label org.opencontainers.image.revision="$(GIT_COMMIT)" \
+		--push $(OUT_DIR)
+
 # Generate a target for each image we define
 # Params:
 # $(1): the image name for the target
@@ -87,6 +98,7 @@ APPS_MAP := ucpd:./deploy/images/ucpd \
 	magpiego:./test/magpiego \
 	rogue-client:./test/rogue \
 	bicep:./deploy/images/bicep \
+	argocd-plugin:./deploy/argocd-plugin \
 	pre-upgrade:./deploy/images/pre-upgrade
 
 # copy_manifests copies the manifests to the output directory
