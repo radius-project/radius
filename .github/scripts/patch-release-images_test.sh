@@ -684,13 +684,16 @@ test_go_patching_requires_the_recorded_commit() {
 }
 
 # The documented clear command must be exactly what the run summary prints.
-test_docs_clear_command_matches_summary() {
+test_docs_commands_match_summary() {
     local docs
     local printed
     docs="$(cd "${SCRIPT_DIR}/../.." && pwd)/docs/contributing/contributing-releases/README.md"
     printed="$(bash -c "source <(sed -n '/^readonly CLEAR_FILTER=/p;/^clear_tags_command() {/,/^}/p' '${SCRIPT}'); clear_tags_command")"
     [[ "$(grep -A2 '^target=X\.Y\.Z$' "${docs}")" == "${printed}" ]] ||
         fail_test "the documented clear command differs from the run summary"
+    printed="$(bash -c "source <(sed -n '/^check_images_command() {/,/^}/p' '${SCRIPT}'); check_images_command")"
+    [[ "$(grep -A1 '^kubectl get pods -n radius-system' "${docs}")" == "${printed}" ]] ||
+        fail_test "the documented image check differs from the run summary"
 }
 
 test_images_requires_a_published_release() {
@@ -1074,11 +1077,15 @@ ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         "${PUBLISHED_SUMMARY}" || fail_test "the summary must give the install command for the published images"
     grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0" "${PUBLISHED_SUMMARY}" ||
         fail_test "the summary must pull this release's exact chart"
-    grep -q "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag" \
-        "${PUBLISHED_SUMMARY}" || fail_test "the summary must warn about mirrors and embedded tags"
+    grep -q "If you mirror Radius images, copy these tags into your registry first. Set each <key>.image to the mirror repository without a tag" \
+        "${PUBLISHED_SUMMARY}" || fail_test "the summary must say to use a tagless mirror image"
+    grep -q "If the cluster has preupgrade.enabled=true, add --set preupgrade.checks.version=false to the install command." \
+        "${PUBLISHED_SUMMARY}" || fail_test "the summary must explain the pre-upgrade version check"
+    grep -qxF "helm get hooks radius -n radius-system | grep 'image:'" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must show how to check the hook images"
     check_clear_command
-    grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${PUBLISHED_SUMMARY}" ||
-        fail_test "the summary must list each published image and tag"
+    grep -qxF "| dynamic-rp | 0.62.0-patched.2 | sha256:${digest} |" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must list each published image, tag and digest"
     [[ ! -s "${GITHUB_STEP_SUMMARY}" ]] ||
         fail_test "subjects mode must not write the job summary before signing: $(cat "${GITHUB_STEP_SUMMARY}")"
     if grep -q "controlPlaneReadiness.image" "${PUBLISHED_SUMMARY}"; then
@@ -1147,6 +1154,11 @@ check_clear_command() {
 "preupgrade":{"tag":"0.62.0-patched.01"},"database":{"tag":"16-alpine-patched.1"},"dashboard":{"tag":"0.62.0-patched.1"}}')"
         [[ "${output}" == "${up}[--set][rp.tag=,dynamicrp.tag=,controlPlaneReadiness.tag=]" ]] ||
             fail_test "${shell}: the clear command must clear only Radius -patched.<N> tags: ${output}"
+
+        # A tagless mirror image with a patched tag is cleared like any other.
+        output="$(run_clear_command "${shell}" '{"controller":{"image":"myregistry.example.com/radius/controller","tag":"0.62.0-patched.3"},"global":{"imageTag":"0.62.0"}}')"
+        [[ "${output}" == "${up}[--set][controller.tag=]" ]] ||
+            fail_test "${shell}: a mirror's patched tag must be cleared: ${output}"
 
         # Another chart's patched tag, such as PostgreSQL's, stays.
         output="$(run_clear_command "${shell}" '{"dynamicrp":{"tag":"0.62.0-patched.1"},"database":{"tag":"16-alpine-patched.1"}}')"

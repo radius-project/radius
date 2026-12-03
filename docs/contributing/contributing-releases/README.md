@@ -289,7 +289,16 @@ rad install kubernetes --reinstall --chart radius-0.62.0.tgz \
   --set rp.tag=0.62.0-patched.1 --set bicep.tag=0.62.0-patched.1
 ```
 
-If you mirror Radius images into your own registry, copy each patched tag into the mirror before installing. If a stored `<key>.image` value includes a tag, for example `controller.image=myregistry.example.com/radius/controller:0.62.0`, the chart uses that tag and ignores `<key>.tag`, so put the patched tag in `<key>.image` instead. Either way, check the running images afterwards with `kubectl get deployments -n radius-system -o jsonpath='{..image}'`.
+If the cluster has `preupgrade.enabled=true`, add `--set preupgrade.checks.version=false` to the install command. The pre-upgrade hook otherwise rejects reinstalling the same version, and the patched images never roll out. When you later clear the patch pins, add `--set preupgrade.checks.version=true` to the `rad upgrade kubernetes` command to turn the check back on.
+
+If you mirror Radius images into your own registry, copy each patched tag into the mirror before installing. Set each `<key>.image` to the mirror repository without a tag, for example `controller.image=myregistry.example.com/radius/controller`, so the `<key>.tag` the command sets picks the patched image. A tag inside `<key>.image` overrides `<key>.tag`, isn't cleared on a later upgrade, and with `global.appendRootCA.cert` gives the `applications-rp` init containers an invalid image, so if a stored `<key>.image` includes a tag, replace it with the tagless repository. If you pin `global.imageTag`, set it to the new release when you upgrade later.
+
+Afterwards, check that the pods run the digests the run summary lists, and which images the chart's hooks use. The hook Jobs are deleted after they succeed, so `helm get hooks` shows their images. Compare digests, not tag names: when two tags share a digest, the container runtime can report either name.
+
+```bash
+kubectl get pods -n radius-system -o jsonpath='{range .items[*]}{.metadata.name}{range .status.initContainerStatuses[*]}{" "}{.imageID}{end}{range .status.containerStatuses[*]}{" "}{.imageID}{end}{"\n"}{end}'
+helm get hooks radius -n radius-system | grep 'image:'
+```
 
 The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` keeps stored values, so a later upgrade would keep the patched images. When upgrading to a later release, clear the patch pins with the commands below, which the run summary also prints. Set `target` to the release you're upgrading to. The commands pass it to `rad upgrade kubernetes --version`, because a stable `rad` otherwise targets its own version, which is the patched release, and its preflight rejects that. They read the stored values and set to empty only the keys the install command sets: each Radius image's `<key>.tag` that ends in `-patched.<N>`, and `controlPlaneReadiness.tag` when it ends in `-patched.<N>` or still holds the release tag the command set with a patched `ucpd`. An empty value falls back to the new chart's default. Other stored settings stay, including tags of other charts such as `database.tag` and tag pins you set yourself. If `helm` fails, nothing is upgraded. They work in bash and zsh:
 

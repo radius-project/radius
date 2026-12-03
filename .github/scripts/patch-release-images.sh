@@ -872,6 +872,15 @@ clear_tags_command() {
         '  if [ -n "${flags}" ]; then rad upgrade kubernetes --version "${target}" --set "${flags}"; else rad upgrade kubernetes --version "${target}"; fi'
 }
 
+# Prints the commands that show the image digest of every container, init
+# containers included, and the images of the chart's hook Jobs, which are
+# deleted after they succeed.
+check_images_command() {
+    printf '%s\n' \
+        "kubectl get pods -n radius-system -o jsonpath='{range .items[*]}{.metadata.name}{range .status.initContainerStatuses[*]}{\" \"}{.imageID}{end}{range .status.containerStatuses[*]}{\" \"}{.imageID}{end}{\"\\n\"}{end}'" \
+        "helm get hooks radius -n radius-system | grep 'image:'"
+}
+
 # Writes the published images, their tags, and the commands that install them
 # and later clear them to the summary file. The workflow adds that file to the
 # job summary only after signing succeeds, so a failed signing never shows an
@@ -883,6 +892,7 @@ summarize_published() {
     local entry
     local name
     local tag
+    local digest
     local key
     local chart
     local command="rad install kubernetes --reinstall"
@@ -902,12 +912,11 @@ summarize_published() {
     {
         echo "### Published patched images"
         echo
-        echo "| Image | Tag |"
-        echo "| ----- | --- |"
+        echo "| Image | Tag | Digest |"
+        echo "| ----- | --- | ------ |"
         for entry in "${published[@]}"; do
-            name="${entry%% *}"
-            tag="${entry#* }"
-            echo "| ${name} | ${tag} |"
+            read -r name tag digest <<< "${entry}"
+            echo "| ${name} | ${tag} | ${digest} |"
             case "${name}" in
                 pre-upgrade) readiness_tag="${tag}" ;;
                 ucpd) ucpd_published=true ;;
@@ -949,7 +958,17 @@ summarize_published() {
             echo "The command sets controlPlaneReadiness.tag because the chart's readiness hook otherwise runs the pre-upgrade image with the ucp tag. If you set controlPlaneReadiness.image or a custom preupgrade.image, remove that --set, so the hook keeps its own tag."
             echo
         fi
-        echo "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag, the chart uses that tag and ignores <key>.tag, so put the patched tag there instead. Check the running images afterwards."
+        echo "If the cluster has preupgrade.enabled=true, add --set preupgrade.checks.version=false to the install command. The pre-upgrade hook otherwise rejects reinstalling the same version, and the patched images never roll out. When you later clear the patch pins, add --set preupgrade.checks.version=true to the rad upgrade command to turn the check back on."
+        echo
+        echo "If you mirror Radius images, copy these tags into your registry first. Set each <key>.image to the mirror repository without a tag, for example controller.image=myregistry.example.com/radius/controller, so the <key>.tag the command sets picks the patched image. A tag inside <key>.image overrides <key>.tag, isn't cleared on a later upgrade, and with global.appendRootCA.cert gives the applications-rp init containers an invalid image, so if a stored <key>.image includes a tag, replace it with the tagless repository. If you pin global.imageTag, set it to the new release when you upgrade later."
+        echo
+        echo "Check that the pods run the digests in the table above, and which images the chart's hooks use:"
+        echo
+        echo '```bash'
+        check_images_command
+        echo '```'
+        echo
+        echo "Compare digests, not tag names: when two tags share a digest, the container runtime can report either name."
         echo
         echo "When you upgrade to a later release, set target to that release and run these commands to clear the patch pins, so those images return to the new chart's defaults. They clear only the Radius image tags that end in -patched.<N> and the readiness tag the install command set; other stored settings, including other tag pins, stay:"
         echo
@@ -1013,7 +1032,7 @@ write_subjects() {
         [[ "${current}" == "${digest}" ]] ||
             fail "${repository}:${tag} resolves to ${current}, not the pushed ${digest}"
         lines+=("${digest#sha256:}  ${repository}")
-        published+=("${name} ${tag}")
+        published+=("${name} ${tag} ${digest}")
     done
     : > "${OUTPUT}"
     if [[ ${#lines[@]} -gt 0 ]]; then
