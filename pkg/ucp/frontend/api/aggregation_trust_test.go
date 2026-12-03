@@ -144,13 +144,19 @@ func TestInternalServer_RejectsForwardedIdentity(t *testing.T) {
 					}
 					response := httptest.NewRecorder()
 					internal.Handler.ServeHTTP(response, request)
-					require.Equal(t, tt.status, response.Code, response.Body.String())
+					status := tt.status
+					if mode == authz.ModeEnforce && status == http.StatusNoContent {
+						// The test plane is outside the ucp component's standing permissions.
+						status = http.StatusForbidden
+					}
+					require.Equal(t, status, response.Code, response.Body.String())
 					if tt.status == http.StatusUnauthorized {
 						require.Contains(t, response.Body.String(), "InvalidAuthenticationInfo")
 					}
 					if tt.headers {
+						// The aggregation port never carries a component identity.
 						response = httptest.NewRecorder()
-						aggregation.Handler.ServeHTTP(response, request)
+						aggregation.Handler.ServeHTTP(response, request.WithContext(authz.WithoutIdentity(request.Context())))
 						require.Equal(t, http.StatusOK, response.Code, "aggregation must still accept its verified proxy")
 					}
 				})
