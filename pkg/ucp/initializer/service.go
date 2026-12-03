@@ -137,6 +137,16 @@ func (w *Service) Run(ctx context.Context) error {
 		}
 	}
 
+	if w.options.Config.Routing.AuthenticateDeploymentEngine {
+		if rp, ok := merged[deploymentEngineNamespace]; ok {
+			endpoint, err := deploymentEngineEndpoint(w.options.Config)
+			if err != nil {
+				return err
+			}
+			rp.Location = map[string]string{v1.LocationGlobal: endpoint}
+		}
+	}
+
 	// Register each merged provider.
 	for _, rp := range merged {
 		logger.Info("Registering manifest", "namespace", rp.Namespace, "types", len(rp.Types))
@@ -151,6 +161,22 @@ func (w *Service) Run(ctx context.Context) error {
 
 	logger.Info("Successfully registered manifests", "directory", manifestDir)
 	return nil
+}
+
+const deploymentEngineNamespace = "Microsoft.Resources"
+
+// deploymentEngineEndpoint returns the engine endpoint configured on the local Radius plane. The
+// manifest keeps the address earlier releases registered, so only opted-in installs, whose engine
+// authenticates UCP, move to the release-namespace endpoint the downstream transport recognizes.
+func deploymentEngineEndpoint(config *ucp.Config) (string, error) {
+	for _, plane := range config.Initialization.Planes {
+		if strings.EqualFold(plane.ID, "/planes/radius/local") {
+			if endpoint := plane.Properties.ResourceProviders[deploymentEngineNamespace]; endpoint != "" {
+				return endpoint, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("routing.authenticateDeploymentEngine requires a %s endpoint on /planes/radius/local", deploymentEngineNamespace)
 }
 
 // loadTypeIcon looks for <manifestDir>/<typeName>.svg and, when present,

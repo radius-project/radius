@@ -31,6 +31,18 @@ tests:
           path: spec.template.metadata.annotations["checksum/authz-config"]
           value: a8235814f5d8f0ba57e9a9251d3ae650ea7f7fcb8cd2ba0a6717c49a05aa66e2
 
+  # Gate-off upgrades keep the earlier dryRun checksum above, so pods do not restart.
+  - it: changes the dryRun checksum when the engine gate is enabled
+    set:
+      global.rbac.dryRun: true
+      de.internalAuth.enabled: true
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/authz-config"]
+          value: a8235814f5d8f0ba57e9a9251d3ae650ea7f7fcb8cd2ba0a6717c49a05aa66e2
+
   - it: hashes the enforce mode
     set:
       global.rbac.enabled: true
