@@ -40,6 +40,7 @@ import (
 )
 
 type CLIClusterOptions struct {
+	TLS          TLSProviderOptions
 	Certificates CertificateOptions
 	Radius       ChartOptions
 	Contour      ChartOptions
@@ -55,6 +56,7 @@ type CLIClusterOptions struct {
 type ClusterOptions struct {
 	// Purge requests an uninstall whose certificate cleanup must permit namespace deletion.
 	Purge              bool
+	TLS                TLSProviderOptions
 	Certificates       CertificateOptions
 	RadiusInstalled    bool
 	RadiusReleaseChart *chart.Chart
@@ -126,6 +128,7 @@ func NewDefaultClusterOptions() ClusterOptions {
 func PopulateDefaultClusterOptions(cliOptions CLIClusterOptions) ClusterOptions {
 	options := NewDefaultClusterOptions()
 	options.Certificates = cliOptions.Certificates
+	options.TLS = cliOptions.TLS
 
 	// If any of the Radius CLI options are provided, override the default options.
 	if cliOptions.Radius.Reinstall {
@@ -439,7 +442,7 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		// Self-signed installs may still need to install cert-manager's CRDs.
 		// Their connected root render follows dependency installation.
 		if target.Mode != "selfSigned" {
-			if _, err := i.renderBootstrapChart(ctx, initialCertificateValidationChart(radiusHelmChart), clusterOptions, radiusValues, kubeContext); err != nil {
+			if _, err := i.renderBootstrapChart(ctx, initialCertificateValidationChart(radiusHelmChart), clusterOptions, bootstrap.values, kubeContext); err != nil {
 				return err
 			}
 		}
@@ -460,6 +463,9 @@ func (i *Impl) InstallRadius(ctx context.Context, clusterOptions ClusterOptions,
 		if err := bootstrap.checkPrepared(ctx); err != nil {
 			return err
 		}
+	}
+	if err := i.checkProviderBeforeChange(ctx, kubeContext, clusterOptions, "install", radiusHelmChart, history, target.Values, bootstrap); err != nil {
+		return err
 	}
 	if bootstrap == nil {
 		if err := i.checkBeforeCertificateDependencies(ctx, clusterOptions, kubeContext, history, target); err != nil {
@@ -813,6 +819,9 @@ func (i *Impl) UpgradeRadius(ctx context.Context, clusterOptions ClusterOptions,
 	if err := i.guardCertificateRotation(ctx, kubeContext, clusterOptions.Radius.Namespace, "upgrade", radiusHelmChart); err != nil {
 		return err
 	}
+	if err := i.checkProviderBeforeChange(ctx, kubeContext, clusterOptions, "upgrade", radiusHelmChart, history, target.Values, nil); err != nil {
+		return err
+	}
 	if err := i.checkBeforeCertificateDependencies(ctx, clusterOptions, kubeContext, history, target); err != nil {
 		return err
 	}
@@ -1040,6 +1049,9 @@ func (i *Impl) RollbackRadius(ctx context.Context, kubeContext string) error {
 		}
 	}
 
+	if _, err := rollbackProviderMode(history, targetRevision); err != nil {
+		return err
+	}
 	return i.withRollbackCertificateOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, releaseRevision(history, targetRevision), func(ctx context.Context) error {
 		if err := i.stageRolledBackUCPAPIServerCA(ctx, kubeContext, clusterOptions.Radius.Namespace, helmConf, history, targetRevision); err != nil {
 			return err
@@ -1106,6 +1118,9 @@ func (i *Impl) RollbackRadiusToRevision(ctx context.Context, kubeContext string,
 
 	if !targetFound {
 		return fmt.Errorf("revision %d not found in release history", revision)
+	}
+	if _, err := rollbackProviderMode(history, revision); err != nil {
+		return err
 	}
 	return i.withRollbackCertificateOperation(ctx, kubeContext, clusterOptions.Radius.Namespace, releaseRevision(history, revision), func(ctx context.Context) error {
 

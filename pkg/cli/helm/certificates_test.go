@@ -729,6 +729,7 @@ func TestOrdinaryCertificatesPreserveCRLFPin(t *testing.T) {
 				}
 				require.NoError(t, err)
 				f.values, f.upgrade = target.Values, true
+				f.objects = append(f.objects, installedUCPConfig())
 				require.NoError(t, target.checkActionRender(t.Context(), func(context.Context) (string, bool, error) {
 					rendered, err := f.renderChart(t)
 					return manifest(rendered), err == nil, err

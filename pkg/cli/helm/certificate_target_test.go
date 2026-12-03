@@ -130,6 +130,7 @@ func TestInstalledChartDefaultsCannotSwitchIssuer(t *testing.T) {
 	old.Values = resolveEffectiveChartValues(old.Values, nil, issuerReleaseValues(ca))
 	stored := map[string]any{}
 	setValue(stored, true, "global", "rbac", "enabled")
+	setValue(stored, false, "global", "rbac", "dryRun")
 	runInstalledChartSwitchCommands(t, old, selected, stored, "selected-context")
 }
 
@@ -145,12 +146,13 @@ spec:
 	opts := NewDefaultClusterOptions()
 	opts.Radius.ChartPath = "chart"
 	opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external"}
+	opts.RadiusReleaseValues = providerTestValues("external")
 	mock := NewMockHelmClient(gomock.NewController(t))
 	mock.EXPECT().LoadChart("chart").Return(c, nil)
 	opts.RadiusReleaseChart = c
-	// A preflight from Off refuses before the render, as the upgrade does, so start from authorization on.
+	// A preflight from Off refuses before the render, as the upgrade does, so start from authorization on with the
+	// external provider already installed.
 	preflightOpts := opts
-	preflightOpts.RadiusReleaseValues = authzOnValues
 	expectRadiusBaseline(t, mock, preflightOpts)
 	impl := newStageCluster(t, nil, true).impl(mock)
 	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), preflightOpts, "selected-context"), "external TLS provider cannot project")
@@ -158,7 +160,7 @@ spec:
 		t.Run(action, func(t *testing.T) {
 			opts := opts
 			opts.Contour.Disabled, opts.RadiusInstalled = true, true
-			opts.RadiusReleaseValues = authzOnValues
+			opts.RadiusReleaseValues = providerTestValues("external")
 			opts.CertManager.ChartPath = "cert-manager"
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(c, nil)
@@ -209,7 +211,7 @@ func TestExternalProviderOperatorTargetClusterSecret(t *testing.T) {
 	opts.Radius.ChartPath = "chart"
 	opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external",
 		"global.targetCluster.enabled=true", "global.targetCluster.secretName=platform-spiffe"}
-	opts.RadiusReleaseValues = authzOnValues
+	opts.RadiusReleaseValues = providerTestValues("external")
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, client, opts)
@@ -266,7 +268,7 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath = "chart"
 			opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external"}
-			opts.RadiusReleaseValues = authzOnValues
+			opts.RadiusReleaseValues = providerTestValues("external")
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(c, nil)
 			expectRadiusBaseline(t, client, opts)
@@ -757,6 +759,9 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 				options := NewDefaultClusterOptions()
 				options.Contour.Disabled = true
 				options.RadiusInstalled = true
+				// Keep the deployed provider external even on reset, without a saved provider override.
+				setValue(c.Values, "external", "global", "rbac", "tls", "provider")
+				options.RadiusReleaseChart = c
 				options.RadiusReleaseValues = authzOnValues
 				options.Radius.Reinstall = action == "reinstall"
 				options.ResetValues = action == "reset"
@@ -775,7 +780,8 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 						client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(&releasev1.Release{Chart: c, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil)
 					}
 				}
-				impl := newStageCluster(t, nil, true).impl(client)
+				cluster := newStageCluster(t, nil, true)
+				impl := cluster.impl(client)
 				if action == "fresh" && !invalid {
 					options.CertManager.ChartPath = "cert-manager"
 					client.EXPECT().LoadChart("cert-manager").Return(&chart.Chart{}, nil)
@@ -798,6 +804,7 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 				switch {
 				case invalid:
 					require.ErrorContains(t, err, "provider")
+					requireOnlyCertificateGuardReads(t, cluster)
 				default:
 					require.ErrorContains(t, err, "rendered upgrade")
 				}
@@ -1091,6 +1098,8 @@ func TestCertificateTargetResetValues(t *testing.T) {
 
 // A failed first BYO transition is newer than the deployed Off revision; every action must refuse to return to the
 // deployed self-signed settings before writing, while an unchanged retry after a failed Off attempt still works.
+// With no deployed revision, the TLS provider of the release cannot be established, so only a reinstall, including
+// its preflight, reaches certificate selection; every other action refuses earlier.
 func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 	ca, _, _ := testSigningCA(t, nil, nil, nil, nil)
 	attempted := byoHistory(t, issuerReleaseValues(ca))[1]
@@ -1099,6 +1108,7 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 	for _, tc := range []struct {
 		action, failed, want string
 		neverDeployed        bool
+		reinstall            bool
 	}{
 		{action: "preflight", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
 		{action: "upgrade", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
@@ -1106,15 +1116,21 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 		{action: "rollback", failed: "issuerRef", want: "revision 2 selected BYO certificates"},
 		{action: "preflight", failed: "selfSigned"},
 		// With no deployed revision, a failed Off recovery attempt does not supersede an earlier failed BYO attempt.
-		{action: "preflight", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "upgrade", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
+		{action: "preflight", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true, reinstall: true},
 		{action: "reinstall", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "rollback", failed: "issuerRef", want: "revision 1 selected BYO certificates", neverDeployed: true},
-		{action: "preflight", failed: "selfSigned", neverDeployed: true},
+		{action: "preflight", failed: "selfSigned", neverDeployed: true, reinstall: true},
+		// Without a deployed revision rad cannot establish the deployed TLS provider, so it refuses any other action.
+		{action: "preflight", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "upgrade", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "rollback", failed: "issuerRef", want: "no deployed Radius revision", neverDeployed: true},
+		{action: "preflight", failed: "selfSigned", want: "no deployed Radius revision", neverDeployed: true},
 	} {
 		name := tc.action + "/" + tc.failed
 		if tc.neverDeployed {
 			name += "/never deployed"
+		}
+		if tc.reinstall {
+			name += "/reinstall"
 		}
 		t.Run(name, func(t *testing.T) {
 			deployed := &releasev1.Release{Name: "radius", Version: 1, Chart: off, Manifest: "apiVersion: v1\nkind: Secret\nmetadata: {name: ucp-cert}\n", Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
@@ -1136,6 +1152,10 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 			impl := cluster.impl(client)
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath, opts.Contour.Disabled, opts.RadiusInstalled = "chart", true, true
+			if tc.reinstall {
+				opts.Radius.Reinstall = true
+				client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(failed, nil).AnyTimes()
+			}
 			var err error
 			switch tc.action {
 			case "rollback":
@@ -1158,8 +1178,9 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.want)
-			if tc.action == "rollback" {
-				// Rollback checks history under its operation Lease, which it releases on refusal.
+			if tc.action == "rollback" && !tc.neverDeployed {
+				// Rollback checks history under its operation Lease, which it releases on refusal. The provider check
+				// that refuses a never-deployed history runs before the Lease.
 				require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
 				return
 			}

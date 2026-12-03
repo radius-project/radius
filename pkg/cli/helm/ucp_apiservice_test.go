@@ -240,6 +240,7 @@ func TestBYORetainedPEMRecovery(t *testing.T) {
 			t.Run(mode+"/"+representation, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
+				f.objects = append(f.objects, installedUCPConfig())
 				bundle, key, _ := testSigningCA(t, nil, nil, nil, nil)
 				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
 				certificates["mode"], certificates["caBundle"] = mode, string(bundle)
@@ -332,6 +333,7 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 			t.Run(mode+"/"+variant, func(t *testing.T) {
 				f := newCertificateChartFixture(t)
 				f.upgrade = true
+				f.objects = append(f.objects, installedUCPConfig())
 				ca := newTestCA(t, "operator")
 				certificates := nestedValue(f.values, "global", "rbac", "certificates").(map[string]any)
 				certificates["mode"], certificates["caBundle"] = mode, string(ca.pem)
@@ -341,6 +343,12 @@ func TestBYOTargetRenderMatchesDeployedTrust(t *testing.T) {
 				}
 				if strings.HasPrefix(variant, "external-provider") {
 					nestedValue(f.values, "global", "rbac").(map[string]any)["tls"] = map[string]any{"provider": "external"}
+					// The deployed release selected external TLS, so its ucp-config records that provider; the chart
+					// refuses a provider transition.
+					config := f.objects[len(f.objects)-1]
+					annotations := config.GetAnnotations()
+					annotations["radius.io/tls-provider"] = "external"
+					config.SetAnnotations(annotations)
 				}
 				if variant == "engine-disabled" {
 					f.values["de"] = map[string]any{"tag": "test-compatible", "internalAuth": map[string]any{"enabled": true}}
