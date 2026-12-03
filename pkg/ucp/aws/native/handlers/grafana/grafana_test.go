@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/grafana"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -449,4 +450,27 @@ func Test_WorkspaceServiceAccount_ReadErrorsStayErrors(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+}
+
+// Test_WorkspaceServiceAccount_RetriedConflict checks that a delete the SDK sent more than once, whose last attempt AWS
+// answered with ConflictException, isn't reported as a busy workspace that changed nothing: an earlier attempt may have
+// deleted the service account, so the outcome is unknown (see awsapi.Retried). One AWS answered once stays a conflict.
+func Test_WorkspaceServiceAccount_RetriedConflict(t *testing.T) {
+	h, api := newHandler()
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: serviceAccount("ci")})
+	require.NoError(t, err)
+	conflict := &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusConflict}},
+		Err:      &smithy.GenericAPIError{Code: "ConflictException", Message: "busy", Fault: smithy.FaultClient},
+	}
+
+	api.errs["DeleteWorkspaceServiceAccount"] = &retry.MaxAttemptsError{Attempt: 2, Err: conflict}
+	err = h.Delete(t.Context(), region, id)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.False(t, failure.Conflict, "%v", err)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+
+	api.errs["DeleteWorkspaceServiceAccount"] = conflict
+	requireFailure(t, h.Delete(t.Context(), region, id), true, "busy")
 }

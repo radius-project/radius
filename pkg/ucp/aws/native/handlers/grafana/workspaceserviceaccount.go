@@ -213,10 +213,12 @@ func busy(workspace string, cause error, outcome native.Outcome) error {
 
 // callError returns the error of a start call, Create or Delete: a conflict for AWS's ConflictException, which AWS
 // returns while the workspace is changing, ErrNotFound for ResourceNotFoundException, and AWS's error otherwise, as a
-// rejected client failure when AWS answered with a 4xx status. Reads never use it: a read that fails, such as when
-// throttled, says nothing about what a change did, so it stays an error.
+// rejected client failure when AWS answered with a 4xx status. After an SDK retry, an earlier attempt may have applied
+// the call, so a ConflictException isn't a conflict that changed nothing, and awsapi.Rejected reports the outcome as
+// unknown. Reads never use it: a read that fails, such as when throttled, says nothing about what a change did, so it
+// stays an error.
 func callError(err error, workspace string) error {
-	if awsapi.HasCode(err, "ConflictException") {
+	if awsapi.HasCode(err, "ConflictException") && !awsapi.Retried(err) {
 		return busy(workspace, err, native.OutcomeRejected)
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "ResourceNotFoundException"))

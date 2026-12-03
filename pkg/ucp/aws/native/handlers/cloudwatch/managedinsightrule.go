@@ -406,13 +406,14 @@ func (h *ManagedInsightRule) Create(ctx context.Context, request native.CreateRe
 	return id.String(), nil
 }
 
-// outcomeRejected reports whether err is a failure AWS applied none of: a rejected native.Failure, or a client fault.
+// outcomeRejected reports whether err is a failure AWS applied none of: a rejected native.Failure, or a client fault
+// of a call the SDK sent once (see awsapi.Retried).
 func outcomeRejected(err error) bool {
 	var failure *native.Failure
 	if errors.As(err, &failure) {
 		return failure.Outcome == native.OutcomeRejected
 	}
-	return ucp_aws.IsClientFault(err)
+	return ucp_aws.IsClientFault(err) && !awsapi.Retried(err)
 }
 
 // confirm reads AWS with shows until it shows a change the create or update made, up to confirmAttempts times. AWS
@@ -553,15 +554,16 @@ func (h *ManagedInsightRule) Update(ctx context.Context, request native.UpdateRe
 }
 
 // beforeRuleChange returns err, from a call made before any call that changes AWS, as a failure AWS applied none of,
-// so UCP drops the pending values instead of counting them as possibly applied. ErrNotFound and a native.Failure stay
-// as they are.
+// so UCP drops the pending values instead of counting them as possibly applied. A read changes nothing, so an SDK
+// retry of it doesn't make the outcome unknown (awsapi.RejectedRead), and a throttle is a throttled failure
+// (awsapi.Unapplied). ErrNotFound and a native.Failure stay as they are.
 func beforeRuleChange(err error) error {
-	err = awsapi.Rejected(err)
+	err = awsapi.RejectedRead(err)
 	var failure *native.Failure
 	if err == nil || errors.Is(err, native.ErrNotFound) || errors.As(err, &failure) {
 		return err
 	}
-	return &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+	return awsapi.Unapplied(err.Error(), err)
 }
 
 // Delete deletes the rule. It returns ErrNotFound when AWS lists no rule for the template. When AWS rejects the list,
@@ -635,7 +637,7 @@ func deleteUnconfirmed(err error) error {
 // isRejection reports whether err is AWS's rejection of a call as the caller's fault, such as InvalidParameterValue.
 func isRejection(err error) bool {
 	var failure *native.Failure
-	if errors.As(awsapi.Rejected(err), &failure) {
+	if errors.As(awsapi.RejectedRead(err), &failure) {
 		return failure.ClientError
 	}
 	return ucp_aws.IsClientFault(err)

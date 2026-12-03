@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -606,6 +607,44 @@ func Test_ManagedInsightRule_HTTPRejections(t *testing.T) {
 	api.errs["GetCallerIdentity"] = errors.New("sts down")
 	_, err = h.Read(t.Context(), region, id)
 	require.ErrorContains(t, err, "sts down")
+}
+
+// Test_ManagedInsightRule_ReadErrorsBeforeChange checks a read that fails before an update or delete changes anything,
+// after #13852: a throttle is a throttled failure, which UCP answers with 429, not a client error. A read the SDK sent
+// more than once still changed nothing, so its 4xx is rejected, not unknown, and a delete whose retried list AWS
+// rejected still checks the Region's rules.
+func Test_ManagedInsightRule_ReadErrorsBeforeChange(t *testing.T) {
+	h, api := newRuleHandler()
+	id := createRule(t, h, ruleTemplate(newConnections))
+	disable := ruleUpdate(t, h, id, with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled}))
+
+	api.errs["ListManagedInsightRules"] = &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
+	var failure *native.Failure
+	require.ErrorAs(t, h.Update(t.Context(), disable), &failure)
+	require.True(t, failure.Throttled)
+	require.False(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+
+	rejected := &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+		Err:      &smithy.GenericAPIError{Code: invalidValue, Message: "rejected", Fault: smithy.FaultClient},
+	}
+	api.errs["ListManagedInsightRules"] = &retry.MaxAttemptsError{Attempt: 2, Err: rejected}
+	requireRuleFailure(t, h.Update(t.Context(), disable), native.OutcomeRejected, invalidValue)
+	describes := api.calls["DescribeInsightRules"]
+	requireRuleFailure(t, h.Delete(t.Context(), region, id), native.OutcomeRejected, ruleNameOf(newConnections))
+	require.Equal(t, describes+1, api.calls["DescribeInsightRules"])
+	require.Zero(t, api.calls["DisableInsightRules"]+api.calls["DeleteInsightRules"])
+}
+
+// Test_ManagedInsightRule_RetriedCreateKeepsIdentifier checks that a create the SDK sent more than once, whose last
+// attempt AWS rejected, returns the rule's identifier: an earlier attempt may have made the rule (see awsapi.Retried).
+func Test_ManagedInsightRule_RetriedCreateKeepsIdentifier(t *testing.T) {
+	h, api := newRuleHandler()
+	api.errs["PutManagedInsightRules"] = &retry.MaxAttemptsError{Attempt: 2, Err: &smithy.GenericAPIError{Code: invalidValue, Message: "bad", Fault: smithy.FaultClient}}
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
+	require.Error(t, err)
+	require.Equal(t, endpointService+"|"+newConnections, id)
 }
 
 // Test_ManagedInsightRule_BareManagedRule checks that a managed rule DescribeInsightRules gives without ManagedRule,
