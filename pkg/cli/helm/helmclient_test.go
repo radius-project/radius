@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,6 +41,7 @@ import (
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
 	"helm.sh/helm/v4/pkg/cli"
+	"helm.sh/helm/v4/pkg/getter"
 	"helm.sh/helm/v4/pkg/kube"
 	kubefake "helm.sh/helm/v4/pkg/kube/fake"
 	"helm.sh/helm/v4/pkg/release"
@@ -49,6 +51,7 @@ import (
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apiextclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes"
 )
@@ -252,10 +255,13 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			configuration := setup(t)
-			require.NoError(t, NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false))
+			applied, err := NewHelmClient().RunHelmRollback(configuration, "radius", tt.revision, false)
+			require.NoError(t, err)
 
 			latest, err := NewHelmClient().RunHelmGet(configuration, "radius")
 			require.NoError(t, err)
+			require.Equal(t, latest.Version, applied.Version, "RunHelmRollback must return the release Helm applied")
+			require.Equal(t, latest.Manifest, applied.Manifest)
 			require.Equal(t, 3, latest.Version)
 			require.Equal(t, releasecommon.StatusDeployed, latest.Info.Status)
 			require.Equal(t, "Rollback to 1", latest.Info.Description)
@@ -268,10 +274,10 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 	t.Run("errors", func(t *testing.T) {
 		t.Parallel()
 		client := NewHelmClient()
-		require.ErrorContains(t, client.RunHelmRollback(nil, "radius", 1, false), "not initialized")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(nil, "radius", 1, false)), "not initialized")
 		configuration := setup(t)
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", -1, false), "invalid revision")
-		require.ErrorContains(t, client.RunHelmRollback(configuration, "radius", 9, false), "failed to get revision 9")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", -1, false)), "invalid revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(configuration, "radius", 9, false)), "failed to get revision 9")
 
 		installedOnly := &helm.Configuration{
 			Releases:     storage.Init(driver.NewMemory()),
@@ -280,7 +286,7 @@ func TestHelmClientImpl_RunHelmRollback(t *testing.T) {
 		}
 		_, err := client.RunHelmInstall(installedOnly, newChart("0.61.0"), nil, "radius", "radius-system", false, time.Minute, nil)
 		require.NoError(t, err)
-		require.ErrorContains(t, client.RunHelmRollback(installedOnly, "radius", 0, false), "no previous revision")
+		require.ErrorContains(t, rollbackErr(client.RunHelmRollback(installedOnly, "radius", 0, false)), "no previous revision")
 	})
 }
 
@@ -405,7 +411,7 @@ func TestHelmClient_MockCompatibility(t *testing.T) {
 	require.NotNil(t, historyFunc)
 
 	// Test RunHelmRollback method signature
-	var rollbackFunc func(*helm.Configuration, string, int, bool) error = client.RunHelmRollback
+	var rollbackFunc func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) = client.RunHelmRollback
 	require.NotNil(t, rollbackFunc)
 }
 
@@ -614,6 +620,101 @@ func TestHelmClientImpl_RunHelmPull_RepoURL(t *testing.T) {
 	}
 }
 
+type chartGetterFunc func(string, ...getter.Option) (*bytes.Buffer, error)
+
+func (f chartGetterFunc) Get(href string, options ...getter.Option) (*bytes.Buffer, error) {
+	return f(href, options...)
+}
+
+func TestDownloadChart_GitHubReleaseRedirect(t *testing.T) {
+	t.Parallel()
+
+	chartBytes := chartArchive(t, "contour")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/download/v1/contour-0.1.0.tgz":
+			if r.URL.Query().Get("download") != "1" {
+				t.Error("release query parameter was not preserved")
+				http.Error(w, "missing download query", http.StatusBadRequest)
+				return
+			}
+			target := "/expired"
+			if r.URL.Query().Get("_radius_download") != "" {
+				target = "/chart"
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+		case "/expired":
+			w.WriteHeader(618)
+		case "/chart":
+			_, _ = w.Write(chartBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	httpGetter, err := getter.NewHTTPGetter(getter.WithTimeout(time.Second))
+	require.NoError(t, err)
+	var requested []string
+	getters := getter.Providers{{
+		Schemes: []string{"https"},
+		New: func(...getter.Option) (getter.Getter, error) {
+			return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+				requested = append(requested, href)
+				u, err := url.Parse(href)
+				require.NoError(t, err)
+				require.Equal(t, "github.com", u.Host)
+				require.Equal(t, "asset", u.Fragment)
+				return httpGetter.Get(server.URL + u.RequestURI())
+			}), nil
+		},
+	}}
+	state := t.TempDir()
+	pull := helm.NewPull(func(p *helm.Pull) {
+		p.Settings = newChartPullSettings(state)
+		p.DestDir = t.TempDir()
+		p.Version = "0.1.0"
+	})
+	for range 2 {
+		_, err := downloadChart(pull, "https://github.com/owner/repo/releases/download/v1/contour-0.1.0.tgz?download=1#asset", getters)
+		require.NoError(t, err)
+		got, err := os.ReadFile(filepath.Join(pull.DestDir, "contour-0.1.0.tgz"))
+		require.NoError(t, err)
+		require.Equal(t, chartBytes, got)
+	}
+	require.Len(t, requested, 2)
+	require.NotEqual(t, requested[0], requested[1], "each attempt must request a fresh redirect")
+}
+
+func TestDownloadChart_PreservesOtherURLs(t *testing.T) {
+	t.Parallel()
+
+	for _, chartURL := range []string{
+		"https://example.com/releases/download/v1/contour-0.1.0.tgz?signature=keep",
+		"https://github.com.example.com/owner/repo/releases/download/v1/contour-0.1.0.tgz",
+		"https://github.com/owner/repo/archive/contour-0.1.0.tgz",
+		"https://release-assets.githubusercontent.com/contour-0.1.0.tgz?jwt=signed",
+	} {
+		t.Run(chartURL, func(t *testing.T) {
+			t.Parallel()
+			getters := getter.Providers{{
+				Schemes: []string{"https"},
+				New: func(...getter.Option) (getter.Getter, error) {
+					return chartGetterFunc(func(href string, _ ...getter.Option) (*bytes.Buffer, error) {
+						require.Equal(t, chartURL, href)
+						return bytes.NewBufferString("chart"), nil
+					}), nil
+				},
+			}}
+			pull := helm.NewPull(func(p *helm.Pull) {
+				p.Settings = newChartPullSettings(t.TempDir())
+				p.DestDir = t.TempDir()
+			})
+			_, err := downloadChart(pull, chartURL, getters)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestHelmClientImpl_RunHelmPull_RepoURLUnsupportedOptions(t *testing.T) {
 	t.Parallel()
 
@@ -654,6 +755,11 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 	loadChart := func(t *testing.T) *chart.Chart {
 		c, err := loader.Load("../../../deploy/Chart")
 		require.NoError(t, err)
+		// This offline test exercises Helm value/history merging, not live
+		// aggregation bootstrap, which needs REST-backed identity and trust.
+		c.Templates = slices.DeleteFunc(c.Templates, func(file *common.File) bool {
+			return file.Name == "templates/ucp/apiservice.yaml"
+		})
 		c.Files = slices.DeleteFunc(c.Files, func(file *common.File) bool {
 			return strings.HasPrefix(file.Name, "crds/")
 		})
@@ -693,13 +799,23 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				client.EXPECT().LoadChart(gomock.Any()).AnyTimes().
 					DoAndReturn(func(string) (*chart.Chart, error) { return loadChart(t), nil })
 				expectControllerStrategyMigration(client, true)
-				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
-					DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
-						return helmClient.RunHelmUpgrade(configuration, c, vals, name, namespace, false, reuse, timeout)
-					})
+				if tt.want == "off" {
+					client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", gomock.Any(), gomock.Any(), true, gomock.Any()).
+						DoAndReturn(func(_ *helm.Configuration, c *chart.Chart, vals map[string]any, name, namespace string, wait, reuse bool, timeout time.Duration) (*releasev1.Release, error) {
+							return helmClient.RunHelmUpgrade(configuration, c, vals, name, namespace, false, reuse, timeout)
+						})
+				}
 
 				detectCalls := 0
 				impl := &Impl{
+					// The deployed release keeps its provider record, which this offline render cannot look up.
+					newRotationStore: func(kubeContext, namespace string) (*rotationStore, error) {
+						store, err := emptyRotationTestStore(kubeContext, namespace)
+						if err == nil {
+							_, err = store.kube.CoreV1().ConfigMaps(namespace).Create(t.Context(), stageProviderRecord("radius"), metav1.CreateOptions{})
+						}
+						return store, err
+					},
 					Helm: client,
 					newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
 						detectCalls++
@@ -720,12 +836,26 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 				options.Contour.Disabled = true
 				options.RadiusReleaseValues = state.RadiusValues
 				if command == "upgrade" {
-					require.NoError(t, impl.UpgradeRadius(t.Context(), options, "test-context"))
+					err = impl.UpgradeRadius(t.Context(), options, "test-context")
 				} else {
 					options.Radius.Reinstall = true
-					require.NoError(t, impl.InstallRadius(t.Context(), options, "test-context"))
+					err = impl.InstallRadius(t.Context(), options, "test-context")
 				}
-
+				if tt.want != "off" {
+					// The deployed active baseline still requires cert-manager. Only the
+					// post-migration render reveals the omitted aggregation trust.
+					require.ErrorIs(t, err, errCertificateObserverUnavailable)
+					require.Positive(t, detectCalls)
+					history, historyErr := helmClient.RunHelmHistory(configuration, "radius")
+					require.NoError(t, historyErr)
+					revisions := 1
+					if tt.failed != nil {
+						revisions++
+					}
+					require.Len(t, history, revisions)
+					return
+				}
+				require.NoError(t, err)
 				upgraded, err := helmClient.RunHelmGet(configuration, "radius")
 				require.NoError(t, err)
 				// The off checksum hashes only the mode; other modes also hash the rest of the authorization settings,
@@ -744,4 +874,8 @@ func Test_RetryAfterFailedUpgrade_CertManagerMatchesHelm(t *testing.T) {
 			})
 		}
 	}
+}
+
+func rollbackErr(_ *releasev1.Release, err error) error {
+	return err
 }
