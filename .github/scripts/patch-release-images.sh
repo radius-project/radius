@@ -778,20 +778,26 @@ resolve_digest() {
         jq -er '.digest'
 }
 
-# A jq filter over the Radius Helm release's stored values that prints a
-# "--set <key>=" flag for every stored tag that ends in -patched.<N>. Setting a
-# key empty falls back to the new chart's default, so this clears only patch
-# pins and keeps every other stored value, including deliberate tag pins.
+# A jq filter over the Radius Helm release's stored values that prints the
+# patch pins to clear as one --set value, "key1=,key2=". A key set empty falls
+# back to the new chart's default, so this keeps every other stored value,
+# including deliberate tag pins. It covers every stored tag that ends in
+# -patched.<N>, plus controlPlaneReadiness.tag when ucp.tag is a patch pin,
+# because the install command then sets the readiness tag, possibly to the
+# plain release tag. With nothing to clear it prints an empty line, which
+# --set ignores. With no stored values it prints nothing and fails (jq -e),
+# so the upgrade doesn't run on a failed read.
 # shellcheck disable=SC2016 # jq variables, not shell ones.
-readonly CLEAR_FILTER='[paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test("-patched\\.[1-9][0-9]*$"))) | "--set \($p | join("."))="] | join(" ")'
+readonly CLEAR_FILTER='"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")'
 
 # Prints the commands that clear patch pins on the next upgrade. They run in
-# the operator's shell, so nothing in them expands here.
+# the operator's shell, bash or zsh, so nothing in them expands here, and the
+# flags are one quoted argument that doesn't rely on word splitting.
 # shellcheck disable=SC2016
 clear_tags_command() {
     printf '%s\n' \
-        "flags=\"\$(helm get values radius -n radius-system -o json | jq -r '${CLEAR_FILTER}')\"" \
-        'rad upgrade kubernetes ${flags}'
+        "flags=\"\$(helm get values radius -n radius-system -o json | jq -er '${CLEAR_FILTER}')\" &&" \
+        '  rad upgrade kubernetes --set "${flags}"'
 }
 
 # Writes the published images, their tags, and the commands that install them

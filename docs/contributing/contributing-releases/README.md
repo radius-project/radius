@@ -291,11 +291,11 @@ rad install kubernetes --reinstall --chart radius-0.62.0.tgz \
 
 If you mirror Radius images into your own registry, copy each patched tag into the mirror before installing. If a stored `<key>.image` value includes a tag, for example `controller.image=myregistry.example.com/radius/controller:0.62.0`, the chart uses that tag and ignores `<key>.tag`, so put the patched tag in `<key>.image` instead. Either way, check the running images afterwards with `kubectl get deployments -n radius-system -o jsonpath='{..image}'`.
 
-The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` keeps stored values, so a later upgrade would keep the patched images. When upgrading to a later release, clear the patch pins. These commands, which the run summary also prints, read the stored values and set only the tags that end in `-patched.<N>` to empty, which falls back to the new chart's defaults. Other stored settings, including tag pins you set yourself, stay:
+The `--set` values are stored on the Helm release, and `rad upgrade kubernetes` keeps stored values, so a later upgrade would keep the patched images. When upgrading to a later release, clear the patch pins. These commands, which the run summary also prints, read the stored values and set only the tags that end in `-patched.<N>` to empty, plus `controlPlaneReadiness.tag` when `ucpd` was patched, which falls back to the new chart's defaults. Other stored settings, including tag pins you set yourself, stay. They work in bash and zsh:
 
 ```bash
-flags="$(helm get values radius -n radius-system -o json | jq -r '[paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test("-patched\\.[1-9][0-9]*$"))) | "--set \($p | join("."))="] | join(" ")')"
-rad upgrade kubernetes ${flags}
+flags="$(helm get values radius -n radius-system -o json | jq -er '"-patched\\.[1-9][0-9]*$" as $patch | . as $v | [paths(type == "string") as $p | select($p[-1] == "tag" and (getpath($p) | test($patch))) | $p | join(".")] + (if ($v.ucp.tag // "" | test($patch)) then ["controlPlaneReadiness.tag"] else [] end) | unique | map(. + "=") | join(",")')" &&
+  rad upgrade kubernetes --set "${flags}"
 ```
 
 To check a patched image:
