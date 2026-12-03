@@ -159,7 +159,24 @@ A submitter can issue a nested record for a sub-step. The nested record must nar
 
 #### Ownership and provenance
 
-`routing.componentOwners` maps resource types to the component that owns them, and only the owner receives child work for a type. Records submitted by the Radius controller carry provenance for their source object, so UCP can revoke them when the object changes or goes away. UCP records the outputs a record creates, and delete-only records may remove only those owned outputs. Cleanup authority follows the full source identity across a same-ID output replacement even when its recorded subject, application, or environment changes; those fields partition cleanup derivation and policy evaluation but are not live ownership predicates.
+`routing.componentOwners` maps resource types to the component that owns them, and only the owner receives child work for a type. Records submitted by the Radius controller carry provenance for their source object, so UCP can revoke them when the object changes or goes away. UCP records the outputs a record creates, delete-only records may remove only those outputs, and after a period in `off` or `dryRun` a mode fence blocks stale deletes until an operator [confirms the restart](../../deploy/Chart/README.md#resuming-enforce-after-off-or-dryrun). Cleanup authority follows the full source identity across a same-ID output replacement even when its recorded subject, application, or environment changes; those fields partition cleanup derivation and policy evaluation but are not live ownership predicates.
+
+#### Execution APIs
+
+When component authorization is not `off`, UCP serves these routes under `<pathBase>/internal/execution`:
+
+| Method | Path                                                                     | Purpose                   |
+|--------|--------------------------------------------------------------------------|---------------------------|
+| `GET`  | `/status`                                                                | Mode and missing adapters |
+| `POST` | `/records/{recordId}/nested`                                             | Issue a nested record     |
+| `POST` | `/operations/children`                                                   | Create a child operation  |
+| `POST` | `/leases/claim`, `/leases/extend`, `/leases/release`, `/leases/complete` | Worker leases             |
+
+The mutation APIs serve requests only in `enforce`, with their adapters present and a successful live `RuntimeOptions.IsolationReadiness` check. An absent or failing check returns `503 AuthorizationUnavailable` before any fence access, including reuse of an existing enforce epoch. Production supplies no check yet, so execution mutations remain unavailable until Stack D (#13680) supplies backend-access verification; confirming a latch token alone cannot enable them. `GET /status` remains observational and available. After the initial readiness gate, UCP validates the API version and bounded request input before rechecking isolation and activating the fence, so malformed requests cannot create an epoch. UCP passes an operation to its assigned component in the `X-Radius-Execution-Envelope` header, which it strips from inbound requests and attaches only for the approved input. Its destination matching reuses the mTLS service-host matcher, including case, trailing-dot and service cluster-domain aliases. No route creates a root record. Only an acquired `/leases/claim` response includes `attempt`, with its holder proof; completed replay and losing claims do not. Extend, release, complete and child-operation requests must present that attempt with its canonical proof, or UCP rejects them as invalid requests before reading the lease.
+
+The Radius and Azure proxies reject unanchored mutations from the authenticated deployment-engine submitter in `enforce`, independently of user policy. The fallback runtime retains that submitter identity when adapters are absent. GET/HEAD and unanchored user or other-component requests remain unchanged; `dryRun` reports would-deny instead of rejecting. Named Azure callbacks also enter the binder and fail closed: this layer does not supply Azure work expansion or forwarding of approved Azure execution envelopes. AWS execution binding belongs to the later AWS-plane integration.
+
+Child-operation input bodies are limited to 4 MiB before admission; the larger execution API request limit accommodates both the parent and child input plus their metadata. Provider-write isolation and the non-enforce confirmation token are separate prerequisites: the staging gate does not implement credential revocation or infer isolation from the token.
 
 ### User Authorization Policy Lifecycle
 

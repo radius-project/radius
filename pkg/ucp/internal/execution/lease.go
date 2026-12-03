@@ -71,6 +71,10 @@ var (
 	ErrNotLeaseHolder = errors.New("execution operation lease is not held by this attempt")
 	// ErrLeaseExpired means the holder's lease expired and cannot be extended.
 	ErrLeaseExpired = errors.New("execution operation lease has expired")
+	// ErrOperationChanged means a concurrent write, such as a competing claim
+	// or a cancellation, changed the operation after this request read it.
+	// The caller may retry to learn the current state.
+	ErrOperationChanged = errors.New("execution operation changed concurrently")
 )
 
 // ClaimOutcome tells a worker what to do after ClaimOperation succeeds.
@@ -125,7 +129,7 @@ func (c Claim) Attempt() model.Attempt {
 //     next generation. The lease never outlives the record.
 //
 // Concurrent claims race on the operation's ETag and exactly one wins; losers
-// get a database.ErrConcurrency or, if they read after the winner, ErrLeaseHeld.
+// get ErrOperationChanged or, if they read after the winner, ErrLeaseHeld.
 // The queue-wait limit runs from the operation's creation and never resets. It
 // applies to every executable claim of a queued operation, including the worker's claim
 // after a frontend releases its lease; reclaiming a crashed running attempt is
@@ -214,7 +218,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 		ExpiresAt:   leaseExpiry(now, lease, record),
 		ProofDigest: attempt.ProofDigest(),
 	}
-	etag, err := s.saveOperation(ctx, op, read.ETag)
+	etag, err := s.saveHeld(ctx, op, read.ETag)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +255,7 @@ func (s *Store) ExtendLease(ctx context.Context, envelope model.Envelope, compon
 	if expiry := leaseExpiry(now, lease, read.Record); expiry.After(op.Lease.ExpiresAt) {
 		op.Lease.ExpiresAt = expiry
 	}
-	if _, err := s.saveOperation(ctx, op, read.ETag); err != nil {
+	if _, err := s.saveHeld(ctx, op, read.ETag); err != nil {
 		return nil, err
 	}
 	return op.Lease, nil
@@ -293,7 +297,7 @@ func (s *Store) ReleaseLease(ctx context.Context, envelope model.Envelope, compo
 	}
 	op.Status = model.OperationQueued
 	op.Lease.ExpiresAt = now
-	_, err = s.saveOperation(ctx, op, read.ETag)
+	_, err = s.saveHeld(ctx, op, read.ETag)
 	return err
 }
 
@@ -327,7 +331,7 @@ func (s *Store) CompleteOperation(ctx context.Context, envelope model.Envelope, 
 		return nil, ErrNotLeaseHolder
 	}
 	op.Status, op.Result = status, result
-	if _, err := s.saveOperation(ctx, op, read.ETag); err != nil {
+	if _, err := s.saveHeld(ctx, op, read.ETag); err != nil {
 		return nil, err
 	}
 	return op, nil
@@ -437,6 +441,16 @@ func leaseExpiry(now time.Time, lease time.Duration, record *model.Record) time.
 		return record.ExpiresAt
 	}
 	return expiry
+}
+
+// saveHeld is a holder's conditional operation write. Losing the condition
+// is ErrOperationChanged, wrapping the database.ErrConcurrency.
+func (s *Store) saveHeld(ctx context.Context, op *model.Operation, etag string) (string, error) {
+	newETag, err := s.saveOperation(ctx, op, etag)
+	if errors.Is(err, &database.ErrConcurrency{}) {
+		return "", fmt.Errorf("%w: %w", ErrOperationChanged, err)
+	}
+	return newETag, err
 }
 
 func (s *Store) saveOperation(ctx context.Context, op *model.Operation, etag string) (string, error) {

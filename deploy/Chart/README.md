@@ -145,6 +145,12 @@ UCP, Applications RP and Dynamic RP poll their queue for async operations. With 
 
 The interval applies only after a poll finds the queue empty or fails; a worker polls again immediately after it dequeues an operation. A longer interval therefore delays the start of the first operation after an idle period by up to that interval, but does not slow down a burst of operations. The components read the setting at startup, so restart their Deployments after changing it on an existing installation.
 
+### Resuming Enforce after Off or DryRun
+
+A UCP that ran Off or DryRun logs a latch token, and UCP in Enforce rejects execution requests until an operator confirms it. Stop every Off or DryRun UCP and wait for all work it forwarded to resource providers and workers to finish; stopping UCP does not retract already-dispatched mutations. Revoke the resource providers' direct write access to the store and verify the revocation, then set `ucp.executionModeFence.confirmNonEnforceStopped` to the latest logged token in a supported change that switches to Enforce.
+
+The token is not proof of backend isolation. This layer additionally requires a live isolation-readiness check before starting or reusing an enforce epoch. Production intentionally supplies no check yet: execution mutation APIs return `503 AuthorizationUnavailable` until Stack D (#13680) supplies it, even with a correct confirmation token. Do not start a recovery transition expecting the token alone to enable these APIs; `GET /status` remains available for inspection.
+
 ### Custom Container Registry
 
 By default, Radius pulls container images from GitHub Container Registry (ghcr.io). For air-gapped environments or when using private registries, you can configure a custom container registry using the `global.imageRegistry` parameter.

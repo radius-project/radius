@@ -71,11 +71,22 @@ type Store struct {
 	model.InventoryReader
 	db  database.Client
 	now func() time.Time
+
+	// confirmation is the operator's confirmation that the non-enforce UCP
+	// with this token has stopped. Empty never ends a latch.
+	confirmation string
 }
 
 // NewStore uses the host's configured backend and clock.
 func NewStore(db database.Client, now func() time.Time) *Store {
 	return &Store{Reader: model.NewReader(db), InventoryReader: model.NewInventoryReader(db), db: db, now: now}
+}
+
+// WithNonEnforceConfirmation sets the token ActivateEnforce passes to the
+// mode fence and returns s.
+func (s *Store) WithNonEnforceConfirmation(token string) *Store {
+	s.confirmation = token
+	return s
 }
 
 // CreateRecord stores an already-authorized approval under a new ID. The caller
@@ -419,4 +430,14 @@ func validateQueueWaitLimit(limit *time.Duration) error {
 		return invalid(fmt.Sprintf("queue wait limit must not exceed %d nanoseconds", maxQueueWaitLimit))
 	}
 	return nil
+}
+
+// ActivateEnforce returns the active enforce epoch of the mode fence,
+// starting one only when the operator confirmed the current non-enforce latch.
+// Every execution API calls it before it reads or changes records, so no API
+// serves under an epoch that a non-enforce publication ended. Like
+// model.ActivateEnforce it does not check resource provider credentials; the
+// provider revocation gate must wrap it so it runs only after revocation.
+func (s *Store) ActivateEnforce(ctx context.Context) (uint64, error) {
+	return model.ActivateEnforce(ctx, s.db, s.confirmation)
 }

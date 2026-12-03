@@ -594,11 +594,10 @@ type upgradeTransport struct {
 // RoundTrip implements http.RoundTripper.
 func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Classify the host net/http dials, so no spelling of a component address reaches plain.
-	host, err := dialHost(hostname(req.URL.Host))
+	host, component, err := NormalizeComponentHost(hostname(req.URL.Host), t.namespace, t.components)
 	if err != nil {
 		return rejectRequest(req, fmt.Errorf("upgrade transport refuses host %q: %w", req.URL.Hostname(), err))
 	}
-	component := componentForHost(host, t.namespace, t.components)
 	secure, ok := t.secure[component]
 	if !ok {
 		return t.plain.RoundTrip(req)
@@ -642,6 +641,17 @@ func dialHost(host string) (string, error) {
 		}
 	}
 	return host, nil
+}
+
+// NormalizeComponentHost converts host to the ASCII form net/http dials and
+// returns its configured component, or "" when it names none. Invalid IDNA is
+// rejected before classification.
+func NormalizeComponentHost(host, namespace string, components []string) (string, string, error) {
+	host, err := dialHost(host)
+	if err != nil {
+		return "", "", err
+	}
+	return host, componentForHost(host, namespace, components), nil
 }
 
 // componentForHost returns the component whose Service DNS name host spells, or "" when host

@@ -405,6 +405,130 @@ func TestRevokeNamespaceBetweenWriteAndRecheck(t *testing.T) {
 	require.Empty(t, activeRecords(t, s))
 }
 
+// revocationFailureDB fails saves of the named operations and record.
+type revocationFailureDB struct {
+	database.Client
+	operations []string
+	record     string
+}
+
+func (d *revocationFailureDB) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
+	if op, ok := obj.Data.(*model.StoredOperation); ok && slices.Contains(d.operations, op.ID) {
+		return errUnavailable
+	}
+	if r, ok := obj.Data.(*model.Record); ok && d.record != "" && r.ID == d.record {
+		return errUnavailable
+	}
+	return d.Client.Save(ctx, obj, opts...)
+}
+
+func TestRevokeResumesInterruptedCascade(t *testing.T) {
+	revocations := map[string]func(*Store) ([]string, error){
+		"object": func(s *Store) ([]string, error) {
+			return s.RevokeObject(t.Context(), sourceCluster, sourceProvenance().Namespace, sourceUID)
+		},
+		"namespace": func(s *Store) ([]string, error) {
+			return s.RevokeNamespace(t.Context(), sourceCluster, sourceProvenance().Namespace, func(model.Approval) bool { return false })
+		},
+	}
+	for name, revoke := range revocations {
+		t.Run(name, func(t *testing.T) {
+			s, now := fixture(t)
+			w := claimWrite(t, s, sourceApproval(sourceProvenance()), ownedWrite, ownedResource)
+			op, _, err := s.CreateOperation(t.Context(), w.record.ID, etagOf(t, s, w.record.ID), bind(t, ownedResource, ownedWrite))
+			require.NoError(t, err)
+			queued := op.Envelope()
+			db := s.db
+			failing := []string{w.envelope.OperationID, queued.OperationID}
+			s.db = &revocationFailureDB{Client: db, operations: failing}
+
+			ended, err := revoke(s)
+			require.ErrorIs(t, err, errUnavailable)
+			require.Equal(t, []string{w.record.ID}, ended)
+			require.Equal(t, model.RecordRevoked, recordStatus(t, s, w.record.ID))
+			require.Equal(t, model.OperationRunning, stored(t, s, w.envelope).Operation.Status)
+			require.Equal(t, model.OperationQueued, stored(t, s, queued).Operation.Status)
+
+			// Only persisted state survives a restart.
+			restarted := NewStore(&revocationFailureDB{Client: db, operations: failing}, func() time.Time { return *now })
+			ended, err = revoke(restarted)
+			require.ErrorIs(t, err, errUnavailable, "a retry reaches the terminal record's cascade")
+			require.Empty(t, ended)
+
+			restarted.db = db
+			for range 2 {
+				ended, err = revoke(restarted)
+				require.NoError(t, err)
+				require.Empty(t, ended, "an already ended record is not newly revoked")
+				require.Equal(t, model.RecordRevoked, recordStatus(t, restarted, w.record.ID))
+				require.Equal(t, model.OperationCancelled, stored(t, restarted, w.envelope).Operation.Status)
+				require.Equal(t, model.OperationCancelled, stored(t, restarted, queued).Operation.Status)
+			}
+		})
+	}
+}
+
+func TestRevokeObjectRetriesFailedRecordWrite(t *testing.T) {
+	s, now := fixture(t)
+	w := claimWrite(t, s, sourceApproval(sourceProvenance()), ownedWrite, ownedResource)
+	db := s.db
+	s.db = &revocationFailureDB{Client: db, record: w.record.ID}
+	ended, err := s.RevokeObject(t.Context(), sourceCluster, sourceProvenance().Namespace, sourceUID)
+	require.ErrorIs(t, err, errUnavailable)
+	require.Empty(t, ended)
+	require.Equal(t, model.RecordActive, recordStatus(t, s, w.record.ID))
+	require.Equal(t, model.OperationRunning, stored(t, s, w.envelope).Operation.Status)
+
+	restarted := NewStore(db, func() time.Time { return *now })
+	ended, err = restarted.RevokeObject(t.Context(), sourceCluster, sourceProvenance().Namespace, sourceUID)
+	require.NoError(t, err)
+	require.Equal(t, []string{w.record.ID}, ended)
+	require.Equal(t, model.RecordRevoked, recordStatus(t, restarted, w.record.ID))
+	require.Equal(t, model.OperationCancelled, stored(t, restarted, w.envelope).Operation.Status)
+}
+
+// TestRevokeResumesOnlyMatchingCascades checks that resuming terminal cascades
+// keeps the source binding: interrupted records for another source, another
+// namespace identity or without provenance are left to Cleanup.
+func TestRevokeResumesOnlyMatchingCascades(t *testing.T) {
+	s, _ := fixture(t)
+	p := sourceProvenance()
+	otherSource := withSource(p, "api", "77777777-7777-4777-8777-777777777777")
+	otherNamespace := p
+	otherNamespace.Namespace = model.NamespaceKey{Name: "team-b", UID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}
+	otherNamespace.Source.Namespace = "team-b"
+	otherNamespace.Owners = nil
+	r1, etag1, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherSource), time.Time{}, admitAll)
+	require.NoError(t, err)
+	r2, etag2, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherNamespace), time.Time{}, admitAll)
+	require.NoError(t, err)
+	unrelated := []sourceWrite{
+		claimOn(t, s, r1, etag1, ownedWrite, ownedResource),
+		claimOn(t, s, r2, etag2, ownedWrite, ownedResource),
+		claimUnbound(t, s, ownedResource),
+	}
+	for _, w := range unrelated {
+		endDirectly(t, s, w.record.ID, model.RecordRevoked)
+	}
+
+	ended, err := s.RevokeObject(t.Context(), sourceCluster, p.Namespace, sourceUID)
+	require.NoError(t, err)
+	require.Empty(t, ended)
+	ended, err = s.RevokeNamespace(t.Context(), sourceCluster, p.Namespace, func(a model.Approval) bool { return a.Provenance.Source.UID != sourceUID })
+	require.NoError(t, err)
+	require.Empty(t, ended)
+	for _, w := range unrelated {
+		require.Equal(t, model.OperationRunning, stored(t, s, w.envelope).Operation.Status)
+	}
+
+	// A matching terminal record is resumed.
+	ended, err = s.RevokeObject(t.Context(), sourceCluster, p.Namespace, otherSource.Source.UID)
+	require.NoError(t, err)
+	require.Empty(t, ended)
+	require.Equal(t, model.OperationCancelled, stored(t, s, unrelated[0].envelope).Operation.Status)
+	require.Equal(t, model.OperationRunning, stored(t, s, unrelated[1].envelope).Operation.Status)
+}
+
 func TestFindActiveRecord(t *testing.T) {
 	s, now := fixture(t)
 	a := sourceApproval(sourceProvenance())
@@ -474,6 +598,8 @@ func TestSourceScansIncludeTiedPageBoundary(t *testing.T) {
 func TestListOwnedOutputsIncludesTiedPageBoundary(t *testing.T) {
 	db := &timestampPageDB{Client: inmemory.NewClient(), timestamps: map[string]int{}}
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	epoch, err := model.ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
 	s := NewStore(db, func() time.Time { return now })
 	r := createSource(t, s, sourceApproval(sourceProvenance()))
 	var keys []string
@@ -484,6 +610,7 @@ func TestListOwnedOutputsIncludesTiedPageBoundary(t *testing.T) {
 			Subject: r.Approval.Subject, Application: r.Approval.Application, Environment: r.Approval.Environment,
 			Evidence: model.CreationEvidence{RecordID: r.ID, OperationID: r.ID, AttemptID: r.ID,
 				Generation: 1, Component: worker, PreparationID: r.ID, CreatedAt: now},
+			FenceEpoch: epoch,
 		}
 		require.NoError(t, out.Validate())
 		key, err := model.OwnedOutputKey(id)

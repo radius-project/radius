@@ -93,7 +93,8 @@ func (s *Store) CreateSourceRecord(ctx context.Context, approval model.Approval,
 // second admission check, provided the narrowed policy is published before
 // this call. It returns the IDs of matched records it ended; a descendant the
 // cascade already ended may be absent. Every match is attempted and errors are
-// joined; the call is idempotent and safe to retry.
+// joined; the call is idempotent and safe to retry. A retry also completes the
+// interrupted cascade of a matched record that is already ended.
 func (s *Store) RevokeNamespace(ctx context.Context, clusterID string, namespace model.NamespaceKey, allowed func(model.Approval) bool) ([]string, error) {
 	if allowed == nil {
 		return nil, invalid("namespace revocation requires a policy predicate")
@@ -115,7 +116,8 @@ func (s *Store) RevokeNamespace(ctx context.Context, clusterID string, namespace
 
 // RevokeObject ends every active record bound to an object in a namespace:
 // records whose source, or any owner in whose verified chain, has uid. It is
-// for object cleanup; namespace policy changes use RevokeNamespace.
+// for object cleanup; namespace policy changes use RevokeNamespace. Like
+// RevokeNamespace, it is safe to retry after a partial cascade failure.
 func (s *Store) RevokeObject(ctx context.Context, clusterID string, namespace model.NamespaceKey, uid string) ([]string, error) {
 	if err := model.ValidateNamespace(clusterID, namespace); err != nil {
 		return nil, err
@@ -179,9 +181,10 @@ func (s *Store) FindActiveRecord(ctx context.Context, approval model.Approval) (
 	return best, bestETag, nil
 }
 
-// revokeMatching scans stored records once and revokes each active,
-// source-bound record that match accepts. A record that cannot be decoded is
-// reported as an error; the rest are still revoked.
+// revokeMatching scans stored records once and revokes each source-bound
+// record that match accepts, completing the interrupted cascade of a matching
+// record that is already ended. A record that cannot be decoded is reported as
+// an error; the rest are still processed.
 func (s *Store) revokeMatching(ctx context.Context, match func(*model.Record) bool) ([]string, error) {
 	var matched []string
 	var errs []error
@@ -191,7 +194,7 @@ func (s *Store) revokeMatching(ctx context.Context, match func(*model.Record) bo
 			errs = append(errs, fmt.Errorf("decode execution record %s: %w", obj.ID, err))
 			return nil
 		}
-		if r.Status == model.RecordActive && r.Approval.Provenance != nil && match(&r) {
+		if r.Approval.Provenance != nil && match(&r) {
 			matched = append(matched, r.ID)
 		}
 		return nil
@@ -212,8 +215,10 @@ func (s *Store) revokeMatching(ctx context.Context, match func(*model.Record) bo
 }
 
 // revoke ends an active record with EndRecord, retrying a concurrent write.
-// It reports whether this call ended the record; an ended or missing record
-// is left as it is.
+// It reports whether this call ended the record. An ended record keeps its
+// terminal status, but its cascade is retried with CascadeEnd so a retry after
+// a partial failure, including after a restart, cancels its open operations.
+// A missing record is left as it is.
 func (s *Store) revoke(ctx context.Context, id string) (bool, error) {
 	for range cancelAttempts {
 		r, etag, err := s.GetRecord(ctx, id)
@@ -224,7 +229,7 @@ func (s *Store) revoke(ctx context.Context, id string) (bool, error) {
 			return false, err
 		}
 		if r.Status != model.RecordActive {
-			return false, nil
+			return false, s.CascadeEnd(ctx, id)
 		}
 		newETag, err := s.EndRecord(ctx, id, etag, model.RecordRevoked)
 		switch {
@@ -234,7 +239,7 @@ func (s *Store) revoke(ctx context.Context, id string) (bool, error) {
 			// Ended, but the cascade failed; Cleanup or CascadeEnd completes it.
 			return true, err
 		case errors.Is(err, ErrNotActive):
-			return false, nil
+			return false, s.CascadeEnd(ctx, id)
 		case !errors.Is(err, &database.ErrConcurrency{}):
 			return false, err
 		}
