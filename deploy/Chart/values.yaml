@@ -25,9 +25,9 @@ global:
     # With authorization on, must not be a Secret that holds an authorization private key
     # (<receiver>-spiffe, radius-ca, radius-apiserver-ca, ucp-apiserver-tls).
     secretName: "root-ca-cert"
-    # Must not be a pod volume name the authorization settings add (spiffe, radius-ca, token-<receiver>).
+    # Must not be a pod volume name the authorization settings add (token-<receiver>; also spiffe and radius-ca with the radius TLS provider).
     volumeName: "root-ca-vol"
-    # Must not be an authorization mount path (/var/run/radius/spiffe, /var/run/radius/ca, /var/run/radius/tokens/<receiver>).
+    # Must not be an authorization mount path (/var/run/radius/tokens/<receiver>; also /var/run/radius/spiffe and /var/run/radius/ca with the radius TLS provider).
     mountPath: "/tmp/sslcerts"
     # SSL_CERT_DIR is used to override the default root CA location.
     # Dotnet runtime and Go use this environment variable to load the root CA.
@@ -106,8 +106,8 @@ global:
     secretName: "target-kubeconfig"
     secretKey: "kubeconfig"
     # With authorization on, neither this path nor mountPath/secretKey may be an authorization
-    # mount path in applications-rp or dynamic-rp: /var/run/radius/spiffe, /var/run/radius/ca, or
-    # /var/run/radius/tokens/ucp.
+    # mount path in applications-rp or dynamic-rp: /var/run/radius/tokens/ucp, and with the radius TLS
+    # provider also /var/run/radius/spiffe or /var/run/radius/ca.
     mountPath: "/etc/radius/target-kubeconfig"
 
   # Configure internal component authorization. Both settings are disabled by default.
@@ -144,6 +144,11 @@ global:
     # TLS and plain HTTP, and need the mounted server certificate files.
     # Also warn/audit Pod Security violations on environment and application namespaces.
     dryRun: false
+    # Authentication always uses per-receiver ServiceAccount tokens. radius encrypts
+    # internal calls with SPIFFE server TLS; external uses HTTP under operator encryption.
+    # UCP's aggregated API still uses its separate TLS certificate with either provider.
+    tls:
+      provider: radius
     # Pod Security Standards level for the labels: "baseline" or "restricted".
     podSecurityLevel: baseline
     admission:
@@ -187,7 +192,9 @@ global:
     # receiver's name as the audience. Receivers verify each caller's token offline; callers verify
     # the receiver's SPIFFE ID before sending a token. ucp, applications-rp, dynamic-rp, and
     # controller also project only key ca.crt of Secret "radius-ca" to /var/run/radius/ca (never
-    # tls.key) as their Radius CA bundle; bicep-de mounts neither credential.
+    # tls.key) as their Radius CA bundle. With de.internalAuth.enabled, bicep-de mounts its
+    # ucp-audience token and, for the radius TLS provider, its serving key pair and the CA bundle.
+    # With the engine gate off, bicep-de mounts none of these credentials.
     spiffe:
       # SPIFFE trust domain of the Radius server certificates: lowercase letters, digits, '.', '-'
       # and '_', at most 255 characters. Rendering fails for any other value when the mode is not off.
@@ -207,6 +214,16 @@ de:
   image: deployment-engine
   # Default tag uses Chart AppVersion.
   # tag: latest
+  # Requires an explicitly selected engine image supporting RADIUS_INTERNAL_AUTH_*.
+  # No compatible published default image is claimed. Requires a non-off global mode.
+  # Uses receiver tokens in both providers; radius also mounts server-only TLS
+  # and public trust. The legacy de.ucpMTLS.enabled=true setting fails migration.
+  internalAuth:
+    enabled: false
+    # Kubernetes API endpoint the engine reads signing keys from, verified against the
+    # in-cluster CA. Override when the API server certificate does not cover
+    # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
+    apiServer: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

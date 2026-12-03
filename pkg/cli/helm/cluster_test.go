@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
@@ -825,6 +826,11 @@ func Test_Helm_UpgradeRadius_ResetValues(t *testing.T) {
 	kubeContext := "test-context"
 	options := NewDefaultClusterOptions()
 	options.ResetValues = true
+	// The deployed chart ignored this provider override. A reset must neither
+	// validate it against the target chart nor reuse its enabled mode.
+	options.RadiusReleaseValues = map[string]any{"global": map[string]any{"rbac": map[string]any{
+		"enabled": true, "tls": map[string]any{"provider": "external"},
+	}}}
 
 	newRel := func(name, ver string) *releasev1.Release {
 		return &releasev1.Release{
@@ -1048,6 +1054,7 @@ func Test_Helm_RollbackRadiusToRevision_Success(t *testing.T) {
 		{Version: 3, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.45.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 		{Version: 4, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}}, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
 	}
+
 	mockHelmClient.EXPECT().
 		RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").
 		Return(history, nil).
@@ -1349,4 +1356,49 @@ func Test_Helm_CheckRadiusInstall_UsesAppVersion(t *testing.T) {
 // authorization off, and returns none, which deployedAuthzMode reads as a release with authorization off.
 func expectNoRadiusHistory(client *MockHelmClient) {
 	client.EXPECT().RunHelmHistory(gomock.AssignableToTypeOf(&helm.Configuration{}), "radius").Return(nil, nil).AnyTimes()
+}
+
+func TestRadiusActionModeValidatesEngineAPIServer(t *testing.T) {
+	selected := loadStageTestChart(t)
+	for _, tc := range []struct {
+		apiServer string
+		valid     bool
+	}{
+		{apiServer: "", valid: true},
+		{apiServer: "https://10.96.0.1:443", valid: true},
+		{apiServer: "https://[fd00::1]:6443", valid: true},
+		{apiServer: "https://kubernetes.default.svc", valid: true},
+		{apiServer: "http://10.96.0.1:443"},
+		{apiServer: "https://:443"},
+		{apiServer: "https://10.96.0.1:"},
+		{apiServer: "https://10.96.0.1:0"},
+		{apiServer: "https://10.96.0.1:70000"},
+	} {
+		t.Run(tc.apiServer, func(t *testing.T) {
+			values := map[string]any{
+				"global": map[string]any{"rbac": map[string]any{"enabled": true}},
+				"de":     map[string]any{"tag": "test-fixture", "internalAuth": map[string]any{"enabled": true, "apiServer": tc.apiServer}},
+			}
+			mode, err := radiusActionMode(selected, values, nil, ChartOptions{ReleaseName: radiusReleaseName, Namespace: RadiusSystemNamespace}, false)
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, authz.ModeEnforce, mode)
+				return
+			}
+			require.ErrorContains(t, err, "de.internalAuth.apiServer must be an https URL with only a host and optional port")
+		})
+	}
+}
+
+func TestRollbackRejectsUnsupportedEngineProviderBeforeTrustChanges(t *testing.T) {
+	client := NewMockHelmClient(gomock.NewController(t))
+	history := []*releasev1.Release{{
+		Version: 1, Chart: manifestTestChart(t, ""),
+		Config: map[string]any{"global": map[string]any{"rbac": map[string]any{
+			"enabled": true, "tls": map[string]any{"provider": "external"},
+		}}},
+	}}
+	client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil)
+	impl := &Impl{Helm: client}
+	require.ErrorContains(t, impl.RollbackRadiusToRevision(t.Context(), "test-context", 1), "selected Radius chart does not support global.rbac.tls")
 }
