@@ -41,6 +41,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/release"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
@@ -76,11 +77,18 @@ func TestInstallRadiusFreshBYORefusesBeforeDependencies(t *testing.T) {
 				} else {
 					options.Certificates = CertificateOptions{CertIssuer: "Issuer/external-ca", CABundle: bundlePath}
 				}
+				// Fresh BYO installs need the initial certificate bootstrap; a chart without it is refused.
+				selected := certificateTestChart(t)
+				delete(selected.Metadata.Annotations, "radius.io/initial-certificate-protocol")
 				client := NewMockHelmClient(gomock.NewController(t))
-				client.EXPECT().LoadChart("chart").Return(certificateTestChart(t), nil)
+				client.EXPECT().LoadChart("chart").Return(selected, nil)
 				kube := fake.NewClientset(caTLSSecret("operator-ca", cert, key))
 				impl := &Impl{
 					Helm: client,
+					newRotationStore: func(name, namespace string) (*rotationStore, error) {
+						require.Equal(t, "selected-context", name)
+						return emptyRotationTestStore(name, namespace)
+					},
 					newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
 						t.Fatal("fresh BYO refusal must precede cert-manager access")
 						return nil, nil, nil
@@ -91,7 +99,7 @@ func TestInstallRadiusFreshBYORefusesBeforeDependencies(t *testing.T) {
 					},
 				}
 				err := impl.InstallRadius(t.Context(), options, "selected-context")
-				require.ErrorContains(t, err, "lifecycle")
+				require.ErrorContains(t, err, "initial certificate protocol")
 				for _, action := range kube.Actions() {
 					require.Equal(t, "get", action.GetVerb(), "validation may read the signer but must not write")
 					require.Equal(t, "secrets", action.GetResource().Resource)
@@ -140,13 +148,17 @@ spec:
 	mock := NewMockHelmClient(gomock.NewController(t))
 	mock.EXPECT().LoadChart("chart").Return(c, nil)
 	opts.RadiusReleaseChart = c
-	expectRadiusBaseline(t, mock, opts)
-	impl := &Impl{Helm: mock, contourCluster: &fakeContourCluster{}}
-	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected-context"), "external TLS provider cannot project")
+	// A preflight from Off refuses before the render, as the upgrade does, so start from authorization on.
+	preflightOpts := opts
+	preflightOpts.RadiusReleaseValues = authzOnValues
+	expectRadiusBaseline(t, mock, preflightOpts)
+	impl := newStageCluster(t, nil, true).impl(mock)
+	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), preflightOpts, "selected-context"), "external TLS provider cannot project")
 	for _, action := range []string{"upgrade", "reinstall"} {
 		t.Run(action, func(t *testing.T) {
 			opts := opts
 			opts.Contour.Disabled, opts.RadiusInstalled = true, true
+			opts.RadiusReleaseValues = authzOnValues
 			opts.CertManager.ChartPath = "cert-manager"
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(c, nil)
@@ -197,15 +209,38 @@ func TestExternalProviderOperatorTargetClusterSecret(t *testing.T) {
 	opts.Radius.ChartPath = "chart"
 	opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external",
 		"global.targetCluster.enabled=true", "global.targetCluster.secretName=platform-spiffe"}
+	opts.RadiusReleaseValues = authzOnValues
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, client, opts)
 	// UpgradeRadius still requires cert-manager for an external provider, so preflight checks it read-only.
 	client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(nil, driver.ErrReleaseNotFound)
-	kube, ext := (fakeCertManagerCluster{crd: true, controller: certManagerController(CertManagerNamespace, CertManagerChartDefaultVersion, "")}).clients()
-	impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{},
-		newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil }}
+	impl := newStageCluster(t, nil, true).impl(client)
 	require.NoError(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"))
+}
+
+// The preflight applies the upgrade's transition policy: rad refuses a selfSigned Off to Enforce upgrade before any
+// write, so its preflight must refuse it too, without writing anything.
+func TestSelfSignedOffToEnforcePreflightMatchesUpgrade(t *testing.T) {
+	c := certificateTestChart(t)
+	opts := NewDefaultClusterOptions()
+	opts.Radius.ChartPath = "chart"
+	opts.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+	client := NewMockHelmClient(gomock.NewController(t))
+	client.EXPECT().LoadChart("chart").Return(c, nil)
+	expectRadiusBaseline(t, client, opts)
+	cluster := newStageCluster(t, nil, true)
+	impl := cluster.impl(client)
+	require.ErrorIs(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	require.Empty(t, cluster.clusterWrites())
+
+	opts.Contour.Disabled, opts.RadiusInstalled = true, true
+	upgradeClient := NewMockHelmClient(gomock.NewController(t))
+	upgradeClient.EXPECT().LoadChart("chart").Return(c, nil)
+	expectRadiusBaseline(t, upgradeClient, opts)
+	upgradeCluster := newStageCluster(t, nil, true)
+	require.ErrorIs(t, upgradeCluster.impl(upgradeClient).UpgradeRadius(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	require.Empty(t, upgradeCluster.clusterWrites())
 }
 
 func TestExternalProviderReservedReceiver(t *testing.T) {
@@ -231,10 +266,11 @@ func TestExternalProviderReservedReceiver(t *testing.T) {
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath = "chart"
 			opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external"}
+			opts.RadiusReleaseValues = authzOnValues
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(c, nil)
 			expectRadiusBaseline(t, client, opts)
-			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
+			impl := newStageCluster(t, nil, true).impl(client)
 			if tc.want != "" {
 				require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), tc.want)
 				return
@@ -385,9 +421,20 @@ func TestRollbackClassifiesReleaseNamespaceUCPCert(t *testing.T) {
 				err = impl.RollbackRadiusToRevision(t.Context(), "selected", 1)
 			}
 			require.ErrorContains(t, err, tc.want)
-			require.Empty(t, cluster.clusterWrites())
+			require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
 		})
 	}
+}
+
+func TestPublishedBYOBootstrapChecksSelectedIssuerBeforeApply(t *testing.T) {
+	b, _ := initialControllerFixture(t, "issuerRef", "radius")
+	manifest := byoHistory(t, issuerReleaseValues(b.target.Planes["aggregation"].CA))[0].Manifest
+	require.Contains(t, manifest, "name: external-ca")
+	err := b.runPublishedAction(t.Context(), &helm.Configuration{}, func(_ *helm.Configuration, strategy helm.DryRunStrategy) (release.Releaser, error) {
+		require.Equal(t, helm.DryRunServer, strategy, "a mismatched issuer must stop Helm before apply")
+		return &releasev1.Release{Manifest: manifest}, nil
+	})
+	require.ErrorContains(t, err, "does not reference the selected")
 }
 
 type onRenderCluster struct {
@@ -443,9 +490,11 @@ func TestRollbackCertificateObservations(t *testing.T) {
 					err = impl.RollbackRadius(t.Context(), "selected")
 				}
 				require.ErrorContains(t, err, want)
-				require.Empty(t, cluster.clusterWrites())
 				if change == "failed attempt" {
+					require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
 					require.Empty(t, keys.Actions())
+				} else {
+					require.Empty(t, cluster.clusterWrites())
 				}
 			})
 		}
@@ -530,7 +579,7 @@ func TestExternalIssuerDependencyParity(t *testing.T) {
 				require.NoError(t, kube.AppsV1().Deployments("security").Delete(t.Context(), "cert-manager-cainjector", metav1.DeleteOptions{}))
 				keys := kube.(*fake.Clientset)
 				keys.ClearActions()
-				impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
+				impl := &Impl{Helm: client, newRotationStore: emptyRotationTestStore, contourCluster: &fakeContourCluster{}, newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
 					newCertManagerDynamicClient: readyUCPAPIServiceClient}
 				run := impl.UpgradeRadius
 				if preflight {
@@ -580,7 +629,7 @@ func TestPreflightSteadyCASecretCertManagerReadiness(t *testing.T) {
 				require.NoError(t, err)
 			}
 			kube.(*fake.Clientset).ClearActions()
-			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{},
+			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}, newRotationStore: emptyRotationTestStore,
 				newCertificateClient:        func(string) (kubernetes.Interface, error) { return kube, nil },
 				newCertManagerClients:       func(string) (kubernetes.Interface, apiextclient.Interface, error) { return kube, ext, nil },
 				newCertManagerDynamicClient: readyUCPAPIServiceClient,
@@ -606,7 +655,7 @@ func TestPreflightRendersSelfSignedUpgrade(t *testing.T) {
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, client, opts)
-	impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
+	impl := &Impl{Helm: client, newRotationStore: emptyRotationTestStore, contourCluster: &fakeContourCluster{}}
 	require.ErrorContains(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected-context"), "invalid upgrade manifest")
 }
 
@@ -619,6 +668,8 @@ func TestPreflightSelfSignedCertManagerPending(t *testing.T) {
 			opts.Radius.ChartPath, opts.RadiusInstalled = "chart", true
 			if enabled {
 				opts.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+				// An Off to Enforce upgrade is refused before the cert-manager check, so start from an enforced release.
+				opts.RadiusReleaseValues = map[string]any{"global": map[string]any{"rbac": map[string]any{"enabled": true}}}
 			}
 			client := NewMockHelmClient(gomock.NewController(t))
 			client.EXPECT().LoadChart("chart").Return(certificateTestChart(t), nil)
@@ -627,7 +678,7 @@ func TestPreflightSelfSignedCertManagerPending(t *testing.T) {
 				Name: certManagerReleaseName, Namespace: CertManagerNamespace, Labels: radManagedByLabels(), Version: 2,
 				Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
 			}, nil).MaxTimes(1)
-			impl := &Impl{Helm: client, contourCluster: &fakeContourCluster{}}
+			impl := newStageCluster(t, nil, true).impl(client)
 			err := impl.CheckRadiusCertificates(t.Context(), opts, "selected")
 			if !enabled {
 				require.NoError(t, err)
@@ -697,7 +748,7 @@ func TestRollbackChecksCertManagerBeforeSigningSecret(t *testing.T) {
 }
 
 func TestCertificateActionRenderOrdering(t *testing.T) {
-	for _, action := range []string{"reinstall", "upgrade", "reset", "fresh"} {
+	for _, action := range []string{"reinstall", "upgrade", "reset"} {
 		for _, invalid := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/invalid-provider=%t", action, invalid), func(t *testing.T) {
 				c := certificateHelperChart(certificateTestChart(t))
@@ -705,8 +756,9 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 					`{{ if .Release.IsUpgrade }}{{ fail "rendered upgrade" }}{{ else }}{{ fail "rendered install" }}{{ end }}`)})
 				options := NewDefaultClusterOptions()
 				options.Contour.Disabled = true
-				options.RadiusInstalled = action != "fresh"
-				options.Radius.Reinstall = action == "reinstall" || action == "fresh"
+				options.RadiusInstalled = true
+				options.RadiusReleaseValues = authzOnValues
+				options.Radius.Reinstall = action == "reinstall"
 				options.ResetValues = action == "reset"
 				options.Radius.ChartPath = "chart"
 				provider := "external"
@@ -716,15 +768,11 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 				options.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=" + provider}
 				client := NewMockHelmClient(gomock.NewController(t))
 				client.EXPECT().LoadChart("chart").Return(c, nil)
-				if options.RadiusInstalled {
-					expectRadiusBaseline(t, client, options)
-				}
+				expectRadiusBaseline(t, client, options)
 				if !invalid {
 					client.EXPECT().RunHelmGet(gomock.Any(), options.CertManager.ReleaseName).Return(nil, driver.ErrReleaseNotFound)
 					if action == "reinstall" {
 						client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(&releasev1.Release{Chart: c, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil)
-					} else if action == "fresh" {
-						client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(nil, driver.ErrReleaseNotFound)
 					}
 				}
 				impl := newStageCluster(t, nil, true).impl(client)
@@ -750,8 +798,6 @@ func TestCertificateActionRenderOrdering(t *testing.T) {
 				switch {
 				case invalid:
 					require.ErrorContains(t, err, "provider")
-				case action == "fresh":
-					require.ErrorContains(t, err, "rendered install")
 				default:
 					require.ErrorContains(t, err, "rendered upgrade")
 				}
@@ -764,19 +810,47 @@ func TestSteadyBYORechecksSigningSecret(t *testing.T) {
 	ca, key, _ := testSigningCA(t, nil, nil, nil, nil)
 	opts := NewDefaultClusterOptions()
 	opts.RadiusReleaseValues = caReleaseValues("operator-ca", ca)
-	history := byoHistory(t, opts.RadiusReleaseValues)
-	chart := latestRevision(history).Chart
-	client := NewMockHelmClient(gomock.NewController(t))
-	client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return(history, nil).Times(2)
-	secret := caTLSSecret("operator-ca", ca, key)
-	kube := fake.NewClientset(secret)
-	impl := &Impl{Helm: client, newCertificateClient: func(k string) (kubernetes.Interface, error) { require.Equal(t, "selected", k); return kube, nil }}
-	_, plan, err := impl.prepareOrdinaryCertificates(t.Context(), opts, chart, nil, map[string]any{}, "selected", true)
-	require.NoError(t, err)
-	secret.Data[corev1.TLSPrivateKeyKey] = nil
-	_, err = kube.CoreV1().Secrets(opts.Radius.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
-	require.NoError(t, err)
-	require.ErrorContains(t, plan.recheck(), "signing Secret changed")
+	rendered := byoHistory(t, opts.RadiusReleaseValues)[0]
+	selected, manifest := rendered.Chart, rendered.Manifest
+	opts.Radius.ChartPath, opts.Contour.Disabled = "chart", true
+	for _, boundary := range []string{"before migration", "before staging"} {
+		for _, change := range []string{"signing Secret", "Radius revision"} {
+			t.Run(boundary+"/"+change, func(t *testing.T) {
+				rev := &releasev1.Release{Version: 1, Chart: selected, Config: opts.RadiusReleaseValues, Manifest: manifest, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
+				client := NewMockHelmClient(gomock.NewController(t))
+				client.EXPECT().LoadChart("chart").Return(selected, nil)
+				client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).Return([]*releasev1.Release{rev}, nil).MinTimes(1)
+				secret := caTLSSecret("operator-ca", ca, key)
+				kube := fake.NewClientset(secret)
+				mutate := func() {
+					if change == "Radius revision" {
+						rev.Version++
+						return
+					}
+					secret.Data[corev1.TLSPrivateKeyKey] = nil
+					_, err := kube.CoreV1().Secrets(opts.Radius.Namespace).Update(t.Context(), secret, metav1.UpdateOptions{})
+					require.NoError(t, err)
+				}
+				client.EXPECT().RunHelmGet(gomock.Any(), opts.CertManager.ReleaseName).DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+					if boundary == "before migration" {
+						mutate()
+					}
+					return nil, driver.ErrReleaseNotFound
+				})
+				if boundary == "before staging" {
+					expectControllerStrategyMigration(client, true).DoAndReturn(func(context.Context, *helm.Configuration, *chart.Chart, map[string]any, string, string, bool) error {
+						mutate()
+						return nil
+					})
+				}
+				cluster := newStageCluster(t, nil, true)
+				impl := cluster.impl(client)
+				impl.newCertificateClient = func(k string) (kubernetes.Interface, error) { require.Equal(t, "selected", k); return kube, nil }
+				require.ErrorContains(t, impl.UpgradeRadius(t.Context(), opts, "selected"), change+" changed")
+				requireOnlyCertificateGuardReads(t, cluster)
+			})
+		}
+	}
 }
 
 func TestMigrationFailureWithImportedCA(t *testing.T) {
@@ -807,10 +881,13 @@ func TestMigrationFailureWithImportedCA(t *testing.T) {
 	for _, action := range signing.Actions() {
 		require.Equal(t, "get", action.GetVerb())
 	}
-	require.Empty(t, cluster.kube.Actions())
-	// The steady BYO checks read the UCP APIService before migration; nothing writes it.
-	for _, action := range cluster.dynamic.Actions() {
-		require.Equal(t, "get", action.GetVerb())
+	requireOnlyCertificateGuardReads(t, cluster)
+}
+
+func requireOnlyCertificateGuardReads(t *testing.T, cluster *stageCluster) {
+	t.Helper()
+	for _, action := range append(cluster.kube.Actions(), cluster.dynamic.Actions()...) {
+		require.Contains(t, []string{"get", "list"}, action.GetVerb())
 	}
 }
 
@@ -824,7 +901,7 @@ func runInstalledChartSwitchCommands(t *testing.T, old, selected *chart.Chart, s
 				{Chart: selected, Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusFailed}},
 				{Chart: old, Config: stored, Version: 1, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
 			}, nil)
-			i := &Impl{Helm: client}
+			i := &Impl{Helm: client, newRotationStore: emptyRotationTestStore}
 			opts := NewDefaultClusterOptions()
 			opts.Radius.ChartPath, opts.RadiusInstalled, opts.RadiusReleaseValues = "chart", true, stored
 			run := i.UpgradeRadius
@@ -1081,6 +1158,11 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.want)
+			if tc.action == "rollback" {
+				// Rollback checks history under its operation Lease, which it releases on refusal.
+				require.Equal(t, []string{"create leases", "delete leases"}, cluster.clusterWrites())
+				return
+			}
 			require.Empty(t, cluster.clusterWrites())
 		})
 	}
