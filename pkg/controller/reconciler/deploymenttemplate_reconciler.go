@@ -448,6 +448,9 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 		}
 		switch strings.ToLower(string(*resp.Properties.ProvisioningState)) {
 		case "succeeded":
+			if resp.Properties.OutputResources == nil {
+				return r.operationReadFailed(ctx, owner, fmt.Errorf("successful deployment output inventory is unavailable; an omitted or null outputResources is not an authoritative empty inventory"))
+			}
 			return r.completePut(ctx, owner, resp)
 		case "failed", "canceled", "cancelled":
 			return r.failedPutInventoryPending(ctx, owner, fmt.Errorf("deployment did not succeed"))

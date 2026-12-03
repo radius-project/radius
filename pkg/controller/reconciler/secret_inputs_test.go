@@ -580,7 +580,7 @@ func TestSecretCoordinatorAdoptsPendingSubmission(t *testing.T) {
 			get: func(id string) (sdkclients.ClientCreateOrUpdateResponse, error) {
 				require.Equal(t, "/deployment", id)
 				return sdkclients.ClientCreateOrUpdateResponse{DeploymentExtended: armdeployments.DeploymentExtended{
-					Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &state},
+					Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &state, OutputResources: []*armdeployments.ResourceReference{}},
 				}}, nil
 			},
 		},
@@ -628,6 +628,65 @@ func TestSecretCoordinatorRetainsFailedInventory(t *testing.T) {
 	require.Equal(t, "previous-success", deployment.Status.AppliedInputRevision)
 }
 
+func TestSecretSuccessfulGetRequiresExplicitInventory(t *testing.T) {
+	for _, inventory := range []string{"omitted", "null"} {
+		for _, replacement := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/replacement=%t", inventory, replacement), func(t *testing.T) {
+				deployment := referenceDeployment(t)
+				oldID := "/planes/radius/local/resourceGroups/default/providers/Applications.Core/containers/old"
+				newID := "/planes/radius/local/resourceGroups/default/providers/Applications.Core/containers/new"
+				deployment.Status.Coordinator.Phase = coordinatorPutRunning
+				deployment.Status.Coordinator.ResourceID = "/deployment"
+				deployment.Status.Coordinator.SubmittedHash = "new-spec"
+				deployment.Status.Coordinator.Outputs = []radapp.DeploymentOutputStatus{{ID: oldID, State: outputCurrent}}
+				deployment.Status.OutputResources = []string{oldID}
+				deployment.Status.StatusHash = "previous-spec"
+				deployment.Status.AppliedInputRevision = "previous-inputs"
+				deployment.Status.AttemptedInputRevision = "new-inputs"
+				deployment.Status.Operation = &radapp.ResourceOperation{OperationKind: radapp.OperationKindPut, DeploymentID: "/deployment"}
+				c := secretTestClient(t, deployment)
+				raw := `{"properties":{"provisioningState":"Succeeded"}}`
+				if inventory == "null" {
+					raw = `{"properties":{"provisioningState":"Succeeded","outputResources":null}}`
+				}
+				var response sdkclients.ClientCreateOrUpdateResponse
+				require.NoError(t, json.Unmarshal([]byte(raw), &response))
+				r := &DeploymentTemplateReconciler{
+					Client: c, EventRecorder: record.NewFakeRecorder(10),
+					ResourceDeploymentsClient: &inputDeploymentClient{
+						get: func(string) (sdkclients.ClientCreateOrUpdateResponse, error) { return response, nil },
+					},
+				}
+				for range 2 {
+					coordinatorStep(t, r, deployment)
+					require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
+					require.NotNil(t, deployment.Status.Operation)
+					require.Equal(t, "previous-spec", deployment.Status.StatusHash)
+					require.Equal(t, "previous-inputs", deployment.Status.AppliedInputRevision)
+					require.Equal(t, []string{oldID}, deployment.Status.OutputResources)
+					require.Equal(t, []radapp.DeploymentOutputStatus{{ID: oldID, State: outputCurrent}}, deployment.Status.Coordinator.Outputs)
+				}
+				response.Properties.OutputResources = []*armdeployments.ResourceReference{}
+				if replacement {
+					response.Properties.OutputResources = append(response.Properties.OutputResources, &armdeployments.ResourceReference{ID: &newID})
+				}
+				coordinatorStep(t, r, deployment)
+				require.Equal(t, coordinatorIdle, deployment.Status.Coordinator.Phase)
+				require.Nil(t, deployment.Status.Operation)
+				require.Equal(t, "new-inputs", deployment.Status.AppliedInputRevision)
+				require.Equal(t, "new-spec", deployment.Status.StatusHash)
+				require.Equal(t, outputPendingDelete, deployment.Status.Coordinator.Outputs[0].State)
+				if replacement {
+					require.Equal(t, []string{newID}, deployment.Status.OutputResources)
+					require.Equal(t, radapp.DeploymentOutputStatus{ID: newID, State: outputCurrent}, deployment.Status.Coordinator.Outputs[1])
+				} else {
+					require.Empty(t, deployment.Status.OutputResources)
+				}
+			})
+		}
+	}
+}
+
 func TestSecretRotationDuringOperationAndDeletion(t *testing.T) {
 	deployment := referenceDeployment(t)
 	deployment.Status.Operation = &radapp.ResourceOperation{OperationKind: radapp.OperationKindPut, DeploymentID: "/deployment"}
@@ -643,7 +702,7 @@ func TestSecretRotationDuringOperationAndDeletion(t *testing.T) {
 		ResourceDeploymentsClient: &inputDeploymentClient{
 			get: func(string) (sdkclients.ClientCreateOrUpdateResponse, error) {
 				return sdkclients.ClientCreateOrUpdateResponse{DeploymentExtended: armdeployments.DeploymentExtended{
-					Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &state},
+					Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &state, OutputResources: []*armdeployments.ResourceReference{}},
 				}}, nil
 			},
 		},
