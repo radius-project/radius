@@ -285,7 +285,8 @@ jobs:
             --images "${IMAGES}" \
             --targets .github/release-parity/targets.json \
             --subjects-dir "${RUNNER_TEMP}/subjects" \
-            --output "${RUNNER_TEMP}/subjects.txt"
+            --output "${RUNNER_TEMP}/subjects.txt" \
+            --summary-output "${RUNNER_TEMP}/published.md"
           if [[ -s "${RUNNER_TEMP}/subjects.txt" ]]; then
             echo "found=true" >> "${GITHUB_OUTPUT}"
           else
@@ -298,3 +299,9 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/subjects.txt
+
+      # Runs only after signing succeeded, so a failed signing never shows
+      # install instructions for tags that may be unsigned.
+      - name: Write install instructions
+        if: steps.subjects.outputs.found == 'true'
+        run: cat "${RUNNER_TEMP}/published.md" >> "${GITHUB_STEP_SUMMARY}"

@@ -41,6 +41,7 @@
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
 #       --targets <file> --subjects-dir <dir> --output <file>
+#       --summary-output <file>
 #
 # Requires jq. images also requires gh; patch requires oras, trivy and copa;
 # push requires oras; subjects requires docker buildx, oras, and gh. Go
@@ -69,6 +70,7 @@ GO_PATCHING="false"
 SUBJECTS_OUTPUT=""
 LAYOUT=""
 SUBJECTS_DIR=""
+SUMMARY_OUTPUT=""
 OUTPUT=""
 DIGESTS_OUTPUT=""
 SOURCE_DIGEST=""
@@ -94,7 +96,8 @@ parse_args() {
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
                 --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
-                --digests-output | --source-digest | --source-commit | --jobs | --artifacts)
+                --digests-output | --source-digest | --source-commit | --jobs | --artifacts | \
+                --summary-output)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
                     --images) IMAGES="$2" ;;
@@ -113,6 +116,7 @@ parse_args() {
                     --source-commit) SOURCE_COMMIT="$2" ;;
                     --jobs) JOBS_FILE="$2" ;;
                     --artifacts) ARTIFACTS_FILE="$2" ;;
+                    --summary-output) SUMMARY_OUTPUT="$2" ;;
                 esac
                 shift 2
                 ;;
@@ -864,7 +868,9 @@ clear_tags_command() {
 }
 
 # Writes the published images, their tags, and the commands that install them
-# and later clear them to the job summary. rad install picks a chart from the
+# and later clear them to the summary file. The workflow adds that file to the
+# job summary only after signing succeeds, so a failed signing never shows an
+# install command for tags that may be unsigned. rad install picks a chart from the
 # CLI's channel, which can be a later patch release, so the install command
 # uses this release's exact chart, which --chart only takes as a local file.
 summarize_published() {
@@ -882,7 +888,8 @@ summarize_published() {
     local unsigned_file
     local -a unmapped=()
 
-    [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+    : > "${SUMMARY_OUTPUT}"
+    [[ ${#published[@]} -gt 0 ]] || return 0
     chart="$(jq -er '.helm.ociReference' "${TARGETS_FILE}")" ||
         fail "targets file has no helm.ociReference"
     command+=" --chart radius-${VERSION}.tgz"
@@ -948,7 +955,7 @@ summarize_published() {
             echo
             echo "No chart key is known for ${unmapped[*]}; set its tag by hand."
         fi
-    } >> "${GITHUB_STEP_SUMMARY}"
+    } > "${SUMMARY_OUTPUT}"
     rm -f "${unsigned_file}"
 }
 
@@ -972,6 +979,7 @@ write_subjects() {
 
     [[ -d "${SUBJECTS_DIR}" ]] || fail "--subjects-dir is required"
     [[ -n "${OUTPUT}" ]] || fail "--output is required"
+    [[ -n "${SUMMARY_OUTPUT}" ]] || fail "--summary-output is required"
     selected="$(list_images | jq -r '.[]')"
     shopt -s nullglob dotglob
     for file in "${SUBJECTS_DIR}"/*; do

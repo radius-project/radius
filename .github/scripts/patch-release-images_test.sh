@@ -56,6 +56,8 @@ setup() {
     export CALLS="${TEST_ROOT}/calls.log"
     export PUSHED_DIGEST_FILE="${TEST_ROOT}/pushed-digest"
     export GITHUB_STEP_SUMMARY="${TEST_ROOT}/summary.md"
+    # What subjects mode writes for the job summary after signing succeeds.
+    export PUBLISHED_SUMMARY="${TEST_ROOT}/published.md"
     export REGISTRY_DIR="${TEST_ROOT}/registry"
     mkdir -p "${REGISTRY_DIR}"
     # The release's image locks, as the release workflow publishes them.
@@ -317,7 +319,7 @@ run_push() {
 run_subjects() {
     bash "${SCRIPT}" subjects --version "${TEST_VERSION:-0.62.0}" --images "${1:-bicep,dynamic-rp}" \
         --targets "${TEST_ROOT}/targets.json" --subjects-dir "${TEST_ROOT}/in" \
-        --output "${TEST_ROOT}/subjects.txt"
+        --output "${TEST_ROOT}/subjects.txt" --summary-output "${PUBLISHED_SUMMARY}"
 }
 
 # Records what <image>:<tag> resolves to in the fake registry.
@@ -597,6 +599,27 @@ test_workflow_stops_publishing_on_cancel() {
         fail_test "no job or step may use always()"
 }
 
+# The install instructions reach the job summary only in a step after
+# actions/attest, which runs only if signing succeeded.
+test_workflow_shows_install_commands_only_after_signing() {
+    local workflow
+    local steps
+    local condition
+    workflow="$(cd "${SCRIPT_DIR}/../workflows" && pwd)/patch-release-images.yaml"
+    steps="$(yq '.jobs."attest-patched-images".steps[].name' "${workflow}")"
+    [[ "$(tail -2 <<< "${steps}")" == "Attest patched image provenance
+Write install instructions" ]] || fail_test "install instructions must come right after signing: ${steps}"
+    condition="$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Write install instructions") | .if' "${workflow}")"
+    [[ "${condition}" == "steps.subjects.outputs.found == 'true'" ]] ||
+        fail_test "install instructions must run only when signing ran and succeeded: ${condition}"
+    # shellcheck disable=SC2016
+    [[ "$(yq '.jobs."attest-patched-images".steps[] | select(.name == "Write install instructions") | .run' "${workflow}")" == 'cat "${RUNNER_TEMP}/published.md" >> "${GITHUB_STEP_SUMMARY}"' ]] ||
+        fail_test "the install instructions step must append the summary file"
+    yq '.jobs."attest-patched-images".steps[] | select(.name == "Prepare attestation subjects") | .run' "${workflow}" |
+        grep -qF -- '--summary-output "${RUNNER_TEMP}/published.md"' ||
+        fail_test "subjects mode must write the summary file the later step reads"
+}
+
 # Runs for one version are serialized, so two dispatches can't both pick the
 # same free round and push over each other. A queued run waits for the
 # running one instead of cancelling it.
@@ -755,12 +778,12 @@ test_release_candidates_are_patched_end_to_end() {
     digest="$(cat "${REGISTRY_DIR}/ghcr.io_radius-project_dynamic-rp:0.62.0-rc.1-patched.2")"
     mkdir -p "${TEST_ROOT}/in"
     cp "${TEST_ROOT}/subjects.txt" "${TEST_ROOT}/in/dynamic-rp.txt"
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     run_subjects dynamic-rp > /dev/null || fail_test "subjects must accept an RC round tag"
-    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0-rc.1" "${GITHUB_STEP_SUMMARY}" ||
+    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0-rc.1" "${PUBLISHED_SUMMARY}" ||
         fail_test "an RC install must pull the RC's exact chart"
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0-rc.1.tgz --set dynamicrp.tag=0.62.0-rc.1-patched.2" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "an RC install must use the RC's chart file"
+        "${PUBLISHED_SUMMARY}" || fail_test "an RC install must use the RC's chart file"
     [[ "$(cat "${TEST_ROOT}/subjects.txt")" == "${digest#sha256:}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected RC subjects: $(cat "${TEST_ROOT}/subjects.txt")"
 
@@ -1048,22 +1071,27 @@ test_subjects_keeps_only_verified_pushed_images() {
 ${digest}  ghcr.io/radius-project/dynamic-rp" ]] ||
         fail_test "unexpected subjects: $(cat "${TEST_ROOT}/subjects.txt")"
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set bicep.tag=0.62.0-patched.1 --set dynamicrp.tag=0.62.0-patched.2" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must give the install command for the published images"
-    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0" "${GITHUB_STEP_SUMMARY}" ||
+        "${PUBLISHED_SUMMARY}" || fail_test "the summary must give the install command for the published images"
+    grep -qxF "helm pull oci://ghcr.io/radius-project/helm-chart/radius --version 0.62.0" "${PUBLISHED_SUMMARY}" ||
         fail_test "the summary must pull this release's exact chart"
     grep -q "If you mirror Radius images, copy these tags into your registry first. If a stored <key>.image value includes a tag" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "the summary must warn about mirrors and embedded tags"
+        "${PUBLISHED_SUMMARY}" || fail_test "the summary must warn about mirrors and embedded tags"
     check_clear_command
-    grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${GITHUB_STEP_SUMMARY}" ||
+    grep -qxF "| dynamic-rp | 0.62.0-patched.2 |" "${PUBLISHED_SUMMARY}" ||
         fail_test "the summary must list each published image and tag"
+    [[ ! -s "${GITHUB_STEP_SUMMARY}" ]] ||
+        fail_test "subjects mode must not write the job summary before signing: $(cat "${GITHUB_STEP_SUMMARY}")"
+    run_subjects > /dev/null
+    [[ "$(grep -c "^rad install kubernetes" "${PUBLISHED_SUMMARY}")" == "1" ]] ||
+        fail_test "a rerun must replace the summary file, not append to it"
 
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
 
     rm -rf "${TEST_ROOT}/in"
     mkdir -p "${TEST_ROOT}/in"
     run_subjects > /dev/null
     [[ ! -s "${TEST_ROOT}/subjects.txt" ]] || fail_test "no pushed image must mean no subjects"
-    if grep -q "rad install" "${GITHUB_STEP_SUMMARY}"; then
+    if grep -q "rad install" "${PUBLISHED_SUMMARY}"; then
         fail_test "no pushed image must mean no install command"
     fi
 }
@@ -1076,7 +1104,7 @@ run_clear_command() {
     local shell="$1"
     local values="$2"
     local commands
-    commands="$(sed -n '/^flags=/,/rad upgrade kubernetes; fi$/p' "${GITHUB_STEP_SUMMARY}")"
+    commands="$(sed -n '/^flags=/,/rad upgrade kubernetes; fi$/p' "${PUBLISHED_SUMMARY}")"
     mkdir -p "${TEST_ROOT}/operator"
     printf '%s' "${values}" > "${TEST_ROOT}/operator/values.json"
     cat > "${TEST_ROOT}/operator/helm" << 'EOF'
@@ -1136,20 +1164,20 @@ test_install_command_sets_the_readiness_hook_tag() {
     write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "without a patched pre-upgrade, the hook must use the release tag"
+        "${PUBLISHED_SUMMARY}" || fail_test "without a patched pre-upgrade, the hook must use the release tag"
 
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
     write_subject pre-upgrade "${digest}  ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1"
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set preupgrade.tag=0.62.0-patched.1 --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "the hook must use the patched pre-upgrade tag"
+        "${PUBLISHED_SUMMARY}" || fail_test "the hook must use the patched pre-upgrade tag"
 
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     rm "${TEST_ROOT}/in/ucpd.txt"
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
+        "${PUBLISHED_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
 
     # A later run that publishes only ucpd keeps the newest signed patched
     # pre-upgrade, skipping a newer round that was pushed but never signed.
@@ -1163,52 +1191,52 @@ test_install_command_sets_the_readiness_hook_tag() {
     export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3 ghcr.io/radius-project/pre-upgrade:0.63.0-patched.9"
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a ucpd-only run must keep the newest signed patched pre-upgrade"
-    grep -qF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${GITHUB_STEP_SUMMARY}" ||
+        "${PUBLISHED_SUMMARY}" || fail_test "a ucpd-only run must keep the newest signed patched pre-upgrade"
+    grep -qF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${PUBLISHED_SUMMARY}" ||
         fail_test "an unsigned newer round must be named in the summary"
     if grep -q "attestation verify oci://ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 " "${CALLS}"; then
         fail_test "rounds older than the newest signed one need no check"
     fi
 
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     export SIGNED_REFS=""
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "with no signed round, the hook must use the release tag"
+        "${PUBLISHED_SUMMARY}" || fail_test "with no signed round, the hook must use the release tag"
     export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3"
 
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     ORAS_TAGS_ERROR=true run_subjects "ucpd,pre-upgrade" > /dev/null ||
         fail_test "a tag listing error must not block signing"
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a tag listing error must fall back to the release tag"
-    grep -q "Could not list the pre-upgrade tags" "${GITHUB_STEP_SUMMARY}" ||
+        "${PUBLISHED_SUMMARY}" || fail_test "a tag listing error must fall back to the release tag"
+    grep -q "Could not list the pre-upgrade tags" "${PUBLISHED_SUMMARY}" ||
         fail_test "a tag listing error must be explained in the summary"
 
     # A signed round whose check fails with a transient error is retried, and
     # a lasting error stops the search instead of picking an older round.
     local signed_ref="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3"
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     : > "${CALLS}"
     GH_VERIFY_ERROR="${signed_ref}|2|HTTP 503: Service Unavailable" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1 ||
         fail_test "a transient verify error must not block signing"
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a signed round must be found after a transient error"
+        "${PUBLISHED_SUMMARY}" || fail_test "a signed round must be found after a transient error"
     [[ "$(grep -c "attestation verify oci://${signed_ref} " "${CALLS}")" == "3" ]] ||
         fail_test "a transient verify error must be retried"
-    grep -qxF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${GITHUB_STEP_SUMMARY}" ||
+    grep -qxF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${PUBLISHED_SUMMARY}" ||
         fail_test "a round that couldn't be checked must not be called unsigned"
 
     local error
     for error in "HTTP 503: Service Unavailable" "HTTP 429: Too Many Requests" "context deadline exceeded"; do
-        : > "${GITHUB_STEP_SUMMARY}"
+        : > "${PUBLISHED_SUMMARY}"
         : > "${CALLS}"
         export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 ${signed_ref}"
         GH_VERIFY_ERROR="${signed_ref}|always|${error}" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1 ||
             fail_test "a lasting verify error must not block signing"
         grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
-            "${GITHUB_STEP_SUMMARY}" || fail_test "a lasting '${error}' must not pick an older round"
-        grep -q "Could not list the pre-upgrade tags or check their signatures" "${GITHUB_STEP_SUMMARY}" ||
+            "${PUBLISHED_SUMMARY}" || fail_test "a lasting '${error}' must not pick an older round"
+        grep -q "Could not list the pre-upgrade tags or check their signatures" "${PUBLISHED_SUMMARY}" ||
             fail_test "a lasting '${error}' must be explained in the summary"
         if grep -q "attestation verify oci://ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 " "${CALLS}"; then
             fail_test "after a lasting '${error}', older rounds must not be checked"
@@ -1217,11 +1245,11 @@ test_install_command_sets_the_readiness_hook_tag() {
     done
 
     # A policy failure means the round isn't this workflow's from main.
-    : > "${GITHUB_STEP_SUMMARY}"
+    : > "${PUBLISHED_SUMMARY}"
     GH_VERIFY_ERROR="${signed_ref}|always|Error: verifying with issuer \"sigstore.dev\"" run_subjects "ucpd,pre-upgrade" > /dev/null 2>&1
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a round that fails the policy must be skipped"
-    grep -qF "0.62.0-patched.3" <<< "$(grep "Skipped pre-upgrade tags" "${GITHUB_STEP_SUMMARY}")" ||
+        "${PUBLISHED_SUMMARY}" || fail_test "a round that fails the policy must be skipped"
+    grep -qF "0.62.0-patched.3" <<< "$(grep "Skipped pre-upgrade tags" "${PUBLISHED_SUMMARY}")" ||
         fail_test "a round that fails the policy must be named as unsigned"
 }
 
