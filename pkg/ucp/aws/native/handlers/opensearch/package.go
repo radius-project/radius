@@ -795,7 +795,9 @@ func (h *Package) Delete(ctx context.Context, region string, identifier string) 
 		return packageBusy(fmt.Sprintf("AWS is still importing the OpenSearch Service package %q (%s), so it wasn't deleted. Try again once it is AVAILABLE", identifier, p.PackageStatus), nil)
 	}
 	_, err = h.api.DeletePackage(ctx, &opensearch.DeletePackageInput{PackageID: aws.String(identifier)}, inRegion(region))
-	if awsapi.HasCode(err, "ConflictException") {
+	// After an SDK retry, the first attempt may have started the delete, so the conflict doesn't show AWS changed
+	// nothing, and awsapi.Rejected reports the outcome as unknown.
+	if awsapi.HasCode(err, "ConflictException") && !awsapi.Retried(err) {
 		return packageBusy(fmt.Sprintf("AWS can't delete the OpenSearch Service package %q while a domain uses it, so it wasn't deleted. "+
 			"Delete its package associations first, and give each AWS::OpenSearchService::PackageAssociation dependsOn on the package", identifier), err)
 	}

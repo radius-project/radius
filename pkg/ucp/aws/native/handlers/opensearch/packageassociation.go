@@ -334,7 +334,9 @@ func (h *PackageAssociation) Delete(ctx context.Context, region string, identifi
 		return associationBusy(fmt.Sprintf("the package %s of the domain %q (%s)", id.packageID, id.domain, d.DomainPackageStatus), nil)
 	}
 	_, err = h.api.DissociatePackage(ctx, &opensearch.DissociatePackageInput{DomainName: aws.String(id.domain), PackageID: aws.String(id.packageID)}, inRegion(region))
-	if awsapi.HasCode(err, "ConflictException") {
+	// After an SDK retry, the first attempt may have started the delete, so the conflict doesn't show AWS changed
+	// nothing, and awsapi.Rejected reports the outcome as unknown.
+	if awsapi.HasCode(err, "ConflictException") && !awsapi.Retried(err) {
 		return associationBusy(fmt.Sprintf("the domain %q or another of its packages, or an index uses the package", id.domain), err)
 	}
 	return awsapi.Rejected(packageNotFound(err))

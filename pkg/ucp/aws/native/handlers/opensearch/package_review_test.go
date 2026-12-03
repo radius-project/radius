@@ -25,10 +25,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch/types"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -460,4 +464,48 @@ func Test_Package_LengthsCountCharacters(t *testing.T) {
 			require.NoError(t, settlePackages(t.Context(), api))
 		}
 	}
+}
+
+// sdkRetryingPackageAPI returns the real SDK client, with the SDK's standard retries and no backoff, and attempts
+// recorded as handlers.All records them, answering with answers.
+func sdkRetryingPackageAPI(answers ...pkgAnswer) (*opensearch.Client, *pkgHTTP) {
+	c := &pkgHTTP{answers: answers}
+	return opensearch.New(opensearch.Options{
+		Region: pkgRegion, Credentials: aws.AnonymousCredentials{}, HTTPClient: c,
+		APIOptions: []func(*middleware.Stack) error{awsapi.RecordAttempts},
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			o.RateLimiter = ratelimit.None
+		}),
+	}), c
+}
+
+// Test_Package_ConflictAfterRetry checks that a ConflictException the SDK got only after an earlier attempt that may
+// have reached AWS is an unknown outcome, not a busy package or domain that applied nothing: the first attempt of the
+// delete or dissociation may have started it.
+func Test_Package_ConflictAfterRetry(t *testing.T) {
+	failed := pkgAnswer{status: http.StatusInternalServerError, errorType: "InternalException", body: `{"message":"internal error"}`}
+	conflict := pkgAnswer{status: http.StatusConflict, errorType: "ConflictException", body: `{"message":"the package is being deleted"}`}
+	requireUnknown := func(t *testing.T, err error, c *pkgHTTP) {
+		t.Helper()
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.False(t, failure.Conflict, "%v", err)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "%v", err)
+		require.Equal(t, 3, c.calls, "the read, the first attempt, and the retry")
+	}
+
+	described := pkgAnswer{status: http.StatusOK, body: `{"PackageDetailsList":[{"PackageID":"F123456789","PackageStatus":"AVAILABLE"}]}`}
+	client, c := sdkRetryingPackageAPI(described, failed, conflict)
+	requireUnknown(t, pkgWithoutWait(NewPackage(client, nil)).Delete(t.Context(), pkgRegion, "F123456789"), c)
+
+	listed := pkgAnswer{status: http.StatusOK, body: `{"DomainPackageDetailsList":[{"DomainName":"logs","PackageID":"F123456789","DomainPackageStatus":"ACTIVE"}]}`}
+	client, c = sdkRetryingPackageAPI(listed, failed, conflict)
+	requireUnknown(t, pkgWithoutWait(NewPackageAssociation(client)).Delete(t.Context(), pkgRegion, "logs|F123456789"), c)
+
+	// A conflict AWS answered at once is still busy.
+	client, _ = sdkRetryingPackageAPI(described, conflict)
+	requirePkgConflict(t, pkgWithoutWait(NewPackage(client, nil)).Delete(t.Context(), pkgRegion, "F123456789"), "dependsOn")
+	client, _ = sdkRetryingPackageAPI(listed, conflict)
+	requirePkgConflict(t, pkgWithoutWait(NewPackageAssociation(client)).Delete(t.Context(), pkgRegion, "logs|F123456789"), "dependsOn")
 }
