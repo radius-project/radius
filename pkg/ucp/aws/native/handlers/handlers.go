@@ -43,6 +43,7 @@ import (
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
+	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
@@ -80,6 +81,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
@@ -103,6 +105,7 @@ func All(cfg aws.Config) []native.Handler {
 	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
+	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
 		docdb.NewInstance(docdbAPI),
@@ -134,6 +137,8 @@ func All(cfg aws.Config) []native.Handler {
 		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
 		glue.NewPartitionIndex(gluesdk.NewFromConfig(cfg)),
 		rds.NewActivityStream(rdsAPI),
+		quicksight.NewFolderMembership(quicksightAPI),
+		quicksight.NewTemplateAlias(quicksightAPI),
 		rds.NewDBInstanceState(rdsAPI),
 		rds.NewTenantDatabase(rdsAPI),
 		s3.NewBucketRequestPayment(s3API),

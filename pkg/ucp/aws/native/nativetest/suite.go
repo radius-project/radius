@@ -2729,6 +2729,17 @@ func (r *recorder) Read(ctx context.Context, region string, identifier string) (
 	return r.Handler.Read(ctx, region, identifier)
 }
 
+// ReadRecorded passes UCP's recorded values to a handler that can't read some properties (native.RecordReader), and
+// reads as Read does for any other handler, as UCP does when a handler doesn't implement it.
+func (r *recorder) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
+	r.note("Read")
+	if reader, ok := r.Handler.(native.RecordReader); ok {
+		return reader.ReadRecorded(ctx, region, identifier, recorded)
+	}
+	properties, err := r.Handler.Read(ctx, region, identifier)
+	return properties, nil, err
+}
+
 // failCreatesPartway makes every later Create return the resource's identifier with err.
 func (r *recorder) failCreatesPartway(err error) {
 	r.mu.Lock()
