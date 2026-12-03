@@ -83,12 +83,22 @@ With Helm 4 server-side apply, cainjector co-owns the APIService's `spec.caBundl
 helm upgrade radius oci://ghcr.io/radius-project/helm-chart/radius --version <version> -n radius-system -f radius-values.yaml --force-conflicts
 ```
 
-A failed revision can leave objects that it created, such as the release's Certificates and Issuers. A later successful upgrade with the same chart adopts them. If you abandon the upgrade instead, find the failed revision and the last `deployed` revision with `helm history radius -n radius-system`, and save their manifests:
+A failed revision can leave objects that it created, such as the release's Certificates and Issuers. A later successful upgrade with the same chart adopts them. If you abandon the upgrade instead, find the failed revision and the last `deployed` revision with `helm history radius -n radius-system`, and save the kind, namespace and name of each object they declare. The manifests hold rendered Secret data, such as the private key of `ucp-cert`, so these commands keep only those fields, using [`yq`](https://github.com/mikefarah/yq), and never write the manifests to disk. Set `failed` and `deployed` to the two revision numbers, for example `failed=7 deployed=6`, then run:
 
 ```bash
-helm get manifest radius -n radius-system --revision <failed> > failed.yaml
-helm get manifest radius -n radius-system --revision <deployed> > deployed.yaml
+for revision in "failed:$failed" "deployed:$deployed"; do
+  if ! (set -o pipefail
+    helm get manifest radius -n radius-system --revision "${revision#*:}" |
+      yq -N 'select(.kind != null) | .kind + " " + (.metadata.namespace // "radius-system") + " " + .metadata.name' |
+      LC_ALL=C sort > "${revision%%:*}.txt"); then
+    echo "Could not list revision ${revision#*:}, so do not compare the revisions" >&2
+    rm -f failed.txt deployed.txt
+    break
+  fi
+done
 ```
+
+If either revision fails to list, an empty or partial `deployed.txt` would make every object the release still uses look like a candidate, so the loop removes both files.
 
 The failed revision may already have moved UCP to its new certificate and the APIService to `radius-apiserver-ca`, so restore the last `deployed` revision's workloads and APIService trust before you delete anything. Roll back to it, unless it is the first of these upgrades, which the next paragraph explains not to roll back to; in that case run the final `helm upgrade` above again instead. Then confirm that UCP rolled out and the APIService is `Available`:
 
@@ -98,7 +108,14 @@ kubectl rollout status deployment/ucp -n radius-system --timeout=5m &&
   kubectl wait --for=condition=Available apiservice/v1alpha3.api.ucp.dev --timeout=5m
 ```
 
-Delete nothing until both checks succeed. The rollback removes objects of the failed revision that the `deployed` revision does not declare, unless they have `helm.sh/resource-policy: keep`. Any that remain are candidates: the objects in `failed.yaml` that `deployed.yaml` does not list, by kind, namespace and name. Before you delete a candidate, check with `kubectl get <kind> <name> -n radius-system -o yaml` that its `meta.helm.sh/release-name` annotation is `radius`, its `meta.helm.sh/release-namespace` annotation is `radius-system`, and it has no `helm.sh/resource-policy: keep` annotation. Leave any object that fails these checks, because it belongs to another release or to you.
+Delete nothing until both checks succeed. The rollback removes objects of the failed revision that the `deployed` revision does not declare, unless they have `helm.sh/resource-policy: keep`. Any that remain are candidates: the objects in `failed.txt` that `deployed.txt` does not list, which `LC_ALL=C comm -23 failed.txt deployed.txt` prints as kind, namespace and name. Before you delete a candidate, print only its release annotations, never its data, using the candidate's namespace:
+
+```bash
+kubectl get <kind> <name> -n <namespace> \
+  -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}{"\n"}{.metadata.annotations.meta\.helm\.sh/release-namespace}{"\n"}{.metadata.annotations.helm\.sh/resource-policy}{"\n"}'
+```
+
+Delete the candidate only if the first line is `radius`, the second is `radius-system`, and the third is not `keep`. Leave any object that fails these checks, because it belongs to another release or to you.
 
 cainjector adds certificates to the `caBundle` but removes only expired ones, so skipping the second upgrade leaves `ucp-ca` trusted and stops the bundle from following renewals. With plain Helm, the API server cannot reach UCP from when UCP serves its new certificate until you append `radius-apiserver-ca`. `rad` does these steps itself and avoids that gap by issuing `radius-apiserver-ca` and trusting it before the Helm upgrade.
 
@@ -124,6 +141,20 @@ kubectl --context "$CONTEXT" -n "$NAMESPACE" patch deployment controller \
 The ownership output must match your release name and namespace. This atomic patch does not change the pod template or restart the controller by itself. Then run the normal upgrade against the same cluster and namespace; `Recreate` stops the old controller before starting its replacement. Do not delete the Deployment, use force replacement, or revert to `RollingUpdate`. If a previous attempt left a failed Helm revision, apply the patch and retry the upgrade. This is a strategy migration, not a supported downgrade procedure for coordinator-managed workloads.
 
 ## Configuration Options
+
+### Control plane profiling
+
+Profiling is now off by default on installs and upgrades for the control plane services that can start a profiler: UCP, the applications RP, and the dynamic RP. The controller does not start a profiler listener. For temporary diagnostics, add one of these values to your Helm upgrade:
+
+| Service | Value | Port |
+| --- | --- | --- |
+| UCP | `ucp.profilerEnabled=true` | 6060 |
+| Applications RP | `rp.profilerEnabled=true` | 6060 |
+| Dynamic RP | `dynamicrp.profilerEnabled=true` | 6062 |
+
+This restarts the service with a listener on all pod interfaces. The listener has no authentication or authorization. Before enabling it, restrict network access to trusted operators and do not expose the port through a Service or Ingress.
+
+After diagnosis, upgrade with the same value set to `false` and wait for the rollout to finish. If you use a values file, reset the setting there too so a later upgrade does not re-enable it.
 
 ### In-Cluster Container Image Builds
 
