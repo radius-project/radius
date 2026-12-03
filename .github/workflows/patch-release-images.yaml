@@ -273,6 +273,8 @@ jobs:
       - name: Prepare attestation subjects
         id: subjects
         env:
+          # Reads attestations to pick a signed pre-upgrade round for the summary.
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           IMAGES: ${{ join(fromJSON(needs.select-images.outputs.images), ',') }}
         run: |

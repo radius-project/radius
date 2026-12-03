@@ -66,7 +66,7 @@ setup() {
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS || true
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
   "repository": "radius-project/radius",
@@ -237,6 +237,13 @@ echo "gh $*" >> "${CALLS}"
 if [[ "$1 $2" == "release download" ]]; then
   [[ -f "${RELEASE_ASSETS}/$7" ]] || { echo "no assets match the file pattern" >&2; exit 1; }
   cp "${RELEASE_ASSETS}/$7" "$9"
+  exit 0
+fi
+# gh attestation verify oci://<ref> ... succeeds only for refs in SIGNED_REFS.
+if [[ "$1 $2" == "attestation verify" ]]; then
+  ref="${3#oci://}"
+  [[ " ${SIGNED_REFS:-} " == *" ${ref} "* ]] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+  [[ "$*" == *"--signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml --source-ref refs/heads/main"* ]] || exit 2
   exit 0
 fi
 case "${GH_RELEASE:-published}" in
@@ -952,16 +959,31 @@ test_install_command_sets_the_readiness_hook_tag() {
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set preupgrade.tag=0.62.0-patched.1 --set controlPlaneReadiness.tag=0.62.0-patched.1" \
         "${GITHUB_STEP_SUMMARY}" || fail_test "a patched pre-upgrade alone must set the hook tag"
 
-    # A later run that publishes only ucpd keeps the newest patched pre-upgrade.
+    # A later run that publishes only ucpd keeps the newest signed patched
+    # pre-upgrade, skipping a newer round that was pushed but never signed.
     setup
     set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.1
     set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.3
+    set_tag pre-upgrade "sha256:${digest}" 0.62.0-patched.4
     set_tag pre-upgrade "sha256:${digest}" 0.63.0-patched.9
     set_tag ucpd "sha256:${digest}" 0.62.0-patched.2
     write_subject ucpd "${digest}  ghcr.io/radius-project/ucpd:0.62.0-patched.2"
+    export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3 ghcr.io/radius-project/pre-upgrade:0.63.0-patched.9"
     run_subjects "ucpd,pre-upgrade" > /dev/null
     grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0-patched.3" \
-        "${GITHUB_STEP_SUMMARY}" || fail_test "a ucpd-only run must keep the newest patched pre-upgrade"
+        "${GITHUB_STEP_SUMMARY}" || fail_test "a ucpd-only run must keep the newest signed patched pre-upgrade"
+    grep -qF "Skipped pre-upgrade tags without this workflow's signature: 0.62.0-patched.4." "${GITHUB_STEP_SUMMARY}" ||
+        fail_test "an unsigned newer round must be named in the summary"
+    if grep -q "attestation verify oci://ghcr.io/radius-project/pre-upgrade:0.62.0-patched.1 " "${CALLS}"; then
+        fail_test "rounds older than the newest signed one need no check"
+    fi
+
+    : > "${GITHUB_STEP_SUMMARY}"
+    export SIGNED_REFS=""
+    run_subjects "ucpd,pre-upgrade" > /dev/null
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set ucp.tag=0.62.0-patched.2 --set controlPlaneReadiness.tag=0.62.0" \
+        "${GITHUB_STEP_SUMMARY}" || fail_test "with no signed round, the hook must use the release tag"
+    export SIGNED_REFS="ghcr.io/radius-project/pre-upgrade:0.62.0-patched.3"
 
     : > "${GITHUB_STEP_SUMMARY}"
     ORAS_TAGS_ERROR=true run_subjects "ucpd,pre-upgrade" > /dev/null ||

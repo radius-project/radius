@@ -43,8 +43,8 @@
 #       --targets <file> --subjects-dir <dir> --output <file>
 #
 # Requires jq. images also requires gh; patch requires oras, trivy and copa;
-# push requires oras; subjects requires docker buildx. Go patching uses copa's experimental
-# library patching.
+# push requires oras; subjects requires docker buildx, oras, and gh. Go
+# patching uses copa's experimental library patching.
 
 set -euo pipefail
 
@@ -54,6 +54,7 @@ readonly SCRIPT_DIR
 source "${SCRIPT_DIR}/release-version.sh"
 
 readonly TAG_SUFFIX="-patched"
+readonly SIGNER_WORKFLOW_PATH=".github/workflows/patch-release-images.yaml"
 readonly COPA_TIMEOUT="${COPA_TIMEOUT:-90m}"
 
 MODE=""
@@ -687,6 +688,35 @@ round_numbers() {
     done <<< "${tags}" | sort -n
 }
 
+# Prints the newest round tag of an image that carries this workflow's build
+# provenance from main, or nothing if no round does. A round that was pushed
+# but never signed, for example because the attest job failed, is skipped and
+# its tag is printed to stderr.
+newest_signed_round() {
+    local name="$1"
+    local repository
+    local github_repository
+    local rounds
+    local round
+    local tag
+
+    repository="$(image_repository "${name}")"
+    github_repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    rounds="$(round_numbers "${repository}")" || return 1
+    while IFS= read -r round; do
+        [[ -n "${round}" ]] || continue
+        tag="${VERSION}${TAG_SUFFIX}.${round}"
+        if gh attestation verify "oci://${repository}:${tag}" --repo "${github_repository}" \
+            --signer-workflow "${github_repository}/${SIGNER_WORKFLOW_PATH}" \
+            --source-ref refs/heads/main > /dev/null 2>&1; then
+            printf '%s\n' "${tag}"
+            return 0
+        fi
+        echo "${tag}" >&2
+    done < <(sort -rn <<< "${rounds}")
+}
+
 choose_round_tag() {
     local repository="$1"
     local digest="$2"
@@ -779,12 +809,14 @@ summarize_published() {
     local ucpd_published=false
     local rounds
     local readiness_note=""
+    local unsigned_file
     local -a unmapped=()
 
     [[ ${#published[@]} -gt 0 && -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
     chart="$(jq -er '.helm.ociReference' "${TARGETS_FILE}")" ||
         fail "targets file has no helm.ociReference"
     command+=" --chart radius-${VERSION}.tgz"
+    unsigned_file="$(mktemp)"
     {
         echo "### Published patched images"
         echo
@@ -807,12 +839,14 @@ summarize_published() {
         done
         # The chart's readiness hook runs the pre-upgrade image with
         # controlPlaneReadiness.tag, or with ucp.tag when that is unset. When
-        # only ucpd is published, keep the newest patched pre-upgrade so an
-        # earlier patch isn't undone, and fall back to the release tag.
+        # only ucpd is published, keep the newest signed patched pre-upgrade
+        # so an earlier patch isn't undone, and fall back to the release tag.
         if [[ -z "${readiness_tag}" && "${ucpd_published}" == "true" ]]; then
-            if rounds="$(round_numbers "$(image_repository pre-upgrade)")"; then
-                rounds="$(tail -n 1 <<< "${rounds}")"
-                readiness_tag="${VERSION}${rounds:+${TAG_SUFFIX}.${rounds}}"
+            if rounds="$(newest_signed_round pre-upgrade 2> "${unsigned_file}")"; then
+                readiness_tag="${rounds:-${VERSION}}"
+                if [[ -s "${unsigned_file}" ]]; then
+                    readiness_note="Skipped pre-upgrade tags without this workflow's signature: $(paste -sd ' ' "${unsigned_file}")."
+                fi
             else
                 readiness_tag="${VERSION}"
                 readiness_note="Could not list the pre-upgrade tags, so the readiness hook uses ${VERSION}. If a patched pre-upgrade is installed, set controlPlaneReadiness.tag to its tag instead."
@@ -843,6 +877,7 @@ summarize_published() {
             echo "No chart key is known for ${unmapped[*]}; set its tag by hand."
         fi
     } >> "${GITHUB_STEP_SUMMARY}"
+    rm -f "${unsigned_file}"
 }
 
 # Writes the attestation subjects for this run. Each subject file must be
