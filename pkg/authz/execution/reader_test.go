@@ -40,7 +40,7 @@ func TestReaderIdentifiers(t *testing.T) {
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
 		Data: Record{ID: recordID, Status: RecordActive, ExpiresAt: time.Now().Add(time.Hour)}}))
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: OperationQueued}}))
+		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Origin: templateOrigin, Status: OperationQueued}}))
 	_, err = r.GetOperation(t.Context(), recordID, opID)
 	require.NoError(t, err)
 	_, err = r.GetOperation(t.Context(), otherID, opID)
@@ -54,7 +54,7 @@ func TestReaderIdentifiers(t *testing.T) {
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 	}
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: "unknown"}}))
+		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Origin: templateOrigin, Status: "unknown"}}))
 	_, err = r.GetOperation(t.Context(), recordID, opID)
 	require.ErrorIs(t, err, &database.ErrInvalid{})
 	for _, status := range []RecordStatus{"unknown", RecordClosed, RecordRevoked, RecordExpired} {
@@ -102,7 +102,7 @@ func TestReaderStoredResults(t *testing.T) {
 	for _, result := range []string{"", "null", `"text"`, "1700000000000000001", `{"broken":`} {
 		t.Run(result, func(t *testing.T) {
 			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-				Data: StoredOperation{Operation: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: OperationSucceeded}, Result: result}}))
+				Data: StoredOperation{Operation: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Origin: templateOrigin, Status: OperationSucceeded}, Result: result}}))
 			read, err := r.GetOperation(t.Context(), recordID, opID)
 			if result == `{"broken":` {
 				require.ErrorIs(t, err, &database.ErrInvalid{})
@@ -129,7 +129,7 @@ func TestReaderBindsFinishedDeleteToOperation(t *testing.T) {
 		"not a delete":     func(o *Operation) { o.Approval.Action = "Applications.Core/containers/write" },
 	} {
 		t.Run(name, func(t *testing.T) {
-			op := Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Status: OperationRunning,
+			op := Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Origin: templateOrigin, Status: OperationRunning,
 				Approval: OperationApproval{AssignedComponent: rpComponent, Action: "Applications.Core/containers/delete"},
 				Lease:    &Lease{Holder: rpComponent, AttemptID: attempt1, Generation: 1, ExpiresAt: now.Add(time.Minute), ProofDigest: holder.ProofDigest()},
 				FinishedDelete: &PendingDelete{ID: operation2, PreparedAt: now,
@@ -159,7 +159,7 @@ func TestReaderValidatesStoredLeaseAndAsyncOperationID(t *testing.T) {
 		return &Lease{Holder: rpComponent, AttemptID: attempt1, Generation: 1, ExpiresAt: now.Add(time.Minute), ProofDigest: holder.ProofDigest()}
 	}
 	base := func(status OperationStatus, lease *Lease) Operation {
-		return Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1),
+		return Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Origin: templateOrigin,
 			Approval: OperationApproval{AssignedComponent: rpComponent}, CreatedAt: now, Status: status, Lease: lease}
 	}
 	with := func(mutate func(*Lease)) *Lease {
@@ -230,6 +230,53 @@ func TestReaderValidatesStoredLeaseAndAsyncOperationID(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, &database.ErrInvalid{})
+		})
+	}
+}
+
+var templateOrigin = OperationOrigin{Kind: OriginTemplate}
+
+// TestReaderBindsOperationOriginToRecord shows a stored origin must be complete
+// and equal the origin UCP derives from the owning record's approval, so a
+// tampered, legacy or cross-record origin is never returned.
+func TestReaderBindsOperationOriginToRecord(t *testing.T) {
+	pinned := &RecipeReference{Reference: "registry/recipe@sha256:pinned"}
+	recipe := OperationOrigin{Kind: OriginRecipe, Recipe: &RecipeReference{Reference: pinned.Reference}}
+	cases := map[string]struct {
+		record *RecipeReference
+		origin OperationOrigin
+		ok     bool
+	}{
+		"template record and origin":          {nil, templateOrigin, true},
+		"recipe record and origin":            {pinned, recipe, true},
+		"missing origin":                      {nil, OperationOrigin{}, false},
+		"unknown kind":                        {nil, OperationOrigin{Kind: "script"}, false},
+		"template origin with recipe":         {nil, OperationOrigin{Kind: OriginTemplate, Recipe: pinned}, false},
+		"recipe origin without recipe":        {pinned, OperationOrigin{Kind: OriginRecipe}, false},
+		"recipe origin with empty reference":  {pinned, OperationOrigin{Kind: OriginRecipe, Recipe: &RecipeReference{}}, false},
+		"template origin under recipe record": {pinned, templateOrigin, false},
+		"recipe origin under template record": {nil, recipe, false},
+		"other recipe": {pinned, OperationOrigin{Kind: OriginRecipe,
+			Recipe: &RecipeReference{Reference: pinned.Reference, Version: "2"}}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			db := inmemory.NewClient()
+			recordKey, err := RecordKey(recordA)
+			require.NoError(t, err)
+			opKey, err := OperationKey(operation1)
+			require.NoError(t, err)
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
+				Data: Record{ID: recordA, Status: RecordActive, ExpiresAt: time.Now().Add(time.Hour), Approval: Approval{Recipe: tc.record}}}))
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
+				Data: Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Origin: tc.origin, Status: OperationQueued}}))
+			read, err := NewReader(db).GetOperation(t.Context(), recordA, operation1)
+			if !tc.ok {
+				require.ErrorIs(t, err, &database.ErrInvalid{})
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.origin, read.Operation.Origin)
 		})
 	}
 }

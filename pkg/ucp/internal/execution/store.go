@@ -193,6 +193,10 @@ func (s *Store) createOperation(ctx context.Context, recordID, etag string, appr
 	return s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, parentOperationID)
 }
 
+// errOriginMismatch means an operation's origin differs from the origin UCP
+// derives from its record. Origins are immutable, so the write is rejected.
+var errOriginMismatch = invalid("execution operation origin does not match its record")
+
 // errChildConflict means an operation stored at a child's derived ID is not
 // the requested child.
 var errChildConflict = errors.New("stored operation conflicts with the requested child")
@@ -224,7 +228,8 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 		return nil, err
 	}
 	existing := read.Operation
-	if existing.RecordID != recordID || existing.ParentOperationID != parentOperationID || existing.Approval != approval {
+	if existing.RecordID != recordID || existing.ParentOperationID != parentOperationID || existing.Approval != approval ||
+		!existing.Origin.Equal(model.OriginFor(read.Record.Approval)) {
 		return nil, errChildConflict
 	}
 	if _, err := s.checkRecord(ctx, recordID, etag); err != nil {
@@ -251,14 +256,22 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 	if err := approval.Validate(); err != nil {
 		return nil, "", invalid(err.Error())
 	}
-	if parentOperationID != "" {
-		if _, err := model.OperationKey(parentOperationID); err != nil {
-			return nil, "", err
-		}
-	}
 	record, err := s.checkRecord(ctx, recordID, etag)
 	if err != nil {
 		return nil, "", err
+	}
+	// UCP alone derives the origin, from the record's immutable approval. A
+	// child inherits its parent's origin, so the parent must be under the same
+	// record and carry that same origin.
+	origin := model.OriginFor(record.Approval)
+	if parentOperationID != "" {
+		parent, err := s.GetOperation(ctx, recordID, parentOperationID)
+		if err != nil {
+			return nil, "", err
+		}
+		if !parent.Operation.Origin.Equal(origin) {
+			return nil, "", errOriginMismatch
+		}
 	}
 	// Every new operation must be an exact stored pair of its record. A record
 	// without pairs predates them and approves no new work. A delete-only
@@ -273,7 +286,7 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
 	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID,
-		AsyncOperationID: uuid.NewString(), Approval: approval, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
+		AsyncOperationID: uuid.NewString(), Approval: approval, Origin: origin, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {
 		return nil, "", err
@@ -325,11 +338,7 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 		return "", invalid("operation results must be valid UTF-8 JSON")
 	}
 	op.Status, op.Result = status, result
-	key, err := model.OperationKey(operationID)
-	if err != nil {
-		return "", err
-	}
-	return s.save(ctx, key, op, database.WithETag(etag))
+	return s.saveOperation(ctx, read)
 }
 
 func (s *Store) checkRecord(ctx context.Context, id, expected string) (*model.Record, error) {
@@ -385,6 +394,20 @@ func nonempty(values ...string) bool {
 	return true
 }
 
+// validPropertyReferences requires a bounded list, nil when empty, of
+// distinct references with a source, path and target.
+func validPropertyReferences(refs []model.PropertyReference) error {
+	if (refs != nil && len(refs) == 0) || len(refs) > model.MaxPropertyReferences {
+		return invalid("property references must be nil when empty and bounded")
+	}
+	for i, ref := range refs {
+		if !nonempty(ref.Source, ref.Path, ref.Target) || slices.Contains(refs[:i], ref) {
+			return invalid("property references must be distinct and complete")
+		}
+	}
+	return nil
+}
+
 func validateApproval(a model.Approval) error {
 	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
@@ -406,6 +429,12 @@ func validateApproval(a model.Approval) error {
 		}
 	}
 	if err := validateQueueWaitLimit(a.QueueWaitLimit); err != nil {
+		return err
+	}
+	if a.ExpansionDigest != "" && !pinnedDigest.MatchString(a.ExpansionDigest) {
+		return invalid("expansion digest must be a pinned sha256 digest when supplied")
+	}
+	if err := validPropertyReferences(a.PropertyReferences); err != nil {
 		return err
 	}
 	if a.Recipe != nil && !nonempty(a.Recipe.Reference) {

@@ -75,11 +75,18 @@ type Approval struct {
 	Targets     []string       `json:"targets"`
 	Bounds      []ActionTarget `json:"bounds,omitempty"`
 	// Routes contains executable Bounds, excluding prerequisite-only checks.
-	Routes         []ActionTarget   `json:"routes,omitempty"`
-	TemplateDigest string           `json:"templateDigest"`
-	Recipe         *RecipeReference `json:"recipe,omitempty"`
-	ParentRecordID string           `json:"parentRecordId,omitempty"`
-	QueueWaitLimit *time.Duration   `json:"queueWaitLimit,omitempty"`
+	Routes         []ActionTarget `json:"routes,omitempty"`
+	TemplateDigest string         `json:"templateDigest"`
+	// ExpansionDigest pins the deployment engine's complete preflight
+	// expansion of the approved input. Callbacks must resolve the same value.
+	ExpansionDigest string `json:"expansionDigest,omitempty"`
+	// PropertyReferences are the resource IDs the approved expansion's write
+	// bodies contain. They authorize nothing; callbacks must resolve the same
+	// list so semantic reference checks bind to approved values.
+	PropertyReferences []PropertyReference `json:"propertyReferences,omitempty"`
+	Recipe             *RecipeReference    `json:"recipe,omitempty"`
+	ParentRecordID     string              `json:"parentRecordId,omitempty"`
+	QueueWaitLimit     *time.Duration      `json:"queueWaitLimit,omitempty"`
 	// Provenance is set only on controller records, only by UCP at issuance,
 	// and copied unchanged to nested records.
 	Provenance *Provenance `json:"provenance,omitempty"`
@@ -96,6 +103,17 @@ func ContainsPair(pairs []ActionTarget, action, target string) bool {
 		}
 	}
 	return false
+}
+
+// MaxPropertyReferences bounds the property references one approval records.
+const MaxPropertyReferences = 1024
+
+// PropertyReference is a resource ID at Path in the body of the write to
+// Source. It is evidence for semantic checks, not an approved action.
+type PropertyReference struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	Target string `json:"target"`
 }
 
 // ActionTarget preserves an approved permission/target pair. Actions and Targets
@@ -129,6 +147,66 @@ type OperationApproval struct {
 	Action            string `json:"action"`
 	AssignedComponent string `json:"assignedComponent"`
 	InputHash         string `json:"inputHash"`
+}
+
+// OriginKind says what kind of deployment content an operation executes.
+type OriginKind string
+
+const (
+	// OriginTemplate is work from a user-submitted template: the owning
+	// record's approval has no recipe.
+	OriginTemplate OriginKind = "template"
+	// OriginRecipe is work from the pinned recipe in the owning record's
+	// Approval.Recipe.
+	OriginRecipe OriginKind = "recipe"
+)
+
+// OperationOrigin is UCP-written provenance: whether an operation executes a
+// user-submitted template or a recipe, and for a recipe which pinned recipe.
+// UCP derives it from the owning record with OriginFor when it creates the
+// operation; it is never taken from a caller. Child operations and operations
+// under nested records therefore carry the same origin as their parent, since
+// nested records keep the parent's recipe. Recipe is set exactly when Kind is
+// OriginRecipe and is a copy of Approval.Recipe.
+//
+// The origin is not part of the canonical input hash or the Envelope: the
+// input hash covers only routed request content, and receivers re-derive it
+// from the request they received. Readers instead reject a stored operation
+// whose origin differs from its record's, so the origin is bound to the
+// record's immutable approval.
+type OperationOrigin struct {
+	Kind   OriginKind       `json:"kind"`
+	Recipe *RecipeReference `json:"recipe,omitempty"`
+}
+
+// OriginFor derives the only origin UCP stores for operations under approval.
+func OriginFor(a Approval) OperationOrigin {
+	if a.Recipe == nil {
+		return OperationOrigin{Kind: OriginTemplate}
+	}
+	recipe := *a.Recipe
+	return OperationOrigin{Kind: OriginRecipe, Recipe: &recipe}
+}
+
+// Equal compares origins by value.
+func (o OperationOrigin) Equal(other OperationOrigin) bool {
+	if o.Kind != other.Kind || (o.Recipe == nil) != (other.Recipe == nil) {
+		return false
+	}
+	return o.Recipe == nil || *o.Recipe == *other.Recipe
+}
+
+// Valid reports whether o is a complete origin: a template without a recipe,
+// or a recipe with a reference. A zero origin, from an operation stored before
+// origins existed, is invalid and fails closed.
+func (o OperationOrigin) Valid() bool {
+	switch o.Kind {
+	case OriginTemplate:
+		return o.Recipe == nil
+	case OriginRecipe:
+		return o.Recipe != nil && o.Recipe.Reference != ""
+	}
+	return false
 }
 
 // Attempt identifies and proves possession of one claim. Proof is returned only
@@ -191,13 +269,15 @@ func (l Lease) HeldBy(component string, attempt Attempt, now time.Time) bool {
 // a caller, is not part of the Envelope, and is not equal to ID.
 // ParentOperationID names the operation whose lease holder asked UCP for this
 // child work. It is lineage only and grants nothing; authority comes from the
-// shared record.
+// shared record. Origin is UCP-written template-or-recipe provenance; it is
+// immutable and always equals OriginFor of the owning record's approval.
 type Operation struct {
 	ID                string            `json:"operationId"`
 	RecordID          string            `json:"recordId"`
 	ParentOperationID string            `json:"parentOperationId,omitempty"`
 	AsyncOperationID  string            `json:"asyncOperationId"`
 	Approval          OperationApproval `json:"approval"`
+	Origin            OperationOrigin   `json:"origin"`
 	CreatedAt         time.Time         `json:"createdAt"`
 	Status            OperationStatus   `json:"status"`
 	Lease             *Lease            `json:"lease,omitempty"`

@@ -4,12 +4,16 @@
 package execution
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/stretchr/testify/require"
@@ -169,4 +173,132 @@ func TestUnfinishedDeleteCannotRecoverSuccess(t *testing.T) {
 			requireCode(t, err, v1.CodeGrantScopeExceeded)
 		})
 	}
+}
+
+// operationSaveRaceDB runs race once, just before the next operation write,
+// so that write loses its ETag condition to a concurrent writer.
+type operationSaveRaceDB struct {
+	database.Client
+	race func()
+}
+
+func (d *operationSaveRaceDB) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
+	if _, ok := obj.Data.(*model.StoredOperation); ok && d.race != nil {
+		race := d.race
+		d.race = nil
+		race()
+	}
+	return d.Client.Save(ctx, obj, opts...)
+}
+
+func requireOperationChangedConflict(t *testing.T, err error, target string) {
+	t.Helper()
+	require.ErrorIs(t, err, ErrOperationChanged)
+	require.ErrorIs(t, err, &database.ErrConcurrency{})
+	rec := httptest.NewRecorder()
+	response := ErrorResponse(t.Context(), err, http.MethodPost, target)
+	require.NoError(t, response.Apply(t.Context(), rec, httptest.NewRequest(http.MethodPost, "/", nil)))
+	requireHTTPCode(t, rec, http.StatusConflict, v1.CodeConflict)
+}
+
+// TestFinishedDeleteRecoveryRaces checks that a holder write losing its
+// conditional save on the completed-delete paths is a retryable conflict,
+// never an unavailable store, and leaves the known success intact.
+func TestFinishedDeleteRecoveryRaces(t *testing.T) {
+	setup := func(t *testing.T) (*Store, *time.Time, model.Envelope, model.RoutedWork, model.Attempt, string) {
+		s, now := fixture(t)
+		ownedByA(t, s)
+		record := createSource(t, s, deleteOnlyApproval(sourceA))
+		work := model.RoutedWork{ResourceID: ownedResource, Action: ownedDelete,
+			Input: model.Input{Method: http.MethodDelete, Path: ownedResource, APIVersion: "2023-10-01-preview"}}
+		binding, err := model.BindInput(work.ResourceID, work.Action, worker, work.Input)
+		require.NoError(t, err)
+		op, _, err := s.CreateOperation(t.Context(), record.ID, etagOf(t, s, record.ID), binding)
+		require.NoError(t, err)
+		claim, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, work, DefaultLeaseDuration)
+		require.NoError(t, err)
+		resource, err := s.db.Get(t.Context(), ownedResource)
+		require.NoError(t, err)
+		token, err := s.PrepareDelete(t.Context(), op.Envelope(), worker, claim.Attempt(), ownedResource)
+		require.NoError(t, err)
+		require.NoError(t, s.db.Delete(t.Context(), ownedResource, database.WithETag(resource.ETag)))
+		return s, now, op.Envelope(), work, claim.Attempt(), token
+	}
+
+	t.Run("claim recovery", func(t *testing.T) {
+		s, now, env, work, attempt, token := setup(t)
+		require.NoError(t, s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil))
+		*now = now.Add(DefaultLeaseDuration + LeaseReclaimMargin)
+		db := s.db
+		var winner *Claim
+		s.db = &operationSaveRaceDB{Client: db, race: func() {
+			var err error
+			winner, err = s.ClaimOperation(t.Context(), env, worker, work, DefaultLeaseDuration)
+			require.NoError(t, err)
+		}}
+		_, err := s.ClaimOperation(t.Context(), env, worker, work, DefaultLeaseDuration)
+		s.db = db
+		requireOperationChangedConflict(t, err, "/leases/claim")
+		require.Equal(t, ClaimCompleted, winner.Outcome)
+		require.Equal(t, model.OperationSucceeded, stored(t, s, env).Operation.Status)
+		replay, err := s.ClaimOperation(t.Context(), env, worker, work, DefaultLeaseDuration)
+		require.NoError(t, err)
+		require.Equal(t, ClaimCompleted, replay.Outcome)
+		require.Empty(t, replay.Attempt())
+	})
+
+	t.Run("claim recovery over HTTP", func(t *testing.T) {
+		s, now, env, work, attempt, token := setup(t)
+		require.NoError(t, s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil))
+		*now = now.Add(DefaultLeaseDuration + LeaseReclaimMargin)
+		r := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Store: s, IsolationReadiness: isolationReady})
+		workerCtx := componentContext(t.Context(), "dynamic-rp")
+		// claimBody would send an absent delete body as JSON null.
+		body := leaseBody(t, map[string]any{"envelope": env, "work": map[string]any{
+			"resourceId": work.ResourceID, "action": work.Action,
+			"input": map[string]any{"method": work.Input.Method, "path": work.Input.Path, "apiVersion": work.Input.APIVersion},
+		}})
+		db := s.db
+		winner := httptest.NewRecorder()
+		s.db = &operationSaveRaceDB{Client: db, race: func() {
+			winner = serve(t, r, workerCtx, http.MethodPost, "/leases/claim", body)
+		}}
+		loser := serve(t, r, workerCtx, http.MethodPost, "/leases/claim", body)
+		s.db = db
+		requireHTTPCode(t, loser, http.StatusConflict, v1.CodeConflict)
+		require.Equal(t, http.StatusOK, winner.Code, winner.Body.String())
+		var won claimResponse
+		require.NoError(t, json.Unmarshal(winner.Body.Bytes(), &won))
+		require.Equal(t, ClaimCompleted, won.Outcome)
+		require.Equal(t, model.OperationSucceeded, stored(t, s, env).Operation.Status)
+		replay := serve(t, r, workerCtx, http.MethodPost, "/leases/claim", body)
+		require.Equal(t, http.StatusOK, replay.Code, replay.Body.String())
+		var claimed claimResponse
+		require.NoError(t, json.Unmarshal(replay.Body.Bytes(), &claimed))
+		require.Equal(t, ClaimCompleted, claimed.Outcome)
+		require.Nil(t, claimed.Attempt, "recovery must not grant an executable lease")
+		require.Equal(t, model.OperationSucceeded, claimed.Operation.Status)
+		if lease := claimed.Operation.Lease; lease != nil {
+			require.False(t, lease.HeldBy(worker, attempt, *now), "the original holder holds no lease after recovery")
+		}
+	})
+
+	t.Run("evidence write", func(t *testing.T) {
+		s, now, env, work, attempt, token := setup(t)
+		db := s.db
+		s.db = &operationSaveRaceDB{Client: db, race: func() {
+			*now = now.Add(time.Second)
+			_, err := s.ExtendLease(t.Context(), env, worker, attempt, DefaultLeaseDuration)
+			require.NoError(t, err)
+		}}
+		err := s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil)
+		s.db = db
+		requireOperationChangedConflict(t, err, "/leases/complete")
+		require.Nil(t, stored(t, s, env).Operation.FinishedDelete)
+		require.NoError(t, s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil), "the holder may retry")
+		*now = now.Add(DefaultLeaseDuration + LeaseReclaimMargin)
+		replay, err := s.ClaimOperation(t.Context(), env, worker, work, DefaultLeaseDuration)
+		require.NoError(t, err)
+		require.Equal(t, ClaimCompleted, replay.Outcome)
+	})
 }

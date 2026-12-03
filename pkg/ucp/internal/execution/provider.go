@@ -155,7 +155,7 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if err != nil {
 		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
-	expected := WorkBounds{approval.Application, approval.Environment, approval.TemplateDigest, approval.Recipe}
+	expected := approvedBounds(approval)
 	if !validBounds(bounds) || !reflect.DeepEqual(bounds, expected) {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
 	}

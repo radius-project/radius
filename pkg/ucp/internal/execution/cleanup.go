@@ -33,67 +33,62 @@ import (
 // before records. Orphaned operations from interrupted creation or a concurrent
 // record deletion are removed on the next pass. A nested record outlives a
 // deleted parent only as a denied record, since readers fail closed on a
-// missing ancestor. Scheduling belongs to the UCP host.
+// missing ancestor. Each scan collects due rows across bounded pages before
+// deleting them. Scheduling belongs to the UCP host.
 func (s *Store) Cleanup(ctx context.Context) error {
 	if err := s.recoverCascades(ctx); err != nil {
 		return err
 	}
 	now := s.now().UTC()
-	operationErr := s.each(ctx, model.OperationType, func(obj database.Object) error {
+	operationErr := s.sweep(ctx, model.OperationType, func(obj database.Object) (bool, error) {
 		var op struct {
 			ID       string `json:"operationId"`
 			RecordID string `json:"recordId"`
 		}
 		if err := obj.As(&op); err != nil {
-			return &cleanupRowError{err: fmt.Errorf("decode cleanup operation: %w", err)}
+			return false, &cleanupRowError{err: fmt.Errorf("decode cleanup operation: %w", err)}
 		}
 		key, err := model.OperationKey(op.ID)
 		if err != nil || key != obj.ID {
-			return &cleanupRowError{err: invalid("invalid cleanup operation identity")}
+			return false, &cleanupRowError{err: invalid("invalid cleanup operation identity")}
 		}
 		if _, err := model.RecordKey(op.RecordID); err != nil {
-			return &cleanupRowError{err: err}
+			return false, &cleanupRowError{err: err}
 		}
 		r, _, err := s.GetRecord(ctx, op.RecordID)
 		if errors.Is(err, &database.ErrNotFound{}) {
-			return s.remove(ctx, obj)
+			return true, nil
 		}
 		if err != nil {
 			if errors.Is(err, &database.ErrInvalid{}) {
-				return &cleanupRowError{err: err}
+				return false, &cleanupRowError{err: err}
 			}
-			return err
+			return false, err
 		}
 		due, err := cleanupDue(r, now)
 		if err != nil {
-			return &cleanupRowError{err: err}
+			return false, &cleanupRowError{err: err}
 		}
-		if !due {
-			return nil
-		}
-		return s.remove(ctx, obj)
+		return due, nil
 	})
 	var rowErrors *cleanupRowError
 	if operationErr != nil && !errors.As(operationErr, &rowErrors) {
 		return operationErr
 	}
-	recordErr := s.each(ctx, model.RecordType, func(obj database.Object) error {
+	recordErr := s.sweep(ctx, model.RecordType, func(obj database.Object) (bool, error) {
 		var r model.Record
 		if err := obj.As(&r); err != nil {
-			return &cleanupRowError{err: fmt.Errorf("decode cleanup record: %w", err)}
+			return false, &cleanupRowError{err: fmt.Errorf("decode cleanup record: %w", err)}
 		}
 		key, err := model.RecordKey(r.ID)
 		if err != nil || key != obj.ID {
-			return &cleanupRowError{err: invalid("invalid cleanup record identity")}
+			return false, &cleanupRowError{err: invalid("invalid cleanup record identity")}
 		}
 		due, err := cleanupDue(&r, now)
 		if err != nil {
-			return &cleanupRowError{err: err}
+			return false, &cleanupRowError{err: err}
 		}
-		if !due {
-			return nil
-		}
-		return s.remove(ctx, obj)
+		return due, nil
 	})
 	return errors.Join(operationErr, recordErr)
 }
@@ -104,6 +99,42 @@ type cleanupRowError struct{ err error }
 
 func (e *cleanupRowError) Error() string { return e.err.Error() }
 func (e *cleanupRowError) Unwrap() error { return e.err }
+
+// sweep deletes every object of kind that due selects. It collects the due
+// objects from every page first and deletes each by its read ETag.
+func (s *Store) sweep(ctx context.Context, kind string, due func(database.Object) (bool, error)) error {
+	var remove []database.Object
+	var rowErrors []error
+	if err := s.each(ctx, kind, func(obj database.Object) error {
+		ok, err := due(obj)
+		var rowErr *cleanupRowError
+		if errors.As(err, &rowErr) {
+			rowErrors = append(rowErrors, fmt.Errorf("cleanup row %s: %w", obj.ID, rowErr.err))
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ok {
+			remove = append(remove, obj)
+		}
+		return nil
+	}); err != nil {
+		return errors.Join(append(rowErrors, err)...)
+	}
+	for _, obj := range remove {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(rowErrors, err)...)
+		}
+		if err := s.remove(ctx, obj); err != nil {
+			return errors.Join(append(rowErrors, err)...)
+		}
+	}
+	if len(rowErrors) != 0 {
+		return &cleanupRowError{err: errors.Join(rowErrors...)}
+	}
+	return nil
+}
 
 // recoverCascades ends active nested records whose ancestors no longer grant
 // anything, then cancels open operations of records that are not effectively

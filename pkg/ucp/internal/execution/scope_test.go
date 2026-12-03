@@ -120,7 +120,7 @@ func TestDeleteOnlyOperations(t *testing.T) {
 		// An operation outside the bounds can only exist if storage was
 		// written around CreateOperation.
 		op := &model.Operation{ID: uuid.NewString(), RecordID: r.ID, AsyncOperationID: uuid.NewString(),
-			Approval: bind(t, ownedResource, ownedWrite), CreatedAt: *now, Status: model.OperationQueued}
+			Approval: bind(t, ownedResource, ownedWrite), Origin: model.OriginFor(r.Approval), CreatedAt: *now, Status: model.OperationQueued}
 		key, err := model.OperationKey(op.ID)
 		require.NoError(t, err)
 		_, err = s.save(t.Context(), key, op, database.WithCreateOnly())
@@ -135,7 +135,7 @@ func TestDeleteOnlyOperations(t *testing.T) {
 		r, _, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 		require.NoError(t, err)
 		op := &model.Operation{ID: uuid.NewString(), RecordID: r.ID, AsyncOperationID: uuid.NewString(),
-			Approval: bind(t, ownedResource, ownedWrite), CreatedAt: *now, Status: model.OperationQueued}
+			Approval: bind(t, ownedResource, ownedWrite), Origin: model.OriginFor(r.Approval), CreatedAt: *now, Status: model.OperationQueued}
 		key, err := model.OperationKey(op.ID)
 		require.NoError(t, err)
 		_, err = s.save(t.Context(), key, op, database.WithCreateOnly())

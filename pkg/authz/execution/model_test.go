@@ -74,3 +74,16 @@ func TestOperationFinal(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginFor(t *testing.T) {
+	require.Equal(t, OperationOrigin{Kind: OriginTemplate}, OriginFor(Approval{TemplateDigest: "sha256:t"}))
+	recipe := &RecipeReference{Reference: "registry/recipe@sha256:pinned", Version: "1", Checksum: "sha256:c"}
+	origin := OriginFor(Approval{TemplateDigest: "sha256:t", Recipe: recipe})
+	require.Equal(t, OperationOrigin{Kind: OriginRecipe, Recipe: recipe}, origin)
+	require.True(t, origin.Valid())
+	// The origin copies the recipe, so later changes to an approval value
+	// cannot change an operation's stored origin.
+	recipe.Version = "2"
+	require.Equal(t, "1", origin.Recipe.Version)
+	require.False(t, origin.Equal(OriginFor(Approval{Recipe: recipe})))
+}

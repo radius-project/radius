@@ -262,6 +262,21 @@ func TestInvalidCreation(t *testing.T) {
 		func(a *model.Approval) { a.Actions = nil },
 		func(a *model.Approval) { a.Targets = []string{""} },
 		func(a *model.Approval) { a.TemplateDigest = "" },
+		func(a *model.Approval) { a.ExpansionDigest = "sha256:ABC" },
+		func(a *model.Approval) { a.PropertyReferences = []model.PropertyReference{} },
+		func(a *model.Approval) {
+			a.PropertyReferences = []model.PropertyReference{{Source: "/a", Target: "/b"}}
+		},
+		func(a *model.Approval) {
+			ref := model.PropertyReference{Source: "/a", Path: "properties.b", Target: "/b"}
+			a.PropertyReferences = []model.PropertyReference{ref, ref}
+		},
+		func(a *model.Approval) {
+			a.PropertyReferences = make([]model.PropertyReference, model.MaxPropertyReferences+1)
+			for i := range a.PropertyReferences {
+				a.PropertyReferences[i] = model.PropertyReference{Source: "/a", Path: fmt.Sprintf("properties[%d]", i), Target: "/b"}
+			}
+		},
 		func(a *model.Approval) { a.ParentRecordID = "../escape" },
 	} {
 		a := approval()
@@ -429,6 +444,7 @@ func TestAPIServerBackendLifecycle(t *testing.T) {
 		read, err := s.GetOperation(t.Context(), r.ID, op.ID)
 		require.NoError(t, err)
 		require.Equal(t, string(result), string(read.Operation.Result), "duplicate reads must preserve JSON numbers exactly")
+		require.Equal(t, model.OriginFor(r.Approval), read.Operation.Origin)
 	}
 	_, err = s.EndRecord(t.Context(), r.ID, recordETag, model.RecordClosed)
 	require.NoError(t, err)
@@ -487,6 +503,186 @@ func TestCleanupPaginationAndLateOrphan(t *testing.T) {
 	require.NoError(t, s.Cleanup(t.Context()))
 	_, err = db.Get(t.Context(), key)
 	require.ErrorIs(t, err, &database.ErrNotFound{})
+}
+
+// TestCleanupDeletesTiedPageBoundary checks that retention does not skip a due
+// row whose PostgreSQL created_at ties the last row of a 100-item page.
+func TestCleanupDeletesTiedPageBoundary(t *testing.T) {
+	db := &timestampPageDB{Client: inmemory.NewClient(), timestamps: map[string]int{}}
+	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	s := NewStore(db, func() time.Time { return now })
+	longLived := now.Add(30 * 24 * time.Hour)
+	var kept []string
+	keptETag := ""
+	for range 100 {
+		r, etag, err := s.CreateRecord(t.Context(), approval(), longLived)
+		require.NoError(t, err)
+		if kept == nil {
+			keptETag = etag
+		}
+		kept = append(kept, r.ID)
+	}
+	var keptOps []string
+	for range 100 {
+		op, _, err := s.CreateOperation(t.Context(), kept[0], keptETag, operation())
+		require.NoError(t, err)
+		keptOps = append(keptOps, op.ID)
+	}
+	due, dueETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+	require.NoError(t, err)
+	dueOp, _, err := s.CreateOperation(t.Context(), due.ID, dueETag, operation())
+	require.NoError(t, err)
+	_, err = s.EndRecord(t.Context(), due.ID, dueETag, model.RecordClosed)
+	require.NoError(t, err)
+
+	tie := func(last, prior string) {
+		db.timestamps[last] = db.timestamps[prior]
+	}
+	dueKey, err := model.RecordKey(due.ID)
+	require.NoError(t, err)
+	priorKey, err := model.RecordKey(kept[99])
+	require.NoError(t, err)
+	tie(dueKey, priorKey)
+	dueOpKey, err := model.OperationKey(dueOp.ID)
+	require.NoError(t, err)
+	priorOpKey, err := model.OperationKey(keptOps[99])
+	require.NoError(t, err)
+	tie(dueOpKey, priorOpKey)
+
+	now = now.Add(Retention)
+	require.NoError(t, s.Cleanup(t.Context()))
+	_, err = db.Get(t.Context(), dueOpKey)
+	require.ErrorIs(t, err, &database.ErrNotFound{}, "a due operation tied at a page boundary must be deleted")
+	_, err = db.Get(t.Context(), dueKey)
+	require.ErrorIs(t, err, &database.ErrNotFound{}, "a due record tied at a page boundary must be deleted")
+	_, err = db.Get(t.Context(), priorKey)
+	require.NoError(t, err)
+	_, err = db.Get(t.Context(), priorOpKey)
+	require.NoError(t, err)
+}
+
+// TestCleanupThroughPostgresQuery checks that every cleanup scan uses the
+// real PostgreSQL adapter without a timestamp cursor or LIMIT.
+func TestCleanupThroughPostgresQuery(t *testing.T) {
+	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	db := &postgresQueryDB{Client: inmemory.NewClient(), t: t}
+	s := NewStore(db, func() time.Time { return now })
+	env, etag := queuedOperation(t, s, approval())
+	_, err := s.EndRecord(t.Context(), env.RecordID, etag, model.RecordClosed)
+	require.NoError(t, err)
+	db.queries = 0
+	now = now.Add(Retention)
+	require.NoError(t, s.Cleanup(t.Context()))
+	require.Equal(t, 4, db.queries, "two recovery and two retention scans")
+	_, _, err = s.GetRecord(t.Context(), env.RecordID)
+	require.ErrorIs(t, err, &database.ErrNotFound{})
+	key, err := model.OperationKey(env.OperationID)
+	require.NoError(t, err)
+	_, err = db.Client.Get(t.Context(), key)
+	require.ErrorIs(t, err, &database.ErrNotFound{})
+}
+
+// baseFormatOperation rewrites a stored operation into the shape the base
+// store wrote before operations carried an origin: the same document without
+// the origin key.
+func baseFormatOperation(t *testing.T, s *Store, operationID string) {
+	t.Helper()
+	key, err := model.OperationKey(operationID)
+	require.NoError(t, err)
+	obj, err := s.db.Get(t.Context(), key)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, obj.As(&doc))
+	require.Contains(t, doc, "origin")
+	delete(doc, "origin")
+	require.NoError(t, s.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: doc}, database.WithETag(obj.ETag)))
+}
+
+// TestCleanupCollectsBaseFormatOperation checks that a queued operation the
+// base store wrote without an origin stays unexecutable, yet neither blocks
+// the record-end cascade nor stops cleanup of it and unrelated due records.
+func TestCleanupCollectsBaseFormatOperation(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoke=%v", revoke), func(t *testing.T) {
+			s, now := fixture(t)
+			env, etag := queuedOperation(t, s, approval())
+			baseFormatOperation(t, s, env.OperationID)
+			unrelated, unrelatedETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+			require.NoError(t, err)
+			_, err = s.EndRecord(t.Context(), unrelated.ID, unrelatedETag, model.RecordClosed)
+			require.NoError(t, err)
+
+			denied := func(msg string) {
+				t.Helper()
+				_, err := s.GetOperation(t.Context(), env.RecordID, env.OperationID)
+				require.ErrorIs(t, err, &database.ErrInvalid{}, msg)
+				_, err = s.ClaimOperation(t.Context(), env, worker, routedWork(), DefaultLeaseDuration)
+				require.Error(t, err, msg)
+			}
+			present := func(id string) bool {
+				t.Helper()
+				_, err := s.db.Get(t.Context(), id)
+				if errors.Is(err, &database.ErrNotFound{}) {
+					return false
+				}
+				require.NoError(t, err)
+				return true
+			}
+			opKey, err := model.OperationKey(env.OperationID)
+			require.NoError(t, err)
+			recordKey, err := model.RecordKey(env.RecordID)
+			require.NoError(t, err)
+			unrelatedKey, err := model.RecordKey(unrelated.ID)
+			require.NoError(t, err)
+
+			denied("before expiry")
+			if revoke {
+				_, err = s.EndRecord(t.Context(), env.RecordID, etag, model.RecordRevoked)
+				require.NoError(t, err, "the cascade skips the unexecutable operation")
+				require.NoError(t, s.CancelOpenOperations(t.Context(), env.RecordID))
+				denied("after revocation")
+			}
+
+			*now = now.Add(DefaultLifetime)
+			require.NoError(t, s.Cleanup(t.Context()), "expiry pass")
+			denied("after the expiry pass")
+			require.True(t, present(opKey))
+			require.True(t, present(unrelatedKey))
+
+			*now = now.Add(Retention)
+			require.NoError(t, s.Cleanup(t.Context()), "retention pass")
+			require.False(t, present(opKey))
+			require.False(t, present(recordKey))
+			require.False(t, present(unrelatedKey))
+			require.NoError(t, s.Cleanup(t.Context()), "second retention pass")
+		})
+	}
+}
+
+// TestCascadeRejectsInvalidOrigin checks that only an absent origin is
+// treated as base-format: a stored origin that is invalid or differs from the
+// record's still fails cancellation instead of being skipped.
+func TestCascadeRejectsInvalidOrigin(t *testing.T) {
+	for name, origin := range map[string]any{
+		"zero":     map[string]any{},
+		"null":     nil,
+		"mismatch": map[string]any{"kind": "recipe", "recipe": map[string]any{"reference": "other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := fixture(t)
+			env, etag := queuedOperation(t, s, approval())
+			key, err := model.OperationKey(env.OperationID)
+			require.NoError(t, err)
+			obj, err := s.db.Get(t.Context(), key)
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, obj.As(&doc))
+			doc["origin"] = origin
+			require.NoError(t, s.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: doc}, database.WithETag(obj.ETag)))
+			_, err = s.EndRecord(t.Context(), env.RecordID, etag, model.RecordRevoked)
+			require.ErrorIs(t, err, &database.ErrInvalid{})
+		})
+	}
 }
 
 func TestEmptyAndStaleETags(t *testing.T) {
