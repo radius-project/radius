@@ -18,6 +18,8 @@ limitations under the License.
 package handlers
 
 import (
+	"slices"
+
 	"github.com/aws/aws-sdk-go-v2/aws"
 	amplifysdk "github.com/aws/aws-sdk-go-v2/service/amplify"
 	appsyncsdk "github.com/aws/aws-sdk-go-v2/service/appsync"
@@ -40,6 +42,7 @@ import (
 	lambdamicrovmssdk "github.com/aws/aws-sdk-go-v2/service/lambdamicrovms"
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
+	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
@@ -53,6 +56,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/amplify"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/appsync"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chime"
@@ -75,6 +79,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/lambda"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
@@ -85,8 +90,10 @@ import (
 )
 
 // All returns the native handlers UCP serves, each using cfg for its AWS clients. Add a handler here when its schema
-// is in pkg/aws/schemas.
+// is in pkg/aws/schemas. The clients keep the SDK's attempts of a failed call on its error (awsapi.RecordAttempts), so a
+// handler can tell a call AWS rejected from a retry an earlier attempt of which may have reached AWS.
 func All(cfg aws.Config) []native.Handler {
+	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), awsapi.RecordAttempts)
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
@@ -95,6 +102,7 @@ func All(cfg aws.Config) []native.Handler {
 	s3API := s3sdk.NewFromConfig(cfg)
 	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
+	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
 		docdb.NewInstance(docdbAPI),
@@ -141,6 +149,9 @@ func All(cfg aws.Config) []native.Handler {
 		ses.NewEmailIdentityPolicy(sesv2API),
 		ses.NewIdentityNotificationTopic(sessdk.NewFromConfig(cfg)),
 		ses.NewDedicatedIPAssignment(sesv2API),
+		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
+		opensearch.NewVpcEndpointAccess(opensearchAPI),
+		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
 	}
 }
 
