@@ -40,7 +40,7 @@ func TestReaderIdentifiers(t *testing.T) {
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
 		Data: Record{ID: recordID, Status: RecordActive, ExpiresAt: time.Now().Add(time.Hour)}}))
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-		Data: Operation{ID: opID, RecordID: recordID, Status: OperationQueued}}))
+		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: OperationQueued}}))
 	_, err = r.GetOperation(t.Context(), recordID, opID)
 	require.NoError(t, err)
 	_, err = r.GetOperation(t.Context(), otherID, opID)
@@ -54,7 +54,7 @@ func TestReaderIdentifiers(t *testing.T) {
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 	}
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-		Data: Operation{ID: opID, RecordID: recordID, Status: "unknown"}}))
+		Data: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: "unknown"}}))
 	_, err = r.GetOperation(t.Context(), recordID, opID)
 	require.ErrorIs(t, err, &database.ErrInvalid{})
 	for _, status := range []RecordStatus{"unknown", RecordClosed, RecordRevoked, RecordExpired} {
@@ -102,7 +102,7 @@ func TestReaderStoredResults(t *testing.T) {
 	for _, result := range []string{"", "null", `"text"`, "1700000000000000001", `{"broken":`} {
 		t.Run(result, func(t *testing.T) {
 			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey},
-				Data: StoredOperation{Operation: Operation{ID: opID, RecordID: recordID, Status: OperationSucceeded}, Result: result}}))
+				Data: StoredOperation{Operation: Operation{ID: opID, RecordID: recordID, AsyncOperationID: asyncID(opID), Status: OperationSucceeded}, Result: result}}))
 			read, err := r.GetOperation(t.Context(), recordID, opID)
 			if result == `{"broken":` {
 				require.ErrorIs(t, err, &database.ErrInvalid{})
@@ -111,6 +111,72 @@ func TestReaderStoredResults(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, result, string(read.Operation.Result))
+		})
+	}
+}
+
+func TestReaderValidatesStoredLeaseAndAsyncOperationID(t *testing.T) {
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	valid := func() *Lease {
+		return &Lease{Holder: rpComponent, AttemptID: attempt1, Generation: 1, ExpiresAt: now.Add(time.Minute), ProofDigest: holder.ProofDigest()}
+	}
+	base := func(status OperationStatus, lease *Lease) Operation {
+		return Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1),
+			Approval: OperationApproval{AssignedComponent: rpComponent}, CreatedAt: now, Status: status, Lease: lease}
+	}
+	with := func(mutate func(*Lease)) *Lease {
+		l := valid()
+		mutate(l)
+		return l
+	}
+	cases := map[string]struct {
+		op Operation
+		ok bool
+	}{
+		"queued without lease":            {base(OperationQueued, nil), true},
+		"running with lease":              {base(OperationRunning, valid()), true},
+		"expired lease is still readable": {base(OperationRunning, with(func(l *Lease) { l.ExpiresAt = now.Add(-time.Hour) })), true},
+		"succeeded with lease":            {base(OperationSucceeded, valid()), true},
+		"cancelled without lease":         {base(OperationCancelled, nil), true},
+		"missing async operation ID": {func() Operation {
+			op := base(OperationQueued, nil)
+			op.AsyncOperationID = ""
+			return op
+		}(), false},
+		"noncanonical async operation ID": {func() Operation {
+			op := base(OperationQueued, nil)
+			op.AsyncOperationID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+			return op
+		}(), false},
+		"queued with released lease": {base(OperationQueued, with(func(l *Lease) { l.ExpiresAt = now })), true},
+		"queued with invalid lease":  {base(OperationQueued, with(func(l *Lease) { l.Generation = 0 })), false},
+		"running without lease":      {base(OperationRunning, nil), false},
+		"holder is not assigned":     {base(OperationRunning, with(func(l *Lease) { l.Holder = otherComponent })), false},
+		"noncanonical holder":        {base(OperationRunning, with(func(l *Lease) { l.Holder = "Applications-RP" })), false},
+		"zero generation":            {base(OperationRunning, with(func(l *Lease) { l.Generation = 0 })), false},
+		"missing proof digest":       {base(OperationRunning, with(func(l *Lease) { l.ProofDigest = "" })), false},
+		"invalid proof digest":       {base(OperationRunning, with(func(l *Lease) { l.ProofDigest = "malformed" })), false},
+		"missing attempt ID":         {base(OperationRunning, with(func(l *Lease) { l.AttemptID = "" })), false},
+		"noncanonical attempt ID":    {base(OperationRunning, with(func(l *Lease) { l.AttemptID = "attempt-1" })), false},
+		"zero lease expiry":          {base(OperationRunning, with(func(l *Lease) { l.ExpiresAt = time.Time{} })), false},
+		"final with invalid lease":   {base(OperationFailed, with(func(l *Lease) { l.Generation = 0 })), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			db := inmemory.NewClient()
+			recordKey, err := RecordKey(recordA)
+			require.NoError(t, err)
+			opKey, err := OperationKey(operation1)
+			require.NoError(t, err)
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
+				Data: Record{ID: recordA, Status: RecordActive, ExpiresAt: now.Add(time.Hour)}}))
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey}, Data: tc.op}))
+			_, err = NewReader(db).GetOperation(t.Context(), recordA, operation1)
+			if tc.ok {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, &database.ErrInvalid{})
 		})
 	}
 }
