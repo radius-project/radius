@@ -75,6 +75,36 @@ func (s *Store) Cleanup(ctx context.Context) error {
 	if operationErr != nil && !errors.As(operationErr, &rowErrors) {
 		return operationErr
 	}
+	// A deployment approval goes with its record. A claim that races the
+	// delete fails its conditional write and creates the key again.
+	approvalErr := s.sweep(ctx, deploymentApprovalType, func(obj database.Object) (bool, error) {
+		var a deploymentApproval
+		if err := obj.As(&a); err != nil {
+			return false, &cleanupRowError{err: fmt.Errorf("decode cleanup deployment approval: %w", err)}
+		}
+		key, err := a.key()
+		if err != nil || key != obj.ID {
+			return false, &cleanupRowError{err: invalid("invalid cleanup deployment approval identity")}
+		}
+		r, _, err := s.GetRecord(ctx, a.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return true, nil
+		}
+		if err != nil {
+			if errors.Is(err, &database.ErrInvalid{}) {
+				return false, &cleanupRowError{err: err}
+			}
+			return false, err
+		}
+		due, err := cleanupDue(r, now)
+		if err != nil {
+			return false, &cleanupRowError{err: err}
+		}
+		return due, nil
+	})
+	if approvalErr != nil && !errors.As(approvalErr, &rowErrors) {
+		return errors.Join(operationErr, approvalErr)
+	}
 	recordErr := s.sweep(ctx, model.RecordType, func(obj database.Object) (bool, error) {
 		var r model.Record
 		if err := obj.As(&r); err != nil {
@@ -90,7 +120,7 @@ func (s *Store) Cleanup(ctx context.Context) error {
 		}
 		return due, nil
 	})
-	return errors.Join(operationErr, recordErr)
+	return errors.Join(operationErr, approvalErr, recordErr)
 }
 
 // Only malformed row data is recoverable within a pass; listing and storage

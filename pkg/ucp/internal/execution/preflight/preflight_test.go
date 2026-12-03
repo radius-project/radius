@@ -82,6 +82,23 @@ func TestParseInput(t *testing.T) {
 		require.NotEqual(t, rad.Digest, changed.Digest, "provider scope is bound for %s", key)
 	}
 
+	// The engine resolves these keys case-insensitively and digests them
+	// under canonical names; nested keys keep their spelling.
+	mixed, err := preflight.ParseInput([]byte(`{"Location":"global","Properties":{"Mode":"Incremental","ProviderConfig":{"a":1},` +
+		`"Template":{"Parameters":{"p":{"Type":"securestring","DefaultValue":"d"}}},"Parameters":{"P":{"Value":"s"}}}}`))
+	require.NoError(t, err)
+	require.Equal(t, sha(`{"mode":"Incremental","parameters":{"P":{"Value":{"$secure":true}}},"providerConfig":{"a":1},`+
+		`"template":{"Parameters":{"p":{"DefaultValue":{"$secure":true},"Type":"securestring"}}}}`), mixed.Digest)
+	require.Equal(t, []string{"p"}, mixed.SecureParameterNames)
+
+	// The engine digests the raw body text, so date-shaped strings and
+	// decimals in any plain form are digested as written.
+	literal, err := preflight.ParseInput([]byte(`{"properties":{"mode":"Incremental","template":{"a":"2020-01-01T00:00:00Z","b":"/Date(0)/",` +
+		`"c":1.50,"d":0.10000000000000001,"e":0.1234567890123456789012345678,"f":100.000}}}`))
+	require.NoError(t, err)
+	require.Equal(t, sha(`{"mode":"Incremental","parameters":null,"providerConfig":null,"template":{"a":"2020-01-01T00:00:00Z","b":"/Date(0)/",`+
+		`"c":1.50,"d":0.10000000000000001,"e":0.1234567890123456789012345678,"f":100.000}}`), literal.Digest)
+
 	// A secure defaultValue is masked and the rest of the declaration is not;
 	// supplied names match declarations case-insensitively.
 	masked, err := preflight.ParseInput([]byte(`{"properties":{"mode":"Incremental","template":{"parameters":{"Pw":{"type":"SecureString","defaultValue":"d","metadata":{"x":1}},` +
@@ -91,9 +108,14 @@ func TestParseInput(t *testing.T) {
 		`"template":{"parameters":{"Pw":{"defaultValue":{"$secure":true},"metadata":{"x":1},"type":"SecureString"},"o":{"defaultValue":{"k":2.5},"type":"object"}}}}`), masked.Digest)
 	require.Equal(t, []string{"Pw"}, masked.SecureParameterNames)
 
-	// Newtonsoft.Json 13.0.3, the engine's reader, keeps these as strings:
-	// they have the date reader's 'T' at index 10 but are not ISO dates.
-	for _, tag := range []string{"2026-11-30T14-30-00Z", "2026-11-30T143000Z-build42", "2026-11-30T14:30:00Z-build42", "2026-11-30T14:30:00.12345678Z", "2026-02-30T14:30:00Z", "/Date()/"} {
+	// The engine reads the body with DateParseHandling.None, so timestamp-style
+	// tags and strings Newtonsoft.Json would otherwise read as dates are all
+	// digested as written.
+	for _, tag := range []string{
+		"2026-11-30T14-30-00Z", "2026-11-30T143000Z-build42", "2026-11-30T14:30:00Z-build42", "2026-11-30T14:30:00.12345678Z",
+		"2026-02-30T14:30:00Z", "/Date()/", "2026-11-30T14:30:00Z", "2026-11-30T14:30:00+05:30", "2026-11-30T24:00:00Z",
+		"/Date(0)/", "/Date(1700000000000+0530)/",
+	} {
 		tagged, err := preflight.ParseInput(body("s1", tag))
 		require.NoError(t, err, tag)
 		require.Equal(t, sha(`{"mode":"Incremental","parameters":{"p":{"value":{"$secure":true}},"q":{"value":"`+tag+`"}},`+
@@ -110,56 +132,47 @@ func TestParseInput(t *testing.T) {
 func TestParseInputRejects(t *testing.T) {
 	t.Parallel()
 	for name, input := range map[string]string{
-		"not an object":       `[]`,
-		"no properties":       `{}`,
-		"extra top-level key": `{"properties":{"mode":"Incremental","template":{}},"id":"x"}`,
-		"complete mode":       `{"properties":{"mode":"Complete","template":{}}}`,
-		"no mode":             `{"properties":{"template":{}}}`,
-		"template link":       `{"properties":{"mode":"Incremental","templateLink":{"uri":"https://x"}}}`,
-		"parameters link":     `{"properties":{"mode":"Incremental","template":{},"parametersLink":{"uri":"https://x"}}}`,
-		"debug setting":       `{"properties":{"mode":"Incremental","template":{},"debugSetting":{"detailLevel":"none"}}}`,
-		"string template":     `{"properties":{"mode":"Incremental","template":"{}"}}`,
-		"duplicate property":  `{"properties":{"mode":"Incremental","template":{},"Template":{}}}`,
-		"untyped parameter":   `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
-		"key vault reference": `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"securestring"}}},"parameters":{"p":{"reference":{"keyVault":{"id":"x"},"secretName":"s"}}}}}`,
-		"duplicate parameter": `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"value":1},"P":{"value":2}}}}`,
-		"duplicate key":       `{"properties":{"mode":"Incremental","template":{"a":1,"a":2}}}`,
-		"properties case":     `{"Properties":{"mode":"Incremental","template":{}}}`,
-		"template case":       `{"properties":{"mode":"Incremental","Template":{}}}`,
-		"both providerConfig": `{"properties":{"mode":"Incremental","template":{},"providerConfig":{},"providerconfig":{}}}`,
-		"config case pair":    `{"properties":{"mode":"Incremental","template":{},"PROVIDERCONFIG":{},"ProviderConfig":{}}}`,
-		"type case":           `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"Type":"securestring"}}}}}`,
-		"defaultValue case":   `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"securestring","DefaultValue":"d"}}}}}`,
-		"non-ASCII type":      `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"\u017fecurestring"}}}}}`,
-		"non-ASCII name":      `{"properties":{"mode":"Incremental","template":{"parameters":{"\u212a":{"type":"string"}}}}}`,
-		"value case":          `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"Value":1}}}}`,
-		"exponent":            `{"properties":{"mode":"Incremental","template":{"a":1e2}}}`,
-		"negative zero":       `{"properties":{"mode":"Incremental","template":{"a":-0}}}`,
-		"negative zero float": `{"properties":{"mode":"Incremental","template":{"a":-0.0}}}`,
-		"int64 overflow":      `{"properties":{"mode":"Incremental","template":{"a":9223372036854775808}}}`,
-		"29 digits":           `{"properties":{"mode":"Incremental","template":{"a":0.10000000000000000000000000001}}}`,
-		"trailing zero":       `{"properties":{"mode":"Incremental","template":{"a":1.50}}}`,
-		"double precision":    `{"properties":{"mode":"Incremental","template":{"a":0.10000000000000001}}}`,
-		"ISO date":            `{"properties":{"mode":"Incremental","template":{"a":"2020-01-01T00:00:00Z"}}}`,
-		"Microsoft date":      `{"properties":{"mode":"Incremental","template":{"a":"/Date(0)/"}}}`,
-		"lone high surrogate": `{"properties":{"mode":"Incremental","template":{"a":"\ud83d"}}}`,
-		"lone low surrogate":  `{"properties":{"mode":"Incremental","template":{"a":"\ude00x"}}}`,
+		"not an object":         `[]`,
+		"no properties":         `{}`,
+		"extra top-level key":   `{"properties":{"mode":"Incremental","template":{}},"id":"x"}`,
+		"complete mode":         `{"properties":{"mode":"Complete","template":{}}}`,
+		"no mode":               `{"properties":{"template":{}}}`,
+		"template link":         `{"properties":{"mode":"Incremental","templateLink":{"uri":"https://x"}}}`,
+		"parameters link":       `{"properties":{"mode":"Incremental","template":{},"parametersLink":{"uri":"https://x"}}}`,
+		"debug setting":         `{"properties":{"mode":"Incremental","template":{},"debugSetting":{"detailLevel":"none"}}}`,
+		"string template":       `{"properties":{"mode":"Incremental","template":"{}"}}`,
+		"duplicate property":    `{"properties":{"mode":"Incremental","template":{},"Template":{}}}`,
+		"untyped parameter":     `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"$ref":"#/definitions/s"}}}}}`,
+		"key vault reference":   `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"securestring"}}},"parameters":{"p":{"reference":{"keyVault":{"id":"x"},"secretName":"s"}}}}}`,
+		"duplicate parameter":   `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"value":1},"P":{"value":2}}}}`,
+		"duplicate key":         `{"properties":{"mode":"Incremental","template":{"a":1,"a":2}}}`,
+		"both providerConfig":   `{"properties":{"mode":"Incremental","template":{},"providerConfig":{},"providerconfig":{}}}`,
+		"non-ASCII type":        `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"\u017fecurestring"}}}}}`,
+		"non-ASCII name":        `{"properties":{"mode":"Incremental","template":{"parameters":{"\u212a":{"type":"string"}}}}}`,
+		"exponent":              `{"properties":{"mode":"Incremental","template":{"a":1e2}}}`,
+		"negative zero":         `{"properties":{"mode":"Incremental","template":{"a":-0}}}`,
+		"negative zero float":   `{"properties":{"mode":"Incremental","template":{"a":-0.0}}}`,
+		"int64 overflow":        `{"properties":{"mode":"Incremental","template":{"a":9223372036854775808}}}`,
+		"29 digits":             `{"properties":{"mode":"Incremental","template":{"a":0.10000000000000000000000000001}}}`,
+		"lone high surrogate":   `{"properties":{"mode":"Incremental","template":{"a":"\ud83d"}}}`,
+		"lone low surrogate":    `{"properties":{"mode":"Incremental","template":{"a":"\ude00x"}}}`,
+		"properties variants":   `{"properties":{"mode":"Incremental","template":{}},"Properties":{}}`,
+		"location variants":     `{"properties":{"mode":"Incremental","template":{}},"location":"a","Location":"b"}`,
+		"mode variants":         `{"properties":{"mode":"Incremental","Mode":"Incremental","template":{}}}`,
+		"parameters variants":   `{"properties":{"mode":"Incremental","template":{},"parameters":{},"Parameters":{}}}`,
+		"declaration variants":  `{"properties":{"mode":"Incremental","template":{"parameters":{},"PARAMETERS":{}}}}`,
+		"type variants":         `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"string","Type":"securestring"}}}}}`,
+		"defaultValue variants": `{"properties":{"mode":"Incremental","template":{"parameters":{"p":{"type":"securestring","defaultValue":"a","DefaultValue":"b"}}}}}`,
+		"value variants":        `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"value":1,"Value":2}}}}`,
+		"non-ASCII properties":  `{"propertie\u017f":{"mode":"Incremental","template":{}}}`,
+		"non-ASCII declaration": `{"properties":{"mode":"Incremental","template":{"parameter\u017f":{"p":{"type":"securestring","defaultValue":"d"}}}}}`,
+		"non-ASCII value":       `{"properties":{"mode":"Incremental","template":{},"parameters":{"p":{"valu\u00e9":1}}}}`,
+		"config case pair":      `{"properties":{"mode":"Incremental","template":{},"PROVIDERCONFIG":{},"ProviderConfig":{}}}`,
 	} {
 		_, err := preflight.ParseInput([]byte(input))
 		require.Error(t, err, name)
 	}
 
-	// Each value is a parameter that Newtonsoft.Json 13.0.3 reads as a date
-	// and the engine may write back in a different form.
-	for _, date := range []string{
-		"2026-11-30T14:30:00Z", "2026-11-30T14:30:00z", "2026-11-30T14:30:00", "2026-11-30T14:30:00.5",
-		"2026-11-30T14:30:00+05:30", "2026-11-30T14:30:00-0800", "2026-11-30T14:30:00+05", "2026-11-30T14:30:00+05:",
-		"2026-11-30T14:30:0012", "2026-11-30T14:30:00:12", "2026-11-30T24:00:00Z", "2024-02-29T00:00:00Z",
-		"9999-12-31T24:00:00Z", "/Date(0)/", "/Date(1700000000000+0530)/",
-	} {
-		_, err := preflight.ParseInput(body("s1", date))
-		require.ErrorContains(t, err, "would be read as a date", date)
-	}
 }
 
 // result returns the engine's response to body as a generic JSON object.
@@ -577,8 +590,9 @@ type deVectors struct {
 		SecureParameterNames []string `json:"secureParameterNames"`
 	} `json:"inputs"`
 	Rejected []struct {
-		Name string `json:"name"`
-		Body string `json:"body"`
+		Name   string `json:"name"`
+		Body   string `json:"body"`
+		Status int    `json:"status"`
 	} `json:"rejected"`
 	Digests []struct {
 		Name      string `json:"name"`
@@ -613,16 +627,27 @@ func TestDeploymentEngineVectors(t *testing.T) {
 
 	result, err := preflight.DecodeResult([]byte(vectors.Response))
 	require.NoError(t, err)
+	digests := map[string]string{}
 	for _, v := range vectors.Inputs {
 		input, err := preflight.ParseInput([]byte(v.Body))
 		require.NoError(t, err, v.Name)
 		require.Equal(t, v.InputDigest, input.Digest, v.Name)
 		require.ElementsMatch(t, v.SecureParameterNames, input.SecureParameterNames, v.Name)
-		require.Equal(t, v.ExpansionDigest, result.ExpansionDigest, v.Name)
+		if v.Name != "providerconfig-lowercase-azure" {
+			require.Equal(t, v.ExpansionDigest, result.ExpansionDigest, v.Name)
+		}
+		digests[v.Name] = input.Digest
 	}
-	// The engine accepts these, but would digest them differently from the
-	// body UCP sends, so UCP must not.
+	// rad's lowercase providerconfig is bound: it digests as providerConfig
+	// does, and changing it changes the digest.
+	require.Equal(t, digests["base"], digests["providerconfig-lowercase"])
+	require.NotEqual(t, digests["providerconfig-absent"], digests["providerconfig-lowercase"])
+	require.NotEqual(t, digests["providerconfig-lowercase"], digests["providerconfig-lowercase-azure"])
+	require.Equal(t, digests["keys-mixed-case"], digests["keys-mixed-case-secret-changed"], "a secure Value is masked")
+	// The engine rejects the 400 bodies too. It accepts the 200 bodies, but
+	// UCP cannot match how it reads them, so UCP denies them.
 	for _, v := range vectors.Rejected {
+		require.Contains(t, []int{http.StatusOK, http.StatusBadRequest}, v.Status, v.Name)
 		_, err := preflight.ParseInput([]byte(v.Body))
 		require.Error(t, err, v.Name)
 	}
