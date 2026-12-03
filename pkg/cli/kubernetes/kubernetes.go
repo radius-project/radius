@@ -224,17 +224,22 @@ func (i *Impl) DeleteNamespace(kubeContext string) error {
 }
 
 func (i *Impl) DeleteNamespaceWithName(kubeContext, namespace string) error {
+	return deleteNamespaceWithName(context.Background(), kubeContext, namespace)
+}
+
+func deleteNamespaceWithName(ctx context.Context, kubeContext, namespace string) error {
 	clientSet, _, err := NewClientset(kubeContext)
 	if err != nil {
 		return err
 	}
-	if err := deleteNamespace(context.Background(), clientSet, namespace); err != nil {
-		return err
-	}
-	return nil
+	return deleteNamespace(ctx, clientSet, namespace)
 }
 
 func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
+	return deleteCRDs(context.Background(), kubeContext, crdNames)
+}
+
+func deleteCRDs(ctx context.Context, kubeContext string, crdNames []string) error {
 	_, config, err := NewClientset(kubeContext)
 	if err != nil {
 		return err
@@ -244,8 +249,10 @@ func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
 		return err
 	}
 	crdClient := client.ApiextensionsV1().CustomResourceDefinitions()
-	ctx := context.Background()
 	for _, name := range crdNames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := crdClient.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
@@ -254,6 +261,10 @@ func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
 }
 
 func (i *Impl) DeleteAPIService(kubeContext, name string) error {
+	return deleteAPIService(context.Background(), kubeContext, name)
+}
+
+func deleteAPIService(ctx context.Context, kubeContext, name string) error {
 	config, err := NewCLIClientConfig(kubeContext)
 	if err != nil {
 		return err
@@ -262,7 +273,6 @@ func (i *Impl) DeleteAPIService(kubeContext, name string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
 	gvr := schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
 	if err := dynamicClient.Resource(gvr).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return err
@@ -270,22 +280,30 @@ func (i *Impl) DeleteAPIService(kubeContext, name string) error {
 	return nil
 }
 
+// PerformRadiusCleanup deletes the APIServices, CRDs and namespaces of plan. It sends no further request once ctx is
+// canceled and then returns the cancellation error.
 func (i *Impl) PerformRadiusCleanup(ctx context.Context, kubeContext string, plan CleanupPlan) error {
 	var errs []error
 	for _, apiService := range plan.APIServices {
-		if err := i.DeleteAPIService(kubeContext, apiService); err != nil {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if err := deleteAPIService(ctx, kubeContext, apiService); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(plan.CRDs) > 0 {
-		if err := i.DeleteCRDs(kubeContext, plan.CRDs); err != nil {
+		if err := deleteCRDs(ctx, kubeContext, plan.CRDs); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	for _, ns := range plan.Namespaces {
-		if err := i.DeleteNamespaceWithName(kubeContext, ns); err != nil {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if err := deleteNamespaceWithName(ctx, kubeContext, ns); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, ctx.Err())...)
 }
