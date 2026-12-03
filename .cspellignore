@@ -138,7 +138,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -166,6 +165,7 @@ GCP
 GH
 GOARCH
 GODEBUG
+GOPATH
 GPG
 GPUs
 GVK
@@ -277,6 +277,7 @@ NodeJS
 Nowak
 OAuth
 OCC
+OSPS
 OSS
 ObserverFunc
 ObserverResult
@@ -990,6 +991,7 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
 pg_trgm

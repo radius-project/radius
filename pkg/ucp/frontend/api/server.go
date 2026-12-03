@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
@@ -144,8 +145,9 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = middleware.RemoveRemoteAddr(app)
 
 	server := &http.Server{
-		Addr:      s.options.Config.Server.Address(),
-		TLSConfig: authenticator.TLSConfig(),
+		Addr:              s.options.Config.Server.Address(),
+		TLSConfig:         authenticator.TLSConfig(),
+		ReadHeaderTimeout: 10 * time.Second,
 		// Need to be able to respond to requests with planes and resourcegroups segments with any casing e.g.: /Planes, /resourceGroups
 		// AWS SDK is case sensitive. Therefore, cannot use lowercase middleware. Therefore, introducing a new middleware that translates
 		// the path for only these segments and preserves the case for the other parts of the path.
@@ -259,15 +261,14 @@ func (s *Service) listenAndServe(ctx context.Context, service *http.Server) erro
 		return service.ListenAndServeTLS(dir+"/"+mtls.CertFile, dir+"/"+mtls.KeyFile)
 	}
 
-	// The directory holds tls.crt and tls.key; the server checks no client against a Radius CA, so it needs no ca.crt.
-	source, err := mtls.NewCertificateSource(dir)
+	// Only the serving key pair rotates here. The authenticator owns client trust.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	config, err := mtls.NewServingConfig(ctx, dir, service.TLSConfig)
 	if err != nil {
 		return fmt.Errorf("failed to load the API server certificate: %w", err)
 	}
-	go source.Start(ctx, mtls.DefaultPollInterval)
-	// Keep any client-certificate settings already on the server, such as the request-header
-	// proxy's RequestClientCert and ClientCAs, and take only the rotating certificate from source.
-	service.TLSConfig = source.ServerConfigFrom(service.TLSConfig)
+	service.TLSConfig = config
 	return service.ListenAndServeTLS("", "")
 }
 
@@ -332,9 +333,13 @@ func (s *Service) Run(ctx context.Context) error {
 // routes as the aggregation endpoint on InternalPort, so the Kubernetes API aggregation
 // endpoint and its certificate are unchanged.
 func (s *Service) internalServer(aggregation *http.Server) *http.Server {
+	// Even a certificate trusted by both CAs cannot assert user identity here.
+	// Component token authentication remains the responsibility of mtls.Serve.
+	componentBoundary := &authorization.RequestHeaderAuthenticator{}
 	return &http.Server{
-		Addr:        fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:     aggregation.Handler,
-		BaseContext: aggregation.BaseContext,
+		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
+		Handler:           componentBoundary.Middleware(aggregation.Handler),
+		BaseContext:       aggregation.BaseContext,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 }

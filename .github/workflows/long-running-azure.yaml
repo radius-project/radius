@@ -22,10 +22,10 @@
 # Kubernetes cluster (kind), while 'e2e-azure-test' is executed on an AKS cluster
 # focusing on performance and reliability.
 #
-# The test AKS cluster is pre-provisioned with various monitoring tools using the
-# Bicep template in /test/infra/azure. Additionally, this cluster has a
-# monitoring and alerting system in place, configured to notify the team of any
-# abnormalities during the test.
+# The test AKS cluster and its monitoring (Azure Monitor and Grafana) are
+# provisioned with OpenTofu in radius-project/wellknown, which is the source of
+# truth for the cluster configuration:
+# https://github.com/radius-project/wellknown/tree/main/modules/20-functional-tests/submodules/lrtest
 #
 # The workflow installs the Radius CLI from the official release and intelligently
 # manages the control plane installation:
@@ -439,7 +439,7 @@ jobs:
         # federated OIDC to assume a role instead of static access keys; the
         # action exports short-lived AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
         # AWS_SESSION_TOKEN into the environment for the test step below.
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}

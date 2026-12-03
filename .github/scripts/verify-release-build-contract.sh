@@ -27,11 +27,14 @@ readonly -a REQUIRED_JOBS=(
     verify-release approve-publication coordinate-release
 )
 COMMIT=""
+REQUIRE_AWS_PIN_RECEIPT=false
 REQUIRE_SIBLING_RELEASES=false
+FROZEN_FIRST_RC=false
 BICEP_DUAL_PIPELINE=false
 GHCR_ONLY=false
 REQUIRE_CURRENT_BICEP=false
 REQUIRE_CURRENT_ENGINE=false
+REQUIRE_CURRENT_COORDINATION=false
 
 fail() {
     echo "Error: $*" >&2
@@ -261,6 +264,13 @@ verify_bicep_contract() {
         ' >/dev/null || reject "has an invalid Bicep release contract"
         ghcr="$(git show "${COMMIT}:${targets}" | jq 'has("bicepExtensionsContract")')"
     fi
+    # The GHCR publisher validates its tag using the validator at that same
+    # commit. Older validators only understand the main squash or a backport.
+    if [[ "${ghcr}" == true && "${FROZEN_FIRST_RC}" == true ]]; then
+        git grep -q -F 'frozen product commit plus approved release metadata' \
+            "${COMMIT}" -- .github/scripts/validate-release-controller-plan.sh ||
+            reject "cannot validate a frozen first RC in its tagged Bicep publisher"
+    fi
     if yq_true "${BUILD_WORKFLOW}" '.jobs | has("publish-radius-bicep-extension")'; then
         BICEP_DUAL_PIPELINE=true
         git cat-file -e "${COMMIT}:.github/workflows/__publish-release-bicep.yaml" 2>/dev/null ||
@@ -368,7 +378,8 @@ verify_bicep_contract() {
 }
 
 verify_ghcr_only_bicep() {
-    git show "${COMMIT}:${BUILD_WORKFLOW}" | yq -o=json '.' | jq -e '
+    git show "${COMMIT}:${BUILD_WORKFLOW}" | yq -o=json '.' | jq -e \
+        --argjson require_pin "${REQUIRE_AWS_PIN_RECEIPT}" '
         def normalized: gsub("\\s"; "");
         def exact_if($condition):
             (.if | normalized) == ($condition | normalized) and
@@ -408,7 +419,9 @@ verify_ghcr_only_bicep() {
                 (.with.script | contains("promote-release-bicep.mjs")) and
                 .env.INPUT_LOCK_FILE == "dist/verification/assets/bicep-extension-lock.json" and
                 .env.INPUT_MANIFEST_FILE == "dist/verification/release-manifest.json" and
-                .env.INPUT_PLAN_FILE == "dist/verification/plan.json" and
+                ((.env.INPUT_PLAN_FILE == "${{ steps.aws-pin.outputs.plan-file }}") or
+                 (($require_pin | not) and
+                  .env.INPUT_PLAN_FILE == "dist/verification/plan.json")) and
                 .env.INPUT_JOB_DEADLINE == "${{ env.BICEP_JOB_DEADLINE }}" and
                 .env.INPUT_PROMOTE_CHANNEL == "${{ steps.alias-policy.outputs.promote_channel }}" and
                 .env.INPUT_PROMOTE_LATEST == "${{ steps.alias-policy.outputs.promote_latest }}")) and
@@ -481,15 +494,18 @@ verify_historical_bicep_resume_gate() {
 main() {
     local job name
 
-    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine]"
+    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--frozen-first-rc] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine] [--require-current-coordination]"
     local revision="$1"
     shift
     EXPECTED_TARGETS=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --require-aws-pin-receipt) REQUIRE_AWS_PIN_RECEIPT=true; shift ;;
             --require-sibling-releases) REQUIRE_SIBLING_RELEASES=true; shift ;;
+            --frozen-first-rc) FROZEN_FIRST_RC=true; shift ;;
             --require-current-bicep) REQUIRE_CURRENT_BICEP=true; shift ;;
             --require-current-engine) REQUIRE_CURRENT_ENGINE=true; shift ;;
+            --require-current-coordination) REQUIRE_CURRENT_COORDINATION=true; shift ;;
             --expected-targets)
                 [[ $# -ge 2 && -f "$2" ]] || fail "expected targets JSON is required"
                 EXPECTED_TARGETS="$2"; shift 2 ;;
@@ -555,6 +571,13 @@ main() {
             reject "also runs .github/workflows/${name} on tag pushes"
         fi
     done < <(git ls-tree --name-only "${COMMIT}:.github/workflows")
+
+    # docs and samples publish validated snapshots and no longer have upmerge
+    # workflows. Published releases may still resume with their tagged scripts.
+    if [[ "${REQUIRE_CURRENT_COORDINATION}" == true ]] &&
+        git grep -q -F 'upmerge.yaml' "${COMMIT}" -- .github/scripts/coordinate-release.mjs; then
+        reject "still coordinates retired docs and samples upmerges"
+    fi
 
     if [[ "${REQUIRE_BICEP_RECIPES:-false}" == true ]]; then
         yq_true "${BUILD_WORKFLOW}" '

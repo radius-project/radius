@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strings"
 
 	helm "helm.sh/helm/v4/pkg/action"
@@ -83,17 +84,52 @@ type stageInventoryObject struct {
 // that call does not change the release, so there is nothing to stage.
 type renderRadiusManifest func(ctx context.Context) (manifest string, ok bool, err error)
 
+// renderedHooks receives the manifests of the Helm hooks that the rendered action runs. Helm keeps hooks out of the
+// release manifest, so trust checks never see them; only callers that inspect workloads ask for them.
+type renderedHooks struct{ manifest string }
+
+type renderedHooksKey struct{}
+
+// withRenderedHooks returns a context whose renders record the hooks of the action they render in the returned value.
+func withRenderedHooks(ctx context.Context) (context.Context, *renderedHooks) {
+	hooks := &renderedHooks{}
+	return context.WithValue(ctx, renderedHooksKey{}, hooks), hooks
+}
+
+func recordRenderedHooks(ctx context.Context, manifest string) {
+	if hooks, ok := ctx.Value(renderedHooksKey{}).(*renderedHooks); ok {
+		hooks.manifest = manifest
+	}
+}
+
+// actionHookManifests joins the manifests of the hooks of rel that Helm runs for event, unless hooks are disabled.
+func actionHookManifests(rel *releasev1.Release, disableHooks bool, events ...releasev1.HookEvent) string {
+	if rel == nil || disableHooks {
+		return ""
+	}
+	var manifests []string
+	for _, hook := range rel.Hooks {
+		if hook != nil && slices.ContainsFunc(hook.Events, func(event releasev1.HookEvent) bool { return slices.Contains(events, event) }) {
+			manifests = append(manifests, hook.Manifest)
+		}
+	}
+	return strings.Join(manifests, "\n---\n")
+}
+
 // renderOnce returns a renderRadiusManifest that calls render at most once and then returns its first result.
 func renderOnce(render renderRadiusManifest) renderRadiusManifest {
 	var done bool
-	var manifest string
+	var manifest, hooks string
 	var ok bool
 	var err error
 	return func(ctx context.Context) (string, bool, error) {
 		if !done {
-			manifest, ok, err = render(ctx)
+			renderCtx, recorded := withRenderedHooks(ctx)
+			manifest, ok, err = render(renderCtx)
+			hooks = recorded.manifest
 			done = true
 		}
+		recordRenderedHooks(ctx, hooks)
 		return manifest, ok, err
 	}
 }
@@ -114,7 +150,8 @@ func renderOnce(render renderRadiusManifest) renderRadiusManifest {
 //
 // When the APIService does not exist, as on a fresh install, it only checks a retained ucp-apiserver-tls, as
 // checkRetainedUCPAPIServerTLS describes. When the APIService caBundle already holds only the key of
-// radius-apiserver-ca, it only refuses a ucp-apiserver-tls the release does not own and deletes one that CA did not issue. When manifest has no radius-apiserver-ca Certificate, as in charts before it, it
+// radius-apiserver-ca, it only deletes an active trust Secret that rad owns, refuses a ucp-apiserver-tls the release
+// does not own and deletes one that CA did not issue. When manifest has no radius-apiserver-ca Certificate, as in charts before it, it
 // only records the CAs of the live caBundle in the trust Secret. If cert-manager does not issue the CA in time, it
 // returns an error before Helm changes anything; running the command again resumes. When authorization will be off,
 // or the rendered chart serves UCP from the Secret ucp-cert of authorization off whatever its values say, as charts
@@ -141,6 +178,33 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 	if err != nil {
 		return err
 	}
+	current, _, _, err := readUCPAPIServerCA(ctx, kubeClient, radiusNamespace, releaseName)
+	if err != nil {
+		return err
+	}
+	// An expired signer can prove continuity, but cannot be used as a current CA.
+	identity := current
+	var identityProblem string
+	if current == nil {
+		signer, _, problem, err := readUCPAPIServerSigner(ctx, kubeClient, radiusNamespace, releaseName)
+		if err != nil {
+			return err
+		}
+		identity = signer
+		identityProblem = problem
+		retained, err := retainedUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, releaseName)
+		if err != nil {
+			return err
+		}
+		if retained != nil {
+			if signer == nil {
+				return fmt.Errorf("retained selfSigned aggregation trust Secret %s/%s exists without a usable %s signer: %s. Restore the original signer from its backup with %s. For an intentional fresh install, first verify the previous release is removed and explicitly discard its historical pin with %s as certificate lifecycle cleanup. Helm has not changed Radius",
+					radiusNamespace, ucpAPIServerTrustSecretName, ucpAPIServerCASecretName, problem,
+					kubectlCommand(kubeContext, radiusNamespace, "apply -f radius-apiserver-ca-backup.yaml"),
+					kubectlCommand(kubeContext, radiusNamespace, "delete secret "+ucpAPIServerTrustSecretName))
+			}
+		}
+	}
 
 	apiService, err := releaseUCPAPIService(ctx, kubeContext, dynamicClient, radiusNamespace, releaseName)
 	if err != nil {
@@ -152,6 +216,12 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 		return checkRetainedUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, render)
 	}
 
+	if err := validateUCPAPIServerAPIAnchors(identity, apiService); err != nil {
+		if identity == nil && identityProblem != "" {
+			return fmt.Errorf("%w: %s", err, identityProblem)
+		}
+		return err
+	}
 	manifest, ok, err := render(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to render the Radius chart to stage %s: %w", ucpAPIServerCASecretName, err)
@@ -166,12 +236,10 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 	if kind == "Secret" {
 		return stageOff()
 	}
-	encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
-	bundle, err := base64.StdEncoding.DecodeString(encoded)
+	live, err := apiServiceCACertificates(apiService)
 	if err != nil {
-		return fmt.Errorf("failed to decode the caBundle of APIService %s: %w", ucpAPIServiceName, err)
+		return err
 	}
-	live := caCertificates(bundle)
 	if len(live) == 0 {
 		return nil
 	}
@@ -183,11 +251,30 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 	// Decide from what the API server trusts, not from the inject-ca-from-secret annotation: Helm's switch to
 	// authorization off keeps the annotation rad set, and a run that stopped before ReconcileUCPOffAPIServerTrust, or an
 	// older rad, leaves it while UCP serves a ucp-ca certificate again.
-	current, _, _, err := readUCPAPIServerCA(ctx, kubeClient, radiusNamespace)
-	if err != nil {
-		return err
-	}
 	if current != nil && onlyKey(live, current) {
+		// The chart renders the APIService from an active trust Secret rather than from radius-apiserver-ca, so one
+		// that an interrupted uninstall or a failed install left behind would make Helm trust only its earlier CAs.
+		_, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+		if err != nil {
+			return err
+		}
+		if trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace) {
+			if err := i.deleteOwnedUCPAPIServerTrust(ctx, kubeContext, kubeClient, radiusNamespace); err != nil {
+				return err
+			}
+			// deleteOwnedUCPAPIServerTrust only warns when the Secret changed under it, and a delete that a finalizer
+			// holds leaves it in place, so check that the chart can no longer render the APIService from it.
+			_, trust, err = readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+			if err != nil {
+				return err
+			}
+			if trust != nil && activeUCPAPIServerTrust(trust, radiusNamespace) {
+				return fmt.Errorf("Secret %s/%s still exists with annotation %s=true, so the chart would make the API server trust only its earlier CAs instead of the CA UCP serves. "+
+					"Helm has not changed Radius. Run the command again once %s shows the Secret is gone",
+					radiusNamespace, ucpAPIServerTrustSecretName, allowDirectInjectionAnnotation,
+					kubectlCommand(kubeContext, radiusNamespace, "get secret "+ucpAPIServerTrustSecretName))
+			}
+		}
 		servingTLS, err := releaseUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace)
 		if err != nil {
 			return err
@@ -206,19 +293,23 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 		return fmt.Errorf("failed to read the rendered Radius chart: %w", err)
 	}
 
-	trusted, trust, err := readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
-	if err != nil {
-		return err
-	}
-	if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) {
-		return fmt.Errorf("%s, so rad cannot use it to keep the API server trusting UCP while UCP moves to %s. Helm has not changed Radius. "+
-			"If nothing else uses the Secret, delete it with %s, then run the command again",
-			foreignUCPAPIServerTrustProblem(radiusNamespace), ucpAPIServerCASecretName,
-			kubectlCommand(kubeContext, radiusNamespace, "delete secret "+ucpAPIServerTrustSecretName))
-	}
-	trusted = unionCertificates(trusted, live)
-	if _, err := writeUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, trusted); err != nil {
-		return err
+	// Same-key renewal needs no overlap or trust writes. Preserve a permanent pin
+	// and the APIService's existing anchors until the normal post-Helm reconciliation.
+	renewal := current == nil && identity != nil && onlyKey(live, identity)
+	var trusted []*x509.Certificate
+	if !renewal {
+		var trust *corev1.Secret
+		trusted, trust, err = readUCPAPIServerTrust(ctx, kubeClient, radiusNamespace)
+		if err != nil {
+			return err
+		}
+		if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) {
+			return overlapTrustError(trust, kubeContext, radiusNamespace, ucpAPIServerCASecretName)
+		}
+		trusted = unionCertificates(trusted, live)
+		if _, err := writeUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, trusted); err != nil {
+			return err
+		}
 	}
 	if len(objects) == 0 {
 		return nil
@@ -227,8 +318,10 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 	// An inject-ca-from-secret annotation left on radius-apiserver-ca, by an earlier switch to authorization off, makes
 	// a cainjector that replaces the caBundle drop the current CA of UCP as soon as cert-manager issues
 	// radius-apiserver-ca. Point the annotation at the trust Secret before the issuers exist.
-	if err := trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "the current CA of UCP"); err != nil {
-		return err
+	if !renewal {
+		if err := trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "the current CA of UCP"); err != nil {
+			return err
+		}
 	}
 
 	for _, object := range objects {
@@ -241,7 +334,7 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 	problem, err := pollUCPAPIServer(ctx, func(ctx context.Context) (string, error) {
 		var problem string
 		var err error
-		ca, _, problem, err = readUCPAPIServerCA(ctx, kubeClient, radiusNamespace)
+		ca, _, problem, err = readUCPAPIServerCA(ctx, kubeClient, radiusNamespace, releaseName)
 		return problem, err
 	})
 	if err != nil {
@@ -254,15 +347,24 @@ func (i *Impl) stageUCPAPIServerCA(ctx context.Context, kubeContext, radiusNames
 		return err
 	}
 
-	if err := deleteStaleUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, servingTLS, ca); err != nil {
+	if err := validateUCPAPIServerAPIAnchors(ca, apiService); err != nil {
 		return err
+	}
+	if renewal {
+		// The API server already trusts the key of radius-apiserver-ca, so the stale serving Secret can go now.
+		return deleteStaleUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, servingTLS, ca)
 	}
 
 	trusted = unionCertificates(trusted, []*x509.Certificate{ca})
 	if _, err := writeUCPAPIServerTrust(ctx, kubeClient, radiusNamespace, trusted); err != nil {
 		return err
 	}
-	return trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "both the current CA of UCP and "+ucpAPIServerCASecretName)
+	if err := trustUCPAPIServerCAs(ctx, kubeContext, dynamicClient, apiService.GetUID(), radiusNamespace, releaseName, trusted, "both the current CA of UCP and "+ucpAPIServerCASecretName); err != nil {
+		return err
+	}
+	// cert-manager reissues a deleted ucp-apiserver-tls from radius-apiserver-ca at once while Certificate ucp-cert
+	// exists, so delete it only once the API server trusts that CA.
+	return deleteStaleUCPAPIServerTLS(ctx, kubeContext, kubeClient, radiusNamespace, servingTLS, ca)
 }
 
 // releaseUCPAPIServerTLS returns Secret ucp-apiserver-tls, or nil when it does not exist. It returns an error when the
@@ -324,7 +426,7 @@ func checkRetainedUCPAPIServerTLS(ctx context.Context, kubeContext string, clien
 	if err := refuseForeignUCPAPIServerCA(ctx, kubeContext, client, radiusNamespace); err != nil {
 		return err
 	}
-	ca, _, _, err := readUCPAPIServerCA(ctx, client, radiusNamespace)
+	ca, _, _, err := readUCPAPIServerCA(ctx, client, radiusNamespace, radiusReleaseName)
 	if err != nil {
 		return err
 	}
@@ -446,14 +548,17 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 		return fmt.Errorf("Secret %s/%s changed while rad rendered the Radius chart. Helm has not changed Radius; run the command again",
 			radiusNamespace, ucpOffCertificateSecretName)
 	}
-	rendered, err := renderedUCPOffCertificate(manifest)
+	rendered, err := renderedSecret(manifest, ucpOffCertificateSecretName)
 	if err != nil {
 		return fmt.Errorf("failed to read the rendered Radius chart: %w", err)
 	}
 	if rendered == nil {
 		return nil
 	}
-	target := caCertificates(rendered.Data[caCertificateKey])
+	target, err := caCertificates(rendered.Data[caCertificateKey])
+	if err != nil {
+		return fmt.Errorf("invalid rendered Secret %s ca.crt: %w", ucpOffCertificateSecretName, err)
+	}
 	if len(target) == 0 {
 		return fmt.Errorf("the rendered Secret %s has no CA certificate in %s", ucpOffCertificateSecretName, caCertificateKey)
 	}
@@ -472,10 +577,7 @@ func (i *Impl) stageUCPOffCertificate(ctx context.Context, kubeContext, radiusNa
 		return err
 	}
 	if trust != nil && !ownsUCPAPIServerTrust(trust, radiusNamespace) {
-		return fmt.Errorf("%s, so rad cannot use it to keep the API server trusting UCP while UCP moves to Secret %s. Helm has not changed Radius. "+
-			"If nothing else uses the Secret, delete it with %s, then run the command again",
-			foreignUCPAPIServerTrustProblem(radiusNamespace), ucpOffCertificateSecretName,
-			kubectlCommand(kubeContext, radiusNamespace, "delete secret "+ucpAPIServerTrustSecretName))
+		return overlapTrustError(trust, kubeContext, radiusNamespace, ucpOffCertificateSecretName)
 	}
 	overlap := unionCertificates(live, target)
 	injected := false
@@ -611,12 +713,19 @@ func foreignUCPDeploymentError(radiusNamespace, releaseName string) error {
 
 // apiServiceCACertificates returns the CA certificates in the caBundle of apiService.
 func apiServiceCACertificates(apiService *unstructured.Unstructured) ([]*x509.Certificate, error) {
-	encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
+	encoded, _, err := unstructured.NestedString(apiService.Object, "spec", "caBundle")
+	if err != nil {
+		return nil, fmt.Errorf("invalid APIService caBundle: %w", err)
+	}
 	bundle, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode the caBundle of APIService %s: %w", ucpAPIServiceName, err)
 	}
-	return caCertificates(bundle), nil
+	cas, err := caCertificates(bundle)
+	if err != nil {
+		return nil, fmt.Errorf("invalid APIService trust bundle: %w", err)
+	}
+	return cas, nil
 }
 
 // releaseUCPAPIService returns the UCP APIService when the Radius release releaseName in radiusNamespace owns it and it
@@ -632,7 +741,8 @@ func releaseUCPAPIService(ctx context.Context, kubeContext string, dynamicClient
 		return nil, fmt.Errorf("failed to read APIService %s: %w", ucpAPIServiceName, err)
 	}
 	if problem := foreignUCPAPIServiceProblem(apiService, radiusNamespace, releaseName); problem != "" {
-		return nil, fmt.Errorf("APIService %s %s, so rad will not change it. Helm has not changed Radius. "+
+		return nil, fmt.Errorf("APIService %s %s, so rad will not change it or apply the Radius Helm release. "+
+			"Any cert-manager, Contour or controller strategy change this command already made is safe to keep for a retry. "+
 			"Check which installation owns it with %s",
 			ucpAPIServiceName, problem, kubectlCommand(kubeContext, "", "get apiservice "+ucpAPIServiceName+" -o yaml"))
 	}
@@ -680,9 +790,11 @@ func trustUCPAPIServerCAs(ctx context.Context, kubeContext string, dynamicClient
 			return false, fmt.Errorf("APIService %s %s, so rad stopped updating its caBundle. Helm has not changed the Radius release; "+
 				"check which installation owns it with %s, then run the command again", ucpAPIServiceName, problem, check)
 		}
-		encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
-		bundle, decodeErr := base64.StdEncoding.DecodeString(encoded)
-		if decodeErr == nil && apiService.GetAnnotations()[injectCAFromSecretAnnotation] == source && containsCertificates(caCertificates(bundle), cas) {
+		live, err := apiServiceCACertificates(apiService)
+		if err != nil {
+			return false, err
+		}
+		if apiService.GetAnnotations()[injectCAFromSecretAnnotation] == source && containsCertificates(live, cas) {
 			held++
 			return held >= ucpAPIServerCASettleChecks, nil
 		}
@@ -715,8 +827,8 @@ func trustUCPAPIServerCAs(ctx context.Context, kubeContext string, dynamicClient
 	return err
 }
 
-// renderedUCPOffCertificate returns Secret ucp-cert in manifest, or nil when manifest has none.
-func renderedUCPOffCertificate(manifest string) (*corev1.Secret, error) {
+// renderedSecret returns the named Secret in manifest, or nil when absent.
+func renderedSecret(manifest, name string) (*corev1.Secret, error) {
 	decoder := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
 		var document map[string]any
@@ -728,7 +840,7 @@ func renderedUCPOffCertificate(manifest string) (*corev1.Secret, error) {
 			return nil, err
 		}
 		object := &unstructured.Unstructured{Object: document}
-		if document == nil || object.GetAPIVersion() != "v1" || object.GetKind() != "Secret" || object.GetName() != ucpOffCertificateSecretName {
+		if document == nil || object.GetAPIVersion() != "v1" || object.GetKind() != "Secret" || object.GetName() != name {
 			continue
 		}
 		secret := &corev1.Secret{}
@@ -981,6 +1093,7 @@ func (i *Impl) dryRunRadiusUpgrade(ctx context.Context, kubeContext string, hist
 	if err != nil {
 		return "", err
 	}
+	recordRenderedHooks(ctx, actionHookManifests(rendered, disableHooks, releasev1.HookPreUpgrade, releasev1.HookPostUpgrade))
 	return rendered.Manifest, nil
 }
 
@@ -1014,6 +1127,7 @@ func (i *Impl) renderRadiusInstall(kubeContext string, helmAction HelmAction, he
 		if err != nil {
 			return "", false, err
 		}
+		recordRenderedHooks(ctx, actionHookManifests(rendered, false, releasev1.HookPreInstall, releasev1.HookPostInstall))
 		return rendered.Manifest, true, nil
 	}
 }

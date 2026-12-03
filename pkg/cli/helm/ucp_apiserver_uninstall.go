@@ -92,8 +92,9 @@ func (l UninstallLeftover) String() string {
 // RadiusUninstallLeftovers lists the objects of UCP's API server that deleteUCPAPIServerLeftovers would delete. Helm
 // uninstalls Radius before rad deletes them, so when that cleanup failed, the release is gone but they remain; a later
 // uninstall finds no Radius, shows this list, and passes it to DeleteRadiusUninstallLeftovers. It includes the Secret
-// that cert-manager issued for each listed Certificate, because deleting the Certificate leaves that Secret unused. It
-// leaves out, and warns about, each Secret that the live UCP pod template references. It only reads the cluster.
+// that cert-manager issued for each listed Certificate, because deleting the Certificate leaves that Secret unused, and
+// Secret radius-apiserver-ca when it lists Issuer radius-apiserver-issuer, which signs from it, because it deletes that
+// Issuer first. It leaves out, and warns about, each Secret that the live UCP pod template references. It only reads the cluster.
 func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error) {
 	kubeClient, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {
@@ -143,7 +144,10 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 		}
 	}
 	for _, leftover := range ucpUninstallLeftoverSecrets {
-		found, err := ucpOffLeftover(ctx, kubeClient, dynamicClient, radiusNamespace, leftover, false)
+		// The list deletes a staged Issuer before the Secrets, so the CA Secret it signs from is then unused. An Issuer
+		// with helm.sh/resource-policy: keep is never listed and keeps the Secret.
+		issuerDeleted := leftover.secret == ucpAPIServerCASecretName && planned("Issuer", radiusAPIServerIssuerName)
+		found, err := ucpOffLeftoverAfter(ctx, kubeClient, dynamicClient, radiusNamespace, leftover, false, issuerDeleted)
 		if err != nil {
 			return nil, err
 		}
@@ -151,9 +155,10 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 			i.warnReferencedUCPSecret(radiusNamespace, leftover.secret)
 			continue
 		}
-		// A Secret whose Certificate rad deletes with this list is a leftover once that delete succeeds.
+		// A Secret whose Certificate rad deletes with this list is a leftover once that delete succeeds, unless an Issuer
+		// that the list keeps still signs from it.
 		if found.object != nil && found.object.DeletionTimestamp == nil && (found.state == ucpOffSecretLeftover ||
-			(found.state == ucpOffSecretKeep && planned("Certificate", leftover.certificate) && ownsUCPOffSecret(found.object, leftover))) {
+			(found.state == ucpOffSecretKeep && !found.issuerSigns && planned("Certificate", leftover.certificate) && ownsUCPOffSecret(found.object, leftover))) {
 			if err := add("Secret", secretsResource, found.object); err != nil {
 				return nil, err
 			}
@@ -166,8 +171,9 @@ func (i *Impl) RadiusUninstallLeftovers(ctx context.Context, clusterOptions Clus
 // cluster where the Radius release is already gone. It deletes only leftovers, which RadiusUninstallLeftovers listed
 // and the user confirmed, each pinned to the uid and resourceVersion rad read for the list, so an object that changed
 // or was replaced since survives. It keeps, and warns about, a listed Secret that the live UCP pod template references
-// by then. It stops at the first object that changed and returns an error, because a listed Secret can depend on a
-// Certificate listed before it, and the cleanup is then incomplete, so the caller keeps cert-manager.
+// by then. It stops at the first object that changed, or at Secret radius-apiserver-ca when Issuer
+// radius-apiserver-issuer signs from it again, and returns an error, because a listed Secret can depend on a
+// Certificate or Issuer listed before it, and the cleanup is then incomplete, so the caller keeps cert-manager.
 func (i *Impl) DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext string, leftovers []UninstallLeftover) error {
 	kubeClient, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {
@@ -182,6 +188,18 @@ func (i *Impl) DeleteRadiusUninstallLeftovers(ctx context.Context, kubeContext s
 			}
 			if keep {
 				continue
+			}
+			// The list holds this CA Secret because it deletes the Issuer that signs from it first. Another Issuer of
+			// that name, created since, would sign from it again.
+			if leftover.Name == ucpAPIServerCASecretName {
+				signs, signErr := issuerSignsFromSecret(ctx, dynamicClient, leftover.Namespace, radiusAPIServerIssuerName, leftover.Name)
+				if signErr != nil {
+					return signErr
+				}
+				if signs {
+					return fmt.Errorf("Issuer %s/%s signs from %s again, so rad stopped before deleting the remaining objects. Run the command again to review them",
+						leftover.Namespace, radiusAPIServerIssuerName, leftover)
+				}
 			}
 			err = kubeClient.CoreV1().Secrets(leftover.Namespace).Delete(ctx, leftover.Name, options)
 		} else {
@@ -285,7 +303,13 @@ func (i *Impl) deleteUnadoptedStagedObject(ctx context.Context, kubeContext stri
 // stagedForRelease reports whether object has the Helm ownership metadata rad sets when it stages an object for
 // release releaseName in releaseNamespace, and Helm would delete it with the release.
 func stagedForRelease(object *unstructured.Unstructured, releaseNamespace, releaseName string) bool {
-	return helmOwned(object, releaseNamespace, releaseName) && object.GetAnnotations()[helmResourcePolicyAnnotation] != "keep"
+	return helmOwned(object, releaseNamespace, releaseName) && !helmKept(object)
+}
+
+// helmKept reports whether object has the helm.sh/resource-policy annotation that makes Helm leave it when it uninstalls
+// the release. Like Helm, it ignores case and surrounding space in the value.
+func helmKept(object metav1.Object) bool {
+	return strings.ToLower(strings.TrimSpace(object.GetAnnotations()[helmResourcePolicyAnnotation])) == "keep"
 }
 
 // helmOwned reports whether object has the Helm ownership metadata of release releaseName in releaseNamespace, which

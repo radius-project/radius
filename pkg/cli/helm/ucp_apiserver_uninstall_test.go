@@ -28,6 +28,7 @@ import (
 	"go.uber.org/mock/gomock"
 	helm "helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/release"
+	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -119,7 +120,7 @@ func Test_UninstallRadius_DeletesUnadoptedUCPAPIServerStage(t *testing.T) {
 		newUCPAPIServerTrustClient:  uninstallTrustClient,
 		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
 	}
-	require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context"))
+	require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context", CertManagerRelease{}))
 	for _, staged := range ucpAPIServerCAStageObjects {
 		require.False(t, stageObjectExists(t, dynamicClient, staged.resource, staged.name), "uninstall must delete the staged %s %s", staged.kind, staged.name)
 	}
@@ -345,8 +346,8 @@ func Test_UninstallRadius_ChangedLeftoverKeepsCertManager(t *testing.T) {
 			kubeClient := kubefake.NewSimpleClientset()
 			dynamicClient := fakeCertManagerDynamicClient(nil)
 			tt.setup(t, kubeClient, dynamicClient)
-			// The mock fails the test if rad checks whether it installed cert-manager, which it does only to remove it.
 			mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+			mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{Labels: radManagedByLabels(), Version: 1}, nil)
 			options := NewDefaultClusterOptions()
 			mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Radius.ReleaseName, options.Radius.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil)
 			mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Contour.ReleaseName, options.Contour.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil)
@@ -356,8 +357,9 @@ func Test_UninstallRadius_ChangedLeftoverKeepsCertManager(t *testing.T) {
 				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
 				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
 				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1)),
 			}
-			err := impl.UninstallRadius(t.Context(), options, "test-context")
+			err := impl.UninstallRadius(t.Context(), options, "test-context", ownedCertManager(1))
 			require.ErrorContains(t, err, tt.wantErr)
 			var removed *RadiusRemovedError
 			require.ErrorAs(t, err, &removed)
@@ -447,7 +449,7 @@ func Test_UninstallRadius_DeletesUCPAPIServerSecrets(t *testing.T) {
 				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
 				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
 			}
-			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context"))
+			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context", CertManagerRelease{}))
 
 			for _, name := range []string{ucpAPIServerCASecretName, ucpAPIServerTLSSecretName} {
 				_, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), name, metav1.GetOptions{})
@@ -522,6 +524,7 @@ func Test_RadiusUninstallLeftovers_ResumesFailedCleanup(t *testing.T) {
 	foreign := stagedUCPAPIServerObject("Certificate", ucpAPIServerCASecretName, "", nil)
 	dynamicClient := fakeCertManagerDynamicClient(nil, staged, foreign)
 	mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+	mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{Labels: radManagedByLabels(), Version: 1}, nil)
 	options := NewDefaultClusterOptions()
 	mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Radius.ReleaseName, options.Radius.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil)
 	mockHelmClient.EXPECT().RunHelmUninstall(gomock.Any(), options.Contour.ReleaseName, options.Contour.Namespace, true).Return(&release.UninstallReleaseResponse{}, nil)
@@ -532,8 +535,9 @@ func Test_RadiusUninstallLeftovers_ResumesFailedCleanup(t *testing.T) {
 		removeDefaultContourGateway: gateway.remove,
 		newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
 		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1)),
 	}
-	err := impl.UninstallRadius(t.Context(), options, "test-context")
+	err := impl.UninstallRadius(t.Context(), options, "test-context", ownedCertManager(1))
 	require.ErrorContains(t, err, ucpAPIServerTLSSecretName)
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
@@ -553,13 +557,108 @@ func Test_RadiusUninstallLeftovers_ResumesFailedCleanup(t *testing.T) {
 	require.True(t, stageObjectExists(t, dynamicClient, certManagerCertificatesResource, ucpAPIServerCASecretName))
 }
 
+// When the radius-apiserver-ca Certificate is gone but a staged radius-apiserver-issuer that signs from the CA Secret
+// remains, one resumed uninstall deletes the Issuer and then the CA Secret, which holds a private key. An Issuer with
+// helm.sh/resource-policy: keep is not listed, so the CA Secret it signs from stays, even when the list deletes the CA
+// Certificate that writes it. An Issuer recreated after rad deleted the listed one stops the cleanup before the Secret.
+func Test_RadiusUninstallLeftovers_ListsCASecretOfListedIssuer(t *testing.T) {
+	tests := []struct {
+		name          string
+		annotations   map[string]string
+		certificate   bool
+		recreate      bool
+		wantLeftovers []string
+		wantErr       string
+		wantCAKept    bool
+		wantIssuer    bool
+	}{
+		{
+			name:          "staged Issuer",
+			wantLeftovers: []string{"Issuer radius-system/" + radiusAPIServerIssuerName, "Secret radius-system/" + ucpAPIServerCASecretName},
+		},
+		{
+			name:          "Issuer kept by resource policy",
+			annotations:   map[string]string{helmResourcePolicyAnnotation: "keep"},
+			wantLeftovers: []string{},
+			wantCAKept:    true,
+			wantIssuer:    true,
+		},
+		{
+			name:          "Issuer kept by resource policy, staged Certificate",
+			annotations:   map[string]string{helmResourcePolicyAnnotation: "keep"},
+			certificate:   true,
+			wantLeftovers: []string{"Certificate radius-system/" + ucpAPIServerCASecretName},
+			wantCAKept:    true,
+			wantIssuer:    true,
+		},
+		{
+			name:          "Issuer recreated after its delete",
+			recreate:      true,
+			wantLeftovers: []string{"Issuer radius-system/" + radiusAPIServerIssuerName, "Secret radius-system/" + ucpAPIServerCASecretName},
+			wantErr:       "signs from Secret radius-system/" + ucpAPIServerCASecretName + " again",
+			wantCAKept:    true,
+			wantIssuer:    true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ca := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerCASecretName, Namespace: RadiusSystemNamespace, UID: "uid-ca", ResourceVersion: "1",
+				Annotations: issuedSecretAnnotations(ucpAPIServerCASecretName)}}
+			kubeClient := kubefake.NewSimpleClientset(ca)
+			issuer := stagedUCPAPIServerObject("Issuer", radiusAPIServerIssuerName, radiusReleaseName, tt.annotations)
+			require.NoError(t, unstructured.SetNestedField(issuer.Object, ucpAPIServerCASecretName, "spec", "ca", "secretName"))
+			objects := []runtime.Object{issuer}
+			if tt.certificate {
+				certificate := stagedUCPAPIServerObject("Certificate", ucpAPIServerCASecretName, radiusReleaseName, nil)
+				require.NoError(t, unstructured.SetNestedField(certificate.Object, ucpAPIServerCASecretName, "spec", "secretName"))
+				objects = append(objects, certificate)
+			}
+			dynamicClient := fakeCertManagerDynamicClient(nil, objects...)
+			if tt.recreate {
+				dynamicClient.PrependReactor("delete", "issuers", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					recreated := issuer.DeepCopy()
+					recreated.SetUID("uid-recreated")
+					require.NoError(t, dynamicClient.Tracker().Delete(certManagerIssuersResource, RadiusSystemNamespace, radiusAPIServerIssuerName))
+					return true, nil, dynamicClient.Tracker().Add(recreated)
+				})
+			}
+			impl := &Impl{
+				logger:                      func(string, ...any) {},
+				newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return kubeClient, nil },
+				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
+			}
+			options := NewDefaultClusterOptions()
+
+			leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+			require.NoError(t, err)
+			require.Equal(t, tt.wantLeftovers, leftoverNames(leftovers))
+			err = impl.DeleteRadiusUninstallLeftovers(t.Context(), "test-context", leftovers)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			_, err = kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerCASecretName, metav1.GetOptions{})
+			require.Equal(t, tt.wantCAKept, err == nil, "CA Secret: %v", err)
+			require.Equal(t, tt.wantIssuer, stageObjectExists(t, dynamicClient, certManagerIssuersResource, radiusAPIServerIssuerName))
+			if tt.recreate {
+				return
+			}
+			leftovers, err = impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
+			require.NoError(t, err)
+			require.Empty(t, leftovers)
+		})
+	}
+}
+
 // A resumed uninstall keeps radius-apiserver-trust while a recreated ucp Deployment references it, both when the
 // reference appears after rad listed the Secret and when rad lists again, and deletes it once nothing references it.
 func Test_RadiusUninstallLeftovers_KeepsReferencedTrustSecret(t *testing.T) {
 	trust := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerTrustSecretName, Namespace: RadiusSystemNamespace, UID: "uid-trust", ResourceVersion: "1",
 			Annotations: trustSecretAnnotations()},
-		Data: map[string][]byte{caCertificateKey: []byte("ca")},
+		Data: map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem},
 	}
 	kubeClient := kubefake.NewSimpleClientset(trust)
 	impl := trustImpl(kubeClient, fakeCertManagerDynamicClient(nil))
@@ -642,7 +741,7 @@ func Test_UninstallRadius_KeepsSecretOfForeignCertificate(t *testing.T) {
 				newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
 			}
 
-			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context"))
+			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context", CertManagerRelease{}))
 			_, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerCASecretName, metav1.GetOptions{})
 			require.NoError(t, err, "uninstall must keep the Secret of a Certificate it does not own")
 
@@ -690,7 +789,7 @@ func Test_UninstallRadius_KeepsCASecretOfKeptIssuer(t *testing.T) {
 				require.NotEqual(t, ucpAPIServerCASecretName, leftover.Name, "a resumed uninstall must not list the CA of a kept Issuer")
 			}
 
-			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context"))
+			require.NoError(t, impl.UninstallRadius(t.Context(), options, "test-context", CertManagerRelease{}))
 			_, err = kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), ucpAPIServerCASecretName, metav1.GetOptions{})
 			require.NoError(t, err, "uninstall must keep the CA Secret that a kept Issuer signs from")
 		})

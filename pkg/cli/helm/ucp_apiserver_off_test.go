@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 )
 
@@ -72,7 +73,7 @@ func (c *stageCluster) putTrustSecret(t *testing.T, plainHelm bool) {
 	t.Helper()
 	secrets := c.kube.CoreV1().Secrets(RadiusSystemNamespace)
 	if !plainHelm {
-		_, err := writeUCPAPIServerTrust(t.Context(), c.kube, RadiusSystemNamespace, caCertificates(c.ucpCA.pem))
+		_, err := writeUCPAPIServerTrust(t.Context(), c.kube, RadiusSystemNamespace, testCACertificates(t, c.ucpCA.pem))
 		require.NoError(t, err)
 		return
 	}
@@ -148,6 +149,17 @@ func (c *stageCluster) requireOffAPIService(t *testing.T) {
 
 func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 	shortenUCPAPIServiceWait(t)
+
+	t.Run("populate an uninjected APIService", func(t *testing.T) {
+		c := newOffAfterOnCluster(t)
+		apiService := ucpAPIService("", "True", "Passed")
+		require.NoError(t, c.dynamic.Tracker().Update(apiServicesResource, apiService, ""))
+		live, err := apiServiceCACertificates(apiService)
+		require.NoError(t, err)
+		require.Empty(t, live)
+		require.NoError(t, c.impl(nil).ReconcileUCPOffAPIServerTrust(t.Context(), "test", RadiusSystemNamespace, nil))
+		c.requireOffTrust(t)
+	})
 
 	for _, plainHelm := range []bool{false, true} {
 		t.Run(fmt.Sprintf("removes the trust authorization on left, then changes nothing (plain Helm trust Secret %t)", plainHelm), func(t *testing.T) {
@@ -423,7 +435,7 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 		require.NoError(t, err)
 		encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
 		offSecret := c.secret(t, ucpOffCertificateSecretName)
-		require.Equal(t, base64.StdEncoding.EncodeToString(encodeCertificates(caCertificates(offSecret.Data[caCertificateKey]))), encoded,
+		require.Equal(t, base64.StdEncoding.EncodeToString(encodeCertificates(testCACertificates(t, offSecret.Data[caCertificateKey]))), encoded,
 			"the caBundle must be exactly the PEM of the ucp-cert CA")
 	})
 
@@ -535,6 +547,34 @@ func Test_ReconcileUCPOffAPIServerTrust(t *testing.T) {
 			}
 		})
 	}
+	// Only a declaration in the release namespace, explicit or omitted, keeps the release's Secret ucp-apiserver-tls.
+	for _, declaration := range []string{
+		"apiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata: {name: other, namespace: %s}\nspec: {secretName: " + ucpAPIServerTLSSecretName + "}\n",
+		"apiVersion: v1\nkind: Secret\nmetadata: {name: " + ucpAPIServerTLSSecretName + ", namespace: %s}\n",
+	} {
+		for _, tt := range []struct {
+			namespace string
+			keep      bool
+		}{
+			{namespace: RadiusSystemNamespace, keep: true},
+			{namespace: "null", keep: true},
+			{namespace: "monitoring", keep: false},
+		} {
+			declared, err := manifestObjects(fmt.Sprintf(declaration, tt.namespace))
+			require.NoError(t, err)
+			kind := strings.Fields(strings.SplitN(declaration, "kind: ", 2)[1])[0]
+			t.Run(kind+" declared in namespace "+tt.namespace, func(t *testing.T) {
+				c := newOffAfterOnCluster(t)
+				require.NoError(t, c.impl(nil).ReconcileUCPOffAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, declared))
+				c.requireOffAPIService(t)
+				if tt.keep {
+					require.NotNil(t, c.secret(t, ucpAPIServerTLSSecretName))
+				} else {
+					require.Nil(t, c.secret(t, ucpAPIServerTLSSecretName), "a declaration in another namespace must not keep the release's Secret")
+				}
+			})
+		}
+	}
 }
 
 // ucpOffTestCertificate returns a cert-manager Certificate named name that writes Secret secretName.
@@ -547,11 +587,83 @@ func ucpOffTestCertificate(name, secretName string) *unstructured.Unstructured {
 	}}
 }
 
+// A caller who may not read the cert-manager object that would show whether authorization on still uses an owned Secret
+// keeps the Secret, and the warning names the object it could not read.
+func Test_deleteUCPOffLeftovers_WarnsAboutUnreadableObject(t *testing.T) {
+	tests := []struct {
+		name        string
+		resource    string
+		secret      string
+		certificate string
+		wantWarning string
+		// referenced makes the live UCP pod template reference the Secret.
+		referenced bool
+	}{
+		{
+			// No Certificate radius-apiserver-ca exists, yet a kept Issuer may still sign from the Secret, and rad checks
+			// the Certificate only after the Issuer, so the warning names both checks, the Issuer first.
+			name:        "Issuer, Certificate absent",
+			resource:    certManagerIssuersResource.Resource,
+			secret:      ucpAPIServerCASecretName,
+			certificate: ucpAPIServerCASecretName,
+			wantWarning: `cannot read Issuer radius-system/radius-apiserver-issuer. If kubectl --context "test-context" -n radius-system get issuer radius-apiserver-issuer finds no Issuer whose spec.ca.secretName is radius-apiserver-ca ` +
+				`and kubectl --context "test-context" -n radius-system get certificate radius-apiserver-ca finds no Certificate, authorization off`,
+		},
+		{
+			name:        "Certificate",
+			resource:    certManagerCertificatesResource.Resource,
+			secret:      ucpAPIServerTLSSecretName,
+			certificate: ucpAPIServerCertificateName,
+			wantWarning: `cannot read Certificate radius-system/ucp-cert. If kubectl --context "test-context" -n radius-system get certificate ucp-cert finds no Certificate,`,
+		},
+		{
+			// A replacement UCP pod could not start without a Secret its pod template references, so the warning must
+			// not tell the user to delete it.
+			name:        "Issuer, Secret referenced",
+			resource:    certManagerIssuersResource.Resource,
+			secret:      ucpAPIServerCASecretName,
+			certificate: ucpAPIServerCASecretName,
+			referenced:  true,
+			wantWarning: "which the pod template of Deployment radius-system/ucp still references",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tt.secret, Namespace: RadiusSystemNamespace, Annotations: issuedSecretAnnotations(tt.certificate)}}
+			kubeClient := kubefake.NewSimpleClientset(secret)
+			if tt.referenced {
+				deployment := ucpDeployment(true)
+				deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "ca",
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: tt.secret}}}}
+				_, err := kubeClient.AppsV1().Deployments(RadiusSystemNamespace).Create(t.Context(), deployment, metav1.CreateOptions{})
+				require.NoError(t, err)
+			}
+			dynamicClient := fakeCertManagerDynamicClient(nil)
+			dynamicClient.PrependReactor("get", tt.resource, func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "cert-manager.io", Resource: tt.resource}, "", fmt.Errorf("denied"))
+			})
+			var logs []string
+			impl := &Impl{logger: func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) }}
+
+			leftovers := []ucpOffLeftoverSecret{{secret: tt.secret, certificate: tt.certificate}}
+			require.NoError(t, impl.deleteUCPOffLeftovers(t.Context(), "test-context", kubeClient, dynamicClient, RadiusSystemNamespace, leftovers, false))
+			_, err := kubeClient.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), tt.secret, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Len(t, logs, 1)
+			require.Contains(t, logs[0], "Warning: rad did not delete Secret radius-system/"+tt.secret)
+			require.Contains(t, logs[0], tt.wantWarning)
+			if tt.referenced {
+				require.NotContains(t, logs[0], "delete secret")
+			}
+		})
+	}
+}
+
 func Test_ucpOffTrustClean(t *testing.T) {
 	ca := newTestCA(t, "ucp-ca")
 	other := newTestCA(t, "radius-apiserver-ca")
 	leaf := issueUCPCertificate(t, ca)
-	offCAs := caCertificates(ca.pem)
+	offCAs := testCACertificates(t, ca.pem)
 	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
 	tests := []struct {
 		name   string
@@ -586,7 +698,7 @@ func Test_ucpOffTrustPatch(t *testing.T) {
 		"example.com/kept":               "value",
 	})
 
-	patch, err := ucpOffTrustPatch(apiService, caCertificates(ca.pem))
+	patch, err := ucpOffTrustPatch(apiService, testCACertificates(t, ca.pem))
 	require.NoError(t, err)
 	var operations []map[string]any
 	require.NoError(t, json.Unmarshal(patch, &operations))

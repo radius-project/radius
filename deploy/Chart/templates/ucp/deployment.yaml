@@ -1,4 +1,8 @@
 {{- $appversion := include "radius.versiontag" . }}
+{{- $receivers := list "applications-rp" "dynamic-rp" }}
+{{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
+{{- $receivers = append $receivers "bicep-de" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +27,11 @@ spec:
         azure.workload.identity/use: "true"
         {{- end }}
       annotations:
+        radius.io/profiler-enabled: {{ .Values.ucp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
+        {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | sha256sum }}
+        {{- end }}
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
@@ -63,11 +71,11 @@ spec:
           value: '/var/tls/cert'
         - name: PORT
           value: '9443'
-        {{- if .Values.database.enabled }}
+        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
-              name: database-secret
+              name: {{ include "radius.database.secretName" . | quote }}
               key: POSTGRES_PASSWORD
         {{- end }}
         {{- if .Values.global.rootCA.cert }}
@@ -142,7 +150,7 @@ spec:
           readOnly: true
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" (list "applications-rp" "dynamic-rp")) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
       volumes:
         - name: config-volume
           configMap:
@@ -183,4 +191,4 @@ spec:
             optional: true
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
-        {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" (list "applications-rp" "dynamic-rp")) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
