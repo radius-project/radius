@@ -155,6 +155,22 @@ func TestValidateResolvedValue(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+
 		})
 	}
+}
+
+func TestParameterNamesIgnoreCase(t *testing.T) {
+	template := `{"parameters":{"applicationName":{"type":"string"},"databasePassword":{"type":"secureString","minLength":3}}}`
+	literals := map[string]string{"ApplicationName": "orders"}
+	references := map[string]radapp.ParameterReference{
+		"DATABASEPASSWORD": {SecretKeyRef: radapp.SecretKeyReference{Name: "credentials", Key: "password"}},
+	}
+	require.NoError(t, Validate(template, literals, references))
+	require.NoError(t, ValidateValue(template, "DATABASEPASSWORD", "valid"))
+	require.ErrorContains(t, ValidateValue(template, "DATABASEPASSWORD", "x"), "violates secure-string constraints")
+	require.ErrorContains(t, ValidateValue(template, "undeclared", "valid"), "is not declared")
+	literals["DatabasePassword"] = "literal"
+	require.ErrorContains(t, Validate(template, literals, references), "SecretInputConflict")
+	require.NoError(t, Validate(`{"parameters":{"applicationName":{"type":"string"}}}`, map[string]string{"APPLICATIONNAME": "orders"}, nil))
 }

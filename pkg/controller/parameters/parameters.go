@@ -131,6 +131,16 @@ type templateParameter struct {
 	Metadata      json.RawMessage `json:"metadata"`
 }
 
+func lookupParameter[T any](parameters map[string]T, name string) (T, bool) {
+	for key, value := range parameters {
+		if strings.EqualFold(key, name) {
+			return value, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
 // Validate checks reference targets and missing required bindings without reading Secrets.
 func Validate(template string, literals map[string]string, references map[string]radapp.ParameterReference) error {
 	if len(references) > 64 {
@@ -143,13 +153,13 @@ func Validate(template string, literals map[string]string, references map[string
 		return fmt.Errorf("SecretInputInvalid: invalid template")
 	}
 	for name, reference := range references {
-		if _, ok := literals[name]; ok {
+		if _, ok := lookupParameter(literals, name); ok {
 			return fmt.Errorf("SecretInputConflict: parameter %q has both a literal and a reference", name)
 		}
 		if err := ValidateReference(reference.SecretKeyRef); err != nil {
 			return fmt.Errorf("SecretInputInvalid: parameter %q has an invalid Secret name or key", name)
 		}
-		raw, ok := document.Parameters[name]
+		raw, ok := lookupParameter(document.Parameters, name)
 		if !ok {
 			return fmt.Errorf("SecretInputInvalid: parameter %q is not declared", name)
 		}
@@ -179,8 +189,8 @@ func Validate(template string, literals map[string]string, references map[string
 		if err := json.Unmarshal(raw, &parameter); err != nil {
 			return fmt.Errorf("SecretInputInvalid: invalid parameter declaration")
 		}
-		_, literal := literals[name]
-		_, reference := references[name]
+		_, literal := lookupParameter(literals, name)
+		_, reference := lookupParameter(references, name)
 		if parameter.DefaultValue == nil && !parameter.Nullable && !literal && !reference {
 			return fmt.Errorf("SecretInputInvalid: required parameter %q is unbound", name)
 		}
@@ -197,7 +207,11 @@ func ValidateValue(template, name, value string) error {
 		return fmt.Errorf("SecretInputInvalid: invalid template")
 	}
 	var parameter templateParameter
-	if err := json.Unmarshal(document.Parameters[name], &parameter); err != nil {
+	raw, ok := lookupParameter(document.Parameters, name)
+	if !ok {
+		return fmt.Errorf("SecretInputInvalid: parameter %q is not declared", name)
+	}
+	if err := json.Unmarshal(raw, &parameter); err != nil {
 		return fmt.Errorf("SecretInputInvalid: invalid parameter declaration")
 	}
 	// ARM string lengths are measured in UTF-16 code units.
