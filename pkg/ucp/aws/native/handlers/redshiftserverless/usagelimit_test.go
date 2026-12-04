@@ -30,11 +30,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless/types"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 // update reads the resource with the identifier and sends an update to desired, with the patch UCP computes from the
@@ -347,12 +349,13 @@ func Test_UsageLimit_CreateSentOnce(t *testing.T) {
 }
 
 // lostThenThrottled answers the first call that changes AWS with 500, as AWS does when it may have applied a call
-// but its answer is lost, and every later one with 400 ThrottlingException, and counts them. It answers a read with
-// read.
+// but its answer is lost, and every later one with 400 and the error code later, ThrottlingException when it is "", and
+// counts them. It answers a read with read.
 type lostThenThrottled struct {
 	mu    sync.Mutex
 	count int
 	read  string
+	later string
 }
 
 func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
@@ -362,7 +365,11 @@ func (l *lostThenThrottled) Do(req *http.Request) (*http.Response, error) {
 		l.count++
 		first := l.count == 1
 		l.mu.Unlock()
-		status, body = http.StatusBadRequest, `{"__type":"ThrottlingException","message":"slow down"}`
+		code := l.later
+		if code == "" {
+			code = "ThrottlingException"
+		}
+		status, body = http.StatusBadRequest, `{"__type":"`+code+`","message":"rejected"}`
 		if first {
 			status, body = http.StatusInternalServerError, `{"__type":"InternalServerException","message":"lost"}`
 		}
@@ -447,6 +454,55 @@ func Test_ChangesSentOnce(t *testing.T) {
 			require.False(t, errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected, "the call may have reached AWS: %v", err)
 			require.Equal(t, tt.want, identifier)
 			require.Equal(t, 1, transport.count)
+		})
+	}
+}
+
+// Test_DeleteRetriedConflict checks that a delete the SDK retried, whose last attempt AWS answered with
+// ConflictException, has an unknown outcome instead of the busy failure UCP answers with 409: an earlier attempt whose
+// answer was lost may have started the delete, which leaves the resource or its workgroup busy.
+func Test_DeleteRetriedConflict(t *testing.T) {
+	endpointRead := `{"endpoint":{"endpointName":"reads","endpointStatus":"ACTIVE","workgroupName":"analytics"}}`
+	tests := []struct {
+		name   string
+		read   string
+		delete func(client *redshiftserverless.Client) error
+	}{
+		{
+			name: "usage limit",
+			delete: func(client *redshiftserverless.Client) error {
+				return NewUsageLimit(client).Delete(t.Context(), region, "limit-1")
+			},
+		},
+		{
+			name: "endpoint",
+			read: endpointRead,
+			delete: func(client *redshiftserverless.Client) error {
+				return NewEndpointAccess(client).Delete(t.Context(), region, "reads")
+			},
+		},
+		{
+			name: "custom domain association",
+			delete: func(client *redshiftserverless.Client) error {
+				return NewCustomDomainAssociation(client).Delete(t.Context(), region, domainID)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transport := &lostThenThrottled{read: tt.read, later: conflict}
+			client := redshiftserverless.New(redshiftserverless.Options{
+				Region:      region,
+				Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""),
+				HTTPClient:  transport,
+				APIOptions:  []func(*middleware.Stack) error{awsapi.RecordAttempts},
+			})
+			err := tt.delete(client)
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.False(t, failure.Conflict, "an earlier attempt may have started the delete: %v", err)
+			require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+			require.Greater(t, transport.count, 1, "the SDK retries a delete")
 		})
 	}
 }

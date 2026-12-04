@@ -97,9 +97,11 @@ func busyFailure(what string, err error) error {
 	}
 }
 
-// rejected returns err as a busy failure when AWS answered ConflictException, and as awsapi.Rejected does otherwise.
+// rejected returns err as a busy failure when AWS answered ConflictException, and as awsapi.Rejected does otherwise. A
+// ConflictException after the SDK retried the call (awsapi.Retried) isn't a busy failure: an earlier attempt whose
+// answer was lost may have made the change that left the resource or its workgroup busy, so its outcome is unknown.
 func rejected(what string, err error) error {
-	if awsapi.HasCode(err, conflict) {
+	if awsapi.HasCode(err, conflict) && !awsapi.Retried(err) {
 		return busyFailure(what, err)
 	}
 	return awsapi.Rejected(err)
