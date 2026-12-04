@@ -27,7 +27,7 @@ import (
 // NewComponentRouter builds the trusted component router from UCP's startup configuration. Every
 // owner must be a verified Radius component identity (the fixed list of Radius components whose
 // ServiceAccount tokens UCP accepts) in the Radius namespace from authorization.namespace, other than
-// UCP itself. The router is not wired into any request path.
+// UCP itself. The execution runtime uses it to assign routed operations.
 func NewComponentRouter(config *Config) (*execution.ConfiguredRouter, error) {
 	if config == nil || config.Authorization.Namespace == "" {
 		return nil, fmt.Errorf("component ownership requires authorization.namespace")

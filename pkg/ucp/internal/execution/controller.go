@@ -235,6 +235,10 @@ func (a *Authority) deleteOnlyApprovals(ctx context.Context, prov model.Provenan
 	target := prov.Source.Name
 	outputs, err := a.options.Store.ListOwnedOutputs(ctx, prov.Ref())
 	switch {
+	// A fence fault wraps its cause, which may be ErrInvalid, but it is an
+	// unavailable check rather than a lack of cleanup authority.
+	case errors.Is(err, model.ErrFenceUnavailable):
+		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	case errors.Is(err, &database.ErrInvalid{}):
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	case err != nil:

@@ -17,10 +17,12 @@ limitations under the License.
 package execution
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/stretchr/testify/require"
 )
@@ -86,4 +88,29 @@ func TestWorkerLeaseAPIUsesVerifiedIdentityOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.OperationSucceeded, op.Status)
 	require.ErrorIs(t, api.Release(t.Context(), env, attempt), ErrOperationFinal)
+}
+
+func TestWorkerLeaseAPIWithContextIdentity(t *testing.T) {
+	s, _ := fixture(t)
+	env, _ := queuedOperation(t, s, approval())
+	api, err := NewWorkerLeaseAPI(s, model.ContextIdentity{}, DefaultLeaseDuration)
+	require.NoError(t, err)
+
+	workerCtx := componentContext(t.Context(), "dynamic-rp")
+	for name, ctx := range map[string]context.Context{
+		"missing":                 t.Context(),
+		"masked":                  authz.WithoutIdentity(workerCtx),
+		"noncanonical":            componentContext(t.Context(), "Dynamic-RP"),
+		"request-header workload": requestHeaderContext(t, t.Context(), "system:serviceaccount:radius-system:dynamic-rp"),
+	} {
+		_, err := api.Claim(ctx, env, routedWork())
+		require.ErrorIs(t, err, ErrUnauthenticated, name)
+	}
+	_, err = api.Claim(componentContext(t.Context(), "applications-rp"), env, routedWork())
+	require.ErrorIs(t, err, ErrNotAssigned)
+	require.Equal(t, model.OperationQueued, stored(t, s, env).Operation.Status)
+
+	c, err := api.Claim(workerCtx, env, routedWork())
+	require.NoError(t, err)
+	require.Equal(t, worker, c.Operation.Lease.Holder)
 }

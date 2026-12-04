@@ -53,10 +53,11 @@ func WithinBounds(a Approval, action, target string) bool {
 //
 // A record admits only an exact stored pair; a record without pairs approves
 // nothing. A delete-only record additionally admits only a delete of a
-// deletable inventory entry whose origin is the record's source;
-// a missing, pending, malformed or foreign entry is ErrOutsideBounds. inv is
-// read only for delete-only records; a nil inv or a read failure is returned
-// as an error that is not ErrOutsideBounds, so callers report unavailability.
+// deletable inventory entry whose origin is the record's source; a missing,
+// pending, malformed, foreign or fenced entry is ErrOutsideBounds. inv is read
+// only for delete-only records; a nil inv, a read failure or an unreadable
+// mode fence is returned as an error that is not ErrOutsideBounds, so callers
+// report unavailability.
 func CheckWorkScope(ctx context.Context, inv OwnedOutputGetter, a Approval, action, target string) error {
 	if err := CheckReplayScope(a, action, target); err != nil || !a.DeleteOnly {
 		return err
@@ -66,7 +67,10 @@ func CheckWorkScope(ctx context.Context, inv OwnedOutputGetter, a Approval, acti
 	}
 	out, _, err := inv.GetOwnedOutput(ctx, strings.ToLower(target))
 	switch {
-	case errors.Is(err, &database.ErrNotFound{}), errors.Is(err, &database.ErrInvalid{}), errors.Is(err, ErrOutputPending):
+	case errors.Is(err, ErrFenceUnavailable):
+		return err
+	case errors.Is(err, &database.ErrNotFound{}), errors.Is(err, &database.ErrInvalid{}), errors.Is(err, ErrOutputPending),
+		errors.Is(err, ErrInventoryFenced):
 		return fmt.Errorf("%w: %w", ErrOutsideBounds, err)
 	case err != nil:
 		return fmt.Errorf("read owned output: %w", err)
