@@ -7,6 +7,21 @@ This package contains utilities and components for upgrading Radius installation
 - `preflight/` - Pre-upgrade validation checks that can be used by any component
 - `preupgrade/` - Runs the configured preflight checks before an upgrade
 - `hashmigration/` - Background migration of values that older versions derived with SHA-1, run by each control-plane component after an upgrade
+- `contract.go`, `inventory.go`, `planner.go` - The upgrade compatibility contract, its inventory, and the read-only planner
+
+## Upgrade Planner
+
+Radius ships a new minor release each week. The planner finds a route from the installed release to a target release. It only reads. It never changes a cluster.
+
+- A `Contract` lists explicit `Transition` entries. Each entry names a source release, a target release, a reason, a write mode (`online` or `drain`), completion checks, recovery notes, and evidence. The planner does not infer a transition from version numbers.
+- `InitialContract()` in `inventory.go` is the inventory that ships with the CLI. Add a transition there only after the evidence for it exists.
+- `Planner.Plan` returns the route with the fewest steps. Every step but the last is a bridge. The planner skips a transition when its release is not published, when it goes past the target, or when it fails the single-step rule in `preflight.ValidateVersionJump`. A failed lookup of a release is an error. It is never treated as "not published".
+- `Plan` returns a typed error when there is no route: `ErrSameVersion`, `ErrDowngrade`, `ErrUnknownSource`, `ErrNoRoute`, `ErrReleaseUnavailable`, `ErrInvalidVersion`, or an error that wraps `ErrMalformedContract`.
+- A development build (`edge`) as the source gets one step that is not validated, with the same rule as the upgrade command.
+
+`rad upgrade kubernetes --preflight-only` prints the planned route. When the route has more than one step, the cluster checks run for the first step only. The later steps are checked after the earlier steps are installed. If the inventory has no route, but the single-step rule accepts the target, the command uses the single-step rule. The upgrade itself does not use the planner yet. It still uses the single-step rule.
+
+The command and the in-cluster pre-upgrade hook share the same rule in `preflight/version_check.go`.
 
 ## Preflight Checks
 

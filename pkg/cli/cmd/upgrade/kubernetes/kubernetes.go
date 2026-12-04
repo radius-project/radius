@@ -27,6 +27,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/helm"
 	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"github.com/radius-project/radius/pkg/upgrade"
 	"github.com/radius-project/radius/pkg/upgrade/preflight"
 	"github.com/radius-project/radius/pkg/version"
 	"github.com/spf13/cobra"
@@ -62,6 +63,12 @@ Turning authorization on with a dedicated CA or external issuer also requires th
 certificate lifecycle, even when the certificate flags confirm the stored selection.
 Certificate validation cannot be bypassed with '--skip-preflight'; '--preflight-only'
 performs the same live validation without changing resources or Helm history.
+'--preflight-only' also plans the upgrade route. It reads the list of allowed release-to-release
+transitions and checks that each release on the route is published. It prints each step. If the
+inventory has no route, it falls back to the single-step version check that the upgrade uses, and
+it fails when that check also rejects the target. When the route has more than one step, the cluster
+checks run for the first step only. The later steps are checked after the earlier steps are
+installed. Planning does not change the cluster.
 Both TLS providers retain the selected CA: provider radius requires receiver SPIFFE URI and UCP
 aggregation DNS profiles; external requires aggregation DNS only. Local CA feasibility is not
 proof of issuance by an external backend. Public trust staging and convergence require the
@@ -192,6 +199,9 @@ type Runner struct {
 
 	// runChecks runs the preflight checks. Tests replace it so that the checks that need a cluster do not run.
 	runChecks func(ctx context.Context, checks []preflight.PreflightCheck) error
+
+	// contract replaces the compatibility inventory for the route plan. Tests use it.
+	contract *upgrade.Contract
 }
 
 // NewRunner creates an instance of the runner for the `rad upgrade kubernetes` command.
@@ -263,13 +273,29 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.Output.LogInfo("Current Radius version: %s", currentVersion)
 	r.Output.LogInfo("Target Radius version: %s", targetVersion)
 
+	// With --preflight-only, the checks run against the first release of the planned route. For a single step this is
+	// the target, so the checks are the same as before.
+	checkVersion := targetVersion
+	if r.PreflightOnly {
+		plan, err := r.planUpgrade(ctx, currentVersion, targetVersion)
+		if err != nil {
+			return err
+		}
+		if plan != nil {
+			r.logPlan(plan)
+			if len(plan.Steps) > 1 {
+				checkVersion = plan.Steps[0].Target
+			}
+		}
+	}
+
 	// The preflight checks and the upgrade use the same options, so that they agree.
 	cliOptions := helm.CLIClusterOptions{
 		Certificates: r.Certificates,
 		TLS:          r.TLS,
 		Radius: helm.ChartOptions{
 			ChartPath:    r.Chart,
-			ChartVersion: targetVersion,
+			ChartVersion: checkVersion,
 			SetArgs:      r.Set,
 			SetFileArgs:  r.SetFile,
 		},
@@ -290,7 +316,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	// Run preflight checks unless skipped
 	if !r.SkipPreflight {
-		err = r.runPreflightChecks(ctx, r.preflightChecks(currentVersion, targetVersion, clusterOptions))
+		err = r.runPreflightChecks(ctx, r.preflightChecks(currentVersion, checkVersion, clusterOptions))
 		if err != nil {
 			return wrapError(err, "preflight checks failed")
 		}
