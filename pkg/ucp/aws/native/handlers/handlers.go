@@ -46,6 +46,7 @@ import (
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
+	redshiftsdk "github.com/aws/aws-sdk-go-v2/service/redshift"
 	redshiftserverlesssdk "github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
@@ -86,6 +87,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
@@ -111,6 +113,7 @@ func All(cfg aws.Config) []native.Handler {
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
 	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
+	redshiftAPI := redshiftsdk.NewFromConfig(cfg)
 	redshiftServerlessAPI := redshiftserverlesssdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
@@ -170,6 +173,9 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
 		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
+		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
+		redshift.NewPartnerIntegration(redshiftAPI),
+		redshift.NewAuthenticationProfile(redshiftAPI),
 	}
 }
 
