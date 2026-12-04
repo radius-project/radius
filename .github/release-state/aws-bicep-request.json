@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "releaseSourceCommit": "91005505acd359dc30de897ab18b80150e9954f7",
+  "repository": "radius-project/bicep-types-aws",
+  "eventType": "aws-bicep-release",
+  "clientPayload": {
+    "version": "v0.63.0",
+    "sourceCommit": "f477859fa40b854478f496ef1c6f9ad8927bf229"
+  }
+}
