@@ -19,6 +19,7 @@ package execution
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
@@ -34,6 +35,10 @@ const (
 )
 
 type reader struct{ db database.Client }
+
+// ErrRecordNotFound distinguishes a missing owner from a missing operation.
+// The wrapped database error remains available through errors.Is.
+var ErrRecordNotFound = errors.New("owning execution record not found")
 
 // NewReader exposes no mutation API. Database credentials must still be isolated
 // by the host; a Go interface is not a backend security boundary.
@@ -119,6 +124,9 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 	// still requires fencing at the resource-write boundary.
 	record, _, err := r.GetRecord(ctx, recordID)
 	if err != nil {
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return nil, fmt.Errorf("%w: %w", ErrRecordNotFound, err)
+		}
 		return nil, err
 	}
 	return &OperationRead{Record: record, Operation: &operation, ETag: obj.ETag}, nil

@@ -139,6 +139,14 @@ If operation creation commits but approval revalidation fails, `OperationCommitt
 
 Cleanup reports malformed rows by storage key and continues with unrelated rows and records; listing, storage and cancellation failures stop the pass. PostgreSQL pagination uses `(created_at, id)` to retain tied rows. The Kubernetes query still loads the full matching set, so its requested page size does not bound memory.
 
+#### Approval checks
+
+The approval library issues a record from the fully expanded plan and stores exact permission and target pairs in `Bounds`. `Routes` contains only the executable pairs, not semantic prerequisites. Callback admission checks the authenticated submitter, active record, resolved deployment bounds, executable route and optional live user policy. Application and environment IDs use canonical lowercase comparison; template digests, recipe pins and recorded identities remain exact. Read permissions may be prerequisites, but this layer admits only write methods as executable routes.
+
+Operation creation separately requires the operation's action and resource to match a pair in both its owning record's `Routes` and `Bounds`; prerequisites alone cannot authorize executable work. Receivers verify both memberships again and compare the delivered input hash. Callback admission alone does not verify a body or operation input. These are library boundaries; production issuance and dispatch are not installed here.
+
+Input hashes use `input:v2:sha256:` and reject the previous format. They bind the method, literal path, API version, conditional headers, exact `Content-Type` and `X-Ms-Arm-Resource-System-Data` header values, canonical JSON body, immutable recipe pin and canonical resolved recipe parameters. Repeated bound headers are rejected. Numeric token spelling is preserved because provider decoders distinguish `1` from `1.0` and positive from negative zero. A trusted recipe adapter must supply the complete effective parameters, including environment overrides, in `Input.RecipeParameters` on both approval and verification; this layer does not resolve them or wire a recipe worker. Binding system metadata prevents substitution under the same approval, but does not assert its provenance.
+
 ### User Authorization Policy Lifecycle
 
 `userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.
