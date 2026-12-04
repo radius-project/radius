@@ -182,9 +182,32 @@ assert_runbook_uses_dotted_rc() {
     done < <(grep -oE "version: 'v[0-9][^']*'" "${RUNBOOK}" | grep -oE "v[0-9][^']*")
 }
 
+assert_plan_contract() {
+    local channel expected actual
+
+    while IFS='|' read -r channel expected; do
+        actual="$(radius_release_plan_contract "${channel}")"
+        if [[ "${actual}" != "${expected}" ]]; then
+            fail_test "channel ${channel} uses plan contract ${actual}, not ${expected}"
+        fi
+    done <<'EOF'
+0.60|1
+0.63|1
+0.64|2
+0.100|2
+1.0|2
+EOF
+    for channel in 0.64.0 v0.64 0. 064 abc; do
+        if radius_release_plan_contract "${channel}" >/dev/null 2>&1; then
+            fail_test "plan contract accepted invalid channel ${channel}"
+        fi
+    done
+}
+
 main() {
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/release-version-format-test-XXXXXX")"
 
+    assert_plan_contract
     assert_tag_parser "0.61.0-rc.1"
     assert_tag_parser "0.60.0-rc3"
     assert_workflow_environment

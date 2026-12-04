@@ -61,6 +61,31 @@ canonical_radius_rc_version() {
     fi
 }
 
+# Release contract of a plan, selected by release channel (X.Y). Contract 1 is
+# the original plan: recipes, dashboard, and bicep-types-aws are pinned in the
+# plan, while Deployment Engine is tagged outside the plan from main or the last
+# RC lock. Contract 2, which starts at channel 0.64, also pins Deployment Engine
+# in the plan, so all four repositories get their release branch and tag from a
+# frozen plan commit through the same script. Plans of earlier channels keep
+# contract 1 so a release prepared before the boundary resumes unchanged.
+readonly RADIUS_UNIFIED_RELEASE_FIRST_MINOR=64
+
+radius_release_plan_contract() {
+    local channel="$1"
+    local major minor
+
+    if [[ ! "${channel}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+        return 1
+    fi
+    major="${BASH_REMATCH[1]}"
+    minor="${BASH_REMATCH[2]}"
+    if ((10#${major} > 0 || 10#${minor} >= RADIUS_UNIFIED_RELEASE_FIRST_MINOR)); then
+        echo 2
+    else
+        echo 1
+    fi
+}
+
 radius_release_environment() {
     local reference="${GITHUB_REF:-}"
     local version=edge channel=edge chart_version=0.42.42-dev
