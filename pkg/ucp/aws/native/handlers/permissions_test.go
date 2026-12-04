@@ -58,6 +58,7 @@ var iamPrefixes = map[string]string{
 	"opensearch":               "es",
 	"quicksight":               "quicksight",
 	"rds":                      "rds",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
