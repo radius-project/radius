@@ -85,6 +85,7 @@ ContainerService
 ContainerVolumes
 Contoso
 ControlPlaneHealthCheck
+Copa
 CoreRP
 CreateOrUpdate
 createorupdateazurecredential
@@ -380,6 +381,7 @@ SLSA
 SMIL
 SNI
 SNS
+SPDY
 SQLServer
 SQS
 SRE
@@ -598,6 +600,7 @@ codespace
 compilable
 componentName
 computeRecipePack
+copa
 confi
 config
 configmap
@@ -1164,6 +1167,7 @@ serviceaccount
 servicebus
 servicecontext
 setenv
+sethvargo
 severities
 sha
 shellcheck
@@ -1275,6 +1279,7 @@ untagged
 untrusted
 untyped
 unvalidated
+unwired
 upc
 upgradeable
 upmerge

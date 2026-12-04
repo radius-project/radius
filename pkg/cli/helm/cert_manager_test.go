@@ -18,6 +18,7 @@ package helm
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -704,7 +705,7 @@ func Test_Helm_InstallRadius_CertManagerTooOld_StopsBeforeRadius(t *testing.T) {
 	mockHelmClient.EXPECT().LoadChart("radius-chart").Return(certificateTestChart(t), nil)
 
 	impl := &Impl{
-		Helm: mockHelmClient,
+		Helm: mockHelmClient, newRotationStore: emptyRotationTestStore,
 		newCertManagerClients: func(string) (kubernetes.Interface, apiextclient.Interface, error) {
 			kubeClient, apiextClient := fakeCertManagerCluster{crd: true, controller: certManagerController("cert-manager", "v1.18.0", "")}.clients()
 			return kubeClient, apiextClient, nil
@@ -752,10 +753,6 @@ func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
 							release.Labels = radManagedByLabels()
 						}
 						client := NewMockHelmClient(gomock.NewController(t))
-						if command != "install" {
-							expectRadiusBaseline(t, client, options)
-						}
-						client.EXPECT().LoadChart(options.Radius.ChartPath).Return(certificateTestChart(t), nil)
 						client.EXPECT().RunHelmGet(gomock.Any(), options.CertManager.ReleaseName).Return(release, nil)
 						impl := &Impl{
 							Helm: client,
@@ -764,12 +761,11 @@ func Test_CertManagerPendingRelease_StopsBeforeChanges(t *testing.T) {
 								return nil, nil, errors.New("unexpected Kubernetes detection")
 							},
 						}
-						var err error
-						if command == "upgrade" {
-							err = impl.UpgradeRadius(t.Context(), options, kubeContext)
-						} else {
-							err = impl.InstallRadius(t.Context(), options, kubeContext)
-						}
+						// Check dependency gating independently of the earlier lifecycle barrier.
+						prepared, parseErr := parseUserValuesFromCLI(&options.Radius)
+						require.NoError(t, parseErr)
+
+						err := impl.ensureCertManager(t.Context(), options, kubeContext, nil, options.RadiusReleaseValues, prepared, command != "install")
 						require.Error(t, err)
 						for _, part := range []string{
 							`"shared-cert-manager"`, `"security"`, "revision 3", string(status),
@@ -934,48 +930,46 @@ func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T)
 			options.Contour.Disabled = true
 			options.Radius.ChartPath = "chart"
 			options.Radius.Reinstall = command == "reinstall"
-			options.RadiusInstalled = command != "install"
-			options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
 			client := NewMockHelmClient(gomock.NewController(t))
-			selected := &chart.Chart{Metadata: &chart.Metadata{Name: "radius", Version: "1.0.0"}}
+			ca := newTestCA(t, ucpAPIServerCASecretName)
+			rendered := fmt.Sprintf("apiVersion: apiregistration.k8s.io/v1\nkind: APIService\nmetadata:\n  name: %s\n  annotations:\n    %s: %s/%s\nspec:\n  caBundle: %s\n", ucpAPIServiceName, injectCAFromSecretAnnotation, RadiusSystemNamespace, ucpAPIServerCASecretName, base64.StdEncoding.EncodeToString(ca.pem))
+			selected := manifestTestChart(t, rendered)
 			client.EXPECT().LoadChart("chart").Return(selected, nil)
-			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).
-				DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+			if command != "install" {
+				options.RadiusInstalled = true
+				options.RadiusReleaseValues = map[string]any{"global": map[string]any{"rbac": map[string]any{"dryRun": true}}}
+				options.RadiusReleaseChart = selected
+				options.Radius.SetArgs = []string{"global.rbac.dryRun=true"}
+				expectRadiusBaseline(t, client, options)
+				client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
 					checkConfig(config)
 					k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
 					return nil, driver.ErrReleaseNotFound
 				})
+			}
 			applied := &releasev1.Release{Version: 1, Manifest: "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ucp-cert\n"}
-			installed := &releasev1.Release{Version: 1, Chart: selected, Manifest: applied.Manifest, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}
 			if command != "install" {
-				client.EXPECT().RunHelmHistory(gomock.Any(), "radius").
-					DoAndReturn(func(config *helm.Configuration, _ string) ([]*releasev1.Release, error) {
-						checkConfig(config)
-						return []*releasev1.Release{installed}, nil
-					}).Times(3)
 				client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true).
 					DoAndReturn(func(_ context.Context, config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool) error {
 						checkConfig(config)
 						return nil
 					})
 			}
-			if command != "upgrade" {
-				client.EXPECT().RunHelmGet(gomock.Any(), "radius").
-					DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
-						checkConfig(config)
-						if command == "reinstall" {
-							return installed, nil
-						}
-						return nil, driver.ErrReleaseNotFound
-					})
-			}
 			if command != "install" {
+				if command == "reinstall" {
+					client.EXPECT().RunHelmGet(gomock.Any(), "radius").Return(&releasev1.Release{Name: "radius", Version: 1, Chart: selected, Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil).Times(2)
+				}
 				client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, true, gomock.Any()).
 					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _, _ bool, _ time.Duration) (*releasev1.Release, error) {
 						checkConfig(config)
 						return applied, nil
 					})
 			} else {
+				client.EXPECT().RunHelmGet(gomock.Any(), "radius").
+					DoAndReturn(func(config *helm.Configuration, _ string) (*releasev1.Release, error) {
+						checkConfig(config)
+						return nil, driver.ErrReleaseNotFound
+					})
 				client.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), "radius", RadiusSystemNamespace, true, gomock.Any(), gomock.Nil()).
 					DoAndReturn(func(config *helm.Configuration, _ *chart.Chart, _ map[string]any, _, _ string, _ bool, _ time.Duration, _ map[string]string) (*releasev1.Release, error) {
 						checkConfig(config)
@@ -983,7 +977,15 @@ func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T)
 					})
 			}
 			impl := &Impl{
-				Helm: client,
+				Helm:           client,
+				contourCluster: &fakeContourCluster{},
+				newRotationStore: func(name, namespace string) (*rotationStore, error) {
+					checkContext(name)
+					if command == "install" {
+						k8sutil.WriteKubeconfig(t, configPath, "decoy", servers)
+					}
+					return emptyRotationTestStore(name, namespace)
+				},
 				newCertManagerClients: func(name string) (kubernetes.Interface, apiextclient.Interface, error) {
 					checkContext(name)
 					kube, api := (fakeCertManagerCluster{crd: true, controller: certManagerController("cert-manager", CertManagerMinimumVersion, "")}).clients()
@@ -995,7 +997,7 @@ func Test_CertManagerPreflight_PinsContextThroughSuccessfulCommand(t *testing.T)
 				},
 				newUCPAPIServerTrustClient: func(name string) (kubernetes.Interface, error) {
 					checkContext(name)
-					return k8sfake.NewClientset(), nil
+					return k8sfake.NewClientset(apiServerCASecret(ca)), nil
 				},
 			}
 			var err error
@@ -1734,6 +1736,13 @@ func Test_UninstallEntryPoints_PinImplicitContext(t *testing.T) {
 			},
 			newCertManagerDynamicClient: pinnedDynamic(t),
 			newCertManagerStorageClient: pinnedStorage(t),
+			newRotationStore: func(kubeContext, namespace string) (*rotationStore, error) {
+				require.Equal(t, "prod west", kubeContext)
+				// The release is namespaced, so uninstall reaches Helm only when the namespace exists.
+				store := bootstrapStoreFixture(t)
+				_, err := store.kube.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, metav1.CreateOptions{})
+				return store, err
+			},
 		}
 		require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "", ownedCertManager(1)))
 	})
@@ -1748,6 +1757,40 @@ func Test_UninstallRadius_PendingCertManagerStopsBeforeHelmUninstall(t *testing.
 	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient}
 	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	require.ErrorContains(t, err, "revision 2 is pending-upgrade")
+}
+
+// The purge recheck must not let a pending cert-manager hide an unfinished bootstrap, and must not refuse on cert-manager
+// alone because the purge never touches it.
+func Test_CheckRadiusLifecycle_IgnoresPendingCertManager(t *testing.T) {
+	t.Parallel()
+	for _, intent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("unfinished bootstrap %t", intent), func(t *testing.T) {
+			t.Parallel()
+			client := NewMockHelmClient(gomock.NewController(t))
+			client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(&releasev1.Release{
+				Labels: radManagedByLabels(), Version: 2, Info: &releasev1.Info{Status: releasecommon.StatusPendingUpgrade},
+			}, nil).AnyTimes()
+			store := bootstrapStoreFixture(t)
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: RadiusSystemNamespace}}
+			if intent {
+				namespace.Annotations = map[string]string{initialCertificateIntent: "intent"}
+			}
+			_, err := store.kube.CoreV1().Namespaces().Create(t.Context(), namespace, metav1.CreateOptions{})
+			require.NoError(t, err)
+			impl := &Impl{Helm: client, newRotationStore: func(string, string) (*rotationStore, error) { return store, nil }}
+			options := NewDefaultClusterOptions()
+			options.Purge = true
+
+			require.ErrorAs(t, impl.CheckRadiusUninstall(t.Context(), options, "test-context", CertManagerRelease{}),
+				new(*PendingCertManagerReleaseError))
+			err = impl.CheckRadiusLifecycle(t.Context(), options, "test-context")
+			if intent {
+				require.ErrorContains(t, err, "recover the namespace's initial certificate intent")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testing.T) {
@@ -1765,6 +1808,7 @@ func Test_UninstallRadius_CertManagerOwnershipErrorDoesNotBlockCleanup(t *testin
 		newCertManagerDynamicClient: uninstallStageClient,
 		logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) },
 	}
+	setupUninstallStore(t, impl)
 	require.NoError(t, impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1)))
 	require.Len(t, logs, 1)
 	require.Contains(t, logs[0], "Keeping cert-manager: could not check whether rad installed it")
@@ -1847,9 +1891,9 @@ func Test_UninstallRadius_CertManagerBecamePending(t *testing.T) {
 		client.EXPECT().RunHelmUninstall(gomock.Any(), contourReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
 		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(pending, nil),
 	)
-	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
-		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
-		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
+	impl := newStageCluster(t, nil, false).impl(client)
+	impl.removeDefaultContourGateway = (&defaultContourGatewayCalls{}).remove
+	impl.newCertManagerStorageClient = fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2))
 	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
@@ -1869,9 +1913,9 @@ func Test_UninstallRadius_CertManagerRevisionChanged(t *testing.T) {
 		client.EXPECT().RunHelmUninstall(gomock.Any(), contourReleaseName, RadiusSystemNamespace, true).Return(nil, nil),
 		client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).Return(upgraded, nil).MinTimes(1),
 	)
-	impl := &Impl{Helm: client, newUCPAPIServerTrustClient: uninstallTrustClient, newCertManagerDynamicClient: uninstallStageClient,
-		newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
-		removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove}
+	impl := newStageCluster(t, nil, false).impl(client)
+	impl.removeDefaultContourGateway = (&defaultContourGatewayCalls{}).remove
+	impl.newCertManagerStorageClient = fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2))
 	err := impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", ownedCertManager(1))
 	var removed *RadiusRemovedError
 	require.ErrorAs(t, err, &removed)
@@ -1929,6 +1973,7 @@ func Test_UninstallRadius_CertManagerChangedSincePlan(t *testing.T) {
 				newCertManagerStorageClient: fakeCertManagerStorage(ownedCertManager(1), ownedCertManager(2)),
 				removeDefaultContourGateway: (&defaultContourGatewayCalls{}).remove,
 				logger:                      func(format string, v ...any) { logs = append(logs, fmt.Sprintf(format, v...)) }}
+			setupUninstallStore(t, impl)
 
 			planned, err := impl.CertManagerInstalledByRad(kubeContext)
 			require.NoError(t, err)
