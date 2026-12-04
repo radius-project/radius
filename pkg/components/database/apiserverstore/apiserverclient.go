@@ -43,6 +43,7 @@ package apiserverstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -56,6 +57,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/ucp/util/etag"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
@@ -102,6 +104,10 @@ type APIServerClient struct {
 }
 
 // Query searches for objects in the store that match the given query and returns them.
+//
+// A query returns every match in one page unless it is a sweep page (see database.WithSweepPaging) with a page size.
+// A sweep page reads at most that many Kubernetes objects, so it can return more items when objects hold several
+// entries, or fewer, down to none, because the label selector only narrows the objects to read.
 func (c *APIServerClient) Query(ctx context.Context, query database.Query, options ...database.QueryOptions) (*database.ObjectQueryResult, error) {
 	if ctx == nil {
 		return nil, &database.ErrInvalid{Message: "invalid argument. 'ctx' is required"}
@@ -116,24 +122,103 @@ func (c *APIServerClient) Query(ctx context.Context, query database.Query, optio
 		return nil, err
 	}
 
+	config := database.NewQueryConfig(options...)
+	if config.SweepPaging && config.MaxQueryItemCount > 0 {
+		return c.querySweepPage(ctx, query, selector, config)
+	}
+
 	rs := ucpv1alpha1.ResourceList{}
 	err = c.list(ctx, &rs, runtimeclient.InNamespace(c.namespace), runtimeclient.MatchingLabelsSelector{Selector: selector})
 	if err != nil {
 		return nil, err
 	}
 
-	// A resource can be stored under both its current (SHA-256) object name and its legacy (SHA-1) object name, for
-	// example while it is being moved or after an older writer created a second copy. Reads return the current copy,
-	// so a query selects that copy first and then applies filters: a stale legacy copy must not match a filter that
-	// the copy reads return does not match.
-	type selection struct {
-		entry   *ucpv1alpha1.ResourceEntry
-		current bool
-	}
-	order := []string{}
-	selected := map[string]selection{}
+	listed := map[string]*ucpv1alpha1.Resource{}
 	for i := range rs.Items {
-		resource := &rs.Items[i]
+		listed[rs.Items[i].Name] = &rs.Items[i]
+	}
+	items, err := selectEntries(ctx, query, rs.Items, func(id resources.ID) (bool, error) {
+		return entryIndex(listed[resourceName(id)], id) != nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &database.ObjectQueryResult{Items: items}, nil
+}
+
+// querySweepPage reads one page of a sweep with a Kubernetes list limit and continue token. The pages of a sweep read
+// one snapshot of the store, and a legacy copy is checked against its current object in that snapshot, so the pages
+// select the same copies as one unpaged query.
+//
+// The API server expires a continue token when it compacts the snapshot, after a few minutes. The token it then returns
+// continues the sweep in the latest snapshot, so an entry that changes in between can be missed or visited twice. A
+// sweep tolerates that, while starting over could keep a long sweep from finishing.
+func (c *APIServerClient) querySweepPage(ctx context.Context, query database.Query, selector labels.Selector, config database.DatabaseOptions) (*database.ObjectQueryResult, error) {
+	read := func(token string) (*ucpv1alpha1.ResourceList, error) {
+		page := &ucpv1alpha1.ResourceList{}
+		err := c.list(ctx, page, runtimeclient.InNamespace(c.namespace), runtimeclient.MatchingLabelsSelector{Selector: selector},
+			runtimeclient.Limit(int64(config.MaxQueryItemCount)), runtimeclient.Continue(token))
+		return page, err
+	}
+
+	page, err := read(config.PaginationToken)
+	var expired *apierrors.StatusError
+	if apierrors.IsResourceExpired(err) && errors.As(err, &expired) && expired.ErrStatus.Continue != "" {
+		ucplog.FromContextOrDiscard(ctx).Info("Continuing an expired sweep in the latest snapshot", "resourceType", query.ResourceType)
+		page, err = read(expired.ErrStatus.Continue)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	listed := map[string]*ucpv1alpha1.Resource{}
+	for i := range page.Items {
+		listed[page.Items[i].Name] = &page.Items[i]
+	}
+	items, err := selectEntries(ctx, query, page.Items, func(id resources.ID) (bool, error) {
+		name := resourceName(id)
+		if current, ok := listed[name]; ok {
+			return entryIndex(current, id) != nil, nil
+		}
+		if page.ResourceVersion == "" {
+			return false, fmt.Errorf("the list of %s returned no resource version", query.ResourceType)
+		}
+
+		// The current object is on another page. Read it from the snapshot of this page.
+		found := ucpv1alpha1.ResourceList{}
+		err := c.list(ctx, &found, runtimeclient.InNamespace(c.namespace), runtimeclient.MatchingLabelsSelector{Selector: selector},
+			runtimeclient.MatchingFields{"metadata.name": name},
+			&runtimeclient.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: page.ResourceVersion, ResourceVersionMatch: metav1.ResourceVersionMatchExact}})
+		if err != nil {
+			return false, err
+		}
+		for i := range found.Items {
+			if entryIndex(&found.Items[i], id) != nil {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return &database.ObjectQueryResult{Items: items, PaginationToken: page.Continue}, nil
+}
+
+// selectEntries returns the entries of objects that match query.
+//
+// A resource can be stored under both its current (SHA-256) object name and its legacy (SHA-1) object name, for
+// example while it is being moved or after an older writer created a second copy. Reads return the current copy, so
+// a query selects that copy first and then applies filters: a stale legacy copy must not match a filter that the copy
+// reads return does not match. An entry outside its current object is selected only when hasCurrent reports that the
+// current object holds no copy of it.
+func selectEntries(ctx context.Context, query database.Query, objects []ucpv1alpha1.Resource, hasCurrent func(id resources.ID) (bool, error)) ([]database.Object, error) {
+	var results []database.Object
+	selected := map[string]bool{}
+	for i := range objects {
+		resource := &objects[i]
 		for j := range resource.Entries {
 			entry := &resource.Entries[j]
 			id, err := resources.Parse(entry.ID)
@@ -149,38 +234,38 @@ func (c *APIServerClient) Query(ctx context.Context, query database.Query, optio
 				continue
 			}
 
-			key := strings.ToLower(entry.ID)
-			current := resource.Name == resourceName(id)
-			if existing, ok := selected[key]; ok {
-				if current && !existing.current {
-					selected[key] = selection{entry: entry, current: true}
+			if resource.Name != resourceName(id) {
+				current, err := hasCurrent(id)
+				if err != nil {
+					return nil, err
+				} else if current {
+					continue
 				}
+			}
+
+			key := strings.ToLower(entry.ID)
+			if selected[key] {
+				continue
+			}
+			selected[key] = true
+
+			converted, err := readEntry(entry)
+			if err != nil {
+				return nil, err
+			}
+
+			match, err := converted.MatchesFilters(query.Filters)
+			if err != nil {
+				return nil, err
+			} else if !match {
 				continue
 			}
 
-			order = append(order, key)
-			selected[key] = selection{entry: entry, current: current}
+			results = append(results, *converted)
 		}
 	}
 
-	results := database.ObjectQueryResult{}
-	for _, key := range order {
-		converted, err := readEntry(selected[key].entry)
-		if err != nil {
-			return nil, err
-		}
-
-		match, err := converted.MatchesFilters(query.Filters)
-		if err != nil {
-			return nil, err
-		} else if !match {
-			continue
-		}
-
-		results.Items = append(results.Items, *converted)
-	}
-
-	return &results, nil
+	return results, nil
 }
 
 // Get retrieves an object from the store given its ID, or returns an error if the object does not exist or if an error occurs.
