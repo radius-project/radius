@@ -77,7 +77,7 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		{name: "control-plane secret env", namespace: radiusNamespace, user: applicationsRPUser, spec: secretEnvSpec("radius-encryption-key"), rule: "control-plane-secret"},
 		{name: "other workload in control-plane namespace", namespace: radiusNamespace, user: applicationsRPUser, rule: "control-plane-namespace"},
 		{name: "application namespace", namespace: "default", user: applicationsRPUser, spec: secretVolumeSpec("database-secret")},
-		{name: "object not rendered by Radius", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
+		{name: "unlabeled workload", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
 		{name: "other identity", namespace: radiusNamespace, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
 	}
 
