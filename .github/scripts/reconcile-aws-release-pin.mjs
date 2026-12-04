@@ -179,8 +179,83 @@ async function buildPassed(github, head) {
   return runs.length > 0 && runs.every((run) => run.conclusion === "success");
 }
 
+// The repository's squash default would use only the PR body, which has no
+// DCO sign-off, so the proposal's own sign-off is passed through explicitly.
+async function squashMessage(github, head, pr) {
+  const [subject, ...rest] = (await commitAt(github, head)).commit.message
+    .trim()
+    .split("\n\n");
+  const signoff = rest.join("\n\n");
+  assert(
+    /^Signed-off-by: radius-release\[bot\] <\d+\+radius-release\[bot\]@users\.noreply\.github\.com>$/.test(
+      signoff
+    ),
+    `AWS pin proposal ${head} has no release App sign-off`
+  );
+  return { title: `${subject} (#${pr})`, signoff };
+}
+
+// A squash merge by GitHub keeps the App-authored PR's author and signs the
+// landed commit, so the tag target shows Verified. Rebase merges drop that
+// signature, so the landed commit must prove it, not just carry the tree.
+function verifyLanded(commit, parent, tree, signoff) {
+  verifyContent(commit, parent, tree);
+  assert(
+    signedByReleaseApp(commit),
+    `AWS pin ${commit.sha} did not land as a verified commit authored by the release App`
+  );
+  assert(
+    commit.commit.message.split("\n").includes(signoff),
+    `AWS pin ${commit.sha} lost the release App sign-off`
+  );
+}
+
+// A new parent (after a reviewed revert) gets a new proposal branch.
+function proposalBranch(version, product, parent) {
+  return `automation/radius-pin-${version}-${product.slice(0, 12)}-${parent.slice(0, 12)}`;
+}
+
+// A rerun after a rejected merge finds the landed commit by its tree, so it
+// must be verified again. Only this automation's own squash is rechecked:
+// the release App's PR on this release's proposal branch, merged as the
+// commit it set the title of. Earlier rebase-landed pins are reused as before.
+async function verifyGeneratedPin(
+  github,
+  target,
+  landed,
+  version,
+  product,
+  tree
+) {
+  const commit = await commitAt(github, landed);
+  if (commit.parents.length !== 1) return;
+  const parent = commit.parents[0].sha;
+  const pull = await findPull(
+    github,
+    proposalBranch(version, product, parent),
+    target
+  );
+  if (
+    !pull?.merged ||
+    pull.merge_commit_sha !== landed ||
+    pull.user.login !== releaseBot ||
+    pull.head.repo?.full_name !== repository
+  ) {
+    return;
+  }
+  const { title, signoff } = await squashMessage(
+    github,
+    pull.head.sha,
+    pull.number
+  );
+  if (commit.commit.message.split("\n")[0] === title) {
+    verifyLanded(commit, parent, tree, signoff);
+  }
+}
+
 async function land(github, pr, head, target, parent, tree, wait) {
   const args = { owner, repo, pull_number: pr };
+  const { title, signoff } = await squashMessage(github, head, pr);
   for (let attempt = 0; attempt < 75; attempt++) {
     const { data: pull } = await github.rest.pulls.get(args);
     assert(
@@ -196,12 +271,13 @@ async function land(github, pr, head, target, parent, tree, wait) {
         sha.test(pull.merge_commit_sha),
         `Missing landed SHA on AWS pin PR #${pr}`
       );
-      // GitHub rebase-merges can rewrite the signature and SHA. Verify the
-      // actual landed parent and entire tree against the verified App proposal.
-      verifyContent(
+      // The landed SHA differs from the proposal's. Verify its parent, entire
+      // tree, author, signature and sign-off, including after a lost merge response.
+      verifyLanded(
         await commitAt(github, pull.merge_commit_sha),
         parent,
-        tree
+        tree,
+        signoff
       );
       return pull.merge_commit_sha;
     }
@@ -219,11 +295,18 @@ async function land(github, pr, head, target, parent, tree, wait) {
         const { data } = await github.rest.pulls.merge({
           ...args,
           sha: head,
-          merge_method: "rebase"
+          merge_method: "squash",
+          commit_title: title,
+          commit_message: signoff
         });
         assert(data.merged, `AWS pin PR #${pr} did not merge`);
       } catch (error) {
-        if (!(await github.rest.pulls.get(args)).data.merged) throw error;
+        if ((await github.rest.pulls.get(args)).data.merged) continue;
+        if (error.status !== 405) throw error;
+        throw new Error(
+          `AWS pin PR #${pr} was not squash-merged: ${error.message}. If GitHub rejected the merge method, the AWS release ruleset must allow squash merges.`,
+          { cause: error }
+        );
       }
       continue;
     }
@@ -291,9 +374,13 @@ export async function reconcile({
     sourceRef
   );
   if (!tip) await createRef(github, target, base);
-  if (landed) return landed;
-  // A new parent (after a reviewed revert) gets a new proposal branch.
-  const branch = `automation/radius-pin-${version}-${product.slice(0, 12)}-${parent.slice(0, 12)}`;
+  if (landed) {
+    if (landed !== base) {
+      await verifyGeneratedPin(github, target, landed, version, product, tree);
+    }
+    return landed;
+  }
+  const branch = proposalBranch(version, product, parent);
   const head = await signedProposal(
     github,
     branch,
