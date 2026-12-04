@@ -678,7 +678,11 @@ func (e *engine) findCreate(ctx context.Context, r *request, rec *datamodel.AWSR
 	if err != nil {
 		return "", err
 	}
-	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+	held := func(ctx context.Context, identifier string) (bool, error) {
+		holder, err := e.holderOf(ctx, r, identifier)
+		return holder != "", err
+	}
+	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, Held: held})
 }
 
 // searches reports whether r's native handler finds a lost create with its Find.

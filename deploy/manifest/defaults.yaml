@@ -67,8 +67,8 @@ resourceTypes:
     tag: "Radius.Messaging/v0.2.3"
   - name: Radius.AI
     repo: github.com/radius-project/resource-types-contrib
-    ref: b33008a6bc8824f1be087496e6b4ff2bd0b82aaf
-    tag: "Radius.AI/v0.3.1"
+    ref: c559e26e73e1964421e8b9b9c0a551dd47ce3372
+    tag: "Radius.AI/v0.4.0"
   - name: Radius.Storage
     repo: github.com/radius-project/resource-types-contrib
     ref: 0c3eaf14e7acc074420e78fda4d66c51541a8145
@@ -76,16 +76,16 @@ resourceTypes:
 recipePacks:
   - name: azure-aks
     repo: github.com/radius-project/resource-types-contrib
-    ref: b33008a6bc8824f1be087496e6b4ff2bd0b82aaf
-    tag: "recipe-pack/azure-aks/v0.2.1"
+    ref: c559e26e73e1964421e8b9b9c0a551dd47ce3372
+    tag: "recipe-pack/azure-aks/v0.2.2"
   - name: azure-aci
     repo: github.com/radius-project/resource-types-contrib
     ref: 581148d94d2fc6a29371db487b52cf69ee6305ae
     tag: "recipe-pack/azure-aci/v0.2.0"
   - name: aws-eks
     repo: github.com/radius-project/resource-types-contrib
-    ref: 581148d94d2fc6a29371db487b52cf69ee6305ae
-    tag: "recipe-pack/aws-eks/v0.2.0"
+    ref: c559e26e73e1964421e8b9b9c0a551dd47ce3372
+    tag: "recipe-pack/aws-eks/v0.3.0"
   - name: kubernetes
     repo: github.com/radius-project/resource-types-contrib
     ref: 581148d94d2fc6a29371db487b52cf69ee6305ae

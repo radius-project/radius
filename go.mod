@@ -57,6 +57,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2
 	github.com/aws/aws-sdk-go-v2/service/rds v1.134.1
 	github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0
+	github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2
 	github.com/aws/aws-sdk-go-v2/service/s3tables v1.27.1
