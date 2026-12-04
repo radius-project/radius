@@ -43,6 +43,8 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
+	"github.com/radius-project/radius/test/k8sutil"
 	goretry "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,8 +57,10 @@ import (
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
+	"k8s.io/cli-runtime/pkg/genericclioptions"
 	oras "oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/registry/remote/errcode"
+	"oras.land/oras-go/v2/registry/remote/retry"
 )
 
 func Test_isTransientHelmChartError(t *testing.T) {
@@ -74,6 +78,10 @@ func Test_isTransientHelmChartError(t *testing.T) {
 		{"HTTP 429", errors.New("failed to fetch https://example.com/chart.tgz : 429 Too Many Requests"), true},
 		{"HTTP 502", errors.New("failed to fetch https://example.com/chart.tgz : 502 Bad Gateway"), true},
 		{"HTTP 504", errors.New("failed to fetch https://example.com/chart.tgz : 504 Gateway Timeout"), true},
+		{"expired GitHub release", errors.New("failed to fetch https://github.com/projectcontour/helm-charts/releases/download/contour-0.1.0/contour-0.1.0.tgz : 618 jwt:expired"), true},
+		{"unrelated HTTP 618", errors.New("failed to fetch https://example.com/chart.tgz : 618 jwt:expired"), false},
+		{"GitHub non-release HTTP 618", errors.New("failed to fetch https://github.com/owner/repo/archive/v1.tar.gz : 618 jwt:expired"), false},
+		{"GitHub lookalike HTTP 618", errors.New("failed to fetch https://github.com.example.com/owner/repo/releases/download/v1/chart.tgz : 618 jwt:expired"), false},
 		{"HTTP 401", errors.New("failed to fetch https://example.com/chart.tgz : 401 Unauthorized"), false},
 		{"HTTP 403", errors.New("failed to fetch https://example.com/chart.tgz : 403 Forbidden"), false},
 		{"HTTP 404", errors.New("failed to fetch https://example.com/chart.tgz : 404 Not Found"), false},
@@ -359,7 +367,7 @@ type fakeChartRegistry struct {
 // longer than the longest timeout that the tests try.
 const stalledResponseFallback = 30 * time.Second
 
-// newFakeChartRegistry returns a fake registry for the repository on the host. Install it with setDefaultTransport,
+// newFakeChartRegistry returns a fake registry for the repository on the host. Install it with setChartPullTransport,
 // so that OCI pulls reach it in-process without a network or TLS, or serve it with serveChartRegistry.
 func newFakeChartRegistry(t *testing.T, host, repository string) *fakeChartRegistry {
 	t.Helper()
@@ -399,18 +407,18 @@ func serveChartRegistry(t *testing.T, http2 bool, stallChart func() bool) string
 	// Closing the server waits for the stalled responses, so they end first.
 	t.Cleanup(func() { close(chartRegistry.stopStalls) })
 
-	// The registry client of each attempt copies http.DefaultTransport, which then trusts the server's certificate.
-	setDefaultTransport(t, server.Client().Transport)
+	// The server's client transport trusts the server's certificate.
+	setChartPullTransport(t, server.Client().Transport)
 	return host
 }
 
-// setDefaultTransport makes http.DefaultTransport, which Helm's registry client uses, send requests to rt for
-// the rest of the test.
-func setDefaultTransport(t *testing.T, rt http.RoundTripper) {
+// setChartPullTransport makes the registry clients of chart pulls send requests to rt for the rest of the test. Like
+// Helm's default registry transport, it retries some failed requests.
+func setChartPullTransport(t *testing.T, rt http.RoundTripper) {
 	t.Helper()
-	original := http.DefaultTransport
-	http.DefaultTransport = rt
-	t.Cleanup(func() { http.DefaultTransport = original })
+	original := newChartPullTransport
+	newChartPullTransport = func() http.RoundTripper { return retry.NewTransport(rt) }
+	t.Cleanup(func() { newChartPullTransport = original })
 }
 
 // registryCredentials returns a user Helm registry configuration with credentials for the registry on the host.
@@ -501,7 +509,7 @@ func Test_HelmChartFromContainerRegistry_OCICredentials(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(fakeChartRegistryHost, tt.password))
 			chartRegistry := newFakeChartRegistry(t, fakeChartRegistryHost, fakeChartRegistryRepository)
-			setDefaultTransport(t, chartRegistry)
+			setChartPullTransport(t, chartRegistry)
 
 			got, err := NewHelmAction(NewHelmClient()).HelmChartFromContainerRegistry(t.Context(), "0.1.0", &helm.Configuration{}, "oci://"+fakeChartRegistryHost+"/charts", "radius")
 			if tt.wantErr {
@@ -538,7 +546,7 @@ func Test_HelmChartFromContainerRegistry_OCIVersions(t *testing.T) {
 		}
 	}
 	latestRadiusVersion := func(ctx context.Context, client HelmClient) (string, error) {
-		return (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+		return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 	}
 	tests := []struct {
 		name        string
@@ -556,7 +564,7 @@ func Test_HelmChartFromContainerRegistry_OCIVersions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(tt.host, fakeChartRegistryPassword))
 			chartRegistry := newFakeChartRegistry(t, tt.host, tt.repository)
-			setDefaultTransport(t, chartRegistry)
+			setChartPullTransport(t, chartRegistry)
 
 			version, err := tt.pull(t.Context(), NewHelmClient())
 			require.NoError(t, err)
@@ -765,6 +773,7 @@ func Test_HelmChartFromContainerRegistry_LogsRetries(t *testing.T) {
 
 	unavailable := errors.New("failed to fetch https://example.com/contour-0.1.0.tgz : 503 Service Unavailable")
 	notFound := errors.New("failed to fetch https://example.com/contour-0.1.0.tgz : 404 Not Found")
+	expired := errors.New("failed to fetch https://github.com/projectcontour/helm-charts/releases/download/contour-0.1.0/contour-0.1.0.tgz : 618 jwt:expired")
 	retrying := func(attempt int) string {
 		return fmt.Sprintf("Downloading the contour chart failed (attempt %d), retrying: %v", attempt, unavailable)
 	}
@@ -777,6 +786,11 @@ func Test_HelmChartFromContainerRegistry_LogsRetries(t *testing.T) {
 		{"first attempt fails without a retry", []error{notFound}, nil},
 		{"second attempt succeeds", []error{unavailable, nil}, []string{retrying(1)}},
 		{"retries run out", []error{unavailable, unavailable, unavailable}, []string{retrying(1), retrying(2)}},
+		{"expired release recovers", []error{expired, nil}, []string{fmt.Sprintf("Downloading the contour chart failed (attempt 1), retrying: %v", expired)}},
+		{"expired release exhausts retries", []error{expired, expired, expired}, []string{
+			fmt.Sprintf("Downloading the contour chart failed (attempt 1), retrying: %v", expired),
+			fmt.Sprintf("Downloading the contour chart failed (attempt 2), retrying: %v", expired),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -974,7 +988,7 @@ func Test_HelmChartFromContainerRegistry_OCITimeout(t *testing.T) {
 		}
 	}
 	latestRadiusVersion := func(ctx context.Context, client HelmClient) error {
-		_, err := (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+		_, err := (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 		return err
 	}
 	// A registry that answers only after an hour stands in for one that stopped answering. Unlike a registry that
@@ -1009,7 +1023,7 @@ func Test_HelmChartFromContainerRegistry_OCITimeout(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials(tt.host, fakeChartRegistryPassword))
-			setDefaultTransport(t, &slowTransport{next: newFakeChartRegistry(t, tt.host, tt.repository), delay: tt.delay})
+			setChartPullTransport(t, &slowTransport{next: newFakeChartRegistry(t, tt.host, tt.repository), delay: tt.delay})
 			logged := recordChartPullLog(t)
 
 			// Fake time lets the test use the production timeouts and retry window.
@@ -1408,13 +1422,13 @@ func Test_HelmChartPull_Cancellation(t *testing.T) {
 			return err
 		}},
 		{"install", func(ctx context.Context, client HelmClient) error {
-			return (&Impl{Helm: client}).InstallRadius(ctx, NewDefaultClusterOptions(), "")
+			return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).InstallRadius(ctx, NewDefaultClusterOptions(), "")
 		}},
 		{"upgrade", func(ctx context.Context, client HelmClient) error {
-			return (&Impl{Helm: client}).UpgradeRadius(ctx, NewDefaultClusterOptions(), "")
+			return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).UpgradeRadius(ctx, NewDefaultClusterOptions(), "")
 		}},
 		{"latest version", func(ctx context.Context, client HelmClient) error {
-			_, err := (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+			_, err := (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 			return err
 		}},
 	}
@@ -1741,7 +1755,7 @@ func Test_ApplyHelmChart_TimeoutPropagation(t *testing.T) {
 					Return(existingRelease, nil).Times(1)
 			}
 
-			applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+			applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 				ReleaseName: "myrelease",
 				Namespace:   "myns",
 				Wait:        true,
@@ -1811,7 +1825,7 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 		RunHelmUpgrade(gomock.AssignableToTypeOf(&helm.Configuration{}), helmChart, vals, "myrelease", "myns", true, true, gomock.Any()).
 		Return(existingRelease, nil).Times(1)
 
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
@@ -1819,6 +1833,33 @@ func Test_ApplyHelmChart_ReinstallPath(t *testing.T) {
 	}, vals)
 	require.NoError(t, err)
 	require.True(t, applied)
+}
+
+func Test_ApplyHelmChart_CanceledDuringReleaseLookup(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
+			mockHelmClient := NewMockHelmClient(gomock.NewController(t))
+			helmAction := NewHelmAction(mockHelmClient)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			mockHelmClient.EXPECT().RunHelmGet(gomock.Any(), "myrelease").
+				DoAndReturn(func(*helm.Configuration, string) (*releasev1.Release, error) {
+					cancel()
+					if !installed {
+						return nil, driver.ErrReleaseNotFound
+					}
+					return &releasev1.Release{Name: "myrelease", Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.1.0"}},
+						Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil
+				})
+			mockHelmClient.EXPECT().RunHelmInstall(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			mockHelmClient.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			applied, _, err := helmAction.applyHelmChartRelease(ctx, "", &chart.Chart{}, &helm.Configuration{},
+				ChartOptions{ReleaseName: "myrelease", Namespace: "myns", Reinstall: true}, map[string]any{})
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, applied)
+		})
+	}
 }
 
 func Test_ApplyHelmChart_ReinstallError(t *testing.T) {
@@ -1881,7 +1922,7 @@ func Test_ApplyHelmChart_AlreadyInstalled_NoReinstall(t *testing.T) {
 		Return(existingRelease, nil).Times(1)
 
 	// No install or upgrade should be called
-	applied, _, err := helmAction.applyHelmChartRelease("", helmChart, helmConf, ChartOptions{
+	applied, _, err := helmAction.applyHelmChartRelease(t.Context(), "", helmChart, helmConf, ChartOptions{
 		ReleaseName: "myrelease",
 		Namespace:   "myns",
 		Wait:        true,
@@ -1959,4 +2000,37 @@ func Test_queryReleaseValues_ReleaseSelection(t *testing.T) {
 			require.Equal(t, tt.want.Config, values)
 		})
 	}
+}
+
+// Helm must not pick up a current context selected after the command found none.
+func Test_initHelmConfig_UnnamedRefusesLaterCurrentContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+
+	namespace := "radius-system"
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.NoError(t, err)
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.ErrorContains(t, err, `now selects "named"`)
+}
+
+// Certificate lifecycle clients must treat the unnamed sentinel as no context, not as a context name.
+func Test_CertificateClients_UnnamedContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+
+	_, err = (&Impl{}).rotationStoreForContext(unnamed, "radius-system")
+	require.ErrorContains(t, err, `now selects "named"`)
+	read := func(context.Context) (servingInventory, error) { return servingInventory{}, nil }
+	err = observeAggregationInventory(t.Context(), unnamed, "radius-system", read)
+	require.ErrorContains(t, err, `now selects "named"`)
 }

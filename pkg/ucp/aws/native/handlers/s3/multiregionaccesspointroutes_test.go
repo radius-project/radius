@@ -20,6 +20,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -94,6 +95,19 @@ func Test_Routes_Apply(t *testing.T) {
 		_, err = h.Read(ctx, region, missing)
 		require.ErrorIs(t, err, native.ErrNotFound)
 		require.ErrorIs(t, h.Reset(ctx, region, missing), native.ErrNotFound)
+	})
+
+	t.Run("a read AWS answers with a 4xx after an SDK retry sends nothing and is a client failure", func(t *testing.T) {
+		api := newFakeAPI(awsfake.NewCloudControl())
+		h := NewMultiRegionAccessPointRoutes(api)
+		api.errs["GetMultiRegionAccessPointRoutes"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("AccessDenied")}
+		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: routesProperties(testMrap, 100, 0, 0)})
+		requireRejected(t, err, "AccessDenied")
+		require.NotContains(t, api.calls, "SubmitMultiRegionAccessPointRoutes")
+		_, err = h.Read(ctx, region, mrapARN(testMrap))
+		requireRejected(t, err, "AccessDenied")
+		requireRejected(t, h.Reset(ctx, region, mrapARN(testMrap)), "AccessDenied")
+		require.NotContains(t, api.calls, "SubmitMultiRegionAccessPointRoutes")
 	})
 
 	t.Run("AWS rejects a configuration with every route passive", func(t *testing.T) {
