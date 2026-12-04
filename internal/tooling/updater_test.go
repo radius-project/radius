@@ -1,9 +1,12 @@
 package tooling
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -58,6 +61,149 @@ func TestUpdateManifestRefreshesVersionAndChecksum(t *testing.T) {
 	}
 	if got := manifest.Tools[0].Platforms["linux_amd64"].Checksum; got != checksum {
 		t.Fatalf("checksum = %q, want %q", got, checksum)
+	}
+}
+
+func TestUpdateManifestSkipsUnavailableToolAndUpdatesOthers(t *testing.T) {
+	t.Parallel()
+
+	const checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tests := []struct {
+		name       string
+		failedPath string
+		wantReason string
+	}{
+		{
+			name:       "version lookup blocked",
+			failedPath: "/latest",
+			wantReason: "check version",
+		},
+		{
+			name:       "last platform checksum blocked",
+			failedPath: "/checksums/v2.0.0/tool-v2.0.0-arm64.tar.gz",
+			wantReason: "check linux_arm64 checksum",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			manifest := githubToolManifest("https://api.github.com/repos/example/blocked/releases", 0)
+			healthy := githubToolManifest("https://api.github.com/repos/example/healthy/releases", 0).Tools[0]
+			manifest.Tools = append(manifest.Tools, healthy)
+			manifest.Platforms = append(manifest.Platforms, "linux_arm64")
+			for index, name := range []string{"blocked", "healthy"} {
+				tool := &manifest.Tools[index]
+				tool.Name = name
+				tool.MakePrefix = strings.ToUpper(name)
+				tool.Source.Repository = "example/" + name
+				entry := tool.Platforms["linux_amd64"]
+				entry.Asset = "tool-{version}-amd64.tar.gz"
+				tool.Platforms["linux_amd64"] = entry
+				entry.Asset = "tool-{version}-arm64.tar.gz"
+				tool.Platforms["linux_arm64"] = entry
+			}
+			originalPlatforms := maps.Clone(manifest.Tools[0].Platforms)
+			client := NewClient("test-token")
+			client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+				status := http.StatusOK
+				var body string
+				switch {
+				case strings.Contains(request.URL.Path, "/blocked/") && strings.HasSuffix(request.URL.Path, test.failedPath):
+					status, body = http.StatusForbidden, githubIPAllowListError
+				case strings.HasSuffix(request.URL.Path, "/latest"):
+					body = `{"tag_name":"v2.0.0"}`
+				case strings.Contains(request.URL.Path, "/checksums/"):
+					body = fmt.Sprintf("%s  %s\n", checksum, path.Base(request.URL.Path))
+				default:
+					return nil, fmt.Errorf("unexpected request for %s", request.URL)
+				}
+				return &http.Response{
+					StatusCode: status,
+					Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+
+			result, err := UpdateManifest(t.Context(), &manifest, client)
+			if err != nil {
+				t.Fatalf("UpdateManifest() error = %v", err)
+			}
+			if got := manifest.Tools[0].Version; got != "v1.0.0" {
+				t.Errorf("blocked tool version = %q, want v1.0.0", got)
+			}
+			if !maps.Equal(manifest.Tools[0].Platforms, originalPlatforms) {
+				t.Errorf("blocked tool platforms changed: %v", manifest.Tools[0].Platforms)
+			}
+			if got := manifest.Tools[1].Version; got != "v2.0.0" {
+				t.Errorf("healthy tool version = %q, want v2.0.0", got)
+			}
+			for platform, entry := range manifest.Tools[1].Platforms {
+				if entry.Checksum != checksum {
+					t.Errorf("healthy %s checksum = %q, want %q", platform, entry.Checksum, checksum)
+				}
+			}
+			if len(result.Changes) != 3 || len(result.VersionUpdates) != 1 || result.VersionUpdates[0].Tool != "healthy" {
+				t.Fatalf("result includes missing or unapplied updates: %+v", result)
+			}
+			if len(result.Warnings) != 1 {
+				t.Fatalf("warnings = %v, want one", result.Warnings)
+			}
+			for _, want := range []string{
+				"blocked:", test.wantReason, "keeping v1.0.0 unchanged",
+				"https://github.com/example/blocked/releases",
+				"manually and update build/tools.yaml if a newer version is available",
+			} {
+				if !strings.Contains(result.Warnings[0], want) {
+					t.Errorf("warning = %q, want %q", result.Warnings[0], want)
+				}
+			}
+		})
+	}
+}
+
+func TestUpdateManifestWarnsWhenOnlySourceIsUnavailable(t *testing.T) {
+	t.Parallel()
+
+	manifest := githubToolManifest("https://example.test", 0)
+	manifest.Tools[0].Source = Source{Type: "stable-text", LatestURL: "https://example.test/stable.txt"}
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("source unavailable")
+	})
+
+	result, err := UpdateManifest(t.Context(), &manifest, client)
+	if err != nil {
+		t.Fatalf("UpdateManifest() error = %v", err)
+	}
+	if len(result.Changes) != 0 || len(result.VersionUpdates) != 0 || len(result.Warnings) != 1 {
+		t.Fatalf("result = %+v, want only a warning", result)
+	}
+	if got := manifest.Tools[0].Version; got != "v1.0.0" {
+		t.Errorf("version = %q, want v1.0.0", got)
+	}
+	body := result.PullRequestBodyMarkdown()
+	if !strings.Contains(body, "## Manual checks required") ||
+		!strings.Contains(body, "Please check https://example.test/stable.txt manually") {
+		t.Errorf("warning-only PR body lacks manual-check instructions: %s", body)
+	}
+}
+
+func TestUpdateManifestDoesNotSwallowCancellation(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	manifest := githubToolManifest("https://example.test", 0)
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		cancel()
+		return nil, ctx.Err()
+	})
+
+	if _, err := UpdateManifest(ctx, &manifest, client); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpdateManifest() error = %v, want context cancellation", err)
 	}
 }
 

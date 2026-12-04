@@ -82,11 +82,12 @@ type VersionUpdate struct {
 	ReleaseURL      string
 }
 
-// UpdateResult reports the manifest values the updater changed and the newer
-// releases it deferred because they are still inside the cooldown.
+// UpdateResult reports changed values, releases held by the cooldown, and
+// warnings for tools whose sources could not be checked.
 type UpdateResult struct {
 	Changes        []string
 	Held           []string
+	Warnings       []string
 	VersionUpdates []VersionUpdate
 }
 
@@ -98,6 +99,12 @@ func (result UpdateResult) PullRequestBodyMarkdown() string {
 		"`build/tools.generated.mk` is generated from the manifest and committed with\n" +
 		"it. Bicep updates remain manual so ACR and trusted local-registry compatibility\n" +
 		"is verified before changing the distributed CLI.\n")
+	if len(result.Warnings) > 0 {
+		output.WriteString("\n## Manual checks required\n\n")
+		for _, warning := range result.Warnings {
+			fmt.Fprintf(&output, "- %s\n", warning)
+		}
+	}
 	if len(result.VersionUpdates) == 0 {
 		return output.String()
 	}
@@ -114,8 +121,8 @@ func (result UpdateResult) PullRequestBodyMarkdown() string {
 	return output.String()
 }
 
-// UpdateManifest refreshes versions and checksums in memory. It writes no
-// files, so a failed source lookup cannot leave a partially updated manifest.
+// UpdateManifest refreshes versions and checksums in memory without writing
+// files. A failed source lookup leaves that tool unchanged and adds a warning.
 func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (UpdateResult, error) {
 	if err := manifest.Validate(); err != nil {
 		return UpdateResult{}, err
@@ -128,12 +135,18 @@ func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (Up
 	now := time.Now()
 
 	var result UpdateResult
+tools:
 	for index := range manifest.Tools {
 		tool := &manifest.Tools[index]
+		var pending UpdateResult
 		targetVersion := tool.Version
 		latest, err := client.LatestVersion(ctx, *tool)
 		if err != nil {
-			return UpdateResult{}, fmt.Errorf("check %s version: %w", tool.Name, err)
+			if ctx.Err() != nil {
+				return UpdateResult{}, ctx.Err()
+			}
+			result.Warnings = append(result.Warnings, toolCheckWarning(*tool, fmt.Errorf("check version: %w", err)))
+			continue
 		}
 		newer, err := newerVersion(latest.Version, tool.Version)
 		if err != nil {
@@ -145,16 +158,16 @@ func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (Up
 				return UpdateResult{}, fmt.Errorf("check %s cooldown: %w", tool.Name, err)
 			}
 			if held {
-				result.Held = append(result.Held, fmt.Sprintf("%s %s published %s, less than %d days ago",
+				pending.Held = append(pending.Held, fmt.Sprintf("%s %s published %s, less than %d days ago",
 					tool.Name, latest.Version, latest.PublishedAt.UTC().Format(time.DateOnly), manifest.CooldownDays))
 			} else {
-				result.VersionUpdates = append(result.VersionUpdates, VersionUpdate{
+				pending.VersionUpdates = append(pending.VersionUpdates, VersionUpdate{
 					Tool:            tool.Name,
 					PreviousVersion: tool.Version,
 					NewVersion:      latest.Version,
 					ReleaseURL:      toolReleaseURL(*tool, latest.Version),
 				})
-				result.Changes = append(result.Changes, fmt.Sprintf("%s version %s -> %s", tool.Name, tool.Version, latest.Version))
+				pending.Changes = append(pending.Changes, fmt.Sprintf("%s version %s -> %s", tool.Name, tool.Version, latest.Version))
 				targetVersion = latest.Version
 			}
 		}
@@ -166,11 +179,15 @@ func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (Up
 			}
 			checksum, err := client.Checksum(ctx, *tool, platform, targetVersion)
 			if err != nil {
-				return UpdateResult{}, fmt.Errorf("check %s %s checksum: %w", tool.Name, platform, err)
+				if ctx.Err() != nil {
+					return UpdateResult{}, ctx.Err()
+				}
+				result.Warnings = append(result.Warnings, toolCheckWarning(*tool, fmt.Errorf("check %s checksum: %w", platform, err)))
+				continue tools
 			}
 			updatedChecksums[platform] = checksum
 			if checksum != tool.Platforms[platform].Checksum {
-				result.Changes = append(result.Changes, fmt.Sprintf("%s %s checksum refreshed", tool.Name, platform))
+				pending.Changes = append(pending.Changes, fmt.Sprintf("%s %s checksum refreshed", tool.Name, platform))
 			}
 		}
 
@@ -182,8 +199,21 @@ func UpdateManifest(ctx context.Context, manifest *Manifest, client *Client) (Up
 			entry.Checksum = checksum
 			tool.Platforms[platform] = entry
 		}
+		result.Changes = append(result.Changes, pending.Changes...)
+		result.Held = append(result.Held, pending.Held...)
+		result.VersionUpdates = append(result.VersionUpdates, pending.VersionUpdates...)
 	}
 	return result, nil
+}
+
+func toolCheckWarning(tool Tool, err error) string {
+	checkURL := tool.Source.LatestURL
+	if repository := strings.TrimSpace(tool.Source.Repository); repository != "" {
+		releasesURL := url.URL{Scheme: "https", Host: "github.com", Path: "/" + repository + "/releases"}
+		checkURL = releasesURL.String()
+	}
+	return fmt.Sprintf("%s: %v; keeping %s unchanged. Please check %s manually and update build/tools.yaml if a newer version is available.",
+		tool.Name, err, tool.Version, checkURL)
 }
 
 func toolReleaseURL(tool Tool, version string) string {
