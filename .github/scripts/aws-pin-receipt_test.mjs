@@ -93,6 +93,7 @@ function fixture() {
     writes: [],
     stateReads: 0,
     staleReads: 0,
+    readFailure: null,
     sleeps: [],
     logs: [],
     tree: {
@@ -192,6 +193,7 @@ function fixture() {
             return { data: { object: { type: "tag", sha: other } } };
           assert.equal(requested, ref);
           f.stateReads++;
+          if (f.readFailure) throw f.readFailure;
           // staleReads simulates GitHub serving 404 for an existing ref.
           if (!f.head || f.staleReads-- > 0) throw notFound();
           return {
@@ -288,17 +290,13 @@ test("lost ref creation response is recovered only from a matching visible recei
   for (const persisted of [false, true]) {
     const f = fixture();
     const create = f.github.rest.git.createRef;
+    const responseLost = new Error("response lost");
     f.github.rest.git.createRef = async (args) => {
       if (persisted) await create(args);
-      throw new Error("response lost");
+      throw responseLost;
     };
     if (persisted) assert.deepEqual(await f.write(), f.record);
-    else
-      await assert.rejects(f.write, (error) => {
-        assert.match(error.message, /not visible after 5 attempts/);
-        assert.equal(error.cause.message, "response lost");
-        return true;
-      });
+    else await assert.rejects(f.write, (error) => error === responseLost);
     f.github.rest.git.createRef = create;
     const before = f.writes.length;
     assert.deepEqual(await f.write(), f.record);
@@ -308,10 +306,13 @@ test("lost ref creation response is recovered only from a matching visible recei
 });
 
 test("post-create read-back waits for a lagging ref, then verifies or fails closed", async () => {
-  const createWith = (f, { stale = 0, winner, error } = {}) => {
+  const createWith = (f, { stale = 0, winner, error, readFailure } = {}) => {
     const create = f.github.rest.git.createRef;
     f.github.rest.git.createRef = async (args) => {
-      if (error) throw error;
+      if (error) {
+        f.readFailure = readFailure;
+        throw error;
+      }
       if (winner) f.install(winner); // a concurrent writer created it first
       try {
         await create(args);
@@ -337,6 +338,27 @@ test("post-create read-back waits for a lagging ref, then verifies or fails clos
   );
   assert.deepEqual(absent.sleeps, [1000, 2000, 4000, 8000]);
   assert.equal(creates(absent), 1);
+
+  const rejected = fixture();
+  const referenceUpdateFailed = Object.assign(
+    new Error("Reference update failed"),
+    { status: 422 }
+  );
+  createWith(rejected, { error: referenceUpdateFailed });
+  await assert.rejects(
+    rejected.write,
+    (error) => error === referenceUpdateFailed
+  );
+  assert.deepEqual(rejected.sleeps, [1000, 2000, 4000, 8000]);
+
+  const invalid = fixture();
+  const invalidReceipt = new Error("Invalid receipt signature");
+  createWith(invalid, {
+    error: referenceUpdateFailed,
+    readFailure: invalidReceipt
+  });
+  await assert.rejects(invalid.write, (error) => error === invalidReceipt);
+  assert.deepEqual(invalid.sleeps, []);
 
   const conflict = fixture();
   createWith(conflict, { stale: 1, winner: { landedCommit: other } });

@@ -288,6 +288,7 @@ export async function writeReceipt(
       core,
       sleep,
       cause: createError,
+      failureError: createError,
       description: `AWS pin receipt for ${plan.version}`
     }
   );
