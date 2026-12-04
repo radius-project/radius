@@ -340,6 +340,81 @@ test("rejects unapproved destinations, duplicate sources and missing DE locks", 
   );
 });
 
+test("a unified plan binds the Deployment Engine release to its frozen commit", () => {
+  const unified = (mutate = () => {}) => {
+    const { options } = fixture();
+    options.plan.releaseContractVersion = 2;
+    options.plan.siblingRepositories.push({
+      name: "deployment-engine",
+      repository: "radius-project/deployment-engine",
+      sourceRef: "release/0.62",
+      sourceCommit: "4".repeat(40)
+    });
+    mutate(options);
+    options.manifest.planSha256 = createHash("sha256")
+      .update(JSON.stringify(options.plan))
+      .digest("hex");
+    return options;
+  };
+  const accepted = unified();
+  assert.deepEqual(
+    releaseTargets(accepted.plan, accepted.manifest, accepted.context.sha).map(
+      (target) => [target.repo, target.sha]
+    ),
+    [
+      ["recipes", "1".repeat(40)],
+      ["dashboard", "2".repeat(40)],
+      ["bicep-types-aws", "3".repeat(40)],
+      ["deployment-engine", "4".repeat(40)]
+    ]
+  );
+  for (const [mutate, expected] of [
+    [
+      (options) => {
+        options.plan.siblingRepositories[3].sourceCommit = "5".repeat(40);
+      },
+      /differs from the approved release plan/
+    ],
+    [
+      (options) => {
+        options.plan.siblingRepositories.pop();
+      },
+      /exact verified release plan/
+    ],
+    [
+      (options) => {
+        options.plan.releaseContractVersion = 3;
+      },
+      /exact verified release plan/
+    ],
+    [
+      (options) => {
+        options.plan.siblingRepositories[3].repository = "another/repo";
+      },
+      /approved release source/
+    ]
+  ]) {
+    const options = unified(mutate);
+    assert.throws(
+      () => releaseTargets(options.plan, options.manifest, options.context.sha),
+      expected
+    );
+  }
+  const legacy = fixture().options;
+  legacy.plan.siblingRepositories.push({
+    name: "deployment-engine",
+    repository: "radius-project/deployment-engine",
+    sourceCommit: "4".repeat(40)
+  });
+  legacy.manifest.planSha256 = createHash("sha256")
+    .update(JSON.stringify(legacy.plan))
+    .digest("hex");
+  assert.throws(
+    () => releaseTargets(legacy.plan, legacy.manifest, legacy.context.sha),
+    /exact verified release plan/
+  );
+});
+
 test("publishes the first GitHub Release when Latest returns 404", async () => {
   const state = fixture();
   const store = state.stores.get("radius-project/recipes");

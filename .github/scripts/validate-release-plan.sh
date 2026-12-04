@@ -20,7 +20,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
-
+# shellcheck source=.github/scripts/release-version.sh
+source "${SCRIPT_DIR}/release-version.sh"
+# shellcheck source=.github/scripts/sibling-repository.sh
+source "${SCRIPT_DIR}/sibling-repository.sh"
 BODY_FILE=""
 FILES_FILE=""
 BASE_SHA=""
@@ -137,14 +140,12 @@ normalize_release_notes() {
     ' > "${output}"
 }
 
-sibling_repository_url() {
-    local name="$1"
-
-    if [[ -n "${SIBLING_REPOSITORY_ROOT:-}" ]]; then
-        printf '%s/%s.git\n' "${SIBLING_REPOSITORY_ROOT%/}" "${name}"
-    else
-        printf 'https://github.com/radius-project/%s.git\n' "${name}"
-    fi
+sibling_repository_names() {
+    case "$(radius_release_plan_contract "$1")" in
+        1) echo '["recipes", "dashboard", "bicep-types-aws"]' ;;
+        2) echo '["recipes", "dashboard", "bicep-types-aws", "deployment-engine"]' ;;
+        *) return 1 ;;
+    esac
 }
 
 # The approved plan is authoritative for sibling commits. A sibling branch
@@ -155,11 +156,13 @@ verify_planned_siblings() {
     local channel="$1"
     local planned="$2"
     local scratch="${TEMP_DIR}/sibling-scratch"
-    local name source_ref source_commit repository head
+    local name source_ref source_commit repository head names
 
-    CHANNEL="${channel}" jq -e '
+    names="$(sibling_repository_names "${channel}")" ||
+        fail "release channel must use X.Y format"
+    CHANNEL="${channel}" NAMES="${names}" jq -e '
         type == "array" and
-        map(.name) == ["recipes", "dashboard", "bicep-types-aws"] and
+        map(.name) == (env.NAMES | fromjson) and
         all(.[].sourceCommit; test("^[0-9a-f]{40}$")) and
         all(.[].sourceRef; . == "main" or . == ("release/" + env.CHANNEL)) and
         all(.[]; .repository == ("radius-project/" + .name))
@@ -168,7 +171,7 @@ verify_planned_siblings() {
     git init -q "${scratch}"
     while IFS=$'\t' read -r name source_ref source_commit; do
         repository="$(sibling_repository_url "${name}")"
-        git -C "${scratch}" fetch -q --no-tags "${repository}" \
+        sibling_git "${name}" -C "${scratch}" fetch -q --no-tags "${repository}" \
             "refs/heads/${source_ref}" \
                                        || fail "could not fetch ${source_ref} from ${repository}"
         head="$(git -C "${scratch}" rev-parse FETCH_HEAD)"

@@ -65,7 +65,7 @@ In **Review deployments**, approve **Approve release reconciliation** in the `re
 
 For a frozen first RC, the controller then creates or reuses a signed release-App commit based on the frozen product cutoff, adding only the reviewed release metadata files, including the PM notes. The release branch, tag, builds, and artifact locks use this resolved commit, not the later `main` squash commit. Record the resolved source SHA from the summary for subsequent recovery.
 
-Automation creates the Deployment Engine tag when missing, waits up to 15 minutes for its image while unlocked, locks the verified full-version GHCR index digest, reconciles sibling tags, and creates the Radius tag last. **Do not manually create tags or dispatch individual publishers on the normal path.**
+Automation creates the Deployment Engine tag when missing, waits up to 15 minutes for its image while unlocked, locks the verified full-version GHCR index digest, reconciles sibling tags, and creates the Radius tag last. From `v0.64.0-rc.1`, the plan freezes the Deployment Engine commit and automation first creates a missing `release/X.Y` at it; a final reuses the commit its last RC locked. **Do not manually create tags or dispatch individual publishers on the normal path.**
 
 ### 4. Check the build and approve stable publication
 

@@ -40,9 +40,10 @@ fail_test() {
 
 create_repository() {
     local name="$1"
-    local with_release="$2"
+    local release_channels="$2"
     local seed="${TEST_ROOT}/${name}-seed"
     local origin="${TEST_ROOT}/${name}.git"
+    local channel
 
     git init --quiet --bare "${origin}"
     git init --quiet -b main "${seed}"
@@ -54,12 +55,14 @@ create_repository() {
     git -C "${seed}" commit --quiet -m "Initial ${name} state"
     git -C "${seed}" remote add origin "${origin}"
     git -C "${seed}" push --quiet origin main
-    if [[ "${with_release}" == "true" ]]; then
-        git -C "${seed}" checkout --quiet -b release/0.61
+    for channel in ${release_channels}; do
+        git -C "${seed}" checkout --quiet -b "release/${channel}" main
         printf '%s release\n' "${name}" >"${seed}/state.txt"
         git -C "${seed}" commit --quiet -am "Release ${name} state"
-        git -C "${seed}" push --quiet origin release/0.61
-    fi
+        printf '%s release backport\n' "${name}" >"${seed}/state.txt"
+        git -C "${seed}" commit --quiet -am "Backport ${name} state"
+        git -C "${seed}" push --quiet origin "release/${channel}"
+    done
 }
 
 test_failed_release_lookup_does_not_fall_back() {
@@ -90,13 +93,14 @@ EOF
 }
 
 main() {
-    local output recipes_main dashboard_release aws_main
+    local output recipes_main dashboard_release aws_main de_release de_locked de_main
 
     command -v jq >/dev/null || exit 1
     TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/release-siblings-test-XXXXXX")"
-    create_repository recipes false
-    create_repository dashboard true
-    create_repository bicep-types-aws false
+    create_repository recipes ""
+    create_repository dashboard "0.61"
+    create_repository bicep-types-aws ""
+    create_repository deployment-engine "0.61 0.64"
     output="${TEST_ROOT}/siblings.json"
     SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
         --channel 0.61 --output "${output}" >/dev/null
@@ -109,6 +113,7 @@ main() {
     aws_main="$(
         git --git-dir="${TEST_ROOT}/bicep-types-aws.git" rev-parse main
     )"
+    # Contract 1 (before channel 0.64) keeps Deployment Engine out of the plan.
     if ! jq -e --arg recipes "${recipes_main}" \
         --arg dashboard "${dashboard_release}" --arg aws "${aws_main}" '
         map(.name) == ["recipes", "dashboard", "bicep-types-aws"] and
@@ -121,6 +126,76 @@ main() {
             .sourceRef == "main" and .sourceCommit == $aws)
     ' "${output}" >/dev/null; then
         fail_test "captured sibling commits do not match remote branches"
+    else
+        ((++PASS))
+    fi
+
+    if SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
+        --channel 0.61 \
+        --deployment-engine-commit "$(git --git-dir="${TEST_ROOT}/deployment-engine.git" rev-parse main)" \
+        --output "${TEST_ROOT}/legacy-de.json" >/dev/null 2>&1; then
+        fail_test "legacy channel accepted a Deployment Engine commit"
+    else
+        ((++PASS))
+    fi
+
+    # Contract 2 pins Deployment Engine to its release branch head.
+    output="${TEST_ROOT}/siblings-unified.json"
+    SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
+        --channel 0.64 --output "${output}" >/dev/null
+    de_release="$(
+        git --git-dir="${TEST_ROOT}/deployment-engine.git" \
+            rev-parse release/0.64
+    )"
+    if ! jq -e --arg de "${de_release}" '
+        map(.name) == ["recipes", "dashboard", "bicep-types-aws", "deployment-engine"] and
+        (.[] | select(.name == "deployment-engine") |
+            .repository == "radius-project/deployment-engine" and
+            .sourceRef == "release/0.64" and .sourceCommit == $de) and
+        (.[] | select(.name == "recipes") | .sourceRef == "main")
+    ' "${output}" >/dev/null; then
+        fail_test "unified capture did not pin the Deployment Engine branch"
+    else
+        ((++PASS))
+    fi
+
+    # The first RC has no Deployment Engine branch yet, so main is frozen.
+    SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
+        --channel 0.65 --output "${output}" >/dev/null
+    de_main="$(git --git-dir="${TEST_ROOT}/deployment-engine.git" rev-parse main)"
+    if ! jq -e --arg de "${de_main}" '
+        (.[] | select(.name == "deployment-engine") |
+            .sourceRef == "main" and .sourceCommit == $de)
+    ' "${output}" >/dev/null; then
+        fail_test "absent Deployment Engine release branch did not fall back to main"
+    else
+        ((++PASS))
+    fi
+
+    # A final release reuses the Deployment Engine commit locked by its last
+    # release candidate even after the release branch has moved on.
+    de_locked="$(
+        git --git-dir="${TEST_ROOT}/deployment-engine.git" rev-parse "${de_release}~1"
+    )"
+    output="${TEST_ROOT}/siblings-locked.json"
+    SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
+        --channel 0.64 --deployment-engine-commit "${de_locked}" \
+        --output "${output}" >/dev/null
+    if ! jq -e --arg locked "${de_locked}" --arg branch "${de_release}" '
+        (.[] | select(.name == "deployment-engine") |
+            .sourceRef == "release/0.64" and
+            .sourceCommit == $locked and .sourceCommit != $branch) and
+        (.[] | select(.name == "recipes") | .sourceRef == "main")
+    ' "${output}" >/dev/null; then
+        fail_test "locked Deployment Engine commit was not preserved"
+    else
+        ((++PASS))
+    fi
+
+    if SIBLING_REPOSITORY_ROOT="${TEST_ROOT}" bash "${SCRIPT}" \
+        --channel 0.64 --deployment-engine-commit main \
+        --output "${TEST_ROOT}/invalid-de.json" >/dev/null 2>&1; then
+        fail_test "non-SHA Deployment Engine commit unexpectedly passed"
     else
         ((++PASS))
     fi

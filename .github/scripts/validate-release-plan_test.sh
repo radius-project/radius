@@ -33,7 +33,7 @@ SIBLING_ROOT=""
 RECIPES_COMMIT=""
 DASHBOARD_COMMIT=""
 AWS_COMMIT=""
-FAKE_PREPARE=""
+DE_COMMIT=""
 PASS=0
 FAIL=0
 
@@ -628,6 +628,115 @@ test_rejects_unreachable_planned_sibling_commit() {
     ((++PASS))
 }
 
+# Moves the fixture to the first channel with release contract 2 and plans the
+# Deployment Engine alongside the other siblings.
+retarget_to_unified_channel() {
+    local file old_base
+
+    create_sibling_repository deployment-engine
+    DE_COMMIT="$(sibling_main_commit deployment-engine)"
+    mv "${HEAD_DIR}/.github/release-plans/v0.61.0-rc.1.yaml" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml"
+    mv "${HEAD_DIR}/docs/release-notes/v0.61.0-rc.1.md" \
+        "${HEAD_DIR}/docs/release-notes/v0.64.0-rc.1.md"
+    mv "${EXPECTED_DIR}/docs/release-notes/v0.61.0-rc.1.md" \
+        "${EXPECTED_DIR}/docs/release-notes/v0.64.0-rc.1.md"
+    for file in "${EXPECTED_PLAN}" "${EXPECTED_DIR}/versions.yaml" \
+        "${HEAD_DIR}/versions.yaml" "${FAKE_PREPARE}" \
+        "${EXPECTED_DIR}/docs/release-notes/v0.64.0-rc.1.md" \
+        "${HEAD_DIR}/docs/release-notes/v0.64.0-rc.1.md" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml" \
+        "${REPO}/files.json" "${REPO}/versions.yaml"; do
+        sed -i -e 's/0\.60/0.63/g' -e 's/0\.61/0.64/g' "${file}"
+    done
+    # The first RC of a channel must follow the latest stable release.
+    old_base="${BASE_SHA}"
+    git -C "${REPO}" commit -q --amend --no-edit -a
+    git -C "${REPO}" tag -d v0.60.0 > /dev/null
+    git -C "${REPO}" tag v0.63.0
+    BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+    for file in "${EXPECTED_PLAN}" "${REPO}/body.md" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml"; do
+        sed -i "s/${old_base}/${BASE_SHA}/g" "${file}"
+    done
+    DE_COMMIT="${DE_COMMIT}" yq -i '
+        .releaseContractVersion = 2 |
+        .siblingRepositories += [{"name": "deployment-engine",
+            "repository": "radius-project/deployment-engine",
+            "sourceRef": "main", "sourceCommit": strenv(DE_COMMIT)}]' \
+        "${EXPECTED_PLAN}"
+    wrap_body
+    cp "${EXPECTED_PLAN}" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml"
+}
+
+test_accepts_contract_two_plan() {
+    local output
+
+    retarget_to_unified_channel
+    if ! output="$(run_validator 2>&1)"; then
+        fail_test "expected a unified-contract plan to pass: ${output}"
+        return
+    fi
+    advance_sibling_main deployment-engine
+    if ! output="$(run_validator 2>&1)"; then
+        fail_test "a Deployment Engine branch that advanced after planning must pass: ${output}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_rejects_unreachable_deployment_engine_commit() {
+    local output status=0
+
+    retarget_to_unified_channel
+    sed -i "s/${DE_COMMIT}/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/" \
+        "${REPO}/body.md" "${EXPECTED_PLAN}" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml"
+    output="$(run_validator 2>&1)" || status=$?
+    if [[ "${status}" == 0 || "${output}" != *"planned deployment-engine commit"* ]]; then
+        fail_test "an unreachable Deployment Engine commit must fail: ${output}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_rejects_contract_two_plan_without_deployment_engine() {
+    local output status=0
+
+    retarget_to_unified_channel
+    yq -i 'del(.siblingRepositories[3])' "${EXPECTED_PLAN}"
+    wrap_body
+    cp "${EXPECTED_PLAN}" \
+        "${HEAD_DIR}/.github/release-plans/v0.64.0-rc.1.yaml"
+    output="$(run_validator 2>&1)" || status=$?
+    if [[ "${status}" == 0 || "${output}" != *"sibling repository state is invalid"* ]]; then
+        fail_test "a unified-contract plan must cover the Deployment Engine: ${output}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_rejects_legacy_plan_with_deployment_engine() {
+    local output status=0
+
+    create_sibling_repository deployment-engine
+    DE_COMMIT="$(sibling_main_commit deployment-engine)" yq -i '
+        .siblingRepositories += [{"name": "deployment-engine",
+            "repository": "radius-project/deployment-engine",
+            "sourceRef": "main", "sourceCommit": strenv(DE_COMMIT)}]' \
+        "${EXPECTED_PLAN}"
+    wrap_body
+    cp "${EXPECTED_PLAN}" \
+        "${HEAD_DIR}/.github/release-plans/v0.61.0-rc.1.yaml"
+    output="$(run_validator 2>&1)" || status=$?
+    if [[ "${status}" == 0 || "${output}" != *"sibling repository state is invalid"* ]]; then
+        fail_test "a legacy-contract plan must not add the Deployment Engine: ${output}"
+        return
+    fi
+    ((++PASS))
+}
+
 test_accepts_matching_radius_pin() {
     pin_aws_radius "${BASE_SHA}"
     if ! run_validator > /dev/null; then
@@ -775,6 +884,14 @@ main() {
     test_accepts_sibling_branch_advance
     setup_repo
     test_rejects_unreachable_planned_sibling_commit
+    setup_repo
+    test_accepts_contract_two_plan
+    setup_repo
+    test_rejects_unreachable_deployment_engine_commit
+    setup_repo
+    test_rejects_contract_two_plan_without_deployment_engine
+    setup_repo
+    test_rejects_legacy_plan_with_deployment_engine
     setup_repo
     test_accepts_matching_radius_pin
     setup_repo
