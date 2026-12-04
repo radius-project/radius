@@ -57,6 +57,10 @@ Open the automatically started [Release controller](https://github.com/radius-pr
 
 - **Until v0.63.0 final ships:** confirm the Deployment Engine commit includes radius-project/deployment-engine#705 (`e537d7e4b`). This release removes the AWS routes that older Deployment Engines call.
 
+Before approving, read **Validate release plan and source → Report release protection settings (advisory)**. **Present** and **Verified missing** describe the named setting in the effective rulesets or environment policy GitHub returned. **Not visible** means the read was inconclusive (including HTTP 403/404); ask a maintainer to check Settings rather than granting the workflow more access. Review missing settings there too. The report checks Radius and AWS release-branch rules and this version's Radius source, lock, and receipt refs; it does not inspect classic branch protections or ruleset bypass lists. Confirm only the release App can bypass ref restrictions.
+
+The `release` and `publish-bicep` jobs use the `main` branch and `v*` tags; a branch pattern named `v*` does not permit tags. The `release-coordination` environment stores receipts and must remain unprotected. These observations do not block reconciliation or replace the mandatory `release` reviewer check.
+
 In **Review deployments**, approve **Approve release reconciliation** in the `release` environment.
 
 For a frozen first RC, the controller then creates or reuses a signed release-App commit based on the frozen product cutoff, adding only the reviewed release metadata files, including the PM notes. The release branch, tag, builds, and artifact locks use this resolved commit, not the later `main` squash commit. Record the resolved source SHA from the summary for subsequent recovery.

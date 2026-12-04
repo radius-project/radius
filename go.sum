@@ -146,6 +146,8 @@ github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1 h1:KXquJusHJT2Yaa5q1Du9Letqh3CL
 github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1/go.mod h1:PQ0nQedisXBAPobtqdbXe0wyhHwN63njrDZW/Ew/dGk=
 github.com/aws/aws-sdk-go-v2/service/glue v1.177.1 h1:FtAg6J2+1R9o3sEnoILlDyibFJ3+XxyRMviSJq43vw4=
 github.com/aws/aws-sdk-go-v2/service/glue v1.177.1/go.mod h1:GzoMAoN+KFRNXkwLUO+WGxXyEsweGRaeohDO83EgwWo=
+github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7 h1:mquMu2R/LIHlx4CYzBPg+YJLXUtcXOOWZYKd+JU0cQI=
+github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7/go.mod h1:Xj+RLeTbIq3YdkmIKw0BrFtGJxAbbIxkR56Olorl2CU=
 github.com/aws/aws-sdk-go-v2/service/iam v1.68.1 h1:P2k2OzQIlVmJbglZNE9dSwwBbpDCe3mb7jYCdMGM//s=
 github.com/aws/aws-sdk-go-v2/service/iam v1.68.1/go.mod h1:B/Bn/klo9NVzz8c0qSYE2A6kXvxXlDak1++qg98yYEQ=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.26 h1:PgkTkbD4VhN7KX1fQXiNMsSZqPnEfXmi+UuISMDEuy8=
@@ -178,6 +180,10 @@ github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2 h1:fm4FfmUjSDtBOYuVWN6z
 github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2/go.mod h1:NpZVYp+tQoRiOqNIMDr3PAL8ObV7Q8804brdF/oUZ9g=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.1 h1:o3LuFh707dQxZtovvzRrqcwAtwPLY0B90z81cr3cpgY=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.1/go.mod h1:jG8MJanS6J1UVAeiLsnJDQWB00+4Z6B9QrHpvZ6bFAc=
+github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0 h1:vtF/8ZZCV7LGIZYzGkj98wBRr/sVFeXCN3MwWCnYoHk=
+github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0/go.mod h1:b6ZAf/KxWo6e+5k3URL4bnjxi73Nil7WOIGQtW+olEM=
+github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6 h1:JF3DpE5yS8TM0uzXpfjPI6EqHxtLJAMxHHWmblVKfv4=
+github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6/go.mod h1:jEdPpyRCk/J7+nj1PyW5ARZLzhhXNjDUwRR/KaxoYUQ=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1 h1:qFQ1JjNGG8fdKBFNdQ641PXCaPdDulXlIpk3kntgqb0=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1/go.mod h1:VRFKxGYoQGYL9sQM49YVbB8TlgRnBkfqURzqesn06jA=
 github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2 h1:hSPWB5+gTjRZiUxiM/JrZOf+/klnz/ivSabuLLxRIGM=
