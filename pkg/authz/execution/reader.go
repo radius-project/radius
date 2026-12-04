@@ -1,0 +1,133 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/radius-project/radius/pkg/components/database"
+)
+
+const (
+	// RootScope is the internal storage scope, not a public resource API.
+	RootScope = "/planes/radius/local"
+	// RecordType and OperationType keep operations independently sized and queryable.
+	RecordType    = "UCP.Internal/executionRecords"
+	OperationType = "UCP.Internal/executionOperations"
+)
+
+type reader struct{ db database.Client }
+
+// NewReader exposes no mutation API. Database credentials must still be isolated
+// by the host; a Go interface is not a backend security boundary.
+func NewReader(db database.Client) Reader { return &reader{db: db} }
+
+// RecordKey returns a storage key for a canonical, lowercase UUID.
+func RecordKey(id string) (string, error) { return key(RecordType, id) }
+
+// OperationKey returns a storage key for a canonical, lowercase UUID.
+func OperationKey(id string) (string, error) { return key(OperationType, id) }
+
+func key(kind, id string) (string, error) {
+	value, err := uuid.Parse(id)
+	if err != nil || value.String() != id {
+		return "", &database.ErrInvalid{Message: "execution identifier must be a canonical lowercase UUID"}
+	}
+	return RootScope + "/providers/" + kind + "/" + id, nil
+}
+
+func (r *reader) GetRecord(ctx context.Context, id string) (*Record, string, error) {
+	key, err := RecordKey(id)
+	if err != nil {
+		return nil, "", err
+	}
+	obj, err := r.db.Get(ctx, key)
+	if err != nil {
+		return nil, "", fmt.Errorf("read execution record: %w", err)
+	}
+	var record Record
+	if err := decode(obj.Data, &record); err != nil {
+		return nil, "", fmt.Errorf("decode execution record: %w", err)
+	}
+	if record.ID != id || record.ExpiresAt.IsZero() || obj.ETag == "" {
+		return nil, "", &database.ErrInvalid{Message: "invalid persisted execution record"}
+	}
+	switch record.Status {
+	case RecordActive:
+		if record.EndedAt != nil {
+			return nil, "", &database.ErrInvalid{Message: "active execution record has an end time"}
+		}
+	case RecordClosed, RecordRevoked, RecordExpired:
+		if record.EndedAt == nil || record.EndedAt.IsZero() {
+			return nil, "", &database.ErrInvalid{Message: "terminal execution record has no end time"}
+		}
+	default:
+		return nil, "", &database.ErrInvalid{Message: "unknown execution record status"}
+	}
+	return &record, obj.ETag, nil
+}
+
+func (r *reader) GetOperation(ctx context.Context, recordID, operationID string) (*OperationRead, error) {
+	if _, err := RecordKey(recordID); err != nil {
+		return nil, err
+	}
+	key, err := OperationKey(operationID)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := r.db.Get(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("read execution operation: %w", err)
+	}
+	var stored StoredOperation
+	if err := decode(obj.Data, &stored); err != nil {
+		return nil, fmt.Errorf("decode execution operation: %w", err)
+	}
+	operation := stored.Operation
+	if stored.Result != "" {
+		if !json.Valid([]byte(stored.Result)) {
+			return nil, &database.ErrInvalid{Message: "invalid persisted execution result"}
+		}
+		operation.Result = json.RawMessage(stored.Result)
+	}
+	if operation.ID != operationID || operation.RecordID != recordID || obj.ETag == "" {
+		return nil, &database.ErrInvalid{Message: "execution operation does not match its identifiers"}
+	}
+	switch operation.Status {
+	case OperationQueued, OperationRunning, OperationSucceeded, OperationFailed, OperationCancelled:
+	default:
+		return nil, &database.ErrInvalid{Message: "unknown execution operation status"}
+	}
+	// Read the owning record last. A concurrent revocation after this read
+	// still requires fencing at the resource-write boundary.
+	record, _, err := r.GetRecord(ctx, recordID)
+	if err != nil {
+		return nil, err
+	}
+	return &OperationRead{Record: record, Operation: &operation, ETag: obj.ETag}, nil
+}
+
+func decode(data, out any) error {
+	b, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
+}

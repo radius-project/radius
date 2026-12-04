@@ -296,10 +296,18 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 			phrase = radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
 		}
 	}
+	// A spec reverted to the last deployed revision needs no deployment, but this generation is still observed and
+	// a failure message from the abandoned revision no longer applies.
+	staleMessage := phrase == radappiov1alpha3.DeploymentTemplatePhraseReady && owner.Status.Coordinator.Message != ""
 	// isUpToDate replaces a legacy status hash with the current hash. Saving it completes the SHA-256 migration of the
 	// template without a deployment.
-	if owner.Status.Phrase != phrase || owner.Status.StatusHash != stored {
+	if owner.Status.Phrase != phrase || owner.Status.StatusHash != stored ||
+		owner.Status.ObservedGeneration != owner.Generation || staleMessage {
 		owner.Status.Phrase = phrase
+		owner.Status.ObservedGeneration = owner.Generation
+		if staleMessage {
+			owner.Status.Coordinator.Message = ""
+		}
 		return r.saveAndRequeue(ctx, owner)
 	}
 	if len(owner.Spec.ParameterReferences) != 0 {

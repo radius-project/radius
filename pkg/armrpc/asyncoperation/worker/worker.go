@@ -223,7 +223,7 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				return
 			}
 
-			if err = w.updateResourceAndOperationStatus(reqCtx, asyncCtrl.DatabaseClient(), op, v1.ProvisioningStateUpdating, nil); err != nil {
+			if err = w.updateResourceAndOperationStatus(reqCtx, asyncCtrl.DatabaseClient(), op, v1.ProvisioningStateUpdating, nil, nil); err != nil {
 				return
 			}
 
@@ -373,9 +373,9 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 
 	var err error
 	if result.KeepResourceState {
-		err = w.updateOperationStatus(ctx, req, result.ProvisioningState(), result.Error)
+		err = w.updateOperationStatus(ctx, req, result.ProvisioningState(), result.Error, result.Properties)
 	} else {
-		err = w.updateResourceAndOperationStatus(ctx, sc, req, result.ProvisioningState(), result.Error)
+		err = w.updateResourceAndOperationStatus(ctx, sc, req, result.ProvisioningState(), result.Error, result.Properties)
 	}
 	if err != nil {
 		logger.Error(err, "failed to update resource and/or operation status")
@@ -392,7 +392,7 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 	metrics.DefaultAsyncOperationMetrics.RecordAsyncOperation(ctx, req, &result)
 }
 
-func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, sc database.Client, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
+func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, sc database.Client, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 
 	rID, err := resources.ParseResource(req.ResourceID)
@@ -410,18 +410,18 @@ func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context
 	}
 
 	// Otherwise we update the operationStatus to the result.
-	return w.updateOperationStatus(ctx, req, state, opErr)
+	return w.updateOperationStatus(ctx, req, state, opErr, properties)
 }
 
-// updateOperationStatus sets the status of the operation req to state, with opErr.
-func (w *AsyncRequestProcessWorker) updateOperationStatus(ctx context.Context, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
+// updateOperationStatus sets the status of the operation req to state, with opErr and properties.
+func (w *AsyncRequestProcessWorker) updateOperationStatus(ctx context.Context, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
 	rID, err := resources.ParseResource(req.ResourceID)
 	if err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "failed to parse resource ID")
 		return err
 	}
 	now := time.Now().UTC()
-	err = w.sm.Update(ctx, rID, req.OperationID, state, &now, opErr)
+	err = w.sm.Update(ctx, rID, req.OperationID, state, &now, opErr, properties)
 	if err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "failed to update operationstatus", "operationID", req.OperationID.String())
 		return err

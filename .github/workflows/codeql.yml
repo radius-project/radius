@@ -120,9 +120,13 @@ jobs:
           build-mode: ${{ matrix.build-mode }}
           analysis-kinds: code-scanning,code-quality
 
+      # Build every package rather than every release binary: CodeQL traces each
+      # compile, so `make build` compiles shared dependencies again for each binary and
+      # can exceed the job timeout. testrp and magpiego are separate modules that
+      # `go build ./...` does not reach, so build them explicitly.
       - name: Build Go
         if: matrix.language == 'go'
-        run: make build
+        run: make build-packages build-testrp build-magpiego
         working-directory: ${{ matrix.working-directory }}
 
       - name: Perform GoSec Analysis

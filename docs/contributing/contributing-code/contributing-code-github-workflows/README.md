@@ -37,7 +37,7 @@ The native target also reproduces both ORAS's post-copy manifest read failure an
 
 ### Shared Terraform state storage for cloud tests
 
-`functional-test-cloud.yaml` passes the trusted repository variables `TEST_TERRAFORM_STATE_RESOURCE_GROUP` and `TEST_TERRAFORM_STATE_STORAGE_ACCOUNT` through the workflow environment, the same way as `TEST_BICEP_TYPES_REGISTRY`. They name the long-lived account that holds `Test_TerraformCloudBackend_AzureRM` state, and `purge-azure-test-resources.yaml` uses them to delete old test containers. See [Shared Terraform state storage account](../contributing-code-tests/running-functional-tests.md#shared-terraform-state-storage-account) for why it exists and how to recreate it.
+`functional-test-cloud.yaml` and the daily `long-running-azure.yaml` suite pass the trusted repository variables `TEST_TERRAFORM_STATE_RESOURCE_GROUP` and `TEST_TERRAFORM_STATE_STORAGE_ACCOUNT` through the workflow environment, the same way as `TEST_BICEP_TYPES_REGISTRY`. They name the long-lived account that holds `Test_TerraformCloudBackend_AzureRM` state, and `purge-azure-test-resources.yaml` uses them to delete old test containers. See [Shared Terraform state storage account](../contributing-code-tests/running-functional-tests.md#shared-terraform-state-storage-account) for why it exists and how to recreate it.
 
 ### Native stacks in cloud functional CI
 
