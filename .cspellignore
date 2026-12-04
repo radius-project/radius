@@ -85,6 +85,7 @@ ContainerService
 ContainerVolumes
 Contoso
 ControlPlaneHealthCheck
+Copa
 CoreRP
 CreateOrUpdate
 createorupdateazurecredential
@@ -599,6 +600,7 @@ codespace
 compilable
 componentName
 computeRecipePack
+copa
 confi
 config
 configmap

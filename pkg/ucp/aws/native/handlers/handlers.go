@@ -88,6 +88,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
@@ -150,6 +151,9 @@ func All(cfg aws.Config) []native.Handler {
 		quicksight.NewTemplateAlias(quicksightAPI),
 		rds.NewDBInstanceState(rdsAPI),
 		rds.NewTenantDatabase(rdsAPI),
+		redshiftserverless.NewUsageLimit(redshiftServerlessAPI),
+		redshiftserverless.NewEndpointAccess(redshiftServerlessAPI),
+		redshiftserverless.NewCustomDomainAssociation(redshiftServerlessAPI),
 		s3.NewBucketRequestPayment(s3API),
 		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
