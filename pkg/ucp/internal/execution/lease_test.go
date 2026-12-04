@@ -352,11 +352,11 @@ func TestClaimMatchesCanonicalIdentifiers(t *testing.T) {
 				} else {
 					action, work.Action = tc.bound, tc.presented
 				}
-				a := approval()
-				a.Actions, a.Targets = []string{action}, []string{resource}
-				a.Bounds = []model.ActionTarget{{Action: action, Target: resource}}
-				a.Routes = a.Bounds
-				r, etag, err := s.CreateRecord(t.Context(), a, time.Time{})
+				recordApproval := approval()
+				recordApproval.Actions, recordApproval.Targets = []string{action}, []string{resource}
+				recordApproval.Bounds = []model.ActionTarget{{Action: action, Target: resource}}
+				recordApproval.Routes = recordApproval.Bounds
+				r, etag, err := s.CreateRecord(t.Context(), recordApproval, time.Time{})
 				require.NoError(t, err)
 				bound, err := model.BindInput(resource, action, worker, work.Input)
 				require.NoError(t, err)

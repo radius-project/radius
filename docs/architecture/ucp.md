@@ -157,6 +157,10 @@ Each successful acquisition returns a fresh 256-bit proof only through `Claim.At
 
 A submitter can issue a nested record for a sub-step. The nested record must narrow its parent: a subset of the approval and no later expiry. Ending a record ends its descendants.
 
+#### Ownership and provenance
+
+`routing.componentOwners` maps resource types to the component that owns them, and only the owner receives child work for a type. Records submitted by the Radius controller carry provenance for their source object, so UCP can revoke them when the object changes or goes away. UCP records the outputs a record creates, and delete-only records may remove only those owned outputs. Cleanup authority follows the full source identity across a same-ID output replacement even when its recorded subject, application, or environment changes; those fields partition cleanup derivation and policy evaluation but are not live ownership predicates.
+
 ### User Authorization Policy Lifecycle
 
 `userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.

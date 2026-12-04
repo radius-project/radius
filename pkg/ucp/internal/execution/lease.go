@@ -112,17 +112,22 @@ func (c Claim) Attempt() model.Attempt {
 //     queued operation past its queue-wait limit is rejected;
 //   - a succeeded or failed operation returns ClaimCompleted and its stored
 //     result without a write, so duplicate delivery never reruns the work.
+//     Delete-only replay checks stored bounds, not live inventory, which a
+//     successful delete has removed.
 //     The record is checked first, so a duplicate after the record ends
 //     fails closed with ErrNotActive instead;
 //   - a running operation whose lease has not passed expiresAt plus
 //     LeaseReclaimMargin returns ErrLeaseHeld;
+//   - a queued or reclaimable running operation with FinishedDelete evidence
+//     is conditionally marked succeeded and returns ClaimCompleted, without
+//     a new attempt or a live inventory check;
 //   - otherwise the operation becomes running under a new attempt ID and the
 //     next generation. The lease never outlives the record.
 //
 // Concurrent claims race on the operation's ETag and exactly one wins; losers
 // get a database.ErrConcurrency or, if they read after the winner, ErrLeaseHeld.
 // The queue-wait limit runs from the operation's creation and never resets. It
-// applies to every claim of a queued operation, including the worker's claim
+// applies to every executable claim of a queued operation, including the worker's claim
 // after a frontend releases its lease; reclaiming a crashed running attempt is
 // bounded by the record's expiry instead.
 // A lease expired during persistence returns ErrLeaseExpired without a proof;
@@ -152,19 +157,34 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 		op.Approval.InputHash != received {
 		return nil, ErrInputMismatch
 	}
-	generation := uint64(1)
 	switch op.Status {
 	case model.OperationCancelled:
 		return nil, ErrOperationCancelled
 	case model.OperationSucceeded, model.OperationFailed:
+		if err := model.CheckReplayScope(record.Approval, op.Approval.Action, op.Approval.ResourceID); err != nil {
+			return nil, err
+		}
 		return &Claim{Outcome: ClaimCompleted, Operation: op, ETag: read.ETag}, nil
+	}
+	// Known success permits only completion replay, not executable work.
+	var scopeErr error
+	if op.FinishedDelete != nil {
+		scopeErr = model.CheckReplayScope(record.Approval, op.Approval.Action, op.Approval.ResourceID)
+	} else {
+		scopeErr = model.CheckWorkScope(ctx, s.InventoryReader, record.Approval, op.Approval.Action, op.Approval.ResourceID)
+	}
+	if scopeErr != nil {
+		return nil, scopeErr
+	}
+	generation := uint64(1)
+	switch op.Status {
 	case model.OperationRunning:
 		if now.Before(op.Lease.ExpiresAt.Add(LeaseReclaimMargin)) {
 			return nil, ErrLeaseHeld
 		}
 		generation = op.Lease.Generation + 1
 	case model.OperationQueued:
-		if limit := record.Approval.QueueWaitLimit; limit != nil && !now.Before(op.CreatedAt.Add(*limit)) {
+		if limit := record.Approval.QueueWaitLimit; op.FinishedDelete == nil && limit != nil && !now.Before(op.CreatedAt.Add(*limit)) {
 			return nil, ErrQueueWaitExceeded
 		}
 		if op.Lease != nil {
@@ -172,6 +192,14 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 		}
 	default:
 		return nil, invalid("unknown execution operation status")
+	}
+	if op.FinishedDelete != nil {
+		op.Status = model.OperationSucceeded
+		etag, err := s.saveOperation(ctx, op, read.ETag)
+		if err != nil {
+			return nil, err
+		}
+		return &Claim{Outcome: ClaimCompleted, Operation: op, ETag: etag}, nil
 	}
 	proof := make([]byte, 32)
 	if _, err := rand.Read(proof); err != nil {

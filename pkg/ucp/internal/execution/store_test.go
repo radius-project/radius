@@ -95,7 +95,7 @@ func TestCreateOperationRequiresApprovedPair(t *testing.T) {
 		require.NoError(t, err)
 		op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 		require.Nil(t, op)
-		require.ErrorIs(t, err, &database.ErrInvalid{})
+		require.ErrorIs(t, err, model.ErrOutsideBounds)
 	}
 }
 

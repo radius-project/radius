@@ -84,7 +84,8 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{db: inmemory.NewClient(), now: time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)}
 	for _, id := range []string{recordA, recordB} {
 		f.saveRecord(t, Record{ID: id, Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour),
-			Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
+			Approval: Approval{Actions: []string{writeAction}, Targets: []string{testPath},
+				Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
 	}
 	f.saveOperation(t, recordA, operation1, approvedBody, OperationRunning)
 	f.saveOperation(t, recordA, operation2, `{"properties":{"image":"other"}}`, OperationRunning)
@@ -295,7 +296,8 @@ func TestVerifyResourceIDUsesCanonicalCase(t *testing.T) {
 	f := newFixture(t)
 	resourceID := testPath + "-sk"
 	f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
-		Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: resourceID}}, Routes: []ActionTarget{{Action: writeAction, Target: resourceID}}}})
+		Approval: Approval{Actions: []string{writeAction}, Targets: []string{resourceID},
+			Bounds: []ActionTarget{{Action: writeAction, Target: resourceID}}, Routes: []ActionTarget{{Action: writeAction, Target: resourceID}}}})
 	in := testInput(approvedBody)
 	in.Path = resourceID
 	approval, err := BindInput(resourceID, writeAction, rpComponent, in)
@@ -337,7 +339,8 @@ func TestVerifyRequiresRecordPair(t *testing.T) {
 		} {
 			f := newFixture(t)
 			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
-				Approval: Approval{Bounds: pairs, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
+				Approval: Approval{Actions: []string{writeAction, "Applications.Core/containers/delete"},
+					Targets: []string{testPath, testPath + "2"}, Bounds: pairs, Routes: []ActionTarget{{Action: writeAction, Target: testPath}}}})
 			read, err := f.modes(t)[mode](t.Context(), Envelope{RecordID: recordA, OperationID: operation1}, work(approvedBody))
 			require.Nil(t, read)
 			requireDenied(t, err, v1.CodeGrantScopeExceeded)
@@ -354,7 +357,8 @@ func TestVerifyRequiresExecutableRoute(t *testing.T) {
 	} {
 		f := newFixture(t)
 		f.saveRecord(t, Record{ID: recordA, Status: RecordActive, ExpiresAt: f.now.Add(time.Hour),
-			Approval: Approval{Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: routes}})
+			Approval: Approval{Actions: []string{writeAction}, Targets: []string{testPath},
+				Bounds: []ActionTarget{{Action: writeAction, Target: testPath}}, Routes: routes}})
 		for mode, verify := range f.modes(t) {
 			t.Run(mode+"/"+fmt.Sprint(routes), func(t *testing.T) {
 				read, err := verify(t.Context(), Envelope{RecordID: recordA, OperationID: operation1}, work(approvedBody))
