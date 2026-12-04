@@ -610,6 +610,9 @@ test_publish_waits_for_the_upload_step_start_time() {
         --run-id "1;x" > /dev/null 2>&1; then
         fail_test "an invalid run ID must be rejected"
     fi
+    if LAYOUT_TRIES=0 run_layout_artifact > /dev/null 2>&1; then
+        fail_test "zero tries must be rejected"
+    fi
 }
 
 # The publish job must download the artifact the patch job of the attempt it
