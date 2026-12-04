@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "version": "v0.63.0",
+  "releaseSourceCommit": "91005505acd359dc30de897ab18b80150e9954f7",
+  "artifact": {
+    "name": "aws-bicep-types",
+    "source": {
+      "repository": "radius-project/bicep-types-aws",
+      "commit": "f477859fa40b854478f496ef1c6f9ad8927bf229"
+    },
+    "version": "0.63.0",
+    "reference": "ghcr.io/radius-project/bicep-types-aws:0.63.0",
+    "digest": "sha256:353b1fe3ee823211ed64b7f25d053b89bc76c5de4877658e4c23eabf37748111",
+    "generation": {
+      "workflow": ".github/workflows/publish-release-bicep.yaml",
+      "runId": 47441579210,
+      "runAttempt": 1,
+      "artifactId": 15899061502,
+      "artifactDigest": "sha256:2ff2216e0e428a225883f981adf5e7c4aec3758c97e5d08b462de2d99ffd811f"
+    }
+  },
+  "publishing": {
+    "workflow": ".github/workflows/publish-release-bicep.yaml",
+    "runId": 47441579210,
+    "runAttempt": 1,
+    "artifactId": 15898293221,
+    "artifactDigest": "sha256:5a890778a8e6965b024c171951e6b74f3ac06fc6432949ec6f4343926aabfd2e"
+  }
+}
