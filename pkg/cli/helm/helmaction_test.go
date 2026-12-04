@@ -577,6 +577,44 @@ func Test_HelmChartFromContainerRegistry_OCIVersions(t *testing.T) {
 	}
 }
 
+// Test_RadiusChartAvailable checks that a published chart version is reported as available, that a version that the
+// registry does not have is reported as missing, and that a failure to ask the registry is an error and not a
+// missing version.
+func Test_RadiusChartAvailable(t *testing.T) {
+	tests := []struct {
+		name        string
+		version     string
+		credentials string
+		want        bool
+		wantErr     bool
+	}{
+		{"published version", "0.1.0", fakeChartRegistryPassword, true, false},
+		{"unpublished version", "0.2.0", fakeChartRegistryPassword, false, false},
+		{"registry refuses the credentials", "0.1.0", "wrong-password", false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := setUserHelmEnv(t, missingRepositoryIndex, unwritableUserCache, registryCredentials("ghcr.io", tt.credentials))
+			chartRegistry := newFakeChartRegistry(t, "ghcr.io", "radius-project/helm-chart/radius")
+			setChartPullTransport(t, chartRegistry)
+
+			got, err := (&Impl{Helm: NewHelmClient(), newRotationStore: emptyRotationTestStore}).RadiusChartAvailable(t.Context(), tt.version)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, got)
+			env.assertUnchanged(t)
+		})
+	}
+
+	t.Run("version is required", func(t *testing.T) {
+		_, err := (&Impl{}).RadiusChartAvailable(t.Context(), "")
+		require.Error(t, err)
+	})
+}
+
 func Test_HelmChartFromContainerRegistry_HTTPRetry(t *testing.T) {
 	originalBackoff := helmChartPullBackoff
 	helmChartPullBackoff = func() goretry.Backoff {

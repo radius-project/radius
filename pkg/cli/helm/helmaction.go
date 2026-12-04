@@ -43,6 +43,7 @@ import (
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"helm.sh/helm/v4/pkg/storage/driver"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
@@ -614,6 +615,16 @@ func locateChartFile(dirPath string) (string, error) {
 	}
 
 	return filepath.Join(dirPath, files[0].Name()), nil
+}
+
+// isChartVersionNotFound reports whether a chart pull failed because the registry has no such chart version.
+// Only a "not found" answer counts. Any other failure leaves the question open.
+func isChartVersionNotFound(err error) bool {
+	if errors.Is(err, errdef.ErrNotFound) {
+		return true
+	}
+	respErr, ok := errors.AsType[*errcode.ErrorResponse](err)
+	return ok && respErr.StatusCode == http.StatusNotFound
 }
 
 // isHelmGHCR403Error is a helper function to determine if an error is a specific helm error

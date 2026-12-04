@@ -425,6 +425,45 @@ func (c *MockInterfaceInstallRadiusCall) DoAndReturn(f func(context.Context, Clu
 	return c
 }
 
+// RadiusChartAvailable mocks base method.
+func (m *MockInterface) RadiusChartAvailable(ctx context.Context, chartVersion string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RadiusChartAvailable", ctx, chartVersion)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RadiusChartAvailable indicates an expected call of RadiusChartAvailable.
+func (mr *MockInterfaceMockRecorder) RadiusChartAvailable(ctx, chartVersion any) *MockInterfaceRadiusChartAvailableCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RadiusChartAvailable", reflect.TypeOf((*MockInterface)(nil).RadiusChartAvailable), ctx, chartVersion)
+	return &MockInterfaceRadiusChartAvailableCall{Call: call}
+}
+
+// MockInterfaceRadiusChartAvailableCall wrap *gomock.Call
+type MockInterfaceRadiusChartAvailableCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceRadiusChartAvailableCall) Return(arg0 bool, arg1 error) *MockInterfaceRadiusChartAvailableCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceRadiusChartAvailableCall) Do(f func(context.Context, string) (bool, error)) *MockInterfaceRadiusChartAvailableCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceRadiusChartAvailableCall) DoAndReturn(f func(context.Context, string) (bool, error)) *MockInterfaceRadiusChartAvailableCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // RadiusUninstallLeftovers mocks base method.
 func (m *MockInterface) RadiusUninstallLeftovers(ctx context.Context, clusterOptions ClusterOptions, kubeContext string) ([]UninstallLeftover, error) {
 	m.ctrl.T.Helper()

@@ -283,6 +283,10 @@ type Interface interface {
 	// GetLatestRadiusVersion gets the latest available version of the Radius chart from the Helm repository.
 	GetLatestRadiusVersion(ctx context.Context) (string, error)
 
+	// RadiusChartAvailable reports whether the Radius chart for an exact version is published. It only reads.
+	// It returns an error, not false, when it cannot tell.
+	RadiusChartAvailable(ctx context.Context, chartVersion string) (bool, error)
+
 	// CertManagerInstalledByRad returns the settled cert-manager release that rad installed, or the zero value when
 	// rad does not own one. It reports an error for an owned pending release.
 	CertManagerInstalledByRad(kubeContext string) (CertManagerRelease, error)
@@ -908,6 +912,34 @@ func (i *Impl) CheckContourUpgrade(ctx context.Context, clusterOptions ClusterOp
 	}
 
 	return contour != nil, nil
+}
+
+// RadiusChartAvailable reports whether the Radius chart for an exact version is published in the default chart
+// repository. It only reads from the repository. It returns an error, not false, when it cannot tell, for example
+// when the repository does not answer.
+func (i *Impl) RadiusChartAvailable(ctx context.Context, chartVersion string) (bool, error) {
+	if chartVersion == "" {
+		return false, errors.New("a chart version is required")
+	}
+
+	clusterOptions := NewDefaultClusterOptions()
+	flags := genericclioptions.ConfigFlags{
+		Namespace: &clusterOptions.Radius.Namespace,
+	}
+	helmConf, err := initHelmConfig(&flags)
+	if err != nil {
+		return false, fmt.Errorf("failed to initialize helm config: %w", err)
+	}
+
+	_, err = NewHelmAction(i.Helm).HelmChartFromContainerRegistry(ctx, chartVersion, helmConf, clusterOptions.Radius.ChartRepo, radiusReleaseName)
+	if err == nil {
+		return true, nil
+	}
+	if isChartVersionNotFound(err) {
+		return false, nil
+	}
+
+	return false, fmt.Errorf("failed to check whether Radius chart %s is published: %w", chartVersion, err)
 }
 
 // GetLatestRadiusVersion gets the latest available version of the Radius chart from the Helm repository.
