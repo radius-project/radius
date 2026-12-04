@@ -58,6 +58,8 @@ Always-on context costs tokens before a task starts, so each asset has a budget.
 | `*.prompt.md`       | ≤ 300 lines              |
 | `*.agent.md`        | ≤ 200 lines              |
 
+Assets synced from the organization's [`radius-project/.github`](https://github.com/radius-project/.github) repository are exempt from these budgets; they are sized in that repository.
+
 Contributing and architecture docs have no fixed line budget — they are read on demand — but should stay focused on a single workflow or subsystem.
 
 ## Naming conventions

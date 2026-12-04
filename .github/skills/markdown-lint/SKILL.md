@@ -44,8 +44,9 @@ Prefer linting only the files you changed instead of the entire repository.
 - For changed files: `git diff --name-only --diff-filter=d HEAD -- '*.md'`
 - For a directory: use a glob such as `"docs/**/*.md"`.
 - Avoid passing `"./**/*.md"` to `markdown-table-formatter`; it traverses `node_modules` because it does not respect `.gitignore`.
+- Exclude files with the `This file is synced from the radius-project/.github repository.` header from the table formatter's scope, even when they appear in the changed-file list. Never run `markdown-table-formatter` in check or fix mode on them: its table style differs from the central source, and consumers must preserve the synced bytes. This includes this skill and the synced PR template. Report any needed changes upstream instead of editing these files locally.
 
-Repository entry points often lint the whole tree. Pass the changed files to the entry point when it accepts paths; otherwise use the direct commands below with the narrower scope while iterating, and the entry point for a final check.
+Repository entry points often lint the whole tree. Pass the changed files to the entry point when it accepts paths; otherwise use the direct commands below with the narrower scope while iterating. Use an entry point for a final check only if its table formatter excludes synced files; otherwise keep using the direct, filtered commands.
 
 ### Step 2: Check (read-only)
 
@@ -61,7 +62,7 @@ npx markdown-table-formatter "<glob-or-paths>" --check
 
 ### Step 3: Fix
 
-Apply automatic fixes, then re-run Step 2 to confirm a clean result:
+Apply automatic fixes only to repository-owned files, never to files with the synced-from header, then re-run Step 2 to confirm a clean result:
 
 ```bash
 # Auto-fix markdownlint violations where possible

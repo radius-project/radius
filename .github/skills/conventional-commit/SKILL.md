@@ -15,7 +15,7 @@ user-invocable: true
 
 Produce one accurate, single-line title in Conventional Commits 1.0.0 format, followed by a short rationale unless the user requests "title only." The title must describe the selected change set, follow repository policy, and identify an evidenced breaking change without inventing one.
 
-Policy source: the [PR title workflow](../../workflows/pr-title.yml), which runs the `Check PR title` check.
+Policy source: the repository's PR-title check (`.github/workflows/pr-title.yml` in repositories synced from `radius-project/.github`).
 
 Specification: [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/#specification).
 
@@ -46,7 +46,7 @@ If the request could refer to different change sets, ask which one to use. If th
 
 ### 2. Read the applicable policy
 
-Read the [PR title workflow](../../workflows/pr-title.yml) for the current supported types and enforcement, and consult it when diagnosing a rejected title. It validates the title with `amannn/action-semantic-pull-request`. When the workflow sets no `types` input, the supported types are that action's defaults: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`. Follow any additional title conventions the repository documents, such as in its contributing guide. Use nearby non-merge commit subjects only to learn established scope names, not as evidence of what this change does.
+Read the repository's PR-title check (`.github/workflows/pr-title.yml` in repositories synced from `radius-project/.github`) for the current supported types and enforcement, and consult it when diagnosing a rejected title. Locate the existing check when the repository uses another filename. The synced workflow validates titles with `amannn/action-semantic-pull-request`. When that workflow sets no `types` input, the supported types are the action's defaults: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`. Follow any additional title conventions the repository documents, such as in its contributing guide. Use nearby non-merge commit subjects only to learn established scope names, not as evidence of what this change does.
 
 Conventional Commits defines the header structure and the meanings of `feat`, `fix`, and breaking-change markers. Other types and additional style rules come from repository policy. A squash merge uses the PR title as the commit subject.
 
