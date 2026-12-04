@@ -850,7 +850,10 @@ fi
 for baseline in "${SCRIPT_DIR}/../release-parity/baselines/"*.json; do
     jq -e --slurpfile targets "${SCRIPT_DIR}/../release-parity/targets.json" '
         . as $manifest
-        | ($targets[0].images + [
+        # The baselines predate the dashboard arm64 image.
+        | ([$targets[0].images[]
+                | if .name == "dashboard"
+                  then .requiredPlatforms = ["linux/amd64"] else . end] + [
                 {name: "magpiego", requiredPlatforms: ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
                 {name: "testrp", requiredPlatforms: ["linux/amd64", "linux/arm/v7", "linux/arm64"]}
             ]) as $historical_images
