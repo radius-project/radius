@@ -924,7 +924,7 @@ func TestCreateChildOperationRejectsConflictingStoredChild(t *testing.T) {
 	require.NoError(t, err)
 	conflict := model.Operation{ID: childOperationID(p.parentID, hash), RecordID: p.record.ID,
 		ParentOperationID: uuid.NewString(), AsyncOperationID: uuid.NewString(), Approval: binding,
-		CreatedAt: p.now.UTC(), Status: model.OperationQueued}
+		Origin: model.OriginFor(p.record.Approval), CreatedAt: p.now.UTC(), Status: model.OperationQueued}
 	key, err := model.OperationKey(conflict.ID)
 	require.NoError(t, err)
 	require.NoError(t, p.db.Client.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: conflict}))

@@ -38,13 +38,14 @@ func rootApproval() Approval {
 	wait := time.Hour
 	return Approval{
 		Subject: "principal:v1:alice", Submitter: "bicep-de.radius-system.svc",
-		Application: "/app", Environment: "/env", TemplateDigest: "sha256:template",
-		Recipe:         &RecipeReference{Reference: approvedRecipe},
-		Actions:        []string{writeAction, readAction},
-		Targets:        []string{testPath, otherPath},
-		Bounds:         []ActionTarget{{Action: writeAction, Target: testPath}, {Action: readAction, Target: otherPath}},
-		Routes:         []ActionTarget{{Action: writeAction, Target: testPath}},
-		QueueWaitLimit: &wait,
+		Application: "/app", Environment: "/env", TemplateDigest: "sha256:template", ExpansionDigest: "sha256:expansion",
+		PropertyReferences: []PropertyReference{{Source: testPath, Path: "properties.environment", Target: "/env"}},
+		Recipe:             &RecipeReference{Reference: approvedRecipe},
+		Actions:            []string{writeAction, readAction},
+		Targets:            []string{testPath, otherPath},
+		Bounds:             []ActionTarget{{Action: writeAction, Target: testPath}, {Action: readAction, Target: otherPath}},
+		Routes:             []ActionTarget{{Action: writeAction, Target: testPath}},
+		QueueWaitLimit:     &wait,
 	}
 }
 
@@ -69,22 +70,28 @@ func TestValidateNarrowing(t *testing.T) {
 	require.NoError(t, ValidateNarrowing(parent, equal, parent.ExpiresAt), "an equal grant does not widen")
 
 	for name, change := range map[string]func(*Approval){
-		"no parent":           func(a *Approval) { a.ParentRecordID = "" },
-		"other parent":        func(a *Approval) { a.ParentRecordID = recordC },
-		"subject":             func(a *Approval) { a.Subject = "principal:v1:bob" },
-		"submitter":           func(a *Approval) { a.Submitter = "other.radius-system.svc" },
-		"application":         func(a *Approval) { a.Application = "/app2" },
-		"environment":         func(a *Approval) { a.Environment = "/env2" },
-		"template":            func(a *Approval) { a.TemplateDigest = "sha256:other" },
-		"recipe":              func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
-		"no recipe":           func(a *Approval) { a.Recipe = nil },
-		"no bounds":           func(a *Approval) { a.Bounds = nil },
-		"widened bound":       func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
-		"cross product bound": func(a *Approval) { a.Bounds[0] = ActionTarget{Action: writeAction, Target: otherPath} },
-		"extra action":        func(a *Approval) { a.Actions = append(a.Actions, readAction) },
-		"extra target":        func(a *Approval) { a.Targets = append(a.Targets, otherPath) },
-		"duplicate action":    func(a *Approval) { a.Actions = append(a.Actions, writeAction) },
-		"missing action":      func(a *Approval) { a.Actions = nil },
+		"no parent":    func(a *Approval) { a.ParentRecordID = "" },
+		"other parent": func(a *Approval) { a.ParentRecordID = recordC },
+		"subject":      func(a *Approval) { a.Subject = "principal:v1:bob" },
+		"submitter":    func(a *Approval) { a.Submitter = "other.radius-system.svc" },
+		"application":  func(a *Approval) { a.Application = "/app2" },
+		"environment":  func(a *Approval) { a.Environment = "/env2" },
+		"template":     func(a *Approval) { a.TemplateDigest = "sha256:other" },
+		"expansion":    func(a *Approval) { a.ExpansionDigest = "sha256:other" },
+		"no expansion": func(a *Approval) { a.ExpansionDigest = "" },
+		"property reference": func(a *Approval) {
+			a.PropertyReferences = []PropertyReference{{Source: testPath, Path: "properties.environment", Target: "/env2"}}
+		},
+		"no property references": func(a *Approval) { a.PropertyReferences = nil },
+		"recipe":                 func(a *Approval) { a.Recipe = &RecipeReference{Reference: approvedRecipe + "2"} },
+		"no recipe":              func(a *Approval) { a.Recipe = nil },
+		"no bounds":              func(a *Approval) { a.Bounds = nil },
+		"widened bound":          func(a *Approval) { a.Bounds = append(a.Bounds, ActionTarget{Action: readAction, Target: testPath}) },
+		"cross product bound":    func(a *Approval) { a.Bounds[0] = ActionTarget{Action: writeAction, Target: otherPath} },
+		"extra action":           func(a *Approval) { a.Actions = append(a.Actions, readAction) },
+		"extra target":           func(a *Approval) { a.Targets = append(a.Targets, otherPath) },
+		"duplicate action":       func(a *Approval) { a.Actions = append(a.Actions, writeAction) },
+		"missing action":         func(a *Approval) { a.Actions = nil },
 		"case-changed target": func(a *Approval) {
 			a.Bounds[0].Target = "/PLANES" + testPath[7:]
 			a.Targets = []string{a.Bounds[0].Target}
@@ -122,7 +129,25 @@ func chainFixture(t *testing.T) *fixture {
 	middle.ParentRecordID = recordC
 	f.saveRecord(t, Record{ID: recordB, Approval: middle, Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour)})
 	f.saveRecord(t, Record{ID: recordA, Approval: narrowed(recordB, root), Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(30 * time.Minute)})
+	f.restampOrigins(t, recordA, operation1, operation2, operation4)
 	return f
+}
+
+// restampOrigins gives operations the origin UCP derives from their record
+// after a fixture replaced the record's approval.
+func (f *fixture) restampOrigins(t *testing.T, recordID string, ids ...string) {
+	t.Helper()
+	origin := OriginFor(f.record(t, recordID).Approval)
+	for _, id := range ids {
+		key, err := OperationKey(id)
+		require.NoError(t, err)
+		obj, err := f.db.Get(t.Context(), key)
+		require.NoError(t, err)
+		var op Operation
+		require.NoError(t, obj.As(&op))
+		op.Origin = origin
+		f.save(t, op)
+	}
 }
 
 func (f *fixture) record(t *testing.T, id string) *Record {
