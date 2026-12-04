@@ -1167,6 +1167,7 @@ serviceaccount
 servicebus
 servicecontext
 setenv
+sethvargo
 severities
 sha
 shellcheck
