@@ -292,6 +292,20 @@ func TestPreflightResolverUnusablePlaneShadowsClient(t *testing.T) {
 	require.Nil(t, client.ctx, "a plane with an unusable endpoint never reaches an engine")
 }
 
+// A plane with no deployment engine client is an unavailable adapter for that
+// plane even while another plane has a client, as when work is missing.
+func TestPreflightResolverPlaneWithoutClient(t *testing.T) {
+	t.Parallel()
+	client := &recordingClient{}
+	r, err := NewPreflightResolver(map[string]PreflightClient{"other": client}, time.Now)
+	require.NoError(t, err)
+	_, err = r.Expand(t.Context(), pfRequest(pfBody("s1")))
+	var unusable *UnusablePlaneError
+	require.ErrorAs(t, err, &unusable)
+	require.Equal(t, "local", unusable.Plane)
+	require.Nil(t, client.ctx)
+}
+
 // TestPreflightAuthorityUnusablePlane checks that a deployment in a plane whose
 // engine endpoint UCP cannot use reaches the caller as an unavailable adapter
 // that names the plane, through the authority and the serialized response,
@@ -1103,7 +1117,7 @@ var _ WorkResolver = (*PreflightResolver)(nil)
 // reject locally is a caller error that names no value, not an outage, and is
 // never sent to the deployment engine.
 func TestPreflightAuthorityMalformedDeployment(t *testing.T) {
-	const secret = "2020-01-01T00:00:00Z"
+	const secret = "s3cr3t-value"
 	server := pfEngine(t, pfOperations, nil)
 	f, a := newAuthorityFixture(t)
 	parent, err := a.Issue(t.Context(), authorityRequest())
@@ -1113,7 +1127,7 @@ func TestPreflightAuthorityMalformedDeployment(t *testing.T) {
 	for name, body := range map[string]string{
 		"non-object template": `{"properties":{"mode":"Incremental","template":[],"parameters":{}}}`,
 		"complete mode":       strings.Replace(string(pfBody("s1")), "Incremental", "Complete", 1),
-		"date-like secret":    string(pfBody(secret)),
+		"value case variants": strings.Replace(string(pfBody(secret)), `{"value":"`+secret+`"}`, `{"value":"`+secret+`","Value":"`+secret+`"}`, 1),
 		"duplicate key":       `{"properties":{"mode":"Incremental","mode":"Incremental"}}`,
 		"empty body":          ``,
 		"too large":           `{"x":"` + strings.Repeat("a", int(model.MaxRoutedBodyBytes)) + `"}`,

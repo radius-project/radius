@@ -8,9 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
+	"unicode/utf16"
 
 	model "github.com/radius-project/radius/pkg/authz/execution"
 )
@@ -41,17 +40,16 @@ var (
 // location and tags are accepted and are not part of the digest.
 //
 // The digest must equal the inputDigest the deployment engine reports. The
-// engine reads request property names case-insensitively. Provider configuration,
-// including rad's "providerconfig", is hashed under the canonical providerConfig
-// key; other case variants are conservatively rejected here. The parser also
-// retains round-trip checks for decimals and date-shaped strings that the
-// engine's earlier Newtonsoft MVC reader could change.
+// engine digests the raw body text, so strings and numbers are digested as
+// written. Like the engine, ParseInput reads the request keys properties,
+// mode, parameters, providerConfig and template, the template's parameters,
+// each declaration's type and defaultValue and each parameter's value
+// case-insensitively, digests the top-level properties under their canonical
+// names, and rejects two case variants of one key. So rad's "providerconfig"
+// is bound by the digest.
 func ParseInput(body []byte) (Input, error) {
 	root, err := parseJSON(body)
 	if err != nil {
-		return Input{}, err
-	}
-	if err := checkRoundTrip(root); err != nil {
 		return Input{}, err
 	}
 	if root.kind != 'o' {
@@ -60,7 +58,7 @@ func ParseInput(body []byte) (Input, error) {
 	if err := onlyKeys(root, bodyKeys); err != nil {
 		return Input{}, err
 	}
-	properties, err := root.exactField("properties")
+	properties, err := root.field("properties")
 	if err != nil {
 		return Input{}, err
 	}
@@ -72,13 +70,7 @@ func ParseInput(body []byte) (Input, error) {
 	}
 	values := map[string]*node{}
 	for _, key := range propertiesKeys {
-		var value *node
-		var err error
-		if key == "providerConfig" {
-			value, err = properties.field(key)
-		} else {
-			value, err = properties.exactField(key)
-		}
+		value, err := properties.field(key)
 		if err != nil {
 			return Input{}, err
 		}
@@ -108,47 +100,54 @@ func ParseInput(body []byte) (Input, error) {
 	return Input{Digest: digestBytes(buf.Bytes()), SecureParameterNames: secure}, nil
 }
 
-// onlyKeys rejects keys outside allowed, allowing ASCII providerConfig variants.
+// onlyKeys rejects keys that are not a case variant of an allowed key, and
+// two case variants of one allowed key.
 func onlyKeys(n *node, allowed []string) error {
 	for _, key := range n.keys {
-		if !slices.Contains(allowed, key) &&
-			!(isASCII(key) && strings.EqualFold(key, "providerConfig") && slices.Contains(allowed, "providerConfig")) {
+		if !isASCII(key) || !slices.ContainsFunc(allowed, func(a string) bool { return strings.EqualFold(a, key) }) {
 			return fmt.Errorf("deployment property %q is not supported", key)
+		}
+	}
+	for _, name := range allowed {
+		if _, err := n.index(name); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// field finds an ASCII key ignoring case and rejects ambiguous spellings.
-func (n *node) field(name string) (*node, error) {
-	var found *node
+// index returns the position of the key that equals the ASCII name ignoring
+// case, or -1. Two such keys are an error, as they are for the deployment
+// engine. The engine compares with .NET's OrdinalIgnoreCase, which folds some
+// non-ASCII characters, such as U+017F, to ASCII letters differently from
+// Go, so a non-ASCII key of the same UTF-16 length as name is also an error.
+func (n *node) index(name string) (int, error) {
+	found := -1
 	for i, key := range n.keys {
 		if !isASCII(key) {
-			return nil, fmt.Errorf("JSON key %q is not ASCII", key)
-		}
-		if strings.EqualFold(key, name) {
-			if found != nil {
-				return nil, fmt.Errorf("duplicate JSON key %q ignoring case", name)
+			if len(utf16.Encode([]rune(key))) == len(name) {
+				return -1, fmt.Errorf("JSON key %q is not ASCII and might be read as %q", key, name)
 			}
-			found = n.items[i]
+			continue
 		}
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		if found >= 0 {
+			return -1, fmt.Errorf("JSON keys %q and %q differ only by case", n.keys[found], key)
+		}
+		found = i
 	}
 	return found, nil
 }
 
-// exactField returns the value of the key name, or nil. A key that differs
-// from name only in case is an error.
-func (n *node) exactField(name string) (*node, error) {
-	var found *node
-	for i, key := range n.keys {
-		switch {
-		case key == name:
-			found = n.items[i]
-		case model.SameID(key, name):
-			return nil, fmt.Errorf("JSON key %q must be spelled %q", key, name)
-		}
+// field returns the value of the key that index finds, or nil.
+func (n *node) field(name string) (*node, error) {
+	i, err := n.index(name)
+	if err != nil || i < 0 {
+		return nil, err
 	}
-	return found, nil
+	return n.items[i], nil
 }
 
 func isASCII(s string) bool {
@@ -189,13 +188,14 @@ func parameterNames() func(string) error {
 // digested as written.
 func maskTemplate(template *node) (*node, []string, error) {
 	secure := []string{}
-	declared, err := template.exactField("parameters")
+	at, err := template.index("parameters")
 	if err != nil {
 		return nil, nil, err
 	}
-	if declared == nil {
+	if at < 0 {
 		return template, secure, nil
 	}
+	declared := template.items[at]
 	if declared.kind != 'o' {
 		return nil, nil, errors.New("template parameters must be an object")
 	}
@@ -209,7 +209,7 @@ func maskTemplate(template *node) (*node, []string, error) {
 		if definition.kind != 'o' {
 			return nil, nil, fmt.Errorf("template parameter %q must be an object", name)
 		}
-		typ, err := definition.exactField("type")
+		typ, err := definition.field("type")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -221,23 +221,18 @@ func maskTemplate(template *node) (*node, []string, error) {
 			continue
 		}
 		secure = append(secure, name)
-		if _, err := definition.exactField("defaultValue"); err != nil {
+		j, err := definition.index("defaultValue")
+		if err != nil {
 			return nil, nil, err
 		}
-		items := slices.Clone(definition.items)
-		for j, key := range definition.keys {
-			if key == "defaultValue" {
-				items[j] = secureValue
-			}
+		if j >= 0 {
+			items := slices.Clone(definition.items)
+			items[j] = secureValue
+			masked.items[i] = &node{kind: 'o', keys: definition.keys, items: items}
 		}
-		masked.items[i] = &node{kind: 'o', keys: definition.keys, items: items}
 	}
 	copied := &node{kind: 'o', keys: template.keys, items: slices.Clone(template.items)}
-	for i, key := range template.keys {
-		if key == "parameters" {
-			copied.items[i] = masked
-		}
-	}
+	copied.items[at] = masked
 	return copied, secure, nil
 }
 
@@ -262,7 +257,10 @@ func maskParameters(parameters *node, secure []string) (*node, error) {
 			return nil, fmt.Errorf("deployment %w", err)
 		}
 		entry := parameters.items[i]
-		if entry.kind != 'o' || len(entry.keys) != 1 || entry.keys[0] != "value" {
+		if entry.kind != 'o' || len(entry.keys) != 1 {
+			return nil, fmt.Errorf("deployment parameter %q must have only an inline value", name)
+		}
+		if j, err := entry.index("value"); err != nil || j != 0 {
 			return nil, fmt.Errorf("deployment parameter %q must have only an inline value", name)
 		}
 		masked.items[i] = entry
@@ -271,146 +269,4 @@ func maskParameters(parameters *node, secure []string) (*node, error) {
 		}
 	}
 	return masked, nil
-}
-
-// checkRoundTrip rejects a body that the deployment engine's preflight route
-// would change before digesting it. The route reads the body with
-// Newtonsoft.Json's MVC defaults and serializes it again: a number with a
-// fraction becomes a double, written in shortest round-trip form, and a string
-// that the reader converts to a DateTime can be written in a different form,
-// one that can depend on the host's time zone.
-func checkRoundTrip(n *node) error {
-	switch n.kind {
-	case 'o', 'a':
-		for _, item := range n.items {
-			if err := checkRoundTrip(item); err != nil {
-				return err
-			}
-		}
-	case 'n':
-		if !strings.Contains(n.text, ".") {
-			return nil
-		}
-		value, err := strconv.ParseFloat(n.text, 64)
-		if err != nil {
-			return fmt.Errorf("JSON number %q is outside the double range", n.text)
-		}
-		shortest := strconv.FormatFloat(value, 'f', -1, 64)
-		if !strings.Contains(shortest, ".") {
-			shortest += ".0"
-		}
-		if shortest != n.text {
-			return fmt.Errorf("JSON number %q is not in shortest double form %q", n.text, shortest)
-		}
-	case 's':
-		if readAsDate(n.text) {
-			return fmt.Errorf("JSON string %q would be read as a date", n.text)
-		}
-	}
-	return nil
-}
-
-// readAsDate reports whether Newtonsoft.Json 13.0.3's
-// DateTimeUtils.TryParseDateTime, with no DateFormatString, may convert s to a
-// date. It follows that method's ISO 8601 parser (DateTimeParser.Parse)
-// exactly, so a string with a date-like prefix that the parser does not
-// accept, such as an image tag "2026-11-30T14-30-00Z", is not a date. Any
-// "/Date(...)/" string the method would try is treated as a date without
-// checking its contents.
-func readAsDate(s string) bool {
-	if len(s) >= 9 && strings.HasPrefix(s, "/Date(") && strings.HasSuffix(s, ")/") {
-		return true
-	}
-	// The ISO parser accepts only ASCII, so the byte length equals the
-	// UTF-16 length the method checks.
-	if len(s) < 19 || len(s) > 40 {
-		return false
-	}
-	return isoDate(s)
-}
-
-// isoDate reports whether Newtonsoft.Json 13.0.3's DateTimeParser.Parse
-// accepts s: "yyyy-MM-ddTHH:mm:ss", an optional fraction of 1 to 7 digits and
-// an optional zone, with the parser's lenient zone grammar.
-func isoDate(s string) bool {
-	digits := func(i, n int) (int, bool) {
-		if i+n > len(s) {
-			return 0, false
-		}
-		v := 0
-		for _, c := range []byte(s[i : i+n]) {
-			if c < '0' || c > '9' {
-				return 0, false
-			}
-			v = v*10 + int(c-'0')
-		}
-		return v, true
-	}
-	char := func(i int, c byte) bool { return i < len(s) && s[i] == c }
-
-	year, ok := digits(0, 4)
-	if !ok || year < 1 || !char(4, '-') {
-		return false
-	}
-	month, ok := digits(5, 2)
-	if !ok || month < 1 || month > 12 || !char(7, '-') {
-		return false
-	}
-	day, ok := digits(8, 2)
-	if !ok || day < 1 || day > daysIn(year, month) || !char(10, 'T') {
-		return false
-	}
-	hour, ok := digits(11, 2)
-	if !ok || hour > 24 || !char(13, ':') {
-		return false
-	}
-	minute, ok := digits(14, 2)
-	if !ok || minute >= 60 || !char(16, ':') {
-		return false
-	}
-	second, ok := digits(17, 2)
-	if !ok || second >= 60 || (hour == 24 && (minute != 0 || second != 0)) {
-		return false
-	}
-
-	i := 19
-	if char(i, '.') {
-		const maxFractionDigits = 7
-		count, nonZero := 0, false
-		for i++; i < len(s) && count < maxFractionDigits; i++ {
-			if s[i] < '0' || s[i] > '9' {
-				break
-			}
-			nonZero = nonZero || s[i] != '0'
-			count++
-		}
-		if count == 0 || (hour == 24 && nonZero) {
-			return false
-		}
-	}
-
-	if i < len(s) {
-		if s[i] == 'Z' || s[i] == 'z' {
-			i++
-		} else {
-			if _, ok := digits(i+1, 2); ok && i+2 < len(s) && (s[i] == '-' || s[i] == '+') {
-				i += 3
-			}
-			if i < len(s) {
-				if char(i, ':') {
-					i++
-				}
-				if _, ok := digits(i, 2); ok {
-					i += 2
-				}
-			}
-		}
-	}
-	return i == len(s)
-}
-
-// daysIn returns the number of days in month of year, in the proleptic
-// Gregorian calendar.
-func daysIn(year, month int) int {
-	return time.Date(year, time.Month(month)+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
