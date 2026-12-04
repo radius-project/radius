@@ -673,11 +673,13 @@ layout_artifact() {
     local try
 
     [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ ]] || fail "--run-id must be this run's ID"
+    [[ "${LAYOUT_TRIES}" =~ ^[1-9][0-9]*$ && "${LAYOUT_RETRY_SECONDS}" =~ ^[0-9]+$ ]] ||
+        fail "LAYOUT_TRIES must be a positive number and LAYOUT_RETRY_SECONDS a number"
     repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
         fail "targets file has no repository"
     jobs="$(mktemp)"
     artifacts="$(mktemp)"
-    for try in $(seq 1 "${LAYOUT_TRIES}"); do
+    for ((try = 1; try <= LAYOUT_TRIES; try++)); do
         gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
             --jq '.jobs[]' > "${jobs}" || fail "could not list the jobs of run ${RUN_ID}"
         gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/artifacts?per_page=100" \

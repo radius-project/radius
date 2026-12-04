@@ -176,7 +176,8 @@ jobs:
 
       # Fails unless the latest attempt of this image's patch job succeeded,
       # so a layout from an earlier attempt is never published after a later
-      # attempt failed its scan.
+      # attempt failed its scan. Waits briefly when the jobs API doesn't show
+      # the upload step's start time yet.
       - name: Find the patched layout
         id: layout
         env:
