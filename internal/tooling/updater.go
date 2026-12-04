@@ -388,6 +388,7 @@ func (client *Client) hash(ctx context.Context, url string) (string, error) {
 
 func (client *Client) writeResponse(ctx context.Context, url string, destination io.Writer) error {
 	var lastError error
+	token := client.Token
 	for attempt := range requestAttempts {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
@@ -398,8 +399,8 @@ func (client *Client) writeResponse(ctx context.Context, url string, destination
 		if isGitHubAPI {
 			request.Header.Set("Accept", "application/vnd.github+json")
 		}
-		if client.Token != "" && isGitHubAPI {
-			request.Header.Set("Authorization", "Bearer "+client.Token)
+		if token != "" && isGitHubAPI {
+			request.Header.Set("Authorization", "Bearer "+token)
 		}
 
 		response, err := client.HTTP.Do(request)
@@ -435,6 +436,16 @@ func (client *Client) writeResponse(ctx context.Context, url string, destination
 			return fmt.Errorf("response from %s exceeds %d bytes", url, maximumResponse)
 		}
 		lastError = fmt.Errorf("HTTP %s from %s: %s", response.Status, url, strings.TrimSpace(string(contents)))
+		if isGitHubAPI && token != "" && response.StatusCode == http.StatusForbidden {
+			var apiError struct {
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(contents, &apiError) == nil && strings.Contains(apiError.Message, "has an IP allow list enabled") {
+				// Public releases can remain accessible when an organization rejects authenticated requests from this IP.
+				token = ""
+				continue
+			}
+		}
 		if response.StatusCode < 500 && response.StatusCode != http.StatusTooManyRequests {
 			break
 		}

@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+const githubIPAllowListError = `{"message":"Although you appear to have the correct authorization credentials, the ` + "`aquasecurity`" + ` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.","documentation_url":"https://docs.github.com/rest/releases/releases#get-the-latest-release","status":"403"}`
 
 type httpClientFunc func(*http.Request) (*http.Response, error)
 
@@ -348,6 +351,150 @@ func TestClientOnlyAuthenticatesExactGitHubAPIHost(t *testing.T) {
 			})
 			if _, err := client.get(t.Context(), test.url); err != nil {
 				t.Fatalf("get() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestClientRetriesGitHubIPAllowListWithoutAuthentication(t *testing.T) {
+	t.Parallel()
+
+	const release = `{"tag_name":"v0.77.0","published_at":"2026-01-02T03:04:05Z"}`
+	var authorizations []string
+	var urls []string
+	client := NewClient("test-token")
+	client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+		authorizations = append(authorizations, request.Header.Get("Authorization"))
+		urls = append(urls, request.URL.String())
+		status, body := http.StatusOK, release
+		if len(authorizations) == 1 {
+			status, body = http.StatusForbidden, githubIPAllowListError
+		}
+		return &http.Response{
+			StatusCode: status,
+			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	const trivyURL = "https://api.github.com/repos/aquasecurity/trivy/releases/latest"
+	const otherURL = "https://api.github.com/repos/example/tool/releases/latest"
+	for _, url := range []string{trivyURL, otherURL} {
+		tool := Tool{Source: Source{Type: "github-release", LatestURL: url}}
+		got, err := client.LatestVersion(t.Context(), tool)
+		if err != nil {
+			t.Fatalf("LatestVersion() error = %v", err)
+		}
+		if got.Version != "v0.77.0" {
+			t.Fatalf("LatestVersion() = %q, want v0.77.0", got.Version)
+		}
+	}
+
+	if want := []string{"Bearer test-token", "", "Bearer test-token"}; !slices.Equal(authorizations, want) {
+		t.Errorf("Authorization headers = %q, want %q", authorizations, want)
+	}
+	if want := []string{trivyURL, trivyURL, otherURL}; !slices.Equal(urls, want) {
+		t.Errorf("request URLs = %q, want %q", urls, want)
+	}
+}
+
+func TestClientGitHubIPAllowListFallbackErrors(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		body            string
+		url             string
+		unauthenticated bool
+		fallbackStatus  int
+		wantAttempts    int
+		wantError       string
+	}{
+		{
+			name:         "unrelated forbidden response",
+			body:         `{"message":"Resource not accessible by integration"}`,
+			wantAttempts: 1,
+			wantError:    "Resource not accessible by integration",
+		},
+		{
+			name:         "rate limit response",
+			body:         `{"message":"API rate limit exceeded"}`,
+			wantAttempts: 1,
+			wantError:    "API rate limit exceeded",
+		},
+		{
+			name:         "malformed error response",
+			body:         `{"message":"organization has an IP allow list enabled"`,
+			wantAttempts: 1,
+			wantError:    "403 Forbidden",
+		},
+		{
+			name:            "already unauthenticated",
+			body:            githubIPAllowListError,
+			unauthenticated: true,
+			wantAttempts:    1,
+			wantError:       "403 Forbidden",
+		},
+		{
+			name:         "non-GitHub API host",
+			body:         githubIPAllowListError,
+			url:          "https://api.github.com.example.test/latest",
+			wantAttempts: 1,
+			wantError:    "403 Forbidden",
+		},
+		{
+			name:           "anonymous request also forbidden",
+			body:           githubIPAllowListError,
+			fallbackStatus: http.StatusForbidden,
+			wantAttempts:   2,
+			wantError:      "403 Forbidden",
+		},
+		{
+			name:           "release unavailable anonymously",
+			body:           githubIPAllowListError,
+			fallbackStatus: http.StatusNotFound,
+			wantAttempts:   2,
+			wantError:      "404 Not Found",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := NewClient("test-token")
+			if test.unauthenticated {
+				client.Token = ""
+			}
+			attempts := 0
+			client.HTTP = httpClientFunc(func(request *http.Request) (*http.Response, error) {
+				attempts++
+				status, body := http.StatusForbidden, test.body
+				if attempts > 1 {
+					if got := request.Header.Get("Authorization"); got != "" {
+						t.Errorf("fallback Authorization = %q, want empty", got)
+					}
+					if test.fallbackStatus != 0 {
+						status = test.fallbackStatus
+					}
+				}
+				return &http.Response{
+					StatusCode: status,
+					Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+
+			url := test.url
+			if url == "" {
+				url = "https://api.github.com/repos/aquasecurity/trivy/releases/latest"
+			}
+			_, err := client.get(t.Context(), url)
+			if err == nil || !strings.Contains(err.Error(), test.wantError) {
+				t.Errorf("get() error = %v, want %q", err, test.wantError)
+			}
+			if attempts != test.wantAttempts {
+				t.Errorf("request attempts = %d, want %d", attempts, test.wantAttempts)
 			}
 		})
 	}

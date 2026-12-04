@@ -18,6 +18,8 @@ This command checks every configured release source, advances enabled tools to n
 
 `make update-tools` reaches the network and modifies repository files. It does not install tools on the local machine.
 
+GitHub API requests use `GITHUB_TOKEN` or `GH_TOKEN` when set. If an authenticated request receives HTTP 403 explicitly reporting an organization's IP allow list, the updater retries that URL without credentials within its three-attempt request limit. This can read publicly accessible releases without disabling authentication for later source requests. Other authorization failures remain errors.
+
 ### Install a pinned tool
 
 ```sh
