@@ -135,7 +135,7 @@ func (s *Store) each(ctx context.Context, kind string, visit func(database.Objec
 			return errors.Join(append(rowErrors, err)...)
 		}
 		page, err := s.db.Query(ctx, database.Query{RootScope: model.RootScope, ResourceType: kind},
-			database.WithPaginationToken(token), database.WithMaxQueryItemCount(100))
+			database.WithPaginationToken(token), database.WithMaxQueryItemCount(100), database.WithSweepPaging())
 		if err != nil {
 			return errors.Join(append(rowErrors, fmt.Errorf("query execution state: %w", err))...)
 		}

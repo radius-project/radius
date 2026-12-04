@@ -137,7 +137,7 @@ Records expire and cannot be extended, and closing, revoking or expiring a recor
 
 If operation creation commits but approval revalidation fails, `OperationCommittedError` carries the operation ID and ETag for recovery. The caller must reread and revalidate that operation instead of creating another; the error grants no permission to execute. Final results must be valid UTF-8 JSON to preserve their bytes on duplicate reads.
 
-Cleanup reports malformed rows by storage key and continues with unrelated rows and records; listing, storage and cancellation failures stop the pass. PostgreSQL pagination uses `(created_at, id)` to retain tied rows. The Kubernetes query still loads the full matching set, so its requested page size does not bound memory.
+Cleanup reports malformed rows by storage key and continues with unrelated rows and records; listing, storage and cancellation failures stop the pass. Both backends read the inventory in pages of 100. PostgreSQL pagination uses `(created_at, id)` to retain tied rows. The Kubernetes backend reads sweep pages (`database.WithSweepPaging`) of at most 100 objects with a list limit and continue token, so memory does not grow with the number of retained records and results. Its pages read one snapshot and return the copy reads return when an entry also has a legacy copy. If a continue token expires during a long pass, the pass continues in the latest snapshot, and an entry that changed in between is caught on the next pass.
 
 ### User Authorization Policy Lifecycle
 
