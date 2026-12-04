@@ -78,7 +78,7 @@ These signals determine changelog grouping only. They never select the Radius ve
 
 The `action-semantic-pull-request` status enforces this format and must pass before a pull request can merge. If it fails, edit the pull request title — the status re-runs automatically on every title edit, and no new commit is needed. While a pull request is still in progress you can prefix the title with `[WIP]`, which leaves the status pending rather than failing, so the pull request stays unmergeable without being reported as broken.
 
-See the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification for more details.
+See the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) specification for more details. If you use GitHub Copilot, the shared [`conventional-commit`](../../../.github/skills/conventional-commit/SKILL.md) skill can draft or repair a title from your diff; this section is the Radius policy the title must satisfy.
 
 ### 4. Sign your commits
 

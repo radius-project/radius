@@ -58,6 +58,8 @@ Always-on context costs tokens before a task starts, so each asset has a budget.
 | `*.prompt.md`       | ≤ 300 lines              |
 | `*.agent.md`        | ≤ 200 lines              |
 
+Assets synced from the organization's [`radius-project/.github`](https://github.com/radius-project/.github) repository are exempt from these budgets; they are sized in that repository.
+
 Contributing and architecture docs have no fixed line budget — they are read on demand — but should stay focused on a single workflow or subsystem.
 
 ## Naming conventions
@@ -73,7 +75,7 @@ Skills and agents use a `radius-` prefix; prompts use a `radius.` prefix (matchi
 
 **The `<repo>` segment is optional.** Add it only when a skill or prompt is repo-specific and would otherwise collide with a similarly named asset in another repo (for example `radius-contrib-add-resource-type` in `resource-types-contrib/`). Repo short names: `core` (radius/), `dash` (dashboard/), `contrib` (resource-types-contrib/), `docs` (docs/), `bicep-aws` (bicep-types-aws/).
 
-Existing assets keep their current names; no rename migration is planned. New skills and agents follow the `radius-` prefix going forward. For the current set of skills and agents, browse [.github/skills/](../../.github/skills/) and [.github/agents/](../../.github/agents/).
+Existing assets keep their current names; no rename migration is planned. New skills and agents follow the `radius-` prefix going forward. The exception is a skill synced from the organization's [`radius-project/.github`](https://github.com/radius-project/.github) repository, such as `conventional-commit`: it keeps its shared name, is exempt from the `radius-` prefix and backing-doc link rules, and is changed in that repository rather than here. For the current set of skills and agents, browse [.github/skills/](../../.github/skills/) and [.github/agents/](../../.github/agents/).
 
 ## CI gates
 
@@ -82,7 +84,7 @@ These deterministic checks run on every PR. Some are enforced today; the remaind
 - `AGENTS.md` exists at the repo root.
 - `.github/copilot-instructions.md` is a symlink to `AGENTS.md`.
 - File-size budgets respected (see table above).
-- Every skill, prompt, and agent file contains at least one link to a doc under `docs/` or [CONTRIBUTING.md](../../CONTRIBUTING.md).
+- Every skill, prompt, and agent file contains at least one link to a doc under `docs/` or [CONTRIBUTING.md](../../CONTRIBUTING.md), except skills synced from `radius-project/.github`.
 - `actionlint` passes over `.github/workflows/`.
 - Markdown link check passes over `AGENTS.md`, [CONTRIBUTING.md](../../CONTRIBUTING.md), `docs/contributing/`, and [docs/architecture/](../architecture/).
 - [docs/architecture/README.md](../architecture/README.md) lists every `*.md` sibling.
