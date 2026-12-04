@@ -105,7 +105,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		items = append(items, section.Items[name])
 	}
 
-	err = r.Output.WriteFormatted(r.Format, items, common.WorkspaceFormat())
+	err = r.Output.WriteFormatted(r.Format, items, common.WorkspaceListFormat(section.Default))
 	if err != nil {
 		return err
 	}
