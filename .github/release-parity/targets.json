@@ -60,7 +60,7 @@
       "category": "downstream",
       "name": "dashboard",
       "radiusBuild": false,
-      "requiredPlatforms": ["linux/amd64"]
+      "requiredPlatforms": ["linux/amd64", "linux/arm64"]
     },
     {
       "category": "downstream",
