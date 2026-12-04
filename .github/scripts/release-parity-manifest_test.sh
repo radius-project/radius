@@ -848,13 +848,9 @@ if run_collector --plan-file "${FIXTURES}/plan.json" 2>/dev/null; then
 fi
 
 for baseline in "${SCRIPT_DIR}/../release-parity/baselines/"*.json; do
-    jq -e --slurpfile targets "${SCRIPT_DIR}/../release-parity/targets.json" '
+    jq -e --slurpfile targets "${SCRIPT_DIR}/../release-parity/legacy-targets.json" '
         . as $manifest
-        | ($targets[0].images + [
-                {name: "magpiego", requiredPlatforms: ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
-                {name: "testrp", requiredPlatforms: ["linux/amd64", "linux/arm/v7", "linux/arm64"]}
-            ]) as $historical_images
-        | ($historical_images
+        | ($targets[0].images
             | map({key: .name, value: (.requiredPlatforms | sort)})
             | from_entries) as $expected_platforms
         | .schemaVersion == 1
@@ -869,7 +865,7 @@ for baseline in "${SCRIPT_DIR}/../release-parity/baselines/"*.json; do
                 == $manifest.release.sourceCommit
         )
         and ([.images[].name] | sort)
-            == ([$historical_images[].name] | sort)
+            == ([$targets[0].images[].name] | sort)
         and all(.images[];
             ([.platforms[].platform] | sort)
                 == $expected_platforms[.name]
