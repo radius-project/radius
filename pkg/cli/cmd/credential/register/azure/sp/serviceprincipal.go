@@ -19,9 +19,11 @@ package sp
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/cli"
+	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/cmd/credential/common"
 	"github.com/radius-project/radius/pkg/cli/connections"
@@ -118,6 +120,16 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	r.Format = format
+
+	if strings.TrimSpace(r.ClientID) == "" {
+		return clierrors.Message("Client id %q cannot be empty.", r.ClientID)
+	}
+	if strings.TrimSpace(r.ClientSecret) == "" {
+		return clierrors.Message("Client secret %q cannot be empty.", r.ClientSecret)
+	}
+	if strings.TrimSpace(r.TenantID) == "" {
+		return clierrors.Message("Tenant id %q cannot be empty.", r.TenantID)
+	}
 
 	return nil
 }
