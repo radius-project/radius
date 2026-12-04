@@ -139,11 +139,14 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 	return &OperationRead{Record: record, Operation: &operation, ETag: obj.ETag}, nil
 }
 
-// validateOperationState rejects stored operations whose async ID or lease
-// cannot have been written by UCP's store.
+// validateOperationState rejects stored operations whose async ID, parent
+// operation ID or lease cannot have been written by UCP's store.
 func validateOperationState(op Operation) error {
 	if !canonicalUUID(op.AsyncOperationID) {
 		return &database.ErrInvalid{Message: "execution operation has no valid async operation ID"}
+	}
+	if op.ParentOperationID != "" && (!canonicalUUID(op.ParentOperationID) || op.ParentOperationID == op.ID) {
+		return &database.ErrInvalid{Message: "execution operation has an invalid parent operation ID"}
 	}
 	// A queued operation may keep the lease its last holder released, so the
 	// next claim's generation keeps increasing. Only a running operation's

@@ -78,8 +78,12 @@ func NewStore(db database.Client, now func() time.Time) *Store {
 }
 
 // CreateRecord stores an already-authorized approval under a new ID. The caller
-// must resolve identity, immutable references, scope, and any parent policy first.
+// must resolve identity, immutable references and scope first. It creates root
+// records only; nested records go through CreateNestedRecord.
 func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
+	if approval.ParentRecordID != "" {
+		return nil, "", invalid("nested execution records require CreateNestedRecord")
+	}
 	if err := validateApproval(approval); err != nil {
 		return nil, "", err
 	}
@@ -103,11 +107,13 @@ func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expir
 }
 
 // EndRecord makes a record irreversibly closed, revoked, or expired. Expiry is
-// effective at expiresAt even if UCP only materializes it later. It then
-// cancels the record's open operations. If that cascade fails, the record is
-// still ended, so the returned record ETag comes with an error and the cascade
-// can be retried with CancelOpenOperations. Every later step reads the record
-// and is denied either way.
+// effective at expiresAt even if UCP only materializes it later. It then ends
+// every active nested descendant with its nearest ended ancestor's status and cancels the open
+// operations of the record and its descendants (CascadeEnd). If that cascade
+// fails, the record is still ended, so the returned record ETag comes with an
+// error and the cascade can be retried with CascadeEnd; Cleanup also completes
+// it. Every later step reads the record and its ancestors and is denied either
+// way.
 func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.RecordStatus) (string, error) {
 	r, current, err := s.GetRecord(ctx, id)
 	if err != nil {
@@ -126,22 +132,28 @@ func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.Rec
 	if status == model.RecordExpired && now.Before(r.ExpiresAt) {
 		return "", invalid("execution record has not expired")
 	}
+	newETag, err := s.writeEnd(ctx, r, etag, status, now)
+	if err != nil {
+		return "", err
+	}
+	if err := s.cascade(ctx, id, r.Status); err != nil {
+		return newETag, fmt.Errorf("execution record ended but its cascade failed: %w", err)
+	}
+	return newETag, nil
+}
+
+// writeEnd saves r as ended with status at now, or expired at its expiry when
+// now is past it, and returns the new ETag.
+func (s *Store) writeEnd(ctx context.Context, r *model.Record, etag string, status model.RecordStatus, now time.Time) (string, error) {
 	if !now.Before(r.ExpiresAt) {
 		status, now = model.RecordExpired, r.ExpiresAt
 	}
 	r.Status, r.EndedAt = status, &now
-	key, err := model.RecordKey(id)
+	key, err := model.RecordKey(r.ID)
 	if err != nil {
 		return "", err
 	}
-	newETag, err := s.save(ctx, key, r, database.WithETag(etag))
-	if err != nil {
-		return "", err
-	}
-	if err := s.CancelOpenOperations(ctx, id); err != nil {
-		return newETag, fmt.Errorf("execution record ended but cancelling its operations failed: %w", err)
-	}
-	return newETag, nil
+	return s.save(ctx, key, r, database.WithETag(etag))
 }
 
 // CreateOperation stores UCP-assigned work bound with model.BindInput from the
@@ -151,6 +163,65 @@ func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.Rec
 // can fail after persistence; a detected record end triggers conditional
 // cancellation, and a committed reference is returned for recovery.
 func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, string, error) {
+	return s.createOperation(ctx, recordID, etag, approval, "")
+}
+
+// createOperation also records parentOperationID, the lineage of provider child
+// work. ProviderAuthority verifies the parent's holder before calling it.
+func (s *Store) createOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, parentOperationID string) (*model.Operation, string, error) {
+	return s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, parentOperationID)
+}
+
+// errChildConflict means an operation stored at a child's derived ID is not
+// the requested child.
+var errChildConflict = errors.New("stored operation conflicts with the requested child")
+
+// createChildOperation creates the child at its deterministic ID, or returns
+// the existing child when an identical request already created it. An existing
+// operation is returned only if its record, parent and binding all match. The
+// record is checked against etag on both paths.
+func (s *Store) createChildOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, parentOperationID string) (*model.Operation, error) {
+	if parentOperationID == "" {
+		return nil, invalid("child operations require a parent operation ID")
+	}
+	id := childOperationID(parentOperationID, approval.InputHash)
+	op, _, err := s.insertOperation(ctx, recordID, etag, id, approval, parentOperationID)
+	if !errors.Is(err, &database.ErrConcurrency{}) {
+		return op, err
+	}
+	// The create-only save found an operation at the derived ID, or the record
+	// changed. Revalidate the record first so a changed ETag is not mistaken
+	// for an existing child.
+	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+		return nil, err
+	}
+	read, err := s.GetOperation(ctx, recordID, id)
+	if err != nil {
+		if errors.Is(err, &database.ErrNotFound{}) || errors.Is(err, &database.ErrInvalid{}) {
+			return nil, fmt.Errorf("%w: %w", errChildConflict, err)
+		}
+		return nil, err
+	}
+	existing := read.Operation
+	if existing.RecordID != recordID || existing.ParentOperationID != parentOperationID || existing.Approval != approval {
+		return nil, errChildConflict
+	}
+	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
+// childOperationNamespace scopes derived child operation IDs.
+var childOperationNamespace = uuid.MustParse("6f0d3c8e-2b4a-4f61-9a57-3e1c0b7d9a24")
+
+// childOperationID derives a child's ID from its parent and canonical input
+// hash, so concurrent identical requests contend for one key.
+func childOperationID(parentOperationID, inputHash string) string {
+	return uuid.NewSHA1(childOperationNamespace, []byte(parentOperationID+"\x00"+inputHash)).String()
+}
+
+func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, approval model.OperationApproval, parentOperationID string) (*model.Operation, string, error) {
 	if etag == "" {
 		return nil, "", invalid("execution mutation requires an ETag")
 	}
@@ -159,12 +230,17 @@ func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, appr
 	if err := approval.Validate(); err != nil {
 		return nil, "", invalid(err.Error())
 	}
+	if parentOperationID != "" {
+		if _, err := model.OperationKey(parentOperationID); err != nil {
+			return nil, "", err
+		}
+	}
 	record, current, err := s.GetRecord(ctx, recordID)
 	if err != nil {
 		return nil, "", err
 	}
-	if !record.Active(s.now()) {
-		return nil, "", ErrNotActive
+	if _, err := s.checkEffective(ctx, record); err != nil {
+		return nil, "", err
 	}
 	if err := matchETag(etag, current); err != nil {
 		return nil, "", err
@@ -173,8 +249,8 @@ func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, appr
 		!model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
 		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
-	op := &model.Operation{ID: uuid.NewString(), RecordID: recordID, AsyncOperationID: uuid.NewString(), Approval: approval,
-		CreatedAt: s.now().UTC(), Status: model.OperationQueued}
+	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID,
+		AsyncOperationID: uuid.NewString(), Approval: approval, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {
 		return nil, "", err
@@ -213,8 +289,8 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 	if err := matchETag(etag, read.ETag); err != nil {
 		return "", err
 	}
-	if !read.Record.Active(s.now()) {
-		return "", ErrNotActive
+	if _, err := s.checkEffective(ctx, read.Record); err != nil {
+		return "", err
 	}
 	op := read.Operation
 	final := status == model.OperationSucceeded || status == model.OperationFailed || status == model.OperationCancelled
@@ -238,8 +314,8 @@ func (s *Store) checkRecord(ctx context.Context, id, expected string) error {
 	if err != nil {
 		return err
 	}
-	if !r.Active(s.now()) {
-		return ErrNotActive
+	if _, err := s.checkEffective(ctx, r); err != nil {
+		return err
 	}
 	if expected != "" {
 		return matchETag(expected, etag)

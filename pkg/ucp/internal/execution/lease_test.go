@@ -322,14 +322,13 @@ func TestClaimRejectsInvalidRequests(t *testing.T) {
 		_, err := s.ClaimOperation(t.Context(), model.Envelope{RecordID: otherEnv.RecordID, OperationID: env.OperationID}, worker, routedWork(), DefaultLeaseDuration)
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 	})
-	t.Run("nested record", func(t *testing.T) {
-		parent, _, err := s.CreateRecord(t.Context(), approval(), time.Time{})
-		require.NoError(t, err)
-		a := approval()
-		a.ParentRecordID = parent.ID
-		nested, _ := queuedOperation(t, s, a)
-		_, err = s.ClaimOperation(t.Context(), nested, worker, routedWork(), DefaultLeaseDuration)
-		require.ErrorIs(t, err, ErrParentAuthority)
+	t.Run("nested record under an ended parent", func(t *testing.T) {
+		c := createChain(t, s)
+		nested := queueOn(t, s, c.child.ID)
+		endDirectly(t, s, c.root.ID, model.RecordRevoked)
+		_, err := s.ClaimOperation(t.Context(), nested, worker, routedWork(), DefaultLeaseDuration)
+		require.ErrorIs(t, err, ErrNotActive)
+		require.ErrorIs(t, err, model.ErrParentNotActive)
 	})
 }
 
@@ -914,15 +913,17 @@ func TestEndRecordCancelsTiedPageBoundary(t *testing.T) {
 	for _, env := range operations {
 		require.Equal(t, model.OperationCancelled, stored(t, s, env).Operation.Status)
 	}
-	require.Equal(t, 3, db.queries, "bounded inventory must traverse unrelated rows too")
+	require.Equal(t, 4, db.queries, "one record page and three bounded operation pages, including unrelated rows")
+	require.Zero(t, db.fullInventories)
 	require.NoError(t, s.CancelOpenOperations(t.Context(), r.ID))
 }
 
 // timestampPageDB models the stable timestamp/ID order of PostgreSQL pages.
 type timestampPageDB struct {
 	database.Client
-	timestamps map[string]int
-	queries    int
+	timestamps      map[string]int
+	queries         int
+	fullInventories int
 }
 
 func (d *timestampPageDB) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
@@ -939,6 +940,9 @@ func (d *timestampPageDB) Query(ctx context.Context, q database.Query, opts ...d
 		return nil, err
 	}
 	cfg := database.NewQueryConfig(opts...)
+	if cfg.MaxQueryItemCount == 0 {
+		d.fullInventories++
+	}
 	sort.Slice(all.Items, func(i, j int) bool {
 		a, b := d.timestamps[all.Items[i].ID], d.timestamps[all.Items[j].ID]
 		if a == b {
@@ -971,7 +975,7 @@ func TestEndRecordCancelsThroughPostgresQuery(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.OperationCancelled, stored(t, s, env).Operation.Status)
 	require.NoError(t, s.CancelOpenOperations(t.Context(), env.RecordID))
-	require.Equal(t, 2, db.queries, "initial cancellation and retry both used the real adapter")
+	require.Equal(t, 3, db.queries, "record cascade, operation cancellation and retry used the real adapter")
 }
 
 // postgresQueryDB uses the real PostgreSQL query adapter, with in-memory rows
@@ -1043,6 +1047,25 @@ func TestCancelOpenOperationsContinuesAfterMalformedRow(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "broken-row")
 	require.Equal(t, model.OperationCancelled, stored(t, s, env).Operation.Status)
+}
+
+func TestEndRecordCascadeContinuesAfterMalformedRows(t *testing.T) {
+	s, _ := fixture(t)
+	root, etag, err := s.CreateRecord(t.Context(), boundedApproval(), time.Time{})
+	require.NoError(t, err)
+	child, _, err := s.CreateNestedRecord(t.Context(), root.ID, etag, childApproval(root), time.Time{})
+	require.NoError(t, err)
+	rootOp := queueOn(t, s, root.ID)
+	childOp := queueOn(t, s, child.ID)
+	_, etag, err = s.GetRecord(t.Context(), root.ID)
+	require.NoError(t, err)
+	s.db = &malformedCancellationDB{Client: s.db}
+	_, err = s.EndRecord(t.Context(), root.ID, etag, model.RecordRevoked)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "broken-row")
+	require.Equal(t, model.RecordRevoked, recordStatus(t, s, child.ID))
+	require.Equal(t, model.OperationCancelled, stored(t, s, rootOp).Operation.Status)
+	require.Equal(t, model.OperationCancelled, stored(t, s, childOp).Operation.Status)
 }
 
 func TestCancelOpenOperationsForUnmaterializedExpiry(t *testing.T) {

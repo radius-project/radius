@@ -160,6 +160,21 @@ func TestReaderValidatesStoredLeaseAndAsyncOperationID(t *testing.T) {
 		"noncanonical attempt ID":    {base(OperationRunning, with(func(l *Lease) { l.AttemptID = "attempt-1" })), false},
 		"zero lease expiry":          {base(OperationRunning, with(func(l *Lease) { l.ExpiresAt = time.Time{} })), false},
 		"final with invalid lease":   {base(OperationFailed, with(func(l *Lease) { l.Generation = 0 })), false},
+		"child of another operation": {func() Operation {
+			op := base(OperationQueued, nil)
+			op.ParentOperationID = operation2
+			return op
+		}(), true},
+		"child of itself": {func() Operation {
+			op := base(OperationQueued, nil)
+			op.ParentOperationID = operation1
+			return op
+		}(), false},
+		"noncanonical parent operation ID": {func() Operation {
+			op := base(OperationQueued, nil)
+			op.ParentOperationID = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+			return op
+		}(), false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
