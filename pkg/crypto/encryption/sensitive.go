@@ -96,16 +96,41 @@ func NewSensitiveDataHandlerFromProvider(ctx context.Context, provider KeyProvid
 // Returns an error if any field encryption fails. In case of error, partial encryption may have occurred.
 // Fields that are not found are skipped - this allows optional sensitive fields to be absent.
 func (h *SensitiveDataHandler) EncryptSensitiveFields(data map[string]any, sensitiveFieldPaths []string, resourceID string) error {
+	return h.EncryptSensitiveFieldsWithContext(context.Background(), data, sensitiveFieldPaths, resourceID)
+}
+
+// EncryptSensitiveFieldsWithContext encrypts all sensitive fields using the caller's context.
+// For provider-backed handlers, it refreshes the current key for every batch that contains
+// values to encrypt so long-lived handlers do not continue using a stale key after rotation.
+func (h *SensitiveDataHandler) EncryptSensitiveFieldsWithContext(ctx context.Context, data map[string]any, sensitiveFieldPaths []string, resourceID string) error {
+	if len(sensitiveFieldPaths) == 0 {
+		return nil
+	}
+
+	var encryptor *Encryptor
+	getEncryptor := func() (*Encryptor, error) {
+		if encryptor != nil {
+			return encryptor, nil
+		}
+
+		var err error
+		encryptor, err = h.getEncryptorForEncryption(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load current encryption key: %w", err)
+		}
+		return encryptor, nil
+	}
+
 	for _, path := range sensitiveFieldPaths {
 		// Build associated data from resource ID and field path
 		ad := buildAssociatedData(resourceID, path)
-		if err := h.encryptFieldAtPath(data, path, ad); err != nil {
+		if err := h.encryptFieldAtPathWithResolver(data, path, ad, getEncryptor); err != nil {
 			// Skip fields that are not found - they may not exist in this resource instance
 			// (e.g., optional sensitive properties)
 			if errors.Is(err, ErrFieldNotFound) {
 				continue
 			}
-			return fmt.Errorf("%w: path %q: %v", ErrFieldEncryptionFailed, path, err)
+			return fmt.Errorf("%w: path %q: %w", ErrFieldEncryptionFailed, path, err)
 		}
 	}
 	return nil
@@ -191,10 +216,35 @@ func (h *SensitiveDataHandler) getEncryptorForDecryption(ctx context.Context, en
 	return NewEncryptorWithVersion(key, version)
 }
 
-// encryptFieldAtPath encrypts the value at the given field path in the data.
-func (h *SensitiveDataHandler) encryptFieldAtPath(data map[string]any, path string, associatedData []byte) error {
+// getEncryptorForEncryption returns the current encryptor.
+// The encryptor is resolved for each encryption batch when a provider is configured.
+func (h *SensitiveDataHandler) getEncryptorForEncryption(ctx context.Context) (*Encryptor, error) {
+	if h.keyProvider == nil {
+		return h.encryptor, nil
+	}
+
+	key, version, err := h.keyProvider.GetCurrentKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return NewEncryptorWithVersion(key, version)
+}
+
+func (h *SensitiveDataHandler) encryptFieldAtPathWithResolver(data map[string]any, path string, associatedData []byte, getEncryptor func() (*Encryptor, error)) error {
 	processor := func(value any) (any, error) {
-		return h.encryptValue(value, associatedData)
+		if value == nil {
+			return nil, nil
+		}
+		if text, ok := value.(string); ok && text == "" {
+			return text, nil
+		}
+
+		encryptor, err := getEncryptor()
+		if err != nil {
+			return nil, err
+		}
+		return h.encryptValueWithEncryptor(value, associatedData, encryptor)
 	}
 	return h.processFieldAtPath(data, path, processor)
 }
@@ -351,6 +401,10 @@ func (h *SensitiveDataHandler) processIndexSegment(current any, indexStr string,
 
 // encryptValue encrypts a single value, handling different types appropriately.
 func (h *SensitiveDataHandler) encryptValue(value any, associatedData []byte) (any, error) {
+	return h.encryptValueWithEncryptor(value, associatedData, h.encryptor)
+}
+
+func (h *SensitiveDataHandler) encryptValueWithEncryptor(value any, associatedData []byte, encryptor *Encryptor) (any, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -377,7 +431,7 @@ func (h *SensitiveDataHandler) encryptValue(value any, associatedData []byte) (a
 		}
 	}
 
-	encrypted, err := h.encryptor.Encrypt(dataToEncrypt, associatedData)
+	encrypted, err := encryptor.Encrypt(dataToEncrypt, associatedData)
 	if err != nil {
 		return nil, err
 	}
