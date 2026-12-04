@@ -274,8 +274,8 @@ func toEnvironmentComputeDataModel(h EnvironmentComputeClassification) (*rpv1.En
 			return nil, err
 		}
 
-		if valid, _ := kubernetes.IsValidObjectName(to.String(v.Namespace)); !valid {
-			return nil, &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "63 characters or less"}
+		if valid, msg := kubernetes.IsValidObjectName(to.String(v.Namespace)); !valid {
+			return nil, &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "a valid Kubernetes namespace name: " + msg}
 		}
 
 		var identity *rpv1.IdentitySettings
