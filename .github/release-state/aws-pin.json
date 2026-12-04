@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "version": "v0.63.0-rc.2",
+  "planBlob": "305e5763c2eb643ab9ca74515802a0169ce5709a",
+  "baseCommit": "07682077c4a19d5b8719dd205a81a17126e5ce0a",
+  "productCommit": "cd3e876c83a8807af2c7497473124a3f88117be1",
+  "expectedTree": "ee4adb2cd8ea1338c9ef60865a5c59952c319d5e",
+  "landedCommit": "aa8b745bb4f9ccb44ddbe4b4f3e0b064d7763b2f"
+}
