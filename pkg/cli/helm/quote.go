@@ -16,7 +16,11 @@ limitations under the License.
 
 package helm
 
-import "strings"
+import (
+	"strings"
+
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
+)
 
 // QuoteFlagValue quotes a flag value for a command that Radius suggests. It uses double quotes, which bash, zsh,
 // PowerShell, and cmd.exe all remove without changing the value, unless the value has a character that one of them
@@ -47,7 +51,7 @@ func helmCommand(kubeContext string, namespace string, arguments string) string 
 // command omits contextFlag and uses the current context of the kubeconfig, as Radius did.
 func clusterCommand(program string, contextFlag string, kubeContext string, namespace string, arguments string) string {
 	command := program
-	if kubeContext != "" {
+	if !clikubernetes.IsUnnamedKubeContext(kubeContext) {
 		command += " " + contextFlag + " " + QuoteFlagValue(kubeContext)
 	}
 	if namespace != "" {
