@@ -19,6 +19,9 @@ package execution
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"time"
@@ -122,23 +125,73 @@ type OperationApproval struct {
 	InputHash         string `json:"inputHash"`
 }
 
-// Lease reserves storage for worker-attempt identity and a fencing generation.
-// No claim, renewal, or resource-write fencing semantics are implemented here.
+// Attempt identifies and proves possession of one claim. Proof is returned only
+// to the winner and must not be persisted or logged.
+type Attempt struct {
+	ID         string `json:"attemptId"`
+	Generation uint64 `json:"generation"`
+	Proof      string `json:"proof,omitempty"`
+}
+
+// ProofDigest returns the digest of a canonical 256-bit base64url proof, or
+// empty for an invalid proof. The digest is safe to persist, but is not proof.
+func (a Attempt) ProofDigest() string {
+	if !validProofEncoding(a.Proof) {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(a.Proof))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func validProofEncoding(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+// Lease records the assigned component's current claim of a running operation.
+// Only UCP writes it, through a conditional write. Holder always equals the
+// operation's AssignedComponent; AttemptID is a canonical UUID; Generation
+// starts at 1 and increases on every reclaim. A lease never extends past the
+// owning record's expiry. ProofDigest cannot be used as the winner's proof.
 type Lease struct {
-	Holder     string    `json:"holder"`
-	Generation uint64    `json:"generation"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	Holder      string    `json:"holder"`
+	AttemptID   string    `json:"attemptId"`
+	Generation  uint64    `json:"generation"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	ProofDigest string    `json:"proofDigest"`
+}
+
+// Matches verifies the component, claim coordinates and winner-only proof.
+// It does not check operation state or expiry.
+func (l Lease) Matches(component string, attempt Attempt) bool {
+	digest := attempt.ProofDigest()
+	return l.Holder != "" && l.AttemptID != "" && l.Generation != 0 &&
+		l.Holder == component && l.AttemptID == attempt.ID && l.Generation == attempt.Generation &&
+		digest != "" && subtle.ConstantTimeCompare([]byte(l.ProofDigest), []byte(digest)) == 1
+}
+
+// HeldBy reports whether component holds this lease for attempt at now. The
+// lease is lost at ExpiresAt. HeldBy does not check the operation or record.
+func (l Lease) HeldBy(component string, attempt Attempt, now time.Time) bool {
+	return l.Matches(component, attempt) && now.Before(l.ExpiresAt)
 }
 
 // Operation identifies one unit of work. Final results survive duplicate reads.
+// AsyncOperationID is assigned once by UCP when the operation is created. The
+// RP uses it as its async (statusmanager) operation ID. It is never supplied by
+// a caller, is not part of the Envelope, and is not equal to ID.
 type Operation struct {
-	ID        string            `json:"operationId"`
-	RecordID  string            `json:"recordId"`
-	Approval  OperationApproval `json:"approval"`
-	CreatedAt time.Time         `json:"createdAt"`
-	Status    OperationStatus   `json:"status"`
-	Lease     *Lease            `json:"lease,omitempty"`
-	Result    json.RawMessage   `json:"result,omitempty"`
+	ID               string            `json:"operationId"`
+	RecordID         string            `json:"recordId"`
+	AsyncOperationID string            `json:"asyncOperationId"`
+	Approval         OperationApproval `json:"approval"`
+	CreatedAt        time.Time         `json:"createdAt"`
+	Status           OperationStatus   `json:"status"`
+	Lease            *Lease            `json:"lease,omitempty"`
+	Result           json.RawMessage   `json:"result,omitempty"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode
@@ -154,8 +207,9 @@ func (o Operation) Final() bool {
 }
 
 // OperationRead binds an operation to its owning record, read after the operation.
-// The reads are nontransactional. This cannot fence subsequent writes or prove
-// effective parent authority, and must not be used as an authorization decision.
+// The reads are nontransactional and do not prove effective parent authority, so
+// they must not be used alone as an authorization decision. A later revocation
+// applies at the next request or step that reads again.
 type OperationRead struct {
 	Record    *Record
 	Operation *Operation

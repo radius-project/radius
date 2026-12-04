@@ -103,7 +103,11 @@ func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expir
 }
 
 // EndRecord makes a record irreversibly closed, revoked, or expired. Expiry is
-// effective at expiresAt even if UCP only materializes it later.
+// effective at expiresAt even if UCP only materializes it later. It then
+// cancels the record's open operations. If that cascade fails, the record is
+// still ended, so the returned record ETag comes with an error and the cascade
+// can be retried with CancelOpenOperations. Every later step reads the record
+// and is denied either way.
 func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.RecordStatus) (string, error) {
 	r, current, err := s.GetRecord(ctx, id)
 	if err != nil {
@@ -130,13 +134,22 @@ func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.Rec
 	if err != nil {
 		return "", err
 	}
-	return s.save(ctx, key, r, database.WithETag(etag))
+	newETag, err := s.save(ctx, key, r, database.WithETag(etag))
+	if err != nil {
+		return "", err
+	}
+	if err := s.CancelOpenOperations(ctx, id); err != nil {
+		return newETag, fmt.Errorf("execution record ended but cancelling its operations failed: %w", err)
+	}
+	return newETag, nil
 }
 
 // CreateOperation stores UCP-assigned work bound with model.BindInput from the
-// routed request; send only op.Envelope() with the work. etag identifies the owning record,
+// routed request; send only op.Envelope() with the work. UCP assigns a new,
+// immutable AsyncOperationID that callers cannot supply. etag identifies the owning record,
 // while the returned ETag belongs to the new operation. Post-create validation
-// can fail after persistence; cleanup removes such non-authoritative leftovers.
+// can fail after persistence; a detected record end triggers conditional
+// cancellation, and a committed reference is returned for recovery.
 func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, string, error) {
 	if etag == "" {
 		return nil, "", invalid("execution mutation requires an ETag")
@@ -160,7 +173,8 @@ func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, appr
 		!model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
 		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
-	op := &model.Operation{ID: uuid.NewString(), RecordID: recordID, Approval: approval, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
+	op := &model.Operation{ID: uuid.NewString(), RecordID: recordID, AsyncOperationID: uuid.NewString(), Approval: approval,
+		CreatedAt: s.now().UTC(), Status: model.OperationQueued}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {
 		return nil, "", err
@@ -170,13 +184,27 @@ func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, appr
 		return nil, "", err
 	}
 	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+		if errors.Is(err, ErrNotActive) {
+			cancelErr := s.cancelOperation(ctx, recordID, op.ID)
+			err = errors.Join(err, cancelErr)
+			if cancelErr == nil {
+				recovered, readErr := s.GetOperation(ctx, recordID, op.ID)
+				if readErr != nil {
+					err = errors.Join(err, readErr)
+				} else {
+					newETag = recovered.ETag
+				}
+			}
+		}
 		return nil, "", &OperationCommittedError{OperationID: op.ID, ETag: newETag, Err: err}
 	}
 	return op, newETag, nil
 }
 
-// TransitionOperation conditionally stores lifecycle state, not a worker claim
-// or lease. Final results cannot be overwritten. Approval fields are unchanged.
+// TransitionOperation is UCP's own lifecycle write: it cancels a queued
+// operation or ends a running one without the holder's attempt. It never starts
+// work; only ClaimOperation moves an operation to running, with a lease. Final
+// results cannot be overwritten. Approval fields and the lease are unchanged.
 func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, etag string, status model.OperationStatus, result json.RawMessage) (string, error) {
 	read, err := s.GetOperation(ctx, recordID, operationID)
 	if err != nil {
@@ -190,28 +218,19 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 	}
 	op := read.Operation
 	final := status == model.OperationSucceeded || status == model.OperationFailed || status == model.OperationCancelled
-	if op.Final() || !(op.Status == model.OperationQueued && (status == model.OperationRunning || status == model.OperationCancelled) ||
+	if op.Final() || !(op.Status == model.OperationQueued && status == model.OperationCancelled ||
 		op.Status == model.OperationRunning && final) {
 		return "", invalid("invalid execution operation transition")
 	}
-	if result != nil && (!final || !utf8.Valid(result) || !json.Valid(result)) {
-		return "", invalid("only final operations accept valid JSON results")
+	if result != nil && (!utf8.Valid(result) || !json.Valid(result)) {
+		return "", invalid("operation results must be valid UTF-8 JSON")
 	}
 	op.Status, op.Result = status, result
 	key, err := model.OperationKey(operationID)
 	if err != nil {
 		return "", err
 	}
-	newETag, err := s.save(ctx, key, op, database.WithETag(etag))
-	if err != nil {
-		return "", err
-	}
-	if !final {
-		if err := s.checkRecord(ctx, recordID, ""); err != nil {
-			return "", fmt.Errorf("operation persisted but approval revalidation failed: %w", err)
-		}
-	}
-	return newETag, nil
+	return s.save(ctx, key, op, database.WithETag(etag))
 }
 
 func (s *Store) checkRecord(ctx context.Context, id, expected string) error {
