@@ -92,8 +92,32 @@ export default async function stage({ github, context, core, run = tool }) {
     "Trusted controller AWS evidence is missing; resume the controller before the build"
   );
   await observeExtension(aws.artifact);
+  return stageApprovedPair({
+    github,
+    context,
+    core,
+    plan,
+    source,
+    expected,
+    aws,
+    operation,
+    directory
+  });
+}
+
+export async function stageApprovedPair({
+  github,
+  context,
+  core,
+  plan,
+  source,
+  expected,
+  aws,
+  operation,
+  directory
+}) {
   const lock = await readBicepExtensionLock(github, plan.version, { core });
-  if (lock) {
+  if (lock !== undefined) {
     await verifyPair(plan, source.commit, lock);
     assert.deepEqual(
       lock.artifacts[0],
