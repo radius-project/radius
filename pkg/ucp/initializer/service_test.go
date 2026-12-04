@@ -180,6 +180,14 @@ func Test_Run(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("authenticated engine requires a configured endpoint", func(t *testing.T) {
+		t.Parallel()
+		svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+		svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+		err := svc.Run(t.Context())
+		require.ErrorContains(t, err, "routing.authenticateDeploymentEngine requires a Microsoft.Resources endpoint on /planes/radius/local")
+	})
+
 	t.Run("missing manifest directory returns error", func(t *testing.T) {
 		t.Parallel()
 		svc := newTestService("/nonexistent/path")

@@ -33,6 +33,7 @@ import (
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"amplify":                  "amplify",
 	"appsync":                  "appsync",
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
@@ -44,23 +45,36 @@ var iamPrefixes = map[string]string{
 	"elasticloadbalancingv2":   "elasticloadbalancing",
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
+	"glue":                     "glue",
+	"grafana":                  "grafana",
 	"iam":                      "iam",
 	"iot":                      "iot",
 	"kinesisanalyticsv2":       "kinesisanalytics",
+	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
+	"lambdamicrovms":           "lambda",
 	"medialive":                "medialive",
+	"neptune":                  "rds",
+	"opensearch":               "es",
+	"quicksight":               "quicksight",
+	"rds":                      "rds",
+	"redshift":                 "redshift",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
 	"sagemaker":                "sagemaker",
 	"servicecatalog":           "servicecatalog",
+	"ses":                      "ses",
+	"sesv2":                    "ses",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
 }
 
 // operationsOf maps a handler method to the schema handler operations whose permissions must cover the AWS calls it
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
-// update, or a delete.
+// update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
+// (native.UpdatePreparer).
 var operationsOf = map[string][]string{
 	"Create":     {"create"},
 	"Find":       {"create", "delete"},
@@ -69,6 +83,8 @@ var operationsOf = map[string][]string{
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
+	"UpdateState":       {"update"},
+	"UpdateProgress":    {"update"},
 	"Delete":            {"delete"},
 	"DeleteScoped":      {"delete"},
 	"DeleteToken":       {"delete"},
@@ -101,10 +117,15 @@ func Test_SchemaPermissionsCoverAWSCalls(t *testing.T) {
 			} `json:"handlers"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(registry.Lookup(h.TypeName()).Schema), &schema), h.TypeName())
+		// UCP calls nothing of the handler on a delete whose metadata calls nothing in AWS.
+		onDelete := registry.Lookup(h.TypeName()).Metadata.OnDelete
 		for method, ops := range operationsOf {
 			for _, call := range src.Calls(typ.Name(), method) {
 				action := src.iam[call] + ":" + call
 				for _, op := range ops {
+					if op == "delete" && (onDelete == "nothing" || onDelete == "leave") {
+						continue
+					}
 					gap := h.TypeName() + " " + op + ": " + action
 					if !slices.Contains(schema.Handlers[op].Permissions, action) && !slices.Contains(missing, gap) {
 						missing = append(missing, gap)
@@ -170,8 +191,19 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
 			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
+			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
-		"delete": {"rds:CreateDBClusterSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+		"delete": {"rds:CreateDBClusterSnapshot", "rds:CreateDBSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+	}
+	// AWS checks the permission to change the asset's permissions when Quick Sight adds an asset to a folder or
+	// removes it.
+	quicksightAssets := []string{
+		"quicksight:UpdateAnalysisPermissions", "quicksight:UpdateDashboardPermissions", "quicksight:UpdateDataSetPermissions",
+		"quicksight:UpdateDataSourcePermissions", "quicksight:UpdateTopicPermissions",
+	}
+	for _, op := range []string{"create", "delete"} {
+		implied[op] = append(implied[op], quicksightAssets...)
 	}
 	// PutTableReplication also needs these on the source and destination tables, as its API reference says.
 	tableReplication := []string{
@@ -183,6 +215,21 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	// AWS checks the caller for this on a Chime streaming Put with a MediaInsightsConfiguration.
 	implied["create"] = append(implied["create"], "chime:GetMediaInsightsPipelineConfiguration")
 	implied["update"] = append(implied["update"], "chime:GetMediaInsightsPipelineConfiguration")
+	// AWS authorizes Glue's CreatePartitionIndex and DeletePartitionIndex with glue:UpdateTable on the table, and
+	// GetPartitionIndexes, which every operation calls, with glue:GetTable.
+	implied["create"] = append(implied["create"], "glue:UpdateTable", "glue:GetTable")
+	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
+	implied["read"] = append(implied["read"], "glue:GetTable")
+	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
+	// endpoint it manages in the caller's VPC.
+	opensearchEC2 := []string{
+		"ec2:CreateVpcEndpoint", "ec2:DescribeVpcEndpoints", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints", "ec2:CreateTags",
+		"ec2:DescribeTags", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcs",
+	}
+	for _, op := range []string{"create", "update", "delete"} {
+		implied[op] = append(implied[op], opensearchEC2...)
+	}
 	registry, err := NewRegistry(aws.Config{})
 	require.NoError(t, err)
 	unused := []string{}

@@ -126,6 +126,16 @@ plan_aws_change() {
 pin_aws_radius() {
     git -C "${SIBLING_ROOT}/bicep-types-aws-seed" update-index --add \
         --cacheinfo "160000,$1,radius"
+    local seed="${SIBLING_ROOT}/bicep-types-aws-seed"
+
+    if [[ ! -f "${seed}/.gitmodules" ]]; then
+        cat > "${seed}/.gitmodules" <<'EOF'
+[submodule "radius"]
+    path = radius
+    url = https://github.com/radius-project/radius.git
+EOF
+        git -C "${seed}" add .gitmodules
+    fi
     plan_aws_change
 }
 
@@ -310,13 +320,47 @@ test_accepts_curated_note_sections() {
     ((++PASS))
 }
 
+# Execute the preparation step with a local contrib main and a fixed PR head.
+final_recipe_step() (
+    cd "${SCRIPT_DIR}/../.."
+    export EXISTING="$1" EXISTING_HEAD="${BASE_SHA}" VERSION=v0.61.0
+    export GITHUB_REPOSITORY=radius-project/radius RUNNER_TEMP="${TEST_ROOT}"
+    export GITHUB_OUTPUT="${TEST_ROOT}/recipe-output" PLAN_FROM_API="${2:-}"
+    export SIBLING_REPOSITORY_ROOT="${SIBLING_ROOT}"
+    # shellcheck disable=SC2329 # Invoked by the workflow step in a child shell.
+    gh() {
+        if [[ "$*" == 'api repos/radius-project/resource-types-contrib/git/ref/heads/main --jq .object.sha' ]]; then
+            git --git-dir="${SIBLING_REPOSITORY_ROOT}/resource-types-contrib.git" rev-parse main
+            return
+        fi
+        [[ "${!#}" == "repos/${GITHUB_REPOSITORY}/contents/.github/release-plans/${VERSION}.yaml?ref=${EXISTING_HEAD}" ]] || return 1
+        cat "${PLAN_FROM_API}"
+    }
+    export -f gh
+    : > "${GITHUB_OUTPUT}"
+    bash -euo pipefail -c "$(yq -r '.jobs.prepare.steps[] |
+        select(.id == "recipe-source") | .run' .github/workflows/prepare-release.yaml)" || exit 1
+    sed -n 's/^commit=//p' "${GITHUB_OUTPUT}"
+)
+
 test_real_preparation_contract() {
+    local release_type="${1:-rc}" version="v0.61.0-rc.1" recipe_commit="" mutation
     local output="${TEST_ROOT}/prepared"
     local siblings="${TEST_ROOT}/planned-siblings.json"
-    local notes="docs/release-notes/v0.61.0-rc.1.md"
-    local plan=".github/release-plans/v0.61.0-rc.1.yaml"
     local log="${TEST_ROOT}/validation.log"
 
+    if [[ "${release_type}" == final ]]; then
+        version="v0.61.0"
+        yq -i '.supported[0] = {"channel":"0.61","version":"v0.61.0-rc.1"}' \
+            "${REPO}/versions.yaml"
+        printf '["CHANGELOG.md",".github/release-plans/%s.yaml","docs/release-notes/%s.md","versions.yaml"]\n' \
+            "${version}" "${version}" > "${REPO}/files.json"
+        create_sibling_repository resource-types-contrib
+        recipe_commit="$(final_recipe_step false)"
+        advance_sibling_main resource-types-contrib
+    fi
+    local notes="docs/release-notes/${version}.md"
+    local plan=".github/release-plans/${version}.yaml"
     mkdir -p "${REPO}/docs/release-notes" "${REPO}/.github/release-parity"
     cp "${SCRIPT_DIR}/../../cliff.toml" "${REPO}/cliff.toml"
     cp "${SCRIPT_DIR}/../../docs/release-notes/"template*.md \
@@ -330,24 +374,28 @@ test_real_preparation_contract() {
 
 [Unreleased]: https://github.com/radius-project/radius/compare/v0.60.0...HEAD
 EOF
-    git -C "${REPO}" add CHANGELOG.md cliff.toml docs .github
+    git -C "${REPO}" add CHANGELOG.md cliff.toml docs .github versions.yaml
     git -C "${REPO}" commit -q -m "Legacy release change (#201)"
     BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+    if [[ "${release_type}" == final ]]; then
+        git -C "${REPO}" tag v0.61.0-rc.1
+        git -C "${REPO}" update-ref refs/remotes/origin/release/0.61 HEAD
+    fi
     yq -o=json '.siblingRepositories' "${EXPECTED_PLAN}" > "${siblings}"
     FAKE_PREPARE="${SCRIPT_DIR}/prepare-release.sh"
-    (
-        cd "${REPO}" || exit 1
-        GITHUB_TOKEN="" bash "${FAKE_PREPARE}" \
-            --release-type rc --channel 0.61 \
+    if ! GITHUB_TOKEN="" RECIPE_SOURCE_COMMIT="${recipe_commit}" \
+        DOCS_SOURCE_COMMIT=dddddddddddddddddddddddddddddddddddddddd \
+        SAMPLES_SOURCE_COMMIT=5555555555555555555555555555555555555555 \
+        run_with_fixture bash "${FAKE_PREPARE}" \
+            --release-type "${release_type}" --channel 0.61 \
             --release-date 2026-08-24 \
             --backports-file "${EXPECTED_BACKPORTS}" \
             --sibling-repositories-file "${siblings}" \
-            --output-dir "${output}"
-    ) > "${log}" 2>&1 || {
+            --output-dir "${output}" > "${log}" 2>&1; then
         cat "${log}"
         fail_test "real release preparation failed"
         return
-    }
+    fi
     cp "${output}/release-plan.yaml" "${EXPECTED_PLAN}"
     wrap_body
     cp "${REPO}/versions.yaml" "${REPO}/CHANGELOG.md" "${HEAD_DIR}/"
@@ -358,6 +406,44 @@ EOF
     if ! GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
         cat "${log}"
         fail_test "real prepared output must pass trusted regeneration"
+        return
+    fi
+    if [[ "${release_type}" == final ]]; then
+        if [[ "$(final_recipe_step true "${EXPECTED_PLAN}")" != "${recipe_commit}" ]]; then
+            fail_test "an open final must reuse its recipe source after contrib main advances"
+            return
+        fi
+        # A conflicting first value is lost if the committed YAML is parsed as a JSON object.
+        sed -i '1i recipeSourceCommit: main' "${HEAD_DIR}/${plan}"
+        if GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
+            fail_test "an ambiguous committed recipe pin passed validation"
+            return
+        fi
+        cp "${HEAD_DIR}/${plan}" "${EXPECTED_PLAN}"
+        wrap_body
+        if GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
+            fail_test "matching duplicate recipe pins in the body and file passed validation"
+            return
+        fi
+        for mutation in 'del(.recipeSourceCommit)' \
+            '.recipeSourceCommit = "main"' \
+            '.recipeSourceCommit = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' \
+            'del(.docsSourceCommit)' \
+            '.samplesSourceCommit = "edge"'; do
+            yq "${mutation}" "${output}/release-plan.yaml" > "${EXPECTED_PLAN}"
+            wrap_body
+            cp "${EXPECTED_PLAN}" "${HEAD_DIR}/${plan}"
+            if GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
+                fail_test "final regeneration accepted ${mutation}"
+                return
+            fi
+            if ! grep -Eq 'recipeSourceCommit|not reachable from resource-types-contrib|docsSourceCommit and samplesSourceCommit' "${log}"; then
+                cat "${log}"
+                fail_test "final regeneration must reject ${mutation}"
+                return
+            fi
+        done
+        ((++PASS))
         return
     fi
     if ! GITHUB_TOKEN="" run_snapshot_tests \
@@ -372,6 +458,15 @@ EOF
     if ! GITHUB_TOKEN="" run_validator > "${log}" 2>&1; then
         cat "${log}"
         fail_test "real output must still allow Highlights and Upgrading curation"
+        return
+    fi
+    printf 'later product change\n' >"${REPO}/product.txt"
+    git -C "${REPO}" add product.txt
+    git -C "${REPO}" commit -q -m "feat: after the release cutoff"
+    BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+    if ! GITHUB_TOKEN="" run_validator >"${log}" 2>&1; then
+        cat "${log}"
+        fail_test "main advancement must not invalidate a frozen first RC"
         return
     fi
     sed -i 's/Keep a Changelog 1.1.0/Unsupported convention/' \
@@ -562,7 +657,7 @@ expect_radius_pin_failure() {
 
     output="$(run_validator 2>&1)" || status=$?
     if [[ "${status}" == 0 || "${output}" != *"${expected}"* ||
-        "${output}" != *"#pin-radius-in-bicep-types-aws"* ]]; then
+        "${output}" != *"#verify-the-approved-aws-source"* ]]; then
         fail_test "expected failure containing '${expected}': ${output}"
         return
     fi
@@ -574,6 +669,47 @@ test_rejects_mismatched_radius_pin() {
 
     pin_aws_radius "${pinned}"
     expect_radius_pin_failure "pins Radius ${pinned}, but this release ships Radius ${BASE_SHA}"
+}
+
+test_verifies_proposed_radius_pin() {
+    local seed="${SIBLING_ROOT}/bicep-types-aws-seed" tree before output
+    mkdir -p "${REPO}/.github/scripts" "${REPO}/.github/workflows"
+    cp "${SCRIPT_DIR}/aws-pin-receipt.mjs" "${REPO}/.github/scripts/"
+    cp "${SCRIPT_DIR}/stage-release-bicep.mjs" "${REPO}/.github/scripts/"
+    cp "${SCRIPT_DIR}/verify-release-manifest.mjs" "${REPO}/.github/scripts/"
+    cp "${SCRIPT_DIR}/verify-release-publication.sh" "${REPO}/.github/scripts/"
+    cp "${SCRIPT_DIR}/../workflows/build-release.yaml" \
+        "${REPO}/.github/workflows/"
+    git -C "${REPO}" add .github
+    git -C "${REPO}" commit -qm "Install tag-owned AWS receipt readers"
+    BASE_SHA="$(git -C "${REPO}" rev-parse HEAD)"
+    pin_aws_radius bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    before="$(git --git-dir="${SIBLING_ROOT}/bicep-types-aws.git" show-ref)"
+    tree="$(GIT_INDEX_FILE="${TEST_ROOT}/expected-pin-index" git -C "${seed}" \
+        read-tree HEAD && GIT_INDEX_FILE="${TEST_ROOT}/expected-pin-index" \
+        git -C "${seed}" update-index --cacheinfo "160000,${BASE_SHA},radius" &&
+        GIT_INDEX_FILE="${TEST_ROOT}/expected-pin-index" git -C "${seed}" write-tree)"
+    PRODUCT="${BASE_SHA}" TREE="${tree}" yq -i \
+        '.siblingRepositories[2].radiusPin = {"productCommit":strenv(PRODUCT),"expectedTree":strenv(TREE)}' \
+        "${EXPECTED_PLAN}"
+    wrap_body
+    cp "${EXPECTED_PLAN}" "${HEAD_DIR}/.github/release-plans/v0.61.0-rc.1.yaml"
+    if ! output="$(run_validator 2>&1)"; then
+        fail_test "valid pre-approval AWS intent failed: ${output}"
+        return
+    fi
+    if [[ "$(git --git-dir="${SIBLING_ROOT}/bicep-types-aws.git" show-ref)" != "${before}" ]]; then
+        fail_test "validating the intent changed an AWS ref"
+        return
+    fi
+    yq -i '.siblingRepositories[2].radiusPin.expectedTree = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"' "${EXPECTED_PLAN}"
+    wrap_body
+    cp "${EXPECTED_PLAN}" "${HEAD_DIR}/.github/release-plans/v0.61.0-rc.1.yaml"
+    if output="$(run_validator 2>&1)" || [[ "${output}" != *"approved AWS pin intent"* ]]; then
+        fail_test "validator accepted a tampered AWS tree: ${output}"
+        return
+    fi
+    ((++PASS))
 }
 
 test_rejects_radius_path_without_submodule() {
@@ -610,6 +746,8 @@ main() {
     setup_repo
     test_real_preparation_contract
     setup_repo
+    test_real_preparation_contract final
+    setup_repo
     test_rejects_product_commit_drift
     setup_repo
     test_rejects_unexpected_file
@@ -643,6 +781,8 @@ main() {
     test_notes_missing_radius_pin
     setup_repo
     test_rejects_mismatched_radius_pin
+    setup_repo
+    test_verifies_proposed_radius_pin
     setup_repo
     test_rejects_radius_path_without_submodule
     setup_repo

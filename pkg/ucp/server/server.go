@@ -19,6 +19,8 @@ package server
 import (
 	"context"
 
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/hosting"
 	"github.com/radius-project/radius/pkg/components/metrics/metricsservice"
 	"github.com/radius-project/radius/pkg/components/profiler/profilerservice"
@@ -28,18 +30,38 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/api"
 	ucp_aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
 	"github.com/radius-project/radius/pkg/ucp/initializer"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
 
-// NewServer initializes a host for UCP based on the provided options. It creates the AWS clients first, so the
-// frontend and the backend share them.
+// NewServer initializes TLS evidence and shared AWS clients before creating the UCP host.
 func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error) {
+	metrics := options.Config.Metrics
+	proof, err := mtls.ProcessStartupProof(options.Config.Authorization,
+		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
+			metrics.Prometheus.Port <= 65535 && metrics.Prometheus.Path != mtls.StartupProofPath)
+	if err != nil {
+		return nil, err
+	}
+	frontend := api.NewService(options)
+	aggregationProof, err := frontend.PrepareAggregationProof(
+		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
+			metrics.Prometheus.Port <= 65535 && metrics.Prometheus.Path != mtls.AggregationProofPath)
+	if err != nil {
+		return nil, err
+	}
 	if err := ucp_aws_frontend.InitializeClients(ctx, options); err != nil {
 		return nil, err
 	}
 
 	services := []hosting.Service{
-		api.NewService(options),
+		frontend,
 		backend.NewService(options),
+	}
+
+	switch options.Config.Authorization.EffectiveMode() {
+	case authz.ModeDryRun, authz.ModeEnforce:
+		services = append(services, execution.NewCleanupService(options.DatabaseProvider))
 	}
 
 	if options.UserAuthorization != nil {
@@ -47,7 +69,7 @@ func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error)
 	}
 
 	if options.Config.Metrics.Enabled {
-		services = append(services, &metricsservice.Service{Options: &options.Config.Metrics})
+		services = append(services, &metricsservice.Service{Options: &options.Config.Metrics, StartupProof: proof, AggregationProof: aggregationProof})
 	}
 
 	if options.Config.Profiler.Enabled {
@@ -59,6 +81,10 @@ func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error)
 	}
 
 	services = append(services, initializer.NewService(options))
+
+	if !options.Config.SHA256Migration.Disabled {
+		services = append(services, newHashMigrationService(options.DatabaseProvider, hashmigration.NewKubernetesReporter(), hashmigration.ClusterClient()))
+	}
 
 	return &hosting.Host{
 		Services: services,

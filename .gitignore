@@ -25,6 +25,7 @@ vendor/
 app.bicep
 .rad/
 bicepconfig.json
+!deploy/argocd-plugin/prefetch/bicepconfig.json
 
 # Build Output
 bin/

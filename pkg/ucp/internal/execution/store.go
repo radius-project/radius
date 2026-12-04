@@ -1,0 +1,283 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package execution owns UCP's approval mutation API. Its internal import boundary
+// excludes non-UCP components; backend write isolation is a separate requirement.
+package execution
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	model "github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/components/database"
+)
+
+// DefaultLifetime and Retention implement the design's initial fixed durations.
+const (
+	DefaultLifetime = 24 * time.Hour
+	Retention       = 7 * 24 * time.Hour
+)
+
+// Generic JSON adapters preserve every integer only through 2^53.
+const maxQueueWaitLimit time.Duration = 1 << 53
+
+// ErrNotActive means the owning approval cannot permit new work.
+var ErrNotActive = errors.New("execution record is not active")
+
+// OperationCommittedError identifies a persisted operation whose approval
+// revalidation failed. The reference is for recovery, not permission to execute.
+type OperationCommittedError struct {
+	OperationID string
+	ETag        string
+	Err         error
+}
+
+func (e *OperationCommittedError) Error() string {
+	return fmt.Sprintf("operation %s persisted but approval revalidation failed: %v", e.OperationID, e.Err)
+}
+
+func (e *OperationCommittedError) Unwrap() error { return e.Err }
+
+// CommittedOperation returns the ID and version to revalidate through the reader.
+func (e *OperationCommittedError) CommittedOperation() (string, string) {
+	return e.OperationID, e.ETag
+}
+
+// Store exposes conditional UCP mutations, never a general approval replacement.
+// It has no production fallback and starts no scheduler or enforcement consumer.
+type Store struct {
+	model.Reader
+	db  database.Client
+	now func() time.Time
+}
+
+// NewStore uses the host's configured backend and clock.
+func NewStore(db database.Client, now func() time.Time) *Store {
+	return &Store{Reader: model.NewReader(db), db: db, now: now}
+}
+
+// CreateRecord stores an already-authorized approval under a new ID. The caller
+// must resolve identity, immutable references, scope, and any parent policy first.
+func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
+	if err := validateApproval(approval); err != nil {
+		return nil, "", err
+	}
+	now := s.now().UTC()
+	if expiresAt.IsZero() {
+		expiresAt = now.Add(DefaultLifetime)
+	}
+	if !expiresAt.After(now) {
+		return nil, "", invalid("execution expiry must be in the future")
+	}
+	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt.UTC(), Status: model.RecordActive}
+	key, err := model.RecordKey(r.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	etag, err := s.save(ctx, key, r, database.WithCreateOnly())
+	if err != nil {
+		return nil, "", err
+	}
+	return r, etag, nil
+}
+
+// EndRecord makes a record irreversibly closed, revoked, or expired. Expiry is
+// effective at expiresAt even if UCP only materializes it later.
+func (s *Store) EndRecord(ctx context.Context, id, etag string, status model.RecordStatus) (string, error) {
+	r, current, err := s.GetRecord(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if err := matchETag(etag, current); err != nil {
+		return "", err
+	}
+	if r.Status != model.RecordActive {
+		return "", ErrNotActive
+	}
+	if status != model.RecordClosed && status != model.RecordRevoked && status != model.RecordExpired {
+		return "", invalid("invalid execution record transition")
+	}
+	now := s.now().UTC()
+	if status == model.RecordExpired && now.Before(r.ExpiresAt) {
+		return "", invalid("execution record has not expired")
+	}
+	if !now.Before(r.ExpiresAt) {
+		status, now = model.RecordExpired, r.ExpiresAt
+	}
+	r.Status, r.EndedAt = status, &now
+	key, err := model.RecordKey(id)
+	if err != nil {
+		return "", err
+	}
+	return s.save(ctx, key, r, database.WithETag(etag))
+}
+
+// CreateOperation stores UCP-assigned work. etag identifies the owning record,
+// while the returned ETag belongs to the new operation. Post-create validation
+// can fail after persistence; cleanup removes such non-authoritative leftovers.
+func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, string, error) {
+	if etag == "" {
+		return nil, "", invalid("execution mutation requires an ETag")
+	}
+	if !nonempty(approval.ResourceID, approval.Action, approval.AssignedComponent, approval.InputHash) {
+		return nil, "", invalid("operation approval fields are required")
+	}
+	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+		return nil, "", err
+	}
+	op := &model.Operation{ID: uuid.NewString(), RecordID: recordID, Approval: approval, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
+	key, err := model.OperationKey(op.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	newETag, err := s.save(ctx, key, op, database.WithCreateOnly())
+	if err != nil {
+		return nil, "", err
+	}
+	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+		return nil, "", &OperationCommittedError{OperationID: op.ID, ETag: newETag, Err: err}
+	}
+	return op, newETag, nil
+}
+
+// TransitionOperation conditionally stores lifecycle state, not a worker claim
+// or lease. Final results cannot be overwritten. Approval fields are unchanged.
+func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, etag string, status model.OperationStatus, result json.RawMessage) (string, error) {
+	read, err := s.GetOperation(ctx, recordID, operationID)
+	if err != nil {
+		return "", err
+	}
+	if err := matchETag(etag, read.ETag); err != nil {
+		return "", err
+	}
+	if !read.Record.Active(s.now()) {
+		return "", ErrNotActive
+	}
+	op := read.Operation
+	final := status == model.OperationSucceeded || status == model.OperationFailed || status == model.OperationCancelled
+	if op.Final() || !(op.Status == model.OperationQueued && (status == model.OperationRunning || status == model.OperationCancelled) ||
+		op.Status == model.OperationRunning && final) {
+		return "", invalid("invalid execution operation transition")
+	}
+	if result != nil && (!final || !utf8.Valid(result) || !json.Valid(result)) {
+		return "", invalid("only final operations accept valid JSON results")
+	}
+	op.Status, op.Result = status, result
+	key, err := model.OperationKey(operationID)
+	if err != nil {
+		return "", err
+	}
+	newETag, err := s.save(ctx, key, op, database.WithETag(etag))
+	if err != nil {
+		return "", err
+	}
+	if !final {
+		if err := s.checkRecord(ctx, recordID, ""); err != nil {
+			return "", fmt.Errorf("operation persisted but approval revalidation failed: %w", err)
+		}
+	}
+	return newETag, nil
+}
+
+func (s *Store) checkRecord(ctx context.Context, id, expected string) error {
+	r, etag, err := s.GetRecord(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !r.Active(s.now()) {
+		return ErrNotActive
+	}
+	if expected != "" {
+		return matchETag(expected, etag)
+	}
+	return nil
+}
+
+func (s *Store) save(ctx context.Context, key string, data any, option database.SaveOptions) (string, error) {
+	if r, ok := data.(*model.Record); ok {
+		if err := validateQueueWaitLimit(r.Approval.QueueWaitLimit); err != nil {
+			return "", err
+		}
+	}
+	if op, ok := data.(*model.Operation); ok {
+		data = &model.StoredOperation{Operation: *op, Result: string(op.Result)}
+	}
+	obj := &database.Object{Metadata: database.Metadata{ID: key}, Data: data}
+	if err := s.db.Save(ctx, obj, option); err != nil {
+		return "", fmt.Errorf("save execution state: %w", err)
+	}
+	return obj.ETag, nil
+}
+
+func matchETag(expected, actual string) error {
+	if expected == "" {
+		return invalid("execution mutation requires an ETag")
+	}
+	if expected != actual {
+		return &database.ErrConcurrency{}
+	}
+	return nil
+}
+
+func invalid(message string) error { return &database.ErrInvalid{Message: message} }
+
+func nonempty(values ...string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func validateApproval(a model.Approval) error {
+	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
+		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
+		return invalid("execution approval fields are required")
+	}
+	if a.ParentRecordID != "" {
+		if _, err := model.RecordKey(a.ParentRecordID); err != nil {
+			return err
+		}
+	}
+	if err := validateQueueWaitLimit(a.QueueWaitLimit); err != nil {
+		return err
+	}
+	if a.Recipe != nil && !nonempty(a.Recipe.Reference) {
+		return invalid("recipe reference must be supplied")
+	}
+	return nil
+}
+
+func validateQueueWaitLimit(limit *time.Duration) error {
+	if limit == nil {
+		return nil
+	}
+	if *limit <= 0 {
+		return invalid("queue wait limit must be positive when supplied")
+	}
+	if *limit > maxQueueWaitLimit {
+		return invalid(fmt.Sprintf("queue wait limit must not exceed %d nanoseconds", maxQueueWaitLimit))
+	}
+	return nil
+}

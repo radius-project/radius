@@ -65,7 +65,7 @@ jobs:
 
       - name: Build and save Bicep image for validation
         run: |
-          make docker-build-bicep
+          make docker-build-bicep docker-build-argocd-plugin
           docker save --output dist/images/bicep.tar "${DOCKER_REGISTRY}/bicep:${DOCKER_TAG_VERSION}"
         env:
           DOCKER_TAG_VERSION: ${{ steps.release-metadata.outputs.REL_VERSION }}
@@ -159,6 +159,6 @@ jobs:
 
       - name: Push container images (edge)
         if: steps.current-main.outputs.current == 'true'
-        run: make goreleaser-push-edge docker-publish-bicep
+        run: make goreleaser-push-edge docker-publish-bicep docker-publish-argocd-plugin
         env:
           DOCKER_TAG_VERSION: edge

@@ -19,6 +19,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 
 	"github.com/radius-project/radius/pkg/authz"
@@ -54,13 +55,22 @@ type UCPDirectConnectionOptions struct {
 	Endpoint string `yaml:"endpoint"`
 }
 
+// WithRPIdentityHandler only uses a direct business connection for UCP identity
+// evidence. Kubernetes connections authenticate to the API server, not to UCP.
+func (o UCPOptions) WithRPIdentityHandler(next http.Handler, authorization authz.Options, component string, conn sdk.Connection) (http.Handler, error) {
+	if o.Kind == UCPConnectionKindDirect && conn != nil {
+		return mtls.WithInternalIdentityClient(next, authorization, component, conn.Client(), conn.Endpoint())
+	}
+	return mtls.WithInternalIdentityClient(next, authorization, component, nil, "")
+}
+
 // NewConnectionFromUCPConfig creates a Connection for UCP endpoint. It checks if the connection kind is direct and if so,
 // checks if the endpoint is provided and returns a direct connection, otherwise it returns a Kubernetes connection from
 // the provided config. It returns an error if the endpoint is not provided when the connection kind is direct.
 //
-// When the authorization mode is not off, a direct connection must use https, verifies UCP's SPIFFE server
-// certificate, and sends this component's projected ServiceAccount token for the "ucp" audience to UCP's internal
-// endpoint. A Kubernetes connection is unchanged.
+// When authorization is not off, a direct connection sends a projected token for the "ucp" audience.
+// The radius provider requires HTTPS and verifies UCP's SPIFFE server certificate. The external
+// provider requires HTTP and relies on operator-managed transport security. Kubernetes connections are unchanged.
 func NewConnectionFromUCPConfig(option *UCPOptions, k8sConfig *rest.Config, authorization authz.Options) (sdk.Connection, error) {
 	if option.Kind == UCPConnectionKindDirect {
 		if option.Direct == nil || option.Direct.Endpoint == "" {
@@ -74,10 +84,20 @@ func NewConnectionFromUCPConfig(option *UCPOptions, k8sConfig *rest.Config, auth
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse endpoint %q: %w", option.Direct.Endpoint, err)
 		}
-		if endpoint.Scheme != "https" {
+		if err := authorization.ValidateTLSProvider(); err != nil {
+			return nil, err
+		}
+		scheme := "https"
+		if authorization.EffectiveTLSProvider() == authz.TLSProviderExternal {
+			scheme = "http"
+		}
+		if endpoint.Scheme != scheme {
+			if scheme == "http" {
+				return nil, errors.New("the property .ucp.direct.endpoint must use http with the external TLS provider")
+			}
 			return nil, fmt.Errorf("the property .ucp.direct.endpoint must use https when the authorization mode is %q", authorization.EffectiveMode())
 		}
-		transport, err := mtls.NewClientTransport(authorization, "ucp")
+		transport, err := mtls.NewClientTransport(authorization, "ucp", endpoint.Host)
 		if err != nil {
 			return nil, err
 		}

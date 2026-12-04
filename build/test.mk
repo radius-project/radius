@@ -36,6 +36,8 @@ test-cli-download: ## Test CLI download for specified OS and ARCH (defaults to l
 
 # Will be set by our build workflow, this is just a default
 TEST_TIMEOUT ?=1h
+# Helm unit tests start isolated API servers serially, including under -race.
+UNIT_TEST_TIMEOUT ?=30m
 RADIUS_CONTAINER_LOG_PATH ?=./dist/container_logs
 REL_VERSION ?=latest
 DOCKER_REGISTRY ?=ghcr.io/radius-project/dev
@@ -54,8 +56,8 @@ GOTESTSUM_JSONFILE_DIR ?=
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
 .PHONY: test
-test: test-get-envtools test-helm test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-release-tag-and-branch test-monitor-remote-workflow test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs unit tests, excluding kubernetes controller tests
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./test/validation/... ./test/rogue/... $(GOTEST_OPTS)
+test: test-get-envtools test-helm test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs unit tests, excluding kubernetes controller tests
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 .PHONY: test-azure-oidc-login
 test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
@@ -85,6 +87,10 @@ test-cloud-test-helpers-native: install-yq install-oras ## Tests TLS capture (re
 test-manage-radius-installation: ## Tests Radius installation lifecycle reconciliation
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
+.PHONY: test-init-external-db
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+	@bash ./deploy/init-db/init-external-db_test.sh
+
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
 	@bash ./build/scripts/local-functional_test.sh
@@ -101,6 +107,10 @@ test: test-publish-recipes
 .PHONY: test-purge-old-images
 test-purge-old-images: ## Tests package cleanup retries without GitHub access
 	@bash ./.github/scripts/purge-old-images_test.sh
+
+.PHONY: test-purge-terraform-state-containers
+test-purge-terraform-state-containers: ## Tests the shared Terraform state container purge without Azure access
+	@bash ./.github/scripts/purge-terraform-state-containers_test.sh
 
 .PHONY: test-retry-curl
 test-retry-curl: ## Tests bounded curl downloads without network access
@@ -155,6 +165,8 @@ test-changelog-config: install-git-cliff install-jq ## Tests the git-cliff confi
 test-prepare-release: install-git-cliff ## Tests release version, changelog, notes, and plan preparation
 	@bash ./.github/scripts/prepare-release_test.sh
 	@bash ./.github/scripts/verify-deployment-engine-tag_test.sh
+	@node --test ./.github/scripts/reconcile-aws-release-pin_test.mjs ./.github/scripts/aws-pin-receipt_test.mjs ./.github/scripts/verify-aws-pin-readers_test.mjs
+	@node --test ./.github/scripts/verify-aws-final-inputs_test.mjs
 
 .PHONY: test-release-plan
 test-release-plan: install-git-cliff ## Tests release plan schema, policy, source, and file validation
@@ -163,7 +175,9 @@ test-release-plan: install-git-cliff ## Tests release plan schema, policy, sourc
 	@bash ./.github/scripts/validate-release-merge-group_test.sh
 
 .PHONY: test-release-controller
-test-release-controller: ## Tests release controller input binding and stage ordering
+test-release-controller: install-git-cliff ## Tests release controller input binding and stage ordering
+	@PATH="$(or $(GIT_CLIFF_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" node --test ./.github/scripts/reconcile-frozen-release-source_test.mjs
+	@node --test ./.github/scripts/collect-release-bicep.test.mjs
 	@node --test ./.github/scripts/dispatch-release-controller_test.mjs
 	@node --test ./.github/scripts/reconcile-release-controller-lock_test.mjs
 	@node --test ./.github/scripts/resolve-release-controller_test.mjs
@@ -195,6 +209,11 @@ test-bicep-types-native: ## Tests Bicep capture and preparation with pinned Bice
 test-capture-release-image-digests: ## Tests production release image digest capture
 	@bash ./.github/scripts/capture-release-image-digests_test.sh
 
+.PHONY: test-patch-release-images
+test-patch-release-images: install-yq ## Tests patching, scanning, and pushing of release images with copa (requires jq; installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+		bash ./.github/scripts/patch-release-images_test.sh
+
 .PHONY: test-release-cutover
 test-release-cutover: ## Tests the GoReleaser tag cutover workflow contract
 	@bash ./.github/scripts/release-cutover_test.sh
@@ -209,7 +228,8 @@ test-release-cutover: ## Tests the GoReleaser tag cutover workflow contract
 .PHONY: test-release-oci-artifacts
 .PHONY: test-release-publication
 test-release-publication: ## Tests mandatory publication gates, staged installation, provenance, coordination, and reporting
-	@node --test ./.github/scripts/verify-release-manifest_test.mjs ./.github/scripts/coordinate-release_test.mjs ./.github/scripts/release-status_test.mjs ./.github/scripts/promote-bicep-types_test.mjs ./.github/scripts/publish-sibling-releases_test.mjs
+	@node --test ./.github/scripts/promote-release-bicep.test.mjs ./.github/scripts/publish-release-bicep.test.mjs
+	@node --test ./.github/scripts/verify-release-manifest_test.mjs ./.github/scripts/coordinate-release_test.mjs ./.github/scripts/release-status_test.mjs ./.github/scripts/publish-sibling-releases_test.mjs
 	@bash ./.github/scripts/release-verification_test.sh
 	@bash ./.github/scripts/release-attestations_test.sh
 
@@ -227,10 +247,6 @@ test-release-tag-and-branch: ## Tests release tag and branch reconciliation
 .PHONY: test-release-version-format
 test-release-version-format: ## Tests release SemVer validation and tag parsing
 	@bash ./.github/scripts/release-version-format_test.sh
-
-.PHONY: test-monitor-remote-workflow
-test-monitor-remote-workflow: ## Tests exact remote workflow dispatch correlation
-	@node --test ./.github/scripts/monitor-remote-workflow_test.mjs
 
 .PHONY: test-workflow-changes
 test-workflow-changes: ## Tests reusable workflow change detection
@@ -265,6 +281,12 @@ test-docker-build: ## Tests image architecture selection without Docker
 	@bash ./build/scripts/docker-build_test.sh
 
 test: test-docker-build
+
+.PHONY: test-argocd-plugin
+test-argocd-plugin: build-rad ## Tests the Argo CD CMP sidecar script and plugin manifest
+	@bash ./deploy/argocd-plugin/radius-generate_test.sh
+
+test: test-argocd-plugin
 
 .PHONY: test-compile
 test-compile: test-get-envtools ## Compiles all tests without running them
@@ -432,7 +454,3 @@ test-helm: ## Runs Helm chart unit tests
 	@helm plugin list | grep -q unittest || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
 	@echo "$(ARROW) Running Helm unit tests..."
 	cd deploy/Chart && helm unittest .
-
-.PHONY: test-deploy-lrt-cluster
-test-deploy-aks-cluster: ## Deploys an AKS cluster to Azure for the long-running tests. Optional parameters: [TEST_AKS_AZURE_LOCATION=<location>] [TEST_AKS_RG=<resource group name>]
-	@bash ./build/test.sh

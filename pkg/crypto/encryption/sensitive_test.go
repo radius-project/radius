@@ -1001,64 +1001,83 @@ func TestGetSchemaForPath(t *testing.T) {
 	}
 }
 
-// Test versioned key rotation support
 func TestSensitiveDataHandler_VersionedKeyRotation(t *testing.T) {
 	ctx := t.Context()
 
-	// Generate two different keys
 	key1, err := GenerateKey()
 	require.NoError(t, err)
 	key2, err := GenerateKey()
 	require.NoError(t, err)
 
-	// Create a provider with both keys, version 1 is current
 	provider, err := NewInMemoryKeyProviderWithVersions(map[int][]byte{1: key1, 2: key2}, 1)
 	require.NoError(t, err)
 
-	// Create handler with version 1 as current
-	handler1, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	handler, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
 	require.NoError(t, err)
 
-	// Encrypt data with version 1
-	data := map[string]any{
-		"password": "secret-v1",
-	}
-	err = handler1.EncryptSensitiveFields(data, []string{"password"}, testResourceID)
+	pendingV1 := map[string]any{"password": "pending-secret-v1"}
+	err = handler.EncryptSensitiveFields(pendingV1, []string{"password"}, testResourceID)
 	require.NoError(t, err)
+	encryptedV1 := pendingV1["password"].(map[string]any)
+	require.Equal(t, float64(1), encryptedV1["version"])
 
-	// Verify it's encrypted
-	encData := data["password"].(map[string]any)
-	require.NotEmpty(t, encData["encrypted"])
-	require.Equal(t, float64(1), encData["version"]) // JSON unmarshals to float64
-
-	// Simulate key rotation: set version 2 as current
 	err = provider.SetCurrentVersion(2)
 	require.NoError(t, err)
 
-	// Create new handler (would happen on pod restart after rotation)
-	handler2, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	afterRotation := map[string]any{"password": "secret-v2"}
+	err = handler.EncryptSensitiveFieldsWithContext(ctx, afterRotation, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	encryptedV2 := afterRotation["password"].(map[string]any)
+	require.Equal(t, float64(2), encryptedV2["version"])
+
+	rotatedWorker, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	require.NoError(t, err)
+	retainedV1 := map[string]any{"password": pendingV1["password"]}
+	err = rotatedWorker.DecryptSensitiveFields(ctx, retainedV1, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	require.Equal(t, "pending-secret-v1", retainedV1["password"])
+
+	delete(provider.keys, 1)
+
+	afterPruning := map[string]any{"password": "secret-v2-after-pruning"}
+	err = handler.EncryptSensitiveFieldsWithContext(ctx, afterPruning, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	encryptedV2AfterPruning := afterPruning["password"].(map[string]any)
+	require.Equal(t, float64(2), encryptedV2AfterPruning["version"])
+
+	worker, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
 	require.NoError(t, err)
 
-	// Handler2 should be able to decrypt data encrypted with version 1
-	// because it has access to all keys via the provider
-	err = handler2.DecryptSensitiveFields(ctx, data, []string{"password"}, testResourceID)
+	err = worker.DecryptSensitiveFields(ctx, afterRotation, []string{"password"}, testResourceID)
 	require.NoError(t, err)
-	require.Equal(t, "secret-v1", data["password"])
+	require.Equal(t, "secret-v2", afterRotation["password"])
 
-	// Now encrypt new data with handler2 (should use version 2)
-	data2 := map[string]any{
-		"password": "secret-v2",
-	}
-	err = handler2.EncryptSensitiveFields(data2, []string{"password"}, testResourceID)
+	err = worker.DecryptSensitiveFields(ctx, afterPruning, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	require.Equal(t, "secret-v2-after-pruning", afterPruning["password"])
+
+	err = worker.DecryptSensitiveFields(ctx, pendingV1, []string{"password"}, testResourceID)
+	require.ErrorIs(t, err, ErrFieldDecryptionFailed)
+	require.ErrorContains(t, err, "key version not found")
+}
+
+func TestSensitiveDataHandler_KeyRefreshFailureDoesNotUseStartupKey(t *testing.T) {
+	key, err := GenerateKey()
 	require.NoError(t, err)
 
-	encData2 := data2["password"].(map[string]any)
-	require.Equal(t, float64(2), encData2["version"]) // Should be version 2
-
-	// Decrypt the version 2 data
-	err = handler2.DecryptSensitiveFields(ctx, data2, []string{"password"}, testResourceID)
+	provider, err := NewInMemoryKeyProvider(key)
 	require.NoError(t, err)
-	require.Equal(t, "secret-v2", data2["password"])
+
+	handler, err := NewSensitiveDataHandlerFromProvider(t.Context(), provider)
+	require.NoError(t, err)
+
+	delete(provider.keys, 1)
+
+	data := map[string]any{"password": "secret"}
+	err = handler.EncryptSensitiveFields(data, []string{"password"}, testResourceID)
+	require.ErrorIs(t, err, ErrFieldEncryptionFailed)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	require.Equal(t, "secret", data["password"])
 }
 
 func TestSensitiveDataHandler_DecryptWithOldKeyVersion(t *testing.T) {

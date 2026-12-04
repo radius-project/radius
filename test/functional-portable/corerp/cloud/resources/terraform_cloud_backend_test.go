@@ -82,6 +82,24 @@ func registerCloudBackendResourceType(ctx context.Context, t *testing.T, configF
 	require.NoError(t, registerCloudBackendTypeErr, "register %s", cloudBackendResourceType)
 }
 
+// cloudBackendTerraformMu stops the S3 and AzureRM lifecycle tests from running Terraform at the
+// same time. Both recipes run inside the one dynamic-rp pod, and two concurrent provider loads
+// (aws and azurerm) exceed its default memory limit. The OOMKill leaves the killed applies' state
+// locks behind, so the redelivered operations fail on stale locks and the package times out.
+//
+// A mutex, rather than RunSerial, keeps both tests in the parallel phase so the serialized pair
+// overlaps the package's other tests instead of adding its full runtime to the 30m package budget.
+var cloudBackendTerraformMu sync.Mutex
+
+// lockCloudBackendTerraform holds cloudBackendTerraformMu until t and all of its cleanups finish,
+// so cleanup-time Terraform destroys are serialized too. Call it first in the test step: cleanups
+// run in LIFO order, so the unlock registered here runs after every cleanup registered later.
+func lockCloudBackendTerraform(t *testing.T) {
+	t.Helper()
+	cloudBackendTerraformMu.Lock()
+	t.Cleanup(cloudBackendTerraformMu.Unlock)
+}
+
 type cloudBackendFixture struct {
 	settings      map[string]any
 	providers     map[string]any
@@ -113,6 +131,10 @@ func testTerraformCloudBackend(t *testing.T, backend string, setup func(context.
 	ct.FastCleanup = false
 	ct.Steps = []rp.TestStep{{
 		Executor: step.NewFuncExecutor(func(ctx context.Context, t *testing.T, _ test.TestOptions) {
+			// Locked inside the step, after RPTest.Test has called t.Parallel. Locking before that
+			// would deadlock: the holder pauses until the sequential phase ends, which needs the
+			// other test to return from its blocked Lock.
+			lockCloudBackendTerraform(t)
 			credential := "aws"
 			if backend == "azurerm" {
 				credential = "azure"
