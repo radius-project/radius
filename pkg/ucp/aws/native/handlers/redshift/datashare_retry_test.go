@@ -32,11 +32,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 const (
@@ -88,13 +90,15 @@ type dataShareResetError struct{}
 func (*dataShareResetError) Error() string { return "read tcp: connection reset by peer" }
 func (*dataShareResetError) Unwrap() error { return syscall.ECONNRESET }
 
-// newDataShareRetryAPI returns the real Redshift client, retrying at once, against the stub transport.
+// newDataShareRetryAPI returns the real Redshift client, retrying at once, against the stub transport. It keeps each
+// attempt's error, as handlers.All's clients do (see awsapi.Retried).
 func newDataShareRetryAPI(responses map[string][]dataShareRetryResponse) (*redshift.Client, *dataShareRetryTransport) {
 	stub := &dataShareRetryTransport{responses: responses, calls: map[string]int{}}
 	api := redshift.NewFromConfig(aws.Config{
 		Region:      dataShareRegionName,
 		Credentials: credentials.NewStaticCredentialsProvider("AKIAREPLAY", "replay", ""),
 		HTTPClient:  stub,
+		APIOptions:  []func(*middleware.Stack) error{awsapi.RecordAttempts},
 		Retryer: func() aws.Retryer {
 			return retry.NewStandard(func(o *retry.StandardOptions) {
 				o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
@@ -202,7 +206,7 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 			err := tt.call(api)
 			if !strings.HasPrefix(tt.op, "De") && !strings.HasPrefix(tt.op, "Dis") {
 				require.Equal(t, 1, stub.calls[tt.op], "the handler sends the call once")
-				require.Equal(t, native.OutcomeUnknown, dataShareOutcome(err), "AWS may have applied the call: %v", err)
+				require.Equal(t, native.OutcomeUnknown, records.OutcomeOf(err), "AWS may have applied the call: %v", err)
 				return
 			}
 			require.Equal(t, 2, stub.calls[tt.op], "the SDK sends the call again after the lost response")
@@ -215,22 +219,9 @@ func Test_DataShare_RetryAfterLostResponse(t *testing.T) {
 	}
 }
 
-// dataShareOutcome is the outcome UCP's engine gives a start call's error, as outcomeOf in awsproxy does.
-func dataShareOutcome(err error) native.Outcome {
-	var failure *native.Failure
-	if errors.As(err, &failure) {
-		return failure.Outcome
-	}
-	if ucp_aws.IsClientFault(err) {
-		return native.OutcomeRejected
-	}
-	return native.OutcomeUnknown
-}
-
 // Test_DataShare_CreateLostThenThrottled sends a create, or an update, through the real SDK when AWS applied the first attempt but
-// its response was lost as a 500, and every attempt after it gets 400 Throttling. A retry would end with the
-// throttling error, which UCP takes as a create AWS rejected and drops the record of a create AWS applied. The
-// handler sends the create once, so the outcome stays unknown.
+// its response was lost as a 500, and every attempt after it gets 400 Throttling. The handler sends the create once, so
+// the outcome stays unknown and UCP keeps the record of a create AWS may have applied.
 func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 	lost := dataShareRetryResponse{status: http.StatusInternalServerError, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Receiver</Type><Code>InternalFailure</Code><Message>internal error</Message></Error><RequestId>1</RequestId></ErrorResponse>`}
 	throttled := dataShareRetryResponse{status: http.StatusBadRequest, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded</Message></Error><RequestId>2</RequestId></ErrorResponse>`}
@@ -297,9 +288,87 @@ func Test_DataShare_CreateLostThenThrottled(t *testing.T) {
 			api, stub := newDataShareRetryAPI(tt.responses)
 			identifier, err := tt.create(api)
 			require.Error(t, err)
-			require.Equal(t, native.OutcomeUnknown, dataShareOutcome(err), "AWS may have applied the create: %v", err)
+			require.Equal(t, native.OutcomeUnknown, records.OutcomeOf(err), "AWS may have applied the create: %v", err)
 			require.NotEmpty(t, identifier, "UCP keeps the identifier of a create AWS may have applied")
 			require.Equal(t, 1, stub.calls[tt.op], "the SDK sends the create once")
+		})
+	}
+}
+
+// Test_DataShare_DeleteOutcomes sends a delete through the real SDK, which retries it. When AWS answers the retry
+// with InvalidDataShareFault but a read still shows the resource, the handler can't tell whether the first attempt
+// applied, so the outcome is unknown, not rejected. When AWS throttles every attempt, AWS changed nothing, and UCP
+// answers 429.
+func Test_DataShare_DeleteOutcomes(t *testing.T) {
+	lost := dataShareRetryResponse{status: http.StatusInternalServerError, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Receiver</Type><Code>InternalFailure</Code><Message>internal error</Message></Error><RequestId>1</RequestId></ErrorResponse>`}
+	throttled := dataShareRetryResponse{status: http.StatusBadRequest, body: `<ErrorResponse xmlns="http://redshift.amazonaws.com/doc/2012-12-01/"><Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded</Message></Error><RequestId>2</RequestId></ErrorResponse>`}
+	fault := dataShareRetryResponse{status: http.StatusBadRequest, body: dataShareFaultXML("The data share is in a state that can't be changed.")}
+	authorized := dataShareRetryResponse{status: http.StatusOK, body: dataShareXML("DescribeDataShares", true, dataShareMember(dataShareRetryConsumer, "", "AUTHORIZED"))}
+	associated := dataShareRetryResponse{status: http.StatusOK, body: dataShareXML("DescribeDataSharesForConsumer", true,
+		dataShareMember(dataShareRetryConsumer, "", "AVAILABLE")+dataShareMember(dataShareRetryNs, "us-west-2", "ACTIVE"))}
+	deauthorize := func(api *redshift.Client) error {
+		return NewDataShareAuthorization(api).Delete(t.Context(), dataShareRegionName, dataShareRetryArn+"|"+dataShareRetryConsumer)
+	}
+	disassociate := func(api *redshift.Client) error {
+		return NewDataShareConsumerAssociation(api).Delete(t.Context(), dataShareRegionName, dataShareRetryArn+"|"+dataShareRetryNs)
+	}
+
+	for _, tt := range []struct {
+		name      string
+		op        string
+		responses map[string][]dataShareRetryResponse
+		call      func(api *redshift.Client) error
+		calls     int
+		outcome   native.Outcome
+		throttled bool
+	}{
+		{
+			name: "deauthorize lost, then refused",
+			op:   "DeauthorizeDataShare",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataShares":   {authorized, authorized},
+				"DeauthorizeDataShare": {lost, fault},
+			},
+			call: deauthorize, calls: 2, outcome: native.OutcomeUnknown,
+		},
+		{
+			name: "disassociate lost, then refused",
+			op:   "DisassociateDataShareConsumer",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataSharesForConsumer": {associated, associated},
+				"DisassociateDataShareConsumer": {lost, fault},
+			},
+			call: disassociate, calls: 2, outcome: native.OutcomeUnknown,
+		},
+		{
+			name: "deauthorize throttled",
+			op:   "DeauthorizeDataShare",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataShares":   {authorized},
+				"DeauthorizeDataShare": {throttled, throttled, throttled},
+			},
+			call: deauthorize, calls: 3, outcome: native.OutcomeRejected, throttled: true,
+		},
+		{
+			name: "disassociate throttled",
+			op:   "DisassociateDataShareConsumer",
+			responses: map[string][]dataShareRetryResponse{
+				"DescribeDataSharesForConsumer": {associated},
+				"DisassociateDataShareConsumer": {throttled, throttled, throttled},
+			},
+			call: disassociate, calls: 3, outcome: native.OutcomeRejected, throttled: true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			api, stub := newDataShareRetryAPI(tt.responses)
+			err := tt.call(api)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, native.ErrNotFound)
+			require.Equal(t, tt.calls, stub.calls[tt.op])
+			require.Equal(t, tt.outcome, records.OutcomeOf(err), "%v", err)
+			var failure *native.Failure
+			require.True(t, errors.As(err, &failure), "%v", err)
+			require.Equal(t, tt.throttled, failure.Throttled)
 		})
 	}
 }
