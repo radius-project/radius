@@ -162,7 +162,14 @@ func TestWorkflowBicepConsumerConfigs(t *testing.T) {
 						t.Run(jobName+"/"+channel+"/"+step.Name, func(t *testing.T) {
 							dir := t.TempDir()
 							const resources = "test/functional-portable/dynamicrp/noncloud/resources"
-							require.NoError(t, os.MkdirAll(filepath.Join(dir, resources), 0o755))
+							const releaseDir = "current_release"
+							const workflowConfig = `{"extensions":{"radius":"br:biceptypes.azurecr.io/radius:latest"}}`
+							configDir := dir
+							if workflow == "long-running-azure" {
+								configDir = filepath.Join(dir, releaseDir)
+								require.NoError(t, os.WriteFile(filepath.Join(dir, "bicepconfig.json"), []byte(workflowConfig), 0o600))
+							}
+							require.NoError(t, os.MkdirAll(filepath.Join(configDir, resources), 0o755))
 							path := filepath.Join(dir, "test/bicepconfig.json")
 							if dynamicRPConfig {
 								checkedIn, err := os.ReadFile(filepath.Join("../..", resources, "bicepconfig.json"))
@@ -171,7 +178,7 @@ func TestWorkflowBicepConsumerConfigs(t *testing.T) {
 							}
 							var expectedRadius, expectedAWS string
 							if workflow == "long-running-azure" {
-								path = filepath.Join(dir, resources, "bicepconfig.json")
+								path = filepath.Join(configDir, resources, "bicepconfig.json")
 								suffix := ":" + channel
 								if strings.HasPrefix(channel, "@") {
 									suffix = channel
@@ -200,7 +207,7 @@ func TestWorkflowBicepConsumerConfigs(t *testing.T) {
 									"formatting": map[string]int{"indentSize": 4},
 									"cloud":      map[string][]string{"credentialPrecedence": {"Environment"}},
 								}
-								for configPath, indent := range map[string]int{path: 4, filepath.Join(dir, "bicepconfig.json"): 2} {
+								for configPath, indent := range map[string]int{path: 4, filepath.Join(configDir, "bicepconfig.json"): 2} {
 									original["formatting"] = map[string]int{"indentSize": indent}
 									data, err := json.Marshal(original)
 									require.NoError(t, err)
@@ -210,7 +217,7 @@ func TestWorkflowBicepConsumerConfigs(t *testing.T) {
 							cmd := exec.Command("bash", "-euo", "pipefail", "-c", step.Run)
 							cmd.Dir = dir
 							cmd.Env = append(os.Environ(),
-								"REL_VERSION="+channel, "RELEASE_DIR=.",
+								"REL_VERSION="+channel, "RELEASE_DIR="+releaseDir,
 								"BICEP_TYPES_REGISTRY=ghcr.io/radius-project",
 								"TEST_BICEP_TYPES_REGISTRY=private-test.example",
 								"LOCAL_REGISTRY_SERVER=localhost",
@@ -252,7 +259,10 @@ func TestWorkflowBicepConsumerConfigs(t *testing.T) {
 								require.True(t, config.ExperimentalFeaturesEnabled["symbolicNameCodegen"])
 								require.Equal(t, 4, config.Formatting.IndentSize)
 								require.Equal(t, []string{"AzureCLI", "Environment"}, config.Cloud.CredentialPrecedence)
-								rootPath := filepath.Join(dir, "bicepconfig.json")
+								unchanged, err := os.ReadFile(filepath.Join(dir, "bicepconfig.json"))
+								require.NoError(t, err)
+								require.Equal(t, workflowConfig, string(unchanged))
+								rootPath := filepath.Join(configDir, "bicepconfig.json")
 								root := readConsumerConfig(t, rootPath)
 								require.Equal(t, expectedRadius, root.Extensions["radius"])
 								require.Equal(t, expectedAWS, root.Extensions["aws"])
