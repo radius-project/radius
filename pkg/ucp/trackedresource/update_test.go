@@ -62,6 +62,35 @@ func setupUpdater(t *testing.T) (*Updater, *database.MockClient, *mockRoundTripp
 	return updater, databaseClient, roundTripper
 }
 
+func TestFetchRejectsRedirects(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var targetCalls atomic.Int32
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				targetCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, err := w.Write([]byte(`{"properties":{"provisioningState":"Succeeded"}}`))
+				require.NoError(t, err)
+			}))
+			defer target.Close()
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, target.URL, status)
+			}))
+			defer source.Close()
+			destination, err := url.Parse(source.URL)
+			require.NoError(t, err)
+			client := source.Client()
+			updater := NewUpdater(nil, client)
+			_, err = updater.fetch(t.Context(), destination)
+			require.ErrorContains(t, err, "tracked resource redirects are not allowed")
+			require.Zero(t, targetCalls.Load())
+			require.Nil(t, client.CheckRedirect, "do not mutate a shared client")
+		})
+	}
+}
+
 func Test_ResolveTrackingEntry(t *testing.T) {
 	t.Parallel()
 	currentID, legacyID := IDFor(testID), LegacyIDFor(testID)
