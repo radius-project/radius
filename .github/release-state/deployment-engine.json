@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "version": "v0.63.0-rc.3",
+  "releaseSourceCommit": "202a0fab2964a927890bd2f893df1f5861a93ae7",
+  "deploymentEngine": {
+    "signedTag": "v0.63.0-rc.3",
+    "sourceCommit": "42e8cfa5311c66c0090900557afc67b6971f4833",
+    "image": "ghcr.io/radius-project/deployment-engine",
+    "imageTag": "0.63.0-rc.3",
+    "digest": "sha256:dc8d2d9c3dfb71eb208e129122596a54e2b1caf26a24f6d60cfe278285b0a2ac"
+  }
+}
