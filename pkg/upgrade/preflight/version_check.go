@@ -97,8 +97,8 @@ func (v *VersionCompatibilityCheck) isValidUpgradeVersion(currentVersion, target
 	// Always allow upgrades from edge development version, but the target must still be a
 	// recognizable version. Edge targets are allowed so the in-cluster pre-upgrade hook can
 	// validate edge-to-edge upgrades, where the target is the chart's appVersion.
-	if isEdgeVersion(currentVersion) {
-		if isEdgeVersion(targetVersion) {
+	if IsEdgeVersion(currentVersion) {
+		if IsEdgeVersion(targetVersion) {
 			return true, "", nil
 		}
 		if _, err := parseSemver(targetVersion); err != nil {
@@ -163,8 +163,8 @@ func ValidateVersionJump(currentVersion, targetVersion string) (bool, string, er
 	return check.isValidUpgradeVersion(currentVersion, targetVersion)
 }
 
-// isEdgeVersion reports whether version identifies the unreleased in-repo chart.
-func isEdgeVersion(version string) bool {
+// IsEdgeVersion reports whether version identifies the unreleased in-repo chart.
+func IsEdgeVersion(version string) bool {
 	return version == RADIUS_EDGE_CHART_VERSION || version == RADIUS_EDGE_APP_VERSION
 }
 
