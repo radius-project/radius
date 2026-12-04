@@ -92,6 +92,9 @@ function fixture() {
     head: null,
     writes: [],
     stateReads: 0,
+    staleReads: 0,
+    sleeps: [],
+    logs: [],
     tree: {
       sha: expectedTree,
       truncated: false,
@@ -189,7 +192,8 @@ function fixture() {
             return { data: { object: { type: "tag", sha: other } } };
           assert.equal(requested, ref);
           f.stateReads++;
-          if (!f.head) throw notFound();
+          // staleReads simulates GitHub serving 404 for an existing ref.
+          if (!f.head || f.staleReads-- > 0) throw notFound();
           return {
             data: {
               ref: `refs/${ref}`,
@@ -239,7 +243,11 @@ function fixture() {
     }
   };
   f.read = () => readReceipt(f.github, plan, planBlob);
-  f.write = (sha = landed) => writeReceipt(f.github, plan, planBlob, sha);
+  f.write = (sha = landed) =>
+    writeReceipt(f.github, plan, planBlob, sha, {
+      core: { info: (message) => f.logs.push(message) },
+      sleep: async (milliseconds) => f.sleeps.push(milliseconds)
+    });
   return f;
 }
 
@@ -285,13 +293,63 @@ test("lost ref creation response is recovered only from a matching visible recei
       throw new Error("response lost");
     };
     if (persisted) assert.deepEqual(await f.write(), f.record);
-    else await assert.rejects(f.write, /response lost/);
+    else
+      await assert.rejects(f.write, (error) => {
+        assert.match(error.message, /not visible after 5 attempts/);
+        assert.equal(error.cause.message, "response lost");
+        return true;
+      });
     f.github.rest.git.createRef = create;
     const before = f.writes.length;
     assert.deepEqual(await f.write(), f.record);
     if (persisted) assert.equal(f.writes.length, before);
     assert.deepEqual(await f.read(), f.record);
   }
+});
+
+test("post-create read-back waits for a lagging ref, then verifies or fails closed", async () => {
+  const createWith = (f, { stale = 0, winner, error } = {}) => {
+    const create = f.github.rest.git.createRef;
+    f.github.rest.git.createRef = async (args) => {
+      if (error) throw error;
+      if (winner) f.install(winner); // a concurrent writer created it first
+      try {
+        await create(args);
+      } finally {
+        f.staleReads = stale;
+      }
+    };
+  };
+  const creates = (f) => f.writes.filter((op) => op === "createRef").length;
+
+  const delayed = fixture();
+  createWith(delayed, { stale: 2 });
+  assert.deepEqual(await delayed.write(), delayed.record);
+  assert.deepEqual(delayed.sleeps, [1000, 2000]);
+  assert.equal(delayed.logs.length, 2);
+  assert.equal(creates(delayed), 1);
+
+  const absent = fixture();
+  createWith(absent, { stale: Infinity });
+  await assert.rejects(
+    absent.write,
+    /AWS pin receipt for v0\.63\.0-rc\.2 was not visible after 5 attempts/
+  );
+  assert.deepEqual(absent.sleeps, [1000, 2000, 4000, 8000]);
+  assert.equal(creates(absent), 1);
+
+  const conflict = fixture();
+  createWith(conflict, { stale: 1, winner: { landedCommit: other } });
+  await assert.rejects(conflict.write, /locked at/);
+  assert.deepEqual(conflict.sleeps, [1000]);
+  assert.equal(creates(conflict), 1);
+
+  const denied = fixture();
+  const forbidden = Object.assign(new Error("forbidden"), { status: 403 });
+  createWith(denied, { error: forbidden });
+  await assert.rejects(denied.write, (error) => error === forbidden);
+  assert.equal(denied.stateReads, 1); // only the pre-create lookup
+  assert.deepEqual(denied.sleeps, []);
 });
 
 test("reject untrusted history before publishing, and when adopting a receipt", async () => {

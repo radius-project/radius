@@ -353,7 +353,7 @@ async function finalParity(github, plan, checkout) {
   });
 }
 
-export default async function controller({ github, core, context }) {
+export default async function controller({ github, core, context, wait }) {
   const mode = core.getInput("MODE", { required: true });
   assert(
     context.repo.owner === owner && context.repo.repo === "radius",
@@ -449,7 +449,8 @@ export default async function controller({ github, core, context }) {
       github,
       plan,
       planBlob,
-      core.getInput("LANDED_COMMIT", { required: true })
+      core.getInput("LANDED_COMMIT", { required: true }),
+      { core, sleep: wait }
     );
     core.setOutput("commit", record.landedCommit);
   } else throw new Error(`Unknown AWS pin mode: ${mode}`);
