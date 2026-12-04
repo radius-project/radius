@@ -1,0 +1,184 @@
+schemaVersion: 2
+changelogPolicy: stable-only
+version: v0.63.0-rc.3
+releaseType: rc
+channel: "0.63"
+releaseDate: "2026-12-04"
+chartVersion: 0.63.0-rc.3
+source:
+  productRef: refs/remotes/origin/release/0.63
+  productCommit: dc33e15be6bcd217b41eacf98dd6e5f17fc7cc37
+  releaseCommit: null
+  releaseCommitResolution: generated release backport commit on release/0.63
+releaseBranch: release/0.63
+releasePlanPath: .github/release-plans/v0.63.0-rc.3.yaml
+previousVersion: v0.63.0-rc.2
+siblingRepositories:
+  - name: recipes
+    repository: radius-project/recipes
+    sourceCommit: b11c5697fbad6bb0b72a052bef2c70c892d2e159
+    sourceRef: release/0.63
+  - name: dashboard
+    repository: radius-project/dashboard
+    sourceCommit: a9eae536d029a0774c12f277a70fc6c7db340faa
+    sourceRef: release/0.63
+  - name: bicep-types-aws
+    repository: radius-project/bicep-types-aws
+    sourceCommit: aa8b745bb4f9ccb44ddbe4b4f3e0b064d7763b2f
+    sourceRef: release/0.63
+    radiusPin:
+      productCommit: dc33e15be6bcd217b41eacf98dd6e5f17fc7cc37
+      expectedTree: 1f5a5d911da522b41e5eceef75fd68187da3620a
+expectedOutputs:
+  repository: radius-project/radius
+  cliAssets:
+    - arch: amd64
+      name: rad_darwin_amd64
+      os: darwin
+    - arch: arm64
+      name: rad_darwin_arm64
+      os: darwin
+    - arch: amd64
+      name: rad_linux_amd64
+      os: linux
+    - arch: arm
+      name: rad_linux_arm
+      os: linux
+    - arch: arm64
+      name: rad_linux_arm64
+      os: linux
+    - arch: amd64
+      name: rad_windows_amd64.exe
+      os: windows
+    - arch: arm64
+      name: rad_windows_arm64.exe
+      os: windows
+  images:
+    - category: production
+      name: applications-rp
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: non-go
+      name: bicep
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: production
+      name: controller
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: downstream
+      name: dashboard
+      radiusBuild: false
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm64
+    - category: downstream
+      name: deployment-engine
+      radiusBuild: false
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: production
+      name: dynamic-rp
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: production
+      name: pre-upgrade
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+    - category: production
+      name: ucpd
+      radiusBuild: true
+      requiredPlatforms:
+        - linux/amd64
+        - linux/arm/v7
+        - linux/arm64
+  imageRegistry: ghcr.io/radius-project
+  helm:
+    expectedImages:
+      - alpine
+      - applications-rp
+      - bicep
+      - controller
+      - dashboard
+      - deployment-engine
+      - dynamic-rp
+      - kubectl
+      - pre-upgrade
+      - ucpd
+    ociReference: oci://ghcr.io/radius-project/helm-chart/radius
+    orasReference: ghcr.io/radius-project/helm-chart/radius
+  siblingRepositories:
+    - radius-project/bicep-types-aws
+    - radius-project/dashboard
+    - radius-project/recipes
+  bicepExtensionsContract: ghcr-v1
+  ociArtifacts:
+    - artifactType: application/vnd.ms.bicep.provider.artifact
+      name: aws-bicep-types
+      repository: ghcr.io/radius-project/bicep-types-aws
+    - artifactType: application/vnd.ms.bicep.provider.artifact
+      name: radius-bicep-types
+      repository: ghcr.io/radius-project/bicep-types-radius
+includedBackports:
+  - source_pr: 14019
+    source_commit: fde6057d60a29c3fcd476700e894bf5d65291736
+    source_title: 'ci(release): match the dashboard''s arm64 release images'
+    source_url: https://github.com/radius-project/radius/pull/14019
+    already_present: false
+    backport_pr: 14021
+    backport_url: https://github.com/radius-project/radius/pull/14021
+    backport_merged: true
+    backport_commit: cd3e876c83a8807af2c7497473124a3f88117be1
+  - source_pr: 14022
+    source_commit: e5dcc0f32cdb3706f5ca53fbcf1bf377cb418ce6
+    source_title: 'chore(release): prepare v0.63.0-rc.2'
+    source_url: https://github.com/radius-project/radius/pull/14022
+    already_present: false
+    backport_pr: 14026
+    backport_url: https://github.com/radius-project/radius/pull/14026
+    backport_merged: true
+    backport_commit: a27d105af085cecf5806ca1d535c4a7be7d38ca3
+  - source_pr: 14023
+    source_commit: d421f8731621c663c95095f0d49bb76df976660e
+    source_title: 'ci: validate the cloud workflow ref separately from the PR target'
+    source_url: https://github.com/radius-project/radius/pull/14023
+    already_present: false
+    backport_pr: 14036
+    backport_url: https://github.com/radius-project/radius/pull/14036
+    backport_merged: true
+    backport_commit: d41d1e4adb68494281f01a428e42b38a85e3fda6
+  - source_pr: 14028
+    source_commit: ab7db4e66764bbe97f7b4a5a5a405baa35cef1dc
+    source_title: 'fix(release): wait for the AWS pin receipt ref after creation'
+    source_url: https://github.com/radius-project/radius/pull/14028
+    already_present: false
+    backport_pr: 14037
+    backport_url: https://github.com/radius-project/radius/pull/14037
+    backport_merged: true
+    backport_commit: 226f3a3fd0696a22e76b5d0600241c0f65f915a6
+  - source_pr: 14035
+    source_commit: aef4fa82e871009098cdf44e375b44d3f6352c29
+    source_title: 'fix(chart): let helm upgrade a rad-installed controller Deployment'
+    source_url: https://github.com/radius-project/radius/pull/14035
+    already_present: false
+    backport_pr: 14039
+    backport_url: https://github.com/radius-project/radius/pull/14039
+    backport_merged: true
+    backport_commit: dc33e15be6bcd217b41eacf98dd6e5f17fc7cc37
