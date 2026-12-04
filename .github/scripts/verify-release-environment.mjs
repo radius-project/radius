@@ -46,7 +46,7 @@ export default async function verifyReleaseEnvironment({
   } catch (error) {
     if (errorStatus(error) === 404) {
       throw new Error(
-        `Environment ${name} does not exist, so release approval cannot pause the controller. Create it with required reviewers before releasing.`
+        `Environment ${name} was not found or is not visible to this token. Confirm it exists with required reviewers before releasing.`
       );
     }
     throw error;
@@ -66,7 +66,7 @@ export default async function verifyReleaseEnvironment({
   }
   if (!environment.deployment_branch_policy) {
     core.warning(
-      `Environment ${name} accepts deployments from any branch; restrict it to the default branch.`
+      `Environment ${name} accepts deployments from any branch or tag; restrict it to the main branch and v* release tags.`
     );
   }
   core.info(`Environment ${name} requires reviewer approval.`);

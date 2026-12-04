@@ -19,19 +19,24 @@ package mtls
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
+	"golang.org/x/net/idna"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/radius-project/radius/pkg/authz"
@@ -84,10 +89,71 @@ func reloadContext() context.Context {
 // such as "ucp". It presents no client certificate. It accepts only a server whose
 // certificate chains to the Radius CA bundle in options.EffectiveCADirectory() and carries the
 // receiver's SPIFFE ID, and only then sends the projected ServiceAccount token read from
-// <options.TokenDirectory>/<receiver>/token as "Authorization: Bearer". It replaces any
-// Authorization header on the request and refuses non-https URLs.
-func NewClientTransport(options authz.Options, receiver string) (http.RoundTripper, error) {
+// <options.TokenDirectory>/<receiver>/token as "Authorization: Bearer". The external provider
+// instead requires HTTP under operator encryption, without loading certificate material.
+// Both providers replace any Authorization header on the request. External HTTP
+// accepts only the configured authorities (host including port, compared without case or a
+// trailing dot) and dials the matching configured authority; an empty list denies all.
+func NewClientTransport(options authz.Options, receiver string, authorities ...string) (http.RoundTripper, error) {
+	if err := options.ValidateTLSProvider(); err != nil {
+		return nil, err
+	}
+	if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
+		if options.Namespace == "" || options.TokenDirectory == "" || receiver == "" {
+			return nil, errors.New("external token transport requires namespace, tokenDirectory, and receiver")
+		}
+		token := newTokenFile(filepath.Join(options.TokenDirectory, receiver, TokenFile))
+		if _, err := token.Token(); err != nil {
+			return nil, err
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		return &externalTransport{Transport: transport, token: token, authorities: slices.Clone(authorities)}, nil
+	}
 	return newClientTransport(options, receiver)
+}
+
+type externalTransport struct {
+	*http.Transport
+	token       *tokenFile
+	authorities []string
+	// targets, when set, holds the authority to dial for each entry of authorities.
+	targets []string
+}
+
+// rejectRequest releases the body when the request never reaches the underlying transport.
+func rejectRequest(req *http.Request, err error) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, err
+}
+
+func (t *externalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "http" {
+		return rejectRequest(req, fmt.Errorf("external token transport requires http, got %q", req.URL.Scheme))
+	}
+	match := slices.IndexFunc(t.authorities, func(host string) bool { return normalizeAuthority(host) == normalizeAuthority(req.URL.Host) })
+	if req.URL.Hostname() == "" || req.URL.Opaque != "" || req.URL.User != nil ||
+		(req.Host != "" && normalizeAuthority(req.Host) != normalizeAuthority(req.URL.Host)) || match < 0 {
+		return rejectRequest(req, errors.New("external token transport refuses unconfigured destination"))
+	}
+	value, err := t.token.Token()
+	if err != nil {
+		return rejectRequest(req, err)
+	}
+	req = req.WithContext(req.Context())
+	// Dial the configured spelling: a rooted short name ("svc.") skips the resolver search
+	// list that its configured relative form relies on, so it may name a different host.
+	u := *req.URL
+	u.Host = t.authorities[match]
+	if t.targets != nil {
+		u.Host = t.targets[match]
+	}
+	req.URL = &u
+	req.Host = ""
+	req.Header = bearerHeader(req.Header, value)
+	return t.Transport.RoundTrip(req)
 }
 
 // clientTransport attaches the receiver's token and stops reusing connections outside the
@@ -102,15 +168,18 @@ type clientTransport struct {
 	spiffeID string
 	token    *tokenFile
 
-	mu      sync.Mutex
-	current *http.Transport
-	retired map[*http.Transport]struct{}
-	conns   map[*trackedConn]connectionValidity
+	mu           sync.Mutex
+	current      *http.Transport
+	poolMaterial *material
+	retired      map[*http.Transport]struct{}
+	conns        map[*trackedConn]connectionValidity
 }
 
 type connectionValidity struct {
 	notBefore time.Time
 	notAfter  time.Time
+	trust     [sha256.Size]byte
+	epoch     uint64
 }
 
 // trackedConn is a connection that clientTransport stops tracking when it is closed.
@@ -131,8 +200,9 @@ func (c *trackedConn) Close() error {
 
 func newClientTransport(options authz.Options, receiver string) (*clientTransport, error) {
 	mode := options.EffectiveMode()
-	if options.CertificateDirectory == "" || options.TokenDirectory == "" || options.Namespace == "" {
-		return nil, fmt.Errorf("authorization mode %q requires certificateDirectory, tokenDirectory, and namespace", mode)
+	// A client verifies servers against the CA bundle; only receivers need a server certificate.
+	if options.EffectiveCADirectory() == "" || options.TokenDirectory == "" || options.Namespace == "" {
+		return nil, fmt.Errorf("authorization mode %q requires caDirectory or certificateDirectory, tokenDirectory, and namespace", mode)
 	}
 	if receiver == "" {
 		return nil, errors.New("receiver is required")
@@ -182,7 +252,7 @@ func (t *clientTransport) newPool() *http.Transport {
 
 func (t *clientTransport) dialTLS(ctx context.Context, network, addr string, pool *http.Transport) (net.Conn, error) {
 	var validity connectionValidity
-	config, err := t.source.clientConfig(t.spiffeID, func(chain []*x509.Certificate) {
+	config, snapshot, err := t.source.clientSnapshot(t.spiffeID, func(chain []*x509.Certificate) {
 		validity = chainValidity(chain)
 	})
 	if err != nil {
@@ -204,13 +274,24 @@ func (t *clientTransport) dialTLS(ctx context.Context, network, addr string, poo
 		_ = raw.Close()
 		return nil, err
 	}
+	validity.trust, validity.epoch = snapshot.trust, snapshot.epoch
+	if snapshot.notBefore.After(validity.notBefore) {
+		validity.notBefore = snapshot.notBefore
+	}
+	if snapshot.notAfter.Before(validity.notAfter) {
+		validity.notAfter = snapshot.notAfter
+	}
 
 	t.mu.Lock()
-	t.conns[tracked] = validity
-	// A request that started before its pool was retired can still dial on it.
-	if pool != nil && pool != t.current {
-		t.retired[pool] = struct{}{}
+	// Verification used only snapshot. Before exposing the connection to
+	// net/http, check that neither its trust nor its destination pool retired.
+	live, err := t.source.loadCurrent()
+	if err != nil || live != snapshot || pool != nil && (pool != t.current || snapshot != t.poolMaterial) {
+		t.mu.Unlock()
+		_ = raw.Close()
+		return nil, errors.New("TLS trust generation retired during dial")
 	}
+	t.conns[tracked] = validity
 	t.mu.Unlock()
 	return conn, nil
 }
@@ -248,19 +329,34 @@ func (t *clientTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeBody(req)
 		return nil, err
 	}
-	pool := t.transportForRequest()
+	current, err := t.source.load()
+	pool := t.transportForRequest(current)
+	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 
 	req = req.WithContext(req.Context())
-	req.Header = req.Header.Clone()
+	req.Header = bearerHeader(req.Header, token)
+	return pool.RoundTrip(req)
+}
+
+func bearerHeader(original http.Header, token string) http.Header {
+	header := original.Clone()
+	if header == nil {
+		header = make(http.Header)
+	}
 	// Header.Set touches only the canonical key, and the transport sends non-canonical keys
 	// as written, so drop every case variant first.
-	for k := range req.Header {
+	for k := range header {
 		if strings.EqualFold(k, "Authorization") {
-			delete(req.Header, k)
+			delete(header, k)
 		}
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	return pool.RoundTrip(req)
+	header.Set("Authorization", "Bearer "+token)
+	return header
 }
 
 // closeBody closes req's body, if any, for a request that will not be sent.
@@ -291,13 +387,14 @@ func (t *clientTransport) poolsLocked() []*http.Transport {
 	return pools
 }
 
-func (t *clientTransport) transportForRequest() *http.Transport {
+func (t *clientTransport) transportForRequest(material *material) *http.Transport {
 	var expired []*trackedConn
 	t.mu.Lock()
 	now := t.source.now()
-	replace := t.current == nil
+	replace := t.current == nil || t.poolMaterial != material
 	for conn, validity := range t.conns {
-		if now.Before(validity.notBefore) || now.After(validity.notAfter) {
+		if material == nil || validity.trust != material.trust || validity.epoch != material.epoch ||
+			now.Before(validity.notBefore) || now.After(validity.notAfter) {
 			expired = append(expired, conn)
 			// An expired connection in a retired pool cannot serve this request, so closing
 			// it is enough.
@@ -311,6 +408,7 @@ func (t *clientTransport) transportForRequest() *http.Transport {
 			t.retired[t.current] = struct{}{}
 		}
 		t.current = t.newPool()
+		t.poolMaterial = material
 	}
 	// Close idle connections in retired pools, including connections that finished their
 	// requests since the pool was retired, and forget pools with no connections left.
@@ -403,47 +501,183 @@ func (f *tokenFile) Token() (string, error) {
 
 // NewUpgradeTransport returns plain when the authorization mode is off. Otherwise it returns
 // a transport that sends requests for the given components with NewClientTransport, changing
-// an http URL to https, and sends all other requests through plain. A component matches by any
-// of its DNS names: <component>, <component>.<namespace>, or <component>.<namespace>.svc.
-func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, components []string) (http.RoundTripper, error) {
+// an http URL to https with the Radius provider, and sends all other requests through plain.
+// The external provider requires HTTP and never silently downgrades HTTPS. A component matches by any
+// of its DNS names: <component>, <component>.<namespace>, <component>.<namespace>.svc, or
+// <component>.<namespace>.svc.<cluster domain>, compared after the ASCII conversion net/http applies
+// before dialing, without case and without a trailing dot; a non-ASCII host that conversion rejects is
+// refused. With the external provider, a request for a configured endpoint dials that endpoint, and a
+// request for another of these names at the port of a configured endpoint dials that endpoint when it
+// is the only one the name identifies; a name that identifies several endpoints is refused.
+func NewUpgradeTransport(options authz.Options, plain http.RoundTripper, components []string, endpoints ...string) (http.RoundTripper, error) {
+	if err := options.ValidateTLSProvider(); err != nil {
+		return nil, err
+	}
 	if options.EffectiveMode() == authz.ModeOff {
 		return plain, nil
 	}
 
 	secure := map[string]http.RoundTripper{}
+	exact := map[string]bool{}
+	ambiguous := map[string]bool{}
 	for _, c := range components {
-		transport, err := newClientTransport(options, c)
+		aliases := []string{c, c + "." + options.Namespace, c + "." + options.Namespace + ".svc"}
+		var authorities, targets []string
+		if options.EffectiveTLSProvider() == authz.TLSProviderExternal {
+			// Configured authorities come first and dial themselves. An alias dials the endpoint it
+			// was derived from only when it is not itself configured and names a single endpoint;
+			// an alias shared by endpoints is ambiguous and is refused.
+			var aliasHosts []string
+			aliasTargets := map[string]map[string]bool{}
+			aliasTarget := map[string]string{}
+			for _, endpoint := range endpoints {
+				u, err := url.Parse(endpoint)
+				if err != nil || u.Scheme != "http" || componentForHost(u.Hostname(), options.Namespace, []string{c}) == "" {
+					continue
+				}
+				authorities = append(authorities, u.Host)
+				targets = append(targets, u.Host)
+				exact[normalizeAuthority(u.Host)] = true
+				for _, alias := range aliases {
+					host := alias
+					if u.Port() != "" {
+						host = net.JoinHostPort(alias, u.Port())
+					}
+					// A short alias resolves through the search list and may name another host.
+					key := normalizeAuthority(host)
+					if aliasTargets[key] == nil {
+						aliasTargets[key] = map[string]bool{}
+						aliasHosts = append(aliasHosts, host)
+						aliasTarget[key] = u.Host
+					}
+					aliasTargets[key][normalizeAuthority(u.Host)] = true
+				}
+			}
+			for _, host := range aliasHosts {
+				key := normalizeAuthority(host)
+				if len(aliasTargets[key]) > 1 {
+					ambiguous[key] = true
+				}
+				if exact[key] || len(aliasTargets[key]) != 1 {
+					continue
+				}
+				authorities = append(authorities, host)
+				targets = append(targets, aliasTarget[key])
+			}
+		}
+		transport, err := NewClientTransport(options, c, authorities...)
 		if err != nil {
 			return nil, err
 		}
+		if external, ok := transport.(*externalTransport); ok {
+			external.targets = targets
+		}
 
 		secure[c] = transport
-		secure[c+"."+options.Namespace] = transport
-		secure[c+"."+options.Namespace+".svc"] = transport
 	}
-	return &upgradeTransport{plain: plain, secure: secure}, nil
+	return &upgradeTransport{plain: plain, secure: secure, namespace: options.Namespace, components: slices.Clone(components), external: options.EffectiveTLSProvider() == authz.TLSProviderExternal, exact: exact, ambiguous: ambiguous}, nil
 }
 
 type upgradeTransport struct {
 	plain http.RoundTripper
-	// secure maps each accepted host name to the transport for its component.
-	secure map[string]http.RoundTripper
+	// secure maps each component to its transport.
+	secure     map[string]http.RoundTripper
+	namespace  string
+	components []string
+	external   bool
+	// exact holds the normalized configured external endpoint authorities.
+	exact map[string]bool
+	// ambiguous holds the normalized aliases that several configured external endpoints share.
+	ambiguous map[string]bool
 }
 
 // RoundTrip implements http.RoundTripper.
 func (t *upgradeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	secure, ok := t.secure[hostname(req.URL.Host)]
+	// Classify the host net/http dials, so no spelling of a component address reaches plain.
+	host, err := dialHost(hostname(req.URL.Host))
+	if err != nil {
+		return rejectRequest(req, fmt.Errorf("upgrade transport refuses host %q: %w", req.URL.Hostname(), err))
+	}
+	component := componentForHost(host, t.namespace, t.components)
+	secure, ok := t.secure[component]
 	if !ok {
 		return t.plain.RoundTrip(req)
 	}
 
-	if req.URL.Scheme == "http" {
-		u := *req.URL
+	// A shallow copy keeps the caller's live req.Trailer; only the URL and Host are replaced.
+	original := req
+	req = req.WithContext(req.Context())
+	u := *req.URL
+	if t.external {
+		// A configured authority dials itself. Otherwise present the Service name without its
+		// cluster domain, so another spelling of the Service at a configured port dials the
+		// endpoint that alias names, if it names only one. The alias is checked for ambiguity
+		// before it is matched, since it may also be configured as an endpoint itself.
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		port := req.URL.Port()
+		if svc := component + "." + t.namespace + ".svc"; strings.HasPrefix(host, svc+".") && !t.exact[normalizeAuthority(joinHostPort(host, port))] {
+			if t.ambiguous[normalizeAuthority(joinHostPort(svc, port))] {
+				return rejectRequest(original, fmt.Errorf("upgrade transport refuses unconfigured destination %q: it names several endpoints", original.URL.Host))
+			}
+			host = svc
+		}
+		host = joinHostPort(host, port)
+		if original.Host != "" && normalizeAuthority(original.Host) == normalizeAuthority(original.URL.Host) {
+			req.Host = ""
+		}
+		u.Host = host
+	} else if u.Scheme == "http" {
 		u.Scheme = "https"
-		req = req.WithContext(req.Context())
-		req.URL = &u
 	}
+	req.URL = &u
 	return secure.RoundTrip(req)
+}
+
+// dialHost returns the ASCII form net/http dials for host, converting a non-ASCII host as
+// net/http does. net/http dials a host it cannot convert as spelled, so that is an error.
+func dialHost(host string) (string, error) {
+	for i := 0; i < len(host); i++ {
+		if host[i] >= utf8.RuneSelf {
+			return idna.Lookup.ToASCII(host)
+		}
+	}
+	return host, nil
+}
+
+// componentForHost returns the component whose Service DNS name host spells, or "" when host
+// names none of them. host must be the ASCII form from dialHost. Matching ignores case and a
+// trailing dot, and accepts any cluster domain after <component>.<namespace>.svc, so no spelling of
+// a component address falls back to plain HTTP. The Radius provider still verifies the server's SPIFFE ID, and the external provider its
+// configured authorities, before either sends a token.
+func componentForHost(host, namespace string, components []string) string {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	for _, c := range components {
+		if host == c || host == c+"."+namespace {
+			return c
+		}
+		if svc := c + "." + namespace + ".svc"; host == svc || strings.HasPrefix(host, svc+".") {
+			return c
+		}
+	}
+	return ""
+}
+
+// normalizeAuthority lowercases an authority and drops the host's trailing dot, matching the
+// spellings componentForHost routes to the same component.
+func normalizeAuthority(authority string) string {
+	authority = strings.ToLower(authority)
+	if host, port, err := net.SplitHostPort(authority); err == nil {
+		return net.JoinHostPort(strings.TrimSuffix(host, "."), port)
+	}
+	return strings.TrimSuffix(authority, ".")
+}
+
+// joinHostPort joins host and port, or returns host when port is empty.
+func joinHostPort(host, port string) string {
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
 }
 
 func hostname(hostport string) string {

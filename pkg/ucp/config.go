@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -87,6 +88,9 @@ type Config struct {
 	// Server is the configuration for the HTTP server.
 	Server hostoptions.ServerOptions `yaml:"server"`
 
+	// SHA256Migration is the configuration for the automatic migration of SHA-1-derived values.
+	SHA256Migration hashmigration.Config `yaml:"sha256Migration"`
+
 	// Tracing is the configuration for the tracing system.
 	Tracing traceservice.Options `yaml:"tracerProvider"`
 
@@ -121,6 +125,9 @@ type AWSConfig struct {
 
 // RoutingConfig provides configuration for UCP routing.
 type RoutingConfig struct {
+	// AuthenticateDeploymentEngine opts a compatible engine into receiver-token authentication.
+	AuthenticateDeploymentEngine bool `yaml:"authenticateDeploymentEngine,omitempty"`
+
 	// DefaultDownstreamEndpoint is the default destination when a resource provider does not provide a downstream endpoint.
 	// In practice, this points to the URL of dynamic-rp.
 	DefaultDownstreamEndpoint string `yaml:"defaultDownstreamEndpoint"`

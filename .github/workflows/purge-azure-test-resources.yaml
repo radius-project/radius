@@ -45,8 +45,14 @@ jobs:
     # twice a day, so any groups not reached in one run are handled by the next.
     timeout-minutes: 30
     permissions:
+      contents: read # Required to check out the purge script
       id-token: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Login to Azure
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -57,6 +63,8 @@ jobs:
       - name: Find old test resource groups
         env:
           AZURE_SUBSCRIPTIONID_TESTS: ${{ secrets.AZURE_SUBSCRIPTIONID_TESTS }}
+          # Never delete the long-lived Terraform state group, whatever its name.
+          TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
         run: |
           echo "## Test resource group list" >> $GITHUB_STEP_SUMMARY
 
@@ -70,6 +78,12 @@ jobs:
           hours_ago=$((current_time - VALID_RESOURCE_WINDOW))
           while IFS=$'\t' read -r name creation_time; do
             if [[ ! "$name" =~ ^"samplestest-" ]] && [[ ! "$name" =~ ^"radtest-" ]] && [[ ! "$name" =~ ^"tfrg" ]]; then
+              continue
+            fi
+
+            # Azure resource group names are case-insensitive.
+            if [[ -n "${TEST_TERRAFORM_STATE_RESOURCE_GROUP:-}" && "${name,,}" == "${TEST_TERRAFORM_STATE_RESOURCE_GROUP,,}" ]]; then
+              echo " * :lock: $name - shared Terraform state" >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
 
@@ -131,6 +145,15 @@ jobs:
               while [ "$(jobs -r | wc -l)" -ge "${max_parallel}" ]; do wait -n; done
           done < "${AZURE_RG_DELETE_LIST_FILE}"
           wait
+
+      # Test_TerraformCloudBackend_AzureRM creates one container per run in the shared
+      # state storage account and deletes it during cleanup. This removes the ones a
+      # crashed run left behind. It does nothing until the account is configured.
+      - name: Delete old Terraform state containers
+        env:
+          TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
+          TEST_TERRAFORM_STATE_STORAGE_ACCOUNT: ${{ vars.TEST_TERRAFORM_STATE_STORAGE_ACCOUNT }}
+        run: MAX_AGE_SECONDS="$((VALID_RESOURCE_WINDOW))" bash ./.github/scripts/purge-terraform-state-containers.sh
 
   purge_bicep_types:
     runs-on: ubuntu-24.04
