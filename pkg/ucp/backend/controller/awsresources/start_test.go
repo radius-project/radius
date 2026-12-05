@@ -915,9 +915,6 @@ func newRenewedPast(db database.Client, reads int32) renewedPast {
 }
 
 func (d renewedPast) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
-	if d.done.Load() >= d.reads {
-		return d.Client.Get(ctx, id, options...)
-	}
 	for wait := time.Now().Add(10 * time.Second); time.Now().Before(wait); {
 		obj, err := d.Client.Get(ctx, id, options...)
 		if err != nil {
@@ -927,9 +924,14 @@ func (d renewedPast) Get(ctx context.Context, id string, options ...database.Get
 		if err := obj.As(rec); err != nil {
 			return nil, err
 		}
+		if rec.Properties.StartState != records.StartSending {
+			return obj, nil
+		}
 		if renewal := int64(rec.Properties.StartRenewal); renewal > d.last.Load() {
 			d.last.Store(renewal)
-			d.done.Add(1)
+			if d.done.Load() < d.reads {
+				d.done.Add(1)
+			}
 			return obj, nil
 		}
 		time.Sleep(time.Millisecond)
