@@ -256,6 +256,8 @@ export async function verifyReleaseBuildSource({
     args.push("--require-sibling-releases");
   if (plan.source.productRef === "refs/heads/main")
     args.push("--frozen-first-rc");
+  // The tag's readers must understand a unified plan before any tag exists.
+  if (plan.releaseContractVersion === 2) args.push("--require-unified-release");
   // Published releases resume with their tagged workflows too. Reject sources
   // that still need the retired azure-octo/radius-publisher or its App.
   args.push("--require-current-bicep", "--require-current-engine");

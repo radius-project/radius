@@ -190,6 +190,11 @@ jobs:
             bash ./.github/scripts/prepare-release.sh "${preflight[@]}" \
               --existing-plan "${plan}"
           fi
+          # From the unified release channel, the plan also freezes the
+          # Deployment Engine commit (see release-version.sh).
+          contract="$(bash -c 'source ./.github/scripts/release-version.sh &&
+            radius_release_plan_contract "$1"' _ "${CHANNEL}")"
+
           # A tag runs the frozen product's build tooling, not main's tooling.
           product_commit="$(<"${output_dir}/product-commit.txt")"
           targets=.github/release-parity/targets.json
@@ -203,12 +208,11 @@ jobs:
           if [[ "${version}" == "v${CHANNEL}.0-rc.1" ]]; then
             args+=(--frozen-first-rc)
           fi
+          # The tag's readers must understand the plan before any tag exists.
+          if [[ "${contract}" == 2 ]]; then
+            args+=(--require-unified-release)
+          fi
           bash ./.github/scripts/verify-release-build-contract.sh "${args[@]}"
-
-          # From the unified release channel, the plan also freezes the
-          # Deployment Engine commit (see release-version.sh).
-          contract="$(bash -c 'source ./.github/scripts/release-version.sh &&
-            radius_release_plan_contract "$1"' _ "${CHANNEL}")"
 
           {
             echo "existing=${existing_state}"

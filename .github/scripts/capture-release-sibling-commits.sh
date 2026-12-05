@@ -29,7 +29,7 @@ CHANNEL=""
 OUTPUT_FILE=""
 ENTRIES_FILE=""
 DEPLOYMENT_ENGINE_COMMIT=""
-REPOSITORIES=(recipes dashboard bicep-types-aws)
+REPOSITORIES=()
 
 cleanup() {
     if [[ -n "${ENTRIES_FILE}" ]]; then
@@ -104,17 +104,18 @@ main() {
     fi
     [[ -n "${OUTPUT_FILE}" ]] || fail "output path is required"
     contract="$(radius_release_plan_contract "${CHANNEL}")"
-    if [[ "${contract}" == 2 ]]; then
-        REPOSITORIES+=(deployment-engine)
-    elif [[ -n "${DEPLOYMENT_ENGINE_COMMIT}" ]]; then
+    if [[ "${contract}" != 2 && -n "${DEPLOYMENT_ENGINE_COMMIT}" ]]; then
         fail "--deployment-engine-commit requires release channel 0.${RADIUS_UNIFIED_RELEASE_FIRST_MINOR} or later"
     fi
+    command -v git >/dev/null || fail "required command not found: git"
+    command -v jq >/dev/null || fail "required command not found: jq"
+    mapfile -t REPOSITORIES < <(
+        radius_release_sibling_names "${CHANNEL}" | jq -r '.[]'
+    )
     if [[ -n "${DEPLOYMENT_ENGINE_COMMIT}" &&
         ! "${DEPLOYMENT_ENGINE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
         fail "--deployment-engine-commit must be a full commit SHA"
     fi
-    command -v git >/dev/null || fail "required command not found: git"
-    command -v jq >/dev/null || fail "required command not found: jq"
 
     ENTRIES_FILE="$(mktemp "${TMPDIR:-/tmp}/release-siblings-XXXXXX")"
     : >"${ENTRIES_FILE}"

@@ -16,7 +16,11 @@ import {
   waitForReleaseState
 } from "./release-reconciliation.mjs";
 
-const siblingNames = ["recipes", "dashboard", "bicep-types-aws"];
+// The one list of release repositories, shared with the shell scripts through
+// radius_release_sibling_names in release-version.sh.
+const allSiblings = JSON.parse(
+  await readFile(new URL("./release-siblings.json", import.meta.url), "utf8")
+);
 const fullSha = /^[a-f0-9]{40}$/;
 
 export function releaseTargets(plan, manifest, sourceSha) {
@@ -24,7 +28,9 @@ export function releaseTargets(plan, manifest, sourceSha) {
   // A unified plan (releaseContractVersion 2) freezes the Deployment Engine
   // commit alongside the other siblings. A legacy plan leaves it to the lock.
   const unified = plan.releaseContractVersion === 2;
-  const planned = unified ? [...siblingNames, "deployment-engine"] : siblingNames;
+  const planned = allSiblings.filter(
+    (name) => unified || name !== "deployment-engine"
+  );
   if (
     plan.schemaVersion !== 2 ||
     (plan.releaseContractVersion !== undefined && !unified) ||

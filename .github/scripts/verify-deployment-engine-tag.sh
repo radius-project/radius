@@ -62,13 +62,18 @@ to that commit.
 With --planned-commit, the release plan froze the commit to release. The tag,
 if it exists, must resolve to <sha>, and a missing tag reports <sha> as the
 commit the controller will tag. An unsigned tag or a missing tag must name a
-commit that is reachable from main or from the release/X.Y branch of <tag>.
+commit that is reachable from main, where GitHub must verify its signature, or
+from the release/X.Y branch of <tag>, whose rebase-merged backports are
+protected by pull-request review instead.
 EOF
 }
 
 # The release plan freezes the commit, so it may be on main (the first
 # release candidate) or on the protected release branch (later candidates and
-# the final). A branch that does not exist yet is skipped.
+# the final). A branch that does not exist yet is skipped. A commit on main
+# keeps the GitHub signature check of the legacy path. A commit that only the
+# release branch has is a rebase-merged backport that its pull-request review
+# and the branch ruleset protect, and the rebase drops the author's signature.
 require_planned_branch_commit() {
     local commit="$1"
     local version="${TAG#v}" major minor branch comparison status
@@ -89,7 +94,14 @@ require_planned_branch_commit() {
         fi
         status="$(jq -r '.status' <<<"${comparison}")"
         case "${status}" in
-            ahead | identical) return ;;
+            ahead | identical)
+                if [[ "${branch}" == main && "$(jq -r \
+                    '.base_commit.commit.verification.verified' \
+                    <<<"${comparison}")" != "true" ]]; then
+                    fail "Deployment Engine commit ${commit} is on main without a GitHub-verified signature; push a signed tag to release it"
+                fi
+                return
+                ;;
         esac
     done
     fail "Deployment Engine commit ${commit} is on neither main nor release/${minor}; plan a reviewed commit from one of those branches, or push a signed tag to release another commit"

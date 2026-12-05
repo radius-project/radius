@@ -322,14 +322,13 @@ validate_plan_fields() {
         1)
             [[ "$(plan_value '.releaseContractVersion')" == "null" ]] ||
                 fail "release contract marker is not valid before the unified contract"
-            names='["recipes", "dashboard", "bicep-types-aws"]'
             ;;
         2)
             [[ "$(plan_value '.releaseContractVersion')" == "2" ]] ||
                 fail "release plan must declare releaseContractVersion 2"
-            names='["recipes", "dashboard", "bicep-types-aws", "deployment-engine"]'
             ;;
     esac
+    names="$(radius_release_sibling_names "${channel}")"
     yq -o=json -I=0 '.' "${TEMP_DIR}/release-plan.yaml" \
                                                         | NAMES="${names}" CHANNEL="${channel}" jq -e '
         .siblingRepositories | type == "array" and

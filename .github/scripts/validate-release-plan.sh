@@ -140,14 +140,6 @@ normalize_release_notes() {
     ' > "${output}"
 }
 
-sibling_repository_names() {
-    case "$(radius_release_plan_contract "$1")" in
-        1) echo '["recipes", "dashboard", "bicep-types-aws"]' ;;
-        2) echo '["recipes", "dashboard", "bicep-types-aws", "deployment-engine"]' ;;
-        *) return 1 ;;
-    esac
-}
-
 # The approved plan is authoritative for sibling commits. A sibling branch
 # that advanced after preparation is not drift; each frozen commit must only
 # still be reachable from the branch it was captured on, so the controller
@@ -158,7 +150,7 @@ verify_planned_siblings() {
     local scratch="${TEMP_DIR}/sibling-scratch"
     local name source_ref source_commit repository head names
 
-    names="$(sibling_repository_names "${channel}")" ||
+    names="$(radius_release_sibling_names "${channel}")" ||
         fail "release channel must use X.Y format"
     CHANNEL="${channel}" NAMES="${names}" jq -e '
         type == "array" and

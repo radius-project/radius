@@ -86,6 +86,18 @@ radius_release_plan_contract() {
     fi
 }
 
+# Repositories a plan freezes, as a JSON array in plan order, for a channel. The
+# list lives in release-siblings.json so the JavaScript publisher reads the same
+# one; deployment-engine is part of it only from contract 2.
+radius_release_sibling_names() {
+    local contract
+
+    contract="$(radius_release_plan_contract "$1")" || return 1
+    jq -c --argjson contract "${contract}" \
+        'map(select($contract >= 2 or . != "deployment-engine"))' \
+        "$(dirname "${BASH_SOURCE[0]}")/release-siblings.json"
+}
+
 radius_release_environment() {
     local reference="${GITHUB_REF:-}"
     local version=edge channel=edge chart_version=0.42.42-dev

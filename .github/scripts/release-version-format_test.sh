@@ -204,10 +204,29 @@ EOF
     done
 }
 
+assert_sibling_names() {
+    local channel expected actual
+
+    while IFS='|' read -r channel expected; do
+        actual="$(radius_release_sibling_names "${channel}")"
+        if [[ "${actual}" != "${expected}" ]]; then
+            fail_test "channel ${channel} lists siblings ${actual}, not ${expected}"
+        fi
+    done <<'EOF'
+0.63|["recipes","dashboard","bicep-types-aws"]
+0.64|["recipes","dashboard","bicep-types-aws","deployment-engine"]
+1.0|["recipes","dashboard","bicep-types-aws","deployment-engine"]
+EOF
+    if radius_release_sibling_names 0.64.0 >/dev/null 2>&1; then
+        fail_test "sibling list accepted an invalid channel"
+    fi
+}
+
 main() {
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/release-version-format-test-XXXXXX")"
 
     assert_plan_contract
+    assert_sibling_names
     assert_tag_parser "0.61.0-rc.1"
     assert_tag_parser "0.60.0-rc3"
     assert_workflow_environment

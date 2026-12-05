@@ -89,7 +89,10 @@ case "$*" in
     *"/compare/"*)
         printf '%s\n' "$2" >>"${FAKE_COMPARISONS}"
         status="${FAKE_COMPARE:-ahead}"
+        verified="${FAKE_VERIFIED:-true}"
         if [[ "$2" == *"...release/"* ]]; then
+            # Rebase-merged backports carry no GitHub-verified signature.
+            verified="${FAKE_RELEASE_VERIFIED:-false}"
             status="${FAKE_RELEASE_COMPARE:-missing}"
             if [[ "${status}" == missing ]]; then
                 echo "gh: Not Found (HTTP 404)" >&2
@@ -97,7 +100,7 @@ case "$*" in
             fi
         fi
         printf '{"status":"%s","base_commit":{"commit":{"verification":{"verified":%s}}}}\n' \
-            "${status}" "${FAKE_VERIFIED:-true}"
+            "${status}" "${verified}"
         ;;
     *"/commits/"*)
         if [[ -z "${FAKE_BASE_COMMIT:-}" ]]; then
@@ -138,7 +141,7 @@ repository() {
     export FAKE_COMPARE="${3:-ahead}"
     export FAKE_BASE_COMMIT="${4:-}"
     export FAKE_COMPARISONS="${TEST_ROOT}/comparisons"
-    unset FAKE_REF_ERROR FAKE_VERIFIED FAKE_RELEASE_COMPARE
+    unset FAKE_REF_ERROR FAKE_VERIFIED FAKE_RELEASE_COMPARE FAKE_RELEASE_VERIFIED
     : >"${FAKE_COMPARISONS}"
     : >"${TEST_ROOT}/outputs"
 }
@@ -582,7 +585,6 @@ test_unreadable_repository_is_not_reported_as_missing_tag() {
 
 test_planned_commit_may_be_on_main() {
     repository "" "" ahead "${COMMIT_B}"
-    export FAKE_VERIFIED=false
     run_script --planned-commit "${COMMIT_B}" v0.64.0-rc.1
     expect_outputs "${COMMIT_B}" absent \
         "a missing tag must plan the frozen commit on main" || return
@@ -593,12 +595,35 @@ test_planned_commit_may_be_on_main() {
     ((++PASS))
 }
 
+test_planned_main_commit_requires_verified_signature() {
+    repository "" "" ahead "${COMMIT_B}"
+    export FAKE_VERIFIED=false
+    run_script --planned-commit "${COMMIT_B}" v0.64.0-rc.1
+    expect_failure "is on main without a GitHub-verified signature" \
+        "a planned commit on main must keep the signature check" || return
+    [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "an unverified main commit was planned"; return; }
+
+    repository "${LIGHTWEIGHT_REF}" "" ahead "${COMMIT_A}"
+    export FAKE_VERIFIED=false
+    run_script --planned-commit "${COMMIT_A}" v0.64.0-rc.1
+    expect_failure "is on main without a GitHub-verified signature" \
+        "an existing unsigned tag on an unverified main commit must fail" || return
+
+    # A release branch that contains the commit does not waive main's check.
+    repository "" "" ahead "${COMMIT_B}"
+    export FAKE_VERIFIED=false FAKE_RELEASE_COMPARE=ahead
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "is on main without a GitHub-verified signature" \
+        "an unverified main commit must not pass through the release branch" || return
+    ((++PASS))
+}
+
 test_planned_commit_may_be_on_release_branch() {
     repository "" "" diverged "${COMMIT_B}"
-    export FAKE_RELEASE_COMPARE=ahead
+    export FAKE_RELEASE_COMPARE=ahead FAKE_RELEASE_VERIFIED=false
     run_script --planned-commit "${COMMIT_B}" v0.64.0
     expect_outputs "${COMMIT_B}" absent \
-        "a missing tag must plan a commit on release/0.64" || return
+        "a missing tag must plan an unsigned backport on release/0.64" || return
     if [[ "$(<"${FAKE_COMPARISONS}")" != *"${COMMIT_B}...release/0.64"* ]]; then
         fail_test "the release/0.64 branch was not consulted"
         return
@@ -696,6 +721,7 @@ main() {
     test_existing_tag_is_verified_even_when_absence_is_allowed
     test_unreadable_repository_is_not_reported_as_missing_tag
     test_planned_commit_may_be_on_main
+    test_planned_main_commit_requires_verified_signature
     test_planned_commit_may_be_on_release_branch
     test_planned_commit_must_be_on_main_or_release_branch
     test_planned_commit_does_not_follow_the_branch
