@@ -978,37 +978,35 @@ jobs:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
         run: gh auth setup-git
 
-      - name: Reconcile radius-project/recipes
+      # One loop over the shared sibling list (release-siblings.json), each
+      # written by the shared branch-and-tag script. The Deployment Engine is
+      # reconciled earlier, by its own job, so the image lock can use it.
+      # The AWS tag is the verified landed pin, not the plan's base commit,
+      # and is not written once the release is published.
+      - name: Reconcile sibling release branches and tags
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
           VERSION: ${{ needs.validate.outputs.version }}
           RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ needs.validate.outputs.recipes-commit }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PUBLISHED: ${{ needs.validate.outputs.published }}
+          RECIPES_COMMIT: ${{ needs.validate.outputs.recipes-commit }}
+          DASHBOARD_COMMIT: ${{ needs.validate.outputs.dashboard-commit }}
+          BICEP_TYPES_AWS_COMMIT: >-
+            ${{ steps.lock-aws.outputs.commit || needs.validate.outputs.aws-release-commit }}
         run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            recipes "${VERSION}" "${RELEASE_BRANCH}" "${SOURCE_COMMIT}"
-
-      - name: Reconcile radius-project/dashboard
-        env:
-          GH_TOKEN: ${{ steps.release-token.outputs.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ needs.validate.outputs.dashboard-commit }}
-        run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            dashboard "${VERSION}" "${RELEASE_BRANCH}" "${SOURCE_COMMIT}"
-
-      - name: Reconcile radius-project/bicep-types-aws
-        if: needs.validate.outputs.published != 'true'
-        env:
-          GH_TOKEN: ${{ steps.release-token.outputs.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ steps.lock-aws.outputs.commit || needs.validate.outputs.aws-release-commit }}
-        run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            bicep-types-aws "${VERSION}" "${RELEASE_BRANCH}" \
-            "${SOURCE_COMMIT:?missing verified AWS release commit}"
+          source ./.github/scripts/release-version.sh
+          while read -r name; do
+            if [[ "${name}" == deployment-engine ||
+              ("${name}" == bicep-types-aws && "${PUBLISHED}" == true) ]]; then
+              continue
+            fi
+            variable="${name^^}"
+            variable="${variable//-/_}_COMMIT"
+            commit="${!variable:?missing ${name} release commit}"
+            ./.github/scripts/release-create-tag-and-branch.sh \
+              "${name}" "${VERSION}" "${RELEASE_BRANCH}" "${commit}"
+          done < <(radius_release_sibling_names "${CHANNEL}" | jq -r '.[]')
 
       - name: Install Bicep evidence tools
         if: needs.validate.outputs.ghcr-bicep == 'true'

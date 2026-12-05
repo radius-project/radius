@@ -304,14 +304,10 @@ validate_backports() {
 }
 
 validate_sibling_repositories() {
-    local contract expected_names
+    local expected_names
 
-    contract="$(radius_release_plan_contract "${CHANNEL}")" ||
+    expected_names="$(radius_release_sibling_names "${CHANNEL}")" ||
         fail "release channel must use X.Y format"
-    expected_names='["recipes", "dashboard", "bicep-types-aws"]'
-    if [[ "${contract}" == 2 ]]; then
-        expected_names='["recipes", "dashboard", "bicep-types-aws", "deployment-engine"]'
-    fi
     CHANNEL="${CHANNEL}" EXPECTED_NAMES="${expected_names}" jq -e '
         type == "array" and
         map(.name) == (env.EXPECTED_NAMES | fromjson) and
