@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8s_runtime "k8s.io/apimachinery/pkg/runtime"
 	schema "k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	applycorev1 "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/dynamic"
 	k8s "k8s.io/client-go/kubernetes"
@@ -141,15 +142,66 @@ func deleteNamespace(ctx context.Context, client k8s.Interface, namespace string
 	}
 
 	// Ensure the namespace is deleted. This will block until the namespace is no longer exist.
+	return waitForNamespaceDeletion(ctx, client, namespace, "")
+}
+
+// deleteNamespaceUID deletes namespace only while its UID is uid, so it never deletes a namespace that replaced the
+// one the caller checked, and waits until that namespace is gone.
+func deleteNamespaceUID(ctx context.Context, client k8s.Interface, namespace string, uid types.UID) error {
+	err := client.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if apierrors.IsConflict(err) {
+		return &NamespaceReplacedError{Namespace: namespace, Err: err}
+	}
+	if err != nil {
+		return err
+	}
+	return waitForNamespaceDeletion(ctx, client, namespace, uid)
+}
+
+// NamespaceReplacedError reports that rad kept Namespace because it no longer had the UID the user confirmed, so it is
+// not the namespace the user confirmed for deletion.
+type NamespaceReplacedError struct {
+	Namespace string
+	Err       error
+}
+
+func (e *NamespaceReplacedError) Error() string {
+	return fmt.Sprintf("namespace %s was replaced after it was confirmed for deletion; rad kept it: %v", e.Namespace, e.Err)
+}
+
+func (e *NamespaceReplacedError) Unwrap() error { return e.Err }
+
+// ReplacedNamespaces returns the namespace of each NamespaceReplacedError in the tree of err, including joined errors.
+func ReplacedNamespaces(err error) []string {
+	var namespaces []string
+	switch e := err.(type) {
+	case *NamespaceReplacedError:
+		return []string{e.Namespace}
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			namespaces = append(namespaces, ReplacedNamespaces(inner)...)
+		}
+	case interface{ Unwrap() error }:
+		namespaces = ReplacedNamespaces(e.Unwrap())
+	}
+	return namespaces
+}
+
+// waitForNamespaceDeletion waits until namespace no longer exists or, when uid is set, until the namespace with that
+// UID no longer exists.
+func waitForNamespaceDeletion(ctx context.Context, client k8s.Interface, namespace string, uid types.UID) error {
 	err := wait.PollUntilContextCancel(ctx, 2*time.Second, true, func(ctx context.Context) (done bool, err error) {
-		_, err = client.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+		current, err := client.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				return true, nil
 			}
 			return false, err
 		}
-		return false, nil
+		return uid != "" && current.UID != uid, nil
 	})
 	if err != nil {
 		return err
@@ -193,9 +245,12 @@ func GetContextFromConfigFileIfExists(configFilePath, context string) (string, e
 
 //go:generate go tool mockgen -typed -destination=./mock_kubernetes.go -package=kubernetes -self_package github.com/radius-project/radius/pkg/cli/kubernetes github.com/radius-project/radius/pkg/cli/kubernetes Interface
 type CleanupPlan struct {
-	Namespaces  []string
-	APIServices []string
-	CRDs        []string
+	Namespaces []string
+	// NamespaceUIDs, when set, holds the UID of each namespace in Namespaces that existed when the user confirmed the
+	// plan. PerformRadiusCleanup deletes a namespace only while it has that UID and skips a namespace without one.
+	NamespaceUIDs map[string]types.UID
+	APIServices   []string
+	CRDs          []string
 }
 
 type Interface interface {
@@ -205,6 +260,7 @@ type Interface interface {
 	DeleteCRDs(kubeContext string, crdNames []string) error
 	DeleteAPIService(kubeContext, name string) error
 	PerformRadiusCleanup(ctx context.Context, kubeContext string, plan CleanupPlan) error
+	NamespaceUIDs(ctx context.Context, kubeContext string, namespaces []string) (map[string]types.UID, error)
 }
 
 type Impl struct {
@@ -224,17 +280,22 @@ func (i *Impl) DeleteNamespace(kubeContext string) error {
 }
 
 func (i *Impl) DeleteNamespaceWithName(kubeContext, namespace string) error {
+	return deleteNamespaceWithName(context.Background(), kubeContext, namespace)
+}
+
+func deleteNamespaceWithName(ctx context.Context, kubeContext, namespace string) error {
 	clientSet, _, err := NewClientset(kubeContext)
 	if err != nil {
 		return err
 	}
-	if err := deleteNamespace(context.Background(), clientSet, namespace); err != nil {
-		return err
-	}
-	return nil
+	return deleteNamespace(ctx, clientSet, namespace)
 }
 
 func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
+	return deleteCRDs(context.Background(), kubeContext, crdNames)
+}
+
+func deleteCRDs(ctx context.Context, kubeContext string, crdNames []string) error {
 	_, config, err := NewClientset(kubeContext)
 	if err != nil {
 		return err
@@ -244,8 +305,10 @@ func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
 		return err
 	}
 	crdClient := client.ApiextensionsV1().CustomResourceDefinitions()
-	ctx := context.Background()
 	for _, name := range crdNames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := crdClient.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
@@ -254,6 +317,10 @@ func (i *Impl) DeleteCRDs(kubeContext string, crdNames []string) error {
 }
 
 func (i *Impl) DeleteAPIService(kubeContext, name string) error {
+	return deleteAPIService(context.Background(), kubeContext, name)
+}
+
+func deleteAPIService(ctx context.Context, kubeContext, name string) error {
 	config, err := NewCLIClientConfig(kubeContext)
 	if err != nil {
 		return err
@@ -262,7 +329,6 @@ func (i *Impl) DeleteAPIService(kubeContext, name string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
 	gvr := schema.GroupVersionResource{Group: "apiregistration.k8s.io", Version: "v1", Resource: "apiservices"}
 	if err := dynamicClient.Resource(gvr).Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return err
@@ -270,22 +336,76 @@ func (i *Impl) DeleteAPIService(kubeContext, name string) error {
 	return nil
 }
 
+// PerformRadiusCleanup deletes the APIServices, CRDs and namespaces of plan. It sends no further request once ctx is
+// canceled and then returns the cancellation error.
 func (i *Impl) PerformRadiusCleanup(ctx context.Context, kubeContext string, plan CleanupPlan) error {
 	var errs []error
 	for _, apiService := range plan.APIServices {
-		if err := i.DeleteAPIService(kubeContext, apiService); err != nil {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		if err := deleteAPIService(ctx, kubeContext, apiService); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(plan.CRDs) > 0 {
-		if err := i.DeleteCRDs(kubeContext, plan.CRDs); err != nil {
+		if err := deleteCRDs(ctx, kubeContext, plan.CRDs); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if plan.NamespaceUIDs == nil {
+		for _, ns := range plan.Namespaces {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(append(errs, err)...)
+			}
+			if err := deleteNamespaceWithName(ctx, kubeContext, ns); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(append(errs, ctx.Err())...)
+	}
+	clientSet, _, err := NewClientset(kubeContext)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
 	}
 	for _, ns := range plan.Namespaces {
-		if err := i.DeleteNamespaceWithName(kubeContext, ns); err != nil {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		uid, ok := plan.NamespaceUIDs[ns]
+		if !ok {
+			// The namespace did not exist when the user confirmed, so it is not the one they confirmed.
+			continue
+		}
+		if err := deleteNamespaceUID(ctx, clientSet, ns, uid); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, ctx.Err())...)
+}
+
+// NamespaceUIDs returns the UID of each namespace in namespaces that exists, keyed by name.
+func (i *Impl) NamespaceUIDs(ctx context.Context, kubeContext string, namespaces []string) (map[string]types.UID, error) {
+	clientSet, _, err := NewClientset(kubeContext)
+	if err != nil {
+		return nil, err
+	}
+	return namespaceUIDs(ctx, clientSet, namespaces)
+}
+
+func namespaceUIDs(ctx context.Context, client k8s.Interface, namespaces []string) (map[string]types.UID, error) {
+	uids := map[string]types.UID{}
+	for _, name := range namespaces {
+		ns, err := client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ns.DeletionTimestamp == nil {
+			uids[name] = ns.UID
+		}
+	}
+	return uids, nil
 }

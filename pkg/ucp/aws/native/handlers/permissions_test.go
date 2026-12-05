@@ -33,6 +33,7 @@ import (
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"amplify":                  "amplify",
 	"appsync":                  "appsync",
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
@@ -46,19 +47,27 @@ var iamPrefixes = map[string]string{
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
 	"glue":                     "glue",
+	"grafana":                  "grafana",
 	"iam":                      "iam",
 	"iot":                      "iot",
 	"kinesisanalyticsv2":       "kinesisanalytics",
 	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
+	"lambdamicrovms":           "lambda",
 	"medialive":                "medialive",
 	"neptune":                  "rds",
+	"opensearch":               "es",
+	"quicksight":               "quicksight",
 	"rds":                      "rds",
+	"redshift":                 "redshift",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
 	"sagemaker":                "sagemaker",
 	"servicecatalog":           "servicecatalog",
+	"ses":                      "ses",
+	"sesv2":                    "ses",
 	"sns":                      "sns",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
@@ -184,8 +193,19 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
 			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
+			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
 		"delete": {"rds:CreateDBClusterSnapshot", "rds:CreateDBSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+	}
+	// AWS checks the permission to change the asset's permissions when Quick Sight adds an asset to a folder or
+	// removes it.
+	quicksightAssets := []string{
+		"quicksight:UpdateAnalysisPermissions", "quicksight:UpdateDashboardPermissions", "quicksight:UpdateDataSetPermissions",
+		"quicksight:UpdateDataSourcePermissions", "quicksight:UpdateTopicPermissions",
+	}
+	for _, op := range []string{"create", "delete"} {
+		implied[op] = append(implied[op], quicksightAssets...)
 	}
 	// PutTableReplication also needs these on the source and destination tables, as its API reference says.
 	tableReplication := []string{
@@ -203,6 +223,15 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
 	implied["read"] = append(implied["read"], "glue:GetTable")
 	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
+	// endpoint it manages in the caller's VPC.
+	opensearchEC2 := []string{
+		"ec2:CreateVpcEndpoint", "ec2:DescribeVpcEndpoints", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints", "ec2:CreateTags",
+		"ec2:DescribeTags", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcs",
+	}
+	for _, op := range []string{"create", "update", "delete"} {
+		implied[op] = append(implied[op], opensearchEC2...)
+	}
 	registry, err := NewRegistry(aws.Config{})
 	require.NoError(t, err)
 	unused := []string{}

@@ -13,6 +13,7 @@ types:
           environment: environment
           application: myApplication.id
           model: 'gpt-5-mini'
+          modelVersion: '2025-08-07'
         }
       }
       ```
@@ -70,6 +71,10 @@ types:
               type: string
               default: gpt-5-mini
               description: "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided."
+            modelVersion:
+              type: string
+              default: "2025-08-07"
+              description: "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region."
             endpoint:
               type: string
               description: "(Read Only) The base URL used to call the model inference endpoint. Mapped from the recipe module's output."

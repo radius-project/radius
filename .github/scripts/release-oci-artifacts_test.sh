@@ -844,8 +844,13 @@ test_pins_external_images_without_rebuilding_or_moving_aliases() {
         "${TEST_ROOT}/index.json" > "${TEST_ROOT}/wrong-platform.json"
     if FAKE_IMAGE_INSPECTION="${TEST_ROOT}/wrong-platform.json" \
         run_script pin-image --registry example.test/radius --names dashboard \
-        --version 0.61.4 --channel 0.61 > /dev/null 2>&1; then
+        --version 0.61.4 --channel 0.61 > /dev/null 2> "${TEST_ROOT}/platform.log"; then
         fail_test "pinning accepted an unexpected platform set"
+        return
+    fi
+    if ! grep -Fq "has {\"platforms\":[\"linux/arm64\"],\"revisions\":[\"${SOURCE_SHA}\"]}, the plan expects {\"platforms\":[\"linux/amd64\"],\"revisions\":[\"${SOURCE_SHA}\"]}" \
+        "${TEST_ROOT}/platform.log"; then
+        fail_test "a platform mismatch did not report the observed and planned sets"
         return
     fi
     [[ "$(awk -F '\t' -v ref="${source_reference}" '$1 == ref {print $2}' \

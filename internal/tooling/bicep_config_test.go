@@ -69,6 +69,7 @@ func TestCheckedInBicepConfigs(t *testing.T) {
 	for _, path := range []string{
 		"bicepconfig.json",
 		".radius/bicepconfig.json",
+		"deploy/argocd-plugin/prefetch/bicepconfig.json",
 		"test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json",
 	} {
 		config := readConsumerConfig(t, filepath.Join("../..", path))
@@ -88,6 +89,7 @@ func TestBicepConsumerDefaultsAvoidProductionACR(t *testing.T) {
 	// release evidence or compatibility publishers and their tests.
 	paths := []string{
 		"bicepconfig.json", ".radius/bicepconfig.json",
+		"deploy/argocd-plugin/prefetch/bicepconfig.json",
 		"test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json",
 		"build/generate.mk", "build/scripts/generate-bicepconfig.sh",
 		"build/scripts/local-functional.sh", "build/scripts/sync-resource-types.sh",
