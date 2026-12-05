@@ -173,6 +173,8 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
 		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
+		redshift.NewDataShareAuthorization(redshiftAPI),
+		redshift.NewDataShareConsumerAssociation(redshiftAPI),
 		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
 		redshift.NewPartnerIntegration(redshiftAPI),
 		redshift.NewAuthenticationProfile(redshiftAPI),
