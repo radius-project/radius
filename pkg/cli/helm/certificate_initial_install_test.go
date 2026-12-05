@@ -252,7 +252,7 @@ func initialControllerFixture(t *testing.T, mode, provider string) (*initialCert
 			settings["issuerRef"] = map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "operator-issuer"}
 			_, err := store.dynamic.Resource(rotationIssuerResource).Namespace(store.namespace).Create(t.Context(), &unstructured.Unstructured{
 				Object: map[string]any{"apiVersion": "cert-manager.io/v1", "kind": "Issuer",
-					"metadata": map[string]any{"name": "operator-issuer", "namespace": store.namespace},
+					"metadata": map[string]any{"name": "operator-issuer", "namespace": store.namespace, "generation": int64(1)},
 					"spec":     map[string]any{"ca": map[string]any{"secretName": "unread-external-key"}}},
 			}, metav1.CreateOptions{})
 			require.NoError(t, err)
@@ -1256,6 +1256,75 @@ func TestCompletedOperatorCertificateMetadataUpdate(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.NoError(t, b.checkObservedMaterial(ctx))
+		})
+	}
+}
+
+// A cert-manager status write between durable publication and completion
+// changes only the issuer's resourceVersion. It must not strand the bootstrap,
+// while replacement, configuration and readiness loss still stop it.
+func TestUnfinishedIssuerRefBootstrapIssuerStatusUpdate(t *testing.T) {
+	for _, change := range []string{"status before retry", "status during run", "not ready", "changed spec", "replacement"} {
+		t.Run(change, func(t *testing.T) {
+			b, retry := initialControllerFixture(t, "issuerRef", "external")
+			ctx := t.Context()
+			issuers := b.store.dynamic.Resource(rotationIssuerResource).Namespace(b.store.namespace)
+			changeIssuer := func() {
+				issuer, err := issuers.Get(ctx, "operator-issuer", metav1.GetOptions{})
+				require.NoError(t, err)
+				status := "True"
+				switch change {
+				case "not ready":
+					status = "False"
+				case "changed spec":
+					issuer.Object["spec"] = map[string]any{"ca": map[string]any{"secretName": "another-external-key"}}
+				case "replacement":
+					issuer.SetUID("replacement")
+				}
+				issuer.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+					"type": "Ready", "status": status, "observedGeneration": issuer.GetGeneration(),
+				}}}
+				issuer.SetResourceVersion(issuer.GetResourceVersion() + "-status")
+				_, err = issuers.Update(ctx, issuer, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+			if change == "status during run" {
+				b.applyFixture = func(ctx context.Context) error {
+					changeIssuer()
+					return b.checkMaterial(ctx)
+				}
+				require.NoError(t, b.run(ctx))
+			} else {
+				b.applyFixture = func(context.Context) error { return errors.New("fixture pause") }
+				require.ErrorContains(t, b.run(ctx), "fixture pause")
+				changeIssuer()
+				resumed := retry()
+				kube := b.store.kube.(*kubefake.Clientset)
+				kube.ClearActions()
+				preflight := resumed.checkPrepared(ctx)
+				for _, action := range kube.Actions() {
+					require.Contains(t, []string{"get", "list"}, action.GetVerb(), "preflight must not refresh the pin without the Lease")
+				}
+				err := resumed.run(ctx)
+				switch change {
+				case "not ready":
+					require.ErrorContains(t, preflight, "is not Ready")
+					require.ErrorContains(t, err, "is not Ready")
+					return
+				case "changed spec", "replacement":
+					require.ErrorContains(t, preflight, "pinned issuer identity or configuration changed")
+					require.ErrorContains(t, err, "pinned issuer identity or configuration changed")
+					return
+				}
+				require.NoError(t, preflight)
+				require.NoError(t, err)
+			}
+			_, state, err := readInitialCertificateJournal(ctx, b.store)
+			require.NoError(t, err)
+			require.Equal(t, "complete", state.Phase)
+			live, err := issuers.Get(ctx, "operator-issuer", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, live.GetResourceVersion(), state.Issuers["aggregation"].ResourceVersion)
 		})
 	}
 }
