@@ -34,17 +34,14 @@ func TestLoadManifestRejectsUnknownFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid := strings.Replace(string(contents), "update: false", "updat: false", 1)
-	if invalid == string(contents) {
-		t.Fatal("test fixture does not contain update: false")
-	}
+	invalid := append(contents, []byte("\nunknownField: true\n")...)
 	path := filepath.Join(t.TempDir(), "tools.yaml")
-	if err := os.WriteFile(path, []byte(invalid), 0o644); err != nil {
+	if err := os.WriteFile(path, invalid, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	_, err = LoadManifest(path)
-	if err == nil || !strings.Contains(err.Error(), "field updat not found") {
+	if err == nil || !strings.Contains(err.Error(), "field unknownField not found") {
 		t.Fatalf("LoadManifest() error = %v, want unknown-field error", err)
 	}
 }

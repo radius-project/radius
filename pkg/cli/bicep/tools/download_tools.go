@@ -29,7 +29,7 @@ import (
 const (
 	// bicepVersion is the pinned version of the Bicep CLI to download.
 	// Keep synchronized with build/tools.yaml; upgrades require registry compatibility testing.
-	bicepVersion = "v0.46.1"
+	bicepVersion = "v0.49.2"
 
 	// binaryRepo is the name of the remote bicep binary repository
 	binaryRepo = "https://github.com/Azure/bicep/releases/download/" + bicepVersion + "/"
