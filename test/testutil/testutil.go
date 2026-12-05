@@ -207,22 +207,14 @@ func ExposeIngress(t *testing.T, ctx context.Context, client *k8s.Clientset, con
 	ExposePod(t, ctx, client, config, RadiusSystemNamespace, selector, remotePort, stopChan, portChan, errorChan)
 }
 
-// ExposePod creates a port-forward session. It finds a pod matching the given selector, creates an API Server URL,
-// sets up a port-forwarder, and sends the assigned port to the portChan channel.
+// ExposePod creates a port-forward session. It finds a running and ready pod matching the given selector, creates
+// an API Server URL, sets up a port-forwarder, and sends the assigned port to the portChan channel.
 func ExposePod(t *testing.T, ctx context.Context, client *k8s.Clientset, config *rest.Config, namespace string, selector string, remotePort int, stopChan chan struct{}, portChan chan int, errorChan chan error) {
-	// Find matching pods
-	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector, Limit: 1})
+	pod, err := findReadyPod(ctx, client, namespace, selector)
 	if err != nil {
 		errorChan <- err
 		return
 	}
-
-	if len(pods.Items) == 0 {
-		errorChan <- fmt.Errorf("no pods exist for selector: %s", selector)
-		return
-	}
-
-	pod := pods.Items[0]
 
 	// Create API Server URL using pod name
 	url := client.CoreV1().RESTClient().Post().
@@ -250,6 +242,79 @@ func ExposePod(t *testing.T, ctx context.Context, client *k8s.Clientset, config 
 	}
 
 	runPortForward(ctx, forwarder, stopChan, readyChan, portChan, errorChan)
+}
+
+// findReadyPod returns the first pod matching selector that is running, ready, and not being deleted. A selector
+// can match pods that cannot serve a port-forward, such as a DaemonSet pod stuck Pending on a full node, so the
+// error lists every candidate's state.
+func findReadyPod(ctx context.Context, client k8s.Interface, namespace string, selector string) (*corev1.Pod, error) {
+	pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+
+	if len(pods.Items) == 0 {
+		return nil, fmt.Errorf("no pods exist for selector: %s", selector)
+	}
+
+	candidates := make([]string, 0, len(pods.Items))
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if isPodReady(pod) {
+			return pod, nil
+		}
+		candidates = append(candidates, describePod(pod))
+	}
+
+	return nil, fmt.Errorf("no running and ready pods for selector %s in namespace %s: %s", selector, namespace, strings.Join(candidates, "; "))
+}
+
+// isPodReady checks the PodReady condition, not container statuses: when a node goes NotReady, Kubernetes sets
+// PodReady to False but leaves each container's Ready flag unchanged.
+func isPodReady(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp == nil &&
+		pod.Status.Phase == corev1.PodRunning &&
+		podReadyConditionStatus(pod) == corev1.ConditionTrue
+}
+
+func podReadyConditionStatus(pod *corev1.Pod) corev1.ConditionStatus {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady {
+			return condition.Status
+		}
+	}
+
+	return ""
+}
+
+func readyContainerCount(pod *corev1.Pod) int {
+	ready := 0
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Ready {
+			ready++
+		}
+	}
+
+	return ready
+}
+
+func describePod(pod *corev1.Pod) string {
+	node := pod.Spec.NodeName
+	if node == "" {
+		node = "<none>"
+	}
+
+	readyCondition := string(podReadyConditionStatus(pod))
+	if readyCondition == "" {
+		readyCondition = "<none>"
+	}
+
+	description := fmt.Sprintf("%s (phase %s, node %s, Ready condition %s, containers ready %d/%d", pod.Name, pod.Status.Phase, node, readyCondition, readyContainerCount(pod), len(pod.Spec.Containers))
+	if pod.DeletionTimestamp != nil {
+		description += ", terminating"
+	}
+
+	return description + ")"
 }
 
 type portForwardRunner interface {

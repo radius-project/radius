@@ -18,6 +18,10 @@ This command checks every configured release source, advances enabled tools to n
 
 `make update-tools` reaches the network and modifies repository files. It does not install tools on the local machine.
 
+GitHub API requests use `GITHUB_TOKEN` or `GH_TOKEN` when set. If an authenticated request receives HTTP 403 explicitly reporting an organization's IP allow list, the updater retries that URL without credentials within its three-attempt request limit. This can read publicly accessible releases without disabling authentication for later source requests. Other authorization failures are not retried anonymously.
+
+If a version or checksum source still cannot be checked, the updater keeps that tool's version and all checksums unchanged, warns, and continues checking the other tools. The warning links to the tool's GitHub releases page, or its configured source URL when no repository is available, and asks you to check manually and update `build/tools.yaml` if a newer version exists. Warnings appear in local output, as GitHub Actions warning annotations, and in the generated pull request body. A warning-only run does not claim that all tools are current. Invalid manifests, version comparison or cooldown errors, canceled operations, and local file errors still fail.
+
 ### Install a pinned tool
 
 ```sh
@@ -144,7 +148,8 @@ The `replace` prefix must occur exactly once. Terraform uses `versionFiles` for 
 - A newer release is adopted only once it is at least `cooldownDays` old. A younger release is reported as held and the current version stays pinned until a later run.
 - A tool with `update: false` remains pinned, but its source and current-version checks still run.
 - Checksums are refreshed for every configured platform at the selected version.
-- The manifest, generated Make include, Terraform compatibility file, and declared version consumers are updated only after source checks succeed.
+- A tool's version, checksums, and reported changes are adopted together only after its version and every platform checksum have been checked. Failed source checks leave that tool unchanged and do not block updates to other tools.
+- The manifest, generated Make include, Terraform compatibility file, and declared version consumers are written after all tools have been processed.
 - When CI requests a pull request body file, adopted versions with a GitHub repository link to their release pages.
 - The weekly workflow delegates branch, commit, and pull request maintenance to the pinned `peter-evans/create-pull-request` action. It uses the GitHub App token with DCO signoff and bot commit signing enabled, then queries the pull request's commits through the GitHub API and fails if any commit signature is not verified.
 
