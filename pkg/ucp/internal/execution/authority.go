@@ -4,11 +4,14 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -80,28 +83,54 @@ type WorkBounds struct {
 
 // DeploymentPlan must describe complete expanded work before any side effects.
 // Requests are the executable write routes. Reads are named-resource GETs the
-// expansion performs; they are approved read prerequisites, never executable
-// routes. Checks includes semantic requirements (references, administrative
+// expansion performs; they become routes a callback may only read, admitted
+// without an operation, never executable work. Checks includes semantic requirements (references, administrative
 // safety, etc.) that cannot be inferred from resource routes alone.
 type DeploymentPlan struct {
-	Bounds    WorkBounds
-	Requests  []Route
-	Reads     []Route
-	Checks    []authorization.Check
+	Bounds   WorkBounds
+	Requests []Route
+	Reads    []Route
+	Checks   []authorization.Check
+	// Bodies pin the request body of each planned write, nested deployment
+	// and action that carries one, as the deployment engine reported it.
+	Bodies    []model.ApprovedBody
 	ExpiresAt time.Time
 }
 
 // WorkResolver is a trusted engine/route adapter, not an HTTP body decoder that
 // accepts asserted approval bounds. Expand must fail on incomplete expansion;
 // Callback must resolve actual application/environment/recipe and additional
-// checks from the routed work. No production adapter is installed by this layer.
+// checks from the routed work. PreflightResolver is the production adapter.
 type WorkResolver interface {
 	Expand(context.Context, *http.Request) (DeploymentPlan, error)
-	Callback(context.Context, *http.Request) (WorkBounds, []authorization.Check, error)
+	Callback(context.Context, CallbackWork) (WorkBounds, []authorization.Check, error)
 }
+
+// CallbackWork is a request UCP has tied to stored state: Record is the record
+// it runs under and Anchor is the operation whose lease holder made it. The
+// authority reads both from its store and verifies the caller holds Anchor's
+// lease before resolving; neither comes from the request.
+type CallbackWork struct {
+	Record  *model.Record
+	Anchor  *model.Operation
+	Request *http.Request
+}
+
+// CallbackAnchor names the root operation a submitter's callback runs under
+// and the lease attempt the caller holds on it. The deployment engine sends
+// both with every callback; see docs/architecture/ucp.md.
+type CallbackAnchor struct {
+	Envelope model.Envelope
+	Attempt  model.Attempt
+}
+
+// ErrUnplannedBody means a callback or child body does not carry exactly the
+// approved property references. Callers deny it as GrantScopeExceeded.
+var ErrUnplannedBody = errors.New("request body is not the approved work")
 
 type recordStore interface {
 	GetRecord(context.Context, string) (*model.Record, string, error)
+	GetOperation(context.Context, string, string) (*model.OperationRead, error)
 	CreateRecord(context.Context, model.Approval, time.Time) (*model.Record, string, error)
 	CreateNestedRecord(context.Context, string, string, model.Approval, time.Time) (*model.Record, string, error)
 	CreateSourceRecord(context.Context, model.Approval, time.Time, Admission) (*model.Record, string, error)
@@ -290,7 +319,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, expandError(req, err)
 	}
-	if !validBounds(plan.Bounds) || len(plan.Requests) == 0 {
+	if !validBounds(plan.Bounds) || len(plan.Requests)+len(plan.Reads) == 0 {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	now := a.options.Now()
@@ -314,7 +343,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
 		ExpansionDigest: plan.Bounds.ExpansionDigest, PropertyReferences: plan.Bounds.PropertyReferences,
-		Recipe: plan.Bounds.Recipe,
+		Bodies: plan.Bodies, Recipe: plan.Bounds.Recipe,
 	}
 	for _, check := range checks {
 		if err := validCheck(a.options.Catalog, check); err != nil {
@@ -328,10 +357,10 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 			approval.Targets = append(approval.Targets, check.Target)
 		}
 	}
-	for _, route := range routes {
-		pair := model.ActionTarget{Action: route.Permission, Target: route.Target}
-		if !slices.Contains(approval.Routes, pair) {
-			approval.Routes = append(approval.Routes, pair)
+	for _, route := range slices.Concat(routes, reads) {
+		bound := model.ActionTarget{Action: route.Permission, Target: route.Target}
+		if !slices.Contains(approval.Routes, bound) {
+			approval.Routes = append(approval.Routes, bound)
 		}
 	}
 	if prov != nil {
@@ -378,6 +407,15 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 // as malformed is an invalidRequestError; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req *http.Request) (*model.Record, error) {
+	return a.issueNested(ctx, parentRecordID, req, "")
+}
+
+// issueNested is IssueNested. A non-empty nestedDeployment is the planned
+// parent deployment write that req, the nested deployment's own PUT, makes:
+// the nested record then keeps its own pinned digests and property
+// references, which must be a subset of the parent's, instead of the
+// parent's, and still only parent pairs and routes.
+func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req *http.Request, nestedDeployment string) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
@@ -421,8 +459,8 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	if err != nil {
 		return nil, expandError(req, err)
 	}
-	expected := approvedBounds(p)
-	if !validBounds(plan.Bounds) || !reflect.DeepEqual(plan.Bounds, expected) || len(plan.Requests) == 0 {
+	if !validBounds(plan.Bounds) || !nestedBounds(p, plan.Bounds, nestedDeployment != "") || len(plan.Requests)+len(plan.Reads) == 0 ||
+		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
 	var routes []authorization.Check
@@ -441,12 +479,22 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
 		TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
-		PropertyReferences: p.PropertyReferences, Recipe: p.Recipe,
+		PropertyReferences: p.PropertyReferences, Bodies: p.Bodies, Recipe: p.Recipe,
 		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
 		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly,
 	}
+	if nestedDeployment != "" {
+		approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest
+		approval.PropertyReferences, approval.NestedDeployment = plan.Bounds.PropertyReferences, nestedDeployment
+		approval.Bodies = plan.Bodies
+	}
 	for _, check := range checks {
-		bound, ok := matchBound(a.options.Catalog, p, check)
+		// A check that matches a planned route keeps that spelling, so the
+		// child's routes are among its bounds.
+		bound, ok := plannedRoute(a.options.Catalog, p, check)
+		if !ok {
+			bound, ok = matchPair(a.options.Catalog, p, p.Bounds, check)
+		}
 		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
@@ -461,11 +509,11 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 			approval.Targets = append(approval.Targets, bound.Target)
 		}
 	}
-	// A child's routes are parent routes: a parent's prerequisite never
+	// A child's routes are parent routes: a parent's semantic check never
 	// becomes a request the child may make.
-	for _, route := range routes {
-		bound, ok := matchBound(a.options.Catalog, p, route)
-		if !ok || !model.ContainsPair(p.Routes, bound.Action, bound.Target) {
+	for _, route := range slices.Concat(routes, reads) {
+		bound, ok := plannedRoute(a.options.Catalog, p, route)
+		if !ok {
 			return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
 		if !slices.Contains(approval.Routes, bound) {
@@ -508,11 +556,323 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 	}
 }
 
-// CheckCallback checks authenticated submitter, immutable bounds and, when the
-// user overlay is on, current user permissions. It never writes a record or
-// extends its expiry. A nested record also requires every ancestor to be
-// active, checked after the record and again after the user-policy check.
-func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *http.Request) error {
+// nestedBounds reports whether a nested record's resolved bounds fit its
+// parent p. A nested record for the parent's own work must have p's exact
+// bounds. A nested deployment keeps p's application, environment and recipe,
+// and must pin its own expansion and reference only p's property references.
+func nestedBounds(p model.Approval, bounds WorkBounds, deployment bool) bool {
+	if !deployment {
+		return reflect.DeepEqual(bounds, approvedBounds(p))
+	}
+	if !model.SameID(bounds.Application, p.Application) || !model.SameID(bounds.Environment, p.Environment) ||
+		!reflect.DeepEqual(bounds.Recipe, p.Recipe) || !pinnedDigest.MatchString(bounds.ExpansionDigest) {
+		return false
+	}
+	for _, ref := range bounds.PropertyReferences {
+		if !slices.Contains(p.PropertyReferences, ref) {
+			return false
+		}
+	}
+	return true
+}
+
+func bodiesSubset(items, of []model.ApprovedBody) bool {
+	for _, item := range items {
+		if !model.ContainsBody(of, item) {
+			return false
+		}
+	}
+	return true
+}
+
+// issueNestedDeployment approves a planned nested deployment PUT the
+// submitter makes while it runs anchor's operation. The PUT must map to one
+// deployment write that is a planned route of the anchor's record; UCP then
+// preflights the nested deployment's own body and issues a nested record for
+// it with issueNested. The caller checks the anchor again once it has bound
+// the deployment's operations.
+func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAnchor, req *http.Request, check authorization.Check) (*model.Record, error) {
+	if err := a.enabled(); err != nil {
+		return nil, err
+	}
+	component, verified := a.options.Identities.Component(ctx)
+	if !verified || !model.ValidComponentName(component) {
+		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, nil)
+	}
+	held, err := a.anchor(ctx, component, anchor, req)
+	if err != nil {
+		return nil, err
+	}
+	bound, ok := plannedRoute(a.options.Catalog, held.Record.Approval, check)
+	if !ok || !model.SameID(check.Permission, model.NestedDeploymentAction) {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	// The PUT must send the body the parent's approval pins for it, before
+	// UCP preflights that body as the nested deployment.
+	body, err := readBody(req)
+	if err != nil {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	if err := checkApprovedBody(held.Record.Approval.Bodies, req.Method, req.URL.Path, body); err != nil {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("%w: %w", ErrUnplannedBody, err))
+	}
+	preflight, err := nestedPreflightRequest(req)
+	if err != nil {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	return a.issueNested(ctx, held.Record.ID, preflight, bound.Target)
+}
+
+// nestedPreflightRequest returns the request UCP preflights for a nested
+// deployment PUT. The deployment engine sends a nested deployment's
+// properties as its template renders them; a Bicep module adds
+// expressionEvaluationOptions with scope inner, which only affects how the
+// parent evaluates the module and is removed here. Any other value, a
+// duplicate key or a query other than one api-version is denied.
+func nestedPreflightRequest(req *http.Request) (*http.Request, error) {
+	query, err := url.ParseQuery(req.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query["api-version"]) != 1 {
+		return nil, errors.New("nested deployment PUT must carry exactly one api-version")
+	}
+	body, err := readBody(req)
+	if err != nil {
+		return nil, err
+	}
+	if err := noDuplicateKeys(body); err != nil {
+		return nil, err
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, err
+	}
+	// noDuplicateKeys rejects two spellings of the properties control name,
+	// so at most one key matches it.
+	propertiesKey := "properties"
+	for key := range doc {
+		if model.SameID(key, propertiesKey) {
+			propertiesKey = key
+		}
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(doc[propertiesKey], &properties); err != nil || properties == nil {
+		return nil, errors.New("nested deployment PUT has no properties object")
+	}
+	for key, value := range properties {
+		if !model.SameID(key, "expressionEvaluationOptions") {
+			continue
+		}
+		var options map[string]string
+		if err := json.Unmarshal(value, &options); err != nil || len(options) != 1 {
+			return nil, errors.New("nested deployment expressionEvaluationOptions must be scope inner")
+		}
+		for name, scope := range options {
+			if !model.SameID(name, "scope") || !model.SameID(scope, "inner") {
+				return nil, errors.New("nested deployment expressionEvaluationOptions must be scope inner")
+			}
+		}
+		delete(properties, key)
+		if doc[propertiesKey], err = json.Marshal(properties); err != nil {
+			return nil, err
+		}
+		if body, err = json.Marshal(doc); err != nil {
+			return nil, err
+		}
+	}
+	out := req.Clone(req.Context())
+	out.URL.RawQuery = preflightAPIVersion
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	out.ContentLength = int64(len(body))
+	return out, nil
+}
+
+// noDuplicateKeys rejects JSON with a repeated object key at any depth, so
+// the body UCP preflights cannot differ from the body a provider decodes.
+// The deployment engine reads a template's control fields case-insensitively,
+// so an object of control fields also may not repeat a key in another case;
+// the dictionaries a template carries, such as a container's environment
+// variables, are data and keep case-sensitive keys.
+func noDuplicateKeys(body []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for dec.More() {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				name, _ := key.(string)
+				if seen[name] {
+					return fmt.Errorf("duplicate JSON key %q", name)
+				}
+				seen[name] = true
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case json.Delim('['):
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		}
+		return nil
+	}
+	if err := walk(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after JSON body")
+	}
+	return noControlAliases(body, deploymentDocument)
+}
+
+// controlKind is the deployment schema of a JSON value whose object keys the
+// deployment engine reads case-insensitively.
+type controlKind int
+
+const (
+	controlData controlKind = iota
+	deploymentDocument
+	deploymentProperties
+	deploymentTemplate
+	templateResources
+	templateResource
+	// namedDefinitions maps names to definition objects, such as parameters.
+	namedDefinitions
+	// namedData maps names to data values, such as variables.
+	namedData
+	definition
+)
+
+// noControlAliases rejects an object of kind's control fields that repeats a
+// key in another case, at any depth of the deployment schema.
+func noControlAliases(raw json.RawMessage, kind controlKind) error {
+	if kind == controlData {
+		return nil
+	}
+	if kind == templateResources {
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) == nil {
+			for _, item := range list {
+				if err := noControlAliases(item, templateResource); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	members, err := foldedMembers(raw)
+	if err != nil || members == nil {
+		return err
+	}
+	for key, value := range members {
+		child := controlData
+		switch kind {
+		case deploymentDocument:
+			if key == "properties" {
+				child = deploymentProperties
+			}
+		case deploymentProperties:
+			switch key {
+			case "template":
+				child = deploymentTemplate
+			case "parameters":
+				child = namedDefinitions
+			}
+		case deploymentTemplate:
+			switch key {
+			case "resources":
+				child = templateResources
+			case "parameters", "outputs":
+				child = namedDefinitions
+			case "variables", "functions", "definitions":
+				child = namedData
+			}
+		case templateResources:
+			child = templateResource
+		case templateResource:
+			var typ string
+			_ = json.Unmarshal(members["type"], &typ)
+			switch {
+			case key == "resources":
+				child = templateResources
+			case key == "properties" && model.SameID(typ, "Microsoft.Resources/deployments"):
+				child = deploymentProperties
+			}
+		case namedDefinitions:
+			child = definition
+		}
+		if err := noControlAliases(value, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// foldedMembers returns raw's members by lowercased key, or nil when raw is
+// not an object. A key repeated in another case is an error.
+func foldedMembers(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, nil
+	}
+	members := map[string]json.RawMessage{}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
+		}
+		folded := strings.ToLower(key)
+		if _, ok := members[folded]; ok {
+			return nil, fmt.Errorf("duplicate JSON key %q", key)
+		}
+		members[folded] = value
+	}
+	return members, nil
+}
+
+// CheckCallback checks a submitter's request made while it runs anchor's
+// operation. The anchor must be a running root operation of an active record,
+// assigned to the record's submitter and held by the verified caller under
+// anchor's attempt: this ties the request to the deployment UCP approved and
+// bound, not to anything the request asserts. The resolved work must have the
+// record's exact bounds, its route must be a planned route of the record and
+// every extra check an approved pair, and, when the user overlay is on, the
+// recorded user must hold every check. It never writes a record or extends its
+// expiry. A nested record also requires every ancestor to be active. The
+// anchor, record and ancestors are checked again after the user-policy check.
+//
+// Denials: an unverified component is InvalidAuthenticationInfo; a component
+// other than the submitter, or a policy denial, is AuthorizationFailed; a
+// missing, malformed, unheld or non-root anchor is OperationNotAssigned; an
+// inactive record or ancestor is ExecutionRecordNotActive; an unplanned route,
+// check or body is GrantScopeExceeded; other failures are
+// AuthorizationUnavailable.
+func (a *Authority) CheckCallback(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
+	return a.checkCallback(ctx, anchor, req)
+}
+
+// checkCallback is CheckCallback. It also admits a GET of a target the
+// record plans to write, the read a write implies. All other checks still
+// apply, including the user's read.
+func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
 	if err := a.enabled(); err != nil {
 		return err
 	}
@@ -520,20 +880,12 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if !verified || !model.ValidComponentName(component) {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, nil)
 	}
-	record, _, err := a.options.Store.GetRecord(ctx, recordID)
+	held, err := a.anchor(ctx, component, anchor, req)
 	if err != nil {
-		return denial(recordReadCode(err), req, err)
+		return err
 	}
-	if record == nil {
-		return denial(v1.CodeAuthorizationUnavailable, req, nil)
-	}
-	if !record.Active(a.options.Now()) {
-		return denial(v1.CodeExecutionRecordNotActive, req, nil)
-	}
+	record := held.Record
 	approval := record.Approval
-	if component != approval.Submitter {
-		return denial(v1.CodeAuthorizationFailed, req, nil)
-	}
 	if len(approval.Bounds) == 0 {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
@@ -547,7 +899,10 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if err != nil {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	bounds, extra, err := a.options.Work.Callback(ctx, req)
+	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req})
+	if errors.Is(err, ErrUnplannedBody) {
+		return denial(v1.CodeGrantScopeExceeded, req, err)
+	}
 	if err != nil {
 		return denial(v1.CodeAuthorizationUnavailable, req, err)
 	}
@@ -560,21 +915,24 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	if !sameScope || !reflect.DeepEqual(bounds, expected) {
 		return denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
-	checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
+	checks, err := mapCallback(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
 	if err != nil {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}
 	for _, check := range checks {
-		if !model.ContainsPair(approval.Routes, check.Permission, check.Target) {
+		if _, ok := plannedRoute(a.options.Catalog, approval, check); ok {
+			continue
+		}
+		if req.Method != http.MethodGet || len(checks) != 1 || !impliedByWrite(a.options.Catalog, approval, check) {
 			return denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
 	}
-	checks = append(checks, extra...)
-	for _, check := range checks {
+	for _, check := range extra {
 		if !contains(a.options.Catalog, approval, check) {
 			return denial(v1.CodeGrantScopeExceeded, req, nil)
 		}
 	}
+	checks = append(checks, extra...)
 	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, req.Method, req.URL.Path); err != nil {
 		return err
 	}
@@ -584,24 +942,96 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 		return err
 	}
 	// Read last after potentially slow identity/policy resolution. A
-	// revocation after this check applies at the next request.
-	latest, _, err := a.options.Store.GetRecord(ctx, recordID)
+	// revocation or lost lease after this check applies at the next request.
+	latest, err := a.anchor(ctx, component, anchor, req)
 	if err != nil {
-		return denial(recordReadCode(err), req, err)
-	}
-	if latest == nil || !latest.Active(a.options.Now()) {
-		return denial(v1.CodeExecutionRecordNotActive, req, nil)
-	}
-	if !reflect.DeepEqual(latest.Approval, approval) {
-		return denial(v1.CodeGrantScopeExceeded, req, nil)
-	}
-	if _, err := model.CheckAncestors(ctx, a.options.Store, latest, a.options.Now()); err != nil {
-		return denial(model.AncestorDenialCode(err), req, err)
-	}
-	if err := checkSource(ctx, a.options.Controller, latest.Approval, req.Method, req.URL.Path); err != nil {
 		return err
 	}
-	return checkDeleteOnly(ctx, a.options.Store, latest.Approval, checks, req.Method, req.URL.Path)
+	if !reflect.DeepEqual(latest.Record.Approval, approval) {
+		return denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	if _, err := model.CheckAncestors(ctx, a.options.Store, latest.Record, a.options.Now()); err != nil {
+		return denial(model.AncestorDenialCode(err), req, err)
+	}
+	if err := checkSource(ctx, a.options.Controller, latest.Record.Approval, req.Method, req.URL.Path); err != nil {
+		return err
+	}
+	return checkDeleteOnly(ctx, a.options.Store, latest.Record.Approval, checks, req.Method, req.URL.Path)
+}
+
+// impliedByWrite reports whether check reads a target that approval plans to
+// write with the same resource type's write permission.
+func impliedByWrite(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) bool {
+	prefix, ok := strings.CutSuffix(strings.ToLower(check.Permission), "/read")
+	if !ok {
+		return false
+	}
+	_, ok = plannedRoute(catalog, approval, authorization.Check{Permission: prefix + "/write", Target: check.Target})
+	return ok
+}
+
+// checkPoll checks a submitter's status read of op, a callback operation UCP
+// created under anchor's record that recorded the read's path from its
+// provider's response. The anchor must be held and the record and its
+// ancestors active; the read adds no approval, so no user check applies.
+func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *http.Request, op *model.Operation) error {
+	if err := a.enabled(); err != nil {
+		return err
+	}
+	component, verified := a.options.Identities.Component(ctx)
+	if !verified || !model.ValidComponentName(component) {
+		return denial(v1.CodeInvalidAuthenticationInfo, req, nil)
+	}
+	held, err := a.anchor(ctx, component, anchor, req)
+	if err != nil {
+		return err
+	}
+	if op == nil || op.RecordID != held.Record.ID || op.ParentOperationID == "" || req.URL.EscapedPath() != req.URL.Path {
+		return denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
+	if _, err := model.CheckAncestors(ctx, a.options.Store, held.Record, a.options.Now()); err != nil {
+		return denial(model.AncestorDenialCode(err), req, err)
+	}
+	return checkSource(ctx, a.options.Controller, held.Record.Approval, req.Method, req.URL.Path)
+}
+
+// recheckAnchor checks again that the verified caller holds anchor.
+func (a *Authority) recheckAnchor(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
+	component, verified := a.options.Identities.Component(ctx)
+	if !verified || !model.ValidComponentName(component) {
+		return denial(v1.CodeInvalidAuthenticationInfo, req, nil)
+	}
+	_, err := a.anchor(ctx, component, anchor, req)
+	return err
+}
+
+// anchor reads anchor's operation and record and requires the record to be
+// active and component to be its submitter, holding the lease of the
+// record's root operation that UCP assigned to the submitter.
+func (a *Authority) anchor(ctx context.Context, component string, anchor CallbackAnchor, req *http.Request) (*model.OperationRead, error) {
+	read, err := a.options.Store.GetOperation(ctx, anchor.Envelope.RecordID, anchor.Envelope.OperationID)
+	switch {
+	case errors.Is(err, &database.ErrNotFound{}), errors.Is(err, &database.ErrInvalid{}):
+		return nil, denial(v1.CodeOperationNotAssigned, req, err)
+	case err != nil:
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	case read == nil || read.Record == nil || read.Operation == nil:
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, nil)
+	}
+	now := a.options.Now()
+	record, op := read.Record, read.Operation
+	if !record.Active(now) {
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
+	}
+	if component != record.Approval.Submitter {
+		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
+	}
+	if record.ID != anchor.Envelope.RecordID || op.ID != anchor.Envelope.OperationID || op.RecordID != record.ID ||
+		op.ParentOperationID != "" || op.Approval.AssignedComponent != record.Approval.Submitter ||
+		op.Status != model.OperationRunning || op.Lease == nil || !op.Lease.HeldBy(component, anchor.Attempt, now) {
+		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
+	}
+	return read, nil
 }
 
 // recordReadCode maps a record read failure to a denial code.
@@ -630,7 +1060,16 @@ func mapRoute(catalog *authorization.Catalog, route Route) ([]authorization.Chec
 	return mapRequest(catalog, route)
 }
 
-// mapReads maps planned named-resource GETs to read prerequisites.
+// mapCallback maps a callback route. A GET is admitted only as a read and
+// creates no operation; every other callback is executable work.
+func mapCallback(catalog *authorization.Catalog, route Route) ([]authorization.Check, error) {
+	if route.Method == http.MethodGet {
+		return mapReads(catalog, []Route{route})
+	}
+	return mapRoute(catalog, route)
+}
+
+// mapReads maps named-resource GETs to their read checks.
 func mapReads(catalog *authorization.Catalog, reads []Route) ([]authorization.Check, error) {
 	var checks []authorization.Check
 	for _, read := range reads {
@@ -684,17 +1123,26 @@ func validCheck(catalog *authorization.Catalog, check authorization.Check) error
 	return err
 }
 
+// plannedRoute returns the approval's planned route that check exactly
+// matches. Only a route authorizes a request; other bounds are semantic
+// checks, and a record without routes plans no requests.
+func plannedRoute(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) (model.ActionTarget, bool) {
+	route, ok := matchPair(catalog, approval, approval.Routes, check)
+	return route, ok && slices.Contains(approval.Bounds, route)
+}
+
 func contains(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) bool {
-	_, ok := matchBound(catalog, approval, check)
+	_, ok := matchPair(catalog, approval, approval.Bounds, check)
 	return ok
 }
 
-// matchBound returns the approval's stored pair that check exactly matches.
-func matchBound(catalog *authorization.Catalog, approval model.Approval, check authorization.Check) (model.ActionTarget, bool) {
+// matchPair returns the pair of the approval's pairs that check exactly
+// matches. A bound may be stored once per spelling, so each pair is tried.
+func matchPair(catalog *authorization.Catalog, approval model.Approval, pairs []model.ActionTarget, check authorization.Check) (model.ActionTarget, bool) {
 	if validCheck(catalog, check) != nil {
 		return model.ActionTarget{}, false
 	}
-	for _, bound := range approval.Bounds {
+	for _, bound := range pairs {
 		if !model.SameID(bound.Action, check.Permission) {
 			continue
 		}
@@ -804,6 +1252,15 @@ func expandError(req *http.Request, err error) error {
 	}
 	if errors.Is(err, ErrUnboundPropertyWrite) {
 		return badRequest(ErrUnboundPropertyWrite)
+	}
+	if errors.Is(err, ErrInvalidPropertyReference) {
+		return badRequest(ErrInvalidPropertyReference)
+	}
+	if errors.Is(err, ErrUnreportedBody) {
+		return badRequest(ErrUnreportedBody)
+	}
+	if errors.Is(err, ErrRuntimeSlot) {
+		return badRequest(ErrRuntimeSlot)
 	}
 	if incomplete, ok := errors.AsType[*PreflightIncompleteError](err); ok {
 		return badRequest(&PreflightIncompleteError{Reason: incomplete.Reason})

@@ -109,8 +109,10 @@ func (a *ProviderAuthority) CheckDependencyRead(ctx context.Context, read Depend
 }
 
 // CreateChildOperation creates queued child work under the parent's record.
-// The caller must hold the parent's lease. The child's resource and action
-// must be an exact approved pair of the record, UCP assigns its component from
+// The caller must hold the parent's lease and must not be the record's submitter.
+// The child's resource and action
+// must be a planned route of the record, its resolved semantic checks exact
+// approved pairs, UCP assigns its component from
 // the routing catalog, and, when the user overlay is on, the recorded user must
 // still be permitted. It is idempotent: a request with the same parent and
 // canonical input hash returns the existing child, but only after every check
@@ -129,6 +131,9 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, err
 	}
 	approval := held.Record.Approval
+	if held.Operation.Approval.AssignedComponent == approval.Submitter {
+		return nil, deny(v1.CodeAuthorizationFailed, method, target, nil)
+	}
 	if err := checkSource(ctx, a.options.Controller, approval, method, target); err != nil {
 		return nil, err
 	}
@@ -151,7 +156,10 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if err != nil {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
-	bounds, extra, err := a.options.Work.Callback(ctx, httpReq)
+	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: held.Record, Anchor: held.Operation, Request: httpReq})
+	if errors.Is(err, ErrUnplannedBody) {
+		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+	}
 	if err != nil {
 		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
@@ -159,12 +167,15 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if !validBounds(bounds) || !reflect.DeepEqual(bounds, expected) {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
 	}
-	checks = append(checks, extra...)
-	for _, c := range checks {
+	if _, ok := plannedRoute(a.options.Catalog, approval, check); !ok {
+		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+	}
+	for _, c := range extra {
 		if !contains(a.options.Catalog, approval, c) {
 			return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
 		}
 	}
+	checks = append(checks, extra...)
 	if err := checkDeleteOnly(ctx, a.options.Store, approval, checks, method, target); err != nil {
 		return nil, err
 	}

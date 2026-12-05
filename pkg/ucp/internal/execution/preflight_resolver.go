@@ -6,11 +6,13 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,22 +28,27 @@ type PreflightClient interface {
 	Preflight(ctx context.Context, deploymentPath string, body []byte) (*preflight.Result, error)
 }
 
-// PreflightResolver is the production WorkResolver Expand. It sends the exact
+// PreflightResolver is the production WorkResolver. Expand sends the exact
 // deployment body to the deployment engine's preflight endpoint and approves
 // only the complete expansion it returns, bound to both the input and the
-// expansion digest. It does not resolve callbacks or nested deployments.
+// expansion digest. Callback resolves a request anchored to a root operation
+// UCP created for an approved deployment: its bounds are the record's own,
+// and a write body must carry only approved property references. It
+// does not resolve the bounds of a nested record for its parent's own work.
 type PreflightResolver struct {
 	clients  map[string]PreflightClient
 	unusable map[string]bool
+	catalog  *authorization.Catalog
 	now      func() time.Time
 }
 
 // NewPreflightResolver returns a resolver that uses clients, keyed by radius
 // plane name, to preflight deployments in that plane. A deployment in any
-// other plane is denied.
-func NewPreflightResolver(clients map[string]PreflightClient, now func() time.Time) (*PreflightResolver, error) {
-	if len(clients) == 0 || now == nil {
-		return nil, errors.New("preflight resolver requires a client and a clock")
+// other plane is denied. catalog derives the semantic checks of property
+// references.
+func NewPreflightResolver(clients map[string]PreflightClient, catalog *authorization.Catalog, now func() time.Time) (*PreflightResolver, error) {
+	if len(clients) == 0 || catalog == nil || now == nil {
+		return nil, errors.New("preflight resolver requires a client, a catalog and a clock")
 	}
 	out := make(map[string]PreflightClient, len(clients))
 	for plane, client := range clients {
@@ -54,7 +61,7 @@ func NewPreflightResolver(clients map[string]PreflightClient, now func() time.Ti
 		}
 		out[key] = client
 	}
-	return &PreflightResolver{clients: out, now: now}, nil
+	return &PreflightResolver{clients: out, catalog: catalog, now: now}, nil
 }
 
 // WithUnusablePlanes records radius planes whose deployment engine endpoint UCP
@@ -75,17 +82,144 @@ func (r *PreflightResolver) WithUnusablePlanes(planes ...string) *PreflightResol
 // path Expand accepts can name.
 func ValidPlaneName(name string) bool { return namePattern.MatchString(name) }
 
-// ExpandOnly reports that the resolver expands only complete root deployments.
-// It cannot resolve callbacks, and it cannot prove that a nested deployment is
-// a subset of its parent's approved expansion: the expansion digest covers the
-// deployment's own ID and operation tree, so a genuine child never matches its
-// parent. The runtime therefore does not count it as the workCallback or
-// workNested adapter.
-func (*PreflightResolver) ExpandOnly() bool { return true }
+// RootExpansionOnly reports that Expand resolves only complete deployments.
+// It cannot prove that a nested record for its parent's own work, issued
+// through IssueNested, is a subset of the parent's approved expansion: the
+// expansion digest covers the deployment's own ID and operation tree, so a
+// genuine child never matches its parent. The runtime therefore does not
+// count it as the workNested adapter. A planned nested deployment PUT is
+// still bound as a callback, with its own pinned expansion.
+func (*PreflightResolver) RootExpansionOnly() bool { return true }
 
-// Callback is not implemented by preflight; callbacks fail closed.
-func (*PreflightResolver) Callback(context.Context, *http.Request) (WorkBounds, []authorization.Check, error) {
-	return WorkBounds{}, nil, fmt.Errorf("preflight resolver does not resolve callbacks: %w", ErrAdapterUnavailable)
+// Callback resolves work.Request, a request made under work.Anchor, an
+// operation of work.Record whose lease the authority verified the caller
+// holds: the root operation for a submitter's callback, or the parent of a
+// provider's child. It never trusts the request for bounds: they are the
+// record's approved bounds. A request with a body must send exactly the
+// canonical body the engine reported for its route when UCP approved the
+// work, and a PUT always must; see checkApprovedBody. For a PUT, the
+// body must carry exactly the record's property references for the target, or
+// only some of them when the route has several approved bodies,
+// and the extra checks are their semantic checks. Any other body must carry
+// no resource IDs. An environment that declares a cloud provider is refused,
+// since its credential use cannot be checked. Writes to unbound credential
+// types are refused regardless of body or approved references. The caller
+// still requires the route to be planned.
+func (r *PreflightResolver) Callback(_ context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
+	req := work.Request
+	if work.Record == nil || work.Anchor == nil || req == nil || req.URL == nil || work.Anchor.RecordID != work.Record.ID {
+		return WorkBounds{}, nil, errors.New("callback is not anchored to an operation of its record")
+	}
+	path := req.URL.EscapedPath()
+	if path != req.URL.Path {
+		return WorkBounds{}, nil, errors.New("callback path must not be escaped")
+	}
+	if req.Method == http.MethodPut || req.Method == http.MethodPatch {
+		id, err := resources.ParseResource(path)
+		if err != nil {
+			return WorkBounds{}, nil, err
+		}
+		if unboundCredentialType(id.Type()) {
+			return WorkBounds{}, nil, fmt.Errorf("%w: credential-bearing resource writes are not supported", ErrUnplannedBody)
+		}
+	}
+	var body []byte
+	if req.Body != nil {
+		var err error
+		if body, err = readBody(req); err != nil {
+			return WorkBounds{}, nil, err
+		}
+	}
+	approval := work.Record.Approval
+	if err := checkApprovedBody(approval.Bodies, req.Method, path, body); err != nil {
+		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
+	}
+	if err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, approvedBodies(approval.Bodies, req.Method, path) <= 1); err != nil {
+		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
+	}
+	if declaresCloudProvider(path, body) {
+		return WorkBounds{}, nil, fmt.Errorf("%w: an environment's cloud provider needs credential use UCP cannot check for a callback", ErrUnplannedBody)
+	}
+	var extra []authorization.Check
+	if req.Method == http.MethodPut {
+		var err error
+		if extra, err = propertyChecks(r.catalog, sourceReferences(approval.PropertyReferences, path)); err != nil {
+			return WorkBounds{}, nil, err
+		}
+	}
+	if (req.Method == http.MethodPut || req.Method == http.MethodPatch) && len(bytes.TrimSpace(body)) > 0 {
+		var actual map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&actual); err != nil {
+			return WorkBounds{}, nil, fmt.Errorf("%w: invalid resource body", ErrUnplannedBody)
+		}
+		// Typed fields can carry IDs the preflight string scanner does not
+		// recognize. Check the actual body, not only its reported references.
+		for name, properties := range actual {
+			if !model.SameID(name, "properties") {
+				continue
+			}
+			checks, err := r.catalog.ReferenceChecks(req.Method, path, map[string]any{"properties": properties}, authorization.ReferenceOptions{})
+			if err != nil {
+				return WorkBounds{}, nil, fmt.Errorf("%w: invalid typed resource reference: %w", ErrUnplannedBody, err)
+			}
+			for _, check := range checks {
+				if !slices.Contains(extra, check) {
+					return WorkBounds{}, nil, fmt.Errorf("%w: typed resource reference is not approved", ErrUnplannedBody)
+				}
+			}
+		}
+	}
+	return approvedBounds(approval), extra, nil
+}
+
+// unboundCredentialType identifies writes whose credential fields cannot be
+// completely authorized from the preflight reference grammar.
+func unboundCredentialType(resourceType string) bool {
+	switch strings.ToLower(resourceType) {
+	case "applications.core/gateways", "radius.core/bicepsettings", "radius.core/terraformsettings":
+		return true
+	default:
+		return false
+	}
+}
+
+// cloudEnvironmentTypes are the environment types whose properties.providers
+// declares Azure or AWS, which the catalog checks as credential use on the
+// trusted cloud plane.
+var cloudEnvironmentTypes = []string{"Applications.Core/environments", "Radius.Core/environments"}
+
+// declaresCloudProvider reports whether body is an environment at path that
+// declares an Azure or AWS provider. The resource providers decode each of
+// properties, providers, azure and aws by its exact member name, and a body
+// may also carry case variants of those names, which the scanner does not
+// refuse. Every case variant of each control is therefore inspected, so the
+// one the provider keeps is always among them and the answer never depends
+// on which variant is seen first. A cloud declaration under any variant
+// refuses. Other members and dictionaries keep their exact names.
+func declaresCloudProvider(path string, body []byte) bool {
+	id, err := resources.ParseResource(path)
+	if err != nil || !slices.ContainsFunc(cloudEnvironmentTypes, func(t string) bool { return model.SameID(t, id.Type()) }) {
+		return false
+	}
+	members := func(raws []json.RawMessage, name string) []json.RawMessage {
+		var values []json.RawMessage
+		for _, raw := range raws {
+			var object map[string]json.RawMessage
+			if json.Unmarshal(raw, &object) != nil {
+				continue
+			}
+			for key, value := range object {
+				if model.SameID(key, name) {
+					values = append(values, value)
+				}
+			}
+		}
+		return values
+	}
+	providers := members(members([]json.RawMessage{body}, "properties"), "providers")
+	return len(members(providers, "azure")) > 0 || len(members(providers, "aws")) > 0
 }
 
 const preflightAPIVersion = "api-version=2020-10-01"
@@ -107,6 +241,90 @@ var ErrUnboundCredentialWrite = errors.New("preflight cannot approve gateway, Bi
 
 // ErrUnboundPropertyWrite rejects writes with unresolved semantic reference checks.
 var ErrUnboundPropertyWrite = errors.New("preflight cannot approve writes with property references until semantic reference permission checks are available")
+
+// ErrUnreportedBody means the engine did not report the exact body of a
+// write or nested deployment, so UCP cannot bind that request's values.
+var ErrUnreportedBody = errors.New("preflight must report the exact request body of every write and nested deployment")
+
+// ErrRuntimeSlot means a reported body has values the engine resolves only
+// while it runs. UCP cannot yet verify that they come from approved outputs.
+var ErrRuntimeSlot = errors.New("preflight reports body values resolved at run time, which UCP cannot verify before execution")
+
+// checkApprovedBody reports whether body is an approved body of the request
+// method on path. bodies pin, for each planned route that carries one, the
+// digest of the body the deployment engine reported when UCP approved the
+// work, with secure values masked. A request whose route has approved bodies
+// must match one of them once the values at its secure paths are masked the
+// same way; a missing or extra secure value is a mismatch. A PUT must always
+// have one. Any other request may carry
+// only an empty body or an empty JSON object. The error never quotes the body.
+func checkApprovedBody(bodies []model.ApprovedBody, method, path string, body []byte) error {
+	planned := false
+	for _, approved := range bodies {
+		if approved.Method == method && model.SameID(approved.Target, path) {
+			planned = true
+			break
+		}
+	}
+	if !planned {
+		if method != http.MethodPut && emptyBody(body) {
+			return nil
+		}
+		return errors.New("the request body was not reported when the work was approved")
+	}
+	if _, err := preflight.Canonical(body); err != nil {
+		return errors.New("the request body is not canonical JSON")
+	}
+	for _, approved := range bodies {
+		if approved.Method != method || !model.SameID(approved.Target, path) {
+			continue
+		}
+		if digest, err := preflight.MaskedDigest(body, approved.SecurePaths); err == nil && digest == approved.Digest {
+			return nil
+		}
+	}
+	return errors.New("the request body differs from the body approved for its route")
+}
+
+// stepDigest returns the digest that identifies a callback body's step on its
+// route: the digest of the approved body it matches, so a changed secure value
+// is the same step, or else the digest of its canonical form. An empty body
+// has none.
+func stepDigest(bodies []model.ApprovedBody, method, path string, body []byte) (string, error) {
+	for _, approved := range bodies {
+		if approved.Method != method || !model.SameID(approved.Target, path) {
+			continue
+		}
+		if digest, err := preflight.MaskedDigest(body, approved.SecurePaths); err == nil && digest == approved.Digest {
+			return digest, nil
+		}
+	}
+	if emptyBody(body) {
+		return "", nil
+	}
+	return preflight.Digest(body)
+}
+
+// approvedBodies counts the approved bodies of the request method on path.
+func approvedBodies(bodies []model.ApprovedBody, method, path string) int {
+	n := 0
+	for _, approved := range bodies {
+		if approved.Method == method && model.SameID(approved.Target, path) {
+			n++
+		}
+	}
+	return n
+}
+
+// emptyBody reports whether body carries no values.
+func emptyBody(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return true
+	}
+	canonical, err := preflight.Canonical(trimmed)
+	return err == nil && string(canonical) == "{}"
+}
 
 // PreflightIncompleteError reports a deterministic expansion failure. Reason is
 // the engine's validated reason code, never its free-form detail or resource ID.
@@ -199,13 +417,20 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	if len(e.applications) != 1 || len(e.environments) != 1 {
 		return DeploymentPlan{}, ErrPlanScope
 	}
+	checks, err := propertyChecks(r.catalog, e.properties)
+	if err != nil {
+		return DeploymentPlan{}, err
+	}
 	return DeploymentPlan{
 		Bounds: WorkBounds{
 			Application: e.applications[0], Environment: e.environments[0],
 			TemplateDigest: input.Digest, ExpansionDigest: result.ExpansionDigest,
+			PropertyReferences: e.properties,
 		},
 		Requests:  e.routes,
 		Reads:     e.reads,
+		Checks:    checks,
+		Bodies:    e.bodies,
 		ExpiresAt: now.Add(DefaultLifetime),
 	}, nil
 }
@@ -229,7 +454,7 @@ func incompleteReason(ops []preflight.Operation) string {
 
 func readBody(req *http.Request) ([]byte, error) {
 	if req.Body == nil {
-		return nil, fmt.Errorf("%w: deployment request has no body", ErrMalformedDeployment)
+		return nil, fmt.Errorf("%w: request has no body", ErrMalformedDeployment)
 	}
 	body, err := io.ReadAll(io.LimitReader(req.Body, model.MaxRoutedBodyBytes+1))
 	_ = req.Body.Close()
@@ -237,7 +462,7 @@ func readBody(req *http.Request) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(body)) > model.MaxRoutedBodyBytes {
-		return nil, fmt.Errorf("%w: deployment request body is too large", ErrMalformedDeployment)
+		return nil, fmt.Errorf("%w: request body is too large", ErrMalformedDeployment)
 	}
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	return body, nil
@@ -249,6 +474,8 @@ type expansion struct {
 	seen         map[Route]bool
 	applications []string
 	environments []string
+	properties   []model.PropertyReference
+	bodies       []model.ApprovedBody
 }
 
 // add records a planned request once. GETs are read prerequisites; every
@@ -285,11 +512,8 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 		if err != nil {
 			return err
 		}
-		if op.Kind == preflight.KindWrite {
-			switch strings.ToLower(id.Type()) {
-			case "applications.core/gateways", "radius.core/bicepsettings", "radius.core/terraformsettings":
-				return ErrUnboundCredentialWrite
-			}
+		if op.Kind == preflight.KindWrite && unboundCredentialType(id.Type()) {
+			return ErrUnboundCredentialWrite
 		}
 		if op.Type != nil && !model.SameID(*op.Type, id.Type()) {
 			return fmt.Errorf("preflight operation %q type does not match its target", op.OperationID)
@@ -310,6 +534,9 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 			return fmt.Errorf("preflight nested deployment %q is not a deployment", op.OperationID)
 		}
 		e.add(route)
+		if err := e.body(op, route); err != nil {
+			return err
+		}
 		for _, ref := range op.References {
 			if ref.Kind == preflight.ReferenceProperty {
 				if err := e.property(op, ref); err != nil {
@@ -325,6 +552,32 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// body records the body op reports for route. A write or nested deployment
+// must report one, a read must not, and an action may. A body with runtime
+// slots is refused: UCP cannot check that a value the engine resolves while
+// it runs comes from an approved resource's outputs.
+func (e *expansion) body(op preflight.Operation, route Route) error {
+	switch {
+	case op.Body == nil && (op.Kind == preflight.KindWrite || op.Kind == preflight.KindNestedDeployment):
+		return ErrUnreportedBody
+	case op.Body == nil:
+		return nil
+	case op.Kind == preflight.KindRead:
+		return fmt.Errorf("preflight read %q reports a request body", op.OperationID)
+	case len(op.Body.RuntimeSlots) > 0:
+		return ErrRuntimeSlot
+	}
+	body := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths}
+	if model.ContainsBody(e.bodies, body) {
+		return nil
+	}
+	if len(e.bodies) == model.MaxApprovedBodies {
+		return errors.New("preflight reports too many request bodies")
+	}
+	e.bodies = append(e.bodies, body)
 	return nil
 }
 
@@ -365,8 +618,12 @@ func (e *expansion) reference(ref preflight.Reference) error {
 	return nil
 }
 
-// property rejects writes until the preflight contract can resolve all
-// semantic reference checks, not just report resource IDs from the body.
+// property records a resource ID in a write body. It adds no route: the ID
+// joins the application and environment derivation, is kept in the bounds,
+// and Expand derives its semantic checks with propertyChecks, which rejects
+// a reference no catalog rule checks with ErrUnboundPropertyWrite.
+// Writes to gateway and settings types with unbound credential references are
+// rejected by operations regardless of the references the engine reports.
 func (e *expansion) property(op preflight.Operation, ref preflight.Reference) error {
 	if op.Kind != preflight.KindWrite {
 		return fmt.Errorf("preflight operation %q has a property reference but is not a write", op.OperationID)
@@ -380,7 +637,15 @@ func (e *expansion) property(op preflight.Operation, ref preflight.Reference) er
 	if _, err := e.target(*ref.ID); err != nil {
 		return err
 	}
-	return ErrUnboundPropertyWrite
+	property := model.PropertyReference{Source: *op.ID, Path: *ref.Path, Target: *ref.ID}
+	if slices.Contains(e.properties, property) {
+		return nil
+	}
+	if len(e.properties) == model.MaxPropertyReferences {
+		return errors.New("preflight has too many property references")
+	}
+	e.properties = append(e.properties, property)
+	return nil
 }
 
 // target validates a concrete UCP resource ID and records it if it names an

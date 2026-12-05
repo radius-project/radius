@@ -62,6 +62,34 @@ func TestDeploymentApprovalThroughPathBase(t *testing.T) {
 	}
 }
 
+// A callback is bound with its path too, so a provider registered with a path
+// base receives the callback with its envelope.
+func TestCallbackApprovalThroughPathBase(t *testing.T) {
+	for _, downstream := range []string{"http://applications-rp", "http://applications-rp/provider"} {
+		t.Run(downstream, func(t *testing.T) {
+			_, r := enforcedRuntime(t)
+			record := issueRecord(t, r, requestHeaderContext(t, t.Context(), "alice"))
+			anchor := rootAnchor(t, r.options.Store, record.ID)
+			next, transport := deploymentTransport(t)
+			out, response := bindProxy(r, callbackRequest(t, componentContext(t.Context(), "bicep-de"), anchor, `{"properties":{}}`))
+			require.Nil(t, response)
+			op := routedOp(out)
+			require.NotNil(t, op)
+
+			base, err := url.Parse(downstream)
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			proxy.NewARMProxy(proxy.ReverseProxyOptions{RoundTripper: transport}, base, nil).ServeHTTP(w, out)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.NotNil(t, next.req)
+			require.Equal(t, base.Path+authorityTarget, next.req.URL.EscapedPath())
+			var env model.Envelope
+			require.NoError(t, json.Unmarshal(mustDecodeHeader(t, next.req.Header.Get(model.EnvelopeHeader)), &env))
+			require.Equal(t, op.Envelope(), env)
+		})
+	}
+}
+
 // Only a path base in front of the bound path is removed; any other change to
 // the path is not the approved work.
 func TestEnvelopeTransportRejectsChangedBoundPath(t *testing.T) {

@@ -90,6 +90,30 @@ type Operation struct {
 	References   []Reference
 	Unknown      *Unknown
 	Children     []Operation
+	// Body is the request body the engine reports it will send for this
+	// operation, or nil when it reported none.
+	Body *Body
+}
+
+// Body is a PreflightOperationBody: the exact request body the engine will
+// send for an operation, with each secure value masked as {"$secure":true}.
+// Content is the masked body's canonical JSON object, Digest its sha256
+// digest and SecurePaths the JSON Pointers of the masked values. RuntimeSlots
+// name values the engine can resolve only while it runs, such as an earlier
+// resource's outputs.
+type Body struct {
+	Content      []byte
+	Digest       string
+	SecurePaths  []string
+	RuntimeSlots []RuntimeSlot
+}
+
+// RuntimeSlot is a value at Path in a body that the engine fills from Output
+// of the resource Source while it runs.
+type RuntimeSlot struct {
+	Path   string
+	Source string
+	Output string
 }
 
 // Reference is a PreflightReference. Path and Unknown are set only on
@@ -110,8 +134,8 @@ type Unknown struct {
 	Detail     *string
 }
 
-// DecodeResult strictly decodes a preflight response body. Every field must be
-// present (nulls included), unknown and duplicate fields are rejected, enum
+// DecodeResult strictly decodes a preflight response body. Every field except
+// an operation's body must be present (nulls included), unknown and duplicate fields are rejected, enum
 // values must be known, both digests must be pinned and expansionDigest must
 // be the digest of the deployment as returned. complete must be false exactly
 // when an unknown exists. DecodeResult does not decide whether the result is
@@ -166,6 +190,11 @@ func isNull(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw),
 
 // object returns raw's fields, which must be exactly keys.
 func (d *decoder) object(raw json.RawMessage, keys ...string) (map[string]json.RawMessage, error) {
+	return d.fields(raw, keys, nil)
+}
+
+// fields returns raw's fields, which must be all of keys and any of optional.
+func (d *decoder) fields(raw json.RawMessage, keys, optional []string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return nil, errors.New("preflight value must be an object")
@@ -177,7 +206,7 @@ func (d *decoder) object(raw json.RawMessage, keys ...string) (map[string]json.R
 			return nil, err
 		}
 		key, _ := tok.(string)
-		if !slices.Contains(keys, key) {
+		if !slices.Contains(keys, key) && !slices.Contains(optional, key) {
 			return nil, fmt.Errorf("preflight field %q is not supported", key)
 		}
 		if _, ok := fields[key]; ok {
@@ -189,8 +218,10 @@ func (d *decoder) object(raw json.RawMessage, keys ...string) (map[string]json.R
 		}
 		fields[key] = value
 	}
-	if len(fields) != len(keys) {
-		return nil, errors.New("preflight object is missing fields")
+	for _, key := range keys {
+		if _, ok := fields[key]; !ok {
+			return nil, errors.New("preflight object is missing fields")
+		}
 	}
 	return fields, nil
 }
@@ -290,8 +321,10 @@ func (d *decoder) operation(raw json.RawMessage, depth int) (Operation, error) {
 	if err := d.count1(); err != nil {
 		return Operation{}, err
 	}
-	f, err := d.object(raw, "operationId", "symbolicName", "kind", "method", "type", "apiVersion", "id",
-		"actionName", "extension", "dependsOn", "references", "unknown", "children")
+	// body is optional so that a result from an engine that does not report
+	// bodies still decodes; the resolver refuses to approve its writes.
+	f, err := d.fields(raw, []string{"operationId", "symbolicName", "kind", "method", "type", "apiVersion", "id",
+		"actionName", "extension", "dependsOn", "references", "unknown", "children"}, []string{"body"})
 	if err != nil {
 		return Operation{}, err
 	}
@@ -345,7 +378,52 @@ func (d *decoder) operation(raw json.RawMessage, depth int) (Operation, error) {
 	if op.Children, err = d.operations(f["children"], depth+1); err != nil {
 		return Operation{}, err
 	}
+	if raw, ok := f["body"]; ok && !isNull(raw) {
+		if op.Body, err = d.body(raw); err != nil {
+			return Operation{}, err
+		}
+	}
 	return op, nil
+}
+
+func (d *decoder) body(raw json.RawMessage) (*Body, error) {
+	f, err := d.object(raw, "content", "runtimeSlots")
+	if err != nil {
+		return nil, err
+	}
+	digest, paths, err := PinBody(f["content"])
+	if err != nil {
+		return nil, fmt.Errorf("preflight body content must be a canonicalizable JSON object with secure values masked: %w", err)
+	}
+	content, err := Canonical(f["content"])
+	if err != nil {
+		return nil, err
+	}
+	out := &Body{Content: content, Digest: digest, SecurePaths: paths}
+	slots, err := d.array(f["runtimeSlots"])
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range slots {
+		if err := d.count1(); err != nil {
+			return nil, err
+		}
+		sf, err := d.object(item, "path", "source", "output")
+		if err != nil {
+			return nil, err
+		}
+		var slot RuntimeSlot
+		for key, target := range map[string]*string{"path": &slot.Path, "source": &slot.Source, "output": &slot.Output} {
+			if *target, err = d.str(sf[key]); err != nil {
+				return nil, err
+			}
+		}
+		if !validPath(slot.Path) || slot.Source == "" || slot.Output == "" {
+			return nil, errors.New("preflight runtime slot must have a valid path, a source and an output")
+		}
+		out.RuntimeSlots = append(out.RuntimeSlots, slot)
+	}
+	return out, nil
 }
 
 func (d *decoder) reference(raw json.RawMessage) (Reference, error) {

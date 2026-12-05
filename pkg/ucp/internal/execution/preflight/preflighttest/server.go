@@ -32,6 +32,27 @@ type Operation struct {
 	References   []Reference `json:"references"`
 	Unknown      *Unknown    `json:"unknown"`
 	Children     []Operation `json:"children"`
+	// Body is omitted when nil, as an engine that predates bodies sends.
+	Body *Body `json:"body,omitempty"`
+}
+
+// Body is a PreflightOperationBody.
+type Body struct {
+	Content      json.RawMessage `json:"content"`
+	RuntimeSlots []RuntimeSlot   `json:"runtimeSlots"`
+}
+
+// RuntimeSlot is a PreflightRuntimeSlot.
+type RuntimeSlot struct {
+	Path   string `json:"path"`
+	Source string `json:"source"`
+	Output string `json:"output"`
+}
+
+// WithBody returns op reporting content as its exact request body.
+func (op Operation) WithBody(content string) Operation {
+	op.Body = &Body{Content: json.RawMessage(content), RuntimeSlots: []RuntimeSlot{}}
+	return op
 }
 
 // Reference is a PreflightReference.
@@ -67,7 +88,8 @@ type Result struct {
 	Deployment           Deployment `json:"deployment"`
 }
 
-// Op returns an operation of kind on id. The method and type follow the kind
+// Op returns an operation of kind on id. A write or nested deployment reports
+// an empty object body. The method and type follow the kind
 // and id.
 func Op(kind, id string) Operation {
 	method := map[string]string{
@@ -77,6 +99,9 @@ func Op(kind, id string) Operation {
 	op := Operation{OperationID: kind + ":" + id, Kind: kind, ID: &id, DependsOn: []string{}, References: []Reference{}, Children: []Operation{}}
 	if method != "" {
 		op.Method = &method
+	}
+	if kind == preflight.KindWrite || kind == preflight.KindNestedDeployment {
+		op = op.WithBody(`{}`)
 	}
 	if i := strings.LastIndex(id, "/providers/"); i >= 0 {
 		if parts := strings.Split(id[i+len("/providers/"):], "/"); len(parts) >= 3 {

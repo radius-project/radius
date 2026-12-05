@@ -129,14 +129,14 @@ func TestIssueSource(t *testing.T) {
 	require.Equal(t, controllerComponent, record.Approval.Submitter)
 	require.False(t, record.Approval.DeleteOnly)
 	require.Equal(t, int32(4), v.calls.Load(), "the source is verified around policy evaluation and record publication")
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()))
 
 	// A plain Issue is the configured submitter's, never the controller's.
 	plain, err := a.Issue(t.Context(), authorityRequest())
 	require.NoError(t, err)
 	require.Nil(t, plain.Approval.Provenance)
 	require.Equal(t, "bicep-de.radius-system.svc", plain.Approval.Submitter)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), plain.ID, authorityRequest()), v1.CodeAuthorizationFailed)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, plain.ID), authorityRequest()), v1.CodeAuthorizationFailed)
 
 	// The stored envelope is a copy; the caller cannot rebind it.
 	stored, _, err := f.store.GetRecord(t.Context(), record.ID)
@@ -270,10 +270,11 @@ func TestSourceCallbackDenials(t *testing.T) {
 			r.Approval.Provenance = nil
 			storeRecord(t, f.store, *r)
 		}, v1.CodeGrantScopeExceeded},
+		// The anchor's operation can no longer be read under a malformed record.
 		"malformed provenance": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, r *model.Record) {
 			r.Approval.Provenance.Namespace.UID = "not-a-uid"
 			storeRecord(t, f.store, *r)
-		}, v1.CodeGrantScopeExceeded},
+		}, v1.CodeOperationNotAssigned},
 		"other cluster": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, r *model.Record) {
 			r.Approval.Provenance.ClusterID = "cluster-b"
 			storeRecord(t, f.store, *r)
@@ -282,7 +283,7 @@ func TestSourceCallbackDenials(t *testing.T) {
 			r.Approval.Submitter = "bicep-de.radius-system.svc"
 			storeRecord(t, f.store, *r)
 			f.component = "bicep-de.radius-system.svc"
-		}, v1.CodeGrantScopeExceeded},
+		}, v1.CodeOperationNotAssigned}, // the anchor is the controller's operation
 		"source revoked": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, _ *model.Record) {
 			_, err := f.store.RevokeObject(t.Context(), sourceCluster, sourceProvenance().Namespace, sourceUID)
 			require.NoError(t, err)
@@ -295,8 +296,9 @@ func TestSourceCallbackDenials(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, a, v := newControllerFixture(t)
 			record := issueSource(t, a)
+			anchor := anchorFor(t, a, record.ID)
 			tc.change(t, f, v, record)
-			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), tc.code)
+			requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), tc.code)
 		})
 	}
 
@@ -306,7 +308,7 @@ func TestSourceCallbackDenials(t *testing.T) {
 		pf, plain := newAuthorityFixture(t)
 		pf.component = controllerComponent
 		plain.options.Store = f.store
-		requireAuthorityCode(t, plain.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeGrantScopeExceeded)
+		requireAuthorityCode(t, plain.CheckCallback(t.Context(), anchorFor(t, plain, record.ID), authorityRequest()), v1.CodeGrantScopeExceeded)
 	})
 }
 
@@ -319,12 +321,13 @@ func TestIssueNestedSourceRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, parent.Approval.Provenance, child.Approval.Provenance, "a child keeps the parent's envelope")
 	require.Equal(t, controllerComponent, child.Approval.Submitter)
-	require.NoError(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()))
+	anchor := anchorFor(t, a, child.ID)
+	require.NoError(t, a.CheckCallback(t.Context(), anchor, authorityRequest()))
 
 	v.fail(model.ErrSourceChanged)
 	_, err = a.IssueNested(t.Context(), parent.ID, authorityRequest())
 	requireAuthorityCode(t, err, v1.CodeExecutionRecordNotActive)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), v1.CodeExecutionRecordNotActive)
 
 	// Revoking the source's namespace ends the parent and its child.
 	v.err.Store(nil)
@@ -333,7 +336,7 @@ func TestIssueNestedSourceRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, ended, parent.ID)
 	require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, child.ID), "the cascade ends the child")
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, authorityRequest()), v1.CodeExecutionRecordNotActive)
 }
 
 // recordIssued inventories ownedResource as created under record.
@@ -383,11 +386,11 @@ func TestDeriveDeleteOnly(t *testing.T) {
 
 	// The resolver must report the record's delete-only bounds: no template
 	// and no recipe.
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, httptest.NewRequest(http.MethodDelete, authorityTarget, nil)), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), httptest.NewRequest(http.MethodDelete, authorityTarget, nil)), v1.CodeGrantScopeExceeded)
 	f.bounds = deleteOnlyBounds(f)
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, httptest.NewRequest(http.MethodDelete, authorityTarget, nil)))
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), v1.CodeGrantScopeExceeded)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), httptest.NewRequest(http.MethodDelete, authorityTarget, nil)))
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), authorityRequest()), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
 
 	// Delete-only records survive a narrowing but not a recreated namespace.
 	ended, err = f.store.RevokeNamespace(t.Context(), sourceCluster, sourceProvenance().Namespace,
@@ -528,18 +531,20 @@ func TestDeleteOnlyCallbackRechecksInventory(t *testing.T) {
 	record := records[0]
 	f.bounds = deleteOnlyBounds(f)
 	del := func() *http.Request { return httptest.NewRequest(http.MethodDelete, authorityTarget, nil) }
-	require.NoError(t, a.CheckCallback(t.Context(), record.ID, del()))
+	require.NoError(t, a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), del()))
 	f.plan.Bounds, f.plan.Requests = f.bounds, []Route{{Method: http.MethodDelete, Path: authorityTarget}}
 	child, err := a.IssueNested(t.Context(), record.ID, del())
 	require.NoError(t, err)
 	require.True(t, child.Approval.DeleteOnly)
 	require.Equal(t, record.Approval.Provenance, child.Approval.Provenance)
-	require.NoError(t, a.CheckCallback(t.Context(), child.ID, del()))
+	childAnchor := anchorFor(t, a, child.ID)
+	require.NoError(t, a.CheckCallback(t.Context(), childAnchor, del()))
+	recordAnchor := anchorFor(t, a, record.ID)
 
 	// Another source proved, by a create-only write, that it now owns the ID.
 	recordOutput(t, f.store, sourceApproval(withSource(sourceProvenance(), "api", "77777777-7777-4777-8777-777777777777")), ownedResource)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, del()), v1.CodeGrantScopeExceeded)
-	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, del()), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), recordAnchor, del()), v1.CodeGrantScopeExceeded)
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), childAnchor, del()), v1.CodeGrantScopeExceeded)
 	_, err = a.IssueNested(t.Context(), record.ID, del())
 	requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
 	_, err = a.DeriveDeleteOnly(t.Context(), sourceProvenance())
@@ -557,7 +562,7 @@ func TestDeleteOnlyCallbackRechecksInventoryAfterPolicy(t *testing.T) {
 	record := records[0]
 	f.bounds = deleteOnlyBounds(f)
 	f.onEvaluate = func() { writer.prepare(t, f.store, ownedResource) }
-	err = a.CheckCallback(t.Context(), record.ID, httptest.NewRequest(http.MethodDelete, authorityTarget, nil))
+	err = a.CheckCallback(t.Context(), anchorFor(t, a, record.ID), httptest.NewRequest(http.MethodDelete, authorityTarget, nil))
 	requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
 }
 

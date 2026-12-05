@@ -121,7 +121,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 
 	logger.V(ucplog.LevelDebug).Info("starting proxy request")
 	for key, value := range req.Header {
-		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", value)
+		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", ucplog.HeaderLogValue(key, value))
 	}
 
 	// NOTE: avoid using the request URL directly as the casing may have been normalized.
@@ -187,7 +187,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 	// If we get here then we've successfully proxied the request. Now we interpret the response.
 	logger.V(ucplog.LevelDebug).Info("finished proxy request", "http.statuscode", interceptor.Response.StatusCode)
 	for key, value := range req.Header {
-		logger.V(ucplog.LevelDebug).Info("outgoing response header", "key", key, "value", value)
+		logger.V(ucplog.LevelDebug).Info("outgoing response header", "key", key, "value", ucplog.HeaderLogValue(key, value))
 	}
 
 	if !p.ShouldTrackRequest(req.Method, id, interceptor.Response) {

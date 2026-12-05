@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,18 +103,18 @@ func TestMissingAdaptersError(t *testing.T) {
 	require.Equal(t, APIIssueNested, missing.API)
 	require.Equal(t, []string{"catalog", "store", "submitter", "work", "workNested"}, missing.Missing)
 
-	// A preflight resolver expands root work but cannot resolve callbacks or
-	// prove a nested deployment is a subset of its parent's expansion.
-	resolver, err := NewPreflightResolver(map[string]PreflightClient{"local": &recordingClient{}}, time.Now)
+	// The production preflight resolver resolves root work, callbacks and
+	// children, but cannot prove a nested deployment record for its parent's
+	// own work is a subset of the parent's expansion.
+	resolver, err := NewPreflightResolver(map[string]PreflightClient{"local": &recordingClient{}}, testCatalog(t), time.Now)
 	require.NoError(t, err)
-	expandOnly := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Work: resolver})
-	require.ErrorAs(t, expandOnly.Missing(APIIssueNested), &missing)
-	require.NotContains(t, missing.Missing, AdapterWork)
+	production := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Work: resolver})
+	require.ErrorAs(t, production.Missing(APIIssueNested), &missing)
 	require.Contains(t, missing.Missing, AdapterWorkNested)
-	for _, api := range []string{APICallback, APIChildren} {
-		require.ErrorAs(t, expandOnly.Missing(api), &missing)
-		require.Contains(t, missing.Missing, AdapterWorkCallback, api)
+	for _, api := range []string{APIIssueNested, APICallback, APIChildren} {
+		require.ErrorAs(t, production.Missing(api), &missing)
 		require.NotContains(t, missing.Missing, AdapterWork, api)
+		require.NotContains(t, missing.Missing, AdapterWorkCallback, api)
 	}
 	full := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Work: &authorityFixture{}})
 	require.ErrorAs(t, full.Missing(APICallback), &missing)
@@ -191,9 +190,12 @@ func TestExecutionAPIsMissingAdaptersFailClosed(t *testing.T) {
 	requireHTTPCode(t, w, http.StatusServiceUnavailable, CodeExecutionAdapterUnavailable)
 	require.Contains(t, w.Body.String(), "store")
 
-	// A callback that names a record is not forwarded without its adapters.
-	req := httptest.NewRequest(http.MethodPut, authorityTarget+"?api-version="+testAPIVersion, nil).WithContext(ctx)
-	req.Header.Set(RecordHeader, uuid.NewString())
+	// A callback is not forwarded without its adapters.
+	anchor := CallbackAnchor{
+		Envelope: model.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  model.Attempt{ID: uuid.NewString(), Generation: 1, Proof: strings.Repeat("A", 43)},
+	}
+	req := callbackRequest(t, ctx, anchor, "")
 	out, response := bindProxy(r, req)
 	require.Nil(t, out)
 	rec := httptest.NewRecorder()
@@ -413,7 +415,7 @@ func TestExecutionUserRecordFailsClosed(t *testing.T) {
 	w := serve(t, r, submitter, http.MethodPost, "/records/"+parent.ID+"/nested", issueJSON(authorityTarget))
 	requireHTTPCode(t, w, http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable)
 
-	req := callbackRequest(t, submitter, parent.ID, `{"properties":{}}`)
+	req := callbackRequest(t, submitter, rootAnchor(t, r.options.Store, parent.ID), `{"properties":{}}`)
 	_, response := bindProxy(r, req)
 	require.NotNil(t, response)
 	rec := httptest.NewRecorder()
@@ -421,18 +423,47 @@ func TestExecutionUserRecordFailsClosed(t *testing.T) {
 	requireHTTPCode(t, rec, http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable)
 }
 
-func callbackRequest(t *testing.T, ctx context.Context, recordID, body string) *http.Request {
+// callbackRequest is a submitter's callback PUT of authorityTarget made while
+// it holds anchor, carrying the headers the deployment engine must send.
+func callbackRequest(t *testing.T, ctx context.Context, anchor CallbackAnchor, body string) *http.Request {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, strings.NewReader(body)).WithContext(ctx)
-	req.Header.Set(RecordHeader, recordID)
+	envelope, err := anchor.Envelope.MarshalHeader()
+	require.NoError(t, err)
+	attempt, err := FormatAttemptHeader(anchor.Attempt)
+	require.NoError(t, err)
+	req.Header.Set(model.EnvelopeHeader, envelope)
+	req.Header.Set(AttemptHeader, attempt)
+	req.Header.Set(RecordHeader, anchor.Envelope.RecordID)
 	return req
 }
 
-type recordingTransport struct{ req *http.Request }
+// recordingTransport records the request it forwards and answers with status
+// (200 when unset), header and body, or with err.
+type recordingTransport struct {
+	req    *http.Request
+	status int
+	header http.Header
+	body   string
+	err    error
+	calls  int
+}
 
 func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.req = req
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(nil)), Request: req}, nil
+	r.calls++
+	if r.err != nil {
+		return nil, r.err
+	}
+	status := r.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	header := r.header.Clone()
+	if header == nil {
+		header = http.Header{}
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(r.body)), Request: req}, nil
 }
 
 func TestBindProxyRequest(t *testing.T) {
@@ -451,16 +482,20 @@ func TestBindProxyRequest(t *testing.T) {
 		require.Same(t, req, out)
 	})
 
-	t.Run("invalid record ID", func(t *testing.T) {
-		_, response := bindProxy(r, callbackRequest(t, submitter, "not-a-uuid", ""))
+	t.Run("empty record header does not bypass binding", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, nil).WithContext(submitter)
+		req.Header.Set(RecordHeader, "")
+		out, response := bindProxy(r, req)
+		require.Nil(t, out)
 		require.NotNil(t, response)
 		rec := httptest.NewRecorder()
 		require.NoError(t, response.Apply(submitter, rec, httptest.NewRequest(http.MethodPut, "/", nil)))
-		requireHTTPCode(t, rec, http.StatusForbidden, v1.CodeExecutionRecordNotActive)
+		requireHTTPCode(t, rec, http.StatusForbidden, v1.CodeOperationNotAssigned)
 	})
 
-	t.Run("empty record header does not bypass binding", func(t *testing.T) {
-		out, response := bindProxy(r, callbackRequest(t, submitter, "", ""))
+	t.Run("submitter mutation without callback headers", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, nil).WithContext(submitter)
+		out, response := bindProxy(r, req)
 		require.Nil(t, out)
 		require.NotNil(t, response)
 		rec := httptest.NewRecorder()
@@ -469,7 +504,7 @@ func TestBindProxyRequest(t *testing.T) {
 	})
 
 	t.Run("non-submitter", func(t *testing.T) {
-		_, response := bindProxy(r, callbackRequest(t, componentContext(t.Context(), "dynamic-rp"), record.ID, ""))
+		_, response := bindProxy(r, callbackRequest(t, componentContext(t.Context(), "dynamic-rp"), rootAnchor(t, r.options.Store, record.ID), ""))
 		require.NotNil(t, response)
 		rec := httptest.NewRecorder()
 		require.NoError(t, response.Apply(submitter, rec, httptest.NewRequest(http.MethodPut, "/", nil)))
@@ -477,24 +512,43 @@ func TestBindProxyRequest(t *testing.T) {
 	})
 
 	t.Run("binds the envelope", func(t *testing.T) {
-		out, response := bindProxy(r, callbackRequest(t, submitter, record.ID, `{"properties":{}}`))
+		anchor := rootAnchor(t, r.options.Store, record.ID)
+		out, response := bindProxy(r, callbackRequest(t, submitter, anchor, `{"properties":{}}`))
 		require.Nil(t, response)
 		require.Empty(t, out.Header.Values(RecordHeader))
+		require.Empty(t, out.Header.Values(AttemptHeader))
+		// The provider accepts the write asynchronously, so the operation
+		// stays open with the status path it named.
+		next.status = http.StatusCreated
+		next.header = http.Header{"Azure-Asyncoperation": {"http://applications-rp" + asyncStatusPath + "?api-version=" + testAPIVersion}}
+		defer func() { next.status, next.header = 0, nil }()
 		_, err := transport.RoundTrip(out)
 		require.NoError(t, err)
 		var env model.Envelope
 		require.NoError(t, json.Unmarshal(mustDecodeHeader(t, next.req.Header.Get(model.EnvelopeHeader)), &env))
 		require.Equal(t, record.ID, env.RecordID)
+		require.NotEqual(t, anchor.Envelope.OperationID, env.OperationID)
 		op := stored(t, r.options.Store, env).Operation
+		require.Equal(t, anchor.Envelope.OperationID, op.ParentOperationID)
 		require.Equal(t, testOwner, op.Approval.AssignedComponent)
 		require.Equal(t, model.OperationQueued, op.Status)
+		require.Equal(t, []string{asyncStatusPath}, op.StatusPaths)
 		// The callback carries no recipe; UCP takes the origin from the record.
 		require.Equal(t, model.OriginRecipe, op.Origin.Kind)
 		require.Equal(t, model.OriginFor(record.Approval), op.Origin)
 	})
 
+	t.Run("open operation conflicts", func(t *testing.T) {
+		_, response := bindProxy(r, callbackRequest(t, submitter, rootAnchor(t, r.options.Store, record.ID), `{"properties":{}}`))
+		require.NotNil(t, response)
+		rec := httptest.NewRecorder()
+		require.NoError(t, response.Apply(submitter, rec, httptest.NewRequest(http.MethodPut, "/", nil)))
+		requireHTTPCode(t, rec, http.StatusConflict, v1.CodeConflict)
+	})
+
 	t.Run("tampered request is not forwarded", func(t *testing.T) {
-		out, response := bindProxy(r, callbackRequest(t, submitter, record.ID, `{"properties":{}}`))
+		record := issueRecord(t, r, requestHeaderContext(t, t.Context(), "alice"))
+		out, response := bindProxy(r, callbackRequest(t, submitter, rootAnchor(t, r.options.Store, record.ID), `{"properties":{}}`))
 		require.Nil(t, response)
 		out.Body = io.NopCloser(strings.NewReader(`{"properties":{"image":"evil"}}`))
 		next.req = nil
@@ -598,7 +652,7 @@ func TestExecutionUserPolicyOverlay(t *testing.T) {
 				require.Equal(t, tc.status, w.Code, w.Body.String())
 			}
 
-			_, response := bindProxy(r, callbackRequest(t, submitter, parent.ID, `{"properties":{}}`))
+			_, response := bindProxy(r, callbackRequest(t, submitter, rootAnchor(t, r.options.Store, parent.ID), `{"properties":{}}`))
 			if tc.code == "" {
 				require.Nil(t, response)
 				return
@@ -821,6 +875,39 @@ func TestExecutionChildrenAPIBindsConditionalRecipeInput(t *testing.T) {
 	boundary.Body = []byte(`"` + strings.Repeat("a", int(model.MaxRoutedBodyBytes)-2) + `"`)
 	w = serve(t, r, holder, http.MethodPost, "/operations/children", body(boundary))
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
+func TestExecutionChildrenAPIDeniesDeploymentSubmitter(t *testing.T) {
+	f, r := deploymentRuntime(t)
+	r.options.Work = pfResolver(t, pfEngine(t, pfOperations, nil), *f.now)
+	body := pfBody("parameter")
+	out, response := bindProxy(r, deploymentRequest(requestHeaderContext(t, t.Context(), "alice"), pfDeployment, string(body)))
+	require.Nil(t, response)
+	root := routedOp(out)
+	require.NotNil(t, root)
+	work := model.RoutedWork{ResourceID: root.Approval.ResourceID, Action: root.Approval.Action,
+		Input: model.Input{Method: http.MethodPut, Path: pfDeployment, APIVersion: deploymentAPIVersion, Body: body}}
+	claim, err := r.options.Store.ClaimOperation(t.Context(), root.Envelope(), f.component, work, DefaultLeaseDuration)
+	require.NoError(t, err)
+	require.Equal(t, ClaimAcquired, claim.Outcome)
+	holder := componentContext(t.Context(), "bicep-de")
+	wire := leaseBody(t, map[string]any{
+		"parent": map[string]any{"envelope": root.Envelope(), "attempt": claim.Attempt(),
+			"work": map[string]any{"resourceId": work.ResourceID, "action": work.Action,
+				"input": map[string]any{"method": work.Input.Method, "path": work.Input.Path, "apiVersion": work.Input.APIVersion, "body": json.RawMessage(body)}}},
+		"input": map[string]any{"method": http.MethodPut, "path": pfContainer, "apiVersion": testAPIVersion, "body": map[string]any{"properties": map[string]any{}}},
+	})
+	w := serve(t, r, holder, http.MethodPost, "/operations/children", wire)
+	requireHTTPCode(t, w, http.StatusForbidden, v1.CodeAuthorizationFailed)
+	var count int
+	require.NoError(t, unwrapStore(r.options.Store).each(t.Context(), model.OperationType, func(database.Object) error {
+		count++
+		return nil
+	}))
+	require.Equal(t, 1, count, "the denied child request persists no operation")
+	_, response = bindProxy(r, stamped(t, holder, CallbackAnchor{Envelope: root.Envelope(), Attempt: claim.Attempt()},
+		http.MethodPut, "http://applications-rp"+pfContainer+"?api-version="+testAPIVersion, `{}`))
+	require.Nil(t, response, "the submitter still uses ordinary callback reservations")
 }
 
 func claimBody(t *testing.T, env model.Envelope, work model.RoutedWork) string {

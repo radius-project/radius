@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/google/uuid"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 )
 
 // DefaultLifetime and Retention implement the design's initial fixed durations.
@@ -190,7 +192,154 @@ func (s *Store) CreateOperation(ctx context.Context, recordID, etag string, appr
 // createOperation also records parentOperationID, the lineage of provider child
 // work. ProviderAuthority verifies the parent's holder before calling it.
 func (s *Store) createOperation(ctx context.Context, recordID, etag string, approval model.OperationApproval, parentOperationID string) (*model.Operation, string, error) {
-	return s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, parentOperationID)
+	op, etag, err := s.insertOperation(ctx, recordID, etag, uuid.NewString(), approval, parentOperationID, "", "")
+	if err != nil {
+		return nil, "", err
+	}
+	return op, etag, nil
+}
+
+// callbackOperationNamespace scopes callback operation IDs.
+var callbackOperationNamespace = uuid.MustParse("b5e0c2a7-8d41-4f3e-9c26-71a4d8e5f093")
+
+// maxCallbackOperations bounds the callback operations one record makes for
+// one route.
+const maxCallbackOperations = 1024
+
+// callbackOperationID derives the ID of recordID's nth callback operation
+// for binding's route.
+func callbackOperationID(recordID string, binding model.OperationApproval, n int) string {
+	name := fmt.Sprintf("%s\x00%s\x00%s\x00%d", recordID, binding.ResourceID, binding.Action, n)
+	return uuid.NewSHA1(callbackOperationNamespace, []byte(name)).String()
+}
+
+// nextCallbackOperation returns the first sequence number whose callback
+// operation for binding's route does not exist. A callback's step is its
+// route and digest, the approved body digest it matched. It returns
+// ErrCallbackInProgress when an operation on the route is open, and
+// ErrCallbackReplayed when the step already succeeded or the route has later
+// work, so a redelivered body is never forwarded again and an older body
+// cannot overwrite newer work. A step whose last attempt failed or was
+// cancelled may retry while it is the route's latest work. Operations of an
+// active record are never deleted, so the sequence has no gaps.
+func (s *Store) nextCallbackOperation(ctx context.Context, recordID string, binding model.OperationApproval, digest string) (int, error) {
+	seen, latest := false, false
+	for n := 0; n < maxCallbackOperations; n++ {
+		read, err := s.GetOperation(ctx, recordID, callbackOperationID(recordID, binding, n))
+		switch {
+		case errors.Is(err, &database.ErrNotFound{}):
+			if seen && !latest {
+				return 0, ErrCallbackReplayed
+			}
+			return n, nil
+		case err != nil:
+			return 0, err
+		case !read.Operation.Final():
+			return 0, ErrCallbackInProgress
+		}
+		// Complete an interrupted end of a failed nested deployment.
+		if err := s.endFailedNested(ctx, read.Operation); err != nil {
+			return 0, err
+		}
+		latest = read.Operation.BodyDigest == digest
+		if latest && read.Operation.Status == model.OperationSucceeded {
+			return 0, ErrCallbackReplayed
+		}
+		seen = seen || latest
+	}
+	return 0, fmt.Errorf("execution record %s has %d callback operations for one route", recordID, maxCallbackOperations)
+}
+
+// reserveCallbackOperation creates recordID's next callback operation for
+// binding's route and step digest under parentOperationID, linked to
+// nestedRecordID when it issued a nested record. Callbacks for one route
+// contend for one create-only key: the first creates the operation and the
+// others find it open and get ErrCallbackInProgress. Once it is final, the
+// next callback is checked against the route's history again.
+func (s *Store) reserveCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, digest, parentOperationID, nestedRecordID string) (*model.Operation, error) {
+	for {
+		n, err := s.nextCallbackOperation(ctx, recordID, binding, digest)
+		if err != nil {
+			return nil, err
+		}
+		id := callbackOperationID(recordID, binding, n)
+		op, _, err := s.insertOperation(ctx, recordID, etag, id, binding, parentOperationID, nestedRecordID, digest)
+		if err == nil {
+			return op, nil
+		}
+		if op != nil {
+			// A save can commit even when its acknowledgement is lost.
+			// Release only this invocation's unsent reservation.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+			owned, cerr := s.cancelUnsentCallback(cleanup, op)
+			cancel()
+			if cerr != nil {
+				return nil, errors.Join(err, cerr)
+			}
+			if owned {
+				return nil, err
+			}
+		}
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return nil, err
+		}
+		// Another callback created the operation first, or the record changed.
+		read, rerr := s.GetOperation(ctx, recordID, id)
+		if rerr != nil {
+			return nil, err
+		}
+		if !read.Operation.Final() {
+			return nil, ErrCallbackInProgress
+		}
+	}
+}
+
+// cancelUnsentCallback releases only the reservation this invocation created.
+// The immutable async ID distinguishes it from a competing create at the same
+// route key; each conditional write rechecks that identity after a race.
+func (s *Store) cancelUnsentCallback(ctx context.Context, candidate *model.Operation) (bool, error) {
+	for range cancelAttempts {
+		read, err := s.GetOperation(ctx, candidate.RecordID, candidate.ID)
+		if errors.Is(err, &database.ErrNotFound{}) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		op := read.Operation
+		if op.AsyncOperationID != candidate.AsyncOperationID {
+			return false, nil
+		}
+		if op.Status != model.OperationQueued || op.Lease != nil {
+			return true, nil
+		}
+		op.Status = model.OperationCancelled
+		_, err = s.saveOperation(ctx, read)
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return true, err
+		}
+	}
+	return true, fmt.Errorf("cancel unsent callback %s: %w", candidate.ID, &database.ErrConcurrency{})
+}
+
+// endFailedNested revokes the active nested record of op when op failed or
+// was cancelled.
+func (s *Store) endFailedNested(ctx context.Context, op *model.Operation) error {
+	if op.NestedRecordID == "" || (op.Status != model.OperationFailed && op.Status != model.OperationCancelled) {
+		return nil
+	}
+	r, _, err := s.GetRecord(ctx, op.NestedRecordID)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.Status != model.RecordActive {
+		return nil
+	}
+	_, err = s.revoke(ctx, op.NestedRecordID)
+	return err
 }
 
 // errOriginMismatch means an operation's origin differs from the origin UCP
@@ -210,8 +359,11 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 		return nil, invalid("child operations require a parent operation ID")
 	}
 	id := childOperationID(parentOperationID, approval.InputHash)
-	op, _, err := s.insertOperation(ctx, recordID, etag, id, approval, parentOperationID)
+	op, _, err := s.insertOperation(ctx, recordID, etag, id, approval, parentOperationID, "", "")
 	if !errors.Is(err, &database.ErrConcurrency{}) {
+		if err != nil {
+			return nil, err
+		}
 		return op, err
 	}
 	// The create-only save found an operation at the derived ID, or the record
@@ -247,7 +399,10 @@ func childOperationID(parentOperationID, inputHash string) string {
 	return uuid.NewSHA1(childOperationNamespace, []byte(parentOperationID+"\x00"+inputHash)).String()
 }
 
-func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, approval model.OperationApproval, parentOperationID string) (*model.Operation, string, error) {
+// insertOperation returns the candidate on a write or post-write validation
+// failure so callback admission can reconcile an ambiguous create. A candidate
+// returned with an error is never approved for dispatch.
+func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, approval model.OperationApproval, parentOperationID, nestedRecordID, bodyDigest string) (*model.Operation, string, error) {
 	if etag == "" {
 		return nil, "", invalid("execution mutation requires an ETag")
 	}
@@ -285,15 +440,16 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 	if !model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
 		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
-	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID,
-		AsyncOperationID: uuid.NewString(), Approval: approval, Origin: origin, CreatedAt: s.now().UTC(), Status: model.OperationQueued}
+	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID, NestedRecordID: nestedRecordID,
+		AsyncOperationID: uuid.NewString(), Approval: approval, Origin: origin, CreatedAt: s.now().UTC(), Status: model.OperationQueued,
+		BodyDigest: bodyDigest}
 	key, err := model.OperationKey(op.ID)
 	if err != nil {
 		return nil, "", err
 	}
 	newETag, err := s.save(ctx, key, op, database.WithCreateOnly())
 	if err != nil {
-		return nil, "", err
+		return op, "", err
 	}
 	if _, err := s.checkRecord(ctx, recordID, etag); err != nil {
 		if errors.Is(err, ErrNotActive) {
@@ -308,7 +464,7 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 				}
 			}
 		}
-		return nil, "", &OperationCommittedError{OperationID: op.ID, ETag: newETag, Err: err}
+		return op, "", &OperationCommittedError{OperationID: op.ID, ETag: newETag, Err: err}
 	}
 	return op, newETag, nil
 }
@@ -408,6 +564,32 @@ func validPropertyReferences(refs []model.PropertyReference) error {
 	return nil
 }
 
+// validApprovedBodies requires a bounded list, nil when empty, of distinct
+// pinned bodies of PUT or POST routes, each with a bounded sorted list, nil
+// when empty, of distinct secure JSON Pointers.
+func validApprovedBodies(bodies []model.ApprovedBody) error {
+	if (bodies != nil && len(bodies) == 0) || len(bodies) > model.MaxApprovedBodies {
+		return invalid("approved bodies must be nil when empty and bounded")
+	}
+	for i, body := range bodies {
+		if (body.Method != http.MethodPut && body.Method != http.MethodPost) || body.Target == "" ||
+			!pinnedDigest.MatchString(body.Digest) || slices.ContainsFunc(bodies[:i], body.Equal) {
+			return invalid("approved bodies must be distinct pinned PUT or POST bodies")
+		}
+		paths := body.SecurePaths
+		if (paths != nil && len(paths) == 0) || len(paths) > model.MaxSecurePaths ||
+			!slices.IsSorted(paths) || len(slices.Compact(slices.Clone(paths))) != len(paths) {
+			return invalid("approved body secure paths must be nil when empty, bounded, sorted and distinct")
+		}
+		for _, path := range paths {
+			if !preflight.ValidSecurePath(path) {
+				return invalid("approved body secure paths must be JSON Pointers")
+			}
+		}
+	}
+	return nil
+}
+
 func validateApproval(a model.Approval) error {
 	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
@@ -418,15 +600,17 @@ func validateApproval(a model.Approval) error {
 			return invalid("execution bounds must match approved actions and targets")
 		}
 	}
-	for _, route := range a.Routes {
-		if !slices.Contains(a.Bounds, route) {
-			return invalid("execution routes must be approved bounds")
+	for i, route := range a.Routes {
+		if !slices.Contains(a.Bounds, route) || slices.Contains(a.Routes[:i], route) {
+			return invalid("execution routes must be distinct approved bounds")
 		}
 	}
 	if a.ParentRecordID != "" {
 		if _, err := model.RecordKey(a.ParentRecordID); err != nil {
 			return err
 		}
+	} else if a.NestedDeployment != "" {
+		return invalid("only a nested record may name a nested deployment")
 	}
 	if err := validateQueueWaitLimit(a.QueueWaitLimit); err != nil {
 		return err
@@ -435,6 +619,9 @@ func validateApproval(a model.Approval) error {
 		return invalid("expansion digest must be a pinned sha256 digest when supplied")
 	}
 	if err := validPropertyReferences(a.PropertyReferences); err != nil {
+		return err
+	}
+	if err := validApprovedBodies(a.Bodies); err != nil {
 		return err
 	}
 	if a.Recipe != nil && !nonempty(a.Recipe.Reference) {

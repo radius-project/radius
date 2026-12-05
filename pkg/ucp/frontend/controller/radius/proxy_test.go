@@ -24,17 +24,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"uuid"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/trackedresource"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -398,6 +403,70 @@ func Test_Run(t *testing.T) {
 	})
 }
 
+func Test_Run_DebugHeaderLogsRedactSecrets(t *testing.T) {
+	id := resources.MustParse("/planes/test/local/resourceGroups/test-rg/providers/Applications.Test/testResources/my-resource")
+	resourceTypeID, err := datamodel.ResourceTypeIDFromResourceID(id)
+	require.NoError(t, err)
+	locationID, err := datamodel.ResourceProviderLocationIDFromResourceID(id, "global")
+	require.NoError(t, err)
+
+	plane := datamodel.RadiusPlane{Properties: datamodel.RadiusPlaneProperties{ResourceProviders: map[string]string{"Applications.Test": "https://localhost:1234"}}}
+	resourceGroup := &datamodel.ResourceGroup{ID: id.RootScope()}
+	resourceType := &datamodel.ResourceType{Name: "testResources", ID: resourceTypeID.String()}
+	location := &datamodel.Location{
+		Name: "global",
+		ID:   locationID.String(),
+		Properties: datamodel.LocationProperties{
+			Address: new("https://localhost:1234"),
+			ResourceTypes: map[string]datamodel.LocationResourceTypeConfiguration{
+				"testResources": {APIVersions: map[string]datamodel.LocationAPIVersionConfiguration{apiVersion: {}}},
+			},
+		},
+	}
+
+	const proof = "winnerOnlyProofZ3VhcmQtdGhpcy1zZWNyZXQ"
+	const token = "Bearer callback-token-secret"
+	attempt := "v=2;attemptId=6f1c2f4e-8a63-4d55-9b1e-0f3a8c7d2e10;generation=3;proof=" + proof
+
+	for _, name := range []string{execution.AttemptHeader, "x-radius-execution-attempt", "X-RADIUS-EXECUTION-ATTEMPT"} {
+		t.Run(name, func(t *testing.T) {
+			p, databaseClient, _, roundTripper, _ := createController(t)
+			binder := &attemptBinder{}
+			WithRequestBinder(binder)(p)
+
+			req := httptest.NewRequest(http.MethodPut, id.String()+"?api-version="+apiVersion, nil)
+			// Assign the map directly so the header keeps its non-canonical case.
+			req.Header[name] = []string{attempt}
+			req.Header["authorization"] = []string{token}
+
+			var logs strings.Builder
+			logger := funcr.New(func(prefix, args string) { logs.WriteString(args + "\n") }, funcr.Options{Verbosity: ucplog.LevelDebug})
+			ctx := logr.NewContext(t.Context(), logger)
+			ctx = v1.WithARMRequestContext(ctx, &v1.ARMRequestContext{APIVersion: apiVersion, ResourceID: id, OriginalURL: *req.URL})
+
+			databaseClient.EXPECT().Get(gomock.Any(), id.PlaneScope(), gomock.Any()).Return(&database.Object{Data: plane}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), resourceTypeID.String(), gomock.Any()).Return(&database.Object{Data: resourceType}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), id.RootScope(), gomock.Any()).Return(&database.Object{Data: resourceGroup}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), location.ID).Return(&database.Object{Data: location}, nil).Times(1)
+
+			downstream := httptest.NewRecorder()
+			downstream.WriteHeader(http.StatusOK)
+			roundTripper.Response = downstream.Result()
+
+			_, err := p.Run(ctx, httptest.NewRecorder(), req.WithContext(ctx))
+			require.NoError(t, err)
+			require.True(t, binder.called, "the callback must reach the binder")
+
+			output := logs.String()
+			require.Contains(t, output, "incoming request header", "DEBUG header logs must be captured")
+			require.Contains(t, output, "outgoing response header", "DEBUG header logs must be captured")
+			require.Contains(t, strings.ToLower(output), strings.ToLower(execution.AttemptHeader), "the header name may be logged")
+			require.NotContains(t, output, proof)
+			require.NotContains(t, output, "callback-token-secret")
+		})
+	}
+}
+
 func Test_EnqueueTrackedResourceUpdate_LegacyEntry(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
@@ -649,4 +718,20 @@ func (b *fakeBinder) BindProxyRequest(req *http.Request, escapedPath string) (*h
 	}
 	req.Header.Del("X-Test-Bind")
 	return req.WithContext(context.WithValue(req.Context(), bindKey{}, "bound")), nil
+}
+
+// attemptBinder removes the attempt header from the forwarded request, as the
+// execution binder does, after the controller has logged the inbound headers.
+type attemptBinder struct {
+	called bool
+}
+
+func (b *attemptBinder) BindProxyRequest(req *http.Request, _ string) (*http.Request, rest.Response) {
+	b.called = true
+	for name := range req.Header {
+		if strings.EqualFold(name, execution.AttemptHeader) {
+			delete(req.Header, name)
+		}
+	}
+	return req, nil
 }

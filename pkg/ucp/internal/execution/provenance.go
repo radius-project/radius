@@ -252,6 +252,11 @@ func cloneApproval(a model.Approval) model.Approval {
 	a.Actions = slices.Clone(a.Actions)
 	a.Targets = slices.Clone(a.Targets)
 	a.Bounds = slices.Clone(a.Bounds)
+	a.Routes = slices.Clone(a.Routes)
+	a.Bodies = slices.Clone(a.Bodies)
+	for i := range a.Bodies {
+		a.Bodies[i].SecurePaths = slices.Clone(a.Bodies[i].SecurePaths)
+	}
 	if a.Recipe != nil {
 		recipe := *a.Recipe
 		a.Recipe = &recipe
