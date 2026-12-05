@@ -192,6 +192,17 @@ UCP's AWS plane requires a record for verified deployment-engine mutations in `e
 
 The AWS async worker rechecks an accepted operation's record before each run, not each poll within an admitted run. Deferred first-send attempts recheck before every attempt. Retrying an unchanged operation token preserves its original binding, even for an unbound or opposite-action retry; only a new token can replace that authority. Native create cleanup can mutate AWS, so it separately rechecks current write authority before calling the cleaner. In `enforce`, legacy unbound work can still finish polling, but cannot run that cleanup without a valid matching write binding; skipped cleanup is logged for a later deploy to retry. After authorization is turned off, an explicit Off-mode worker binder lets queued work continue unbound; a genuinely missing binder still requeues bound first sends and never authorizes cleanup.
 
+### Component standing permissions
+
+Every request from a verified component on the internal port must also match that component's static allow list in [`components.go`](../../pkg/ucp/authorization/components.go). No component may change planes, resource-type metadata or credentials. `dryRun` logs a denial and `enforce` rejects it.
+
+| Component                       | Allowed                                                                                                                        |
+|---------------------------------|--------------------------------------------------------------------------------------------------------------------------------|
+| `applications-rp`, `dynamic-rp` | Read metadata and credentials; read and write resources; child operations and leases                                           |
+| `controller`                    | Read metadata; read and create resource groups; read and write Radius resources                                                |
+| `bicep-de`                      | Read metadata and Azure credentials; read and write resources and the Azure proxy; nested records, child operations and leases |
+| `ucp` and unlisted components   | Nothing                                                                                                                        |
+
 ### User Authorization Policy Lifecycle
 
 `userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.
