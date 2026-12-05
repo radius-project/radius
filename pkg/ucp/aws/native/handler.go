@@ -235,7 +235,7 @@ type IdentifierResolver interface {
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when AWS has none. It finds
 	// the resource by the tag Create added with request.ClientToken, or by values AWS keeps unique. When it can't tell,
-	// it returns an error, never "".
+	// it returns an error, never "". Find must not create a resource unless Options().FindMayCreate is true.
 	Find(ctx context.Context, request CreateRequest) (string, error)
 }
 
@@ -409,6 +409,10 @@ type Options struct {
 
 	// Recovery is how UCP finds a create it lost after AWS accepted it.
 	Recovery Recovery
+
+	// FindMayCreate is true when Finder.Find may send a create if AWS never received the original call.
+	// Such recovery requires write approval, even when Recovery is RecoverBySearch.
+	FindMayCreate bool
 
 	// NameProperty is the top-level property that names the resource when AWS lets the caller choose the name, or ""
 	// when there is none. When the template leaves it out, UCP generates a name from CreateRequest.ClientToken that

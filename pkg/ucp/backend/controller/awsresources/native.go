@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -107,7 +108,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 
 // cleanup lets a handler that puts on a resource what it needs only for a while (native.Cleaner) remove it, after
 // finishNative saved the finished create on the record. A failure is only logged: the next deploy asks again.
-func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifier string, createToken string) {
+func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, rec *datamodel.AWSResource) {
 	t := c.clients.Native.Lookup(resources_aws.ToAWSResourceType(id))
 	if t == nil {
 		return
@@ -116,7 +117,24 @@ func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifi
 	if !ok {
 		return
 	}
-	if err := cleaner.Cleanup(ctx, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
+	// Cleanup mutates AWS even when polling legacy accepted work was allowed unbound.
+	work := execution.AWSPlaneWork{ResourceID: strings.ToLower(id.String()), Action: execution.AWSPlaneAction(id, execution.AWSPlaneWrite)}
+	if saved := rec.Properties.Execution; saved != nil && saved.RequestToken == rec.Properties.RequestToken && saved.Action == work.Action {
+		work.RecordID = saved.RecordID
+	}
+	var err error
+	bound := ctx
+	if c.binder == nil {
+		err = execution.ErrAdapterUnavailable
+	} else {
+		bound, err = c.binder.BindAWSPlaneWork(ctx, work)
+	}
+	if err != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(err, "Skipped mutating AWS cleanup without current write authority; the next deploy tries again", "alias", id.Name())
+		return
+	}
+	identifier, createToken := rec.Properties.AWSIdentifier, rec.Properties.ClientToken
+	if err := cleaner.Cleanup(bound, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to clean up the AWS resource after its create; the next deploy tries again", "alias", id.Name(), "awsIdentifier", identifier)
 	}
 }

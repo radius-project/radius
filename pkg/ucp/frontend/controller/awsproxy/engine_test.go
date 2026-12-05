@@ -44,6 +44,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/components/queue"
@@ -56,6 +57,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -279,7 +281,8 @@ func (h *harness) finish() []ctrl.Result {
 		require.NoError(h.t, err)
 
 		h.setState(req.ResourceID, v1.ProvisioningStateUpdating)
-		controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), armCtx.OperationType.Method)
+		off := execution.NewRuntime(execution.RuntimeOptions{ComponentMode: authz.ModeOff})
+		controller, err := awsresources.NewBoundAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), off, armCtx.OperationType.Method)
 		require.NoError(h.t, err)
 		result, err := controller.Run(h.t.Context(), req)
 		require.NoError(h.t, err)

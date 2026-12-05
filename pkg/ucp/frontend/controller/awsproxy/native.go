@@ -254,6 +254,7 @@ func (e *engine) replaceWaiting(ctx context.Context, r *request, rec *datamodel.
 		return nil, "", nil, e.route(ctx, r)
 	}
 	rec.Properties.RequestToken = ""
+	rec.Properties.Execution = nil
 	rec.SetProvisioningState(v1.ProvisioningStateCanceled)
 	etag, err := e.store.Save(ctx, rec, etag)
 	if err != nil {
@@ -988,10 +989,13 @@ func onDelete(r *request) schemas.OnDelete {
 	return r.native.Metadata.OnDelete
 }
 
-// findsCreateByResend reports whether the handler that serves r finds a lost create, whose identifier AWS assigns, by
-// sending the create again: Cloud Control (see recoverCreate), and a native handler whose Recovery is RecoverByResend.
-func findsCreateByResend(r *request) bool {
-	return r.handler == nil || r.handler.Options().Recovery == native.RecoverByResend
+// createRecoveryMayCreate reports whether finding a lost create can create a resource AWS never received.
+func createRecoveryMayCreate(r *request) bool {
+	if r.handler == nil {
+		return true
+	}
+	opts := r.handler.Options()
+	return opts.Recovery == native.RecoverByResend || opts.FindMayCreate
 }
 
 // rejected returns the 400 for a DELETE of a type whose onDelete metadata is reject.
