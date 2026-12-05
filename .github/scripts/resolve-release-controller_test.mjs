@@ -90,6 +90,45 @@ test("absent and draft releases reject selector-free approved plans against actu
   }
 });
 
+test("only a unified plan requires the tag's contract-2 readers before any tag exists", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "unified-build-contract-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const version = "v0.64.0-rc.1";
+  for (const unified of [true, false]) {
+    const plan = {
+      version,
+      channel: "0.64",
+      releaseType: "rc",
+      source: { productRef: "refs/heads/main" },
+      expectedOutputs: {},
+      ...(unified ? { releaseContractVersion: 2 } : {})
+    };
+    const inputs = {
+      VERSION: version,
+      SOURCE_SHA: sourceCommit,
+      PLAN_FILE: join(directory, "approved-plan.yaml")
+    };
+    const contractCalls = [];
+    await verifyReleaseBuildSource({
+      github: {
+        rest: { repos: { listReleases: "releases" } },
+        paginate: async () => []
+      },
+      core: { getInput: (name) => inputs[name], setOutput: () => {} },
+      run: async (args) => {
+        if (args[0] === "yq") return JSON.stringify(plan);
+        contractCalls.push(args);
+        return "";
+      }
+    });
+    assert.equal(contractCalls.length, 1);
+    assert.equal(
+      contractCalls[0].includes("--require-unified-release"),
+      unified
+    );
+  }
+});
+
 test("published sources retain recovery evidence, and every source requires current GHCR and Deployment Engine writers", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "approved-build-contract-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -361,10 +400,17 @@ test("published workflow gates skip Bicep producers/finalizers without disabling
     assert.match(jobs[name].if, /release-state == 'published'/);
   const controller = read(".github/workflows/__release-controller.yaml").jobs;
   assert.equal(controller.approve.if, "needs.validate.outputs.ready == 'true'");
-  const aws = controller["reconcile-siblings"].steps.find(
-    (step) => step.name === "Reconcile radius-project/bicep-types-aws"
+  const siblings = controller["reconcile-siblings"].steps.find(
+    (step) => step.name === "Reconcile sibling release branches and tags"
   );
-  assert.equal(aws.if, "needs.validate.outputs.published != 'true'");
+  assert.equal(
+    siblings.env.PUBLISHED,
+    "${{ needs.validate.outputs.published }}"
+  );
+  assert.match(
+    siblings.run,
+    /"\$\{name\}" == bicep-types-aws && "\$\{PUBLISHED\}" == true/
+  );
   assert.equal(
     controller["create-radius-tag"].steps.find((step) =>
       step.with?.script?.includes("resumeReleasePublication")

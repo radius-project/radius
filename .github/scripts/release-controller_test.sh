@@ -214,7 +214,7 @@ test_stage_order() {
     if yq -o=json '.jobs."reconcile-siblings".steps' "${CONTROLLER}" |
         jq -e '[.[] | .id // .name] |
             [index("land-aws"), index("lock-aws"),
-             index("Reconcile radius-project/bicep-types-aws")] |
+             index("Reconcile sibling release branches and tags")] |
             all(.[]; type == "number") and .[0] < .[1] and .[1] < .[2]' >/dev/null; then
         ((++PASS))
     else
@@ -403,10 +403,19 @@ test_deployment_engine_tag_automation() {
 
     # yq binds "and" more loosely than "|", so each combined condition after a
     # pipe is parenthesized to evaluate against the selected step.
-    export ABSENT_IF="needs.validate.outputs.de-tag-state == 'absent'"
+    export RECONCILE_IF="needs.validate.outputs.de-reconcile == 'true'"
     assert_json "${CONTROLLER}" '.jobs.validate.outputs."de-tag-state"' \
         "\"\${{ steps.de-tag.outputs.state }}\"" \
         "validation must expose whether the Deployment Engine tag exists"
+    assert_json "${CONTROLLER}" '.jobs.validate.outputs."de-planned"' \
+        "\"\${{ steps.plan.outputs.de-planned }}\"" \
+        "validation must expose whether the plan freezes the Deployment Engine commit"
+    assert_yq "${CONTROLLER}" \
+        '.jobs.validate.outputs."de-reconcile" |
+        (contains("steps.de-tag.outputs.state == '"'"'absent'"'"'") and
+        contains("steps.plan.outputs.de-planned == '"'"'true'"'"'") and
+        contains("steps.build-contract.outputs.published != '"'"'true'"'"'"))' \
+        "an unpublished planned release must reconcile its Deployment Engine branch and tag"
     assert_yq "${CONTROLLER}" \
         ".jobs.validate.steps[] | select(.id == \"de-tag\") |
         ((.run | contains(\"args=(--allow-absent main \\\"\${VERSION}\\\")\")) and
@@ -417,7 +426,34 @@ test_deployment_engine_tag_automation() {
             \"\${{ steps.plan.outputs.previous-version }}\" and
         .env.RC_DE_COMMIT ==
             \"\${{ steps.rc-lock.outputs.de-source-commit }}\")" \
-        "validation must plan an absent tag at main or the commit the last RC locked"
+        "a legacy plan must plan an absent tag at main or the commit the last RC locked"
+    assert_yq "${CONTROLLER}" \
+        ".jobs.validate.steps[] | select(.id == \"de-tag\") |
+        (.env.DE_PLANNED == \"\${{ steps.plan.outputs.de-planned }}\" and
+        .env.PLAN_DE_COMMIT ==
+            \"\${{ steps.plan.outputs.deployment-engine-commit }}\" and
+        (.run | contains(\"--planned-commit \\\"\${PLAN_DE_COMMIT}\\\"\")) and
+        (.run | contains(\"\\\"\${PLAN_DE_COMMIT}\\\" != \\\"\${RC_DE_COMMIT:?\")) and
+        (.run | contains(\"A final releases the commit its last release candidate tested\")))" \
+        "a planned final must release the Deployment Engine commit its last RC locked"
+    # shellcheck disable=SC2016 # Literal workflow expressions under test.
+    assert_yq "${CONTROLLER}" \
+        '.jobs.validate.steps[] |
+        select(.name == "Checkout planned Deployment Engine source") |
+        (.if == "steps.plan.outputs.ready == '"'"'true'"'"' && steps.plan.outputs.de-planned == '"'"'true'"'"'" and
+        .with.repository == "radius-project/deployment-engine" and
+        .with.ref == "${{ steps.plan.outputs.deployment-engine-commit }}" and
+        .with.token == "${{ steps.de-read-token.outputs.token }}" and
+        .with."persist-credentials" == false)' \
+        "validation must inspect the planned Deployment Engine commit with a read token"
+    # shellcheck disable=SC2016 # Literal workflow expressions under test.
+    assert_yq "${CONTROLLER}" \
+        '.jobs.validate.steps[] |
+        select(.name == "Preflight every release repository") |
+        (.env.DE_PLANNED == "${{ steps.plan.outputs.de-planned }}" and
+        .env.DE_COMMIT == "${{ steps.plan.outputs.deployment-engine-commit }}" and
+        (.run | contains("controller-siblings/deployment-engine")))' \
+        "validation must preflight the Deployment Engine branch and tag like every repository"
     for workflow in "${CONTROLLER}" "${WORKFLOWS}/prepare-release.yaml"; do
         assert_yq "${workflow}" \
             '[.jobs[].steps[] | select(.id == "rc-lock")] |
@@ -433,6 +469,8 @@ test_deployment_engine_tag_automation() {
     done
     local spec job id access
     for spec in 'prepare-release.yaml prepare de-token read' \
+        'release-plan.yaml validate de-token read' \
+        'release-plan.yaml validate-merge-group de-token read' \
         '__release-controller.yaml validate de-read-token read' \
         '__release-controller.yaml publish-deployment-engine de-read-token read' \
         '__release-controller.yaml publish-deployment-engine de-write-token write' \
@@ -453,25 +491,66 @@ test_deployment_engine_tag_automation() {
         .env.RC_DE_COMMIT ==
             \"\${{ steps.rc-lock.outputs.de-source-commit }}\")" \
         "Prepare Release must check the controller's tag plan before the pull request"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        ".jobs.prepare.steps[] |
+        select(.name == \"Verify or plan Deployment Engine tag\") |
+        .if == \"steps.preflight.outputs.contract != '2'\"" \
+        "Prepare Release must apply the legacy tag plan only to a legacy plan"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        ".jobs.prepare.steps[] |
+        select(.name == \"Capture sibling repository commits\") |
+        (.env.DEPLOYMENT_ENGINE_READ_TOKEN == \"\${{ steps.de-token.outputs.token }}\" and
+        .env.RC_DE_COMMIT == \"\${{ steps.rc-lock.outputs.de-source-commit }}\" and
+        (.run | contains(\"--deployment-engine-commit\")) and
+        (.run | contains(\"\${RC_DE_COMMIT:?\")))" \
+        "a unified final plan must freeze the Deployment Engine commit its last RC locked"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        ".jobs.prepare.steps[] |
+        select(.name == \"Verify planned Deployment Engine commit\") |
+        (.if == \"steps.preflight.outputs.contract == '2'\" and
+        (.run | contains(\"--require-publisher --planned-commit\")) and
+        (.run | contains(\"\${RC_DE_COMMIT:?\")))" \
+        "Prepare Release must verify the planned Deployment Engine commit before the pull request"
+    # shellcheck disable=SC2016 # Literal workflow expressions under test.
+    assert_yq "${WORKFLOWS}/release-plan.yaml" \
+        '(.jobs.validate.steps[] | select(.id == "de-token") |
+            ((.if | contains("contract == '"'"'2'"'"'")) and
+            (.if | contains("head.repo.full_name == github.repository")))) and
+        (.jobs.validate.steps[] | select(.name == "Validate release plan") |
+            .env.DEPLOYMENT_ENGINE_READ_TOKEN == "${{ steps.de-token.outputs.token }}") and
+        (.jobs."validate-merge-group".steps[] | select(.id == "de-token") |
+            .if | contains("contract == '"'"'2'"'"'")) and
+        (.jobs."validate-merge-group".steps[] |
+            select(.name == "Revalidate queued release plan and live state") |
+            .env.DEPLOYMENT_ENGINE_READ_TOKEN == "${{ steps.de-token.outputs.token }}")' \
+        "only a unified plan from this repository may read the Deployment Engine commit it freezes"
     assert_yq "${CONTROLLER}" \
         '[.jobs[].steps[] | select(.with."permission-contents" == "write" and
             .with.repositories == "deployment-engine")] |
-        ((length == 1) and .[0].if == strenv(ABSENT_IF))' \
-        "only an approved absent tag may mint a Deployment Engine write token"
+        ((length == 1) and .[0].if == strenv(RECONCILE_IF))' \
+        "only an approved Deployment Engine reconciliation may mint a write token"
     assert_yq "${CONTROLLER}" \
         ".jobs.\"publish-deployment-engine\".steps[] |
         select(.name == \"Create approved Deployment Engine tag\") |
-        (.if == strenv(ABSENT_IF) and
-        .env.RELEASE_RECONCILE_TAG_ONLY == \"true\" and
+        (.if == strenv(RECONCILE_IF) and
+        .env.DE_PLANNED == \"\${{ needs.validate.outputs.de-planned }}\" and
+        .env.RELEASE_BRANCH == \"\${{ needs.validate.outputs.release-branch }}\" and
         .env.APPROVED_DE_COMMIT ==
             \"\${{ needs.validate.outputs.de-source-commit }}\" and
         .env.APP_SLUG == \"\${{ steps.de-write-token.outputs.app-slug }}\" and
+        (.env | has(\"RELEASE_RECONCILE_TAG_ONLY\") | not) and
         (.run | contains(\"== \\\"radius-release\\\"\")) and
+        (.run | contains(\"deployment-engine \\\"\${VERSION}\\\" \\\"\${RELEASE_BRANCH}\\\" \\\\\")) and
+        (.run | contains(\"RELEASE_RECONCILE_TAG_ONLY=true\")) and
         (.run | contains(\"release-create-tag-and-branch.sh\")))" \
-        "only the Radius Release App may create the approved Deployment Engine tag"
+        "only the Radius Release App may create the approved Deployment Engine branch and tag"
+    # shellcheck disable=SC2016 # Literal workflow expressions under test.
     assert_yq "${CONTROLLER}" \
         '.jobs."publish-deployment-engine".steps[] | select(.id == "de-tag") |
-        (.run | contains("--allow-absent") | not)' \
+        ((.run | contains("--allow-absent") | not) and
+        (.run | contains("--planned-commit")) and
+        (.run | contains("state=absent")) and
+        .env.DE_PLANNED == "${{ needs.validate.outputs.de-planned }}")' \
         "the tag must exist at the approved commit before publication"
     assert_yq "${CONTROLLER}" \
         ".jobs.\"publish-deployment-engine\".steps[] |
@@ -683,6 +762,192 @@ test_bicep_evidence_boundary() {
         "original generation validation must retain read-only AWS authority"
 }
 
+# The Deployment Engine is reconciled by its own earlier job, so the sibling
+# job's token and checkouts cover the rest of the shared list. Actions can't
+# loop over `uses:` steps, so this keeps the two from drifting.
+test_sibling_list_matches_reconcile_job() {
+    local expected
+    expected="$(jq -c 'map(select(. != "deployment-engine"))' \
+        "${SCRIPT_DIR}/release-siblings.json")"
+    assert_json "${CONTROLLER}" \
+        '[.jobs."reconcile-siblings".steps[] | select(.id == "release-token") |
+        .with.repositories | split("\n") | .[] | select(. != "")]' \
+        "${expected}" \
+        "the sibling write token must cover exactly the shared sibling list"
+    assert_json "${CONTROLLER}" \
+        '[.jobs."reconcile-siblings".steps[] |
+        select(((.uses // "") | contains("actions/checkout")) and
+            ((.with.repository // "") != "")) | .with.path]' \
+        "${expected}" \
+        "the sibling checkouts must cover exactly the shared sibling list"
+}
+
+# Runs the sibling reconcile step with a stub branch-and-tag writer that
+# records its arguments, one line per repository, in $1. The remaining
+# arguments are NAME=value settings for the step.
+run_sibling_reconcile_step() {
+    local record="$1" root script status=0
+    shift
+
+    script="$(yq -r '.jobs."reconcile-siblings".steps[] |
+        select(.name == "Reconcile sibling release branches and tags") |
+        .run' "${CONTROLLER}")"
+    root="$(mktemp -d "${TMPDIR:-/tmp}/sibling-reconcile-test-XXXXXX")"
+    mkdir -p "${root}/.github/scripts"
+    cp "${SCRIPT_DIR}/release-version.sh" "${SCRIPT_DIR}/release-siblings.json" \
+        "${root}/.github/scripts/"
+    cat >"${root}/.github/scripts/release-create-tag-and-branch.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${RECORD}"
+EOF
+    chmod +x "${root}/.github/scripts/release-create-tag-and-branch.sh"
+    (
+        cd "${root}" &&
+            env RECORD="${record}" VERSION=0.64.0 RELEASE_BRANCH=release/0.64 \
+                CHANNEL=0.64 PUBLISHED=false RECIPES_COMMIT= DASHBOARD_COMMIT= \
+                BICEP_TYPES_AWS_COMMIT= "$@" \
+                bash -euo pipefail -c "${script}" >/dev/null 2>&1
+    ) || status=$?
+    rm -rf "${root}"
+    return "${status}"
+}
+
+test_sibling_reconcile_loop() {
+    local record="${TMPDIR:-/tmp}/sibling-record-$$" commits status=0
+    commits=(RECIPES_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        DASHBOARD_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        BICEP_TYPES_AWS_COMMIT=cccccccccccccccccccccccccccccccccccccccc)
+    local expected="recipes 0.64.0 release/0.64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+dashboard 0.64.0 release/0.64 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bicep-types-aws 0.64.0 release/0.64 cccccccccccccccccccccccccccccccccccccccc"
+
+    # The Deployment Engine is reconciled by an earlier job, never here, and
+    # each sibling is written at its own frozen or verified commit.
+    for channel in 0.64 0.63; do
+        rm -f "${record}"
+        run_sibling_reconcile_step "${record}" "${commits[@]}" \
+            "CHANNEL=${channel}" || status=$?
+        if ((status != 0)) || [[ "$(<"${record}")" != "${expected}" ]]; then
+            fail_test "channel ${channel} must write recipes, dashboard and bicep-types-aws, each at its own commit, and never the Deployment Engine"
+        else
+            ((++PASS))
+        fi
+    done
+
+    rm -f "${record}"
+    run_sibling_reconcile_step "${record}" "${commits[@]}" PUBLISHED=true || status=$?
+    if ((status != 0)) || [[ "$(<"${record}")" != "$(head -n 2 <<<"${expected}")" ]]; then
+        fail_test "a published release must not write the AWS repository again"
+    else
+        ((++PASS))
+    fi
+
+    status=0
+    rm -f "${record}"
+    run_sibling_reconcile_step "${record}" RECIPES_COMMIT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+        DASHBOARD_COMMIT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb || status=$?
+    if ((status == 0)); then
+        fail_test "a missing verified AWS commit must stop the reconciliation"
+    else
+        ((++PASS))
+    fi
+    rm -f "${record}"
+}
+
+# Runs the validate job's Deployment Engine tag step with a stub verifier and
+# NAME=value settings that override a unified final's defaults. Sets
+# de_tag_args to the verifier's arguments (empty if it never ran) and
+# de_tag_output to the step's output.
+run_de_tag_step() {
+    local root script status=0
+
+    script="$(yq -r '.jobs.validate.steps[] | select(.id == "de-tag") | .run' \
+        "${CONTROLLER}")"
+    root="$(mktemp -d "${TMPDIR:-/tmp}/de-tag-test-XXXXXX")"
+    mkdir -p "${root}/.github/scripts"
+    cat >"${root}/.github/scripts/verify-deployment-engine-tag.sh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+printf '%s\n' "$*" >"${ARGS_FILE}"
+echo "state=${STUB_STATE:-present}" >>"${GITHUB_OUTPUT}"
+EOF
+    de_tag_output="$(
+        cd "${root}" &&
+            env GITHUB_OUTPUT="${root}/outputs" ARGS_FILE="${root}/args" \
+                VERSION=0.64.0 RELEASE_TYPE=final RELEASE_CANDIDATE=v0.64.0-rc.2 \
+                DE_PLANNED=true PUBLISHED=false PLAN_DE_COMMIT= RC_DE_COMMIT= \
+                PUBLISHED_DE_COMMIT= GH_TOKEN=unused "$@" \
+                bash -euo pipefail -c "${script}" 2>&1
+    )" || status=$?
+    de_tag_args="$(cat "${root}/args" 2>/dev/null || true)"
+    rm -rf "${root}"
+    return "${status}"
+}
+
+# A final ships the Deployment Engine commit that its last RC locked, never a
+# newer branch commit, for a unified plan and for a legacy one.
+test_deployment_engine_final_lock() {
+    local plan="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    local locked="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    local newer="cccccccccccccccccccccccccccccccccccccccc"
+    local de_tag_args de_tag_output
+
+    expect_de_tag() {
+        local message="$1" want_status="$2" want_args="$3" want_output="$4"
+        local status=0
+        shift 4
+
+        run_de_tag_step "$@" || status=$?
+        if { [[ "${want_status}" == pass ]] && ((status != 0)); } ||
+            { [[ "${want_status}" == fail ]] && ((status == 0)); } ||
+            [[ "${de_tag_args}" != "${want_args}" ]] ||
+            [[ "${de_tag_output}" != *"${want_output}"* ]]; then
+            fail_test "${message} (status ${status}, verifier args '${de_tag_args}'): ${de_tag_output}"
+            return
+        fi
+        ((++PASS))
+    }
+
+    expect_de_tag "a unified final that freezes its last RC's lock must verify exactly that commit" \
+        pass "--require-publisher --planned-commit ${plan} 0.64.0" "" \
+        "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}"
+    expect_de_tag "a unified final must not follow a Deployment Engine commit newer than its last RC's lock" \
+        fail "" "A final releases the commit its last release candidate tested" \
+        "PLAN_DE_COMMIT=${newer}" "RC_DE_COMMIT=${locked}"
+    expect_de_tag "a unified final without a readable RC lock must stop" \
+        fail "" "the release candidate lock has no commit" \
+        "PLAN_DE_COMMIT=${plan}"
+    expect_de_tag "a unified RC has no earlier lock to follow" \
+        pass "--require-publisher --planned-commit ${plan} 0.64.0" "" \
+        RELEASE_TYPE=rc "PLAN_DE_COMMIT=${plan}"
+    expect_de_tag "a unified plan must freeze a full Deployment Engine commit" \
+        fail "" "The release plan has no Deployment Engine commit" \
+        PLAN_DE_COMMIT=main "RC_DE_COMMIT=${locked}"
+    expect_de_tag "a published unified final must match the commit it published" \
+        pass "--planned-commit ${plan} 0.64.0" "" \
+        PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
+        "PUBLISHED_DE_COMMIT=${plan}"
+    expect_de_tag "a published unified final must not accept a different commit" \
+        fail "" "differs from the published" \
+        PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
+        "PUBLISHED_DE_COMMIT=${newer}"
+    expect_de_tag "a published unified release must not be missing its Deployment Engine tag" \
+        fail "--planned-commit ${plan} 0.64.0" "tag 0.64.0 is missing" \
+        PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
+        "PUBLISHED_DE_COMMIT=${plan}" STUB_STATE=absent
+    expect_de_tag "a legacy final must keep verifying the commit its last RC locked" \
+        pass "--require-publisher --allow-absent v0.63.0-rc.3 0.63.0 ${locked}" "" \
+        DE_PLANNED=false VERSION=0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3 \
+        "RC_DE_COMMIT=${locked}"
+    expect_de_tag "a legacy final without a readable RC lock must stop" \
+        fail "" "the release candidate lock has no commit" \
+        DE_PLANNED=false VERSION=0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3
+    expect_de_tag "a legacy RC must keep planning its tag at main" \
+        pass "--require-publisher --allow-absent main 0.63.0-rc.4" "" \
+        DE_PLANNED=false RELEASE_TYPE=rc VERSION=0.63.0-rc.4
+}
+
 main() {
     command -v yq >/dev/null || {
         echo "yq is required" >&2
@@ -700,6 +965,9 @@ main() {
     test_resume_waits_for_running_tag_build
     test_identity_and_cleanup
     test_bicep_evidence_boundary
+    test_sibling_list_matches_reconcile_job
+    test_sibling_reconcile_loop
+    test_deployment_engine_final_lock
 
     if ((FAIL > 0)); then
         echo "Release controller tests failed: ${PASS} passed, ${FAIL} failed"

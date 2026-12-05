@@ -18,6 +18,10 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+# shellcheck source=.github/scripts/release-version.sh
+source "${SCRIPT_DIR}/release-version.sh"
 PLAN_FILE=""
 VERSION=""
 SOURCE_PR_COMMIT=""
@@ -176,8 +180,18 @@ write_outputs() {
     local release_branch="$4"
     local de_image_tag="${VERSION#v}"
     local recipes_commit dashboard_commit aws_commit previous_version
+    local de_commit="" de_planned=false
     local resolved_plan="${OUTPUT_DIR}/release-plan.yaml"
     local recipe_commit=""
+
+    # Only unified-contract plans freeze the Deployment Engine commit.
+    if [[ "$(plan_value '.releaseContractVersion')" == 2 ]]; then
+        de_planned=true
+        de_commit="$(
+            plan_value '.siblingRepositories[] |
+                select(.name == "deployment-engine") | .sourceCommit'
+        )"
+    fi
 
     # Merged plans without the field keep their original publication contract.
     if [[ "$(plan_value 'has("recipeSourceCommit")')" == true ]]; then
@@ -221,6 +235,9 @@ write_outputs() {
         > "${OUTPUT_DIR}/dashboard-commit.txt"
     printf '%s\n' "${aws_commit}" \
         > "${OUTPUT_DIR}/bicep-types-aws-commit.txt"
+    printf '%s\n' "${de_commit}" \
+        > "${OUTPUT_DIR}/deployment-engine-commit.txt"
+    printf '%s\n' "${de_planned}" > "${OUTPUT_DIR}/de-planned.txt"
     printf '%s\n' "${previous_version}" \
         > "${OUTPUT_DIR}/previous-version.txt"
     printf '%s\n' "${RELEASE_COMMIT}" > "${OUTPUT_DIR}/release-commit.txt"
@@ -239,6 +256,8 @@ write_outputs() {
             echo "recipes-commit=${recipes_commit}"
             echo "dashboard-commit=${dashboard_commit}"
             echo "bicep-types-aws-commit=${aws_commit}"
+            echo "deployment-engine-commit=${de_commit}"
+            echo "de-planned=${de_planned}"
             echo "previous-version=${previous_version}"
             echo "release-commit=${RELEASE_COMMIT}"
             echo "release-tree=${RELEASE_TREE}"
@@ -256,6 +275,7 @@ validate_plan_fields() {
     local release_branch="$4"
     local plan_path="$5"
     local canonical_version_pattern expected_repository expected_resolution
+    local contract names
 
     [[ "$(plan_value '.schemaVersion')" == "2" ]] \
                                                   || fail "unsupported release plan schema"
@@ -294,13 +314,28 @@ validate_plan_fields() {
     [[ "$(plan_value '.source.releaseCommitResolution')" == "${expected_resolution}" ]] || fail "release commit resolution is invalid"
     [[ "$(plan_value '.siblingRepositories | type')" == "!!seq" ]] \
                                                                    || fail "siblingRepositories must be an array"
+    contract="$(radius_release_plan_contract "${channel}")" ||
+        fail "planned channel is invalid"
+    # The marker is bound to the channel so a plan cannot opt out of, or into,
+    # the unified contract.
+    case "${contract}" in
+        1)
+            [[ "$(plan_value '.releaseContractVersion')" == "null" ]] ||
+                fail "release contract marker is not valid before the unified contract"
+            ;;
+        2)
+            [[ "$(plan_value '.releaseContractVersion')" == "2" ]] ||
+                fail "release plan must declare releaseContractVersion 2"
+            ;;
+    esac
+    names="$(radius_release_sibling_names "${channel}")"
     yq -o=json -I=0 '.' "${TEMP_DIR}/release-plan.yaml" \
-                                                        | jq -e --arg channel "${channel}" '
+                                                        | NAMES="${names}" CHANNEL="${channel}" jq -e '
         .siblingRepositories | type == "array" and
-        map(.name) == ["recipes", "dashboard", "bicep-types-aws"] and
+        map(.name) == (env.NAMES | fromjson) and
         all(.[].sourceCommit; test("^[0-9a-f]{40}$")) and
         all(.[].sourceRef;
-            . == "main" or . == ("release/" + $channel)) and
+            . == "main" or . == ("release/" + env.CHANNEL)) and
         all(.[]; .repository == ("radius-project/" + .name))
     ' > /dev/null \
                  || fail "sibling repository state is invalid"

@@ -18,11 +18,18 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+# shellcheck source=.github/scripts/release-version.sh
+source "${SCRIPT_DIR}/release-version.sh"
+# shellcheck source=.github/scripts/sibling-repository.sh
+source "${SCRIPT_DIR}/sibling-repository.sh"
+
 CHANNEL=""
 OUTPUT_FILE=""
-REPOSITORY_ROOT="${SIBLING_REPOSITORY_ROOT:-}"
 ENTRIES_FILE=""
-readonly REPOSITORIES=(recipes dashboard bicep-types-aws)
+DEPLOYMENT_ENGINE_COMMIT=""
+REPOSITORIES=()
 
 cleanup() {
     if [[ -n "${ENTRIES_FILE}" ]]; then
@@ -39,26 +46,25 @@ fail() {
 usage() {
     cat <<'EOF'
 Usage: capture-release-sibling-commits.sh --channel <X.Y> --output <path>
+         [--deployment-engine-commit <sha>]
+
+Captures the source ref and commit of every sibling repository. From the first
+channel with release contract 2 (see release-version.sh), deployment-engine is
+captured too. A final release passes the Deployment Engine commit locked by its
+last release candidate so the final plan reuses it instead of whatever the
+release branch has since gained. The private deployment-engine repository is
+read with DEPLOYMENT_ENGINE_READ_TOKEN.
 EOF
 }
 
-repository_url() {
-    local name="$1"
-
-    if [[ -n "${REPOSITORY_ROOT}" ]]; then
-        printf '%s/%s.git' "${REPOSITORY_ROOT%/}" "${name}"
-    else
-        printf 'https://github.com/radius-project/%s.git' "${name}"
-    fi
-}
-
 remote_ref_commit() {
-    local repository="$1"
-    local ref="$2"
+    local name="$1"
+    local repository="$2"
+    local ref="$3"
     local output status
 
     set +e
-    output="$(git ls-remote --exit-code "${repository}" "${ref}")"
+    output="$(sibling_git "${name}" ls-remote --exit-code "${repository}" "${ref}")"
     status=$?
     set -e
     case "${status}" in
@@ -69,7 +75,7 @@ remote_ref_commit() {
 }
 
 main() {
-    local name repository source_ref source_commit release_ref lookup_status
+    local name repository source_ref source_commit release_ref lookup_status contract
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -79,6 +85,10 @@ main() {
                 ;;
             --output)
                 OUTPUT_FILE="${2:-}"
+                shift 2
+                ;;
+            --deployment-engine-commit)
+                DEPLOYMENT_ENGINE_COMMIT="${2:-}"
                 shift 2
                 ;;
             -h | --help)
@@ -93,26 +103,40 @@ main() {
         fail "channel must use X.Y format"
     fi
     [[ -n "${OUTPUT_FILE}" ]] || fail "output path is required"
+    contract="$(radius_release_plan_contract "${CHANNEL}")"
+    if [[ "${contract}" != 2 && -n "${DEPLOYMENT_ENGINE_COMMIT}" ]]; then
+        fail "--deployment-engine-commit requires release channel 0.${RADIUS_UNIFIED_RELEASE_FIRST_MINOR} or later"
+    fi
     command -v git >/dev/null || fail "required command not found: git"
     command -v jq >/dev/null || fail "required command not found: jq"
+    mapfile -t REPOSITORIES < <(
+        radius_release_sibling_names "${CHANNEL}" | jq -r '.[]'
+    )
+    if [[ -n "${DEPLOYMENT_ENGINE_COMMIT}" &&
+        ! "${DEPLOYMENT_ENGINE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+        fail "--deployment-engine-commit must be a full commit SHA"
+    fi
 
     ENTRIES_FILE="$(mktemp "${TMPDIR:-/tmp}/release-siblings-XXXXXX")"
     : >"${ENTRIES_FILE}"
     release_ref="refs/heads/release/${CHANNEL}"
     for name in "${REPOSITORIES[@]}"; do
-        repository="$(repository_url "${name}")"
+        repository="$(sibling_repository_url "${name}")"
         source_ref="release/${CHANNEL}"
         lookup_status=0
         source_commit="$(
-            remote_ref_commit "${repository}" "${release_ref}"
+            remote_ref_commit "${name}" "${repository}" "${release_ref}"
         )" || lookup_status=$?
         if ((lookup_status == 2)); then
             source_ref="main"
             source_commit="$(
-                remote_ref_commit "${repository}" refs/heads/main
+                remote_ref_commit "${name}" "${repository}" refs/heads/main
             )" || fail "${repository} has no main branch"
         elif ((lookup_status != 0)); then
             fail "could not resolve ${repository} ${release_ref}"
+        fi
+        if [[ "${name}" == deployment-engine && -n "${DEPLOYMENT_ENGINE_COMMIT}" ]]; then
+            source_commit="${DEPLOYMENT_ENGINE_COMMIT}"
         fi
         [[ "${source_commit}" =~ ^[0-9a-f]{40}$ ]] ||
             fail "${repository} returned an invalid commit"

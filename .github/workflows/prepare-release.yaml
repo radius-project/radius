@@ -190,6 +190,11 @@ jobs:
             bash ./.github/scripts/prepare-release.sh "${preflight[@]}" \
               --existing-plan "${plan}"
           fi
+          # From the unified release channel, the plan also freezes the
+          # Deployment Engine commit (see release-version.sh).
+          contract="$(bash -c 'source ./.github/scripts/release-version.sh &&
+            radius_release_plan_contract "$1"' _ "${CHANNEL}")"
+
           # A tag runs the frozen product's build tooling, not main's tooling.
           product_commit="$(<"${output_dir}/product-commit.txt")"
           targets=.github/release-parity/targets.json
@@ -203,6 +208,10 @@ jobs:
           if [[ "${version}" == "v${CHANNEL}.0-rc.1" ]]; then
             args+=(--frozen-first-rc)
           fi
+          # The tag's readers must understand the plan before any tag exists.
+          if [[ "${contract}" == 2 ]]; then
+            args+=(--require-unified-release)
+          fi
           bash ./.github/scripts/verify-release-build-contract.sh "${args[@]}"
 
           {
@@ -214,6 +223,7 @@ jobs:
             echo "reuse-frozen-plan=${reuse_frozen_plan}"
             echo "migrate-frozen-plan=${migrate_frozen_plan}"
             echo "product-commit=${product_commit}"
+            echo "contract=${contract}"
           } >> "${GITHUB_OUTPUT}"
 
       # A final ships the Deployment Engine commit that its last RC locked. The
@@ -232,10 +242,13 @@ jobs:
             const { default: script } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/reconcile-release-controller-lock.mjs`)
             await script({context, github, core})
 
-      # The controller creates an absent Deployment Engine tag after approval:
-      # at main for an RC or patch, and for a final at the commit its last RC
-      # locked. Check that plan, or an existing tag, before the pull request.
+      # A legacy plan (before the unified release channel) has the controller
+      # create an absent Deployment Engine tag after approval: at main for an
+      # RC or patch, and for a final at the commit its last RC locked. Check
+      # that plan, or an existing tag, before the pull request. A unified plan
+      # is checked after its sibling commits are captured, below.
       - name: Verify or plan Deployment Engine tag
+        if: steps.preflight.outputs.contract != '2'
         env:
           GH_TOKEN: ${{ steps.de-token.outputs.token || github.token }}
           VERSION: ${{ steps.preflight.outputs.version }}
@@ -299,17 +312,49 @@ jobs:
       - name: Capture sibling repository commits
         env:
           CHANNEL: ${{ inputs.channel }}
+          RELEASE_TYPE: ${{ inputs.release-type }}
+          CONTRACT: ${{ steps.preflight.outputs.contract }}
           REUSE_FROZEN_PLAN: ${{ steps.preflight.outputs.reuse-frozen-plan }}
+          RC_DE_COMMIT: ${{ steps.rc-lock.outputs.de-source-commit }}
+          DEPLOYMENT_ENGINE_READ_TOKEN: ${{ steps.de-token.outputs.token }}
         run: |
           if [[ "${REUSE_FROZEN_PLAN}" == true ]]; then
             yq -o=json '.siblingRepositories' \
               "${RUNNER_TEMP}/existing-release-plan.yaml" \
               > "${RUNNER_TEMP}/release-siblings.json"
           else
-            bash ./.github/scripts/capture-release-sibling-commits.sh \
-              --channel "${CHANNEL}" \
-              --output "${RUNNER_TEMP}/release-siblings.json"
+            capture=(--channel "${CHANNEL}"
+              --output "${RUNNER_TEMP}/release-siblings.json")
+            # A final ships the Deployment Engine commit its last RC locked,
+            # not whatever the release branch has gained since.
+            if [[ "${RELEASE_TYPE}" == "final" && "${CONTRACT}" == "2" ]]; then
+              capture+=(--deployment-engine-commit
+                "${RC_DE_COMMIT:?the release candidate lock has no commit}")
+            fi
+            bash ./.github/scripts/capture-release-sibling-commits.sh "${capture[@]}"
           fi
+
+      # The planned Deployment Engine commit must be on its main or release
+      # branch, and an existing tag must name it. The controller creates the
+      # release branch and tag at exactly this commit after approval.
+      - name: Verify planned Deployment Engine commit
+        if: steps.preflight.outputs.contract == '2'
+        env:
+          GH_TOKEN: ${{ steps.de-token.outputs.token }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+          RELEASE_TYPE: ${{ inputs.release-type }}
+          RELEASE_CANDIDATE: ${{ steps.preflight.outputs.release-candidate }}
+          RC_DE_COMMIT: ${{ steps.rc-lock.outputs.de-source-commit }}
+        run: |
+          de_commit="$(jq -r '.[] | select(.name == "deployment-engine") |
+            .sourceCommit' "${RUNNER_TEMP}/release-siblings.json")"
+          if [[ "${RELEASE_TYPE}" == "final" &&
+            "${de_commit}" != "${RC_DE_COMMIT:?the release candidate lock has no commit}" ]]; then
+            echo "The plan's Deployment Engine commit ${de_commit} is not the ${RC_DE_COMMIT} that ${RELEASE_CANDIDATE} locked." >&2
+            exit 1
+          fi
+          bash ./.github/scripts/verify-deployment-engine-tag.sh \
+            --require-publisher --planned-commit "${de_commit}" "${VERSION}"
 
       - name: Request incomplete explicit backports
         if: >-

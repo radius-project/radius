@@ -147,6 +147,8 @@ jobs:
             exit 1
           }
           echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+          echo "contract=$(bash -c 'source ./.github/scripts/release-version.sh &&
+            radius_release_plan_contract "$1"' _ "${channel}")" >> "${GITHUB_OUTPUT}"
 
       - name: Collect live backport records
         uses: radius-project/.github/.github/actions/release-backport@7ac45fd6568840927049680d60bb5e9853e67838
@@ -155,12 +157,30 @@ jobs:
           channel: ${{ steps.channel.outputs.channel }}
           output-file: ${{ runner.temp }}/release-backports.json
 
+      # A unified plan freezes the private Deployment Engine commit, so the
+      # validator reads that repository. Only a generated pull request from
+      # this repository gets the read-only token.
+      - name: Create Deployment Engine read token
+        if: >-
+          steps.channel.outputs.contract == '2' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        id: de-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
+          repositories: deployment-engine
+          permission-metadata: read
+          permission-contents: read
+
       - name: Validate release plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPO: ${{ github.repository }}
+          DEPLOYMENT_ENGINE_READ_TOKEN: ${{ steps.de-token.outputs.token }}
         run: |
           bash ./.github/scripts/validate-release-plan.sh \
             --body-file "${RUNNER_TEMP}/release-pr-body.md" \
@@ -358,6 +378,8 @@ jobs:
             exit 1
           }
           echo "channel=${channel}" >> "${GITHUB_OUTPUT}"
+          echo "contract=$(bash -c 'source ./.github/scripts/release-version.sh &&
+            radius_release_plan_contract "$1"' _ "${channel}")" >> "${GITHUB_OUTPUT}"
 
       - name: Collect live backport records
         if: steps.select.outputs.number != ''
@@ -367,6 +389,22 @@ jobs:
           channel: ${{ steps.channel.outputs.channel }}
           output-file: ${{ runner.temp }}/release-backports.json
 
+      # The queued commit is in this repository, so it is trusted to read the
+      # private Deployment Engine repository that a unified plan freezes.
+      - name: Create Deployment Engine read token
+        if: >-
+          steps.select.outputs.number != '' &&
+          steps.channel.outputs.contract == '2'
+        id: de-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
+          repositories: deployment-engine
+          permission-metadata: read
+          permission-contents: read
+
       - name: Revalidate queued release plan and live state
         if: steps.select.outputs.number != ''
         env:
@@ -374,6 +412,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPO: ${{ github.repository }}
+          DEPLOYMENT_ENGINE_READ_TOKEN: ${{ steps.de-token.outputs.token }}
         run: |
           bash ./.github/scripts/validate-release-plan.sh \
             --body-file "${RUNNER_TEMP}/release-pr-body.md" \
