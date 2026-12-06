@@ -70,3 +70,4 @@ data:
       deleteRetryDelaySeconds: 60
     terraform:
       path: "/terraform"
+      logLevel: {{ .Values.global.terraform.loglevel | default "ERROR" | quote }}

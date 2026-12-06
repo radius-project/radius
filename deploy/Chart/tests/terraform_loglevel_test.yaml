@@ -1,0 +1,95 @@
+suite: test Terraform log level configuration
+templates:
+  - rp/configmaps.yaml
+  - dynamic-rp/configmaps.yaml
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+tests:
+  - it: renders the default ERROR log level for both resource providers
+    asserts:
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "ERROR"'
+        template: rp/configmaps.yaml
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "ERROR"'
+        template: dynamic-rp/configmaps.yaml
+
+  - it: renders DEBUG when global.terraform.loglevel is DEBUG
+    set:
+      global.terraform.loglevel: DEBUG
+    asserts:
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "DEBUG"'
+        template: rp/configmaps.yaml
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "DEBUG"'
+        template: dynamic-rp/configmaps.yaml
+
+  - it: renders TRACE when global.terraform.loglevel is TRACE
+    set:
+      global.terraform.loglevel: TRACE
+    asserts:
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "TRACE"'
+        template: rp/configmaps.yaml
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "TRACE"'
+        template: dynamic-rp/configmaps.yaml
+
+  - it: renders OFF when global.terraform.loglevel is OFF
+    set:
+      global.terraform.loglevel: "OFF"
+    asserts:
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "OFF"'
+        template: rp/configmaps.yaml
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'terraform:\n  path: "/terraform"\n  logLevel: "OFF"'
+        template: dynamic-rp/configmaps.yaml
+
+  # helm upgrade --reuse-values can render with values from a release that predates loglevel.
+  - it: falls back to ERROR when global.terraform.loglevel is unset
+    set:
+      global.terraform.loglevel: null
+    asserts:
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'logLevel: "ERROR"'
+        template: rp/configmaps.yaml
+      - matchRegex:
+          path: data["radius-self-host.yaml"]
+          pattern: 'logLevel: "ERROR"'
+        template: dynamic-rp/configmaps.yaml
+
+  # The RPs read the log level at startup, so a changed level must roll their pods.
+  - it: hashes the default log level into both RP deployments
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/terraform-loglevel"]
+          value: d98ee0e5f9399db9381014c9f890f896d3fcb272c2a7a521d0a13aa23085a284
+        template: rp/deployment.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/terraform-loglevel"]
+          value: d98ee0e5f9399db9381014c9f890f896d3fcb272c2a7a521d0a13aa23085a284
+        template: dynamic-rp/deployment.yaml
+
+  - it: changes the deployment checksum when the log level changes
+    set:
+      global.terraform.loglevel: DEBUG
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/terraform-loglevel"]
+          value: 0ffd43f5886b9b10e2f78407fb0dcf3c9d5be727078e89c00b5418b9c0de154d
+        template: rp/deployment.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/terraform-loglevel"]
+          value: 0ffd43f5886b9b10e2f78407fb0dcf3c9d5be727078e89c00b5418b9c0de154d
+        template: dynamic-rp/deployment.yaml
