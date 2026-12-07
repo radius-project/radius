@@ -111,7 +111,8 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		existing, err := options.K8sClient.AppsV1().Deployments(radiusNamespace).Create(ctx, deployment, metav1.CreateOptions{})
 		require.NoError(t, err)
 		t.Cleanup(func() {
-			err := options.K8sClient.AppsV1().Deployments(radiusNamespace).Delete(context.Background(), existing.Name, metav1.DeleteOptions{})
+			// t.Context() is cancelled before cleanup runs.
+			err := options.K8sClient.AppsV1().Deployments(radiusNamespace).Delete(context.Background(), existing.Name, metav1.DeleteOptions{}) //nolint:usetesting
 			if !apierrors.IsNotFound(err) {
 				assert.NoError(t, err)
 			}
