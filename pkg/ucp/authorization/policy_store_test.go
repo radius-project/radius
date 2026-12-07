@@ -610,14 +610,24 @@ func manifestPageCount(t *testing.T, store *PolicyStore) int {
 	return len(root.Pages)
 }
 
+// skipFullSizeTest skips a test that builds a full-size policy or history record under -short, and under -race,
+// where such a test takes minutes. CI runs these tests without -race in make test-authorization-full-size.
+func skipFullSizeTest(t *testing.T, layout string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip(layout + "; omit -short to run")
+	}
+	if raceEnabled {
+		t.Skip(layout + "; run without -race (make test-authorization-full-size)")
+	}
+}
+
 // TestPolicyStoreManifestCapacity proves a policy at the default record limits
 // fits the storage layout. It only writes the policy: decoding it under -race
 // takes minutes, and smaller tests cover the read path and limit checks.
 func TestPolicyStoreManifestCapacity(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("full 10000 assignment and 1000 role layout; omit -short to run")
-	}
+	skipFullSizeTest(t, "full 10000 assignment and 1000 role layout")
 	store := newTestPolicyStore(t, inmemory.NewClient(), false)
 	policy := capacityPolicy(defaultPolicyLimits.customRoles, defaultPolicyLimits.assignments)
 	require.NoError(t, defaultPolicyLimits.check(policy))

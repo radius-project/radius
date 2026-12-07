@@ -59,6 +59,10 @@ GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR
 test: test-get-envtools test-helm test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs unit tests, excluding kubernetes controller tests
 	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
+.PHONY: test-authorization-full-size
+test-authorization-full-size: test-get-envtools ## Runs the RBAC policy store tests, including the full-size ones that skip under -race. Do not pass -race.
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/ucp/authorization/... $(GOTEST_OPTS)
+
 .PHONY: test-azure-oidc-login
 test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
 	@node --test ./.github/scripts/azure-oidc-login_test.mjs

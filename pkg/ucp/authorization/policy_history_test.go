@@ -185,9 +185,7 @@ func TestPolicyStoreHistoryMetadataHeadroom(t *testing.T) {
 
 func TestPolicyStoreMaximumHistorySnapshots(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("full-size history boundary; omit -short to run")
-	}
+	skipFullSizeTest(t, "full-size history boundary")
 	store := newTestPolicyStore(t, inmemory.NewClient(), true)
 	_, err := store.Mutate(t.Context(), policyActor(), readerMutation())
 	require.NoError(t, err)
@@ -227,9 +225,7 @@ func TestPolicyStoreMaximumHistorySnapshots(t *testing.T) {
 
 func TestPolicyStoreBootstrapHistoryCapacity(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("full-size compound bootstrap history; omit -short to run")
-	}
+	skipFullSizeTest(t, "full-size compound bootstrap history")
 	db := inmemory.NewClient()
 	store := newTestPolicyStore(t, db, false)
 	policy := initialPolicy()
