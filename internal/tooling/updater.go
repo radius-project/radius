@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,10 +175,7 @@ tools:
 		}
 
 		updatedChecksums := make(map[string]string, len(tool.Platforms))
-		for _, platform := range manifest.Platforms {
-			if len(tool.Platforms) == 0 {
-				break
-			}
+		for _, platform := range slices.Sorted(maps.Keys(tool.Platforms)) {
 			checksum, err := client.Checksum(ctx, *tool, platform, targetVersion)
 			if err != nil {
 				if ctx.Err() != nil {
