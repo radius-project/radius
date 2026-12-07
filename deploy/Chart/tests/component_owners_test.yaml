@@ -1,0 +1,36 @@
+suite: test component ownership routing
+templates:
+  - ucp/configmaps.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: omits the component ownership table when authorization is off
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'componentOwners'
+
+  - it: renders the component ownership table in dry-run mode
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^routing:\n  defaultDownstreamEndpoint: "http://dynamic-rp\.radius-system:8082"\n  componentOwners:\n    - component: "applications-rp\.radius-system\.svc"\n      namespaces:\n        - Applications\.Core\n        - Radius\.Core\n        - Applications\.Dapr\n        - Applications\.Datastores\n        - Applications\.Messaging\n    - component: "bicep-de\.radius-system\.svc"\n      namespaces:\n        - Microsoft\.Resources\n'
+
+  - it: renders owners in the release namespace in enforce mode
+    release:
+      namespace: radius-test
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '- component: "applications-rp\.radius-test\.svc"'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '- component: "bicep-de\.radius-test\.svc"'
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'radius-system\.svc'

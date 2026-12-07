@@ -26,6 +26,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/cli/manifest"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/defaults"
@@ -35,6 +36,35 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDeploymentEngineEndpointCanonicalPlane(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		plane string
+		valid bool
+	}{
+		{plane: "/PLANES/RADIUS/LOCAL", valid: true},
+		{plane: "/plane\u017f/radius/local"},
+	} {
+		t.Run(tc.plane, func(t *testing.T) {
+			config := &ucp.Config{}
+			config.Initialization.Planes = []ucp.Plane{{
+				ID: tc.plane,
+				Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{
+					"Microsoft.Resources": "http://bicep-de.radius-system:6443",
+				}},
+			}}
+			endpoint, err := deploymentEngineEndpoint(config)
+			if tc.valid {
+				require.NoError(t, err)
+				require.Equal(t, "http://bicep-de.radius-system:6443", endpoint)
+				return
+			}
+			require.ErrorContains(t, err, "requires a Microsoft.Resources endpoint")
+			require.Empty(t, endpoint)
+		})
+	}
+}
 
 func Test_registerResourceProviderDirect(t *testing.T) {
 	t.Parallel()
@@ -178,6 +208,88 @@ func Test_Run(t *testing.T) {
 		svc := newTestService("")
 		err := svc.Run(t.Context())
 		require.NoError(t, err)
+	})
+
+	t.Run("authenticated engine requires a configured endpoint", func(t *testing.T) {
+		t.Parallel()
+		svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+		svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+		err := svc.Run(t.Context())
+		require.ErrorContains(t, err, "routing.authenticateDeploymentEngine requires a Microsoft.Resources endpoint on /planes/radius/local")
+	})
+
+	// The engine endpoint matches the provider namespace by its lowercased key, as the
+	// preflight does, so the address UCP registers is the one it authenticates the engine at.
+	t.Run("authenticated engine endpoint matches the namespace without ASCII case", func(t *testing.T) {
+		t.Parallel()
+		const endpoint = "http://bicep-de.radius-system:6443"
+		svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+		svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+		svc.options.Config.Initialization.Planes = []ucp.Plane{{
+			ID:         "/planes/radius/local",
+			Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{"microsoft.resources": endpoint}},
+		}}
+		dbClient, err := svc.options.DatabaseProvider.GetClient(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, svc.Run(t.Context()))
+
+		obj, err := dbClient.Get(t.Context(), "/planes/radius/local/providers/System.Resources/resourceProviders/Microsoft.Resources/locations/global")
+		require.NoError(t, err)
+		location := &datamodel.Location{}
+		require.NoError(t, obj.As(location))
+		require.NotNil(t, location.Properties.Address)
+		require.Equal(t, endpoint, *location.Properties.Address)
+	})
+
+	t.Run("authenticated engine endpoint under two spellings is ambiguous", func(t *testing.T) {
+		t.Parallel()
+		svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+		svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+		svc.options.Config.Initialization.Planes = []ucp.Plane{{
+			ID: "/planes/radius/local",
+			Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{
+				"Microsoft.Resources": "http://bicep-de.radius-system:6443",
+				"microsoft.resources": "http://other.radius-system:6443",
+			}},
+		}}
+		require.ErrorContains(t, svc.Run(t.Context()), "declares Microsoft.Resources under more than one spelling")
+	})
+
+	t.Run("authenticated engine rejects repeated local planes before registration", func(t *testing.T) {
+		t.Parallel()
+		local := ucp.Plane{
+			ID:         "/planes/radius/local",
+			Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{"microsoft.resources": "http://bicep-de.east:6443"}},
+		}
+		for _, other := range []ucp.Plane{
+			{ID: "/planes/radius/LOCAL", Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{"Microsoft.Resources": "http://bicep-de.west:6443"}}},
+			{ID: "/planes/radius/local", Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{"Microsoft.Resources": "http://bicep-de.west:6443", "MICROSOFT.RESOURCES": "http://bicep-de.other:6443"}}},
+			{ID: "/planes/radius/local"},
+		} {
+			for _, planes := range [][]ucp.Plane{{local, other}, {other, local}} {
+				svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+				svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+				svc.options.Config.Initialization.Planes = planes
+				dbClient, err := svc.options.DatabaseProvider.GetClient(t.Context())
+				require.NoError(t, err)
+				require.ErrorContains(t, svc.Run(t.Context()), "declares /planes/radius/local more than once")
+				_, err = dbClient.Get(t.Context(), "/planes/radius/local/providers/System.Resources/resourceProviders/Microsoft.Resources/locations/global")
+				var notFound *database.ErrNotFound
+				require.ErrorAs(t, err, &notFound, "no engine location is registered")
+			}
+		}
+	})
+
+	t.Run("unrelated repeated planes do not block engine registration", func(t *testing.T) {
+		t.Parallel()
+		svc := newTestService("../../../deploy/manifest/built-in-providers/self-hosted")
+		svc.options.Config.Routing.AuthenticateDeploymentEngine = true
+		svc.options.Config.Initialization.Planes = []ucp.Plane{
+			{ID: "/planes/radius/local", Properties: ucp.PlaneProperties{ResourceProviders: map[string]string{"Microsoft.Resources": "http://bicep-de.radius-system:6443"}}},
+			{ID: "/planes/radius/other"},
+			{ID: "/planes/radius/OTHER"},
+		}
+		require.NoError(t, svc.Run(t.Context()))
 	})
 
 	t.Run("missing manifest directory returns error", func(t *testing.T) {
