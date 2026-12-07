@@ -176,6 +176,35 @@ Helm does not upgrade CRDs shipped under `crds/`. Before starting its reconciler
 
 Generic templates can provision arbitrary built-in or custom Kubernetes resource types, including across namespaces and at cluster scope. The controller's ClusterRole therefore grants `delete` across resource types for cleanup, but does not add wildcard read, create, update, patch, list, or watch permissions. Namespace termination checks use the existing Namespace read grant; generic cleanup does not require reading Secret values. This is a privileged capability: deployments must restrict writes to `deploymentresources/status` and `deploymenttemplates/status` to trusted controllers, independently of access to the ordinary resources. Ordinary create/update requests cannot set or overwrite status provenance. A fixed resource allowlist would change which template outputs Radius supports rather than safely implementing generic cleanup.
 
+### Namespace authority configuration
+
+Administrator-owned service YAML accepts `authorization.namespaceMappings` through shared [`authz.Options`](../../pkg/authz/mode.go). Each Kubernetes source namespace has independent allowlists for full Radius resource-group IDs and exact environment IDs:
+
+```yaml
+authorization:
+  mode: off
+  namespace: release-radius
+  namespaceMappings:
+    team-a:
+      revision: 1
+      resourceGroups:
+        - /planes/radius/local/resourceGroups/team-a
+      environments:
+        - /planes/radius/local/resourceGroups/platform/providers/Radius.Core/environments/dev
+```
+
+Only administrators may write this configuration or its backing ConfigMap and change service mounts. Workload authors must not have those permissions. An annotation, object spec or editable status cannot grant authority. The schema alone cannot establish that the configuration's writer is an administrator; deployment RBAC and file permissions enforce that boundary. The mapping is an internal upper bound, not a user-facing role assignment. Roles can narrow that bound, never expand it.
+
+For a custom Helm release namespace, replace `release-radius` above with the actual release namespace in each service's configuration. The chart supplies `authorization.namespace` in DryRun and Enforce, but omits it in Off mode. Administrators configuring mappings in Off mode must set it explicitly; otherwise loaders know only the default `radius-system` namespace (and any explicit `controlPlaneNamespace`) and cannot exclude the custom release namespace.
+
+[`authz.Options.NewNamespacePolicy`](../../pkg/authz/namespace.go) validates and copies an immutable snapshot. Its shared `IsControllerSourceNamespace` helper reserves `radius-system`, `controlPlaneNamespace`, and the identity `namespace` (the Helm release namespace). Distinct deployment targets never relax source restrictions. UCP, shared host options and Dynamic RP validate complete installation options after decoding, regardless of YAML field order or authorization mode; the standalone constructor knows only the default namespace. Unknown fields, invalid namespace names and noncanonical targets fail loading. Resource IDs must be ASCII; ASCII case variants compare equally. Empty mappings grant nothing. Environment and resource-group grants are independent, including across groups. Both `Radius.Core/environments` and legacy `Applications.Core/environments` IDs are supported. YAML aliases may share grant lists or complete entries without bypassing validation.
+
+Every configured namespace requires an administrator-set positive signed 64-bit integer `revision`, including entries that grant nothing. Missing, zero, negative, fractional or overflowing revisions fail configuration validation. Increase the revision whenever that namespace's mapping changes. To remove its permissions, retain an entry containing only a higher revision; do not delete the version history or reset the number. `NamespaceMapping.Revision` exposes the configured value and `NamespacePolicy.MappingRevision` preserves it in the immutable snapshot. The publisher must reject older revisions and different content at the same revision; this configuration layer validates the value but does not implement publication or compare replicas.
+
+`NamespacePolicy.Check` checks a requested resource group, optional environment and all supplied cross-scope references without I/O. Callers must resolve and supply every reference, verify controller identity and source namespace/UID/ownership, and check before creating even a resource group. Apply the result through `authz.Apply`: `off` (the default) preserves behavior; `dryRun` logs would-be denials and continues; `enforce` rejects denials.
+
+This layer provides configuration and policy checks only: reconcilers do not invoke them yet. The policy does not authenticate a controller, issue execution records or authorize deletion from status IDs. Configuration is a startup snapshot, not a live watch. Updating YAML requires reloading/restarting services and compiling a new policy; live narrowing, record revocation and object status conditions require subsequent integration with UCP as the authoritative policy owner. Mapping removal must not automatically delete deployed resources. No Helm value or CRD for managing mappings is introduced here.
+
 ## Invariants And Constraints
 
 - Reconciler logic should stay idempotent.

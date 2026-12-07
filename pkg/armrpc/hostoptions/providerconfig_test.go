@@ -59,3 +59,21 @@ func Test_loadConfig_AuthorizationMode(t *testing.T) {
 		})
 	}
 }
+
+func Test_loadConfig_NamespaceMappings(t *testing.T) {
+	t.Parallel()
+	const group = "/planes/radius/local/resourceGroups/team-a"
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for input, valid := range map[string]bool{
+		"authorization:\n  namespaceMappings:\n    team-a:\n      revision: 1\n      resourceGroups: [" + group + "]\n":         true,
+		"authorization:\n  namespaceMappings:\n    team-a:\n      revision: 1\n      resourceGroups: [/resourceGroups/other]\n": false,
+		"authorization:\n  namespaceMappings:\n    team-a:\n      revision: 1\n      unknown: []\n":                             false,
+		"authorization:\n  namespaceMappings:\n    radius-system: {revision: 1}\n":                                              false,
+		"authorization:\n  controlPlaneNamespace: custom-radius\n  namespaceMappings:\n    custom-radius: {revision: 1}\n":      false,
+		"authorization:\n  namespaceMappings:\n    custom-radius: {revision: 1}\n  controlPlaneNamespace: custom-radius\n":      false,
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(input), 0o600))
+		_, err := loadConfig(path)
+		require.Equal(t, valid, err == nil, "%s: %v", input, err)
+	}
+}
