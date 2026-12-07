@@ -119,10 +119,7 @@ func ObserveRequests(runtime *PolicyRuntime, pathBase string) func(http.Handler)
 					if !decision.Allowed {
 						outcome = "wouldDeny"
 					}
-					target := decision.Target
-					if protectedTarget(target) {
-						target = redactedTarget
-					}
+					target := RedactTarget(decision.Target)
 					logger.Info(ucplog.AuthorizationRequestMessage, append(fields,
 						"result", outcome, "permission", decision.Permission, "target", target)...)
 				}
@@ -143,6 +140,14 @@ func writeComponentDenied(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		ucplog.FromContextOrDiscard(r.Context()).Error(err, "Failed to write authorization error response")
 	}
+}
+
+// RedactTarget hides protected policy identifiers in authorization observations.
+func RedactTarget(target string) string {
+	if protectedTarget(target) {
+		return redactedTarget
+	}
+	return target
 }
 
 func writeAuthorizationUnavailable(w http.ResponseWriter, r *http.Request) {

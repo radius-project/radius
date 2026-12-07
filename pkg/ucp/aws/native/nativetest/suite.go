@@ -125,6 +125,11 @@ type Suite struct {
 	// EngineVersion 5.0.0 for 5.0, or nil when there are none. They must not count as changes.
 	OtherForm map[string]any
 
+	// NotEquivalent are templates for the resource Properties gives with a value that only looks like one AWS has,
+	// such as an ARN with the same final ID in another account, or a malformed ARN, for a type whose Equivalent
+	// counts another form of a value as the same. A take-over by name with each must send the value to AWS.
+	NotEquivalent []map[string]any
+
 	// OtherProduct puts a resource of another product in store under identifier, replacing any resource there, when
 	// the service API also serves other products, such as Aurora clusters for DocumentDB. It is nil otherwise.
 	OtherProduct func(store *awsfake.CloudControl, identifier string)
@@ -182,6 +187,11 @@ type Suite struct {
 	// Invalid are templates the handler rejects as a client failure before any AWS call, such as a value out of the
 	// range AWS takes. Each deploy gets 400 and leaves no record.
 	Invalid []map[string]any
+
+	// InvalidUpdate are templates the handler rejects as a client failure when they update the resource Properties
+	// gives, such as an empty write-only value AWS can't take, which UCP never reads and so can't compare. Each
+	// deploy after a deploy of Properties gets 400 and leaves AWS and the record as they were.
+	InvalidUpdate []map[string]any
 
 	// SameResource are other templates for the resource Properties gives, such as one that sets a value AWS defaults
 	// to, like the current account. Two aliases must not both own the resource, whichever deploys first.
@@ -275,6 +285,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("removed property", func(t *testing.T) { s.removedProperty(t) })
 	t.Run("removed field of an array item", func(t *testing.T) { s.removedItemField(t) })
 	t.Run("template the handler rejects", func(t *testing.T) { s.invalid(t) })
+	t.Run("update the handler rejects", func(t *testing.T) { s.invalidUpdate(t) })
 	t.Run("another template for a resource another alias holds", func(t *testing.T) { s.sameResource(t, false) })
 	t.Run("a template for a resource another alias holds in another form", func(t *testing.T) { s.sameResource(t, true) })
 	t.Run("a take-over by a name for a resource another alias holds", s.sameResourceNames)
@@ -300,6 +311,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("delete as the metadata says", func(t *testing.T) { s.deleteByMetadata(t) })
 	t.Run("identifier another alias holds in the identity scope", func(t *testing.T) { s.identifierHeld(t) })
 	t.Run("value AWS returns in another form", func(t *testing.T) { s.otherForm(t) })
+	t.Run("take over with a value that only looks like AWS's", func(t *testing.T) { s.notEquivalent(t) })
 	t.Run("create-only value only a record matches", func(t *testing.T) { s.recordedForm(t) })
 	t.Run("identifier of another product", func(t *testing.T) { s.otherProduct(t) })
 	t.Run("update fails between calls", func(t *testing.T) { s.multiCall(t) })
@@ -324,6 +336,8 @@ func Run(t *testing.T, s Suite) {
 	t.Run("create-only change after a lost create", func(t *testing.T) { s.lostResendCreateOnly(t) })
 	t.Run("lost create that matches more than one resource", func(t *testing.T) { s.lostCreateDuplicates(t) })
 	t.Run("lost create that also matches a resource another alias holds", func(t *testing.T) { s.lostCreateHeldDuplicate(t) })
+	t.Run("delete a lost create that reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, true) })
+	t.Run("delete a lost create that never reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, false) })
 	if s.NewHandler(awsfake.NewCloudControl()).Options().Recovery == native.RecoverByResend {
 		t.Run("deploy after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodPut, errPartway) })
 		t.Run("delete after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodDelete, errPartway) })
@@ -1186,6 +1200,39 @@ func (s Suite) lostCreateHeldDuplicate(t *testing.T) {
 	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
 }
 
+// lostCreateHeldDuplicateDelete deploys the template under another alias, then loses a create of the same template,
+// after it reached AWS or before, and deletes the alias with no deploy between. Find leaves out the resource the other
+// alias holds, so the delete finds only the lost create's resource, or nothing, and removes the record either way. The
+// other alias keeps its resource and its record.
+func (s Suite) lostCreateHeldDuplicateDelete(t *testing.T, reached bool) {
+	if !s.FindSkipsHeld {
+		t.Skip("the handler's Find doesn't leave out resources other aliases hold")
+	}
+	h := s.newHarness(t)
+	if od := h.onDelete(); od != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete it in AWS (onDelete %s)", od)
+	}
+	other := otherPath(h)
+	h.deployAt(other, s.Properties)
+	held := h.recordAt(other).Properties.AWSIdentifier
+
+	h.handler.lose("Create", reached)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	require.True(t, records.IsFirstCreate(h.record()))
+	if reached {
+		require.Equal(t, 2, h.cc.Count(s.TypeName))
+		h.removeEventually()
+	} else {
+		require.Equal(t, []string{held}, h.cc.List(s.TypeName))
+		resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+	}
+	require.Nil(t, h.record())
+	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
+	require.Equal(t, held, h.recordAt(other).Properties.AWSIdentifier, "the other alias keeps its record")
+}
+
 // lostCreateFailedDelete loses a create that reached AWS, and deletes the alias. The delete finds the resource, and
 // its call to AWS fails, so the record keeps what the create may have applied. The next delete removes it all, including
 // the members of a handler whose resource is some members of a parent (native.ScopedDeleter).
@@ -1512,6 +1559,24 @@ func (s Suite) invalid(t *testing.T) {
 	}
 }
 
+// invalidUpdate deploys Properties, then each of InvalidUpdate, which gets 400, changes nothing in AWS, and leaves the
+// record as it was.
+func (s Suite) invalidUpdate(t *testing.T) {
+	if len(s.InvalidUpdate) == 0 {
+		t.Skip("the type has no update the handler rejects before calling AWS")
+	}
+	for _, properties := range s.InvalidUpdate {
+		h := s.newHarness(t)
+		h.deploy(s.Properties)
+		before, applied := h.stored(), h.record().Properties.LastApplied
+		resp := h.put(properties)
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, before, h.stored(), "AWS has the deployed values")
+		require.Equal(t, applied, h.record().Properties.LastApplied)
+		require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+	}
+}
+
 // sameResource deploys Properties under one alias and each of SameResource under another, or the other way around
 // when reversed. Both templates give the same resource, so the second deploy gets 409 and changes nothing, and
 // deleting the first alias deletes the resource.
@@ -1803,6 +1868,37 @@ func (s Suite) otherForm(t *testing.T) {
 	resp := h.put(s.Properties)
 	require.Equal(t, http.StatusOK, resp.status, resp.raw)
 	require.Equal(t, []string{"Read"}, h.handler.reset(), "a value in another form is not a change")
+}
+
+// notEquivalent takes over by name, with each of NotEquivalent, the resource Properties gives, with any OtherForm
+// values in the form AWS returns them. The record has no last-applied values, so only the comparison with what AWS
+// returns decides what the deploy sends, and it must send the value, so AWS decides whether it is the same.
+func (s Suite) notEquivalent(t *testing.T) {
+	if len(s.NotEquivalent) == 0 {
+		t.Skip("the type's Equivalent counts no other form of a value as the same")
+	}
+	for _, properties := range s.NotEquivalent {
+		h := s.newHarness(t)
+		identifier, err := h.handler.Handler.Create(t.Context(), native.CreateRequest{Region: region, Properties: s.Properties, ClientToken: uuid.NewString()})
+		require.NoError(t, err)
+		for range maxPolls {
+			if progress, err := h.handler.Handler.Progress(t.Context(), region, identifier, native.OperationCreate); err == nil && progress.Done {
+				break
+			}
+		}
+		ops := []map[string]any{}
+		for property, value := range s.OtherForm {
+			ops = append(ops, map[string]any{"op": "replace", "path": "/" + property, "value": value})
+		}
+		require.NoError(t, h.cc.Patch(s.TypeName, identifier, ops))
+		h.handler.reset()
+
+		resp := h.putNamed(identifier, properties)
+		require.Contains(t, h.handler.reset(), "Update", "%v is sent to AWS", properties)
+		if resp.status < http.StatusBadRequest {
+			h.finish()
+		}
+	}
 }
 
 // otherProduct puts a resource of another product under the identifier: first before any deploy, then in place of

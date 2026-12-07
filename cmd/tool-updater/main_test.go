@@ -56,12 +56,16 @@ func TestSyncVersionFilesUpdatesEveryTool(t *testing.T) {
 
 func TestWritePullRequestBody(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pull-request-body.md")
-	result := tooling.UpdateResult{VersionUpdates: []tooling.VersionUpdate{{
-		Tool:            "tool",
-		PreviousVersion: "v1.0.0",
-		NewVersion:      "v2.0.0",
-		ReleaseURL:      "https://github.com/example/tool/releases/tag/v2.0.0",
-	}}}
+	const warning = "Please check https://github.com/example/blocked/releases manually and update if a newer version is available."
+	result := tooling.UpdateResult{
+		Warnings: []string{warning},
+		VersionUpdates: []tooling.VersionUpdate{{
+			Tool:            "tool",
+			PreviousVersion: "v1.0.0",
+			NewVersion:      "v2.0.0",
+			ReleaseURL:      "https://github.com/example/tool/releases/tag/v2.0.0",
+		}},
+	}
 
 	if err := writePullRequestBody(path, result); err != nil {
 		t.Fatalf("writePullRequestBody() error = %v", err)
@@ -72,5 +76,60 @@ func TestWritePullRequestBody(t *testing.T) {
 	}
 	if !strings.Contains(string(contents), result.VersionUpdates[0].ReleaseURL) {
 		t.Fatalf("release notes do not contain %q: %s", result.VersionUpdates[0].ReleaseURL, contents)
+	}
+	if !strings.Contains(string(contents), warning) {
+		t.Fatalf("PR body does not contain manual-check warning: %s", contents)
+	}
+}
+
+func TestReportUpdateWarnings(t *testing.T) {
+	t.Parallel()
+
+	const warning = "Please check https://github.com/example/blocked/releases manually and update if a newer version is available."
+	const manualSummary = "no tool metadata changes applied; some tools require manual checks\n"
+	tests := []struct {
+		name          string
+		result        tooling.UpdateResult
+		githubActions bool
+		want          string
+	}{
+		{
+			name:   "local warnings only",
+			result: tooling.UpdateResult{Warnings: []string{warning}},
+			want:   "warning: " + warning + "\n" + manualSummary,
+		},
+		{
+			name:          "GitHub Actions annotation escapes source text",
+			result:        tooling.UpdateResult{Warnings: []string{warning + "\r\n::error::not a command 100%"}},
+			githubActions: true,
+			want:          "::warning::" + warning + "%0D%0A::error::not a command 100%25\n" + manualSummary,
+		},
+		{
+			name: "warnings with successful updates",
+			result: tooling.UpdateResult{
+				Warnings: []string{warning},
+				Changes:  []string{"healthy version v1.0.0 -> v2.0.0"},
+			},
+			want: "warning: " + warning + "\nupdated healthy version v1.0.0 -> v2.0.0\n",
+		},
+		{
+			name: "warnings with cooldown holds",
+			result: tooling.UpdateResult{
+				Warnings: []string{warning},
+				Held:     []string{"healthy v2.0.0 is inside the cooldown"},
+			},
+			want: "warning: " + warning + "\nheld healthy v2.0.0 is inside the cooldown\n" + manualSummary,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var output strings.Builder
+			reportUpdate(&output, test.result, test.githubActions)
+			if got := output.String(); got != test.want {
+				t.Errorf("output = %q, want %q", got, test.want)
+			}
+		})
 	}
 }

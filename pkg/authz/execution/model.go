@@ -19,9 +19,20 @@ package execution
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 )
+
+// SameID compares case-insensitive identifiers using strings.ToLower, matching
+// UCP and policy canonical keys rather than Unicode simple case folding.
+func SameID(a, b string) bool {
+	return strings.ToLower(a) == strings.ToLower(b) //nolint:staticcheck // SA6005: EqualFold folds more than the canonical ToLower keys.
+}
 
 // RecordStatus is an approval's lifecycle state.
 type RecordStatus string
@@ -57,16 +68,105 @@ type RecipeReference struct {
 // The identity layer maps verified audience-bound ServiceAccount tokens to those
 // names; neither tokens nor client certificates are persisted approval authority.
 type Approval struct {
-	Subject        string           `json:"subject"`
-	Submitter      string           `json:"submitter"`
-	Application    string           `json:"application"`
-	Environment    string           `json:"environment"`
-	Actions        []string         `json:"actions"`
-	Targets        []string         `json:"targets"`
-	TemplateDigest string           `json:"templateDigest"`
+	Subject     string         `json:"subject"`
+	Submitter   string         `json:"submitter"`
+	Application string         `json:"application"`
+	Environment string         `json:"environment"`
+	Actions     []string       `json:"actions"`
+	Targets     []string       `json:"targets"`
+	Bounds      []ActionTarget `json:"bounds,omitempty"`
+	// Routes are the Bounds the approved plan's own resource requests map
+	// to. A callback or child request must map to one of them; other Bounds
+	// are semantic checks, such as using the environment, that authorize no
+	// request. A record without routes plans no callbacks or children.
+	Routes         []ActionTarget `json:"routes,omitempty"`
+	TemplateDigest string         `json:"templateDigest"`
+	// ExpansionDigest pins the deployment engine's complete preflight
+	// expansion of the approved input. Callbacks must resolve the same value.
+	ExpansionDigest string `json:"expansionDigest,omitempty"`
+	// PropertyReferences are the resource IDs the approved expansion's write
+	// bodies contain. They authorize nothing; callbacks must resolve the same
+	// list so semantic reference checks bind to approved values.
+	PropertyReferences []PropertyReference `json:"propertyReferences,omitempty"`
+	// Bodies pin the canonical request body the deployment engine reported,
+	// when UCP approved the work, for each planned write and for each action
+	// that carries a body. A callback with a body must match one of them for
+	// its method and target.
+	Bodies         []ApprovedBody   `json:"bodies,omitempty"`
 	Recipe         *RecipeReference `json:"recipe,omitempty"`
 	ParentRecordID string           `json:"parentRecordId,omitempty"`
 	QueueWaitLimit *time.Duration   `json:"queueWaitLimit,omitempty"`
+	// Provenance is set only on controller records, only by UCP at issuance,
+	// and copied unchanged to nested records.
+	Provenance *Provenance `json:"provenance,omitempty"`
+	// DeleteOnly marks a record UCP derived from a source's owned-output
+	// inventory. It approves only deletes of inventoried resources.
+	DeleteOnly bool `json:"deleteOnly,omitempty"`
+	// NestedDeployment is set only on a nested record UCP issues for a
+	// planned nested deployment PUT. It is that deployment's resource ID,
+	// a planned deployment write of the parent. The record keeps its own
+	// template, expansion digest and property references, each pinned or a
+	// subset of the parent's; its bounds and routes are still parent pairs.
+	NestedDeployment string `json:"nestedDeployment,omitempty"`
+}
+
+// ContainsPair reports exact action/target membership under canonical ID casing.
+func ContainsPair(pairs []ActionTarget, action, target string) bool {
+	for _, pair := range pairs {
+		if SameID(pair.Action, action) && SameID(pair.Target, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxPropertyReferences bounds the property references one approval records.
+const MaxPropertyReferences = 1024
+
+// MaxApprovedBodies bounds the request bodies one approval pins.
+const MaxApprovedBodies = 4096
+
+// ApprovedBody is the digest of the canonical body of a planned request:
+// Method and Target name its route, as the approved expansion spells it.
+type ApprovedBody struct {
+	Method string `json:"method"`
+	Target string `json:"target"`
+	// Digest is "sha256:<hex>" over the canonical body with each value at
+	// SecurePaths replaced by {"$secure":true}, the masking inputDigest uses.
+	Digest string `json:"digest"`
+	// SecurePaths are the sorted JSON Pointers (RFC 6901) of the secure
+	// values in the body. UCP keeps no secure value and no body content.
+	SecurePaths []string `json:"securePaths,omitempty"`
+}
+
+// MaxSecurePaths bounds the secure values one approved body masks.
+const MaxSecurePaths = 256
+
+// Equal reports whether b and other pin the same body for the same route.
+func (b ApprovedBody) Equal(other ApprovedBody) bool {
+	return b.Method == other.Method && b.Target == other.Target && b.Digest == other.Digest &&
+		slices.Equal(b.SecurePaths, other.SecurePaths)
+}
+
+// ContainsBody reports whether bodies has a body equal to body.
+func ContainsBody(bodies []ApprovedBody, body ApprovedBody) bool {
+	return slices.ContainsFunc(bodies, body.Equal)
+}
+
+// PropertyReference is a resource ID at Path in the body of the write to
+// Source. It is evidence for semantic checks, not an approved action.
+type PropertyReference struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	Target string `json:"target"`
+}
+
+// ActionTarget preserves an approved permission/target pair. Actions and Targets
+// alone must never be interpreted as their Cartesian product. Older records
+// without Bounds are not accepted by UCP's callback authority.
+type ActionTarget struct {
+	Action string `json:"action"`
+	Target string `json:"target"`
 }
 
 // Record holds UCP's approval and its non-renewable hard expiry.
@@ -86,7 +186,7 @@ func (r Record) Active(now time.Time) bool {
 }
 
 // OperationApproval binds immutable work to UCP's selected component.
-// InputHash is opaque until the canonical-input protocol is defined.
+// InputHash is the versioned canonical hash from Input.Hash; see BindInput.
 type OperationApproval struct {
 	ResourceID        string `json:"resourceId"`
 	Action            string `json:"action"`
@@ -94,23 +194,155 @@ type OperationApproval struct {
 	InputHash         string `json:"inputHash"`
 }
 
-// Lease reserves storage for worker-attempt identity and a fencing generation.
-// No claim, renewal, or resource-write fencing semantics are implemented here.
+// OriginKind says what kind of deployment content an operation executes.
+type OriginKind string
+
+const (
+	// OriginTemplate is work from a user-submitted template: the owning
+	// record's approval has no recipe.
+	OriginTemplate OriginKind = "template"
+	// OriginRecipe is work from the pinned recipe in the owning record's
+	// Approval.Recipe.
+	OriginRecipe OriginKind = "recipe"
+)
+
+// OperationOrigin is UCP-written provenance: whether an operation executes a
+// user-submitted template or a recipe, and for a recipe which pinned recipe.
+// UCP derives it from the owning record with OriginFor when it creates the
+// operation; it is never taken from a caller. Child operations and operations
+// under nested records therefore carry the same origin as their parent, since
+// nested records keep the parent's recipe. Recipe is set exactly when Kind is
+// OriginRecipe and is a copy of Approval.Recipe.
+//
+// The origin is not part of the canonical input hash or the Envelope: the
+// input hash covers only routed request content, and receivers re-derive it
+// from the request they received. Readers instead reject a stored operation
+// whose origin differs from its record's, so the origin is bound to the
+// record's immutable approval.
+type OperationOrigin struct {
+	Kind   OriginKind       `json:"kind"`
+	Recipe *RecipeReference `json:"recipe,omitempty"`
+}
+
+// OriginFor derives the only origin UCP stores for operations under approval.
+func OriginFor(a Approval) OperationOrigin {
+	if a.Recipe == nil {
+		return OperationOrigin{Kind: OriginTemplate}
+	}
+	recipe := *a.Recipe
+	return OperationOrigin{Kind: OriginRecipe, Recipe: &recipe}
+}
+
+// Equal compares origins by value.
+func (o OperationOrigin) Equal(other OperationOrigin) bool {
+	if o.Kind != other.Kind || (o.Recipe == nil) != (other.Recipe == nil) {
+		return false
+	}
+	return o.Recipe == nil || *o.Recipe == *other.Recipe
+}
+
+// Valid reports whether o is a complete origin: a template without a recipe,
+// or a recipe with a reference. A zero origin, from an operation stored before
+// origins existed, is invalid and fails closed.
+func (o OperationOrigin) Valid() bool {
+	switch o.Kind {
+	case OriginTemplate:
+		return o.Recipe == nil
+	case OriginRecipe:
+		return o.Recipe != nil && o.Recipe.Reference != ""
+	}
+	return false
+}
+
+// Attempt identifies and proves possession of one claim. Proof is returned only
+// to the winner and must not be persisted or logged.
+type Attempt struct {
+	ID         string `json:"attemptId"`
+	Generation uint64 `json:"generation"`
+	Proof      string `json:"proof,omitempty"`
+}
+
+// ProofDigest returns the digest of a canonical 256-bit base64url proof, or
+// empty for an invalid proof. The digest is safe to persist, but is not proof.
+func (a Attempt) ProofDigest() string {
+	if !validProofEncoding(a.Proof) {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(a.Proof))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func validProofEncoding(value string) bool {
+	if len(value) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(value)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+// Lease records the assigned component's current claim of a running operation.
+// Only UCP writes it, through a conditional write. Holder always equals the
+// operation's AssignedComponent; AttemptID is a canonical UUID; Generation
+// starts at 1 and increases on every reclaim. A lease never extends past the
+// owning record's expiry. ProofDigest cannot be used as the winner's proof.
 type Lease struct {
-	Holder     string    `json:"holder"`
-	Generation uint64    `json:"generation"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	Holder      string    `json:"holder"`
+	AttemptID   string    `json:"attemptId"`
+	Generation  uint64    `json:"generation"`
+	ExpiresAt   time.Time `json:"expiresAt"`
+	ProofDigest string    `json:"proofDigest"`
+}
+
+// Matches verifies the component, claim coordinates and winner-only proof.
+// It does not check operation state or expiry.
+func (l Lease) Matches(component string, attempt Attempt) bool {
+	digest := attempt.ProofDigest()
+	return l.Holder != "" && l.AttemptID != "" && l.Generation != 0 &&
+		l.Holder == component && l.AttemptID == attempt.ID && l.Generation == attempt.Generation &&
+		digest != "" && subtle.ConstantTimeCompare([]byte(l.ProofDigest), []byte(digest)) == 1
+}
+
+// HeldBy reports whether component holds this lease for attempt at now. The
+// lease is lost at ExpiresAt. HeldBy does not check the operation or record.
+func (l Lease) HeldBy(component string, attempt Attempt, now time.Time) bool {
+	return l.Matches(component, attempt) && now.Before(l.ExpiresAt)
 }
 
 // Operation identifies one unit of work. Final results survive duplicate reads.
+// AsyncOperationID is assigned once by UCP when the operation is created. The
+// RP uses it as its async (statusmanager) operation ID. It is never supplied by
+// a caller, is not part of the Envelope, and is not equal to ID.
+// ParentOperationID names the operation whose lease holder asked UCP for this
+// child work. It is lineage only and grants nothing; authority comes from the
+// shared record. Origin is UCP-written template-or-recipe provenance; it is
+// immutable and always equals OriginFor of the owning record's approval.
 type Operation struct {
-	ID        string            `json:"operationId"`
-	RecordID  string            `json:"recordId"`
-	Approval  OperationApproval `json:"approval"`
-	CreatedAt time.Time         `json:"createdAt"`
-	Status    OperationStatus   `json:"status"`
-	Lease     *Lease            `json:"lease,omitempty"`
-	Result    json.RawMessage   `json:"result,omitempty"`
+	ID                string            `json:"operationId"`
+	RecordID          string            `json:"recordId"`
+	ParentOperationID string            `json:"parentOperationId,omitempty"`
+	AsyncOperationID  string            `json:"asyncOperationId"`
+	Approval          OperationApproval `json:"approval"`
+	Origin            OperationOrigin   `json:"origin"`
+	CreatedAt         time.Time         `json:"createdAt"`
+	Status            OperationStatus   `json:"status"`
+	Lease             *Lease            `json:"lease,omitempty"`
+	Result            json.RawMessage   `json:"result,omitempty"`
+	// FinishedDelete is durable evidence of the holder's successful conditional
+	// delete, saved before removing inventory. It permits completion replay,
+	// never another executable attempt, even if the resource ID is recreated.
+	FinishedDelete *PendingDelete `json:"finishedDelete,omitempty"`
+	// StatusPaths are the status paths a provider returned for a callback
+	// operation's asynchronous completion. UCP records them from the
+	// provider's response; a submitter's status read must name one of them.
+	StatusPaths []string `json:"statusPaths,omitempty"`
+	// NestedRecordID is the nested record a parent's callback operation on a
+	// nested deployment issued. UCP ends it when the operation fails or is
+	// cancelled.
+	NestedRecordID string `json:"nestedRecordId,omitempty"`
+	// BodyDigest identifies a callback operation's step on its route: the
+	// approved body digest UCP matched the request to, or the canonical
+	// digest of an unpinned body. UCP derives it; an empty body has none.
+	BodyDigest string `json:"bodyDigest,omitempty"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode
@@ -126,8 +358,9 @@ func (o Operation) Final() bool {
 }
 
 // OperationRead binds an operation to its owning record, read after the operation.
-// The reads are nontransactional. This cannot fence subsequent writes or prove
-// effective parent authority, and must not be used as an authorization decision.
+// The reads are nontransactional and do not prove effective parent authority, so
+// they must not be used alone as an authorization decision. A later revocation
+// applies at the next request or step that reads again.
 type OperationRead struct {
 	Record    *Record
 	Operation *Operation
