@@ -279,7 +279,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if owner.Status.Phrase != phrase || owner.Status.StatusHash != stored ||
 		owner.Status.ObservedGeneration != owner.Generation || staleMessage {
 		owner.Status.Phrase = phrase
-		owner.Status.ObservedGeneration = owner.Generation
+		observeGeneration(owner)
 		if staleMessage {
 			owner.Status.Coordinator.Message = ""
 		}
@@ -337,7 +337,7 @@ func (r *DeploymentTemplateReconciler) initializeCoordinator(ctx context.Context
 }
 
 func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
-	owner.Status.ObservedGeneration = owner.Generation
+	observeGeneration(owner)
 	var template any
 	if err := json.Unmarshal([]byte(owner.Spec.Template), &template); err != nil {
 		return r.failCoordinator(ctx, owner, fmt.Errorf("invalid template: %w", err))
@@ -512,7 +512,7 @@ func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *r
 	owner.Status.Operation = nil
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
 	state.Phase, state.ResourceID, state.Message = coordinatorIdle, "", ""
-	state.RetryAfter = nil
+	state.RetryAfter, state.Attempts = nil, 0
 	if err := r.saveCoordinator(ctx, owner); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -696,7 +696,7 @@ func (r *DeploymentTemplateReconciler) completeOutputDelete(ctx context.Context,
 	}
 	state.Outputs = slices.DeleteFunc(state.Outputs, func(output radappiov1alpha3.DeploymentOutputStatus) bool { return sameOutput(output.ID, target) })
 	state.Phase, state.ResourceID, state.Message = coordinatorIdle, "", ""
-	state.RetryAfter = nil
+	state.RetryAfter, state.Attempts = nil, 0
 	owner.Status.Operation = nil
 	return r.saveAndRequeue(ctx, owner)
 }
@@ -866,7 +866,9 @@ func (r *DeploymentTemplateReconciler) failCoordinator(ctx context.Context, owne
 	alreadyRecorded := owner.Status.Coordinator.Phase == coordinatorPutInventoryPending && owner.Status.Coordinator.Message == msg
 	targetID := owner.Status.Coordinator.ResourceID
 	owner.Status.Coordinator.Phase = coordinatorRetryWaiting
-	owner.Status.Coordinator.RetryAfter = coordinatorDeadline(r.deleteRetryDelay())
+	owner.Status.Coordinator.Attempts++
+	delay := r.retryDelay(owner.Status.Coordinator.Attempts)
+	owner.Status.Coordinator.RetryAfter = coordinatorDeadline(delay)
 	owner.Status.Coordinator.Message = msg
 	owner.Status.Operation = nil
 	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseFailed
@@ -888,7 +890,7 @@ func (r *DeploymentTemplateReconciler) failCoordinator(ctx context.Context, owne
 	if clearErr := clearOwnedResourcesDeploying(ctx, r.reader(), r.Client, owner); clearErr != nil {
 		return ctrl.Result{}, clearErr
 	}
-	return ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, nil
+	return ctrl.Result{RequeueAfter: delay}, nil
 }
 
 type armErrorDetail struct {
@@ -985,6 +987,19 @@ func (r *DeploymentTemplateReconciler) deleteRetryDelay() time.Duration {
 		return r.DeleteRetryInterval
 	}
 	return DeleteRetryDelay
+}
+
+// observeGeneration marks the current spec as observed. A new spec starts the retry delay over, before validation can
+// fail it.
+func observeGeneration(owner *radappiov1alpha3.DeploymentTemplate) {
+	if owner.Status.ObservedGeneration != owner.Generation {
+		owner.Status.Coordinator.Attempts = 0
+	}
+	owner.Status.ObservedGeneration = owner.Generation
+}
+
+func (r *DeploymentTemplateReconciler) retryDelay(attempts int32) time.Duration {
+	return r.deleteRetryDelay() << min(max(attempts-1, 0), RetryBackoffLimit)
 }
 
 func (r *DeploymentTemplateReconciler) again() ctrl.Result {

@@ -41,6 +41,7 @@ func ensureDeploymentResourceSchema(ctx context.Context, c client.Client) error 
 			"submittedHash": {Type: "string"},
 			"message":       {Type: "string"},
 			"retryAfter":    {Type: "string", Format: "date-time"},
+			"attempts":      {Type: "integer", Format: "int32"},
 			"outputs": {
 				Type: "array",
 				Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{

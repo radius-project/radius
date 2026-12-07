@@ -348,6 +348,39 @@ func Test_DeploymentTemplateReconciler_FailureRecovery(t *testing.T) {
 	require.True(t, isUpToDate(f.ready()))
 }
 
+func Test_DeploymentTemplateReconciler_RetryBackoff(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	fail := func() time.Duration {
+		t.Helper()
+		f.deployments.CompleteOperation(f.runningPut().Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+			state.Err = errors.New("known terminal PUT failure")
+			response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
+			response.Properties.OutputResources = []*armdeployments.ResourceReference{}
+			state.Value = response
+		})
+		f.step()
+		delay := f.step().RequeueAfter
+		f.expireRetry()
+		return delay
+	}
+	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 4 * time.Minute} {
+		require.Equal(t, want, fail())
+	}
+	submitted := f.owner().Spec.Template
+	f.changeTemplate(`{"resources": `)
+	require.Equal(t, 30*time.Second, f.step().RequeueAfter, "a spec change must reset the delay before validation")
+	f.expireRetry()
+	require.Equal(t, time.Minute, f.step().RequeueAfter, "validation failures must count")
+	f.expireRetry()
+	f.changeTemplate(submitted)
+	require.Equal(t, 30*time.Second, fail(), "reverting to the submitted spec must reset the delay")
+	require.Equal(t, time.Minute, fail())
+	f.runningPut()
+	f.completePut()
+	require.Zero(t, f.ready().Status.Coordinator.Attempts, "a success must reset the delay")
+}
+
 // Argo CD and other GitOps tools compare observedGeneration with generation, so an invalid update must be observed
 // when it fails validation, and reverting to the deployed spec must be observed without a deployment.
 func Test_DeploymentTemplateReconciler_InvalidUpdateThenRevert(t *testing.T) {
@@ -370,6 +403,7 @@ func Test_DeploymentTemplateReconciler_InvalidUpdateThenRevert(t *testing.T) {
 	require.Nil(t, owner.Status.Operation, "reverting to the deployed spec must not deploy")
 	require.Equal(t, owner.Generation, owner.Status.ObservedGeneration)
 	require.Empty(t, owner.Status.Coordinator.Message)
+	require.Zero(t, owner.Status.Coordinator.Attempts, "reverting to the deployed spec must reset the delay")
 }
 
 func Test_DeploymentTemplateReconciler_SpecChangedDuringOperation(t *testing.T) {

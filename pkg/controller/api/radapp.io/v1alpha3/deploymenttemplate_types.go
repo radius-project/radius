@@ -75,6 +75,9 @@ type DeploymentCoordinatorStatus struct {
 
 	// RetryAfter prevents retry dispatch before the persisted deadline.
 	RetryAfter *metav1.Time `json:"retryAfter,omitempty"`
+
+	// Attempts counts the failures since the last success or spec change. Each one doubles the retry delay.
+	Attempts int32 `json:"attempts,omitempty"`
 }
 
 // DeploymentOutputStatus tracks an output retained by the deployment coordinator.
