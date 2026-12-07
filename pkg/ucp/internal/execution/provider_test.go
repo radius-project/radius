@@ -291,7 +291,9 @@ func TestProviderAuthorityRequiresEnforcement(t *testing.T) {
 				if user == "" {
 					a.options.Policy, a.options.Subjects = nil, nil
 				}
-				require.ErrorIs(t, a.CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}), ErrEnforcementDisabled)
+				for name, reader := range readVariants {
+					require.ErrorIs(t, reader(t, a).CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}), ErrEnforcementDisabled, name)
+				}
 				_, err := a.CreateChildOperation(t.Context(), p.child(childInput(cacheTarget, `{}`)))
 				require.ErrorIs(t, err, ErrEnforcementDisabled)
 				requireNoChild(t, p)
@@ -345,28 +347,38 @@ func TestCreateChildOperationUserOverlay(t *testing.T) {
 }
 
 func TestDependencyReadOwnedTypeNeedsNoOperation(t *testing.T) {
-	p, a := newProviderFixture(t)
-	// The caller owns gateways; any gateway is readable without an operation,
-	// including one outside every record.
-	require.NoError(t, a.CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}))
-	require.NoError(t, a.CheckDependencyRead(t.Context(), DependencyRead{
-		Target: "/planes/radius/local/resourceGroups/other/providers/Applications.Core/gateways/g"}))
-	// Owned reads do not touch execution state.
-	p.db.fail = "get"
-	require.NoError(t, a.CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}))
-	require.Nil(t, p.deps.op)
+	for name, reader := range readVariants {
+		t.Run(name, func(t *testing.T) {
+			p, a := newProviderFixture(t)
+			r := reader(t, a)
+			// The caller owns gateways; any gateway is readable without an
+			// operation, including one outside every record.
+			require.NoError(t, r.CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}))
+			require.NoError(t, r.CheckDependencyRead(t.Context(), DependencyRead{
+				Target: "/planes/radius/local/resourceGroups/other/providers/Applications.Core/gateways/g"}))
+			// Owned reads do not touch execution state.
+			p.db.fail = "get"
+			require.NoError(t, r.CheckDependencyRead(t.Context(), DependencyRead{Target: gatewayTarget}))
+			require.Nil(t, p.deps.op)
+		})
+	}
 }
 
 func TestDependencyReadThroughHeldOperation(t *testing.T) {
-	p, a := newProviderFixture(t)
-	require.NoError(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
-	require.Equal(t, p.parentID, p.deps.op.ID)
-	require.Equal(t, parentWork().Input, *p.deps.input)
-	// Declared connections match without regard to case.
-	require.NoError(t, a.CheckDependencyRead(t.Context(), p.read(strings.Replace(cacheTarget, "redisCaches/cache", "REDISCACHES/CACHE", 1))))
-	// A record target is readable even when the input does not declare it.
-	p.deps.declared = nil
-	require.NoError(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
+	for name, reader := range readVariants {
+		t.Run(name, func(t *testing.T) {
+			p, a := newProviderFixture(t)
+			r := reader(t, a)
+			require.NoError(t, r.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
+			require.Equal(t, p.parentID, p.deps.op.ID)
+			require.Equal(t, parentWork().Input, *p.deps.input)
+			// Declared connections match without regard to case.
+			require.NoError(t, r.CheckDependencyRead(t.Context(), p.read(strings.Replace(cacheTarget, "redisCaches/cache", "REDISCACHES/CACHE", 1))))
+			// A record target is readable even when the input does not declare it.
+			p.deps.declared = nil
+			require.NoError(t, r.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
+		})
+	}
 }
 
 func TestDependencyReadDeclaredTargetOutsideRecord(t *testing.T) {
@@ -507,26 +519,34 @@ func TestDependencyReadDenials(t *testing.T) {
 			p.db.fail = "get"
 		}, v1.CodeAuthorizationUnavailable},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, a := newProviderFixture(t)
-			p.deps.declared = []string{cacheTarget}
-			read := p.read(cacheTarget)
-			tc.change(t, p, &read)
-			requireCode(t, a.CheckDependencyRead(t.Context(), read), tc.code)
-		})
+		for name, reader := range readVariants {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				p, a := newProviderFixture(t)
+				p.deps.declared = []string{cacheTarget}
+				read := p.read(cacheTarget)
+				tc.change(t, p, &read)
+				requireCode(t, reader(t, a).CheckDependencyRead(t.Context(), read), tc.code)
+			})
+		}
 	}
 }
 
 func TestDependencyReadRejectsNestedRecord(t *testing.T) {
-	p, a := newProviderFixture(t)
-	p.nest(t)
-	requireCode(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeExecutionRecordNotActive)
+	for name, reader := range readVariants {
+		t.Run(name, func(t *testing.T) {
+			p, a := newProviderFixture(t)
+			p.nest(t)
+			requireCode(t, reader(t, a).CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeExecutionRecordNotActive)
+		})
+	}
 }
 
 func TestProviderChecksUnderNestedRecord(t *testing.T) {
 	p, a := newNestedProviderFixture(t)
 	require.NotEmpty(t, p.record.Approval.ParentRecordID)
-	require.NoError(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)))
+	for name, reader := range readVariants {
+		require.NoError(t, reader(t, a).CheckDependencyRead(t.Context(), p.read(cacheTarget)), name)
+	}
 	child, err := a.CreateChildOperation(t.Context(), p.child(childInput(cacheTarget, `{"properties":{}}`)))
 	require.NoError(t, err)
 	require.Equal(t, p.record.ID, child.RecordID)
@@ -537,7 +557,9 @@ func TestProviderChecksUnderNestedRecord(t *testing.T) {
 			// End only the root, without its cascade: the nested record's own
 			// status is still active.
 			endDirectly(t, p.store, p.root.ID, status)
-			requireCode(t, a.CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeExecutionRecordNotActive)
+			for _, reader := range readVariants {
+				requireCode(t, reader(t, a).CheckDependencyRead(t.Context(), p.read(cacheTarget)), v1.CodeExecutionRecordNotActive)
+			}
 			_, err := a.CreateChildOperation(t.Context(), p.child(childInput(cacheTarget, `{"properties":{}}`)))
 			requireCode(t, err, v1.CodeExecutionRecordNotActive)
 			requireNoChild(t, p)
@@ -594,6 +616,43 @@ func TestCreateChildOperation(t *testing.T) {
 	_, err = verifier.VerifyFromUCP(t.Context(), child.Envelope(),
 		model.RoutedWork{ResourceID: cacheTarget, Action: cacheWrite, Input: input})
 	require.NoError(t, err)
+}
+
+// TestCreateChildOperationBySubmitterHoldingParent shows the parent check is
+// assignment and lease, not submitter identity: a submitter explicitly
+// assigned a root operation and holding its lease may create child work, which
+// UCP still routes to the child type's owner.
+func TestCreateChildOperationBySubmitterHoldingParent(t *testing.T) {
+	p, a := newProviderFixture(t)
+	work := parentWork()
+	binding, err := model.BindInput(work.ResourceID, work.Action, p.component, work.Input)
+	require.NoError(t, err)
+	op, _, err := p.store.CreateOperation(t.Context(), p.record.ID, p.recordETag, binding)
+	require.NoError(t, err)
+	claimed, err := p.store.ClaimOperation(t.Context(), op.Envelope(), p.component, work, DefaultLeaseDuration)
+	require.NoError(t, err)
+	require.Equal(t, ClaimAcquired, claimed.Outcome)
+	p.caller.name = p.component
+
+	input := childInput(cacheTarget, `{"properties":{}}`)
+	child, err := a.CreateChildOperation(t.Context(), ChildRequest{
+		Parent: ParentWork{Envelope: op.Envelope(), Attempt: claimed.Attempt(), Work: work}, Input: input,
+	})
+	require.NoError(t, err)
+	hash, err := input.Hash()
+	require.NoError(t, err)
+	require.Equal(t, p.record.ID, child.RecordID)
+	require.Equal(t, op.ID, child.ParentOperationID)
+	require.Equal(t, cacheOwner, child.Approval.AssignedComponent)
+	require.NotEqual(t, p.component, child.Approval.AssignedComponent)
+	require.Equal(t, cacheWrite, child.Approval.Action)
+	require.True(t, model.SameID(cacheTarget, child.Approval.ResourceID))
+	require.Equal(t, hash, child.Approval.InputHash)
+	require.Equal(t, []authorization.Check{{Permission: cacheWrite, Target: strings.ToLower(cacheTarget)}}, p.policyChecks)
+	record, etag, err := p.store.GetRecord(t.Context(), p.record.ID)
+	require.NoError(t, err)
+	require.Equal(t, p.record.Approval, record.Approval)
+	require.Equal(t, p.recordETag, etag)
 }
 
 func TestCreateChildOperationIgnoresRequestedComponent(t *testing.T) {
