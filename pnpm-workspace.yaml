@@ -1,0 +1,9 @@
+# Settings for the root pnpm project (markdown lint and prettier tooling).
+# typespec/ and hack/bicep-types-radius/src/typespec-bicep-types/ have their own
+# pnpm-workspace.yaml and lockfile, so these settings do not apply there.
+
+# micromark-extension-math (markdownlint-cli2 -> markdownlint) still requires
+# katex ^0.16.0. Force the patched release. markdownlint loads katex but only
+# uses the math syntax extension, which never calls it.
+overrides:
+  katex: ^0.18.2
