@@ -1561,8 +1561,8 @@ test_patch_skips_an_image_with_nothing_to_fix() {
     fi
 }
 
-# chart_key must cover every Radius-built image in the real targets file, with
-# a key the chart's values define.
+# chart_key must cover every Radius-built image the chart deploys in the real
+# targets file, with a key the chart's values define.
 test_every_radius_built_image_has_a_chart_key() {
     local root
     local name
@@ -1579,7 +1579,8 @@ test_every_radius_built_image_has_a_chart_key() {
         [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
             grep -c "^  image: ${name}$")" == "1" ]] ||
             fail_test "chart key ${key} does not deploy ${name}"
-    done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
+    done < <(jq -r '.helm.expectedImages as $chart | .images[]
+        | select(.radiusBuild == true and (.name | IN($chart[]))) | .name' \
         "${root}/.github/release-parity/targets.json")
     # The clear command must clear exactly the keys the install command sets.
     # shellcheck disable=SC2016

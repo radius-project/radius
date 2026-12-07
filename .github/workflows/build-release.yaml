@@ -662,6 +662,7 @@ jobs:
       matrix:
         image:
           - bicep
+          - argocd-plugin
     permissions:
       contents: write # Required for the durable retained-image lock
       packages: write # Required for immutable image publication
@@ -692,7 +693,7 @@ jobs:
           platforms: linux/amd64,linux/arm64,linux/arm/v7
 
       - name: Install image verification tools
-        run: make install-jq
+        run: make install-jq install-yq
 
       - name: Prepare retained image intent
         run: |
@@ -795,9 +796,62 @@ jobs:
 
       - name: Publish immutable retained images
         if: >-
+          matrix.image == 'bicep' &&
           steps.remaining-lock.outputs.locked != 'true' &&
           steps.remaining-adoption.outputs.state != 'complete'
         run: make docker-publish-bicep
+        env:
+          DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
+          DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
+          BICEP_EXTENSION_TAG: ${{ env.REL_VERSION }}
+          BICEP_RELEASE_PLAN: .github/release-plans/${{ github.ref_name }}.yaml
+
+      # The plugin image ships the staged release CLI, not a separate build;
+      # build-argocd-plugin-* reads it from the GoReleaser artifact manifest.
+      - name: Download staged CLI for the Argo CD plugin image
+        if: >-
+          matrix.image == 'argocd-plugin' &&
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state != 'complete'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: download
+          INPUT_NAMES: >-
+            ["rad_linux_amd64","rad_linux_amd64.sha256",
+            "rad_linux_arm64","rad_linux_arm64.sha256"]
+          INPUT_OUTPUT_DIR: dist/release-cli
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
+
+      - name: Publish immutable Argo CD plugin image
+        if: >-
+          matrix.image == 'argocd-plugin' &&
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state != 'complete'
+        run: |
+          for arch in amd64 arm64; do
+            cli="dist/release-cli/rad_linux_${arch}"
+            expected="$(awk 'NR == 1 { print $1 }' "${cli}.sha256")"
+            actual="$(sha256sum "${cli}" | awk '{ print $1 }')"
+            if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+              echo "::error::${cli} does not match its release checksum"
+              exit 1
+            fi
+          done
+          mkdir -p dist/goreleaser
+          jq -n '[("amd64", "arm64") | {
+            name: "rad_linux_\(.)", type: "Binary", extra: {ID: "rad"},
+            path: "dist/release-cli/rad_linux_\(.)"
+          }]' > dist/goreleaser/artifacts.json
+          make docker-publish-argocd-plugin
         env:
           DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
           DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
@@ -844,6 +898,36 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           overwrite: true
+
+      - name: Render Argo CD install files
+        if: matrix.image == 'argocd-plugin'
+        run: |
+          bash ./.github/scripts/render-argocd-install-files.sh \
+            --image-lock dist/argocd-plugin-image-digests.json \
+            --version "${REL_VERSION}" \
+            --source-dir deploy/argocd-plugin \
+            --output-dir dist/argocd-install
+
+      - name: Attach Argo CD install files
+        if: matrix.image == 'argocd-plugin'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: upload
+          INPUT_FILES: >-
+            ["dist/argocd-install/argocd-values.yaml",
+            "dist/argocd-install/argocd-repo-server-patch.yaml",
+            "dist/argocd-install/argocd-cm-patch.yaml"]
+          INPUT_IMMUTABLE: "true"
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
 
   build-and-push-helm-chart:
     name: Publish Helm chart
@@ -902,7 +986,8 @@ jobs:
             ["rad_darwin_amd64.sha256","rad_darwin_arm64.sha256",
             "rad_linux_amd64.sha256","rad_linux_arm.sha256","rad_linux_arm64.sha256",
             "rad_windows_amd64.exe.sha256","rad_windows_arm64.exe.sha256",
-            "production-image-digests.json","bicep-image-digests.json"]
+            "production-image-digests.json","bicep-image-digests.json",
+            "argocd-plugin-image-digests.json"]
           INPUT_OUTPUT_DIR: dist/attestation
         with:
           retries: 5

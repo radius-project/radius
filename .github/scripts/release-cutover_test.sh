@@ -363,7 +363,7 @@ test_final_cleanup_contract() {
         return
     fi
     if ! yq -o=json '.jobs."build-and-push-remaining-images".strategy.matrix.image' \
-        "${RELEASE_WORKFLOW}" | jq -e '. == ["bicep"]' > /dev/null \
+        "${RELEASE_WORKFLOW}" | jq -e '. == ["bicep", "argocd-plugin"]' > /dev/null \
                                                                   || ! jq -e 'all(.images[]; .category != "test")' \
             "${REPO_ROOT}/.github/release-parity/targets.json" > /dev/null; then
         fail_test "test images are still official release outputs"

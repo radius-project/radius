@@ -48,7 +48,8 @@ write_pipeline() {
     cp "${ROOT}/.github/scripts/release-parity-manifest.sh" \
         "${ROOT}/.github/scripts/publish-sibling-releases.mjs" \
         "${ROOT}/.github/scripts/collect-release-bicep.mjs" \
-        "${ROOT}/.github/scripts/promote-release-bicep.mjs" "${REPO}/.github/scripts/"
+        "${ROOT}/.github/scripts/promote-release-bicep.mjs" \
+        "${ROOT}/.github/scripts/render-argocd-install-files.sh" "${REPO}/.github/scripts/"
     # Both run on tag pushes without publishing a release.
     printf '%s\n' 'on:' '  push:' '    paths: [setup.yaml]' > "${WORKFLOWS}/setup.yml"
     printf '%s\n' 'on: [push, pull_request]' > "${WORKFLOWS}/lint.yaml"
@@ -398,6 +399,29 @@ main() {
     expect pass "existing plans need no recipe coordinator"
     REQUIRE_BICEP_RECIPES=true expect "has no final Bicep recipe coordinator" \
         "new final cannot use an old tagged workflow"
+
+    local argocd_mutations=(
+        '.jobs."build-and-push-remaining-images".strategy.matrix.image = ["bicep"]'
+        'del(.jobs."build-and-push-remaining-images".steps[] | select(.name == "Attach Argo CD install files"))'
+        '(.jobs."build-and-push-remaining-images".steps[] | select(.name == "Attach Argo CD install files")).env.INPUT_FILES = "[\"dist/argocd-install/argocd-values.yaml\"]"'
+        '(.jobs."build-and-push-remaining-images".steps[] | select(.name == "Attach Argo CD install files")).env.INPUT_IMMUTABLE = "false"'
+        'del(.jobs."build-and-push-remaining-images".steps[] | select(.name == "Render Argo CD install files"))'
+        'del(.jobs."build-and-push-remaining-images".steps[] | select(.name == "Publish immutable Argo CD plugin image").env.BICEP_RELEASE_PLAN)'
+    )
+    for mutation in "${argocd_mutations[@]}"; do
+        write_pipeline
+        yq -i "${mutation}" "${WORKFLOWS}/build-release.yaml"
+        expect "does not publish the Argo CD plugin image and install files" \
+            "Argo CD plugin release contract: ${mutation}"
+    done
+    write_pipeline
+    rm "${REPO}/.github/scripts/render-argocd-install-files.sh"
+    expect "has no Argo CD install file renderer" "Argo CD install files need their renderer"
+    yq -i -o=json 'del(.images[] | select(.name == "argocd-plugin"))' \
+        "${REPO}/.github/release-parity/targets.json"
+    yq -i 'del(.jobs."build-and-push-remaining-images".steps[] |
+        select(.name == "Attach Argo CD install files"))' "${WORKFLOWS}/build-release.yaml"
+    expect pass "releases without the plugin target need no Argo CD install files"
 
     if ((FAIL > 0)); then
         echo "Release build contract tests failed: ${PASS} passed, ${FAIL} failed"
