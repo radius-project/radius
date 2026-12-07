@@ -43,6 +43,9 @@ func (r *FluxController) fluxDecision(ctx context.Context, repository *sourcev1.
 	return nil
 }
 
+const fluxEnforceUnsupportedMessage = "GitOps is not supported in Enforce mode (radius-project/radius#13683). " +
+	"Radius did not fetch, build or write anything for this source. Use DryRun or Off, or deploy without Flux."
+
 // verifyFluxSource checks continuity through uncached reads. It is not proof that
 // Flux created a template: workload authors can forge owner refs and annotations.
 func (r *FluxController) verifyFluxSource(ctx context.Context, repository *sourcev1.GitRepository) (string, error) {

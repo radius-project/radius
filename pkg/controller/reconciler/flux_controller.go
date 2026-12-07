@@ -42,9 +42,9 @@ const (
 
 // FluxController watches GitRepository objects for revision changes
 // and processes the artifacts fetched from the Source Controller.
-// It reads the git repository configuration, builds the bicep files.
-// specified in the configuration, and creates DeploymentTemplate objects
-// on the cluster.
+// It builds the Bicep files specified in the configuration and creates
+// DeploymentTemplate objects on the cluster. Enforce only reports that GitOps
+// is unsupported.
 type FluxController struct {
 	client.Client
 	// Authorization is administrator-owned reconcile policy.
@@ -170,6 +170,14 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	var repository sourcev1.GitRepository
 	if err := r.Get(ctx, req.NamespacedName, &repository); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if r.Authorization.Options.EffectiveMode() == authz.ModeEnforce {
+		// The mode is fixed at startup, so report the denial without requeueing it.
+		err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationUnavailable, fluxEnforceUnsupportedMessage)
+		if errors.As(err, new(*authz.DeniedError)) {
+			err = nil
+		}
+		return ctrl.Result{}, err
 	}
 	namespaceUID, err := r.verifyFluxSource(ctx, &repository)
 	if err != nil {
