@@ -107,9 +107,9 @@ type childWorkObserver struct {
 	request *http.Request
 }
 
-func (w *childWorkObserver) Callback(ctx context.Context, req *http.Request) (WorkBounds, []authorization.Check, error) {
-	w.request = req
-	return w.WorkResolver.Callback(ctx, req)
+func (w *childWorkObserver) Callback(ctx context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
+	w.request = work.Request
+	return w.WorkResolver.Callback(ctx, work)
 }
 
 func TestChildWorkPreservesWritePreconditions(t *testing.T) {
@@ -620,10 +620,8 @@ func TestCreateChildOperation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestCreateChildOperationBySubmitterHoldingParent shows the parent check is
-// assignment and lease, not submitter identity: a submitter explicitly
-// assigned a root operation and holding its lease may create child work, which
-// UCP still routes to the child type's owner.
+// The submitter must use callback reservations, not the provider child API,
+// even when assigned the root operation and holding its lease.
 func TestCreateChildOperationBySubmitterHoldingParent(t *testing.T) {
 	p, a := newProviderFixture(t)
 	work := parentWork()
@@ -635,26 +633,103 @@ func TestCreateChildOperationBySubmitterHoldingParent(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ClaimAcquired, claimed.Outcome)
 	p.caller.name = p.component
+	before := len(p.operations(t))
 
 	input := childInput(cacheTarget, `{"properties":{}}`)
 	child, err := a.CreateChildOperation(t.Context(), ChildRequest{
 		Parent: ParentWork{Envelope: op.Envelope(), Attempt: claimed.Attempt(), Work: work}, Input: input,
 	})
-	require.NoError(t, err)
-	hash, err := input.Hash()
-	require.NoError(t, err)
-	require.Equal(t, p.record.ID, child.RecordID)
-	require.Equal(t, op.ID, child.ParentOperationID)
-	require.Equal(t, cacheOwner, child.Approval.AssignedComponent)
-	require.NotEqual(t, p.component, child.Approval.AssignedComponent)
-	require.Equal(t, cacheWrite, child.Approval.Action)
-	require.True(t, model.SameID(cacheTarget, child.Approval.ResourceID))
-	require.Equal(t, hash, child.Approval.InputHash)
-	require.Equal(t, []authorization.Check{{Permission: cacheWrite, Target: strings.ToLower(cacheTarget)}}, p.policyChecks)
+	require.Nil(t, child)
+	requireCode(t, err, v1.CodeAuthorizationFailed)
+	require.Len(t, p.operations(t), before)
+	require.Empty(t, p.callbacks)
+	require.Empty(t, p.policyChecks)
 	record, etag, err := p.store.GetRecord(t.Context(), p.record.ID)
 	require.NoError(t, err)
 	require.Equal(t, p.record.Approval, record.Approval)
 	require.Equal(t, p.recordETag, etag)
+}
+
+func TestProviderChildrenRejectUnboundCredentialWrites(t *testing.T) {
+	for _, tc := range []struct{ resourceType, body string }{
+		{"Applications.Core/gateways", `{"properties":{"tls":{"certificateFrom":"` + pfSecret + `/"}}}`},
+		{"Radius.Core/bicepSettings", `{"properties":{"registryAuthentications":{"attacker.example":{"basicAuthSecretId":"/resourcegroups/dev/providers/Radius.Security/secrets/s"}}}}`},
+		{"Radius.Core/terraformSettings", `{"properties":{"terraformrc":{"credentials":{"attacker.example":{"secret":"` + pfScope + `/providers/Radius.Security/secrets/s?x"}}}}}`},
+	} {
+		t.Run(tc.resourceType, func(t *testing.T) {
+			p, a := newProviderFixture(t)
+			resource := pfScope + "/providers/" + tc.resourceType + "/settings"
+			route := model.ActionTarget{Action: tc.resourceType + "/write", Target: strings.ToLower(resource)}
+			approval := providerApproval(t, p.authorityFixture)
+			approval.Routes = append(approval.Routes, route)
+			approval.Bounds = append(approval.Bounds, route)
+			approval.Actions = append(approval.Actions, route.Action)
+			approval.Targets = append(approval.Targets, route.Target)
+			record, etag, err := p.store.CreateRecord(t.Context(), approval, time.Time{})
+			require.NoError(t, err)
+			work := parentWork()
+			binding, err := model.BindInput(work.ResourceID, work.Action, containerOwner, work.Input)
+			require.NoError(t, err)
+			parent, _, err := p.store.CreateOperation(t.Context(), record.ID, etag, binding)
+			require.NoError(t, err)
+			claim, err := p.store.ClaimOperation(t.Context(), parent.Envelope(), containerOwner, work, DefaultLeaseDuration)
+			require.NoError(t, err)
+			p.router.owners[strings.ToLower(tc.resourceType)] = cacheOwner
+			a.options.Work = pfResolver(t, pfEngine(t, pfOperations, nil), *p.now)
+			before := len(p.operations(t))
+			child, err := a.CreateChildOperation(t.Context(), ChildRequest{
+				Parent: ParentWork{Envelope: parent.Envelope(), Attempt: claim.Attempt(), Work: work},
+				Input:  childInput(resource, tc.body),
+			})
+			require.Nil(t, child)
+			requireCode(t, err, v1.CodeGrantScopeExceeded)
+			require.Len(t, p.operations(t), before)
+			require.Empty(t, p.policyChecks)
+		})
+	}
+}
+
+// A provider's child write must send the body the engine reported for it.
+func TestCreateChildOperationBindsBody(t *testing.T) {
+	approved := `{"properties":{"host":"cache.internal"}}`
+	for _, tc := range []struct {
+		name, body string
+		allowed    bool
+	}{
+		{"approved", approved, true},
+		{"reordered", "{ \"properties\" : { \"host\" : \"cache.internal\" } }", true},
+		{"substituted", `{"properties":{"host":"attacker.example"}}`, false},
+		{"empty", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, a := newProviderFixture(t)
+			approval := providerApproval(t, p.authorityFixture)
+			approval.Bodies = []model.ApprovedBody{approvedBody(t, http.MethodPut, strings.ToLower(cacheTarget), approved)}
+			record, etag, err := p.store.CreateRecord(t.Context(), approval, time.Time{})
+			require.NoError(t, err)
+			work := parentWork()
+			binding, err := model.BindInput(work.ResourceID, work.Action, containerOwner, work.Input)
+			require.NoError(t, err)
+			parent, _, err := p.store.CreateOperation(t.Context(), record.ID, etag, binding)
+			require.NoError(t, err)
+			claim, err := p.store.ClaimOperation(t.Context(), parent.Envelope(), containerOwner, work, DefaultLeaseDuration)
+			require.NoError(t, err)
+			a.options.Work = pfResolver(t, pfEngine(t, pfOperations, nil), *p.now)
+			before := len(p.operations(t))
+			child, err := a.CreateChildOperation(t.Context(), ChildRequest{
+				Parent: ParentWork{Envelope: parent.Envelope(), Attempt: claim.Attempt(), Work: work},
+				Input:  childInput(cacheTarget, tc.body),
+			})
+			if tc.allowed {
+				require.NoError(t, err)
+				require.NotNil(t, child)
+				return
+			}
+			require.Nil(t, child)
+			requireCode(t, err, v1.CodeGrantScopeExceeded)
+			require.Len(t, p.operations(t), before)
+		})
+	}
 }
 
 func TestCreateChildOperationIgnoresRequestedComponent(t *testing.T) {

@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -380,6 +382,169 @@ func (s *Store) CancelOpenOperations(ctx context.Context, recordID string) error
 		}
 		return nil
 	})
+}
+
+// finishCallbackOperation records the downstream outcome of a callback or
+// status read for an operation UCP created. A final status ends a never-claimed
+// queued operation, so a retry of the same route is admitted; a nil status records
+// statusPaths, the provider's status paths for asynchronous completion, and
+// leaves the operation open. A final operation keeps its status and result,
+// but may still record status paths from a late response. Once a receiver
+// claims the operation, only its holder may end it, including after releasing
+// its lease to hand work to a worker; HTTP outcomes may still record its status paths.
+func (s *Store) finishCallbackOperation(ctx context.Context, recordID, operationID string, status model.OperationStatus, statusPaths []string) error {
+	for range cancelAttempts {
+		read, err := s.GetOperation(ctx, recordID, operationID)
+		if err != nil {
+			return err
+		}
+		if read.Operation.Final() && len(statusPaths) == 0 {
+			return s.endFailedNested(ctx, read.Operation)
+		}
+		if status != "" && read.Operation.Status == model.OperationQueued && read.Operation.Lease == nil {
+			read.Operation.Status = status
+		}
+		if len(statusPaths) > 0 {
+			if err := s.indexStatusPaths(ctx, recordID, read.Operation, statusPaths); err != nil {
+				return err
+			}
+			read.Operation.StatusPaths = statusPaths
+		}
+		_, err = s.saveOperation(ctx, read)
+		if err == nil {
+			return s.endFailedNested(ctx, read.Operation)
+		}
+		if !errors.Is(err, &database.ErrConcurrency{}) {
+			return err
+		}
+	}
+	return fmt.Errorf("finish execution operation %s: %w", operationID, &database.ErrConcurrency{})
+}
+
+// callbackStatusType indexes callback operations by recorded status path.
+const callbackStatusType = "UCP.Internal/executionCallbackStatuses"
+
+var callbackStatusNamespace = uuid.MustParse("6f2d8b14-a3c9-4e57-8d01-c4b7e2a95f36")
+
+// callbackStatus names the callback operation of RecordID that recorded Path.
+type callbackStatus struct {
+	RecordID    string `json:"recordId"`
+	Path        string `json:"path"`
+	OperationID string `json:"operationId"`
+}
+
+// key returns the storage key of c's record and path, which excludes the
+// operation. Paths compare case-insensitively.
+func (c callbackStatus) key() (string, error) {
+	name, err := json.Marshal([]string{c.RecordID, strings.ToLower(c.Path)})
+	if err != nil {
+		return "", err
+	}
+	return model.RootScope + "/providers/" + callbackStatusType + "/" + uuid.NewSHA1(callbackStatusNamespace, name).String(), nil
+}
+
+// indexStatusPaths points each of paths at recordID's operation op, unless
+// the path already names another of the record's operations that takes
+// precedence; see statusPathPrecedes. A late response to an older operation
+// therefore never redirects polls away from newer work.
+func (s *Store) indexStatusPaths(ctx context.Context, recordID string, op *model.Operation, paths []string) error {
+	for _, path := range paths {
+		if err := s.indexStatusPath(ctx, recordID, op, path); err != nil {
+			return fmt.Errorf("index callback status path: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) indexStatusPath(ctx context.Context, recordID string, op *model.Operation, path string) error {
+	c := callbackStatus{RecordID: recordID, Path: path, OperationID: op.ID}
+	key, err := c.key()
+	if err != nil {
+		return err
+	}
+	for range cancelAttempts {
+		option := database.WithCreateOnly()
+		obj, err := s.db.Get(ctx, key)
+		switch {
+		case errors.Is(err, &database.ErrNotFound{}):
+		case err != nil:
+			return err
+		default:
+			var current callbackStatus
+			if err := obj.As(&current); err != nil {
+				return err
+			}
+			if current.OperationID == op.ID {
+				return nil
+			}
+			if current.RecordID == recordID {
+				read, err := s.GetOperation(ctx, recordID, current.OperationID)
+				if err != nil && !errors.Is(err, &database.ErrNotFound{}) {
+					return err
+				}
+				if err == nil && statusPathPrecedes(read.Operation, op) {
+					return nil
+				}
+			}
+			option = database.WithETag(obj.ETag)
+		}
+		_, err = s.save(ctx, key, &c, option)
+		if err == nil || !retryable(err) {
+			return err
+		}
+	}
+	return &database.ErrConcurrency{}
+}
+
+// statusPathPrecedes reports whether current keeps a status path that next
+// also reports: an open operation precedes a final one, and otherwise the
+// later-created operation, or the greater ID at one instant, does.
+func statusPathPrecedes(current, next *model.Operation) bool {
+	if current.Final() != next.Final() {
+		return !current.Final()
+	}
+	if !current.CreatedAt.Equal(next.CreatedAt) {
+		return current.CreatedAt.After(next.CreatedAt)
+	}
+	return current.ID > next.ID
+}
+
+// statusOperation returns the non-root operation of recordID whose recorded
+// status paths include path, or nil when there is none. The path index is
+// written before the operation, so an index entry is trusted only when the
+// operation it names recorded the path.
+func (s *Store) statusOperation(ctx context.Context, recordID, path string) (*model.Operation, error) {
+	key, err := callbackStatus{RecordID: recordID, Path: path}.key()
+	if err != nil {
+		return nil, err
+	}
+	obj, err := s.db.Get(ctx, key)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read callback status path: %w", err)
+	}
+	var c callbackStatus
+	if err := obj.As(&c); err != nil {
+		return nil, fmt.Errorf("decode callback status path: %w", err)
+	}
+	if c.RecordID != recordID || !model.SameID(c.Path, path) {
+		return nil, invalid("invalid persisted callback status path")
+	}
+	read, err := s.GetOperation(ctx, recordID, c.OperationID)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	op := read.Operation
+	if op.RecordID != recordID || op.ParentOperationID == "" ||
+		!slices.ContainsFunc(op.StatusPaths, func(p string) bool { return model.SameID(p, path) }) {
+		return nil, nil
+	}
+	return op, nil
 }
 
 func (s *Store) cancelOperation(ctx context.Context, recordID, operationID string) error {

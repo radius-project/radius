@@ -494,8 +494,8 @@ func TestCleanupPaginationAndLateOrphan(t *testing.T) {
 	s = NewStore(pageDB, func() time.Time { return now })
 	require.NoError(t, s.Cleanup(t.Context()))
 	// Two bounded pages each for recovery records and operations, then for
-	// deletion operations, deployment approvals and records.
-	require.Equal(t, 10, pageDB.queries)
+	// deletion operations, deployment approvals, callback status paths and records.
+	require.Equal(t, 12, pageDB.queries)
 	_, err = s.GetOperation(t.Context(), r.ID, op.ID)
 	require.ErrorIs(t, err, &database.ErrNotFound{}) // An orphan is not authority.
 	_, err = db.Get(t.Context(), key)
@@ -573,7 +573,7 @@ func TestCleanupThroughPostgresQuery(t *testing.T) {
 	db.queries = 0
 	now = now.Add(Retention)
 	require.NoError(t, s.Cleanup(t.Context()))
-	require.Equal(t, 5, db.queries, "two recovery and three retention scans")
+	require.Equal(t, 6, db.queries, "two recovery and four retention scans")
 	_, _, err = s.GetRecord(t.Context(), env.RecordID)
 	require.ErrorIs(t, err, &database.ErrNotFound{})
 	key, err := model.OperationKey(env.OperationID)

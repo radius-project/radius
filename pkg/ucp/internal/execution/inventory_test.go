@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -909,6 +910,12 @@ func TestDeleteProtocolRejections(t *testing.T) {
 		},
 		"stale attempt": func(_ *testing.T, _ *Store, _ *time.Time, d *sourceWrite) {
 			d.attempt.Generation++
+		},
+		"proofless attempt": func(_ *testing.T, _ *Store, _ *time.Time, d *sourceWrite) {
+			d.attempt.Proof = ""
+		},
+		"wrong proof": func(_ *testing.T, _ *Store, _ *time.Time, d *sourceWrite) {
+			d.attempt.Proof = strings.Repeat("B", 42) + "A"
 		},
 		"expired lease": func(_ *testing.T, _ *Store, now *time.Time, _ *sourceWrite) {
 			*now = now.Add(DefaultLeaseDuration)

@@ -56,10 +56,11 @@ func deploymentCandidate(req *http.Request, escapedPath string) bool {
 	return false
 }
 
-// compensationTimeout bounds the revocation of an approval that could not be
-// bound. It runs after the request may have been cancelled, so it cannot use
-// the request's deadline.
-const compensationTimeout = 30 * time.Second
+// compensationTimeout bounds storage work that must finish after the request
+// may have been cancelled, such as revoking an approval that could not be
+// bound or recording a callback's outcome, so it cannot use the request's
+// deadline. Tests shorten it.
+var compensationTimeout = 30 * time.Second
 
 // bindDeployment approves a deployment PUT and binds it to the deployment
 // engine. Authority.Issue expands the exact body into a root record for the
@@ -153,7 +154,7 @@ func (r *Runtime) deploymentRoute(req *http.Request, escapedPath string) (deploy
 }
 
 func (r *Runtime) bindRoot(ctx context.Context, record *model.Record, etag string, route deploymentRoute, method, target string) (*model.Operation, error) {
-	if !contains(r.options.Catalog, record.Approval, route.check) {
+	if _, ok := plannedRoute(r.options.Catalog, record.Approval, route.check); !ok {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
 	}
 	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)

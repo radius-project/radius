@@ -214,7 +214,7 @@ func TestAuthorityWithProductionIdentityAdapters(t *testing.T) {
 		require.NoError(t, err)
 
 		submitter := componentContext(t.Context(), "bicep-de")
-		require.NoError(t, a.CheckCallback(submitter, record.ID, callback(submitter)))
+		require.NoError(t, a.CheckCallback(submitter, anchorFor(t, a, record.ID), callback(submitter)))
 
 		for name, tc := range map[string]struct {
 			ctx  context.Context
@@ -227,7 +227,7 @@ func TestAuthorityWithProductionIdentityAdapters(t *testing.T) {
 			"initiator, not caller":  {initiator, v1.CodeInvalidAuthenticationInfo},
 		} {
 			t.Run(name, func(t *testing.T) {
-				requireAuthorityCode(t, a.CheckCallback(tc.ctx, record.ID, callback(tc.ctx)), tc.code)
+				requireAuthorityCode(t, a.CheckCallback(tc.ctx, anchorFor(t, a, record.ID), callback(tc.ctx)), tc.code)
 			})
 		}
 	})
@@ -238,7 +238,7 @@ func TestAuthorityWithProductionIdentityAdapters(t *testing.T) {
 		record, err := a.Issue(initiator, callback(initiator))
 		require.NoError(t, err)
 		submitter := componentContext(t.Context(), "bicep-de")
-		err = a.CheckCallback(submitter, record.ID, callback(submitter))
+		err = a.CheckCallback(submitter, anchorFor(t, a, record.ID), callback(submitter))
 		requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
 		require.ErrorIs(t, err, ErrGroupsUnavailable)
 	})
@@ -252,7 +252,7 @@ func TestAuthorityWithProductionIdentityAdapters(t *testing.T) {
 		record, err := a.Issue(initiator, callback(initiator))
 		require.NoError(t, err)
 		submitter := componentContext(t.Context(), "bicep-de")
-		require.NoError(t, a.CheckCallback(submitter, record.ID, callback(submitter)))
+		require.NoError(t, a.CheckCallback(submitter, anchorFor(t, a, record.ID), callback(submitter)))
 	})
 
 	t.Run("unauthenticated initiator", func(t *testing.T) {

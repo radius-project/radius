@@ -58,7 +58,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 
 	logger.Info("starting proxy request")
 	for key, value := range req.Header {
-		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", value)
+		logger.V(ucplog.LevelDebug).Info("incoming request header", "key", key, "value", ucplog.HeaderLogValue(key, value))
 	}
 
 	// Make a copy of the incoming URL and trim the base path

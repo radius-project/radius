@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +25,21 @@ import (
 )
 
 const (
-	// RecordHeader names the execution record a submitter's proxied callback
-	// runs under. UCP removes it before forwarding in every non-off mode.
+	// RecordHeader optionally names the execution record of a submitter's
+	// proxied callback. When present it must equal the record of the
+	// callback's envelope. UCP removes it before forwarding in every mode.
 	RecordHeader = "X-Radius-Execution-Record"
+
+	// AttemptHeader carries the lease attempt under which a submitter makes a
+	// callback: the attempt it holds on the root operation its envelope
+	// names, with the proof UCP returned only to that claim's winner. Its
+	// single canonical value is
+	// "v=2;attemptId=<lowercase UUID>;generation=<decimal>;proof=<base64url>".
+	// The proofless v=1 form is rejected. UCP removes it, and the callback's
+	// envelope, before forwarding in every mode, so a child provider never
+	// receives its parent's proof. The proof is kept only in memory, and header
+	// logs redact it through ucplog.HeaderLogValue.
+	AttemptHeader = "X-Radius-Execution-Attempt"
 
 	// CodeExecutionEnforcementRequired is returned by every execution API
 	// outside component-authorization enforce mode.
@@ -129,7 +142,11 @@ type RuntimeOptions struct {
 }
 
 // Runtime serves the execution APIs in UCP.
-type Runtime struct{ options RuntimeOptions }
+type Runtime struct {
+	options RuntimeOptions
+	// pending holds callback outcomes not saved yet.
+	pending *pendingOutcomes
+}
 
 // NewRuntime returns a Runtime. It does not fail on missing adapters; each
 // API reports them when called.
@@ -140,7 +157,7 @@ func NewRuntime(options RuntimeOptions) *Runtime {
 	if options.LeaseDuration <= 0 {
 		options.LeaseDuration = DefaultLeaseDuration
 	}
-	return &Runtime{options: options}
+	return &Runtime{options: options, pending: &pendingOutcomes{interval: pendingRetryInterval}}
 }
 
 // Mode returns the component authorization mode. A nil Runtime is off.
@@ -160,13 +177,15 @@ func (r *Runtime) present(adapter string) bool {
 		return o.Catalog != nil
 	case AdapterWork:
 		return o.Work != nil
-	case AdapterWorkCallback, AdapterWorkNested:
-		// An expand-only resolver, such as PreflightResolver, cannot resolve
-		// callbacks or prove that a nested deployment is a subset of its
-		// parent's approved expansion, so the callback, children and nested
-		// issuance APIs stay fail-closed.
-		expandOnly, ok := o.Work.(interface{ ExpandOnly() bool })
-		return o.Work != nil && !(ok && expandOnly.ExpandOnly())
+	case AdapterWorkCallback:
+		return o.Work != nil
+	case AdapterWorkNested:
+		// A resolver that expands only complete deployments, such as
+		// PreflightResolver, cannot prove that a nested record for its
+		// parent's own work is a subset of the parent's approved expansion,
+		// so the nested issuance API stays fail-closed.
+		rootOnly, ok := o.Work.(interface{ RootExpansionOnly() bool })
+		return o.Work != nil && !(ok && rootOnly.RootExpansionOnly())
 	case AdapterSubmitter:
 		return model.ValidComponentName(o.Submitter)
 	case AdapterRouter:
@@ -240,18 +259,21 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 }
 
 // BindProxyRequest prepares a request UCP is about to proxy to a resource
-// provider. It always removes RecordHeader. In enforce mode a request that
-// names a record must pass Authority.CheckCallback; UCP then creates an
-// operation for the request's input under that record. A header-less PUT that
-// can reach the deployment engine on a radius plane is approved with
-// Authority.Issue instead, and UCP creates the root operation for the
-// deployment (see bindDeployment). Either is bound as WithRoutedOperation
-// binds it, with its path, so the envelope transport attaches the envelope,
-// including under a downstream path base. Any failure returns a
-// response and req must not be forwarded. In dryRun a deployment PUT is
-// previewed and forwarded unbound; any other request, and every request
-// outside enforce and dryRun, is returned unbound.
-// Verified submitter mutations without a record header are denied before
+// provider. It always removes RecordHeader, AttemptHeader and any inbound
+// envelope header. A request carrying any of them is a submitter's callback:
+// in enforce mode it must carry exactly one envelope naming a root operation
+// of its record, exactly one AttemptHeader and at most one RecordHeader equal
+// to the envelope's record, and pass Authority.CheckCallback; UCP then creates
+// an operation for the request's input under that root operation. A
+// header-less PUT that can reach the deployment engine on a radius plane is
+// approved with Authority.Issue instead, and UCP creates the root operation
+// for the deployment (see bindDeployment). Either is bound as
+// WithRoutedOperation binds it, with its path, so the envelope transport
+// attaches the new envelope, including under a downstream path base. Any
+// failure returns a response and req must not be forwarded. In dryRun a
+// deployment PUT is previewed and forwarded unbound; any other request, and
+// every request outside enforce and dryRun, is returned unbound.
+// Verified submitter mutations without any callback header are denied before
 // root or callback dispatch in enforce, and reported in dryRun.
 //
 // req must be the outgoing request, with UCP's path base already removed.
@@ -260,9 +282,10 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // escaping of req's path is denied, because the operation would bind a
 // spelling the caller did not send.
 func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
-	recordID := req.Header.Get(RecordHeader)
-	named := len(req.Header.Values(RecordHeader)) > 0
-	req.Header.Del(RecordHeader)
+	anchor, named, anchorErr := callbackAnchor(req.Header)
+	removeHeader(req.Header, RecordHeader)
+	removeHeader(req.Header, AttemptHeader)
+	model.RemoveEnvelopeHeader(req.Header)
 	if !named && req.Method != http.MethodGet && req.Method != http.MethodHead {
 		caller, verified := (model.ContextIdentity{}).VerifiedComponent(req.Context())
 		if verified && caller == r.options.Submitter {
@@ -283,10 +306,12 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		return req, nil
 	}
 	var op *model.Operation
+	var finish callbackFinalizer
+	var reader string
 	var err error
 	switch {
 	case named:
-		op, err = r.bindCallback(req, recordID, escapedPath)
+		op, finish, reader, err = r.bindCallback(req, anchor, anchorErr, escapedPath)
 	case deploymentCandidate(req, escapedPath):
 		op, err = r.bindDeployment(req, escapedPath)
 	default:
@@ -299,72 +324,240 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		}
 		return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 	}
+	if finish != nil {
+		req = req.WithContext(withFinalizer(req.Context(), finish))
+	}
+	if reader != "" {
+		req = req.WithContext(withReadDestination(req.Context(), reader))
+	}
+	if op == nil {
+		return req, nil
+	}
 	return withRoutedPath(req, op), nil
 }
 
-func (r *Runtime) bindCallback(req *http.Request, recordID, escapedPath string) (*model.Operation, error) {
+// callbackAnchor decodes a callback's anchor from header. named reports
+// whether header carries any callback header.
+func callbackAnchor(header http.Header) (anchor CallbackAnchor, named bool, err error) {
+	records := headerValues(header, RecordHeader)
+	attempts := headerValues(header, AttemptHeader)
+	envelopes := headerValues(header, model.EnvelopeHeader)
+	if len(records)+len(attempts)+len(envelopes) == 0 {
+		return CallbackAnchor{}, false, nil
+	}
+	envelope, err := model.EnvelopeFromHeader(header)
+	if err != nil {
+		return CallbackAnchor{}, true, err
+	}
+	if len(attempts) != 1 {
+		return CallbackAnchor{}, true, errors.New("callback must carry exactly one attempt header")
+	}
+	attempt, err := ParseAttemptHeader(attempts[0])
+	if err != nil {
+		return CallbackAnchor{}, true, err
+	}
+	if len(records) > 1 || (len(records) == 1 && records[0] != envelope.RecordID) {
+		return CallbackAnchor{}, true, errors.New("callback record header does not match its envelope")
+	}
+	return CallbackAnchor{Envelope: envelope, Attempt: attempt}, true, nil
+}
+
+// FormatAttemptHeader encodes attempt as an AttemptHeader value. The attempt
+// must carry a canonical proof.
+func FormatAttemptHeader(attempt model.Attempt) (string, error) {
+	if _, err := uuid.Parse(attempt.ID); err != nil || strings.ToLower(attempt.ID) != attempt.ID || len(attempt.ID) != 36 {
+		return "", errors.New("attempt ID must be a canonical lowercase UUID")
+	}
+	if attempt.Generation == 0 {
+		return "", errors.New("attempt generation must be positive")
+	}
+	if attempt.ProofDigest() == "" {
+		return "", errors.New("attempt proof must be a canonical base64url 256-bit value")
+	}
+	return fmt.Sprintf("v=2;attemptId=%s;generation=%d;proof=%s", attempt.ID, attempt.Generation, attempt.Proof), nil
+}
+
+// ParseAttemptHeader decodes an AttemptHeader value. Only the canonical
+// encoding is accepted.
+func ParseAttemptHeader(value string) (model.Attempt, error) {
+	var attempt model.Attempt
+	for _, field := range strings.Split(value, ";") {
+		key, val, ok := strings.Cut(field, "=")
+		switch {
+		case !ok:
+			return model.Attempt{}, errors.New("malformed attempt header")
+		case key == "attemptId":
+			attempt.ID = val
+		case key == "generation":
+			n, err := strconv.ParseUint(val, 10, 64)
+			if err != nil {
+				return model.Attempt{}, errors.New("malformed attempt generation")
+			}
+			attempt.Generation = n
+		case key == "proof":
+			attempt.Proof = val
+		}
+	}
+	canonical, err := FormatAttemptHeader(attempt)
+	if err != nil {
+		return model.Attempt{}, err
+	}
+	if canonical != value {
+		return model.Attempt{}, errors.New("attempt header is not in canonical form")
+	}
+	return attempt, nil
+}
+
+func headerValues(header http.Header, name string) []string {
+	var values []string
+	for key, vals := range header {
+		if model.SameID(key, name) {
+			values = append(values, vals...)
+		}
+	}
+	return values
+}
+
+func removeHeader(header http.Header, name string) {
+	for key := range header {
+		if model.SameID(key, name) {
+			delete(header, key)
+		}
+	}
+}
+
+// bindCallback binds a callback. A write gets a new callback operation and
+// a finalizer that records its outcome. A read gets no operation: bindCallback
+// returns the component the read must reach, the owner of its target or, for
+// a status read, the component the polled operation was assigned to.
+func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorErr error, escapedPath string) (*model.Operation, callbackFinalizer, string, error) {
 	ctx := req.Context()
 	if err := r.Missing(APICallback); err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	method, target := req.Method, req.URL.Path
-	if _, err := uuid.Parse(recordID); err != nil || strings.ToLower(recordID) != recordID {
-		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	if anchorErr != nil {
+		return nil, nil, "", deny(v1.CodeOperationNotAssigned, method, target, anchorErr)
 	}
 	if escapedPath != req.URL.EscapedPath() {
-		return nil, deny(v1.CodeOperationInputMismatch, method, target, errors.New("the callback path is not in canonical escaped form"))
+		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, errors.New("the callback path is not in canonical escaped form"))
 	}
 	// InputFromRequest restores req.Body with the bytes it hashed.
 	input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
 	if err != nil {
-		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
+		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
 	if err := r.activate(ctx); err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	authority, err := r.authority()
 	if err != nil {
-		return nil, fmt.Errorf("create execution authority: %w", err)
+		return nil, nil, "", fmt.Errorf("create execution authority: %w", err)
+	}
+	recordID := anchor.Envelope.RecordID
+	// The record's known outcomes are saved before its next callback is
+	// checked, so a status path the caller was given is pollable and a
+	// finished operation no longer holds its route.
+	if err := r.flushPending(ctx, recordID); err != nil {
+		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if method == http.MethodGet {
+		// A status read is admitted only for a status resource a provider
+		// returned for one of the record's callback operations.
+		op, err := r.options.Store.statusOperation(ctx, recordID, target)
+		if err != nil {
+			return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
+		}
+		if op != nil {
+			if err := authority.checkPoll(ctx, anchor, req, op); err != nil {
+				return nil, nil, "", err
+			}
+			// A poll is a non-write callback, so like any other its body
+			// may carry no resource ID.
+			if err := checkBodyReferences(method, target, input.Body, nil, true); err != nil {
+				return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, err)
+			}
+			return nil, r.finalizer(recordID, op.ID, pollOutcomeFor(target, op.StatusPaths)), op.Approval.AssignedComponent, nil
+		}
+		if statusLike(target) {
+			return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		}
+	}
+	if method == http.MethodPut {
+		checks, err := mapRoute(r.options.Catalog, Route{Method: method, Path: req.URL.EscapedPath()})
+		if err == nil && len(checks) == 1 && model.SameID(checks[0].Permission, model.NestedDeploymentAction) {
+			op, finish, err := r.bindNestedDeployment(req, anchor, authority, checks[0], input)
+			return op, finish, "", err
+		}
 	}
 	check := req.Clone(ctx)
 	check.Body = io.NopCloser(bytes.NewReader(input.Body))
-	if err := authority.CheckCallback(ctx, recordID, check); err != nil {
-		return nil, err
+	if err := authority.checkCallback(ctx, anchor, check); err != nil {
+		return nil, nil, "", err
 	}
 	record, etag, err := r.options.Store.GetRecord(ctx, recordID)
 	if err != nil {
-		return nil, deny(recordReadCode(err), method, target, err)
+		return nil, nil, "", deny(recordReadCode(err), method, target, err)
 	}
 	if record == nil || !record.Active(r.options.Now()) {
-		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, nil)
+		return nil, nil, "", deny(v1.CodeExecutionRecordNotActive, method, target, nil)
 	}
-	checks, err := mapRoute(r.options.Catalog, Route{Method: method, Path: req.URL.EscapedPath()})
+	checks, err := mapCallback(r.options.Catalog, Route{Method: method, Path: req.URL.EscapedPath()})
 	if err != nil || len(checks) != 1 {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+		return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
 	id, err := resources.ParseResource(checks[0].Target)
 	if err != nil {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+		return nil, nil, "", deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
 	component, err := r.options.Router.ComponentFor(ctx, id.Type())
-	if err != nil || !model.ValidComponentName(component) || component == record.Approval.Submitter {
-		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	if err != nil || !model.ValidComponentName(component) {
+		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if method == http.MethodGet || (method == http.MethodPost &&
+		model.SameID(checks[0].Permission, "Microsoft.Resources/deployments/listOutputsWithSecureValues/action")) {
+		// A read is checked but creates no operation, so it never holds a
+		// route's one open operation. It may read what the submitter owns.
+		return nil, nil, component, nil
+	}
+	if component == record.Approval.Submitter {
+		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, nil)
 	}
 	binding, err := model.BindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
 	if err != nil {
-		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
+		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	op, _, err := r.options.Store.CreateOperation(ctx, recordID, etag, binding)
+	digest, err := stepDigest(record.Approval.Bodies, method, target, input.Body)
 	if err != nil {
-		code := v1.CodeAuthorizationUnavailable
-		if errors.Is(err, model.ErrOutsideBounds) {
-			code = v1.CodeGrantScopeExceeded
-		} else if errors.Is(err, ErrNotActive) || errors.Is(err, &database.ErrConcurrency{}) {
-			code = v1.CodeExecutionRecordNotActive
-		}
-		return nil, deny(code, method, target, err)
+		return nil, nil, "", deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	return op, nil
+	op, err := r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, "", method, target)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return op, r.finalizer(recordID, op.ID, writeOutcomeFor(rewritePrefixes(req, target))), "", nil
+}
+
+// createCallbackOperation creates a callback operation for binding and its
+// step digest under recordID's anchor operation. At most one open operation is
+// allowed per planned route and record: a retry waits until the earlier
+// operation is final, which UCP records from the provider's response. A step
+// that succeeded, or that later work on the route followed, is not forwarded
+// again.
+func (r *Runtime) createCallbackOperation(ctx context.Context, recordID, etag string, binding model.OperationApproval, digest, anchorID, nestedRecordID, method, target string) (*model.Operation, error) {
+	op, err := r.options.Store.reserveCallbackOperation(ctx, recordID, etag, binding, digest, anchorID, nestedRecordID)
+	switch {
+	case err == nil:
+		return op, nil
+	case errors.Is(err, ErrCallbackInProgress), errors.Is(err, ErrCallbackReplayed):
+		return nil, err
+	case errors.Is(err, model.ErrOutsideBounds):
+		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+	case errors.Is(err, ErrNotActive), errors.Is(err, &database.ErrConcurrency{}):
+		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	default:
+		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
 }
 
 // activate starts or reuses the enforce epoch of the mode fence. It fails
@@ -391,6 +584,110 @@ func (r *Runtime) checkIsolation(ctx context.Context) error {
 	return nil
 }
 
+// bindNestedDeployment binds a planned nested deployment PUT the submitter
+// makes while it runs anchor's operation. The deployment engine runs the
+// nested deployment itself, so the PUT gets its own nested record, issued by
+// Authority.issueNestedDeployment from a preflight of its body, and a root
+// operation of that record assigned to the submitter; the request carries
+// that operation's envelope. The parent record gets a callback operation for
+// the planned deployment write, which the PUT's response and the
+// submitter's status reads finalize. A nested record whose PUT fails is
+// revoked.
+func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor, authority *Authority, check authorization.Check, input model.Input) (*model.Operation, callbackFinalizer, error) {
+	ctx := req.Context()
+	method, target := req.Method, req.URL.Path
+	recordID := anchor.Envelope.RecordID
+	record, _, err := r.options.Store.GetRecord(ctx, recordID)
+	if err != nil {
+		return nil, nil, deny(recordReadCode(err), method, target, err)
+	}
+	if record == nil || !record.Active(r.options.Now()) {
+		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, nil)
+	}
+	id, err := resources.ParseResource(check.Target)
+	if err != nil {
+		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+	}
+	component, err := r.options.Router.ComponentFor(ctx, id.Type())
+	if err != nil || component != record.Approval.Submitter {
+		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
+	if err != nil {
+		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
+	}
+	digest, err := stepDigest(record.Approval.Bodies, method, target, input.Body)
+	if err != nil {
+		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
+	}
+	// The caller must hold the anchor before it learns the route is busy.
+	if err := authority.recheckAnchor(ctx, anchor, req); err != nil {
+		return nil, nil, err
+	}
+	if _, err := r.options.Store.nextCallbackOperation(ctx, recordID, binding, digest); errors.Is(err, ErrCallbackInProgress) || errors.Is(err, ErrCallbackReplayed) {
+		return nil, nil, err
+	} else if err != nil {
+		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	issue := req.Clone(ctx)
+	issue.Body = io.NopCloser(bytes.NewReader(input.Body))
+	nested, err := authority.issueNestedDeployment(ctx, anchor, issue, check)
+	if err != nil {
+		return nil, nil, err
+	}
+	var parentOp *model.Operation
+	cleanup := func(cause error) (*model.Operation, callbackFinalizer, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), compensationTimeout)
+		defer cancel()
+		var errs []error
+		if _, err := r.options.Store.revoke(ctx, nested.ID); err != nil {
+			errs = append(errs, err)
+		}
+		if parentOp != nil {
+			if err := r.options.Store.cancelOperation(ctx, recordID, parentOp.ID); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if len(errs) > 0 {
+			ucplog.FromContextOrDiscard(ctx).Error(errors.Join(errs...), "Failed to release an unbound nested deployment", "recordId", nested.ID)
+		}
+		return nil, nil, cause
+	}
+	// Like a root record, the nested record must plan its own deployment.
+	if _, ok := plannedRoute(r.options.Catalog, nested.Approval, check); !ok {
+		return cleanup(deny(v1.CodeGrantScopeExceeded, method, target, nil))
+	}
+	_, etag, err := r.options.Store.GetRecord(ctx, recordID)
+	if err != nil {
+		return cleanup(deny(recordReadCode(err), method, target, err))
+	}
+	if parentOp, err = r.createCallbackOperation(ctx, recordID, etag, binding, digest, anchor.Envelope.OperationID, nested.ID, method, target); err != nil {
+		return cleanup(err)
+	}
+	_, nestedETag, err := r.options.Store.GetRecord(ctx, nested.ID)
+	if err != nil {
+		return cleanup(deny(recordReadCode(err), method, target, err))
+	}
+	op, _, err := r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+	if err != nil {
+		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
+	}
+	if err := authority.recheckAnchor(ctx, anchor, req); err != nil {
+		return cleanup(err)
+	}
+	// The parent operation ends the nested record when it fails.
+	return op, r.finalizer(recordID, parentOp.ID, writeOutcomeFor(rewritePrefixes(req, target))), nil
+}
+
+// ErrCallbackInProgress means the record already has an open operation for a
+// callback's resource and action. The caller retries once it is final.
+var ErrCallbackInProgress = errors.New("an operation for this callback is already in progress")
+
+// ErrCallbackReplayed means the callback's approved body already succeeded on
+// its route, or later work on the route followed it. UCP does not forward it
+// again, so a redelivery cannot overwrite newer work.
+var ErrCallbackReplayed = errors.New("this callback's work already completed or was superseded on its route")
+
 // leaseCodes maps worker lease errors to public denial codes.
 var leaseCodes = []struct {
 	err  error
@@ -408,6 +705,8 @@ var leaseCodes = []struct {
 	{ErrLeaseExpired, v1.CodeConflict},
 	{ErrOperationChanged, v1.CodeConflict},
 	{model.ErrOutsideBounds, v1.CodeGrantScopeExceeded},
+	{ErrCallbackInProgress, v1.CodeConflict},
+	{ErrCallbackReplayed, v1.CodeConflict},
 }
 
 // ErrorResponse converts an execution API error to an ARM error response.

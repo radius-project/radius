@@ -23,6 +23,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -74,7 +75,10 @@ type Approval struct {
 	Actions     []string       `json:"actions"`
 	Targets     []string       `json:"targets"`
 	Bounds      []ActionTarget `json:"bounds,omitempty"`
-	// Routes contains executable Bounds, excluding prerequisite-only checks.
+	// Routes are the Bounds the approved plan's own resource requests map
+	// to. A callback or child request must map to one of them; other Bounds
+	// are semantic checks, such as using the environment, that authorize no
+	// request. A record without routes plans no callbacks or children.
 	Routes         []ActionTarget `json:"routes,omitempty"`
 	TemplateDigest string         `json:"templateDigest"`
 	// ExpansionDigest pins the deployment engine's complete preflight
@@ -84,15 +88,26 @@ type Approval struct {
 	// bodies contain. They authorize nothing; callbacks must resolve the same
 	// list so semantic reference checks bind to approved values.
 	PropertyReferences []PropertyReference `json:"propertyReferences,omitempty"`
-	Recipe             *RecipeReference    `json:"recipe,omitempty"`
-	ParentRecordID     string              `json:"parentRecordId,omitempty"`
-	QueueWaitLimit     *time.Duration      `json:"queueWaitLimit,omitempty"`
+	// Bodies pin the canonical request body the deployment engine reported,
+	// when UCP approved the work, for each planned write and for each action
+	// that carries a body. A callback with a body must match one of them for
+	// its method and target.
+	Bodies         []ApprovedBody   `json:"bodies,omitempty"`
+	Recipe         *RecipeReference `json:"recipe,omitempty"`
+	ParentRecordID string           `json:"parentRecordId,omitempty"`
+	QueueWaitLimit *time.Duration   `json:"queueWaitLimit,omitempty"`
 	// Provenance is set only on controller records, only by UCP at issuance,
 	// and copied unchanged to nested records.
 	Provenance *Provenance `json:"provenance,omitempty"`
 	// DeleteOnly marks a record UCP derived from a source's owned-output
 	// inventory. It approves only deletes of inventoried resources.
 	DeleteOnly bool `json:"deleteOnly,omitempty"`
+	// NestedDeployment is set only on a nested record UCP issues for a
+	// planned nested deployment PUT. It is that deployment's resource ID,
+	// a planned deployment write of the parent. The record keeps its own
+	// template, expansion digest and property references, each pinned or a
+	// subset of the parent's; its bounds and routes are still parent pairs.
+	NestedDeployment string `json:"nestedDeployment,omitempty"`
 }
 
 // ContainsPair reports exact action/target membership under canonical ID casing.
@@ -107,6 +122,36 @@ func ContainsPair(pairs []ActionTarget, action, target string) bool {
 
 // MaxPropertyReferences bounds the property references one approval records.
 const MaxPropertyReferences = 1024
+
+// MaxApprovedBodies bounds the request bodies one approval pins.
+const MaxApprovedBodies = 4096
+
+// ApprovedBody is the digest of the canonical body of a planned request:
+// Method and Target name its route, as the approved expansion spells it.
+type ApprovedBody struct {
+	Method string `json:"method"`
+	Target string `json:"target"`
+	// Digest is "sha256:<hex>" over the canonical body with each value at
+	// SecurePaths replaced by {"$secure":true}, the masking inputDigest uses.
+	Digest string `json:"digest"`
+	// SecurePaths are the sorted JSON Pointers (RFC 6901) of the secure
+	// values in the body. UCP keeps no secure value and no body content.
+	SecurePaths []string `json:"securePaths,omitempty"`
+}
+
+// MaxSecurePaths bounds the secure values one approved body masks.
+const MaxSecurePaths = 256
+
+// Equal reports whether b and other pin the same body for the same route.
+func (b ApprovedBody) Equal(other ApprovedBody) bool {
+	return b.Method == other.Method && b.Target == other.Target && b.Digest == other.Digest &&
+		slices.Equal(b.SecurePaths, other.SecurePaths)
+}
+
+// ContainsBody reports whether bodies has a body equal to body.
+func ContainsBody(bodies []ApprovedBody, body ApprovedBody) bool {
+	return slices.ContainsFunc(bodies, body.Equal)
+}
 
 // PropertyReference is a resource ID at Path in the body of the write to
 // Source. It is evidence for semantic checks, not an approved action.
@@ -286,6 +331,18 @@ type Operation struct {
 	// delete, saved before removing inventory. It permits completion replay,
 	// never another executable attempt, even if the resource ID is recreated.
 	FinishedDelete *PendingDelete `json:"finishedDelete,omitempty"`
+	// StatusPaths are the status paths a provider returned for a callback
+	// operation's asynchronous completion. UCP records them from the
+	// provider's response; a submitter's status read must name one of them.
+	StatusPaths []string `json:"statusPaths,omitempty"`
+	// NestedRecordID is the nested record a parent's callback operation on a
+	// nested deployment issued. UCP ends it when the operation fails or is
+	// cancelled.
+	NestedRecordID string `json:"nestedRecordId,omitempty"`
+	// BodyDigest identifies a callback operation's step on its route: the
+	// approved body digest UCP matched the request to, or the canonical
+	// digest of an unpinned body. UCP derives it; an empty body has none.
+	BodyDigest string `json:"bodyDigest,omitempty"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode

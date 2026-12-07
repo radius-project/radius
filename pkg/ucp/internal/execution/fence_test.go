@@ -47,9 +47,13 @@ func isolationReady(context.Context) error { return nil }
 func TestCallbackIsolationReadiness(t *testing.T) {
 	_, r := enforcedRuntime(t)
 	r.options.Store = NewStore(untouchedDB{t: t}, time.Now)
+	anchor := CallbackAnchor{
+		Envelope: model.Envelope{RecordID: uuid.NewString(), OperationID: uuid.NewString()},
+		Attempt:  model.Attempt{ID: uuid.NewString(), Generation: 1, Proof: strings.Repeat("A", 43)},
+	}
 	for _, check := range []func(context.Context) error{nil, func(context.Context) error { return errors.New("isolation unavailable") }} {
 		r.options.IsolationReadiness = check
-		req := callbackRequest(t, componentContext(t.Context(), "bicep-de"), uuid.NewString(), `{}`)
+		req := callbackRequest(t, componentContext(t.Context(), "bicep-de"), anchor, `{}`)
 		out, response := bindProxy(r, req)
 		require.Nil(t, out)
 		require.NotNil(t, response)
@@ -408,6 +412,7 @@ func TestModeFenceTransitionFailure(t *testing.T) {
 func TestExecutionAPIsRequireEnforceEpoch(t *testing.T) {
 	f, r := enforcedRuntime(t)
 	record := issueRecord(t, r, requestHeaderContext(t, t.Context(), "alice"))
+	anchor := rootAnchor(t, r.options.Store, record.ID)
 	token := serveNonEnforce(t, r.options.Store)
 
 	worker := componentContext(t.Context(), "dynamic-rp")
@@ -419,7 +424,7 @@ func TestExecutionAPIsRequireEnforceEpoch(t *testing.T) {
 			requireHTTPCode(t, w, http.StatusServiceUnavailable, CodeExecutionModeFenced)
 			require.NotContains(t, w.Body.String(), token, "the latch token is logged, not returned to callers")
 		}
-		_, response := bindProxy(r, callbackRequest(t, submitter, record.ID, `{"properties":{}}`))
+		_, response := bindProxy(r, callbackRequest(t, submitter, anchor, `{"properties":{}}`))
 		require.NotNil(t, response, "a callback is not forwarded while the latch is set")
 		rec := httptest.NewRecorder()
 		require.NoError(t, response.Apply(submitter, rec, httptest.NewRequest(http.MethodPut, "/", nil)))
@@ -428,7 +433,8 @@ func TestExecutionAPIsRequireEnforceEpoch(t *testing.T) {
 	}
 
 	r.options.Store.WithNonEnforceConfirmation(token)
-	out, response := bindProxy(r, callbackRequest(t, submitter, record.ID, `{"properties":{}}`))
+	confirmed := issueRecord(t, r, requestHeaderContext(t, t.Context(), "alice"))
+	out, response := bindProxy(r, callbackRequest(t, submitter, rootAnchor(t, r.options.Store, confirmed.ID), `{"properties":{}}`))
 	require.Nil(t, response)
 	require.NotNil(t, out)
 	w := serve(t, r, worker, http.MethodPost, "/leases/claim", "{}")

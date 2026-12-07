@@ -258,11 +258,11 @@ func TestEndRecordCascadesToDescendants(t *testing.T) {
 func TestCascadeCancelsTiedRecordAndOperationBoundaries(t *testing.T) {
 	for _, recoverOnly := range []bool{false, true} {
 		// 102 records and 101 operations each need two 100-row pages. Cleanup
-		// also pages through both kinds, and one page of deployment approvals,
-		// for retention before recovery.
+		// also pages through both kinds, and one page each of deployment
+		// approvals and callback status paths, for retention before recovery.
 		name, cascadeQueries := "end record", 4
 		if recoverOnly {
-			name, cascadeQueries = "cleanup recovery", 9
+			name, cascadeQueries = "cleanup recovery", 10
 		}
 		t.Run(name, func(t *testing.T) {
 			s, _ := fixture(t)
