@@ -65,6 +65,7 @@ setup() {
     mkdir -p "${RELEASE_ASSETS}"
     write_lock production-image-digests.json dynamic-rp pre-upgrade ucpd
     write_lock bicep-image-digests.json bicep
+    write_lock argocd-plugin-image-digests.json argocd-plugin
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
@@ -87,6 +88,8 @@ setup() {
      "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
+    {"name": "argocd-plugin", "radiusBuild": true, "category": "non-go",
+     "requiredPlatforms": ["linux/amd64"]},
     {"name": "dashboard", "radiusBuild": false,
      "requiredPlatforms": ["linux/amd64"]}
   ]
@@ -1139,6 +1142,32 @@ test_push_rejects_tampered_layouts() {
     run_push > /dev/null || fail_test "the untouched layout must still push"
 }
 
+test_subjects_summary_explains_the_argocd_plugin_rollout() {
+    setup
+    local digest
+    local image
+    digest="sha256:$(printf 'b%.0s' {1..64})"
+    image="ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1@${digest}"
+    set_tag argocd-plugin "${digest}"
+    set_tag bicep "${digest}"
+    write_subject argocd-plugin "${digest#sha256:}  ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1"
+    write_subject bicep "${digest#sha256:}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
+    run_subjects argocd-plugin,bicep > /dev/null
+    grep -qxF "${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the patched plugin image by tag and digest"
+    grep -qF "Don't use --set repoServer.extraContainers[0].image=..." "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must warn that --set replaces the sidecar list item"
+    grep -qF "kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the manifest install command"
+    grep -qF "stay pinned to the original release image" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must say the release install files stay pinned"
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set bicep.tag=0.62.0-patched.1" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the plugin must not get a chart --set"
+    if grep -q "No chart key is known" "${PUBLISHED_SUMMARY}"; then
+        fail_test "the plugin must not fall back to the generic unmapped message"
+    fi
+}
+
 test_push_replaces_a_prefilled_subject_file() {
     setup
     run_patch > /dev/null
@@ -1516,10 +1545,10 @@ test_images_defaults_to_every_radius_built_image() {
     local output
     output="$(bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "no image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
     output="$(bash "${SCRIPT}" images --version 0.62.0 --images " " --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "a blank image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
 }
 
 test_patch_skips_an_image_with_nothing_to_fix() {

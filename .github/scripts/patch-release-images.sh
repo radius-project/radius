@@ -729,6 +729,26 @@ chart_key() {
     esac
 }
 
+# Prints how to roll a patched Argo CD plugin image into Argo CD, which the
+# Radius chart doesn't install.
+argocd_summary() {
+    local image="$1"
+
+    echo
+    echo "#### Argo CD plugin"
+    echo
+    echo "The Radius chart doesn't install the Argo CD plugin sidecar. Update the radius-bicep container in Argo CD's repo server to the patched image:"
+    echo
+    echo '```text'
+    echo "${image}"
+    echo '```'
+    echo
+    echo "- Helm installs: set the radius-bicep entry's image under repoServer.extraContainers in your own Argo CD values file, then run helm upgrade with that file. Don't use --set repoServer.extraContainers[0].image=..., because Helm replaces the whole list item and drops the rest of the sidecar's settings."
+    echo "- Manifest or Kustomize installs: run kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}, or set the image in your Kustomize patch."
+    echo
+    echo "The Argo CD install files attached to the release stay pinned to the original release image."
+}
+
 # Prints the round tag to publish a digest under, followed by "existing" or
 # "new". A round of this version that already holds the digest is reused, so
 # rerunning a publish job after a partial failure doesn't add another round.
@@ -931,6 +951,7 @@ summarize_published() {
     local rounds
     local readiness_note=""
     local unsigned_file
+    local argocd_image=""
     local -a unmapped=()
 
     : > "${SUMMARY_OUTPUT}"
@@ -958,7 +979,10 @@ summarize_published() {
                 ucpd) ucpd_published=true ;;
             esac
             key="$(chart_key "${name}")"
-            if [[ -n "${key}" ]]; then
+            if [[ "${name}" == "argocd-plugin" ]]; then
+                argocd_image="$(jq -er '.imageRegistry' "${TARGETS_FILE}")/${name}:${tag}@${digest}" ||
+                    fail "targets file has no imageRegistry"
+            elif [[ -n "${key}" ]]; then
                 command+=" --set ${key}.tag=${tag}"
             else
                 unmapped+=("${name}")
@@ -1014,6 +1038,9 @@ summarize_published() {
         if [[ -n "${readiness_note}" ]]; then
             echo
             echo "${readiness_note}"
+        fi
+        if [[ -n "${argocd_image}" ]]; then
+            argocd_summary "${argocd_image}"
         fi
         if [[ ${#unmapped[@]} -gt 0 ]]; then
             echo
