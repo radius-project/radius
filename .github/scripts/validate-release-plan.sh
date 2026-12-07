@@ -176,9 +176,18 @@ verify_planned_siblings() {
             "${head}" 2> /dev/null \
                                   || fail "planned ${name} commit ${source_commit} is not reachable from ${source_ref} at ${head}"
         if [[ "${name}" == "bicep-types-aws" ]]; then
-            bash "${SCRIPT_DIR}/verify-bicep-types-aws-radius-pin.sh" \
-                "${scratch}" "${source_commit}" \
-                "$(plan_value '.source.productCommit')" < /dev/null
+            if jq -e 'any(.[]; has("radiusPin"))' "${planned}" >/dev/null; then
+                node "${SCRIPT_DIR}/aws-pin-plan.mjs" verify "${scratch}" \
+                    "$(plan_value '.source.productCommit')" \
+                    "$(jq -ce '.[] | select(.name == "bicep-types-aws")' "${planned}")" \
+                    < /dev/null
+                bash "${SCRIPT_DIR}/verify-aws-pin-readers.sh" \
+                    "$(plan_value '.source.productCommit')"
+            else
+                bash "${SCRIPT_DIR}/verify-bicep-types-aws-radius-pin.sh" \
+                    "${scratch}" "${source_commit}" \
+                    "$(plan_value '.source.productCommit')" < /dev/null
+            fi
         fi
     done < <(jq -r '.[] | [.name, .sourceRef, .sourceCommit] | @tsv' \
         "${planned}")
@@ -191,6 +200,15 @@ regenerate_release() {
     local backports_file="$4"
     local siblings_file="$5"
     local output_dir="${TEMP_DIR}/generated-output"
+    local product_ref product_commit
+    local -a source_options=()
+
+    product_ref="$(plan_value '.source.productRef')"
+    product_commit="$(plan_value '.source.productCommit')"
+    if [[ "${product_ref}" == "refs/heads/main" ||
+        "${product_ref}" == "HEAD" ]]; then
+        source_options=(--product-commit "${product_commit}")
+    fi
 
     GENERATED_WORKTREE="${TEMP_DIR}/generated-worktree"
     git worktree add --quiet --detach "${GENERATED_WORKTREE}" "${BASE_SHA}"
@@ -201,8 +219,22 @@ regenerate_release() {
         --release-date "${release_date}" \
         --backports-file "${backports_file}" \
         --sibling-repositories-file "${siblings_file}" \
+        "${source_options[@]}" \
         --output-dir "${output_dir}" > /dev/null
     popd > /dev/null
+
+    # Legacy plans retain their exact-main contract until re-preparation.
+    if [[ "${product_ref}" == "HEAD" ]]; then
+        local plan_path
+        plan_path="$(plan_value '.releasePlanPath')"
+        local generated_plan
+        for generated_plan in "${output_dir}/release-plan.yaml" \
+            "${GENERATED_WORKTREE}/${plan_path}"; do
+            yq -i '.source.productRef = "HEAD" |
+                .source.releaseCommitResolution =
+                    "release PR squash commit on main"' "${generated_plan}"
+        done
+    fi
 }
 
 validate_generated_contents() {
@@ -212,7 +244,7 @@ validate_generated_contents() {
     local release_date="$4"
     local plan_path="$5"
     local expected_backports planned_siblings expected_notes actual_notes
-    local recipe_commit="" plan_format='.'
+    local recipe_commit="" docs_commit="" samples_commit="" content_commits plan_format='.'
 
     expected_backports="${BACKPORTS_FILE}"
     canonical_json "${TEMP_DIR}/release-plan.yaml" '.includedBackports' \
@@ -231,10 +263,18 @@ validate_generated_contents() {
     if [[ "${release_type}" == final ]]; then
         recipe_commit="$(bash "${SCRIPT_DIR}/resolve-recipe-source.sh" \
             "${TEMP_DIR}/release-plan.yaml")"
+        # The build checks these pins against the last RC's receipts.
+        content_commits="$(yq -o=json -I=0 'to_entries' "${TEMP_DIR}/release-plan.yaml" | jq -ers '
+            select(length == 1) | .[0] | select(length == (unique_by(.key) | length)) |
+            from_entries | [.docsSourceCommit, .samplesSourceCommit] |
+            select(all(.[]; type == "string" and test("^[0-9a-f]{40}\\z"))) | join(" ")
+        ')" || fail "a final plan must pin unambiguous docsSourceCommit and samplesSourceCommit values"
+        read -r docs_commit samples_commit <<<"${content_commits}"
         # Keep duplicate top-level keys visible in the committed copy too.
         plan_format='to_entries | sort_by(.key)'
     fi
-    RECIPE_SOURCE_COMMIT="${recipe_commit}" regenerate_release \
+    RECIPE_SOURCE_COMMIT="${recipe_commit}" DOCS_SOURCE_COMMIT="${docs_commit}" \
+        SAMPLES_SOURCE_COMMIT="${samples_commit}" regenerate_release \
         "${release_type}" "${channel}" "${release_date}" \
         "${expected_backports}" "${planned_siblings}"
 
@@ -303,6 +343,20 @@ validate_source() {
     if [[ "$(plan_value '.source.releaseCommitResolution')" == "null" ]]; then
         fail "releaseCommitResolution is required"
     fi
+    [[ "${product_commit}" =~ ^[0-9a-f]{40}$ ]] ||
+        fail "product commit must be a full commit SHA"
+
+    if [[ "${product_ref}" == "refs/heads/main" ]]; then
+        [[ "$(plan_value '.releaseType')" == "rc" &&
+            "$(plan_value '.version')" == "v${channel}.0-rc.1" ]] ||
+            fail "frozen main sources are only valid for a first RC"
+        git merge-base --is-ancestor "${product_commit}" "${BASE_SHA}" ||
+            fail "frozen product commit is not reachable from the trusted base"
+        git diff --quiet "${product_commit}" "${BASE_SHA}" -- \
+            versions.yaml CHANGELOG.md ||
+            fail "release metadata on main changed since the frozen product commit"
+        return
+    fi
 
     if [[ "${product_ref}" == "HEAD" ]]; then
         if [[ "${product_commit}" != "${BASE_SHA}" ]]; then
@@ -313,7 +367,7 @@ validate_source() {
 
     expected_ref="refs/remotes/origin/release/${channel}"
     if [[ "${product_ref}" != "${expected_ref}" ]]; then
-        fail "productRef must be HEAD or ${expected_ref}"
+        fail "productRef must be refs/heads/main, HEAD, or ${expected_ref}"
     fi
     if ! actual_commit="$(git rev-parse "${expected_ref}^{commit}")"; then
         fail "release/${channel} is not available"

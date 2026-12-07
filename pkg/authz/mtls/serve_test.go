@@ -167,12 +167,19 @@ func startRecordingServer(t *testing.T, ca testCA, mode authz.Mode, setup server
 
 // startServerWithHandler is startServer with a custom handler; nil uses http.DefaultServeMux.
 func startServerWithHandler(t *testing.T, ca testCA, mode authz.Mode, handler http.Handler) testServer {
+	return startServerWithProvider(t, ca, mode, handler, authz.TLSProviderRadius)
+}
+
+func startServerWithProvider(t *testing.T, ca testCA, mode authz.Mode, handler http.Handler, provider authz.TLSProvider) testServer {
 	t.Helper()
-	return startServerWithSetup(t, ca, mode, handler, serverSetup{})
+	return startServerWithSetup(t, ca, mode, handler, serverSetup{provider: provider})
 }
 
 // serverSetup overrides the defaults of a test server.
 type serverSetup struct {
+	readHeaderTimeout time.Duration
+	connState         func(net.Conn, http.ConnState)
+	provider          authz.TLSProvider
 	// leaf is the serving certificate. Nil issues one from the CA that is valid for an hour.
 	leaf *testCert
 	// certNow is the serving certificate's clock.
@@ -183,12 +190,18 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 	t.Helper()
 
 	dir := t.TempDir()
-	leaf := setup.leaf
-	if leaf == nil {
-		issued := ca.issue(t, certOptions{uris: spiffeURIs("applications-rp")})
-		leaf = &issued
+	provider := setup.provider
+	if provider == "" {
+		provider = authz.TLSProviderRadius
 	}
-	writeFiles(t, dir, *leaf, ca.pem)
+	if provider == authz.TLSProviderRadius {
+		leaf := setup.leaf
+		if leaf == nil {
+			issued := ca.issue(t, certOptions{uris: spiffeURIs("applications-rp")})
+			leaf = &issued
+		}
+		writeFiles(t, dir, *leaf, ca.pem)
+	}
 
 	core, logs := observer.New(zapcore.InfoLevel)
 	ctx, cancel := context.WithCancel(logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core))))
@@ -197,14 +210,19 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 	require.NoError(t, err)
 
 	srv := &http.Server{
-		Handler:     handler,
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		Handler:           handler,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: setup.readHeaderTimeout,
+		ConnState:         setup.connState,
 	}
-	options := authz.Options{Mode: mode, CertificateDirectory: dir, Namespace: testNamespace}
+	options := authz.Options{Mode: mode, TLSProvider: provider, Namespace: testNamespace}
+	if provider == authz.TLSProviderRadius {
+		options.CertificateDirectory = dir
+	}
 	clock := &testClock{now: time.Now()}
 	keys := &staticKeys{}
-	config := serveConfig{pollInterval: testPollInterval, keys: keys, tokenNow: clock.Now, certNow: setup.certNow}
-	receiver := Receiver{Name: "applications-rp", AllowedCallers: []string{"ucp"}}
+	config := serveConfig{pollInterval: testPollInterval, tokenNow: clock.Now, certNow: setup.certNow}
+	receiver := Receiver{Name: "applications-rp", AllowedCallers: []string{"ucp"}, KeySource: keys}
 
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx, srv, ln, options, receiver, config) }()
@@ -215,6 +233,105 @@ func startServerWithSetup(t *testing.T, ca testCA, mode authz.Mode, handler http
 	})
 
 	return testServer{url: ln.Addr().String(), dir: dir, logs: logs, clock: clock, keys: keys}
+}
+
+func TestServeReadHeaderTimeout(t *testing.T) {
+	t.Parallel()
+	ca := newCA(t)
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			opened := make(chan time.Time, 1)
+			closed := make(chan time.Time, 1)
+			srv := startRecordingServer(t, ca, mode, serverSetup{
+				readHeaderTimeout: time.Second,
+				connState: func(_ net.Conn, state http.ConnState) {
+					switch state {
+					case http.StateNew:
+						opened <- time.Now()
+					case http.StateClosed:
+						closed <- time.Now()
+					}
+				},
+			})
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", srv.url, trustClient(t, ca.pem, "applications-rp"))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			require.True(t, conn.ConnectionState().HandshakeComplete)
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+			_, err = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\nX-Partial: ")
+			require.NoError(t, err)
+			var b [1]byte
+			_, err = conn.Read(b[:])
+			require.Error(t, err)
+			require.False(t, os.IsTimeout(err), "the server must close before the client deadline")
+			select {
+			case end := <-closed:
+				elapsed := end.Sub(<-opened)
+				require.GreaterOrEqual(t, elapsed, time.Second)
+				require.Less(t, elapsed, 4*time.Second)
+			case <-time.After(5 * time.Second):
+				t.Fatal("server did not report the closed connection")
+			}
+			select {
+			case <-srv.seen:
+				t.Fatal("partial headers reached the handler")
+			default:
+			}
+		})
+	}
+}
+
+func TestServe_ExternalTokenAuthorization(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			seen := make(chan seenRequest, 16)
+			srv := startServerWithProvider(t, testCA{}, mode, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				id, ok := authz.IdentityFromContext(r.Context())
+				seen <- seenRequest{authorization: r.Header.Get("Authorization"), identity: id, hasIdentity: ok}
+			}), authz.TLSProviderExternal)
+			address := "http://" + srv.url
+			c := &http.Client{Timeout: 5 * time.Second}
+			require.Equal(t, http.StatusOK, send(t, c, address, "Bearer "+mintToken(t, "ucp", "applications-rp")))
+			valid := <-seen
+			require.True(t, valid.hasIdentity)
+			require.Equal(t, "ucp.radius-system.svc", valid.identity.String())
+			require.Empty(t, valid.authorization)
+
+			for _, tc := range requestCases(t) {
+				t.Run(tc.name, func(t *testing.T) {
+					want := tc.status
+					if mode == authz.ModeDryRun {
+						want = http.StatusOK
+					}
+					require.Equal(t, want, send(t, c, address, tc.authorization))
+					if mode == authz.ModeDryRun {
+						got := <-seen
+						require.False(t, got.hasIdentity)
+						require.Empty(t, got.authorization)
+					}
+					requireLogged(t, srv.logs, mode, tc.code, tc.want)
+				})
+			}
+			srv.keys.unavailable.Store(true)
+			srv.clock.Advance(token.DefaultMaxKeyAge)
+			for _, authorization := range []string{"", "Bearer malformed", "Bearer " + mintToken(t, "ucp", "applications-rp")} {
+				status := send(t, c, address, authorization)
+				requireLogged(t, srv.logs, mode, v1.CodeAuthorizationUnavailable, "signing keys")
+				if mode == authz.ModeEnforce {
+					require.Equal(t, http.StatusServiceUnavailable, status)
+					require.Empty(t, seen)
+					continue
+				}
+				require.Equal(t, http.StatusOK, status)
+				got := <-seen
+				require.False(t, got.hasIdentity)
+				require.Empty(t, got.authorization)
+			}
+		})
+	}
 }
 
 // client returns an HTTP client that verifies the applications-rp certificate from ca and
@@ -421,7 +538,7 @@ func TestServe_ReloadsServerCertificate(t *testing.T) {
 
 // TestServe_ServingCertificateExpiryOnOpenConnection checks that the receiver stops vouching
 // for requests once its own serving certificate expires, even on a connection that was
-// established while it was valid, and that a renewed certificate keeps the connection usable.
+// established while it was valid. A renewed certificate applies only to new handshakes.
 func TestServe_ServingCertificateExpiryOnOpenConnection(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []authz.Mode{authz.ModeEnforce, authz.ModeDryRun} {
@@ -479,13 +596,13 @@ func TestServe_ServingCertificateExpiryOnOpenConnection(t *testing.T) {
 				require.True(t, reused, "expiry must be checked on the existing connection")
 
 				if kind == "renewed server" {
+					require.Equal(t, http.StatusServiceUnavailable, status)
+					require.Empty(t, srv.seen)
+					transport.CloseIdleConnections()
+					status, reused, _ = send()
+					require.False(t, reused)
 					require.Equal(t, http.StatusOK, status)
 					require.True(t, (<-srv.seen).hasIdentity)
-					for _, entry := range srv.logs.All() {
-						m := entry.ContextMap()
-						require.Nil(t, m[authz.LogFieldDenied], "unexpected denial: %v", entry)
-						require.Nil(t, m[authz.LogFieldWouldDeny], "unexpected denial: %v", entry)
-					}
 					return
 				}
 				requireLogged(t, srv.logs, mode, authz.CodeCertificateExpired, "own certificate")
@@ -495,10 +612,8 @@ func TestServe_ServingCertificateExpiryOnOpenConnection(t *testing.T) {
 					require.Empty(t, srv.seen, "the handler must not be called")
 					return
 				}
-				require.Equal(t, http.StatusOK, status)
-				seen := <-srv.seen
-				require.False(t, seen.hasIdentity, "an expired receiver must not attach an identity")
-				require.Empty(t, seen.authorization, "the token must not reach the handler")
+				require.Equal(t, http.StatusServiceUnavailable, status)
+				require.Empty(t, srv.seen, "dryRun does not bypass a retired TLS handshake")
 			})
 		}
 	}
@@ -586,6 +701,7 @@ func TestServe_ConfigErrors(t *testing.T) {
 		receiver Receiver
 		want     string
 	}{
+		{name: "unknown TLS provider", options: authz.Options{Mode: authz.ModeEnforce, TLSProvider: "typo"}, receiver: receiver, want: "invalid TLS provider"},
 		{name: "missing directory", options: authz.Options{Mode: authz.ModeEnforce, Namespace: testNamespace}, receiver: receiver, want: "requires certificateDirectory"},
 		{name: "missing namespace", options: authz.Options{Mode: authz.ModeDryRun, CertificateDirectory: certDir}, receiver: receiver, want: "requires certificateDirectory and namespace"},
 		{name: "missing receiver", options: authz.Options{Mode: authz.ModeDryRun, CertificateDirectory: certDir, Namespace: testNamespace}, want: "receiver name is required"},
@@ -615,7 +731,9 @@ func TestServe_ConfigErrors(t *testing.T) {
 	t.Run("CA bundle from CA directory", func(t *testing.T) {
 		t.Parallel()
 		options := authz.Options{Mode: authz.ModeDryRun, CertificateDirectory: serverDir, CADirectory: certDir, Namespace: testNamespace}
-		verifier, source, err := newServerAuth(options, receiver, serveConfig{keys: &staticKeys{}})
+		receiver := receiver
+		receiver.KeySource = &staticKeys{}
+		verifier, source, err := newServerAuth(options, receiver, serveConfig{})
 		require.NoError(t, err)
 		require.NotNil(t, verifier)
 		m, err := source.load()
@@ -669,6 +787,20 @@ func TestServe_StaleSigningKeysByMode(t *testing.T) {
 					require.Empty(t, seen.authorization)
 				})
 			}
+			// The same verifier must not turn a dryRun would-deny into receipt evidence.
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+srv.url+InternalIdentityPath, nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", credentials["valid token"])
+			resp, err := c.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+			var denial v1.ErrorResponse
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&denial))
+			require.NotNil(t, denial.Error)
+			require.Equal(t, v1.CodeAuthorizationUnavailable, denial.Error.Code)
+			require.Empty(t, srv.seen)
 		})
 	}
 }

@@ -59,99 +59,110 @@ const (
 	azureReadinessProbeKey = "radius-readiness-probe"
 )
 
+const (
+	// Both must be set to use the long-lived state storage account, or neither for a per-run one.
+	azureStateResourceGroupEnv = "TEST_TERRAFORM_STATE_RESOURCE_GROUP"
+	azureStateAccountEnv       = "TEST_TERRAFORM_STATE_STORAGE_ACCOUNT"
+	// azureStateContainerPrefix starts every test container name. The scheduled Azure purge
+	// deletes old containers with this prefix from the shared account, so keep the two in sync.
+	azureStateContainerPrefix = "tfstate-"
+)
+
+var (
+	azureStorageAccountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+	azureResourceGroupName  = regexp.MustCompile(`^[-\w.()]{0,89}[-\w()]$`)
+	// The scheduled Azure purge deletes whole resource groups with these prefixes, so the
+	// long-lived state group must not use one. Keep in sync with purge-azure-test-resources.yaml.
+	azurePurgedResourceGroup = regexp.MustCompile(`(?i)^(radtest-|samplestest-|tfrg)`)
+)
+
+// azureSharedStateStorage is a long-lived storage account for Terraform state. CI's principal was
+// granted Storage Blob Data Contributor on it once, outside the test run.
+type azureSharedStateStorage struct {
+	resourceGroup string
+	account       string
+}
+
+// azureSharedStateStorageFromEnv returns the configured shared account, or nil when neither
+// variable is set. Errors name the variable but never echo its value.
+func azureSharedStateStorageFromEnv(getenv func(string) string) (*azureSharedStateStorage, error) {
+	group, account := getenv(azureStateResourceGroupEnv), getenv(azureStateAccountEnv)
+	switch {
+	case group == "" && account == "":
+		return nil, nil
+	case group == "":
+		return nil, fmt.Errorf("%s is required when %s is set", azureStateResourceGroupEnv, azureStateAccountEnv)
+	case account == "":
+		return nil, fmt.Errorf("%s is required when %s is set", azureStateAccountEnv, azureStateResourceGroupEnv)
+	case !azureResourceGroupName.MatchString(group):
+		return nil, fmt.Errorf("%s must be an Azure resource group name", azureStateResourceGroupEnv)
+	case azurePurgedResourceGroup.MatchString(group):
+		return nil, fmt.Errorf("%s must not start with radtest-, samplestest- or tfrg, which the scheduled purge deletes", azureStateResourceGroupEnv)
+	case !azureStorageAccountName.MatchString(account):
+		return nil, fmt.Errorf("%s must be 3 to 24 lowercase letters and digits", azureStateAccountEnv)
+	}
+	return &azureSharedStateStorage{resourceGroup: group, account: account}, nil
+}
+
+func azureStateContainerName() string {
+	return azureStateContainerPrefix + strings.ReplaceAll(uuid.New().String(), "-", "")[:20]
+}
+
 func newAzureBackendFixture(ctx context.Context, t *testing.T, name string) cloudBackendFixture {
 	t.Helper()
 	provisionCtx, cancelProvision := context.WithTimeout(ctx, azureProvisioningTimeout)
 	defer cancelProvision()
 	subscription := requiredCloudEnv(t, "AZURE_SUBSCRIPTION_ID")
+	// Recipe-managed resources always deploy to the per-run group, even when state lives in the
+	// shared account's group.
 	group := requiredCloudEnv(t, "INTEGRATION_TEST_RESOURCE_GROUP_NAME")
 	location := requiredCloudEnv(t, "AZURE_LOCATION")
+	shared, err := azureSharedStateStorageFromEnv(os.Getenv)
+	require.NoError(t, err)
 	credential := azureTestCredential(provisionCtx, t)
-	accounts, err := armstorage.NewAccountsClient(subscription, credential, nil)
-	require.NoError(t, err)
 	containers, err := armstorage.NewBlobContainersClient(subscription, credential, nil)
-	require.NoError(t, err)
-	roles, err := armauthorization.NewRoleAssignmentsClient(subscription, credential, nil)
 	require.NoError(t, err)
 	groups, err := armresources.NewResourceGroupsClient(subscription, credential, nil)
 	require.NoError(t, err)
-	account := "tf" + strings.ReplaceAll(uuid.New().String(), "-", "")[:20]
-	var poller *runtime.Poller[armstorage.AccountsClientCreateResponse]
-	// Registered before the account is requested. Azure can accept the allocation and still return
-	// an error, so registering after require.NoError below would leak the account on that path.
-	// The account name is unique to this test, so deleting by name is safe even if it never existed.
-	t.Cleanup(func() {
-		base := context.WithoutCancel(t.Context())
-		// Finish any outstanding allocation before deleting its unique account. Polling and
-		// deletion get separate budgets, otherwise a slow allocation consumes the whole deadline
-		// and the delete below is issued with an already-expired context.
-		if poller != nil && !poller.Done() {
-			pollCtx, cancelPoll := context.WithTimeout(base, cloudBackendTimeout)
-			_, err := poller.PollUntilDone(pollCtx, nil)
-			cancelPoll()
-			if err != nil {
-				t.Errorf("finish test storage account allocation: %v", err)
-			}
-		}
-		cleanupCtx, cancel := context.WithTimeout(base, cloudBackendTimeout)
-		defer cancel()
-		_, err := accounts.Delete(cleanupCtx, group, account, nil)
-		if err != nil && !isNotFoundResponse(err) {
-			t.Errorf("delete test storage account: %v", err)
-		}
-	})
-	poller, err = accounts.BeginCreate(provisionCtx, group, account, armstorage.AccountCreateParameters{
-		Kind: new(armstorage.KindStorageV2), Location: new(location),
-		SKU: &armstorage.SKU{Name: new(armstorage.SKUNameStandardLRS)},
-		Properties: &armstorage.AccountPropertiesCreateParameters{
-			AllowBlobPublicAccess: new(false), AllowSharedKeyAccess: new(false),
-			EnableHTTPSTrafficOnly: new(true), MinimumTLSVersion: new(armstorage.MinimumTLSVersionTLS12),
-		},
-		Tags: map[string]*string{"radiustest": new("terraform-cloud-backend")},
-	}, nil)
-	require.NoError(t, err)
-	accountResponse, err := poller.PollUntilDone(provisionCtx, nil)
-	require.NoError(t, err)
-	require.NotNil(t, accountResponse.ID)
-	t.Logf("Test-owned Terraform state storage account: %s", *accountResponse.ID)
-	const container = "tfstate"
-	_, err = containers.Create(provisionCtx, group, account, container, armstorage.BlobContainer{
-		ContainerProperties: &armstorage.ContainerProperties{PublicAccess: new(armstorage.PublicAccessNone)},
-	}, nil)
-	require.NoError(t, err)
 
-	// CI's runner and Radius WI use the same Entra application. Existing CI RBAC
-	// administrator permission permits this container-scoped, temporary grant.
-	token, err := credential.GetToken(provisionCtx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
-	require.NoError(t, err)
-	principal, err := azureTokenPrincipal(token.Token)
-	require.NoError(t, err)
-	scope := *accountResponse.ID + "/blobServices/default/containers/" + container
-	assignment := uuid.New().String()
-	_, err = roles.Create(provisionCtx, scope, assignment, armauthorization.RoleAssignmentCreateParameters{
-		Properties: &armauthorization.RoleAssignmentProperties{
-			PrincipalID: new(principal), PrincipalType: new(armauthorization.PrincipalTypeServicePrincipal),
-			RoleDefinitionID: new("/subscriptions/" + subscription + "/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe"),
-		},
-	}, nil)
-	require.NoError(t, err, "grant Storage Blob Data Contributor on the test container")
+	var stateGroup, account, accountID string
+	if shared != nil {
+		// The account's role assignment was made once, long before this run, so there is nothing to
+		// wait for. A 403 here means that assignment is missing, not that it is still propagating.
+		stateGroup, account = shared.resourceGroup, shared.account
+		t.Logf("Terraform state storage account: shared, %s", account)
+	} else {
+		stateGroup = group
+		account, accountID = createAzureStateAccount(provisionCtx, t, subscription, group, location, credential)
+	}
+	container := azureStateContainerName()
+	// Registered before the container is requested, for the same reason as the account. Deleting the
+	// container also deletes every blob in it, including state a failed run left behind.
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cloudBackendTimeout)
 		defer cancel()
-		_, err := roles.Delete(cleanupCtx, scope, assignment, nil)
+		_, err := containers.Delete(cleanupCtx, stateGroup, account, container, nil)
 		if err != nil && !isNotFoundResponse(err) {
-			t.Errorf("delete test container role assignment: %v", err)
+			t.Errorf("delete test state container: %v", err)
 		}
 	})
+	_, err = containers.Create(provisionCtx, stateGroup, account, container, armstorage.BlobContainer{
+		ContainerProperties: &armstorage.ContainerProperties{PublicAccess: new(armstorage.PublicAccessNone)},
+	}, nil)
+	require.NoError(t, err)
+	t.Logf("Terraform state container: %s", container)
 	blobClient, err := azblob.NewClient("https://"+account+".blob.core.windows.net/", credential, nil)
 	require.NoError(t, err)
-	cancelProvision()
-	propagationCtx, cancelPropagation := context.WithTimeout(ctx, azurePropagationTimeout)
-	defer cancelPropagation()
-	err = waitForAzureBlobAccess(propagationCtx, func(ctx context.Context) error {
-		return probeAzureBlobAccess(ctx, blobClient, container)
-	})
-	require.NoError(t, err)
+	if shared == nil {
+		grantAzureContainerAccess(provisionCtx, t, subscription, accountID+"/blobServices/default/containers/"+container, credential)
+		cancelProvision()
+		propagationCtx, cancelPropagation := context.WithTimeout(ctx, azurePropagationTimeout)
+		defer cancelPropagation()
+		err = waitForAzureBlobAccess(propagationCtx, func(ctx context.Context) error {
+			return probeAzureBlobAccess(ctx, blobClient, container)
+		})
+		require.NoError(t, err)
+	}
 
 	return cloudBackendFixture{
 		settings: map[string]any{
@@ -210,6 +221,85 @@ func newAzureBackendFixture(ctx context.Context, t *testing.T, name string) clou
 			return err
 		},
 	}
+}
+
+// createAzureStateAccount creates a test-owned storage account in the per-run group and returns its
+// name and resource ID. Used only when no shared account is configured.
+func createAzureStateAccount(ctx context.Context, t *testing.T, subscription, group, location string, credential azcore.TokenCredential) (string, string) {
+	t.Helper()
+	accounts, err := armstorage.NewAccountsClient(subscription, credential, nil)
+	require.NoError(t, err)
+	account := "tf" + strings.ReplaceAll(uuid.New().String(), "-", "")[:20]
+	var poller *runtime.Poller[armstorage.AccountsClientCreateResponse]
+	// Registered before the account is requested. Azure can accept the allocation and still return
+	// an error, so registering after require.NoError below would leak the account on that path.
+	// The account name is unique to this test, so deleting by name is safe even if it never existed.
+	t.Cleanup(func() {
+		base := context.WithoutCancel(t.Context())
+		// Finish any outstanding allocation before deleting its unique account. Polling and
+		// deletion get separate budgets, otherwise a slow allocation consumes the whole deadline
+		// and the delete below is issued with an already-expired context.
+		if poller != nil && !poller.Done() {
+			pollCtx, cancelPoll := context.WithTimeout(base, cloudBackendTimeout)
+			_, err := poller.PollUntilDone(pollCtx, nil)
+			cancelPoll()
+			if err != nil {
+				t.Errorf("finish test storage account allocation: %v", err)
+			}
+		}
+		cleanupCtx, cancel := context.WithTimeout(base, cloudBackendTimeout)
+		defer cancel()
+		_, err := accounts.Delete(cleanupCtx, group, account, nil)
+		if err != nil && !isNotFoundResponse(err) {
+			t.Errorf("delete test storage account: %v", err)
+		}
+	})
+	poller, err = accounts.BeginCreate(ctx, group, account, armstorage.AccountCreateParameters{
+		Kind: new(armstorage.KindStorageV2), Location: new(location),
+		SKU: &armstorage.SKU{Name: new(armstorage.SKUNameStandardLRS)},
+		Properties: &armstorage.AccountPropertiesCreateParameters{
+			AllowBlobPublicAccess: new(false), AllowSharedKeyAccess: new(false),
+			EnableHTTPSTrafficOnly: new(true), MinimumTLSVersion: new(armstorage.MinimumTLSVersionTLS12),
+		},
+		Tags: map[string]*string{"radiustest": new("terraform-cloud-backend")},
+	}, nil)
+	require.NoError(t, err)
+	accountResponse, err := poller.PollUntilDone(ctx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, accountResponse.ID)
+	t.Logf("Test-owned Terraform state storage account: %s", *accountResponse.ID)
+	return account, *accountResponse.ID
+}
+
+// grantAzureContainerAccess grants Storage Blob Data Contributor on a per-run container and removes
+// it during cleanup. A new assignment propagates inconsistently (#13545), which is why CI uses a
+// shared account instead. This remains for runs without one.
+func grantAzureContainerAccess(ctx context.Context, t *testing.T, subscription, scope string, credential azcore.TokenCredential) {
+	t.Helper()
+	roles, err := armauthorization.NewRoleAssignmentsClient(subscription, credential, nil)
+	require.NoError(t, err)
+	// CI's runner and Radius WI use the same Entra application. Existing CI RBAC
+	// administrator permission permits this container-scoped, temporary grant.
+	token, err := credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
+	require.NoError(t, err)
+	principal, err := azureTokenPrincipal(token.Token)
+	require.NoError(t, err)
+	assignment := uuid.New().String()
+	_, err = roles.Create(ctx, scope, assignment, armauthorization.RoleAssignmentCreateParameters{
+		Properties: &armauthorization.RoleAssignmentProperties{
+			PrincipalID: new(principal), PrincipalType: new(armauthorization.PrincipalTypeServicePrincipal),
+			RoleDefinitionID: new("/subscriptions/" + subscription + "/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe"),
+		},
+	}, nil)
+	require.NoError(t, err, "grant Storage Blob Data Contributor on the test container")
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), cloudBackendTimeout)
+		defer cancel()
+		_, err := roles.Delete(cleanupCtx, scope, assignment, nil)
+		if err != nil && !isNotFoundResponse(err) {
+			t.Errorf("delete test container role assignment: %v", err)
+		}
+	})
 }
 
 func probeAzureBlobAccess(ctx context.Context, client *azblob.Client, container string) error {

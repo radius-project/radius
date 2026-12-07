@@ -143,6 +143,10 @@ jobs:
       - name: Test native cloud helper TLS capture
         run: make test-cloud-test-helpers-native
 
+      - name: Test external PostgreSQL initializer
+        # Requires Docker; runs the Azure-mode setup against a local server.
+        run: make test-init-external-db
+
       - name: Test publishing credential isolation
         run: make test-publishing-isolation
 
