@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
+	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
@@ -162,11 +163,17 @@ func Test_Native_CloudControlCreateNotValidatedNatively(t *testing.T) {
 	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
 	h.cc.Errors = nil
 	require.Empty(t, h.record(membersPath).Properties.Handler, "Cloud Control started the create")
+	token := h.record(membersPath).Properties.ClientToken
+	require.NotEmpty(t, token)
 
 	h.provisioningTypes[membersType] = cftypes.ProvisioningTypeNonProvisionable
+	h.cc.Calls()
 	resp = h.put(membersPath, properties)
 	require.NotContains(t, resp.raw, "can't be empty", "the native handler doesn't serve the PUT")
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+	retried := slices.DeleteFunc(h.cc.Calls(), func(c awsfake.Call) bool { return c.Operation != "CreateResource" })
+	require.Len(t, retried, 1, "Cloud Control gets the create again")
+	require.Equal(t, token, retried[0].ClientToken, "with the record's client token")
 	h.finish()
 	require.Empty(t, h.record(membersPath).Properties.Handler, "Cloud Control finished the create")
 }

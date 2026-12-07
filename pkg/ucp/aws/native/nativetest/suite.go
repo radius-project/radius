@@ -1685,57 +1685,71 @@ func (s Suite) emptyRecovery(t *testing.T, path []string) {
 		return outcome{status: resp.status, record: h.record() != nil, created: h.cc.Count(s.TypeName)}
 	}
 
-	properties := normalizeValue(s.Properties).(map[string]any)
-	omit := func(pending map[string]any) { removeAt(pending, path) }
-	empty := func(pending map[string]any) { setEvery(pending, path, "") }
-	star := slices.Index(path, "*")
-	if star >= 0 {
-		// An item of a list: the lost create sent one valid item, and the record saved it with one that sets "", as
-		// against only the valid item.
-		list, item := path[:star], path[star+1:]
-		items, _ := valuesAt(properties, list)[0].([]any)
-		require.NotEmpty(t, items, "Properties sets %s", strings.Join(list, "/"))
-		valid := items[0]
-		var blank any = ""
-		if len(item) > 0 {
-			blank = normalizeValue(valid)
-			setEvery(blank, item, "")
+	// check deletes a lost create of properties whose record saved them with omit applied, then with empty applied,
+	// and requires the second DELETE to end as the first. It reports false, without checking, when the first DELETE
+	// doesn't delete cleanly and required is false, or when AWS would never have taken a create with empty applied.
+	check := func(properties map[string]any, omit func(map[string]any), empty func(map[string]any), required bool) bool {
+		// Only a create AWS took before UCP rejected "" leaves such a record: one AWS rejects, such as for a required
+		// value the SDK leaves out, never had a resource, and UCP removed its record. The handler's own "" rejection
+		// doesn't count: a create sent from the record skips it, and that is what's checked. A create with the valid
+		// values must succeed for the check to tell.
+		create := func(edit func(map[string]any)) error {
+			sent := normalizeValue(properties).(map[string]any)
+			edit(sent)
+			_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Region: region, Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
+			return err
 		}
-		setAt(properties, list, []any{valid})
-		omit = func(map[string]any) {}
-		empty = func(pending map[string]any) { setAt(pending, list, []any{normalizeValue(valid), blank}) }
+		if err := create(empty); create(omit) == nil && err != nil && !strings.Contains(err.Error(), "can't be empty") {
+			return true
+		}
+		want := deleteLost(properties, omit)
+		if want == (outcome{}) {
+			// The type doesn't delete a lost create.
+			return true
+		}
+		deleted := slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) && !want.record && want.created == 0
+		if !deleted {
+			require.False(t, required, "a DELETE of a lost create without the \"\" removes it: %+v", want)
+			return false
+		}
+		got := deleteLost(properties, empty)
+		require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, got.status, "a DELETE reads a lost create's saved \"\" as a value left out")
+		require.False(t, got.record, "the DELETE removes the record")
+		require.Zero(t, got.created, "AWS has no resource left")
+		return true
 	}
 
-	// Only a create AWS took before UCP rejected "" leaves such a record: one AWS rejects, such as for a required
-	// value the SDK leaves out, never had a resource, and UCP removed its record.
-	// The handler's own "" rejection doesn't count: a create sent from the record skips it, and that is what's checked.
-	// A create with the valid values must succeed for the check to tell.
-	create := func(edit func(map[string]any)) error {
-		sent := normalizeValue(properties).(map[string]any)
-		edit(sent)
-		_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Region: region, Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
-		return err
+	properties := normalizeValue(s.Properties).(map[string]any)
+	inPlace := func() bool {
+		return check(properties, func(p map[string]any) { removeAt(p, path) }, func(p map[string]any) { setEvery(p, path, "") }, false)
 	}
-	if err := create(empty); create(omit) == nil && err != nil && !strings.Contains(err.Error(), "can't be empty") {
+	star := slices.Index(path, "*")
+	if star < 0 {
+		inPlace()
 		return
 	}
-
-	want := deleteLost(properties, omit)
-	if want == (outcome{}) {
-		// The type doesn't delete a lost create.
+	list, item := path[:star], path[star+1:]
+	if len(item) > 0 && inPlace() {
+		// A field of a list item, changed in place, so no item is copied with the identity of another.
 		return
 	}
-	deleted := slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) && !want.record && want.created == 0
-	if star >= 0 {
-		require.True(t, deleted, "a DELETE of a lost create that saved one valid item removes it: %+v", want)
-	} else if !deleted {
-		// The delete needs the value.
-		return
+	// An item a handler leaves out when it is "", or whose field it can't do without: the lost create sent one valid
+	// item, and the record saved it with one that sets only "" there, as against only the valid item. The DELETE
+	// without the "" must succeed.
+	items, _ := valuesAt(properties, list)[0].([]any)
+	require.NotEmpty(t, items, "Properties sets %s", strings.Join(list, "/"))
+	valid := items[0]
+	var blank any = ""
+	for k := len(item) - 1; k >= 0; k-- {
+		if item[k] == "*" {
+			blank = []any{blank}
+		} else {
+			blank = map[string]any{item[k]: blank}
+		}
 	}
-	got := deleteLost(properties, empty)
-	require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, got.status, "a DELETE reads a lost create's saved \"\" as a value left out")
-	require.False(t, got.record, "the DELETE removes the record")
-	require.Zero(t, got.created, "AWS has no resource left")
+	trimmed := normalizeValue(properties).(map[string]any)
+	setAt(trimmed, list, []any{valid})
+	check(trimmed, func(map[string]any) {}, func(p map[string]any) { setAt(p, list, []any{normalizeValue(valid), normalizeValue(blank)}) }, true)
 }
 
 // setEvery sets the value at the path segments of v, where "*" matches every array item. Objects and lists on the
