@@ -1143,3 +1143,28 @@ func Test_Native_CreateOnlyInsideChange(t *testing.T) {
 		require.Equal(t, []string{"Read"}, methods(h.fake.Calls()))
 	})
 }
+
+// Test_Native_DeleteUnknownThenAgain checks a DELETE whose call AWS applied before its response was lost. UCP can't
+// tell whether AWS has the delete, so it answers 500 and keeps the record, and a DELETE sent again finds the resource
+// AWS is deleting, waits until it is gone, and removes the record.
+func Test_Native_DeleteUnknownThenAgain(t *testing.T) {
+	h := newNativeHarness(t)
+	h.deploy(nativePath, nativeProperties(1))
+
+	h.fake.LostResponses["Delete"] = nativefake.ServerError("InternalFailure", "the response was lost")
+	resp := h.delete(nativePath, testOwner)
+	require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+	h.finish()
+	rec := h.record(nativePath)
+	require.NotNil(t, rec, "UCP keeps the record of a delete AWS may not have")
+	require.Equal(t, "app-native", rec.Properties.AWSIdentifier)
+
+	resp = h.delete(nativePath, testOwner)
+	require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, resp.status, resp.raw)
+	for _, result := range h.finish() {
+		require.Nil(t, result.Error)
+	}
+	require.Nil(t, h.record(nativePath), "the delete finished, so UCP removes the record")
+	_, ok := h.fake.Store.Read(nativeType, "app-native")
+	require.False(t, ok, "AWS has no resource left")
+}
