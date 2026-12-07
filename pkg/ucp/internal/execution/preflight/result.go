@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	model "github.com/radius-project/radius/pkg/authz/execution"
 )
 
 // Operation kinds a deployment engine preflight reports.
@@ -110,14 +112,31 @@ type Body struct {
 }
 
 // RuntimeSlot is the value at Path, a JSON Pointer in a body, that the engine
-// fills while it runs from the value at Output, a JSON Pointer in the
-// resource representation it consumed for the operation whose operationId is
-// Source.
+// fills while it runs. A whole-value slot takes the value at Output, a JSON
+// Pointer in the JSON response the engine consumed for the operation whose
+// operationId is Source: a write's resource representation, or the response
+// of a list action. A combined slot instead has Parts and takes the string
+// the engine renders from them. Exactly one of Source and Output, or Parts,
+// is set.
 type RuntimeSlot struct {
 	Path   string
 	Source string
 	Output string
+	Parts  []SlotPart
+	Render string
 }
+
+// SlotPart is one part of a combined runtime slot: literal Text, or the value
+// at Output in the response of the operation whose operationId is Source,
+// rendered as the deployment engine renders it into a string.
+type SlotPart struct {
+	Text   string
+	Source string
+	Output string
+}
+
+// Ref reports whether p reads an operation's output rather than literal text.
+func (p SlotPart) Ref() bool { return p.Source != "" }
 
 // Reference is a PreflightReference. Path and Unknown are set only on
 // property references.
@@ -407,22 +426,17 @@ func (d *decoder) body(raw json.RawMessage) (*Body, error) {
 	if err != nil {
 		return nil, err
 	}
+	refs := 0
 	for _, item := range slots {
 		if err := d.count1(); err != nil {
 			return nil, err
 		}
-		sf, err := d.object(item, "path", "source", "output")
+		slot, err := d.runtimeSlot(item)
 		if err != nil {
 			return nil, err
 		}
-		var slot RuntimeSlot
-		for key, target := range map[string]*string{"path": &slot.Path, "source": &slot.Source, "output": &slot.Output} {
-			if *target, err = d.str(sf[key]); err != nil {
-				return nil, err
-			}
-		}
-		if !ValidSecurePath(slot.Path) || slot.Source == "" || !ValidSecurePath(slot.Output) {
-			return nil, errors.New("preflight runtime slot must have JSON Pointer path and output and a source")
+		if refs += slot.refs(); refs > model.MaxBodySlots {
+			return nil, fmt.Errorf("preflight body reads more than %d runtime outputs", model.MaxBodySlots)
 		}
 		out.RuntimeSlots = append(out.RuntimeSlots, slot)
 	}
@@ -433,6 +447,118 @@ func (d *decoder) body(raw json.RawMessage) (*Body, error) {
 		return nil, errors.New("preflight runtime slots must name exactly the body's runtime values, once each")
 	}
 	return out, nil
+}
+
+// runtimeSlot decodes a whole-value slot, exactly {path, source, output}, or
+// a combined slot, exactly {path, parts, render}.
+func (d *decoder) runtimeSlot(raw json.RawMessage) (RuntimeSlot, error) {
+	sf, err := d.fields(raw, []string{"path"}, []string{"source", "output", "parts", "render"})
+	if err != nil {
+		return RuntimeSlot{}, err
+	}
+	var slot RuntimeSlot
+	if slot.Path, err = d.str(sf["path"]); err != nil {
+		return RuntimeSlot{}, err
+	}
+	if !ValidSecurePath(slot.Path) {
+		return RuntimeSlot{}, errors.New("preflight runtime slot path must be a JSON Pointer")
+	}
+	_, source := sf["source"]
+	_, output := sf["output"]
+	_, parts := sf["parts"]
+	_, render := sf["render"]
+	switch {
+	case source && output && !parts && !render:
+		if slot.Source, slot.Output, err = d.slotRef(sf); err != nil {
+			return RuntimeSlot{}, err
+		}
+		return slot, nil
+	case parts && render && !source && !output:
+		if slot.Render, err = d.str(sf["render"]); err != nil {
+			return RuntimeSlot{}, err
+		}
+		if !model.ValidRender(slot.Render) {
+			return RuntimeSlot{}, fmt.Errorf("preflight runtime slot render must be %q or %q", model.RenderFormat, model.RenderConcat)
+		}
+		slot.Parts, err = d.slotParts(sf["parts"], slot.Render)
+		return slot, err
+	default:
+		return RuntimeSlot{}, errors.New("preflight runtime slot must have exactly source and output, or parts and render")
+	}
+}
+
+func (d *decoder) slotRef(f map[string]json.RawMessage) (string, string, error) {
+	source, err := d.str(f["source"])
+	if err != nil {
+		return "", "", err
+	}
+	output, err := d.str(f["output"])
+	if err != nil {
+		return "", "", err
+	}
+	if source == "" || !ValidSecurePath(output) {
+		return "", "", errors.New("preflight runtime slot reference must have a source and a JSON Pointer output")
+	}
+	return source, output, nil
+}
+
+// slotParts decodes a combined slot's parts: at most model.MaxSlotParts, at
+// least one reference, and no two adjacent texts, so each combined string
+// has one form. A text may be empty only in render mode model.RenderConcat,
+// where any text makes the slot a string.
+func (d *decoder) slotParts(raw json.RawMessage, render string) ([]SlotPart, error) {
+	items, err := d.array(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) > model.MaxSlotParts {
+		return nil, fmt.Errorf("preflight runtime slot has more than %d parts", model.MaxSlotParts)
+	}
+	parts := make([]SlotPart, 0, len(items))
+	for _, item := range items {
+		if err := d.count1(); err != nil {
+			return nil, err
+		}
+		f, err := d.fields(item, nil, []string{"text", "source", "output"})
+		if err != nil {
+			return nil, err
+		}
+		var part SlotPart
+		if _, text := f["text"]; (text && len(f) != 1) || (!text && len(f) != 2) {
+			return nil, errors.New("preflight runtime slot part must have exactly text, or source and output")
+		} else if text {
+			if part.Text, err = d.str(f["text"]); err != nil {
+				return nil, err
+			}
+			if part.Text == "" && render != model.RenderConcat {
+				return nil, errors.New("preflight runtime slot text part must not be empty")
+			}
+			if len(parts) > 0 && !parts[len(parts)-1].Ref() {
+				return nil, errors.New("preflight runtime slot must not have adjacent text parts")
+			}
+		} else if part.Source, part.Output, err = d.slotRef(f); err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+	}
+	if !slices.ContainsFunc(parts, SlotPart.Ref) {
+		return nil, errors.New("preflight runtime slot parts must read at least one output")
+	}
+	return parts, nil
+}
+
+// refs returns the number of outputs slot reads.
+func (slot RuntimeSlot) refs() int {
+	if slot.Parts == nil {
+		return 1
+	}
+	n := 0
+	for _, part := range slot.Parts {
+		if part.Ref() {
+			n++
+		}
+	}
+	return n
 }
 
 func (d *decoder) reference(raw json.RawMessage) (Reference, error) {

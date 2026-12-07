@@ -168,6 +168,8 @@ type AuthorityOptions struct {
 	Submitter     string
 	Now           func() time.Time
 	ComponentMode authz.Mode
+	// SlotKey is the slot key; see RuntimeOptions.SlotKey.
+	SlotKey []byte
 	// Controller enables source-bound records. When nil, every record that
 	// carries provenance is denied.
 	Controller *ControllerSources
@@ -626,7 +628,7 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	evidence := evidenceFor(a.options.Store, a.options.Catalog, held.Record.ID)
+	evidence := evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, held.Record.ID)
 	if err := checkApprovedBodyWith(ctx, held.Record.Approval.Bodies, req.Method, req.URL.Path, body, evidence); err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("%w: %w", ErrUnplannedBody, err))
 	}
@@ -918,7 +920,7 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 		return denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
 	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req,
-		Outputs: evidenceFor(a.options.Store, a.options.Catalog, record.ID)})
+		Outputs: evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, record.ID)})
 	if errors.Is(err, ErrUnplannedBody) {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}

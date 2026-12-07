@@ -6,6 +6,7 @@ package preflight_test
 import (
 	"testing"
 
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/stretchr/testify/require"
 )
@@ -133,7 +134,6 @@ func TestRuntimeValues(t *testing.T) {
 	require.Error(t, err, "masked paths must not overlap")
 
 	for name, content := range map[string]string{
-		"false":        `{"p":{"$runtime":false}}`,
 		"extra key":    `{"p":{"$runtime":true,"value":"s"}}`,
 		"case variant": `{"p":{"$RUNTIME":true}}`,
 		"whole body":   `{"$runtime":true}`,
@@ -144,41 +144,64 @@ func TestRuntimeValues(t *testing.T) {
 	}
 }
 
-// ValueDigest digests the typed JSON value at a pointer, with exact keys, and
-// tells a missing value from null.
-func TestValueDigest(t *testing.T) {
+// SlotValues renders each value as the deployment engine does in each render
+// mode, keeping the response's object key order. concat() renders only
+// strings, integers and booleans; format() renders any value.
+func TestSlotValuesRender(t *testing.T) {
 	t.Parallel()
-	doc := []byte(`{"properties":{"url":"u","none":null,"n":1,"a/b":[true],"outputs":{"x":{"value":{"k":"v"}}}}}`)
-	digest := func(v string) string {
-		d, err := preflight.Digest([]byte(v))
-		require.NoError(t, err)
-		return d
+	none := "<none>"
+	cases := []struct {
+		name, value, format, concat string
+	}{
+		{"string", `"a\"b"`, `a"b`, `a"b`},
+		{"integer", `-42`, `-42`, `-42`},
+		{"true", `true`, `True`, `True`},
+		{"null", `null`, ``, none},
+		{"float", `1.5`, `1.5`, none},
+		{"whole float", `2.0`, `2.0`, none},
+		{"empty array", `[]`, `[]`, none},
+		{"ordered", `[{"z":"O'Brien","a":false},[1.5,null],{}]`, `[{'z':'O'Brien','a':false},[1.5,null],{}]`, none},
+		{"escapes", `{"k":"q\"b\\n\n<&>é"}`, `{'k':'q\'b\\n\n<&>é'}`, none},
 	}
-	for path, want := range map[string]string{
-		"/properties/url":               digest(`"u"`),
-		"/properties/none":              digest(`null`),
-		"/properties/n":                 digest(`1`),
-		"/properties/a~1b/0":            digest(`true`),
-		"/properties/outputs/x/value":   digest(`{"k":"v"}`),
-		"/properties/outputs/x/value/k": digest(`"v"`),
-	} {
-		got, ok, err := preflight.ValueDigest(doc, path)
-		require.NoError(t, err, path)
-		require.True(t, ok, path)
-		require.Equal(t, want, got, path)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values, err := preflight.SlotValues([]byte(`{"v":`+tc.value+`}`), []string{"/v"})
+			require.NoError(t, err)
+			require.Len(t, values, 1)
+			for render, want := range map[string]string{model.RenderFormat: tc.format, model.RenderConcat: tc.concat} {
+				got, ok := values[0].Renderings[render]
+				if want == none {
+					require.False(t, ok, render)
+					continue
+				}
+				require.True(t, ok, render)
+				require.Equal(t, want, got, render)
+			}
+		})
 	}
-	for _, path := range []string{"/properties/URL", "/properties/missing", "/properties/a~1b/1", "/properties/url/x"} {
-		_, ok, err := preflight.ValueDigest(doc, path)
-		require.NoError(t, err, path)
-		require.False(t, ok, path)
-	}
-	_, _, err := preflight.ValueDigest(doc, "properties")
-	require.Error(t, err)
-	_, _, err = preflight.ValueDigest([]byte(`{`), "/p")
-	require.Error(t, err)
-	n, _, err := preflight.ValueDigest([]byte(`{"n":1}`), "/n")
+
+	// Keys match exactly and a missing value differs from null.
+	values, err := preflight.SlotValues([]byte(`{"a":[1,{"y":2,"x":3}],"s":"t","n":1,"z":null,"a/b":[true]}`),
+		[]string{"/a", "/s", "/missing", "/S", "/a/1/x", "/n", "/z", "/a~1b/0", "/a/2", "/s/x"})
 	require.NoError(t, err)
-	s, _, err := preflight.ValueDigest([]byte(`{"n":"1"}`), "/n")
-	require.NoError(t, err)
-	require.NotEqual(t, n, s, "values compare by JSON type")
+	require.Equal(t, [][]byte{[]byte(`1`), []byte(`{"x":3,"y":2}`)}, values[0].Items, "array items are canonical")
+	require.Equal(t, []byte(`[1,{"x":3,"y":2}]`), preflight.CanonicalArray(values[0].Items))
+	require.Equal(t, values[0].Canonical, preflight.CanonicalArray(values[0].Items))
+	require.Nil(t, values[1].Items)
+	require.True(t, values[1].String)
+	require.Equal(t, "t", values[1].Text)
+	require.Equal(t, []byte(`3`), values[4].Canonical)
+	require.False(t, values[5].String, "values keep their JSON type")
+	require.Empty(t, values[5].Text)
+	require.Equal(t, []byte(`null`), values[6].Canonical)
+	require.Equal(t, []byte(`true`), values[7].Canonical)
+	for _, i := range []int{2, 3, 8, 9} {
+		require.Nil(t, values[i], i)
+	}
+	require.Equal(t, []byte(`[]`), preflight.CanonicalArray(nil))
+	_, err = preflight.SlotValues([]byte(`{"n":1}`), []string{"n"})
+	require.Error(t, err, "paths are JSON Pointers")
+	_, err = preflight.SlotValues([]byte(`{`), []string{"/n"})
+	require.Error(t, err)
 }

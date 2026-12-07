@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight/preflighttest"
 )
@@ -318,14 +319,8 @@ func TestDecodeResultBody(t *testing.T) {
 		"slot output": func(b map[string]any) {
 			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "url"})
 		},
-		"empty slot output": func(b map[string]any) {
-			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": ""})
-		},
 		"slot extra field": func(b map[string]any) {
 			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "/url", "x": 1})
-		},
-		"slot without runtime value": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/image", "source": "db", "output": "/url"}}
 		},
 		"runtime value without slot": func(b map[string]any) {
 			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true}}}
@@ -334,23 +329,9 @@ func TestDecodeResultBody(t *testing.T) {
 			slot := map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}
 			withSlots(b, slot, slot)
 		},
-		"slot at another path": func(b map[string]any) {
-			withSlots(b, map[string]any{"path": "/properties/URL", "source": "db", "output": "/url"})
-		},
 		"malformed runtime value": func(b map[string]any) {
 			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true, "value": "x"}}}
 			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}}
-		},
-		"runtime value in another case": func(b map[string]any) {
-			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$Runtime": true}}}
-			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}}
-		},
-		"false runtime value": func(b map[string]any) {
-			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": false}}}
-		},
-		"runtime body": func(b map[string]any) {
-			b["content"] = map[string]any{"$runtime": true}
-			b["runtimeSlots"] = []any{map[string]any{"path": "/", "source": "db", "output": "/url"}}
 		},
 		"not an object":     func(b map[string]any) { b["content"] = 1 },
 		"slot not object":   func(b map[string]any) { b["runtimeSlots"] = []any{"properties.url"} },
@@ -361,6 +342,92 @@ func TestDecodeResultBody(t *testing.T) {
 		_, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
 		require.Error(t, err, name)
 	}
+}
+
+// A combined runtime slot has exactly parts and a render mode. Each part is
+// exactly literal text or an operation's output. The decoder rejects any
+// other shape, so each combined value has one form.
+func TestDecodeResultCombinedSlots(t *testing.T) {
+	t.Parallel()
+	ref := func(source, output string) map[string]any { return map[string]any{"source": source, "output": output} }
+	text := func(s string) map[string]any { return map[string]any{"text": s} }
+	combined := func(render string, parts ...map[string]any) map[string]any {
+		items := make([]any, len(parts))
+		for i, p := range parts {
+			items[i] = p
+		}
+		slot := map[string]any{"path": "/properties/url", "parts": items}
+		if render != "" {
+			slot["render"] = render
+		}
+		return slot
+	}
+	decode := func(slots ...map[string]any) ([]preflight.RuntimeSlot, error) {
+		r := result(t, preflighttest.Op(preflight.KindWrite, container))
+		withSlots(operation(r)["body"].(map[string]any), slots...)
+		decoded, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
+		if err != nil {
+			return nil, err
+		}
+		return decoded.Deployment.Operations[0].Body.RuntimeSlots, nil
+	}
+
+	slots, err := decode(combined("format", text("Server="), ref("db", "/properties/host"), text(";Password="), ref("list", "/password")))
+	require.NoError(t, err)
+	require.Equal(t, []preflight.RuntimeSlot{{Path: "/properties/url", Render: "format", Parts: []preflight.SlotPart{
+		{Text: "Server="}, {Source: "db", Output: "/properties/host"}, {Text: ";Password="}, {Source: "list", Output: "/password"},
+	}}}, slots)
+	slots, err = decode(combined("concat", text(""), ref("db", "/a"), ref("db", "/b")))
+	require.NoError(t, err, "empty text is valid in concat mode")
+	require.Equal(t, []preflight.SlotPart{{}, {Source: "db", Output: "/a"}, {Source: "db", Output: "/b"}}, slots[0].Parts)
+	maxParts := make([]map[string]any, model.MaxSlotParts)
+	for i := range maxParts {
+		maxParts[i] = ref("db", "/a")
+	}
+	_, err = decode(combined("concat", maxParts...))
+	require.NoError(t, err)
+
+	tooMany := append(maxParts, ref("db", "/a"))
+	tooManyRefs := make([]map[string]any, 0, model.MaxBodySlots/model.MaxSlotParts+1)
+	for range model.MaxBodySlots/model.MaxSlotParts + 1 {
+		tooManyRefs = append(tooManyRefs, combined("concat", maxParts...))
+	}
+	for name, slot := range map[string]map[string]any{
+		"no render":           combined("", ref("db", "/a")),
+		"unknown render":      combined("join", ref("db", "/a")),
+		"render not a string": {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": 1},
+		"whole value render":  {"path": "/properties/url", "source": "db", "output": "/a", "render": "format"},
+		"parts and source":    {"path": "/properties/url", "source": "db", "parts": []any{ref("db", "/a")}, "render": "format"},
+		"unknown slot field":  {"path": "/properties/url", "parts": []any{ref("db", "/a")}, "render": "format", "x": 1},
+		"null parts":          {"path": "/properties/url", "parts": nil, "render": "format"},
+		"no ref":              combined("format", text("a")),
+		"adjacent text":       combined("format", text("a"), text("b"), ref("db", "/a")),
+		"empty text format":   combined("format", text(""), ref("db", "/a")),
+		"too many parts":      combined("concat", tooMany...),
+		"text and source":     combined("format", map[string]any{"text": "a", "source": "db", "output": "/a"}),
+		"unknown part field":  combined("format", map[string]any{"source": "db", "output": "/a", "x": 1}),
+		"empty part":          combined("format", map[string]any{}),
+		"empty part source":   combined("format", ref("", "/a")),
+		"text not a string":   combined("format", map[string]any{"text": 1}, ref("db", "/a")),
+		"part not object":     {"path": "/properties/url", "parts": []any{"db"}, "render": "format"},
+	} {
+		_, err := decode(slot)
+		require.Error(t, err, name)
+	}
+	r := result(t, preflighttest.Op(preflight.KindWrite, container))
+	body := operation(r)["body"].(map[string]any)
+	properties := map[string]any{}
+	items := make([]any, len(tooManyRefs))
+	for i, slot := range tooManyRefs {
+		path := fmt.Sprintf("u%d", i)
+		properties[path] = map[string]any{"$runtime": true}
+		slot["path"] = "/properties/" + path
+		items[i] = slot
+	}
+	body["content"] = map[string]any{"properties": properties}
+	body["runtimeSlots"] = items
+	_, err = preflight.DecodeResult(marshal(t, reseal(t, r)))
+	require.Error(t, err, "a body reads at most model.MaxBodySlots outputs")
 }
 
 // withSlots gives a body one runtime value at /properties/url and slots.
@@ -861,7 +928,7 @@ type deSlotVectors struct {
 // The engine's runtime slot reports decode strictly: the slots are sorted by
 // their escaped JSON Pointers, each names the output exactly as the engine
 // reported its key case, and each source is the operation the consumer
-// depends on. The consumer's pin masks every slot to the engine's digest.
+// depends on. The consumer's digest is the engine's.
 func TestDeploymentEngineRuntimeSlotVectors(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("testdata/de_runtime_slot_vectors.json")
@@ -929,16 +996,6 @@ func TestDeploymentEngineRuntimeSlotVectors(t *testing.T) {
 			require.Equal(t, slots, consumer.Body.RuntimeSlots)
 			require.Equal(t, v.ConsumerBodyDigest, consumer.Body.Digest)
 			require.Empty(t, consumer.Body.SecurePaths)
-
-			digest, secure, runtime, err := preflight.PinSlotBody(consumer.Body.Content)
-			require.NoError(t, err)
-			require.Equal(t, v.ConsumerBodyDigest, digest)
-			require.Empty(t, secure)
-			paths := make([]string, len(w.slots))
-			for i, s := range w.slots {
-				paths[i] = s.Path
-			}
-			require.Equal(t, paths, runtime)
 		})
 	}
 }

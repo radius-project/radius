@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -117,7 +118,37 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 		}
 		options.Subjects = subjects
 	}
+	// Without a usable key, runtime slots that read secret outputs fail closed; nothing else
+	// changes. NewOptions logs why.
+	options.SlotKey, _ = LoadExecutionSlotKey(config.ExecutionSlotKeyFile)
 	return execution.NewRuntime(options), nil
+}
+
+const (
+	// ExecutionSlotKeySecretName is the Kubernetes Secret that holds the HMAC key for the evidence of
+	// runtime slots that read secret outputs. The Helm chart creates it and mounts it read-only into UCP.
+	ExecutionSlotKeySecretName = "radius-execution-slot-key" //nolint:gosec // This is a Secret name, not a credential.
+
+	// DefaultExecutionSlotKeyFile is where the Helm chart mounts the key from ExecutionSlotKeySecretName.
+	DefaultExecutionSlotKeyFile = "/var/secrets/execution-slot/key"
+)
+
+// LoadExecutionSlotKey reads the execution slot key from path, or DefaultExecutionSlotKeyFile when
+// path is empty. A key shorter than execution.MinSlotKeyBytes is an error. Errors name the
+// Kubernetes Secret the Helm chart mounts the key from, never the key.
+func LoadExecutionSlotKey(path string) ([]byte, error) {
+	if path == "" {
+		path = DefaultExecutionSlotKeyFile
+	}
+	key, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the execution slot key from the Kubernetes Secret %s mounted at %s: %w", ExecutionSlotKeySecretName, path, err)
+	}
+	if len(key) < execution.MinSlotKeyBytes {
+		return nil, fmt.Errorf("invalid execution slot key in the Kubernetes Secret %s mounted at %s: it is %d bytes; it must be at least %d bytes",
+			ExecutionSlotKeySecretName, path, len(key), execution.MinSlotKeyBytes)
+	}
+	return key, nil
 }
 
 // PublishExecutionModeFence latches in the mode fence that this UCP serves outside component

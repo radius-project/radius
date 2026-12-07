@@ -788,3 +788,23 @@ func TestExecutionRuntimeOrFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadExecutionSlotKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid")
+	require.NoError(t, os.WriteFile(valid, []byte(strings.Repeat("k", execution.MinSlotKeyBytes)), 0o600))
+	short := filepath.Join(dir, "short")
+	require.NoError(t, os.WriteFile(short, []byte("secret-short-key"), 0o600))
+
+	key, err := LoadExecutionSlotKey(valid)
+	require.NoError(t, err)
+	require.Len(t, key, execution.MinSlotKeyBytes)
+
+	_, err = LoadExecutionSlotKey(short)
+	require.ErrorContains(t, err, ExecutionSlotKeySecretName)
+	require.NotContains(t, err.Error(), "secret-short-key", "errors never name the key")
+
+	_, err = LoadExecutionSlotKey(filepath.Join(dir, "missing"))
+	require.ErrorContains(t, err, ExecutionSlotKeySecretName)
+}

@@ -31,6 +31,7 @@ import (
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/validator"
 	"github.com/radius-project/radius/swagger"
 	kube_rest "k8s.io/client-go/rest"
@@ -122,6 +123,12 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup)
 	if err != nil {
 		return nil, err
+	}
+	if options.Execution != nil {
+		if _, err := LoadExecutionSlotKey(config.ExecutionSlotKeyFile); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "The execution slot key is not available; runtime slots that read secret outputs will be denied",
+				"secret", ExecutionSlotKeySecretName)
+		}
 	}
 	if err := PublishExecutionModeFence(ctx, config, databaseClient); err != nil {
 		return nil, err

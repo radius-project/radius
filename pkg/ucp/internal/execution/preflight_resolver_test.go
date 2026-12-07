@@ -2222,3 +2222,95 @@ func TestPreflightResolverExpandRuntimeSlots(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, body.Digest, "the pin masks the runtime value")
 }
+
+// A body value may also combine literal text with outputs, and read the
+// response of a list action: a list* action of a Radius resource, or
+// listOutputsWithSecureValues of a nested deployment at the same level. The
+// action must be in the plan and a dependency of the consumer.
+func TestPreflightResolverExpandCombinedAndSecretSlots(t *testing.T) {
+	t.Parallel()
+	listOp := func(id, name string) pt.Operation {
+		op := pt.Op(preflight.KindAction, id)
+		op.ActionName = str(name)
+		return op
+	}
+	type fixture struct {
+		web                   pt.Operation
+		db, list, inner, outs pt.Operation
+	}
+	build := func() fixture {
+		f := fixture{db: pt.Op(preflight.KindWrite, pfDatabase), list: listOp(pfDatabase, "listSecrets"),
+			inner: pt.Op(preflight.KindNestedDeployment, pfNested).WithBody(nestedBody), outs: listOp(pfNested, "listOutputsWithSecureValues")}
+		f.web = pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"image":"x","conn":{"$runtime":true},"cred":{"$runtime":true}}}`)
+		f.web.Body.RuntimeSlots = []pt.RuntimeSlot{
+			{Path: "/properties/conn", Render: model.RenderFormat, Parts: []pt.SlotPart{
+				{Text: "Server="}, {Source: f.db.OperationID, Output: "/properties/host"},
+				{Text: ";Password="}, {Source: f.list.OperationID, Output: "/password"},
+			}},
+			{Path: "/properties/cred", Source: f.outs.OperationID, Output: "/credential"},
+		}
+		f.web.DependsOn = []string{f.db.OperationID, f.list.OperationID, f.outs.OperationID}
+		return f
+	}
+	expand := func(t *testing.T, change func(*fixture) []pt.Operation) (DeploymentPlan, error) {
+		ops := func() []pt.Operation {
+			f := build()
+			app := pt.Op(preflight.KindWrite, pfApplication)
+			app.References = []pt.Reference{pt.Ref(preflight.ReferenceRead, pfEnvironment)}
+			f.web.References = []pt.Reference{pt.Ref(preflight.ReferenceDependency, pfApplication)}
+			if change != nil {
+				return append(change(&f), app)
+			}
+			return []pt.Operation{f.db, f.list, f.inner, f.outs, f.web, app}
+		}
+		return pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+	}
+
+	plan, err := expand(t, nil)
+	require.NoError(t, err)
+	i := slices.IndexFunc(plan.Bodies, func(b model.ApprovedBody) bool { return b.Target == pfContainer })
+	require.GreaterOrEqual(t, i, 0)
+	require.Equal(t, []model.BodySlot{
+		{Path: "/properties/conn", Render: model.RenderFormat, Parts: []model.SlotPart{
+			{Text: "Server="}, {Source: pfDatabase, Output: "/properties/host"},
+			{Text: ";Password="}, {Source: pfDatabase, Action: "listSecrets", Output: "/password"},
+		}},
+		{Path: "/properties/cred", Source: pfNested, Action: "listOutputsWithSecureValues", Output: "/credential"},
+	}, plan.Bodies[i].Slots)
+	require.Contains(t, plan.Requests, Route{Method: http.MethodPost, Path: pfDatabase + "/listSecrets"})
+
+	without := func(remove ...string) func(*fixture) []pt.Operation {
+		return func(f *fixture) []pt.Operation {
+			f.web.DependsOn = slices.DeleteFunc(f.web.DependsOn, func(id string) bool { return slices.Contains(remove, id) })
+			return []pt.Operation{f.db, f.list, f.inner, f.outs, f.web}
+		}
+	}
+	for name, change := range map[string]func(*fixture) []pt.Operation{
+		"list action not a dependency": func(f *fixture) []pt.Operation { return without(f.list.OperationID)(f) },
+		"secure outputs not a dependency": func(f *fixture) []pt.Operation {
+			return without(f.outs.OperationID)(f)
+		},
+		"list action not in the plan": func(f *fixture) []pt.Operation {
+			return []pt.Operation{f.db, f.inner, f.outs, f.web}
+		},
+		"secure outputs without the nested deployment": func(f *fixture) []pt.Operation {
+			return []pt.Operation{f.db, f.list, f.outs, f.web}
+		},
+		"other action": func(f *fixture) []pt.Operation {
+			f.list.ActionName = str("rotateKeys")
+			return []pt.Operation{f.db, f.list, f.inner, f.outs, f.web}
+		},
+		"listOutputsWithSecureValues of a Radius resource": func(f *fixture) []pt.Operation {
+			f.list.ActionName = str("listOutputsWithSecureValues")
+			return []pt.Operation{f.db, f.list, f.inner, f.outs, f.web}
+		},
+		"other list action of a deployment": func(f *fixture) []pt.Operation {
+			f.outs.ActionName = str("listSecrets")
+			return []pt.Operation{f.db, f.list, f.inner, f.outs, f.web}
+		},
+		"combined part source not a dependency": func(f *fixture) []pt.Operation { return without(f.db.OperationID)(f) },
+	} {
+		_, err := expand(t, change)
+		require.ErrorIs(t, err, ErrRuntimeSlot, name)
+	}
+}

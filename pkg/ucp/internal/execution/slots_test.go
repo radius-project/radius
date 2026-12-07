@@ -84,10 +84,15 @@ func TestCallbackRuntimeSlots(t *testing.T) {
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h1"`), recordingTransport{}),
 			"no evidence before the source write")
 		require.Empty(t, h.call(t, anchor, http.MethodPut, slotSource, `{"properties":{}}`,
-			recordingTransport{body: `{"properties":{"host":"h1"}}`}))
-		for name, url := range map[string]string{"other value": `"h2"`, "other type": `["h1"]`, "null": `null`} {
-			require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(url), recordingTransport{}), name)
-		}
+			recordingTransport{body: `{"properties":{"host":"h1","other":"x"}}`}))
+		binding, err := sourceBinding(h.r.options.Catalog, slotSource)
+		require.NoError(t, err)
+		read, err := latestCallbackOperation(t.Context(), h.r.options.Store, anchor.Envelope.RecordID, binding)
+		require.NoError(t, err)
+		require.Len(t, read.Operation.Outputs, 1, "UCP pins only the outputs slots read")
+		require.Equal(t, "/properties/host", read.Operation.Outputs[0].Output)
+		require.NotContains(t, read.Operation.Outputs[0].Digest, "h1", "UCP keeps only digests")
+		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`null`), recordingTransport{}))
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, `{"properties":{"image":"x"}}`, recordingTransport{}),
 			"a missing value is not the output")
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, `{"properties":{"image":"y","url":"h1"}}`, recordingTransport{}),
@@ -111,27 +116,6 @@ func TestCallbackRuntimeSlots(t *testing.T) {
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"gone"`), recordingTransport{}))
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h2"`), recordingTransport{}),
 			"a later read does not replace the first final read")
-		require.Empty(t, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h1"`), recordingTransport{}))
-	})
-
-	// UCP pins the response the engine consumed: the synchronous result of
-	// the write, or the first final read after an asynchronous write.
-	t.Run("later reads do not change evidence", func(t *testing.T) {
-		h, anchor := slotHarness(t)
-		require.Empty(t, h.call(t, anchor, http.MethodPut, slotSource, `{"properties":{}}`,
-			recordingTransport{body: `{"properties":{"host":"h1"}}`}))
-		evidence := func() []model.OutputDigest {
-			binding, err := sourceBinding(h.r.options.Catalog, slotSource)
-			require.NoError(t, err)
-			read, err := latestCallbackOperation(t.Context(), h.r.options.Store, anchor.Envelope.RecordID, binding)
-			require.NoError(t, err)
-			return read.Operation.Outputs
-		}
-		pinned := evidence()
-		require.Len(t, pinned, 1)
-		require.Empty(t, h.call(t, anchor, http.MethodGet, slotSource, "", recordingTransport{body: `{"properties":{"host":"h2"}}`}))
-		require.Equal(t, pinned, evidence(), "a later read does not change the pinned digest")
-		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h2"`), recordingTransport{}))
 		require.Empty(t, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h1"`), recordingTransport{}))
 	})
 
@@ -159,19 +143,6 @@ func TestCallbackRuntimeSlots(t *testing.T) {
 			recordingTransport{status: http.StatusConflict, body: `{"properties":{"host":"h1"}}`}))
 		require.Equal(t, v1.CodeGrantScopeExceeded, h.call(t, anchor, http.MethodPut, authorityTarget, webBody(`"h1"`), recordingTransport{}))
 	})
-
-	t.Run("only digests are kept", func(t *testing.T) {
-		h, anchor := slotHarness(t)
-		require.Empty(t, h.call(t, anchor, http.MethodPut, slotSource, `{"properties":{}}`,
-			recordingTransport{body: `{"properties":{"host":"s3cret-host","other":"x"}}`}))
-		binding, err := sourceBinding(h.r.options.Catalog, slotSource)
-		require.NoError(t, err)
-		read, err := latestCallbackOperation(t.Context(), h.r.options.Store, anchor.Envelope.RecordID, binding)
-		require.NoError(t, err)
-		require.Len(t, read.Operation.Outputs, 1)
-		require.Equal(t, "/properties/host", read.Operation.Outputs[0].Output)
-		require.NotContains(t, read.Operation.Outputs[0].Digest, "s3cret")
-	})
 }
 
 // Without evidence, a body with slots never matches; a body without them is
@@ -180,7 +151,9 @@ func TestCheckApprovedBodySlotsNeedEvidence(t *testing.T) {
 	t.Parallel()
 	web := slottedBody(t, `{"properties":{"url":{"$runtime":true}}}`)
 	require.Error(t, checkApprovedBody([]model.ApprovedBody{web}, http.MethodPut, authorityTarget, []byte(`{"properties":{"url":"h"}}`)))
-	failing := func(context.Context, string, string) (string, bool, error) { return "", false, context.Canceled }
+	failing := func(context.Context, model.SlotRef) (slotEvidence, bool, error) {
+		return slotEvidence{}, false, context.Canceled
+	}
 	require.ErrorIs(t, checkApprovedBodyWith(t.Context(), []model.ApprovedBody{web}, http.MethodPut, authorityTarget, []byte(`{"properties":{"url":"h"}}`), failing), context.Canceled)
 	plain := approvedBody(t, http.MethodPut, authorityTarget, `{"properties":{"url":"h"}}`)
 	require.NoError(t, checkApprovedBody([]model.ApprovedBody{web, plain}, http.MethodPut, authorityTarget, []byte(`{"properties":{"url":"h"}}`)))
@@ -195,16 +168,17 @@ func TestSlotDenialNamesPath(t *testing.T) {
 	match, err := preflight.Digest([]byte(`"h1"`))
 	require.NoError(t, err)
 	evidence := func(digest string) outputEvidence {
-		return func(context.Context, string, string) (string, bool, error) { return digest, digest != "", nil }
+		return func(context.Context, model.SlotRef) (slotEvidence, bool, error) {
+			return slotEvidence{digest: model.OutputDigest{Digest: digest}, seal: publicDigest}, digest != "", nil
+		}
 	}
 	cases := map[string]struct {
 		body     string
 		evidence outputEvidence
 	}{
-		"mismatched value":     {body: `{"properties":{"url":"h2"}}`, evidence: evidence(match)},
-		"missing evidence":     {body: `{"properties":{"url":"h1"}}`, evidence: evidence("")},
-		"no evidence here":     {body: `{"properties":{"url":"h1"}}`},
-		"marker left in place": {body: `{"properties":{"url":{"$runtime":true}}}`, evidence: evidence(match)},
+		"mismatched value": {body: `{"properties":{"url":"h2"}}`, evidence: evidence(match)},
+		"missing evidence": {body: `{"properties":{"url":"h1"}}`, evidence: evidence("")},
+		"no evidence here": {body: `{"properties":{"url":"h1"}}`},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

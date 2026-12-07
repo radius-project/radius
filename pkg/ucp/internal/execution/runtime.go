@@ -147,6 +147,10 @@ type RuntimeOptions struct {
 	Submitter     string
 	Now           func() time.Time
 	LeaseDuration time.Duration
+	// SlotKey is the per-installation key of the evidence of runtime slots
+	// that read secret outputs; see slotMAC. Without a key of at least
+	// MinSlotKeyBytes, every such slot is denied; other slots are unaffected.
+	SlotKey []byte
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -250,6 +254,7 @@ func (r *Runtime) authority() (*Authority, error) {
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
 		Submitter: r.options.Submitter, Now: r.options.Now,
 		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
+		SlotKey: r.options.SlotKey,
 	})
 }
 
@@ -258,7 +263,7 @@ func (r *Runtime) provider() (*ProviderAuthority, error) {
 		Store: r.options.Store, Catalog: r.options.Catalog, Identity: model.ContextIdentity{},
 		Router: r.options.Router, Dependencies: r.options.Dependencies, Subjects: r.options.Subjects,
 		Work: r.options.Work, Policy: r.options.Policy, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		ComponentMode: r.options.ComponentMode, SlotKey: r.options.SlotKey,
 	})
 }
 
@@ -538,10 +543,17 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		// A read is checked but creates no operation, so it never holds a
 		// route's one open operation. It may read what the submitter owns.
 		// A read of a write's resource that slots read outputs of records
-		// them once the write has succeeded.
+		// them once the write has succeeded, and so does a nested
+		// deployment's listOutputsWithSecureValues that slots read secret
+		// outputs of, on the deployment's callback operation.
 		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
 			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
-				return nil, r.readOutputs(recordID, binding, outputs), component, nil
+				return nil, r.readOutputs(recordID, binding, outputs, false), component, nil
+			}
+		}
+		if secrets := secretSlotOutputs(record.Approval.Bodies, target); method == http.MethodPost && len(secrets) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target[:strings.LastIndex(target, "/")]); err == nil {
+				return nil, r.readOutputs(recordID, binding, secrets, true), component, nil
 			}
 		}
 		return nil, nil, component, nil
@@ -561,7 +573,8 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return op, r.writeFinalizer(recordID, op.ID, slotOutputs(record.Approval.Bodies, target), writeOutcomeFor(rewritePrefixes(req, target))), "", nil
+	return op, r.writeFinalizer(recordID, op.ID, slotOutputs(record.Approval.Bodies, target), secretSlotOutputs(record.Approval.Bodies, target),
+		writeOutcomeFor(rewritePrefixes(req, target))), "", nil
 }
 
 // createCallbackOperation creates a callback operation for binding and its
@@ -702,7 +715,7 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 		return cleanup(err)
 	}
 	// The parent operation ends the nested record when it fails.
-	return op, r.writeFinalizer(recordID, parentOp.ID, slotOutputs(record.Approval.Bodies, target), writeOutcomeFor(rewritePrefixes(req, target))), nil
+	return op, r.writeFinalizer(recordID, parentOp.ID, slotOutputs(record.Approval.Bodies, target), nil, writeOutcomeFor(rewritePrefixes(req, target))), nil
 }
 
 // ErrCallbackInProgress means the record already has an open operation for a

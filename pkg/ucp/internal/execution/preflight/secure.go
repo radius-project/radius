@@ -63,9 +63,7 @@ func PinSlotBody(content []byte) (string, []string, []string, error) {
 	}
 	slices.Sort(secure)
 	slices.Sort(runtime)
-	var buf bytes.Buffer
-	n.canonical(&buf)
-	return digestBytes(buf.Bytes()), secure, runtime, nil
+	return digestBytes(canonicalBytes(n)), secure, runtime, nil
 }
 
 // collectMarkers appends the paths of the secure and runtime sentinels in n.
@@ -151,9 +149,7 @@ func MaskedSlotDigest(body []byte, securePaths, runtimePaths []string) (string, 
 			}
 		}
 	}
-	var buf bytes.Buffer
-	n.canonical(&buf)
-	return digestBytes(buf.Bytes()), nil
+	return digestBytes(canonicalBytes(n)), nil
 }
 
 // PathsOverlap reports whether two of paths are equal or one names a value
@@ -169,27 +165,217 @@ func PathsOverlap(paths []string) bool {
 	return false
 }
 
-// ValueDigest returns the digest of the canonical JSON value at the JSON
-// Pointer path in document, matching keys exactly. ok is false when document
-// has no value there; a JSON null is a value.
-func ValueDigest(document []byte, path string) (digest string, ok bool, err error) {
-	n, err := parseJSON(document)
+// CanonicalArray returns the canonical JSON of the array of items, each the
+// canonical JSON of an item; see SlotValue.Items.
+func CanonicalArray(items [][]byte) []byte {
+	return append(append([]byte{'['}, bytes.Join(items, []byte{','})...), ']')
+}
+
+// SlotValue is a JSON value a runtime slot carries or reads. Canonical is its
+// canonical JSON. Renderings holds, for each render mode of a combined slot
+// (model.RenderFormat, model.RenderConcat) the deployment engine renders the
+// value in, the text it renders. String reports whether the value is a JSON
+// string.
+type SlotValue struct {
+	Canonical  []byte
+	Renderings map[string]string
+	String     bool
+	// Text is the value of a JSON string.
+	Text string
+	// Items holds the canonical JSON of each item of an array, in order,
+	// and is nil for any other value.
+	Items [][]byte
+}
+
+// SlotValues returns, for each JSON Pointer of paths, the value at it in
+// document, matching keys exactly, or nil when document has no value there; a
+// JSON null is a value. Renderings keep the document's object key order.
+func SlotValues(document []byte, paths []string) ([]*SlotValue, error) {
+	root, err := parseJSON(document)
 	if err != nil {
-		return "", false, err
+		return nil, err
 	}
-	if !ValidSecurePath(path) {
-		return "", false, fmt.Errorf("value path %q is invalid", path)
-	}
-	for _, segment := range strings.Split(path[1:], "/") {
-		i := n.child(segment)
-		if i < 0 {
-			return "", false, nil
+	values := make([]*SlotValue, len(paths))
+	for i, path := range paths {
+		if !ValidSecurePath(path) {
+			return nil, fmt.Errorf("value path %q is invalid", path)
 		}
-		n = n.items[i]
+		n := root
+		for _, segment := range strings.Split(path[1:], "/") {
+			j := n.child(segment)
+			if j < 0 {
+				n = nil
+				break
+			}
+			n = n.items[j]
+		}
+		if n == nil {
+			continue
+		}
+		value := &SlotValue{Canonical: canonicalBytes(n), Renderings: map[string]string{}, String: n.kind == 's'}
+		if value.String {
+			value.Text = n.text
+		}
+		if n.kind == 'a' {
+			value.Items = make([][]byte, len(n.items))
+			for j, item := range n.items {
+				value.Items[j] = canonicalBytes(item)
+			}
+		}
+		if text, ok := n.renderFormat(); ok {
+			value.Renderings[model.RenderFormat] = text
+		}
+		if text, ok := n.renderConcat(); ok {
+			value.Renderings[model.RenderConcat] = text
+		}
+		values[i] = value
 	}
+	return values, nil
+}
+
+func canonicalBytes(n *node) []byte {
 	var buf bytes.Buffer
 	n.canonical(&buf)
-	return digestBytes(buf.Bytes()), true, nil
+	return buf.Bytes()
+}
+
+// renderConcat returns the text concat() and string interpolation render n
+// as: a string as it is, an integer in decimal and a boolean as True or
+// False. Any other value has none.
+func (n *node) renderConcat() (string, bool) {
+	switch {
+	case n.kind == 's':
+		return n.text, true
+	case n.kind == 'n' && !strings.Contains(n.text, "."):
+		return n.text, true
+	case n.kind == 'b':
+		return dotnetBool(n.value), true
+	}
+	return "", false
+}
+
+// renderFormat returns the text format() renders n as: a string as it is,
+// a number in decimal, a boolean as True or False, null as nothing, and an
+// object or array as Newtonsoft.Json writes it compactly, keeping key
+// order, with each double quote replaced by a single quote.
+func (n *node) renderFormat() (string, bool) {
+	switch n.kind {
+	case 's':
+		return n.text, true
+	case 'n':
+		return renderNumber(n.text)
+	case 'b':
+		return dotnetBool(n.value), true
+	case 'z':
+		return "", true
+	}
+	var buf strings.Builder
+	if !n.newtonsoft(&buf) {
+		return "", false
+	}
+	return strings.ReplaceAll(buf.String(), `"`, "'"), true
+}
+
+func dotnetBool(v bool) string {
+	if v {
+		return "True"
+	}
+	return "False"
+}
+
+// renderNumber returns a JSON number token as Newtonsoft.Json writes the
+// value it reads: an integer as it is, and any other number as the shortest
+// decimal that round-trips its double, with at least one fraction digit. A
+// double that needs an exponent has no rendering.
+func renderNumber(text string) (string, bool) {
+	if !strings.Contains(text, ".") {
+		return text, true
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return "", false
+	}
+	out := strconv.FormatFloat(f, 'g', -1, 64)
+	if strings.ContainsAny(out, "eE") {
+		return "", false
+	}
+	if !strings.Contains(out, ".") {
+		out += ".0"
+	}
+	return out, true
+}
+
+// newtonsoft writes n as Newtonsoft.Json writes it compactly with its default
+// settings, keeping object key order. It reports false for a value it cannot
+// render.
+func (n *node) newtonsoft(buf *strings.Builder) bool {
+	switch n.kind {
+	case 'o', 'a':
+		open, end := byte('['), byte(']')
+		if n.kind == 'o' {
+			open, end = '{', '}'
+		}
+		buf.WriteByte(open)
+		for i, item := range n.items {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if n.kind == 'o' {
+				newtonsoftString(buf, n.keys[i])
+				buf.WriteByte(':')
+			}
+			if !item.newtonsoft(buf) {
+				return false
+			}
+		}
+		buf.WriteByte(end)
+	case 's':
+		newtonsoftString(buf, n.text)
+	case 'n':
+		text, ok := renderNumber(n.text)
+		if !ok {
+			return false
+		}
+		buf.WriteString(text)
+	case 'b':
+		buf.WriteString(strconv.FormatBool(n.value))
+	default:
+		buf.WriteString("null")
+	}
+	return true
+}
+
+// newtonsoftString writes s as a JSON string with Newtonsoft.Json's default
+// escaping: quote, backslash and control characters, U+0085, U+2028 and
+// U+2029 are escaped; other text, HTML characters included, is written as
+// it is.
+func newtonsoftString(buf *strings.Builder, s string) {
+	buf.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '"':
+			buf.WriteString(`\"`)
+		case '\\':
+			buf.WriteString(`\\`)
+		case '\b':
+			buf.WriteString(`\b`)
+		case '\f':
+			buf.WriteString(`\f`)
+		case '\n':
+			buf.WriteString(`\n`)
+		case '\r':
+			buf.WriteString(`\r`)
+		case '\t':
+			buf.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x85 || r == 0x2028 || r == 0x2029 {
+				fmt.Fprintf(buf, `\u%04x`, r)
+				continue
+			}
+			buf.WriteRune(r)
+		}
+	}
+	buf.WriteByte('"')
 }
 
 // child returns the index of the item at the JSON Pointer segment of an

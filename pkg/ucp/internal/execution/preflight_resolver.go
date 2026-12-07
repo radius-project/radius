@@ -763,12 +763,14 @@ func (e *expansion) body(op preflight.Operation, route Route, level map[string]p
 	return nil
 }
 
-// bodySlots returns the approved slots of op's runtime values. Each slot's
-// source must be a write or nested deployment at op's level that op depends
-// on, with a concrete target on the Radius plane: UCP observes that write's
-// responses, and records digests of their outputs for the callback check.
-// Any other slot is ErrRuntimeSlot. Only a write or nested deployment body
-// may have slots.
+// bodySlots returns the approved slots of op's runtime values. Each output a
+// slot reads must come from an operation at op's level that op depends on,
+// with a concrete target on the Radius plane: a write or nested deployment,
+// whose responses UCP observes and records digests of; or a list action, a
+// POST .../list* of a Radius resource or listOutputsWithSecureValues of a
+// nested deployment at op's level, whose first response UCP records keyed
+// digests of. Any other slot is ErrRuntimeSlot. Only a write or nested
+// deployment body may have slots.
 func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]model.BodySlot, error) {
 	if len(op.Body.RuntimeSlots) == 0 {
 		return nil, nil
@@ -778,21 +780,89 @@ func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]
 	}
 	slots := make([]model.BodySlot, 0, len(op.Body.RuntimeSlots))
 	for _, slot := range op.Body.RuntimeSlots {
-		src, ok := level[slot.Source]
-		switch {
-		case !ok || slot.Source == op.OperationID || !slices.Contains(op.DependsOn, slot.Source):
-			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a dependency at its level", ErrRuntimeSlot, op.OperationID)
-		case src.Kind != preflight.KindWrite && src.Kind != preflight.KindNestedDeployment, src.ID == nil, src.Unknown != nil:
-			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write", ErrRuntimeSlot, op.OperationID)
-		case !strings.HasPrefix(strings.ToLower(*src.ID), "/planes/radius/"):
-			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not on the Radius plane", ErrRuntimeSlot, op.OperationID)
+		approved := model.BodySlot{Path: slot.Path}
+		if slot.Parts == nil {
+			ref, err := slotRef(op, level, slot.Source, slot.Output)
+			if err != nil {
+				return nil, err
+			}
+			approved.Source, approved.Action, approved.Output = ref.Source, ref.Action, ref.Output
+		} else {
+			approved.Render = slot.Render
 		}
-		slots = append(slots, model.BodySlot{Path: slot.Path, Source: *src.ID, Output: slot.Output})
+		for _, part := range slot.Parts {
+			if !part.Ref() {
+				approved.Parts = append(approved.Parts, model.SlotPart{Text: part.Text})
+				continue
+			}
+			ref, err := slotRef(op, level, part.Source, part.Output)
+			if err != nil {
+				return nil, err
+			}
+			approved.Parts = append(approved.Parts, model.SlotPart{Source: ref.Source, Action: ref.Action, Output: ref.Output})
+		}
+		slots = append(slots, approved)
 	}
 	if preflight.PathsOverlap(append(slices.Clone(op.Body.SecurePaths), slotPaths(slots)...)) {
 		return nil, fmt.Errorf("%w: preflight operation %q has overlapping masked values", ErrRuntimeSlot, op.OperationID)
 	}
 	return slots, nil
+}
+
+// slotRef returns the approved form of the output at output of the operation
+// at op's level whose operationId is source; see bodySlots.
+func slotRef(op preflight.Operation, level map[string]preflight.Operation, source, output string) (model.SlotRef, error) {
+	src, ok := level[source]
+	switch {
+	case !ok || source == op.OperationID || !slices.Contains(op.DependsOn, source):
+		return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a dependency at its level", ErrRuntimeSlot, op.OperationID)
+	case src.ID == nil, src.Unknown != nil:
+		return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not concrete", ErrRuntimeSlot, op.OperationID)
+	case !strings.HasPrefix(strings.ToLower(*src.ID), "/planes/radius/"):
+		return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not on the Radius plane", ErrRuntimeSlot, op.OperationID)
+	}
+	switch src.Kind {
+	case preflight.KindWrite, preflight.KindNestedDeployment:
+		return model.SlotRef{Source: *src.ID, Output: output}, nil
+	case preflight.KindAction:
+		if src.ActionName == nil || !listAction(*src.ActionName) {
+			break
+		}
+		deployment := model.SameID(resourceType(*src.ID), "Microsoft.Resources/deployments")
+		if deployment != strings.EqualFold(*src.ActionName, model.ListOutputsWithSecureValues) {
+			break
+		}
+		if deployment && !nestedDeploymentAt(level, *src.ID) {
+			break
+		}
+		return model.SlotRef{Source: *src.ID, Action: *src.ActionName, Output: output}, nil
+	}
+	return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write or list action", ErrRuntimeSlot, op.OperationID)
+}
+
+// nestedDeploymentAt reports whether level has a nested deployment of id.
+func nestedDeploymentAt(level map[string]preflight.Operation, id string) bool {
+	for _, o := range level {
+		if o.Kind == preflight.KindNestedDeployment && o.ID != nil && model.SameID(*o.ID, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// listAction reports whether name is a list action, which returns values
+// without changing its resource.
+func listAction(name string) bool {
+	return actionNamePattern.MatchString(name) && len(name) > len("list") && strings.EqualFold(name[:len("list")], "list")
+}
+
+// resourceType returns the resource type of id, or "".
+func resourceType(id string) string {
+	parsed, err := resources.ParseResource(id)
+	if err != nil {
+		return ""
+	}
+	return parsed.Type()
 }
 
 // slotPaths returns the paths of slots.

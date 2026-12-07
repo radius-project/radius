@@ -42,11 +42,21 @@ type Body struct {
 	RuntimeSlots []RuntimeSlot   `json:"runtimeSlots"`
 }
 
-// RuntimeSlot is a PreflightRuntimeSlot.
+// RuntimeSlot is a PreflightRuntimeSlot: a whole value with Source and
+// Output, or a combined value with Parts and Render.
 type RuntimeSlot struct {
-	Path   string `json:"path"`
-	Source string `json:"source"`
-	Output string `json:"output"`
+	Path   string     `json:"path"`
+	Source string     `json:"source,omitempty"`
+	Output string     `json:"output,omitempty"`
+	Parts  []SlotPart `json:"parts,omitempty"`
+	Render string     `json:"render,omitempty"`
+}
+
+// SlotPart is a PreflightRuntimeSlotPart: Text, or Source and Output.
+type SlotPart struct {
+	Text   string `json:"text,omitempty"`
+	Source string `json:"source,omitempty"`
+	Output string `json:"output,omitempty"`
 }
 
 // WithBody returns op reporting content as its exact request body.

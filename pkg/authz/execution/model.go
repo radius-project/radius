@@ -144,26 +144,107 @@ type ApprovedBody struct {
 }
 
 // BodySlot is the value at Path, a JSON Pointer in an approved body, that the
-// engine fills from the value at Output, a JSON Pointer in the resource
-// representation of Source. Source is the target of a PUT body of the same
-// approval, the write the body's work depends on. UCP checks the value
-// against the output digests it recorded on Source's callback operation.
+// engine fills while it runs. A whole-value slot is filled from the output
+// Source, Action and Output name (see SlotRef). A combined slot instead has
+// Parts and is filled with the string the engine renders from them, the way
+// Render names (see RenderFormat and RenderConcat). UCP
+// checks the value against the output evidence it recorded on the callback
+// operations of the outputs' sources.
 type BodySlot struct {
-	Path   string `json:"path"`
-	Source string `json:"source"`
-	Output string `json:"output"`
+	Path   string     `json:"path"`
+	Source string     `json:"source,omitempty"`
+	Action string     `json:"action,omitempty"`
+	Output string     `json:"output,omitempty"`
+	Parts  []SlotPart `json:"parts,omitempty"`
+	Render string     `json:"render,omitempty"`
+}
+
+// How the deployment engine renders the outputs of a combined slot.
+const (
+	// RenderFormat renders as format() does: any value, a string as it is,
+	// a number in decimal, a boolean as True or False, null as nothing, and
+	// an object or array as its compact JSON in response key order with
+	// each double quote replaced by a single quote.
+	RenderFormat = "format"
+	// RenderConcat renders as concat() and interpolation do: only a string,
+	// an integer or a boolean. A slot with no text parts whose first output
+	// is an array is instead the arrays of its outputs joined in order, and
+	// each of its outputs must be an array.
+	RenderConcat = "concat"
+)
+
+// ValidRender reports whether render is a combined slot's render mode.
+func ValidRender(render string) bool { return render == RenderFormat || render == RenderConcat }
+
+// SlotPart is literal Text, or the output Source, Action and Output name (see
+// SlotRef), rendered as the deployment engine renders a value into a string.
+type SlotPart struct {
+	Text   string `json:"text,omitempty"`
+	Source string `json:"source,omitempty"`
+	Action string `json:"action,omitempty"`
+	Output string `json:"output,omitempty"`
+}
+
+// SlotRef names the value at Output, a JSON Pointer. With no Action it is in
+// the resource representation of Source, the target of a PUT body of the
+// same approval that the body's work depends on. With an Action it is in the
+// response of POST Source/Action, a list action the work depends on, and is
+// secret: UCP keeps only keyed digests of it.
+type SlotRef struct {
+	Source string
+	Action string
+	Output string
+}
+
+// ListOutputsWithSecureValues is the action of a nested deployment that
+// returns its outputs, secure ones included.
+const ListOutputsWithSecureValues = "listOutputsWithSecureValues"
+
+// Secret reports whether r reads a list action's response.
+func (r SlotRef) Secret() bool { return r.Action != "" }
+
+// Ref reports whether p reads an output rather than literal text.
+func (p SlotPart) Ref() bool { return p.Source != "" }
+
+// SlotRef returns the output p reads.
+func (p SlotPart) SlotRef() SlotRef {
+	return SlotRef{Source: p.Source, Action: p.Action, Output: p.Output}
+}
+
+// Refs returns the outputs s reads, in order.
+func (s BodySlot) Refs() []SlotRef {
+	if s.Parts == nil {
+		return []SlotRef{{Source: s.Source, Action: s.Action, Output: s.Output}}
+	}
+	var refs []SlotRef
+	for _, part := range s.Parts {
+		if part.Ref() {
+			refs = append(refs, part.SlotRef())
+		}
+	}
+	return refs
+}
+
+// Equal reports whether s and other are the same slot.
+func (s BodySlot) Equal(other BodySlot) bool {
+	return s.Path == other.Path && s.Source == other.Source && s.Action == other.Action &&
+		s.Output == other.Output && s.Render == other.Render && slices.Equal(s.Parts, other.Parts)
 }
 
 // MaxSecurePaths bounds the secure values one approved body masks.
 const MaxSecurePaths = 256
 
-// MaxBodySlots bounds the runtime values of one approved body.
+// MaxBodySlots bounds the runtime values of one approved body, and the
+// outputs its slots read.
 const MaxBodySlots = 256
+
+// MaxSlotParts bounds the parts of one combined runtime slot.
+const MaxSlotParts = 32
 
 // Equal reports whether b and other pin the same body for the same route.
 func (b ApprovedBody) Equal(other ApprovedBody) bool {
 	return b.Method == other.Method && b.Target == other.Target && b.Digest == other.Digest &&
-		slices.Equal(b.SecurePaths, other.SecurePaths) && slices.Equal(b.Slots, other.Slots)
+		slices.Equal(b.SecurePaths, other.SecurePaths) && slices.EqualFunc(b.Slots, other.Slots, BodySlot.Equal)
 }
 
 // ContainsBody reports whether bodies has a body equal to body.
@@ -370,14 +451,47 @@ type Operation struct {
 	// the provider's synchronous response for the operation, or the first
 	// read of its resource after the operation succeeded. It keeps no value.
 	Outputs []OutputDigest `json:"outputs,omitempty"`
+	// SecretOutputs are keyed digests of the values the first 200 response
+	// of a list action returned at the outputs its record's body slots read,
+	// sorted by Output: on the action's own callback operation for a Radius
+	// list action, or on the nested deployment's latest callback operation
+	// for listOutputsWithSecureValues. UCP pins them once, keeps no value
+	// and no unkeyed digest, and keys them with a per-installation key it
+	// never stores here.
+	SecretOutputs []OutputDigest `json:"secretOutputs,omitempty"`
 }
 
 // OutputDigest is the digest of the canonical JSON value at Output, a JSON
-// Pointer in a resource representation. Digest is empty when the pinned
-// response had no value there, so no slot value matches it.
+// Pointer in a response. Digest is empty when the pinned response had no
+// value there, so no slot value matches it. Renderings has one entry for
+// each render mode the record's combined slots read the output with and the
+// engine renders the value in. In SecretOutputs, every digest is keyed.
+//
+// ArrayLength is the length of the value when it is an array a slot reads in
+// render mode RenderConcat, which may join it with other arrays.
 type OutputDigest struct {
-	Output string `json:"output"`
+	Output      string           `json:"output"`
+	Digest      string           `json:"digest"`
+	Renderings  []RenderedDigest `json:"renderings,omitempty"`
+	ArrayLength *int             `json:"arrayLength,omitempty"`
+}
+
+// RenderedDigest is the digest of the string the deployment engine renders a
+// value as in Render mode, and that string's length in UTF-8 bytes.
+type RenderedDigest struct {
+	Render string `json:"render"`
 	Digest string `json:"digest"`
+	Length int    `json:"length"`
+}
+
+// Rendering returns d's rendering in render mode, if it has one.
+func (d OutputDigest) Rendering(render string) (RenderedDigest, bool) {
+	for _, r := range d.Renderings {
+		if r.Render == render {
+			return r, true
+		}
+	}
+	return RenderedDigest{}, false
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode
