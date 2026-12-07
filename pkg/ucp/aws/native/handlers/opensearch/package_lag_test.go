@@ -74,17 +74,14 @@ func Test_PackageAssociation_ListLag(t *testing.T) {
 	require.False(t, p.Done)
 }
 
-// pkgNoWait is a pause that doesn't wait.
-func pkgNoWait(context.Context, time.Duration) {}
-
-// pkgWithoutWait returns h, which waits with pkgNoWait.
-func pkgWithoutWait[H interface{ setWait(pkgPause) }](h H) H {
-	h.setWait(pkgNoWait)
+// pkgWithoutWait returns h, which waits with noWait.
+func pkgWithoutWait[H interface{ setWait(pause) }](h H) H {
+	h.setWait(noWait)
 	return h
 }
 
-func (h *Package) setWait(p pkgPause)            { h.wait = p }
-func (h *PackageAssociation) setWait(p pkgPause) { h.wait = p }
+func (h *Package) setWait(p pause)            { h.wait = p }
+func (h *PackageAssociation) setWait(p pause) { h.wait = p }
 
 // pkgPauses records the pauses of a handler, so a test can check how long it waited without waiting.
 type pkgPauses []time.Duration
@@ -106,8 +103,8 @@ func (p pkgPauses) total() time.Duration {
 func Test_ListLag_NeverListed(t *testing.T) {
 	requireBound := func(t *testing.T, pauses pkgPauses, reads int) {
 		t.Helper()
-		require.Equal(t, pkgConfirmReads, reads)
-		require.Len(t, pauses, pkgConfirmReads-1)
+		require.Equal(t, createReads, reads)
+		require.Len(t, pauses, createReads-1)
 		require.Equal(t, 18*time.Second, pauses.total())
 	}
 	t.Run("package", func(t *testing.T) {
@@ -156,6 +153,12 @@ func Test_ListLag_NeverListed(t *testing.T) {
 		api.errs["DescribePackages"] = errors.New("describe down")
 		_, err = h.Progress(t.Context(), pkgRegion, "F999999999", native.OperationCreate)
 		require.ErrorContains(t, err, "describe down")
+		require.Equal(t, 1, api.calls["DescribePackages"])
+
+		api.calls = map[string]int{}
+		_, err = h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
+		require.ErrorContains(t, err, "describe down")
+		require.NotErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, 1, api.calls["DescribePackages"])
 	})
 }
