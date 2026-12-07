@@ -21,8 +21,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -104,8 +106,9 @@ type HelmClient interface {
 	RunHelmHistory(helmConf *helm.Configuration, releaseName string) ([]*releasev1.Release, error)
 
 	// RunHelmRollback rolls back a release to a previous revision by re-rendering that revision's chart and
-	// user values against the live cluster. Revision 0 means the revision before the latest one.
-	RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) error
+	// user values against the live cluster. Revision 0 means the revision before the latest one. It returns the
+	// release Helm applied, a new revision whose manifest may differ from the target revision's stored manifest.
+	RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) (*releasev1.Release, error)
 
 	// RunHelmPull pulls the Helm chart.
 	RunHelmPull(pullopts []helm.PullOpt, chartRef string) (string, error)
@@ -357,9 +360,23 @@ func findChartInRepoURL(pull *helm.Pull, chartName string, getters getter.Provid
 	return chartURL, nil
 }
 
+var githubReleaseAssetURL = regexp.MustCompile(`^https://github\.com/[^/?#]+/[^/?#]+/releases/download/[^/?#]+/[^?#\s]+`)
+
 // downloadChart downloads the chart archive at chartURL to the pull's destination directory with the given
 // getters. It matches what Pull.Run does for a chart URL when the chart isn't verified or unpacked.
 func downloadChart(pull *helm.Pull, chartURL string, getters getter.Providers) (string, error) {
+	if githubReleaseAssetURL.MatchString(chartURL) {
+		u, err := url.Parse(chartURL)
+		if err != nil {
+			return "", err
+		}
+		// Avoid cached GitHub redirects that contain expired CDN tokens.
+		query := u.Query()
+		query.Set("_radius_download", rand.Text())
+		u.RawQuery = query.Encode()
+		chartURL = u.String()
+	}
+
 	var out strings.Builder
 	chartDownloader := downloader.ChartDownloader{
 		Out:     &out,
@@ -386,39 +403,40 @@ func downloadChart(pull *helm.Pull, chartURL string, getters getter.Providers) (
 // Instead of replaying the target revision's stored manifest like helm rollback, it upgrades the release to the
 // target revision's chart and user values. Templates then render against the live cluster, so lookup reads the
 // current encryption Secret and its resourceVersion, and the rollback takes over fields owned by other managers
-// like an upgrade does. Helm records the new revision with the description "Rollback to <revision>".
-func (client *HelmClientImpl) RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) error {
+// like an upgrade does. Helm records the new revision with the description "Rollback to <revision>", and
+// RunHelmRollback returns it.
+func (client *HelmClientImpl) RunHelmRollback(helmConf *helm.Configuration, releaseName string, revision int, wait bool) (*releasev1.Release, error) {
 	if helmConf == nil || helmConf.Releases == nil {
-		return fmt.Errorf("helm configuration is not initialized")
+		return nil, fmt.Errorf("helm configuration is not initialized")
 	}
 	if revision < 0 {
-		return fmt.Errorf("invalid revision %d: revision must be 0 or greater", revision)
+		return nil, fmt.Errorf("invalid revision %d: revision must be 0 or greater", revision)
 	}
 	if revision == 0 {
 		last, err := helmConf.Releases.Last(releaseName)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		current, err := asRelease(last)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if current.Version <= 1 {
-			return fmt.Errorf("release %q has no previous revision to roll back to", releaseName)
+			return nil, fmt.Errorf("release %q has no previous revision to roll back to", releaseName)
 		}
 		revision = current.Version - 1
 	}
 
 	stored, err := helmConf.Releases.Get(releaseName, revision)
 	if err != nil {
-		return fmt.Errorf("failed to get revision %d of release %q: %w", revision, releaseName, err)
+		return nil, fmt.Errorf("failed to get revision %d of release %q: %w", revision, releaseName, err)
 	}
 	target, err := asRelease(stored)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if target.Chart == nil {
-		return fmt.Errorf("revision %d of release %q has no stored chart", revision, releaseName)
+		return nil, fmt.Errorf("revision %d of release %q has no stored chart", revision, releaseName)
 	}
 
 	upgradeClient := newRollbackClient(helmConf, target.Namespace, revision, wait, usesServerSideApply(helmConf, releaseName))
@@ -426,8 +444,11 @@ func (client *HelmClientImpl) RunHelmRollback(helmConf *helm.Configuration, rele
 	if vals == nil {
 		vals = map[string]any{}
 	}
-	_, err = upgradeClient.Run(releaseName, target.Chart, vals)
-	return err
+	rel, err := upgradeClient.Run(releaseName, target.Chart, vals)
+	if err != nil {
+		return nil, err
+	}
+	return asRelease(rel)
 }
 
 // newRollbackClient builds the Helm upgrade action used by RunHelmRollback. It is separated from RunHelmRollback

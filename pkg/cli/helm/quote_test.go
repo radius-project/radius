@@ -21,6 +21,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
+	"github.com/radius-project/radius/test/k8sutil"
 )
 
 func Test_QuoteFlagValue(t *testing.T) {
@@ -166,4 +169,34 @@ func unquoteFlagValue(t *testing.T, quoted string) string {
 	require.False(t, quotedPart, "%q has an unterminated quote", quoted)
 
 	return string(value)
+}
+
+func Test_BootstrapPendingError(t *testing.T) {
+	t.Parallel()
+
+	named := BootstrapPendingError("prod$ctx", RadiusSystemNamespace)
+	require.ErrorIs(t, named, ErrBootstrapPending)
+	require.ErrorContains(t, named, `HELM_DRIVER=secret helm --kube-context 'prod$ctx' -n radius-system status radius`)
+	require.ErrorContains(t, named, `kubectl --context 'prod$ctx' -n radius-system get lease radius-identity-operation -o yaml`)
+	require.ErrorContains(t, named, `--reinstall and --kubecontext 'prod$ctx' after resolving`)
+
+	unnamed := BootstrapPendingError("", RadiusSystemNamespace)
+	require.ErrorIs(t, unnamed, ErrBootstrapPending)
+	require.ErrorContains(t, unnamed, unnamedContextWarning)
+	require.NotContains(t, unnamed.Error(), "--kubecontext")
+}
+
+// rad install passes the placeholder that ResolveKubeContext returns for a kubeconfig without a current context.
+func Test_BootstrapPendingError_ResolvedUnnamedContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	k8sutil.WriteKubeconfig(t, configPath, "", map[string]string{"other": "https://other.example.test"})
+	resolved, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+	require.NotEmpty(t, resolved)
+
+	err = BootstrapPendingError(resolved, RadiusSystemNamespace)
+	require.ErrorIs(t, err, ErrBootstrapPending)
+	require.ErrorContains(t, err, unnamedContextWarning)
+	require.NotContains(t, err.Error(), "--kubecontext")
+	require.NotContains(t, err.Error(), "\x00")
 }

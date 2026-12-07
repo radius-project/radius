@@ -24,6 +24,8 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
+	"github.com/radius-project/radius/pkg/middleware"
+	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
@@ -162,6 +164,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 			OperationType:     &v1.OperationType{Type: OperationTypeUCPAzureProxy, Method: v1.OperationProxy},
 			ResourceType:      OperationTypeUCPAzureProxy,
 			ControllerFactory: planes_ctrl.NewProxyController,
+			Middlewares:       []func(http.Handler) http.Handler{executionProxyAdmission(m.options)},
 		},
 	}
 
@@ -187,4 +190,30 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 	}
 
 	return m.router, nil
+}
+
+func executionProxyAdmission(options *ucp.Options) func(http.Handler) http.Handler {
+	runtime := ucp.ExecutionRuntimeOrFallback(options)
+	return func(next http.Handler) http.Handler {
+		if runtime == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			out := req.Clone(req.Context())
+			out.URL.Path = middleware.GetRelativePath(options.Config.Server.PathBase, req.URL.Path)
+			escapedPath := middleware.GetRelativePath(options.Config.Server.PathBase, req.URL.EscapedPath())
+			if out.URL.RawPath != "" {
+				out.URL.RawPath = escapedPath
+			}
+			out, response := runtime.BindProxyRequest(out, escapedPath)
+			if response != nil {
+				if err := response.Apply(req.Context(), w, req); err != nil {
+					server.HandleError(req.Context(), w, req, err)
+				}
+				return
+			}
+			out.URL = req.URL
+			next.ServeHTTP(w, out)
+		})
+	}
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/radius-project/radius/pkg/armrpc/authentication"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
@@ -45,6 +46,11 @@ type Options struct {
 	EnableArmAuth bool
 	Configure     func(chi.Router) error
 	ArmCertMgr    *authentication.ArmCertManager
+
+	// ReceiverName is the Radius component this server runs as, such as "applications-rp".
+	// Callers' ServiceAccount tokens must have it as their audience when internal component
+	// authorization is on.
+	ReceiverName string
 
 	// AllowedCallers lists the Radius components that may call this server when
 	// internal component authorization is on. Empty allows any Radius component.
@@ -90,8 +96,9 @@ func New(ctx context.Context, options Options) (*http.Server, error) {
 	handlerFunc = middleware.RemoveRemoteAddr(handlerFunc)
 
 	server := &http.Server{
-		Addr:    options.Address,
-		Handler: handlerFunc,
+		Addr:              options.Address,
+		Handler:           handlerFunc,
+		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},

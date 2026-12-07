@@ -21,9 +21,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/crypto/encryption"
@@ -110,10 +112,17 @@ func (s *Service) initialize(ctx context.Context) (*http.Server, error) {
 	// TODO: This is the workaround to fix the high cardinality of otelhttp.
 	// Remove this once otelhttp middleware is fixed - https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3765
 	app = middleware.RemoveRemoteAddr(app)
+	if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff {
+		app, err = s.options.Config.UCP.WithRPIdentityHandler(app, s.options.Config.Authorization, "dynamic-rp", s.options.UCP)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	server := &http.Server{
-		Addr:    fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.Port),
-		Handler: app,
+		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.Port),
+		Handler:           app,
+		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},
@@ -140,7 +149,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	logger.Info(fmt.Sprintf("listening on: '%s'...", server.Addr))
 	// Only UCP routes requests to dynamic-rp.
-	err = mtls.ListenAndServe(ctx, server, s.options.Config.Authorization, []string{"ucp"})
+	err = mtls.ListenAndServe(ctx, server, s.options.Config.Authorization, mtls.Receiver{Name: "dynamic-rp", AllowedCallers: []string{"ucp"}})
 	if err == http.ErrServerClosed {
 		// We expect this, safe to ignore.
 		logger.Info("Server stopped...")
