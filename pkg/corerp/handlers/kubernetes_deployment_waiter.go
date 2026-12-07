@@ -105,6 +105,15 @@ func (handler *deploymentWaiter) waitUntilReady(ctx context.Context, item client
 	}
 }
 
+// sendResult hands a result to waitUntilReady. Informer handlers keep running after it has returned,
+// so a send stops waiting once ctx is done instead of blocking the handler, and with it the informer.
+func sendResult(ctx context.Context, doneCh chan<- error, err error) {
+	select {
+	case doneCh <- err:
+	case <-ctx.Done():
+	}
+}
+
 // Check if all the pods in the deployment are ready
 func (handler *deploymentWaiter) checkDeploymentStatus(ctx context.Context, informerFactory informers.SharedInformerFactory, item client.Object, doneCh chan<- error) bool {
 	logger := ucplog.FromContextOrDiscard(ctx).WithValues("deploymentName", item.GetName(), "namespace", item.GetNamespace())
@@ -140,7 +149,7 @@ func (handler *deploymentWaiter) checkDeploymentStatus(ctx context.Context, info
 		// Reference https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#complete-deployment
 		if c.Type == v1.DeploymentProgressing && c.Status == corev1.ConditionTrue && strings.EqualFold(c.Reason, "NewReplicaSetAvailable") {
 			logger.Info(fmt.Sprintf("Deployment is ready. Observed generation: %d, Generation: %d, Deployment Replicaset: %s", deployment.Status.ObservedGeneration, deployment.Generation, deploymentReplicaSet.Name))
-			doneCh <- nil
+			sendResult(ctx, doneCh, nil)
 			return true
 		} else {
 			logger.Info(fmt.Sprintf("Deployment status is: %s - %s, Reason: %s, Deployment replicaset: %s", c.Type, c.Status, c.Reason, deploymentReplicaSet.Name))
@@ -234,7 +243,7 @@ func (handler *deploymentWaiter) checkAllPodsReady(ctx context.Context, informer
 		podReady, err := handler.checkPodStatus(ctx, &pod)
 		if err != nil {
 			// Terminate the deployment and return the error encountered
-			doneCh <- err
+			sendResult(ctx, doneCh, err)
 			return false
 		}
 		if !podReady {

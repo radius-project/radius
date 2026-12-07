@@ -17,6 +17,7 @@ limitations under the License.
 package handlers
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -240,6 +241,10 @@ func TestCheckHTTPProxyStatus_ValidRootProxyWithOverriddenLabels(t *testing.T) {
 	err = <-doneCh
 	require.True(t, status)
 	require.NoError(t, err)
+
+	requireReturnsAfterStop(t, func(ctx context.Context) {
+		httpProxyWaiter.checkHTTPProxyStatus(ctx, dynamicInformerFactory, httpProxy, doneCh)
+	})
 }
 
 func TestCheckHTTPProxyStatus_InvalidStatusForRootProxy(t *testing.T) {
