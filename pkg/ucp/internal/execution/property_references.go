@@ -262,13 +262,12 @@ func credentialPropertyCheck(catalog *authorization.Catalog, ref model.PropertyR
 		return nil, fmt.Errorf("%w: invalid source", ErrInvalidPropertyReference)
 	}
 	sourceType := strings.ToLower(source.Type())
-	path, ok := credentialFields[sourceType]
+	field, ok := credentialFields[sourceType]
 	if !ok {
 		return nil, nil
 	}
-	targetType := credentialTargetTypes[sourceType]
 	var value any = body
-	for _, name := range path {
+	for _, name := range field.path {
 		members, ok := value.(map[string]any)
 		if !ok || len(members) != 1 {
 			return nil, nil
@@ -284,10 +283,10 @@ func credentialPropertyCheck(catalog *authorization.Catalog, ref model.PropertyR
 		return nil, nil
 	}
 	target, err := resources.ParseResource(ref.Target)
-	if err != nil || !target.IsResource() || !model.SameID(target.Type(), targetType) {
-		return nil, fmt.Errorf("%w: credential reference requires %s", ErrInvalidPropertyReference, targetType)
+	if err != nil || !target.IsResource() || !model.SameID(target.Type(), field.targetType) {
+		return nil, fmt.Errorf("%w: credential reference requires %s", ErrInvalidPropertyReference, field.targetType)
 	}
-	check := authorization.Check{Permission: targetType + "/connect/action", Target: strings.ToLower(ref.Target)}
+	check := authorization.Check{Permission: field.targetType + "/connect/action", Target: strings.ToLower(ref.Target)}
 	if err := catalog.ValidatePermissions([]string{check.Permission}); err != nil {
 		return nil, fmt.Errorf("%w: credential permission: %w", ErrInvalidPropertyReference, err)
 	}

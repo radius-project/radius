@@ -124,6 +124,21 @@ func azureScoped(id resources.ID) bool {
 // awsVerbs maps the methods of an AWS resource route to their verbs.
 var awsVerbs = map[string]string{http.MethodGet: AWSPlaneRead, http.MethodPut: AWSPlaneWrite, http.MethodDelete: AWSPlaneDelete}
 
+func awsPlaneRoute(method, path string) (string, string, bool, error) {
+	if method == http.MethodPost {
+		collection, ok := strings.CutSuffix(path, awsLookupSuffix)
+		if !ok {
+			return "", "", false, errors.New("the AWS action is not bound to one resource")
+		}
+		return collection, AWSPlaneRead, true, nil
+	}
+	verb, ok := awsVerbs[method]
+	if !ok {
+		return "", "", false, errors.New("the method is not an AWS resource action")
+	}
+	return path, verb, false, nil
+}
+
 // cloudPair returns the exact pair a record plans for a route on the AWS or
 // Azure plane: the lowercased resource ID and the action <lowercased
 // type>/<read|write|delete>, as AWSPlaneAction forms it. An AWS read by
@@ -136,26 +151,15 @@ func cloudPair(route Route) (authorization.Check, error) {
 	lower := strings.ToLower(route.Path)
 	switch {
 	case strings.HasPrefix(lower, awsPlanePrefix):
-		if route.Method == http.MethodPost {
-			collection, ok := strings.CutSuffix(route.Path, awsLookupSuffix)
-			if !ok {
-				return authorization.Check{}, outside
-			}
-			id, err := cloudID(collection)
-			if err != nil || !id.IsResourceCollection() || !awsRegional(id) {
-				return authorization.Check{}, outside
-			}
-			return authorization.Check{Permission: strings.ToLower(id.Type()) + "/" + AWSPlaneRead, Target: strings.ToLower(collection)}, nil
-		}
-		id, err := cloudID(route.Path)
-		if err != nil || !resources_aws.IsAWSResource(id) || !awsRegional(id) {
+		path, verb, lookup, err := awsPlaneRoute(route.Method, route.Path)
+		if err != nil {
 			return authorization.Check{}, outside
 		}
-		verb, ok := awsVerbs[route.Method]
-		if !ok {
+		id, err := cloudID(path)
+		if err != nil || !awsRegional(id) || (lookup && !id.IsResourceCollection()) || (!lookup && !resources_aws.IsAWSResource(id)) {
 			return authorization.Check{}, outside
 		}
-		return authorization.Check{Permission: AWSPlaneAction(id, verb), Target: lower}, nil
+		return authorization.Check{Permission: AWSPlaneAction(id, verb), Target: strings.ToLower(path)}, nil
 	case strings.HasPrefix(lower, azurePlanePrefix):
 		path, action := route.Path, ""
 		if route.Method == http.MethodPost {
@@ -404,8 +408,8 @@ var ErrCloudScopeConflict = errors.New("the environment declares conflicting clo
 // that disagree are ErrCloudScopeConflict; whichever the provider keeps, the
 // scope is the same. A missing or malformed value leaves that cloud empty.
 func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, error) {
-	providers := foldMembers(foldMembers([]json.RawMessage{body}, "properties"), "providers")
-	aws, azure := foldMembers(providers, "aws"), foldMembers(providers, "azure")
+	providers := jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "providers")
+	aws, azure := jsonMembers(providers, "aws"), jsonMembers(providers, "azure")
 	var scope CloudScope
 	var err error
 	switch {
@@ -439,29 +443,11 @@ func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, err
 	return scope, nil
 }
 
-// foldMembers returns the values of every member of the objects in raws whose
-// name equals name without regard to case.
-func foldMembers(raws []json.RawMessage, name string) []json.RawMessage {
-	var values []json.RawMessage
-	for _, raw := range raws {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(raw, &object) != nil {
-			continue
-		}
-		for key, value := range object {
-			if model.SameID(key, name) {
-				values = append(values, value)
-			}
-		}
-	}
-	return values
-}
-
 // foldString returns the normalized string value of every variant of member
 // name in objects, which must agree. A value normalize rejects is empty.
 func foldString(objects []json.RawMessage, name string, normalize func(string) string) (string, error) {
 	found, result := false, ""
-	for _, raw := range foldMembers(objects, name) {
+	for _, raw := range jsonMembers(objects, name) {
 		var value string
 		normalized := ""
 		if json.Unmarshal(raw, &value) == nil {

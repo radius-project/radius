@@ -266,20 +266,15 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	return approvedBounds(approval), extra, nil
 }
 
-// credentialFields are the members of gateway and settings writes that name a
-// secret the resource provider reads with the caller's work. "*" is any
-// dictionary key.
-var credentialFields = map[string][]string{
-	"applications.core/gateways":    {"properties", "tls", "certificateFrom"},
-	"radius.core/bicepsettings":     {"properties", "registryAuthentications", "*", "basicAuthSecretId"},
-	"radius.core/terraformsettings": {"properties", "terraformrc", "credentials", "*", "secret"},
-}
-
-// credentialTargetTypes are the secret types each credential field names.
-var credentialTargetTypes = map[string]string{
-	"applications.core/gateways":    "Applications.Core/secretStores",
-	"radius.core/bicepsettings":     "Radius.Security/secrets",
-	"radius.core/terraformsettings": "Radius.Security/secrets",
+// credentialFields describes credential references in gateway and settings
+// writes. "*" matches any dictionary key.
+var credentialFields = map[string]struct {
+	path       []string
+	targetType string
+}{
+	"applications.core/gateways":    {[]string{"properties", "tls", "certificateFrom"}, "Applications.Core/secretStores"},
+	"radius.core/bicepsettings":     {[]string{"properties", "registryAuthentications", "*", "basicAuthSecretId"}, "Radius.Security/secrets"},
+	"radius.core/terraformsettings": {[]string{"properties", "terraformrc", "credentials", "*", "secret"}, "Radius.Security/secrets"},
 }
 
 // checkCredentialFields requires every secret a gateway or settings body at
@@ -297,7 +292,7 @@ func checkCredentialFields(path string, body []byte, refs []model.PropertyRefere
 		return nil
 	}
 	raws := []json.RawMessage{body}
-	for _, name := range fields {
+	for _, name := range fields.path {
 		raws = jsonMembers(raws, name)
 	}
 	values := make([]string, len(raws))

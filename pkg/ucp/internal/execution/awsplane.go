@@ -217,22 +217,15 @@ func awsPlaneRequest(req *http.Request, pathBase string) (resources.ID, string, 
 		return resources.ID{}, "", false, deny(v1.CodeGrantScopeExceeded, method, target, cause)
 	}
 	path := strings.TrimPrefix(req.URL.Path, pathBase)
-	switch method {
-	case http.MethodPut, http.MethodDelete, http.MethodGet:
-		id, err := resources.Parse(path)
-		if err != nil || !resources_aws.IsAWSResource(id) {
-			return outside(fmt.Errorf("the request does not name one AWS resource"))
-		}
-		return id, awsVerbs[method], false, nil
-	case http.MethodPost:
-		collectionPath, ok := strings.CutSuffix(path, "/:get")
-		if !ok {
-			return outside(fmt.Errorf("the AWS action is not bound to one resource"))
-		}
-		collection, err := resources.Parse(collectionPath)
-		if err != nil || !collection.IsResourceCollection() {
-			return outside(fmt.Errorf("the request does not name an AWS resource type"))
-		}
+	resourcePath, verb, lookup, err := awsPlaneRoute(method, path)
+	if err != nil {
+		return outside(err)
+	}
+	id, err := resources.Parse(resourcePath)
+	if err != nil || (lookup && !id.IsResourceCollection()) || (!lookup && !resources_aws.IsAWSResource(id)) {
+		return outside(errors.New("the request does not name one AWS resource or resource type"))
+	}
+	if lookup {
 		values := req.Header.Values(sdkclients.AWSResourceIDHeader)
 		if len(values) == 0 {
 			// A read by the name or identifier properties its body holds. The
@@ -240,22 +233,22 @@ func awsPlaneRequest(req *http.Request, pathBase string) (resources.ID, string, 
 			if _, err := cloudPair(Route{Method: method, Path: path}); err != nil {
 				return outside(err)
 			}
-			return collection, AWSPlaneRead, true, nil
+			return id, verb, true, nil
 		}
 		if values[0] == "" {
 			return outside(fmt.Errorf("the %s header is empty", sdkclients.AWSResourceIDHeader))
 		}
-		id, err := resources.ParseResource(values[0])
-		if len(values) > 1 || err != nil || !resources_aws.IsAWSResource(id) ||
-			!model.SameID(id.RootScope(), collection.RootScope()) || !model.SameID(id.Type(), collection.Type()) {
+		resource, err := resources.ParseResource(values[0])
+		if len(values) > 1 || err != nil || !resources_aws.IsAWSResource(resource) ||
+			!model.SameID(resource.RootScope(), id.RootScope()) || !model.SameID(resource.Type(), id.Type()) {
 			return resources.ID{}, "", false, &invalidAWSResourceError{message: fmt.Sprintf("The %s header must be one ID of an AWS resource of type %s in %s.",
-				sdkclients.AWSResourceIDHeader, collection.Type(), collection.RootScope())}
+				sdkclients.AWSResourceIDHeader, id.Type(), id.RootScope())}
 		}
 		// The header's name is AWS's identifier, not an alias: an alias of the same name may manage another AWS
 		// resource, and the target's case, which the identifier may keep, is lost. A record approves aliases only.
 		return outside(fmt.Errorf("a read by AWS identifier is not bound to a record"))
 	}
-	return outside(fmt.Errorf("the method is not an AWS resource action"))
+	return id, verb, false, nil
 }
 
 // BindAWSPlaneWork binds a worker operation to work, the record, resource
@@ -439,12 +432,5 @@ func approvesExactly(approval model.Approval, work AWSPlaneWork) bool {
 // awsPlaneUserChecks returns the checks the recorded user must pass to have
 // UCP call AWS with the plane's credential, as for a direct request.
 func awsPlaneUserChecks(catalog *authorization.Catalog, id resources.ID) ([]authorization.Check, error) {
-	mapping, err := catalog.MapRequest(http.MethodGet, id.RootScope()+"/providers/"+id.Type())
-	if err != nil {
-		return nil, err
-	}
-	if mapping.Kind != authorization.ResourceRequest || len(mapping.Checks) == 0 {
-		return nil, errors.New("the AWS resource type maps to no credential check")
-	}
-	return mapping.Checks, nil
+	return cloudUserChecks(catalog, []Route{{Method: http.MethodGet, Path: id.RootScope() + "/providers/" + id.Type()}})
 }
