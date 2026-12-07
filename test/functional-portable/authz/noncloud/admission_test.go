@@ -77,7 +77,7 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		{name: "control-plane secret env", namespace: radiusNamespace, user: applicationsRPUser, spec: secretEnvSpec("radius-encryption-key"), rule: "control-plane-secret"},
 		{name: "other workload in control-plane namespace", namespace: radiusNamespace, user: applicationsRPUser, rule: "control-plane-namespace"},
 		{name: "application namespace", namespace: "default", user: applicationsRPUser, spec: secretVolumeSpec("database-secret")},
-		{name: "object not rendered by Radius", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
+		{name: "unlabeled workload", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
 		{name: "other identity", namespace: radiusNamespace, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
 	}
 
@@ -85,15 +85,11 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, kind := range []string{"Pod", "Deployment"} {
 				t.Run(kind, func(t *testing.T) {
-					warnings := &warningRecorder{}
-					cfg := rest.CopyConfig(options.K8sConfig)
-					cfg.WarningHandler = warnings
-					cfg.Impersonate = rest.ImpersonationConfig{UserName: tt.user}
-					client, err := k8s.NewForConfig(cfg)
-					require.NoError(t, err)
+					client, warnings := admissionTestClient(t, options.K8sConfig, tt.user)
 
 					deployment := admissionTestDeployment(tt.spec, !tt.unlabeled)
 					createOptions := metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}
+					var err error
 					switch kind {
 					case "Pod":
 						pod := &corev1.Pod{ObjectMeta: deployment.ObjectMeta, Spec: deployment.Spec.Template.Spec}
@@ -101,22 +97,63 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 					case "Deployment":
 						_, err = client.AppsV1().Deployments(tt.namespace).Create(ctx, deployment, createOptions)
 					}
-					admissionWarnings := strings.Join(warnings.matching("AdmissionPolicyDenied"), "\n")
-
-					switch {
-					case tt.rule == "":
-						require.NoError(t, err)
-						require.Empty(t, admissionWarnings)
-					case mode == authz.ModeDryRun:
-						require.NoError(t, err, "dryRun must not reject")
-						require.Contains(t, admissionWarnings, "AdmissionPolicyDenied: "+tt.rule)
-					default:
-						require.True(t, apierrors.IsForbidden(err), "expected Forbidden, got %v", err)
-						require.Contains(t, err.Error(), "AdmissionPolicyDenied: "+tt.rule)
-					}
+					requireAdmissionRule(t, mode, tt.rule, err, warnings)
 				})
 			}
 		})
+	}
+
+	// An UPDATE is checked like a CREATE: an existing Deployment in the control-plane namespace,
+	// created by another identity, cannot be repointed at a control-plane service account.
+	t.Run("update to control-plane service account", func(t *testing.T) {
+		deployment := admissionTestDeployment(corev1.PodSpec{}, false)
+		deployment.Name = "authz-admission-update"
+		existing, err := options.K8sClient.AppsV1().Deployments(radiusNamespace).Create(ctx, deployment, metav1.CreateOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			// t.Context() is cancelled before cleanup runs.
+			err := options.K8sClient.AppsV1().Deployments(radiusNamespace).Delete(context.Background(), existing.Name, metav1.DeleteOptions{}) //nolint:usetesting
+			if !apierrors.IsNotFound(err) {
+				assert.NoError(t, err)
+			}
+		})
+
+		client, warnings := admissionTestClient(t, options.K8sConfig, applicationsRPUser)
+		existing.Spec.Template.Spec.ServiceAccountName = "ucp"
+		_, err = client.AppsV1().Deployments(radiusNamespace).Update(ctx, existing, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
+		requireAdmissionRule(t, mode, "control-plane-service-account", err, warnings)
+	})
+}
+
+// admissionTestClient returns a client that impersonates user and records the API server's warnings.
+func admissionTestClient(t *testing.T, config *rest.Config, user string) (k8s.Interface, *warningRecorder) {
+	t.Helper()
+
+	warnings := &warningRecorder{}
+	cfg := rest.CopyConfig(config)
+	cfg.WarningHandler = warnings
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	client, err := k8s.NewForConfig(cfg)
+	require.NoError(t, err)
+	return client, warnings
+}
+
+// requireAdmissionRule checks that a request triggered rule, or no rule when rule is empty: in dryRun
+// the request succeeds with a warning, and in enforce it is rejected as Forbidden.
+func requireAdmissionRule(t *testing.T, mode authz.Mode, rule string, err error, warnings *warningRecorder) {
+	t.Helper()
+
+	admissionWarnings := strings.Join(warnings.matching("AdmissionPolicyDenied"), "\n")
+	switch {
+	case rule == "":
+		require.NoError(t, err)
+		require.Empty(t, admissionWarnings)
+	case mode == authz.ModeDryRun:
+		require.NoError(t, err, "dryRun must not reject")
+		require.Contains(t, admissionWarnings, "AdmissionPolicyDenied: "+rule)
+	default:
+		require.True(t, apierrors.IsForbidden(err), "expected Forbidden, got %v", err)
+		require.Contains(t, err.Error(), "AdmissionPolicyDenied: "+rule)
 	}
 }
 
