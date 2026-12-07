@@ -506,6 +506,8 @@ func TestPrunedReferencesFailBeforeDispatch(t *testing.T) {
 
 func TestSecretInputFailureDoesNotReusePreviousSuccess(t *testing.T) {
 	deployment := referenceDeployment(t)
+	deployment.Generation = 2
+	deployment.Status.ObservedGeneration = 1
 	hash, err := computeHash(deployment)
 	require.NoError(t, err)
 	deployment.Status.StatusHash = hash
@@ -523,6 +525,7 @@ func TestSecretInputFailureDoesNotReusePreviousSuccess(t *testing.T) {
 	stored := &radapp.DeploymentTemplate{}
 	require.NoError(t, c.Get(t.Context(), request.NamespacedName, stored))
 	require.Equal(t, radapp.DeploymentTemplatePhraseFailed, stored.Status.Phrase)
+	require.Equal(t, deployment.Generation, stored.Status.ObservedGeneration)
 	require.Contains(t, stored.Status.Coordinator.Message, "SecretInputUnavailable")
 	require.Equal(t, "previous-success", stored.Status.AppliedInputRevision)
 	require.Nil(t, stored.Status.Operation)
