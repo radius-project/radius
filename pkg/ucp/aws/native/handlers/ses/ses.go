@@ -162,7 +162,7 @@ func confirm(ctx context.Context, wait pause, read reader, region string, identi
 	if err != nil {
 		message += " The last read failed: " + err.Error()
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // isRejected reports whether err is a request AWS rejected as a client fault, such as any 4xx answer.

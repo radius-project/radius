@@ -170,5 +170,5 @@ func dataShareUnconfirmed(what string, err error) error {
 	if err != nil {
 		message += " The last read failed: " + err.Error()
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }

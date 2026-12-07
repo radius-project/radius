@@ -458,11 +458,13 @@ func count(calls []string, method string) int {
 }
 
 // requireUnknown requires err to be a failure whose outcome is unknown, which asks to deploy again and contains text.
-func requireUnknown(t *testing.T, err error, text string) {
+// throttled is whether AWS throttled the last read, which UCP answers with 429.
+func requireUnknown(t *testing.T, err error, throttled bool, text string) {
 	t.Helper()
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.ClientError)
+	require.Equal(t, throttled, failure.Throttled)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.Contains(t, failure.Message, "Deploy again")
 	require.Contains(t, failure.Message, text)
@@ -477,7 +479,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 			api.errs["ListPlatformApplications"] = apiError(http.StatusBadRequest, "Throttling", "Rate exceeded")
 		}
 		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
-		requireUnknown(t, err, "Rate exceeded")
+		requireUnknown(t, err, true, "Rate exceeded")
 		require.Equal(t, testIdentifier, identifier, "UCP keeps the identifier of a create AWS accepted")
 		require.Equal(t, confirmReads, count(api.calls, "ListPlatformApplications"))
 	})
@@ -491,7 +493,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 			api.stale[testIdentifier].reads = confirmReads
 		}
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
-		requireUnknown(t, err, "no read showed it")
+		requireUnknown(t, err, false, "no read showed it")
 		require.Equal(t, confirmReads-1, reads)
 	})
 
@@ -500,7 +502,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 		ctx, cancel := context.WithCancel(ctx)
 		h.wait = func(context.Context, time.Duration) { cancel() }
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(nil)})
-		requireUnknown(t, err, "context canceled")
+		requireUnknown(t, err, false, "context canceled")
 	})
 
 	t.Run("an update no read shows in time is unknown", func(t *testing.T) {
@@ -511,7 +513,7 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 		require.NoError(t, err)
 		h.wait = func(context.Context, time.Duration) { api.stale[testIdentifier].reads = confirmReads }
 		err = h.Update(ctx, update(t, current, application(func(p map[string]any) { p["EventEndpointCreated"] = otherTopic }), false))
-		requireUnknown(t, err, "no read showed it")
+		requireUnknown(t, err, false, "no read showed it")
 	})
 
 	t.Run("sleep returns when the context ends", func(t *testing.T) {

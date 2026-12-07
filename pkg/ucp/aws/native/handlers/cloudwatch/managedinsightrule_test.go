@@ -752,7 +752,54 @@ func Test_ManagedInsightRule_ConfirmReadFails(t *testing.T) {
 	api.errs["ListManagedInsightRules"] = errors.New("list down")
 	err = h.confirm(t.Context(), rule, "disabling", h.showsState(t.Context(), region, rule, ruleDisabled))
 	requireRuleFailure(t, err, native.OutcomeUnknown, "list down")
+}
 
+// Test_ManagedInsightRule_ConfirmThrottled checks that a change whose last confirming read AWS throttled fails with an
+// unknown outcome and Throttled, so UCP answers 429, and that one whose reads never show it isn't Throttled.
+func Test_ManagedInsightRule_ConfirmThrottled(t *testing.T) {
+	tests := []struct {
+		name      string
+		listErr   error
+		throttled bool
+	}{
+		{name: "throttled", listErr: &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}, throttled: true},
+		{name: "not shown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, api := newRuleHandler()
+			id := createRule(t, h, ruleTemplate(newConnections))
+			rule, err := parseRuleID(id)
+			require.NoError(t, err)
+			if tt.listErr != nil {
+				api.errs["ListManagedInsightRules"] = tt.listErr
+			}
+			err = h.confirm(t.Context(), rule, "disabling", h.showsState(t.Context(), region, rule, ruleDisabled))
+			requireRuleFailure(t, err, native.OutcomeUnknown, "Deploy again to check it")
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tt.throttled, failure.Throttled)
+		})
+	}
+}
+
+// Test_ManagedInsightRule_CreateDisabledThrottled checks that a create whose new rule Radius can't disable because AWS
+// throttled the list fails with a partial outcome and Throttled, so UCP answers 429.
+func Test_ManagedInsightRule_CreateDisabledThrottled(t *testing.T) {
+	h, api := newRuleHandler()
+	api.createLag = listReads
+	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.False(t, failure.Throttled, "AWS didn't list the rule, which isn't a throttle")
+
+	h, api = newRuleHandler()
+	api.errs["ListManagedInsightRules"] = &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	requireRuleFailure(t, err, native.OutcomePartial, "Deploy again to disable it")
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
 }
 
 // Test_ManagedInsightRule_CreateProgressCanceled checks that a create's progress, which reads again while AWS doesn't

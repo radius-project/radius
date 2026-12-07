@@ -263,7 +263,7 @@ func Test_PhoneNumberContactFlowAssociation_Update(t *testing.T) {
 		h, api, current := setup(t)
 		api.keepFlow = true
 		err := h.Update(ctx, update(t, current, association(testPhoneARN, testInstance, otherFlow)))
-		requireUnknown(t, err, "no read showed it")
+		requireUnknown(t, err, false, "no read showed it")
 		got, err := h.Read(ctx, region, testIdentifier)
 		require.NoError(t, err)
 		require.Equal(t, flowARN(testFlow), got["ContactFlowId"])
@@ -310,11 +310,13 @@ func Test_PhoneNumberContactFlowAssociation_Delete(t *testing.T) {
 }
 
 // requireUnknown requires err to be a failure whose outcome is unknown, which asks to deploy again and contains text.
-func requireUnknown(t *testing.T, err error, text string) {
+// throttled is whether AWS throttled the last read, which UCP answers with 429.
+func requireUnknown(t *testing.T, err error, throttled bool, text string) {
 	t.Helper()
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.False(t, failure.ClientError)
+	require.Equal(t, throttled, failure.Throttled)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.Contains(t, failure.Message, "Deploy again")
 	require.Contains(t, failure.Message, text)
@@ -329,7 +331,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 			api.errs["ListFlowAssociations"] = apiError(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
 		}
 		identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
-		requireUnknown(t, err, "Rate exceeded")
+		requireUnknown(t, err, true, "Rate exceeded")
 		require.Equal(t, testIdentifier, identifier, "UCP keeps the identifier of a create AWS accepted")
 		require.Equal(t, confirmReads, count(api.calls, "ListFlowAssociations"))
 	})
@@ -349,7 +351,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		h.wait = func(context.Context, time.Duration) { api.stale[testIdentifier].lists = confirmReads }
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
-		requireUnknown(t, err, "no read showed it")
+		requireUnknown(t, err, false, "no read showed it")
 	})
 
 	t.Run("a create whose context ends is unknown", func(t *testing.T) {
@@ -357,7 +359,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		ctx, cancel := context.WithCancel(ctx)
 		h.wait = func(context.Context, time.Duration) { cancel() }
 		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: association(testPhoneARN, testInstance, testFlow)})
-		requireUnknown(t, err, "context canceled")
+		requireUnknown(t, err, false, "context canceled")
 	})
 
 	t.Run("an update no list shows in time is unknown", func(t *testing.T) {
@@ -371,7 +373,7 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 		patch, err := jsondiff.Compare(current, desired)
 		require.NoError(t, err)
 		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: testIdentifier, Current: current, Desired: desired, Patch: patch})
-		requireUnknown(t, err, "no read showed it")
+		requireUnknown(t, err, false, "no read showed it")
 	})
 
 	t.Run("sleep returns when the context ends", func(t *testing.T) {
