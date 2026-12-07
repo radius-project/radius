@@ -893,6 +893,32 @@ func setInstances(api *fakeAPI, id string, change func(inst map[string]any)) {
 	api.store.Put(clusterType, id, props)
 }
 
+// Test_Update_EmptyConfigurationProperty checks a core group whose configuration sets a property to "". AWS's read
+// leaves out the property, and the object it was in, so a resize still matches the group, while a value AWS has
+// there is a change EMR can't make.
+func Test_Update_EmptyConfigurationProperty(t *testing.T) {
+	core := func(count int) map[string]any {
+		group := map[string]any{"InstanceCount": count, "InstanceType": "m5.xlarge", "Market": "ON_DEMAND", "Name": "core",
+			"Configurations": []any{map[string]any{"Classification": "spark", "ConfigurationProperties": map[string]any{"some.setting": ""}}}}
+		return with(clusterProperties(), map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": group})})
+	}
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewCluster(api)
+	id := create(t, h, core(1))
+	read, err := h.Read(t.Context(), testRegion, id)
+	require.NoError(t, err)
+	require.NotContains(t, asMap(asList(asMap(asMap(read["Instances"])["CoreInstanceGroup"])["Configurations"])[0]), "ConfigurationProperties", "AWS reports no properties")
+
+	changes(api)
+	require.NoError(t, update(t, h, id, core(2)))
+	require.Equal(t, []string{"ModifyInstanceGroups"}, changes(api), "the resize goes through")
+
+	setInstances(api, id, func(inst map[string]any) {
+		asMap(asList(asMap(inst["CoreInstanceGroup"])["Configurations"])[0])["ConfigurationProperties"] = map[string]any{"some.setting": "x"}
+	})
+	require.ErrorContains(t, update(t, h, id, core(3)), "Instances/CoreInstanceGroup", "AWS's value isn't the template's \"\"")
+}
+
 func Test_ScaledCounts(t *testing.T) {
 	scaling := map[string]any{"ComputeLimits": map[string]any{"MaximumCapacityUnits": 8, "MinimumCapacityUnits": 2, "UnitType": "Instances"}}
 	rule := map[string]any{

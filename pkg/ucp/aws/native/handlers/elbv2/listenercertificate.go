@@ -48,6 +48,7 @@ var (
 	_ native.Handler       = (*ListenerCertificate)(nil)
 	_ native.ScopedReader  = (*ListenerCertificate)(nil)
 	_ native.ScopedDeleter = (*ListenerCertificate)(nil)
+	_ native.Validator     = (*ListenerCertificate)(nil)
 )
 
 // ListenerCertificate serves AWS::ElasticLoadBalancingV2::ListenerCertificate: certificates a template adds to the
@@ -107,6 +108,12 @@ func checkCertificates(properties map[string]any) error {
 		}
 	}
 	return nil
+}
+
+// Validate rejects a certificate ARN of "" before UCP saves the template, so a lost create's record never holds the
+// template's certificates for a DELETE to add and then remove.
+func (h *ListenerCertificate) Validate(properties map[string]any) error {
+	return checkCertificates(properties)
 }
 
 // certificateArns returns the CertificateArn of each item of the Certificates property.

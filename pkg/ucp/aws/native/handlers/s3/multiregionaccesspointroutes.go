@@ -59,6 +59,7 @@ var (
 	_ native.Handler           = (*MultiRegionAccessPointRoutes)(nil)
 	_ native.IdentifierEncoder = (*MultiRegionAccessPointRoutes)(nil)
 	_ native.Resetter          = (*MultiRegionAccessPointRoutes)(nil)
+	_ native.Validator         = (*MultiRegionAccessPointRoutes)(nil)
 )
 
 // MultiRegionAccessPointRoutes serves AWS::S3::MultiRegionAccessPointRoutes, the route configuration of a
@@ -123,15 +124,6 @@ func routesOf(properties map[string]any) ([]types.MultiRegionAccessPointRoute, e
 func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 	seen := map[string]bool{}
 	for _, r := range routes {
-		// A route is named by its bucket or Region, so "" can't mean left out: it names no route AWS has. Identifier
-		// checks routes too, as for every value of this setting AWS always has, so a template UCP rejects never takes
-		// the setting over.
-		if r.Bucket != nil && *r.Bucket == "" {
-			return awsapi.Empty("Routes/*/Bucket", "set the name of a bucket, or leave it out to name the route by Region")
-		}
-		if r.Region != nil && *r.Region == "" {
-			return awsapi.Empty("Routes/*/Region", "set an AWS Region, or leave it out to name the route by Bucket")
-		}
 		if aws.ToString(r.Bucket) == "" && aws.ToString(r.Region) == "" {
 			return rejected("each item of Routes must set Bucket, Region, or both")
 		}
@@ -152,6 +144,33 @@ func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 		}
 	}
 	return nil
+}
+
+// checkEmptyRoutes rejects a route that sets Bucket or Region to "". A route is named by its bucket or Region, so ""
+// can't mean left out: it names no route AWS has.
+func checkEmptyRoutes(routes []types.MultiRegionAccessPointRoute) error {
+	for _, r := range routes {
+		if r.Bucket != nil && *r.Bucket == "" {
+			return awsapi.Empty("Routes/*/Bucket", "set the name of a bucket, or leave it out to name the route by Region")
+		}
+		if r.Region != nil && *r.Region == "" {
+			return awsapi.Empty("Routes/*/Region", "set an AWS Region, or leave it out to name the route by Bucket")
+		}
+	}
+	return nil
+}
+
+// Validate rejects a template whose routes set Bucket or Region to "". UCP calls it on PUT before it takes the setting
+// over, so such a template never owns it. Identifier doesn't check it, so an `existing` lookup reads "" as before.
+func (h *MultiRegionAccessPointRoutes) Validate(properties map[string]any) error {
+	if _, ok := properties["Routes"]; !ok {
+		return nil
+	}
+	routes, err := routesOf(properties)
+	if err != nil {
+		return err
+	}
+	return checkEmptyRoutes(routes)
 }
 
 // Identifier returns Mrap. An Mrap that isn't the ARN of a Multi-Region Access Point, and Routes AWS doesn't take,
@@ -251,6 +270,9 @@ func (h *MultiRegionAccessPointRoutes) apply(ctx context.Context, region string,
 	}
 	desired, err := routesOf(properties)
 	if err != nil {
+		return err
+	}
+	if err := checkEmptyRoutes(desired); err != nil {
 		return err
 	}
 	if err := checkRoutes(desired); err != nil {

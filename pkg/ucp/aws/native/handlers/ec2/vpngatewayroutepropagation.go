@@ -37,6 +37,7 @@ var (
 	_ native.Handler       = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedReader  = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedDeleter = (*VPNGatewayRoutePropagation)(nil)
+	_ native.Validator     = (*VPNGatewayRoutePropagation)(nil)
 )
 
 // VPNGatewayRoutePropagation serves AWS::EC2::VPNGatewayRoutePropagation: route tables a template has a virtual
@@ -89,6 +90,12 @@ func checkRouteTables(properties map[string]any) error {
 		return awsapi.Empty("RouteTableIds/*", "set the ID of a route table")
 	}
 	return nil
+}
+
+// Validate rejects a route table ID of "" before UCP saves the template, so a lost create's record never holds the
+// template's route tables for a DELETE to turn on and then off.
+func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
+	return checkRouteTables(properties)
 }
 
 // routeTables returns the RouteTableIds property, without repeats.

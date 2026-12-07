@@ -1614,21 +1614,24 @@ func (s Suite) emptyRejected(t *testing.T) {
 	}
 }
 
-// emptyLookup checks that an `existing` lookup whose properties set path to "" gets what one without the value gets:
-// only a create or update rejects "". A type whose setting AWS always has checks its template when UCP computes the
-// identifier, so a template UCP rejects never takes the setting over, and is skipped.
+// emptyLookup checks that an `existing` lookup whose properties set path to "" finds the deployed resource, as one
+// without the value does: only a create or update rejects "". A path the identifier needs, so a lookup without it
+// finds nothing, is skipped.
 func (s Suite) emptyLookup(t *testing.T, path []string) {
-	if s.AlwaysPresent {
-		return
-	}
 	h := s.newHarness(t)
 	h.deploy(s.Properties)
 	omitted := normalizeValue(s.Properties).(map[string]any)
 	removeAt(omitted, path)
 	empty := normalizeValue(s.Properties).(map[string]any)
 	setEvery(empty, path, "")
-	want, got := h.lookup(omitted), h.lookup(empty)
-	require.Equal(t, want.status, got.status, "an existing lookup reads \"\" as a value left out: %s", got.raw)
+	want := h.lookup(omitted)
+	if want.status != http.StatusOK {
+		return
+	}
+	got := h.lookup(empty)
+	require.Equal(t, http.StatusOK, got.status, "an existing lookup reads \"\" as a value left out: %s", got.raw)
+	require.Equal(t, want.body["id"], got.body["id"], "the lookup finds the deployed resource")
+	requireSubset(t, s.readable(s.Properties), got.properties())
 }
 
 // emptyRecovery checks that a DELETE after a lost create whose record saved "" at path, as a create could before UCP
@@ -1679,8 +1682,14 @@ func (s Suite) emptyRecovery(t *testing.T, path []string) {
 		return outcome{status: resp.status, record: h.record() != nil, created: h.cc.Count(s.TypeName)}
 	}
 	want := deleteLost(func(pending map[string]any) { removeAt(pending, path) })
+	if want == (outcome{}) || !slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) || want.record || want.created != 0 {
+		// The type doesn't delete a lost create, or the delete needs the value.
+		return
+	}
 	got := deleteLost(func(pending map[string]any) { setEvery(pending, path, "") })
-	require.Equal(t, want, got, "a DELETE reads a lost create's saved \"\" as a value left out")
+	require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, got.status, "a DELETE reads a lost create's saved \"\" as a value left out")
+	require.False(t, got.record, "the DELETE removes the record")
+	require.Zero(t, got.created, "AWS has no resource left")
 }
 
 // setEvery sets the value at the path segments of v, where "*" matches every array item. Objects and lists on the
@@ -2986,6 +2995,15 @@ func (r *recorder) wrap() native.Handler {
 		}{r, sc}
 	}
 	return r
+}
+
+// Validate calls the handler's Validate, when it has one. A handler without one checks nothing, which is what a
+// Validate that always returns nil does, so the recorder always has it.
+func (r *recorder) Validate(properties map[string]any) error {
+	if v, ok := r.Handler.(native.Validator); ok {
+		return v.Validate(properties)
+	}
+	return nil
 }
 
 func (r *recorder) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {

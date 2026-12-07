@@ -796,11 +796,16 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 // create, such as the parent, gets 400 and nothing is saved or sent: sending the create again would add members to
 // another parent, and the record would lose the lost create's members.
 func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, properties map[string]any, deploy applied, parsed *typeSchema) (string, string, armrpc_rest.Response, error) {
+	previous := pendingOf(rec)
 	if resp, err := resendMembers(r, rec, deploy, parsed); resp != nil || err != nil {
 		return "", "", resp, err
 	}
 	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
 		return e.resendCreate(ctx, r, rec, properties, false)
+	}, func(rec *datamodel.AWSResource) {
+		// AWS did nothing with a resend it rejected, so the template's members were never added: the pending values go
+		// back to the lost create's, and a later DELETE sends only those again.
+		restorePending(rec, previous)
 	})
 }
 
@@ -813,7 +818,7 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 	}
 	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
 		return e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
-	})
+	}, nil)
 }
 
 // recoverReserved runs find, a call that finds the resource of the record's lost first create and can change AWS,
@@ -825,10 +830,11 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 // After find, the record gets the identifier and its state before the reservation, as a record whose identifier
 // UCP saved before the create, and the request continues by what AWS shows. When find finds nothing, the record
 // only gets its state back. When find fails, the record keeps an identifier it returned (see identifierToKeep), and
-// the request fails. When another alias manages the resource, the request gets 409 and the record keeps no
-// identifier. A failed save leaves the reservation, which goes stale, and the next request runs find again with the
+// the request fails, and when AWS applied none of it (native.OutcomeRejected) and returned no identifier, rejected, when
+// set, undoes what the reservation saved for find. When another alias manages the resource, the request gets 409 and
+// the record keeps no identifier. A failed save leaves the reservation, which goes stale, and the next request runs find again with the
 // same client token.
-func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func() (string, error)) (string, string, armrpc_rest.Response, error) {
+func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func() (string, error), rejected func(rec *datamodel.AWSResource)) (string, string, armrpc_rest.Response, error) {
 	prior := rec.ProvisioningState()
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
@@ -841,6 +847,9 @@ func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.Properties.AWSIdentifier = found
 			rec.SetProvisioningState(prior)
+			if rejected != nil && found == "" && records.OutcomeOf(err) == native.OutcomeRejected {
+				rejected(rec)
+			}
 		})
 		resp, err := identifierError(ctx, r, err)
 		return "", "", resp, err

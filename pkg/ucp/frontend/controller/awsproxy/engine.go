@@ -503,6 +503,11 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if resp != nil || err != nil {
 		return resp, err
 	}
+	if validator, ok := r.handler.(native.Validator); ok {
+		if err := validator.Validate(body.Properties); err != nil {
+			return handleError(ctx, r.id, err)
+		}
+	}
 
 	rec, etag, err := e.store.Get(ctx, r.id)
 	if err != nil {

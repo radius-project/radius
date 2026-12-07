@@ -131,6 +131,15 @@ type IdentifierEncoder interface {
 	Identifier(properties map[string]any) (string, error)
 }
 
+// Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP calls
+// Validate with the template's properties before it reads or saves the record, takes over a resource, or calls AWS, so
+// a template it rejects is never saved for a later DELETE to send again (see CreateRequest.FromRecord), and never
+// takes a resource over. UCP doesn't call it for an `existing` lookup, an identifier, or a lost create's saved values.
+// A value it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message.
+type Validator interface {
+	Validate(properties map[string]any) error
+}
+
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset, such as an account setting. On
 // DELETE, UCP calls Reset instead of Delete, then waits with Progress for OperationDelete, which reports Done when the
 // setting is back to AWS's default, or ErrNotFound when the setting then reads as absent. UCP removes the record.
