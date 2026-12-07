@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -265,23 +266,58 @@ func TestDeleteResource_Run_InvalidApplicationID(t *testing.T) {
 // TestEnvironmentID environment. Any other request, such as fetching an application, fails the test.
 func newEnvironmentOnlyLoader(t *testing.T) configloader.ConfigurationLoader {
 	t.Helper()
-	environmentPath := TestEnvironmentID
+	return newUCPLoader(t, map[string]ucpResponse{TestEnvironmentID: testEnvironmentResponse})
+}
+
+// ucpResponse is the status and JSON body the fake UCP server returns for a GET of one resource.
+type ucpResponse struct {
+	status int
+	body   any
+}
+
+var testEnvironmentResponse = ucpResponse{status: http.StatusOK, body: map[string]any{
+	"id":       TestEnvironmentID,
+	"name":     "test-env",
+	"type":     "Applications.Core/environments",
+	"location": v1.LocationGlobal,
+	"properties": map[string]any{
+		"compute": map[string]any{"kind": "kubernetes", "namespace": "test-env-namespace"},
+	},
+}}
+
+var testApplicationResponse = ucpResponse{status: http.StatusOK, body: map[string]any{
+	"id":       TestApplicationID,
+	"name":     "test-app",
+	"type":     "Applications.Core/applications",
+	"location": v1.LocationGlobal,
+	"properties": map[string]any{
+		"environment": TestEnvironmentID,
+		"status": map[string]any{
+			"compute": map[string]any{"kind": "kubernetes", "namespace": "test-app-namespace"},
+		},
+	},
+}}
+
+func notFoundResponse(id string) ucpResponse {
+	return ucpResponse{status: http.StatusNotFound, body: map[string]any{
+		"error": map[string]any{"code": v1.CodeNotFound, "message": fmt.Sprintf("the resource with id '%s' was not found", id)},
+	}}
+}
+
+// newUCPLoader returns the real configuration loader backed by a UCP server that answers a GET of each resource ID in
+// responses. Any other request fails the test.
+func newUCPLoader(t *testing.T, responses map[string]ucpResponse) configloader.ConfigurationLoader {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != environmentPath {
+		response, ok := responses[r.URL.Path]
+		if r.Method != http.MethodGet || !ok {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":       TestEnvironmentID,
-			"name":     "test-env",
-			"type":     "Applications.Core/environments",
-			"location": v1.LocationGlobal,
-			"properties": map[string]any{
-				"compute": map[string]any{"kind": "kubernetes", "namespace": "test-env-namespace"},
-			},
-		})
+		w.WriteHeader(response.status)
+		_ = json.NewEncoder(w).Encode(response.body)
 	}))
 	t.Cleanup(server.Close)
 
@@ -294,6 +330,81 @@ func newEnvironmentOnlyLoader(t *testing.T) configloader.ConfigurationLoader {
 		},
 		InsecureAllowCredentialWithHTTP: true,
 	})
+}
+
+// The fallback for a malformed application ID must not change the paths that load configuration as before: a valid
+// application still selects its own namespace, and a failed lookup stops the delete before the processor runs and
+// before the resource is removed from the database.
+func TestDeleteResource_Run_RuntimeConfiguration(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		application   string
+		environment   string
+		responses     map[string]ucpResponse
+		wantNamespace string
+	}{
+		{
+			name:          "valid application selects its own namespace",
+			application:   TestApplicationID,
+			environment:   TestEnvironmentID,
+			responses:     map[string]ucpResponse{TestEnvironmentID: testEnvironmentResponse, TestApplicationID: testApplicationResponse},
+			wantNamespace: "test-app-namespace",
+		},
+		{
+			name:        "environment lookup fails",
+			application: TestApplicationID,
+			environment: TestEnvironmentID,
+			responses:   map[string]ucpResponse{TestEnvironmentID: notFoundResponse(TestEnvironmentID)},
+		},
+		{
+			name:        "valid application ID whose lookup fails",
+			application: TestApplicationID,
+			environment: TestEnvironmentID,
+			responses:   map[string]ucpResponse{TestEnvironmentID: testEnvironmentResponse, TestApplicationID: notFoundResponse(TestApplicationID)},
+		},
+		{
+			name:        "valid application with no environment",
+			application: TestApplicationID,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mctrl := gomock.NewController(t)
+			db := database.NewMockClient(mctrl)
+			db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: map[string]any{
+				"id":       TestResourceID,
+				"name":     "tr",
+				"type":     TestResourceType,
+				"location": v1.LocationGlobal,
+				"properties": map[string]any{
+					"application": tt.application,
+					"environment": tt.environment,
+					"recipe":      map[string]any{"name": "default"},
+				},
+			}}, nil)
+			eng := engine.NewMockEngine(mctrl)
+			eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
+				require.Equal(t, tt.application, opts.Recipe.ApplicationID)
+				return nil
+			})
+			if tt.wantNamespace != "" {
+				db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+			}
+			processor := &runtimeRecordingProcessor{}
+
+			remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db},
+				processors.ResourceProcessor[*TestResource, TestResource](processor), eng, newUCPLoader(t, tt.responses))
+			require.NoError(t, err)
+
+			_, err = remove.Run(t.Context(), &ctrl.Request{ResourceID: TestResourceID})
+			if tt.wantNamespace == "" {
+				require.Error(t, err)
+				require.Empty(t, processor.namespaces)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{tt.wantNamespace}, processor.namespaces)
+		})
+	}
 }
 
 // runtimeRecordingProcessor records the Kubernetes namespace of each Delete call.
