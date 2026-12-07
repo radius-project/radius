@@ -48,7 +48,6 @@ var (
 	_ native.Handler       = (*ListenerCertificate)(nil)
 	_ native.ScopedReader  = (*ListenerCertificate)(nil)
 	_ native.ScopedDeleter = (*ListenerCertificate)(nil)
-	_ native.MemberClaimer = (*ListenerCertificate)(nil)
 	_ native.Validator     = (*ListenerCertificate)(nil)
 )
 
@@ -243,18 +242,12 @@ func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateR
 			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
 		}
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired["ListenerArn"], calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["ListenerArn"], calls...)
 }
 
 // certificateItem returns the item of the Certificates property for the certificate with the ARN.
 func certificateItem(arn string) map[string]any {
 	return map[string]any{"CertificateArn": arn}
-}
-
-// MayOwn returns the certificates the alias may own once request has run: request.Owned, and the certificates the
-// template lists that the listener didn't have.
-func (h *ListenerCertificate) MayOwn(request native.UpdateRequest) []map[string]any {
-	return h.Options().Members.MayOwn(request)
 }
 
 // Delete is not used: UCP deletes listener certificates with DeleteScoped, so certificates Radius doesn't manage

@@ -92,6 +92,7 @@ func Test_Ownership_ListenerCertificate(t *testing.T) {
 		Members: certificateArns,
 		Add:     func(store *awsfake.CloudControl, arn string) { addOutside(store, listener, arn) },
 		Fail:    nativetest.FailAt(failer),
+		After:   nativetest.AfterAt(failer),
 	})
 }
 

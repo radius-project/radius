@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -82,6 +83,11 @@ type request struct {
 	// has no record.
 	managed []map[string]any
 
+	// owned are the property sets of the members the alias owned before the request, as managed without the template's
+	// values, which an update of a native handler whose resource is some members of a parent starts from
+	// (native.UpdateRequest.Owned). ownManaged sets them.
+	owned []map[string]any
+
 	// recorded are the properties the record shows the resource has, which a native handler that can't read some
 	// properties in some states gets (native.RecordReader). put, get, and startDelete set them (see recordedValues).
 	recorded map[string]any
@@ -102,19 +108,39 @@ func recordedValues(rec *datamodel.AWSResource) map[string]any {
 
 // managedValues returns the property sets the alias may have applied: the record's last-applied properties, or the
 // members it owns after an update that failed (OwnedMembers) when it has them, its possibly applied properties, and
-// desired when it isn't nil.
-func managedValues(rec *datamodel.AWSResource, desired map[string]any) []map[string]any {
-	out := []map[string]any{}
-	owned := []map[string]any{rec.Properties.LastApplied}
-	if rec.Properties.OwnedMembers != nil {
-		owned = rec.Properties.OwnedMembers
+// desired when it isn't nil. Every set but OwnedMembers comes from a template, so it leaves out ownedKeys, the
+// properties only owned members hold (native.Options.OwnedKeys).
+func managedValues(rec *datamodel.AWSResource, desired map[string]any, ownedKeys []string) []map[string]any {
+	out := slices.Clone(rec.Properties.OwnedMembers)
+	if rec.Properties.OwnedMembers == nil && rec.Properties.LastApplied != nil {
+		out = append(out, withoutKeys(rec.Properties.LastApplied, ownedKeys))
 	}
-	for _, properties := range slices.Concat(owned, []map[string]any{rec.Properties.PendingLastApplied, desired}) {
+	for _, properties := range []map[string]any{rec.Properties.PendingLastApplied, desired} {
 		if properties != nil {
-			out = append(out, properties)
+			out = append(out, withoutKeys(properties, ownedKeys))
 		}
 	}
 	return out
+}
+
+// withoutKeys returns properties without the top-level keys, or properties itself when it has none of them.
+func withoutKeys(properties map[string]any, keys []string) map[string]any {
+	if !slices.ContainsFunc(keys, func(k string) bool { _, ok := properties[k]; return ok }) {
+		return properties
+	}
+	out := maps.Clone(properties)
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
+}
+
+// ownedKeysOf returns the properties only the members the alias owns hold, for the native handler that serves r.
+func ownedKeysOf(r *request) []string {
+	if r.handler == nil {
+		return nil
+	}
+	return r.handler.Options().OwnedKeys
 }
 
 // ownManaged returns managedValues(rec, desired) without the members another alias's record may hold, for a native
@@ -130,7 +156,9 @@ func managedValues(rec *datamodel.AWSResource, desired map[string]any) []map[str
 // moment can both hold it. Each then leaves it out of its delete while the other isn't being deleted, and a redeploy
 // of either that lists it gets 409 until the other removes it.
 func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any) ([]map[string]any, armrpc_rest.Response, error) {
-	managed := managedValues(rec, desired)
+	keys := ownedKeysOf(r)
+	managed := managedValues(rec, desired, keys)
+	r.owned = managedValues(rec, nil, keys)
 	if r.handler == nil || r.native == nil || r.handler.Options().Members == nil {
 		return managed, nil, nil
 	}
@@ -144,7 +172,7 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	kept := map[string]map[string]bool{}
 	for _, other := range others {
 		deleting := records.IsRunning(other) && records.PendingOperation(other) == records.OperationDelete
-		for _, properties := range managedValues(other, nil) {
+		for _, properties := range managedValues(other, nil, keys) {
 			parent, members := m.Of(other.Properties.AWSIdentifier, properties)
 			if held[parent] == nil {
 				held[parent], kept[parent] = map[string]string{}, map[string]bool{}
@@ -163,11 +191,16 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 			}
 		}
 	}
-	out := []map[string]any{}
-	for _, properties := range managed {
-		parent, _ := m.Of(identifier, properties)
-		out = append(out, m.Without(properties, kept[parent]))
+	without := func(sets []map[string]any) []map[string]any {
+		out := []map[string]any{}
+		for _, properties := range sets {
+			parent, _ := m.Of(identifier, properties)
+			out = append(out, m.Without(properties, kept[parent]))
+		}
+		return out
 	}
+	r.owned = without(r.owned)
+	out := without(managed)
 	return out, nil, nil
 }
 
@@ -183,27 +216,45 @@ func keepPending(r *request, rec *datamodel.AWSResource) {
 	records.KeepPending(rec)
 }
 
-// claimMembers, for a native handler whose resource is some members of a parent (native.MemberClaimer), sets the
-// record's OwnedMembers to the members the alias may own once the update of the resource with the identifier from
-// current to desired has run, so the reservation saves them before the first call. It returns the members the alias
-// owned before, for the update request, or nil for any other handler.
-func claimMembers(r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any) []map[string]any {
-	claimer, ok := r.handler.(native.MemberClaimer)
-	if !ok {
+// claimMembers, for a native handler whose resource is some members of a parent (native.ScopedReader), sets the
+// record's OwnedMembers to the members the alias owned before the update, so the reservation saves them, and returns
+// them for the update request. The update then saves the members it may add before each call that adds them
+// (memberCheckpoint). It returns nil for any other handler.
+func claimMembers(r *request, rec *datamodel.AWSResource) []map[string]any {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
 		return nil
 	}
-	owned := copySets(managedValues(rec, nil))
-	rec.Properties.OwnedMembers = copySets(claimer.MayOwn(native.UpdateRequest{Region: r.region, Identifier: identifier, Current: current, Desired: desired, Owned: owned}))
+	owned := copySets(r.owned)
+	rec.Properties.OwnedMembers = copySets(owned)
 	return owned
 }
 
+// memberCheckpoint returns native.UpdateRequest.Checkpoint for an update of a native handler whose resource is some
+// members of a parent (native.ScopedReader), which saves the members the alias owns on the reserved record, and keeps
+// *etag the record's ETag, or nil for any other handler. A save that fails, such as because another request took the
+// reservation over, stops the update before its next call.
+func (e *engine) memberCheckpoint(ctx context.Context, r *request, rec *datamodel.AWSResource, etag *string) func(owned []map[string]any) error {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
+		return nil
+	}
+	return func(owned []map[string]any) error {
+		rec.Properties.OwnedMembers = copySets(owned)
+		next, err := e.store.Save(ctx, rec, *etag)
+		if err != nil {
+			return err
+		}
+		*etag = next
+		return nil
+	}
+}
+
 // settleMembers sets the members the alias owns after the start call of an update of a native handler whose resource
-// is some members of a parent (native.MemberClaimer) failed with err. An update AWS rejected changed nothing, so the
+// is some members of a parent (native.ScopedReader) failed with err. An update AWS rejected changed nothing, so the
 // alias owns what it did before, previous. An update AWS fully applied owns its template's members, as
 // records.StartFailed already set. Otherwise the alias owns the members the handler's failure names
-// (native.Failure.Owned), or, when it names none, the members claimMembers saved.
+// (native.Failure.Owned), or, when it names none, the members the last checkpoint saved.
 func settleMembers(r *request, rec *datamodel.AWSResource, previous []map[string]any, err error) {
-	if _, ok := r.handler.(native.MemberClaimer); !ok {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
 		return
 	}
 	var failure *native.Failure
@@ -555,11 +606,6 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if resp != nil || err != nil {
 		return resp, err
 	}
-	if validator, ok := r.handler.(native.Validator); ok {
-		if err := validator.Validate(body.Properties); err != nil {
-			return handleError(ctx, r.id, err)
-		}
-	}
 
 	rec, etag, err := e.store.Get(ctx, r.id)
 	if err != nil {
@@ -569,6 +615,15 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		if err := continueWith(r, rec); err != nil {
 			return nil, err
 		}
+	}
+	// The handler that serves the PUT, which may be the one that started the record's operation rather than the
+	// region's, checks the template before UCP resumes, saves, or takes over anything for it.
+	if validator, ok := r.handler.(native.Validator); ok {
+		if err := validator.Validate(body.Properties); err != nil {
+			return handleError(ctx, r.id, err)
+		}
+	}
+	if rec != nil {
 		rec, etag, resp, err = e.checkRecord(ctx, r, rec, etag, owner, v1.OperationPut)
 		if resp != nil || err != nil {
 			return resp, err
@@ -759,7 +814,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		return handleError(ctx, r.id, err)
 	}
 	previousOwned := rec.Properties.OwnedMembers
-	owned := claimMembers(r, rec, identifier, currentProperties, properties)
+	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
@@ -768,7 +823,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	}
 
 	logger.Info("Updating AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
-	requestToken, err := e.startUpdate(ctx, r, rec, identifier, currentProperties, properties, patch, owned)
+	requestToken, err := e.startUpdate(ctx, r, rec, identifier, currentProperties, properties, patch, owned, e.memberCheckpoint(ctx, r, rec, &etag))
 	resend := previousToken != "" && previousToken == rec.Properties.UpdateToken
 	if canWait(r, err, !resend && !patchTouchesSecret(patch, secrets)) {
 		rec.Properties.StartPatch = patchMaps(patch)

@@ -28,6 +28,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
 func newPermissions() (*trackedPermissions, *fakeAPI, *awsfake.CloudControl) {
@@ -338,9 +340,9 @@ func Test_Permissions_OwnedAfterFailure(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, list("ALTER", "DESCRIBE", "DROP"), current["Permissions"], "the template lists DROP, which the principal has")
 
-			request := native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: next, Patch: patchOf(t, current, next), Owned: owned}
-			require.ElementsMatch(t, []string{"ALTER", "CREATE_TABLE", "DESCRIBE"}, first(managedOf(h.MayOwn(request))), "an update may own CREATE_TABLE, which the principal didn't have, but never DROP")
-			require.Equal(t, []string{"DROP"}, second(managedOf(h.MayOwn(request))))
+			saved := [][]map[string]any{}
+			request := native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: next, Patch: patchOf(t, current, next), Owned: owned,
+				Checkpoint: func(sets []map[string]any) error { saved = append(saved, sets); return nil }}
 
 			api.errs[tt.call] = tt.err
 			err = h.Update(ctx, request)
@@ -352,6 +354,10 @@ func Test_Permissions_OwnedAfterFailure(t *testing.T) {
 			slices.Sort(perms)
 			require.Equal(t, tt.perms, perms)
 			require.Equal(t, tt.grants, grants)
+			for _, sets := range saved {
+				perms, _ := managedOf(sets)
+				require.NotContains(t, perms, "DROP", "no checkpoint makes DROP, which the principal had, the alias's")
+			}
 
 			// A rollback reads what the alias owns, and revokes what it may have added that the last template doesn't
 			// grant, leaving DROP.
@@ -375,15 +381,40 @@ func Test_Permissions_OwnedAfterFailure(t *testing.T) {
 	}
 }
 
-func first(a []string, _ []string) []string  { return a }
-func second(_ []string, b []string) []string { return b }
-
 // mustTarget returns the principal and resource of the identifier.
 func mustTarget(t *testing.T, identifier string) target {
 	t.Helper()
 	got, err := targetOf(identifier)
 	require.NoError(t, err)
 	return got
+}
+
+// Test_Deploy_LegacyGrantOptionsKey deletes, through UCP's controllers and worker, permissions whose record an older UCP
+// saved from a template that set grantOptionsKey, listing DROP. The principal has DROP with grant option, granted
+// outside Radius. UCP reads grant options the alias owns without their permission only from the members it owns, so
+// the delete revokes only DESCRIBE, and leaves DROP and its grant option.
+func Test_Deploy_LegacyGrantOptionsKey(t *testing.T) {
+	var store *awsfake.CloudControl
+	s := permissionsSuite(t, salesDatabase, map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}},
+		list("DESCRIBE"), nil, list("DESCRIBE"), list("DESCRIBE"), nil, "DROP")
+	newHandler := s.NewHandler
+	s.NewHandler = func(st *awsfake.CloudControl) native.Handler {
+		store = st
+		return newHandler(st)
+	}
+	properties := permissionsOf(salesDatabase, list("DESCRIBE"), nil)
+	d := nativetest.NewDeployment(t, s)
+	d.Deploy(properties)
+	outside := with(properties, map[string]any{"Permissions": list("DROP"), "PermissionsWithGrantOption": list("DROP")})
+	store.Put(outsideType, identifierOf(t, outside), outside)
+
+	d.Edit(func(rec *datamodel.AWSResource) {
+		rec.Properties.LastApplied[grantOptionsKey] = list("DROP")
+	})
+	d.Delete()
+	entry := store.Resource(outsideType, identifierOf(t, outside))
+	require.Equal(t, list("DROP"), entry["Permissions"])
+	require.Equal(t, list("DROP"), entry["PermissionsWithGrantOption"], "the delete leaves the grant option granted outside Radius")
 }
 
 func Test_Matches(t *testing.T) {

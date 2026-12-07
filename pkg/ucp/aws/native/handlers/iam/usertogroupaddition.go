@@ -46,7 +46,6 @@ var (
 	_ native.Handler       = (*UserToGroupAddition)(nil)
 	_ native.ScopedReader  = (*UserToGroupAddition)(nil)
 	_ native.ScopedDeleter = (*UserToGroupAddition)(nil)
-	_ native.MemberClaimer = (*UserToGroupAddition)(nil)
 	_ native.Validator     = (*UserToGroupAddition)(nil)
 )
 
@@ -255,13 +254,7 @@ func (h *UserToGroupAddition) Update(ctx context.Context, request native.UpdateR
 	for _, u := range without(request.Desired, request.Current) {
 		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired["GroupName"], calls...)
-}
-
-// MayOwn returns the users the alias may own once request has run: request.Owned, and the users the template lists
-// that the group didn't have.
-func (h *UserToGroupAddition) MayOwn(request native.UpdateRequest) []map[string]any {
-	return h.Options().Members.MayOwn(request)
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["GroupName"], calls...)
 }
 
 // Delete fails, because a delete removes only the users the template added. UCP calls DeleteScoped instead.

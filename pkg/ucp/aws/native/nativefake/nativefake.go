@@ -33,6 +33,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 var _ native.Handler = (*Handler)(nil)
@@ -111,10 +112,13 @@ type Handler struct {
 	running map[string]*operation
 
 	// failOn is the call of the next Update that fails, and failWith the error it fails with. failAfter, for a
-	// handler Scoped returns, makes the call take effect first.
-	failOn    int
-	failWith  error
-	failAfter bool
+	// handler Scoped returns, makes the call take effect first. afterCall, for a handler Scoped returns, runs once the
+	// afterCallAt-th call of the next Update took effect.
+	failOn      int
+	failWith    error
+	failAfter   bool
+	afterCallAt int
+	afterCall   func()
 
 	// tags maps a client token to the resource the create sent with it made.
 	tags map[string]string
@@ -240,6 +244,14 @@ func (h *Handler) FailOn(call int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.failOn, h.failWith, h.failAfter = call, err, false
+}
+
+// AfterCall runs fn once the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns took
+// effect, such as to stop UCP between calls.
+func (h *Handler) AfterCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.afterCallAt, h.afterCall = call, fn
 }
 
 // FailAfter makes the next Update of a handler Scoped returns fail with err at its call-th AWS call, counting from 0,
@@ -582,16 +594,9 @@ type scoped struct {
 	member string
 }
 
-var _ native.MemberClaimer = scoped{}
-
 // membersOf names the members of the parent, whose identifier property is the parent.
 func (s scoped) membersOf() *native.Members {
 	return &native.Members{Parent: s.Store.Identifiers[s.Name], List: s.member}
-}
-
-// MayOwn returns the members the alias owned, and those the template lists that the parent didn't have.
-func (s scoped) MayOwn(request native.UpdateRequest) []map[string]any {
-	return s.membersOf().MayOwn(request)
 }
 
 func (s scoped) members(properties map[string]any) []string {
@@ -684,59 +689,51 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 		}
 	}
 	failOn, failWith, failAfter := s.failOn, s.failWith, s.failAfter
-	s.failWith = nil
-	members := s.membersOf()
-	// fail returns the failure of the call-th change, which didn't take effect, as a handler that changes one member
-	// per call reports it (see awsapi.ChangeMembers): the alias owns what it did, without the members the calls before
-	// removed, and with those they added, and the member the failed call adds unless AWS rejected it.
-	fail := func(call int) error {
-		removed, added := []any{}, []any{}
-		for _, c := range changes[:min(call, len(changes))] {
-			if c.add {
-				added = append(added, c.member)
-			} else {
-				removed = append(removed, c.member)
-			}
-		}
-		rejected := ucp_aws.IsClientFault(failWith) && !failAfter
-		if call < len(changes) && changes[call].add && !rejected {
-			added = append(added, changes[call].member)
-		}
-		failure := &native.Failure{Message: failWith.Error(), ClientError: ucp_aws.IsClientFault(failWith), Outcome: native.OutcomeUnknown}
-		var answered *native.Failure
-		if errors.As(s.failedCall(call, len(changes), failWith), &answered) {
-			failure.Message, failure.Outcome = answered.Message, answered.Outcome
-		} else if rejected {
-			failure.Outcome = native.OutcomeRejected
-		}
-		failure.Owned = members.Owned(request.Owned, request.Desired[members.Parent], removed, added)
-		return failure
-	}
+	afterCallAt, afterCall := s.afterCallAt, s.afterCall
+	s.failWith, s.afterCall = nil, nil
+	// Each change is one AWS call, which the handler makes and reports as a real one does (see awsapi.ChangeMembers).
+	calls := []awsapi.MemberCall{}
 	for i, c := range changes {
-		if failWith != nil && i == failOn && !failAfter {
-			return fail(i)
-		}
-		props := s.Store.Resource(s.Name, request.Identifier)
-		if props == nil {
-			return native.ErrNotFound
-		}
-		list := []any{}
-		for _, m := range s.members(props) {
-			if m != c.member {
-				list = append(list, m)
+		call := awsapi.MemberCall{Call: func() error {
+			if failWith != nil && i == failOn && !failAfter {
+				return failWith
 			}
-		}
+			props := s.Store.Resource(s.Name, request.Identifier)
+			if props == nil {
+				return native.ErrNotFound
+			}
+			list := []any{}
+			for _, m := range s.members(props) {
+				if m != c.member {
+					list = append(list, m)
+				}
+			}
+			if c.add {
+				list = append(list, c.member)
+			}
+			props[s.member] = list
+			s.Store.Put(s.Name, request.Identifier, props)
+			if afterCall != nil && i == afterCallAt {
+				afterCall()
+			}
+			if failWith != nil && i == failOn && failAfter {
+				return failWith
+			}
+			return nil
+		}}
 		if c.add {
-			list = append(list, c.member)
+			call.Adds = []any{c.member}
+		} else {
+			call.Removes = []any{c.member}
 		}
-		props[s.member] = list
-		s.Store.Put(s.Name, request.Identifier, props)
-		if failWith != nil && i == failOn && failAfter {
-			return fail(i)
-		}
+		calls = append(calls, call)
+	}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request, request.Desired[members.Parent], calls...); err != nil {
+		return err
 	}
 	if failWith != nil {
-		return fail(failOn)
+		return s.failedCall(failOn, len(changes), failWith)
 	}
 	return s.lostResponse("Update")
 }

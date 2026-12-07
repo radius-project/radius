@@ -35,7 +35,7 @@ import (
 
 // Ownership checks, through UCP's controllers and worker, which members of a parent the alias owns after an update
 // fails at each of its AWS calls, or UCP stops in it, for a handler whose resource is some members of a parent
-// (native.MemberClaimer). Members are named as strings, such as a user's name, so the checks compare sets of names.
+// (native.ScopedReader). Members are named as strings, such as a user's name, so the checks compare sets of names.
 //
 // The alias deploys Last, then the update to Next, which also lists Outside, a member the parent has from before the
 // update, added outside Radius. After the update fails, a rollback to Last, or a delete, must remove every member the
@@ -62,21 +62,34 @@ type Ownership struct {
 	// err, counting from 0. When after is true, the call takes effect first, as when its response is lost.
 	Fail func(handler native.Handler, call int, err error, after bool)
 
+	// After runs fn once the call-th AWS call of the next update of handler took effect, counting from 0.
+	After func(handler native.Handler, call int, fn func())
+
 	// KeepOnDelete is true when the type's metadata makes a delete leave the resource in AWS, so only a rollback
 	// removes members.
 	KeepOnDelete bool
 }
 
-// MemberChange is the members one AWS call removes and adds.
+// MemberChange is the members one AWS call removes and adds. MayApplyWhenRejected is true for a call AWS can apply
+// part of even when it answers with an error that rejects the request, such as a Chime Voice Put of credentials, so
+// the alias owns its members after any failure.
 type MemberChange struct {
-	Removes []string
-	Adds    []string
+	Removes              []string
+	Adds                 []string
+	MayApplyWhenRejected bool
 }
 
 // FailAt returns an Ownership.Fail for a real handler whose fake AWS client has the Failer failer returns.
 func FailAt(failer func(handler native.Handler) *Failer) func(handler native.Handler, call int, err error, after bool) {
 	return func(handler native.Handler, call int, err error, after bool) {
 		failer(handler).FailOn(call, err, after)
+	}
+}
+
+// AfterAt returns an Ownership.After for a real handler whose fake AWS client has the Failer failer returns.
+func AfterAt(failer func(handler native.Handler) *Failer) func(handler native.Handler, call int, fn func()) {
+	return func(handler native.Handler, call int, fn func()) {
+		failer(handler).AfterCall(call, fn)
 	}
 }
 
@@ -107,6 +120,19 @@ func RunOwnership(t *testing.T, o Ownership) {
 					o.remove(h, owned)
 				})
 			}
+		}
+	}
+	for call := range o.Calls {
+		name := fmt.Sprintf("UCP stops after call %d of %d", call+1, len(o.Calls))
+		t.Run(name+", then a rollback", func(t *testing.T) {
+			h, owned, last := o.stoppedBetween(t, call)
+			o.rollback(h, owned, last)
+		})
+		if !o.KeepOnDelete {
+			t.Run(name+", then a delete", func(t *testing.T) {
+				h, owned, _ := o.stoppedBetween(t, call)
+				o.remove(h, owned)
+			})
 		}
 	}
 	t.Run("UCP stops after the update's calls, then a rollback", func(t *testing.T) {
@@ -140,7 +166,7 @@ func (o Ownership) failedUpdate(t *testing.T, call int, err error, after bool, r
 	for _, c := range o.Calls[:call] {
 		owned, confirmed = unionMembers(withoutMembers(owned, c.Removes), c.Adds), append(confirmed, c.Removes...)
 	}
-	if !rejected {
+	if !rejected || o.Calls[call].MayApplyWhenRejected {
 		owned = unionMembers(owned, o.Calls[call].Adds)
 	}
 	if call == 0 && rejected {
@@ -152,6 +178,10 @@ func (o Ownership) failedUpdate(t *testing.T, call int, err error, after bool, r
 		require.Equal(t, before.UnresolvedPaths, after.UnresolvedPaths)
 	}
 
+	if !(call == 0 && rejected) {
+		require.ElementsMatch(t, owned, o.saved(h), "the record owns the members the update may have added, and not those AWS confirmed it removed")
+	}
+
 	// Someone adds again, outside Radius, each member whose removal AWS confirmed. It is no longer the alias's.
 	for _, member := range confirmed {
 		o.Add(h.cc, member)
@@ -159,31 +189,83 @@ func (o Ownership) failedUpdate(t *testing.T, call int, err error, after bool, r
 	return h, owned, last
 }
 
-// stoppedUpdate deploys Last and updates to Next, but UCP stops after the update's calls, before it saves their
-// result, and a later request finds the update stale. It returns the harness, the members the alias may own, those
-// the update saved before its first call, and those it owned after Last.
-func (o Ownership) stoppedUpdate(t *testing.T) (*harness, []string, []string) {
+// saved returns the members the record shows the alias owns (ownedMembers).
+func (o Ownership) saved(h *harness) []string {
+	out := []string{}
+	for _, set := range h.record().Properties.OwnedMembers {
+		out = unionMembers(out, o.Members(set))
+	}
+	return out
+}
+
+// stoppedBetween deploys Last and updates to Next, but UCP stops once the update's call-th AWS call took effect, before
+// it saves anything more, and a later request finds the update stale. The record owns the members of the calls that
+// started: AWS confirmed the removals before the call, and each add up to it was saved before it was sent. A removal
+// by the call itself is still owned, because UCP stopped before it saved that AWS confirmed it. Someone then adds,
+// outside Radius, the members the removals before the call removed, and those the calls after it would have added. The
+// alias owns none of them. It returns the harness, the members the alias owns, and those it owned after Last.
+func (o Ownership) stoppedBetween(t *testing.T, call int) (*harness, []string, []string) {
 	h, last := o.deployLast(t)
+	stop(t, h, func(fn func()) { o.After(h.handler.Handler, call, fn) })
+	resp := h.put(o.Next)
+	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+	require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
+
+	owned := slices.Clone(last)
+	outside := []string{}
+	for i, c := range o.Calls {
+		switch {
+		case i < call:
+			owned = unionMembers(withoutMembers(owned, c.Removes), c.Adds)
+			outside = append(outside, c.Removes...)
+		case i == call:
+			owned = unionMembers(owned, c.Adds)
+		default:
+			outside = append(outside, c.Adds...)
+		}
+	}
+	require.ElementsMatch(t, owned, o.saved(h), "the record owns the members of the calls that started")
+	for _, member := range outside {
+		o.Add(h.cc, member)
+	}
+	t.Cleanup(func() { records.Now = time.Now })
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	return h, owned, last
+}
+
+// stop makes UCP stop at the point hook runs fn: fn saves the record again, so every later save of the request fails
+// as when UCP stopped, and the record keeps what it had.
+func stop(t *testing.T, h *harness, hook func(fn func())) {
 	id, err := resources.ParseResource(h.path())
 	require.NoError(t, err)
 	store := records.NewStore(h.db)
-	h.handler.mu.Lock()
-	h.handler.afterUpdate = func() {
-		// Another save of the record makes UCP's save of the update's result fail, as when UCP stops before it.
+	hook(func() {
 		rec, etag, err := store.Get(t.Context(), id)
 		require.NoError(t, err)
 		_, err = store.Save(t.Context(), rec, etag)
 		require.NoError(t, err)
-	}
-	h.handler.mu.Unlock()
+	})
+}
+
+// stoppedUpdate deploys Last and updates to Next, but UCP stops after the update's calls, before it saves their
+// result, and a later request finds the update stale. It returns the harness, the members the alias owns, which the
+// update's checkpoints saved, and those it owned after Last.
+func (o Ownership) stoppedUpdate(t *testing.T) (*harness, []string, []string) {
+	h, last := o.deployLast(t)
+	stop(t, h, func(fn func()) {
+		h.handler.mu.Lock()
+		defer h.handler.mu.Unlock()
+		h.handler.afterUpdate = fn
+	})
 	resp := h.put(o.Next)
 	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
 	require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
 
 	owned := slices.Clone(last)
 	for _, c := range o.Calls {
-		owned = unionMembers(owned, c.Adds)
+		owned = unionMembers(withoutMembers(owned, c.Removes), c.Adds)
 	}
+	require.ElementsMatch(t, owned, o.saved(h), "the record owns the members of every call")
 	t.Cleanup(func() { records.Now = time.Now })
 	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
 	return h, owned, last

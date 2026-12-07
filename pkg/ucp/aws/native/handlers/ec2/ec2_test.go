@@ -287,6 +287,7 @@ func Test_Ownership_VPNGatewayRoutePropagation(t *testing.T) {
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "RouteTableIds") },
 		Add:     func(store *awsfake.CloudControl, table string) { addPropagation(store, "vgw-1", table) },
 		Fail:    nativetest.FailAt(fs.failer),
+		After:   nativetest.AfterAt(fs.failer),
 	})
 }
 

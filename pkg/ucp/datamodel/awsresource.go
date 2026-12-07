@@ -55,11 +55,13 @@ type AWSResourceProperties struct {
 	// fails, so the previous LastApplied stays.
 	PendingLastApplied map[string]any `json:"pendingLastApplied"`
 
-	// OwnedMembers, for a native handler whose resource is some members of a parent (native.MemberClaimer), are the
+	// OwnedMembers, for a native handler whose resource is some members of a parent (native.ScopedReader), are the
 	// members the alias owns, as property sets the handler reads them by, while an update is in progress or after one
-	// failed: UCP saves the members the update may own before its first call, and the members the alias owns once it
-	// fails. While it isn't nil, UCP reads, updates, and deletes the members it lists instead of those LastApplied
-	// lists. It is cleared once a deploy succeeds, and saved without omitempty so an empty list stays distinct from nil.
+	// failed: UCP saves the members the alias owns when the update starts, the handler saves them again before each
+	// call that adds members and after each confirmed removal (native.UpdateRequest.Checkpoint), and UCP saves those it
+	// owns once the update fails. While it isn't nil, UCP reads, updates, and deletes the members it lists instead of
+	// those LastApplied lists. It is cleared once a deploy succeeds, and saved without omitempty so an empty list stays
+	// distinct from nil.
 	OwnedMembers []map[string]any `json:"ownedMembers"`
 
 	// UnresolvedPaths are paths of LastApplied, like the keys of FlattenProperties in pkg/aws/operations, whose value

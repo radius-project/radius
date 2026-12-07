@@ -351,7 +351,6 @@ type scopedHandler interface {
 	native.Handler
 	native.ScopedReader
 	native.ScopedDeleter
-	native.MemberClaimer
 }
 
 func (s scopedTokens) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
@@ -412,6 +411,9 @@ func Test_Ownership_Scoped(t *testing.T) {
 			}
 			current["Users"] = append(current["Users"].([]any), member)
 			store.Put(membershipType, "admins", current)
+		},
+		After: func(handler native.Handler, call int, fn func()) {
+			handler.(interface{ AfterCall(int, func()) }).AfterCall(call, fn)
 		},
 		Fail: func(handler native.Handler, call int, err error, after bool) {
 			fake := handler.(interface {

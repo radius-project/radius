@@ -52,7 +52,6 @@ var (
 	_ native.IdentifierEncoder  = (*DataLakeSettings)(nil)
 	_ native.ScopedReader       = (*DataLakeSettings)(nil)
 	_ native.ScopedDeleter      = (*DataLakeSettings)(nil)
-	_ native.MemberClaimer      = (*DataLakeSettings)(nil)
 	_ native.IdentifierResolver = (*DataLakeSettings)(nil)
 )
 
@@ -331,27 +330,20 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	}
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
-	// The Put is the update's one call, so when it fails, AWS confirmed none of its removals.
-	return awsapi.ChangeOwned(func(_ []any, addedAdmins []any) []map[string]any {
-		return ownedAdmins(request.Owned, addedAdmins)
+	return awsapi.ChangeOwned(request, func(removedAdmins []any, addedAdmins []any) []map[string]any {
+		return ownedAdmins(request.Owned, removedAdmins, addedAdmins)
 	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put})
 }
 
-// MayOwn returns the admins the alias may own once request has run, with APPEND: request.Owned, and the admins the
-// template lists that AWS didn't have. Without APPEND, the template's admins replace every admin, so it returns nil.
-func (h *DataLakeSettings) MayOwn(request native.UpdateRequest) []map[string]any {
-	if !appends(request.Desired) {
-		return nil
-	}
-	return ownedAdmins(request.Owned, anyList(minus(principalIDs(request.Desired, "Admins"), principalIDs(request.Current, "Admins"))))
-}
-
-// ownedAdmins returns the admins owned lists, and the admin IDs in added, as one set with APPEND, so ReadScoped reads
-// only them.
-func ownedAdmins(owned []map[string]any, added []any) []map[string]any {
+// ownedAdmins returns the admins owned lists, without the admin IDs in removed and with those in added, as one set
+// with APPEND, so ReadScoped reads only them.
+func ownedAdmins(owned []map[string]any, removed []any, added []any) []map[string]any {
 	ids := []string{}
 	for _, m := range owned {
 		ids = union(ids, principalIDs(m, "Admins"))
+	}
+	for _, id := range removed {
+		ids = minus(ids, []string{id.(string)})
 	}
 	for _, id := range added {
 		ids = union(ids, []string{id.(string)})

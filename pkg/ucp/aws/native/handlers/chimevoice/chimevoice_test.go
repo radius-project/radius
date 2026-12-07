@@ -119,6 +119,11 @@ func addOutside(store *awsfake.CloudControl, vc string, username string) {
 	store.Put(outsideType, vc, current)
 }
 
+// credentialsFailer returns the Failer of the fake client of a handler newTracked returned.
+func credentialsFailer(h native.Handler) *nativetest.Failer {
+	return &h.(*tracked).api.failer
+}
+
 // Test_Ownership_TerminationCredentials checks which usernames the alias owns after an update fails or UCP stops in
 // it. The update's Put also sends the password of outsider, which AWS lists from before the update, so outsider
 // never becomes the alias's.
@@ -130,12 +135,12 @@ func Test_Ownership_TerminationCredentials(t *testing.T) {
 		Last:    creds(testVC, "ana", "secret-ana", "bo", "secret-bo"),
 		Next:    creds(testVC, "bo", "secret-bo", outsider, "secret-outsider-2", "cy", "secret-cy", "di", "secret-di"),
 		Outside: outsider,
-		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}}},
+		// AWS's API reference doesn't say a Put that fails applies none of its credentials.
+		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}, MayApplyWhenRejected: true}},
 		Members: func(properties map[string]any) []string { return usernamesOf(properties) },
 		Add:     func(store *awsfake.CloudControl, username string) { addOutside(store, testVC, username) },
-		Fail: nativetest.FailAt(func(h native.Handler) *nativetest.Failer {
-			return &h.(*tracked).api.failer
-		}),
+		Fail:    nativetest.FailAt(credentialsFailer),
+		After:   nativetest.AfterAt(credentialsFailer),
 	})
 }
 

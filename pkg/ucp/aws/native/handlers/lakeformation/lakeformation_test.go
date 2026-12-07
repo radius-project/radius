@@ -156,9 +156,8 @@ func Test_Ownership_DataLakeSettings(t *testing.T) {
 			current["Admins"] = append(current["Admins"].([]any), map[string]any{"DataLakePrincipalIdentifier": id})
 			store.Put(settingsType, settingsIdentifier, current)
 		},
-		Fail: nativetest.FailAt(func(h native.Handler) *nativetest.Failer {
-			return &h.(*DataLakeSettings).api.(*fakeAPI).failer
-		}),
+		Fail:         nativetest.FailAt(settingsFailer),
+		After:        nativetest.AfterAt(settingsFailer),
 		KeepOnDelete: true,
 	})
 }
@@ -228,13 +227,23 @@ func permissionsSuite(t *testing.T, resource map[string]any, other map[string]an
 	}
 }
 
-// permissionUnits returns the permissions and grant options properties list, as the units awsapi.ChangeOwned takes.
+// permissionUnits returns the permissions and grant options properties list, as the units awsapi.ChangeOwned takes. A
+// set of members the alias owns lists grant options without their permission under grantOptionsKey.
 func permissionUnits(properties map[string]any) []string {
 	out := []string{}
-	for _, unit := range units(awsapi.Strings(properties, "Permissions"), awsapi.Strings(properties, "PermissionsWithGrantOption")) {
+	grants := union(awsapi.Strings(properties, "PermissionsWithGrantOption"), awsapi.Strings(properties, grantOptionsKey))
+	for _, unit := range units(awsapi.Strings(properties, "Permissions"), grants) {
 		out = append(out, unit.(string))
 	}
 	return out
+}
+
+// permissionsFailer and settingsFailer return the Failer of the fake client of a permissions or settings handler.
+func permissionsFailer(h native.Handler) *nativetest.Failer {
+	return &h.(*trackedPermissions).api.failer
+}
+func settingsFailer(h native.Handler) *nativetest.Failer {
+	return &h.(*DataLakeSettings).api.(*fakeAPI).failer
 }
 
 // Test_Ownership_Permissions checks which permissions and grant options the alias owns after an update fails or UCP
@@ -260,17 +269,17 @@ func Test_Ownership_Permissions(t *testing.T) {
 			if entry == nil {
 				entry = with(last, map[string]any{"Permissions": list(), "PermissionsWithGrantOption": list()})
 			}
+			perms, grants := awsapi.Strings(entry, "Permissions"), awsapi.Strings(entry, "PermissionsWithGrantOption")
 			if p, ok := strings.CutPrefix(unit, permissionUnit); ok {
-				entry["Permissions"] = append(entry["Permissions"].([]any), p)
+				perms = union(perms, []string{p})
 			} else if g, ok := strings.CutPrefix(unit, grantUnit); ok {
-				entry["Permissions"] = append(entry["Permissions"].([]any), g)
-				entry["PermissionsWithGrantOption"] = append(entry["PermissionsWithGrantOption"].([]any), g)
+				perms, grants = union(perms, []string{g}), union(grants, []string{g})
 			}
+			entry["Permissions"], entry["PermissionsWithGrantOption"] = anyList(perms), anyList(grants)
 			store.Put(outsideType, id, entry)
 		},
-		Fail: nativetest.FailAt(func(h native.Handler) *nativetest.Failer {
-			return &h.(*trackedPermissions).api.failer
-		}),
+		Fail:  nativetest.FailAt(permissionsFailer),
+		After: nativetest.AfterAt(permissionsFailer),
 	})
 }
 

@@ -288,7 +288,7 @@ func Test_ChangeMembers(t *testing.T) {
 					return nil
 				}
 			}
-			err := ChangeMembers(m, owned, "admins",
+			err := ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins",
 				MemberCall{Removes: []any{"ANA"}, Call: call(0)},
 				MemberCall{Adds: []any{"cy"}, Call: call(1)},
 				MemberCall{Adds: []any{"di"}, Call: call(2)},
@@ -311,8 +311,68 @@ func Test_ChangeMembers(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, ChangeMembers(m, owned, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
+	require.NoError(t, ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
 	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "BO"}}}, owned, "the members owned before stay as they are")
+}
+
+// Test_ChangeMembers_Checkpoint checks what an update that removes ana and adds cy and di saves as owned: each add
+// before its call, and each removal once AWS confirmed it. A checkpoint that fails stops the update before its call.
+func Test_ChangeMembers_Checkpoint(t *testing.T) {
+	m := &native.Members{Parent: "GroupName", List: "Users"}
+	owned := []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "bo"}}}
+	members := func(sets []map[string]any) []string {
+		out := []string{}
+		for _, set := range sets {
+			_, list := m.Of("admins|alias", set)
+			out = append(out, list...)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	run := func(failAt int) ([][]string, []int, error) {
+		saved, made := [][]string{}, []int{}
+		request := native.UpdateRequest{Owned: owned, Checkpoint: func(sets []map[string]any) error {
+			if len(saved) == failAt {
+				return errors.New("the record changed")
+			}
+			saved = append(saved, members(sets))
+			return nil
+		}}
+		call := func(i int) func() error { return func() error { made = append(made, i); return nil } }
+		err := ChangeMembers(m, request, "admins",
+			MemberCall{Removes: []any{"ana"}, Call: call(0)},
+			MemberCall{Adds: []any{"cy"}, Call: call(1)},
+			MemberCall{Adds: []any{"di"}, Call: call(2)},
+		)
+		return saved, made, err
+	}
+
+	saved, made, err := run(-1)
+	require.NoError(t, err)
+	require.Equal(t, []int{0, 1, 2}, made)
+	require.Equal(t, [][]string{{"bo"}, {"bo", "cy"}, {"bo", "cy", "di"}}, saved, "the removal once confirmed, then each add before its call")
+
+	saved, made, err = run(1)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, []int{0}, made, "the add whose checkpoint failed is never sent")
+	require.Equal(t, [][]string{{"bo"}}, saved)
+	require.Equal(t, native.OutcomePartial, failure.Outcome)
+	require.Equal(t, []string{"bo"}, members(failure.Owned))
+
+	saved, made, err = run(0)
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, []int{0}, made, "the removal AWS confirmed is never saved, so the update stops")
+	require.Empty(t, saved)
+	require.Equal(t, native.OutcomePartial, failure.Outcome)
+	require.Equal(t, []string{"bo"}, members(failure.Owned))
+
+	made = nil
+	err = ChangeMembers(m, native.UpdateRequest{Owned: owned, Checkpoint: func([]map[string]any) error { return errors.New("the record changed") }}, "admins",
+		MemberCall{Adds: []any{"cy"}, Call: func() error { made = append(made, 9); return nil }})
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome, "nothing was sent")
+	require.NotContains(t, made, 9)
 }
 
 func Test_FieldNames(t *testing.T) {

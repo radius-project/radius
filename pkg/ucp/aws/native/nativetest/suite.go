@@ -3001,10 +3001,6 @@ func (s scoped) DeleteScoped(ctx context.Context, region string, identifier stri
 	})
 }
 
-func (s scoped) MayOwn(request native.UpdateRequest) []map[string]any {
-	return s.r.Handler.(native.MemberClaimer).MayOwn(request)
-}
-
 // The recorder always has the methods of native.DeletePreparer, so the registry and UCP see them whatever the
 // handler under test has. DeleteToken returns "" for a handler without them, so UCP never calls DeleteWithToken.
 

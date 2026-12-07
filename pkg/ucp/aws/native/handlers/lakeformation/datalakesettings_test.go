@@ -211,6 +211,31 @@ func Test_DataLakeSettings_AppendRemovalFails(t *testing.T) {
 	})
 }
 
+// Test_DataLakeSettings_CheckpointFromPutSnapshot updates APPEND admins to add reader, after UCP's read showed reader,
+// but someone removed it outside Radius before the update's own read. The Put adds reader back, so the update saves
+// reader as the alias's before the Put, from the read the Put is built from, not from UCP's earlier read.
+func Test_DataLakeSettings_CheckpointFromPutSnapshot(t *testing.T) {
+	appendAdmins := func(ids ...string) map[string]any {
+		return map[string]any{"MutationType": mutationAppend, "Admins": admins(ids...)}
+	}
+	h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA)})
+	request := updateRequest(t, appendAdmins(adminA, reader), appendAdmins(adminA, reader))
+	request.Patch = patchOf(t, appendAdmins(adminA), appendAdmins(adminA, reader))
+	request.Owned = []map[string]any{appendAdmins(adminA)}
+	saved := [][]string{}
+	request.Checkpoint = func(sets []map[string]any) error {
+		saved = append(saved, ownedAdminIDs(sets))
+		return nil
+	}
+	api.failer.FailOn(0, nativefake.ServerError("InternalServiceException", "failed"), true)
+	err := h.Update(t.Context(), request)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, [][]string{{adminA, reader}}, saved, "the update saves reader before the Put")
+	require.Equal(t, []string{adminA, reader}, ownedAdminIDs(failure.Owned))
+	require.Equal(t, []string{outside, adminA, reader}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put added reader")
+}
+
 // ownedAdminIDs returns the admins sets list, each once, sorted.
 func ownedAdminIDs(sets []map[string]any) []string {
 	out := []string{}

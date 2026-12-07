@@ -83,6 +83,7 @@ func Test_Ownership_UserToGroupAddition(t *testing.T) {
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
 		Add:     func(store *awsfake.CloudControl, user string) { addOutside(store, "admins", user) },
 		Fail:    nativetest.FailAt(failer),
+		After:   nativetest.AfterAt(failer),
 	})
 }
 

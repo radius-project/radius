@@ -40,7 +40,6 @@ var (
 	_ native.IdentifierEncoder  = (*Permissions)(nil)
 	_ native.ScopedReader       = (*Permissions)(nil)
 	_ native.ScopedDeleter      = (*Permissions)(nil)
-	_ native.MemberClaimer      = (*Permissions)(nil)
 	_ native.Validator          = (*Permissions)(nil)
 	_ native.IdentifierResolver = (*Permissions)(nil)
 )
@@ -73,7 +72,7 @@ func (h *Permissions) TypeName() string {
 
 // Options returns how UCP uses the handler. Permissions can't be listed as resources of the type.
 func (h *Permissions) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, OwnedKeys: []string{grantOptionsKey}}
 }
 
 // Identifier returns the JSON of DataLakePrincipal and the canonical form of Resource, with object keys sorted, or ""
@@ -481,7 +480,8 @@ func managedOf(managed []map[string]any) ([]string, []string) {
 // grantOptionsKey is the property of a set of members the alias owns (native.Failure.Owned) that lists grant options
 // the alias owns without their permission, such as one an update added to a permission the principal had before.
 // PermissionsWithGrantOption can't say that, because a template that sets it grants the permission too. A template
-// can't set it.
+// can't set it, and UCP leaves it out of every set but the members the alias owns (native.Options.OwnedKeys), such as
+// the last-applied properties of a template an older UCP saved.
 const grantOptionsKey = "RadiusOwnedGrantOptions"
 
 // ownedSet returns the set of members the alias owns for the principal and resource of properties: the permissions
@@ -645,16 +645,9 @@ func (h *Permissions) Update(ctx context.Context, request native.UpdateRequest) 
 			Call: func() error { return h.grant(ctx, request.Region, t, addPerms, c.addGrants) },
 		})
 	}
-	return awsapi.ChangeOwned(func(removed []any, added []any) []map[string]any {
+	return awsapi.ChangeOwned(request, func(removed []any, added []any) []map[string]any {
 		return ownedAfter(request, removed, added)
 	}, calls...)
-}
-
-// MayOwn returns the permissions and grant options the alias may own once request has run: request.Owned, and the
-// permissions and grant options the template grants that the principal didn't have.
-func (h *Permissions) MayOwn(request native.UpdateRequest) []map[string]any {
-	c := changeOf(request)
-	return ownedAfter(request, nil, units(c.newPerms, c.addGrants))
 }
 
 // permissionsChange is what an update revokes and grants: the permissions and grant options the template no longer

@@ -21,6 +21,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 // Deployment deploys templates of one alias through UCP's controllers and worker, as the suite's cases do, with the
@@ -55,4 +59,25 @@ func (d *Deployment) Put(properties map[string]any) (int, string) {
 	}
 	require.NotNil(d.h.t, rec.Properties)
 	return resp.status, rec.Properties.AWSIdentifier
+}
+
+// Delete sends a DELETE of the alias and finishes the operation it starts. It fails the test unless UCP removes the
+// record.
+func (d *Deployment) Delete() {
+	d.h.t.Helper()
+	d.h.removeEventually()
+	require.Nil(d.h.t, d.h.record())
+}
+
+// Edit changes the alias's record as change says and saves it, such as to stand for a record an older UCP saved.
+func (d *Deployment) Edit(change func(rec *datamodel.AWSResource)) {
+	d.h.t.Helper()
+	id, err := resources.ParseResource(d.h.path())
+	require.NoError(d.h.t, err)
+	store := records.NewStore(d.h.db)
+	rec, etag, err := store.Get(d.h.t.Context(), id)
+	require.NoError(d.h.t, err)
+	change(rec)
+	_, err = store.Save(d.h.t.Context(), rec, etag)
+	require.NoError(d.h.t, err)
 }

@@ -37,7 +37,6 @@ var (
 	_ native.Handler       = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedReader  = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedDeleter = (*VPNGatewayRoutePropagation)(nil)
-	_ native.MemberClaimer = (*VPNGatewayRoutePropagation)(nil)
 	_ native.Validator     = (*VPNGatewayRoutePropagation)(nil)
 )
 
@@ -229,13 +228,7 @@ func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.
 			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
 		}
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired["VpnGatewayId"], calls...)
-}
-
-// MayOwn returns the route tables the alias may own once request has run: request.Owned, and the route tables the
-// template lists that the gateway didn't propagate to.
-func (h *VPNGatewayRoutePropagation) MayOwn(request native.UpdateRequest) []map[string]any {
-	return h.Options().Members.MayOwn(request)
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["VpnGatewayId"], calls...)
 }
 
 // Delete is not used: UCP deletes with DeleteScoped, so propagation Radius doesn't manage stays on.
