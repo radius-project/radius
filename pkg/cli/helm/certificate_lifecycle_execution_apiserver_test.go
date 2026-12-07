@@ -28,7 +28,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestCertificateSelectedMutationNativeAdmission(t *testing.T) {
@@ -36,8 +35,7 @@ func TestCertificateSelectedMutationNativeAdmission(t *testing.T) {
 		t.Skip("Set KUBEBUILDER_ASSETS for isolated lifecycle mutation tests.")
 	}
 	kubeconfig, kube := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	store := &rotationStore{kube: kube, dynamic: client, namespace: RadiusSystemNamespace, release: radiusReleaseName, now: time.Now}
