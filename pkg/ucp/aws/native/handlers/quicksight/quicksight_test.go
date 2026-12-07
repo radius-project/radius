@@ -114,8 +114,13 @@ func Test_Suite_TemplateAliasSparse(t *testing.T) {
 
 // runAliasSuite runs the suite with a fake configure changes, when it is set.
 func runAliasSuite(t *testing.T, configure func(*fakeAPI)) {
+	nativetest.Run(t, aliasSuite(t, configure))
+}
+
+// aliasSuite returns the template alias suite with a fake configure changes, when it is set.
+func aliasSuite(t *testing.T, configure func(*fakeAPI)) nativetest.Suite {
 	properties := aliasTemplate()
-	nativetest.Run(t, nativetest.Suite{
+	return nativetest.Suite{
 		TypeName:    templateAliasType,
 		Schema:      readFile(t, "aws-quicksight-templatealias.json"),
 		Metadata:    readFile(t, "aws-quicksight-templatealias.metadata.json"),
@@ -147,7 +152,7 @@ func runAliasSuite(t *testing.T, configure func(*fakeAPI)) {
 			return map[string]any{"AwsAccountId": id.account, "TemplateId": id.template, "AliasName": id.alias}
 		},
 		API: aliasAPI,
-	})
+	}
 }
 
 func Test_InRegion(t *testing.T) {

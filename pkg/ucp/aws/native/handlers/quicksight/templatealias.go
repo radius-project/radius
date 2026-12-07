@@ -199,7 +199,7 @@ func (h *TemplateAlias) ReadRecorded(ctx context.Context, region string, identif
 
 // point points the alias to version, for an alias that exists, and waits until a read shows it.
 func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, version int64) error {
-	_, err := h.api.UpdateTemplateAlias(ctx, &quicksight.UpdateTemplateAliasInput{
+	out, err := h.api.UpdateTemplateAlias(ctx, &quicksight.UpdateTemplateAliasInput{
 		AwsAccountId:          aws.String(id.account),
 		TemplateId:            aws.String(id.template),
 		AliasName:             aws.String(id.alias),
@@ -208,14 +208,17 @@ func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, ve
 	if err != nil {
 		return startError(templateAliasType, "template", err)
 	}
-	return h.confirm(ctx, region, id, version)
+	answered := out.TemplateAlias != nil && aws.ToInt64(out.TemplateAlias.TemplateVersionNumber) == version
+	return h.confirm(ctx, region, id, version, answered)
 }
 
 // confirm reads the alias until it shows version, for up to confirmReads reads. AWS accepted the change, but until a
 // read shows it, the next deploy could read the previous version and keep it. So when no read shows it, confirm
 // returns a failure whose outcome is unknown, and the next deploy sends the template's version again. A read without
-// a version, which AWS's TemplateAlias allows, shows nothing, so it never confirms the change.
-func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, version int64) error {
+// a version, which AWS's TemplateAlias allows, can't show a previous version: the next deploy reads the version UCP
+// records. So it confirms the change when answered, which says AWS's answer to the update showed version, and shows
+// nothing otherwise.
+func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, version int64, answered bool) error {
 	var err error
 	versionless := false
 	for i := range confirmReads {
@@ -231,6 +234,9 @@ func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, 
 			return nil
 		}
 		versionless = err == nil && alias.TemplateVersionNumber == nil
+		if versionless && answered {
+			return nil
+		}
 	}
 	message := fmt.Sprintf("%s: AWS accepted pointing the alias %q to version %d, but no read showed it within %s, so UCP can't tell what AWS has. Deploy again.",
 		templateAliasType, id, version, confirmReads*confirmPause)

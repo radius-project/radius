@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 	"math"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -29,6 +30,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 func newAliasHandler() (*TemplateAlias, *fakeAPI) {
@@ -306,7 +308,7 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	h.wait = sleep
-	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3)
+	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3, false)
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, context.Canceled.Error())
 }
@@ -346,4 +348,25 @@ func Test_TemplateAlias_NeverShown(t *testing.T) {
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	require.Equal(t, createReads, api.calls["DescribeTemplateAlias"])
+}
+
+// Test_Deploy_TemplateAliasVersionlessReads checks, through UCP's controllers and worker, a deploy that changes the
+// alias's version when DescribeTemplateAlias leaves out the optional TemplateVersionNumber and UpdateTemplateAlias
+// returns it. The update's answer confirms the change, because a read without a version can't show a stale one: the
+// next deploy reads the version the record has, so it sends nothing.
+func Test_Deploy_TemplateAliasVersionlessReads(t *testing.T) {
+	var api *fakeAPI
+	d := nativetest.NewDeployment(t, aliasSuite(t, func(f *fakeAPI) { api = f }))
+	d.Deploy(aliasTemplate())
+	api.describeNoVersion = true
+
+	changed := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
+	status, _ := d.Put(changed)
+	require.Less(t, status, http.StatusBadRequest, "the update's answer shows version 3")
+	require.Equal(t, float64(3), api.store.Resource(templateAliasType, account+"|report|live")["TemplateVersionNumber"])
+
+	updates := api.calls["UpdateTemplateAlias"]
+	status, _ = d.Put(changed)
+	require.Less(t, status, http.StatusBadRequest)
+	require.Equal(t, updates, api.calls["UpdateTemplateAlias"], "a redeploy sends nothing")
 }

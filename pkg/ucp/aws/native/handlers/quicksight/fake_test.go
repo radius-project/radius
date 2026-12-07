@@ -136,6 +136,9 @@ type fakeAPI struct {
 	// reference marks both optional.
 	noVersion, noAliasArn bool
 
+	// describeNoVersion makes DescribeTemplateAlias alone leave out an alias's TemplateVersionNumber.
+	describeNoVersion bool
+
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
 
@@ -498,6 +501,9 @@ func (f *fakeAPI) DescribeTemplateAlias(ctx context.Context, in *quicksight.Desc
 		return nil, fault("ResourceNotFoundException", "the template has no alias %q", aws.ToString(in.AliasName))
 	}
 	out := f.templateAlias(id)
+	if f.describeNoVersion {
+		out.TemplateVersionNumber = nil
+	}
 	if old, ok := f.stale[id]; ok && out.TemplateVersionNumber != nil {
 		out.TemplateVersionNumber = aws.Int64(int64(old.version))
 		if old.reads--; old.reads <= 0 && !f.holdVersion {
