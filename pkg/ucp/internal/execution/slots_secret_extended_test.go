@@ -73,6 +73,7 @@ func TestCheckCombinedSlots(t *testing.T) {
 		textPart("Server="), dbRef("/host"), textPart(";Password="), listRef("/password"),
 	}}
 	hostPort := model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/host"), textPart(":"), dbRef("/port")}}
+	arrays := model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}
 	cases := []struct {
 		name  string
 		slot  model.BodySlot
@@ -91,11 +92,11 @@ func TestCheckCombinedSlots(t *testing.T) {
 		{"format object", model.BodySlot{Render: model.RenderFormat, Parts: []model.SlotPart{textPart("o="), dbRef("/o")}}, `"o={'z':'O'Brien','a':false}"`, true},
 		{"empty text concat", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{textPart(""), dbRef("/host"), dbRef("/name")}}, `"redisname"`, true},
 		{"missing output", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{textPart("x"), dbRef("/missing")}}, `"x"`, false},
-		{"arrays", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}, `[[2,1],null,{},[4],3]`, true},
-		{"arrays reordered", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}, `[[2,1],null,{},3,[4]]`, false},
-		{"arrays short", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}, `[[2,1],null,{},[4]]`, false},
-		{"arrays long", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}, `[[2,1],null,{},[4],3,3]`, false},
-		{"arrays as a string", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), listRef("/b")}}, `"[[2,1],null,{},[4],3]"`, false},
+		{"arrays", arrays, `[[2,1],null,{},[4],3]`, true},
+		{"arrays reordered", arrays, `[[2,1],null,{},3,[4]]`, false},
+		{"arrays short", arrays, `[[2,1],null,{},[4]]`, false},
+		{"arrays long", arrays, `[[2,1],null,{},[4],3,3]`, false},
+		{"arrays as a string", arrays, `"[[2,1],null,{},[4],3]"`, false},
 		{"empty arrays", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{listRef("/e"), listRef("/e")}}, `[]`, true},
 		{"array then string", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{dbRef("/a"), dbRef("/s")}}, `[[2,1],null,{},"str"]`, false},
 		{"text forces string mode", model.BodySlot{Render: model.RenderConcat, Parts: []model.SlotPart{textPart(""), dbRef("/a"), listRef("/b")}}, `[[2,1],null,{},[4],3]`, false},

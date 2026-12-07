@@ -41,64 +41,70 @@ import (
 )
 
 func Test_SendStart_ExecutionExtended(t *testing.T) {
-	for _, scenario := range []string{"revoked while busy", "outage while busy", "wrong token", "wrong action", "wrong operation", "missing binder"} {
-		t.Run(records.OperationUpdate+"/"+scenario, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sendOp     string
+		change     func(*datamodel.AWSResource)
+		revokeBusy bool
+		wantCalls  int
+	}{
+		{name: "revoked while busy", sendOp: records.OperationUpdate, revokeBusy: true, wantCalls: 1},
+		{name: "wrong token", sendOp: records.OperationUpdate, change: func(rec *datamodel.AWSResource) {
+			rec.Properties.Execution.RequestToken = "6f1d1b8b-6a29-4d47-8f0b-5ad7c1d3e111"
+		}},
+		{name: "wrong action", sendOp: records.OperationUpdate, change: func(rec *datamodel.AWSResource) {
+			rec.Properties.Execution.Action = "aws.test/native/read"
+		}},
+		{name: "wrong operation", sendOp: records.OperationCreate},
+	} {
+		t.Run(records.OperationUpdate+"/"+tc.name, func(t *testing.T) {
 			binder := &fakeBinder{}
-			var adapter ExecutionBinder = binder
-			if scenario == "missing binder" {
-				adapter = nil
+			f, h, c, action := startBound(t, records.OperationUpdate, binder)
+			if tc.change != nil {
+				f.saveWith(tc.change)
 			}
-			f, h, c, action := startBound(t, records.OperationUpdate, adapter)
-			switch scenario {
-			case "wrong token":
-				f.saveWith(func(rec *datamodel.AWSResource) {
-					rec.Properties.Execution.RequestToken = "6f1d1b8b-6a29-4d47-8f0b-5ad7c1d3e111"
-				})
-			case "wrong action":
-				f.saveWith(func(rec *datamodel.AWSResource) { rec.Properties.Execution.Action = "aws.test/native/read" })
-			}
-			denied := &authz.DeniedError{Code: v1.CodeExecutionRecordNotActive, Action: action, Target: startID}
-			switch scenario {
-			case "revoked while busy", "outage while busy":
+			if tc.revokeBusy {
 				f.fake.SetBusy(1)
 				h.after = func() {
-					binder.err = denied
-					if scenario == "outage while busy" {
-						binder.err = errors.New("execution store unavailable")
-					}
+					binder.err = &authz.DeniedError{Code: v1.CodeExecutionRecordNotActive, Action: action, Target: startID}
 				}
 			}
-			sendOp := records.OperationUpdate
-			if scenario == "wrong operation" {
-				sendOp = records.OperationCreate
-			}
-			got, result := f.sendStart(c, sendOp, f.op)
-			wantCalls := 0
-			switch scenario {
-			case "outage while busy", "missing binder":
-				require.Nil(t, got)
-				require.True(t, result.Requeue)
-				require.Equal(t, records.StartWaiting, f.record().Properties.StartState)
-				require.NotNil(t, f.record().Properties.Execution)
-				if scenario == "outage while busy" {
-					binder.err, h.after = nil, nil
-					got, result = f.sendStart(c, records.OperationUpdate, f.op)
-					require.Nil(t, result.Error)
-					require.NotNil(t, got, "redelivery retries the same bound operation after the store recovers")
-					wantCalls = 2
-				}
-			default:
-				require.Nil(t, got)
-				require.NotNil(t, result.Error)
-				require.Empty(t, f.record().Properties.StartState)
-				require.Equal(t, f.op.String(), f.record().Properties.LastRequestToken)
-			}
-			if scenario == "revoked while busy" {
-				wantCalls = 1
-			}
-			requireBoundStartWork(t, h, action, wantCalls)
+			got, result := f.sendStart(c, tc.sendOp, f.op)
+			require.Nil(t, got)
+			require.NotNil(t, result.Error)
+			rec := f.record()
+			require.Empty(t, rec.Properties.StartState)
+			require.Equal(t, f.op.String(), rec.Properties.LastRequestToken)
+			requireBoundStartWork(t, h, action, tc.wantCalls)
 		})
 	}
+
+	requireWaiting := func(t *testing.T, f *startFixture, c *AwaitController) {
+		t.Helper()
+		got, result := f.sendStart(c, records.OperationUpdate, f.op)
+		require.Nil(t, got)
+		require.True(t, result.Requeue)
+		rec := f.record()
+		require.Equal(t, records.StartWaiting, rec.Properties.StartState)
+		require.NotNil(t, rec.Properties.Execution)
+	}
+	t.Run(records.OperationUpdate+"/missing binder", func(t *testing.T) {
+		f, h, c, action := startBound(t, records.OperationUpdate, nil)
+		requireWaiting(t, f, c)
+		requireBoundStartWork(t, h, action, 0)
+	})
+	t.Run(records.OperationUpdate+"/outage while busy", func(t *testing.T) {
+		binder := &fakeBinder{}
+		f, h, c, action := startBound(t, records.OperationUpdate, binder)
+		f.fake.SetBusy(1)
+		h.after = func() { binder.err = errors.New("execution store unavailable") }
+		requireWaiting(t, f, c)
+		binder.err, h.after = nil, nil
+		got, result := f.sendStart(c, records.OperationUpdate, f.op)
+		require.Nil(t, result.Error)
+		require.NotNil(t, got, "redelivery retries the same bound operation after the store recovers")
+		requireBoundStartWork(t, h, action, 2)
+	})
 }
 
 func Test_SendStart_ReplacementBinding(t *testing.T) {
