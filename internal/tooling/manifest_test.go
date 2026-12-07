@@ -299,6 +299,33 @@ func TestSyncVersionFiles(t *testing.T) {
 	}
 }
 
+func TestSyncChecksumFiles(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "pins.go")
+	if err := os.WriteFile(path, []byte("package pins\n\nvar checksums = map[string]string{\n\"stale\": \"old\",\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := validManifestForValidation().Tools[0]
+	tool.Platforms["windows_arm64"] = Platform{Asset: "tool-{version}.exe", Checksum: strings.Repeat("b", 64)}
+	tool.VersionFiles = []VersionFile{{
+		Path: "pins.go", Format: "go-checksums",
+		Prefix: "var checksums = map[string]string{", Suffix: "\n}",
+	}}
+	if err := SyncVersionFiles(root, tool); err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "package pins\n\nvar checksums = map[string]string{\n" +
+		"\t\"tool\":            \"" + strings.Repeat("a", 64) + "\",\n" +
+		"\t\"tool-v1.0.0.exe\": \"" + strings.Repeat("b", 64) + "\",\n}\n"
+	if string(contents) != want {
+		t.Fatalf("generated checksum map = %s, want %s", contents, want)
+	}
+}
+
 func TestWriteManifestPreservesComments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tools.yaml")
 	contents := `schemaVersion: 1
