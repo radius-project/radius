@@ -129,10 +129,17 @@ parse_args() {
     [[ -f "${TARGETS_FILE}" ]] || fail "targets file not found: ${TARGETS_FILE}"
 }
 
-# Prints the required platforms of a Radius-built image, one per line.
+# Prints the required platforms of a Radius-built image, one per line. Images
+# with releasePatching false, such as argocd-plugin whose release install files
+# pin its digest, change only through a new release.
 image_platforms() {
     local name="$1"
 
+    if jq -e --arg name "${name}" \
+        'any(.images[]; .name == $name and .releasePatching == false)' \
+        "${TARGETS_FILE}" > /dev/null 2>&1; then
+        fail "${name} is only updated by a new release, not by image patching"
+    fi
     jq -er --arg name "${name}" '
         [.images[] | select(.name == $name and .radiusBuild == true)]
         | if length == 1 then .[0].requiredPlatforms[] else empty end
@@ -146,7 +153,7 @@ list_images() {
     local name
 
     if [[ -z "${IMAGES//[[:space:]]/}" ]]; then
-        jq -c '[.images[] | select(.radiusBuild == true) | .name] | unique' "${TARGETS_FILE}" ||
+        jq -c '[.images[] | select(.radiusBuild == true and .releasePatching != false) | .name] | unique' "${TARGETS_FILE}" ||
             fail "could not read the Radius-built images from ${TARGETS_FILE}"
         return
     fi

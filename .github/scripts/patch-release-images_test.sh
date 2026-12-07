@@ -87,6 +87,8 @@ setup() {
      "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
+    {"name": "argocd-plugin", "radiusBuild": true, "category": "non-go",
+     "releasePatching": false, "requiredPlatforms": ["linux/amd64"]},
     {"name": "dashboard", "radiusBuild": false,
      "requiredPlatforms": ["linux/amd64"]}
   ]
@@ -1522,6 +1524,17 @@ test_images_defaults_to_every_radius_built_image() {
     [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
 }
 
+test_images_rejects_an_image_excluded_from_patching() {
+    setup
+    local output
+    if output="$(bash "${SCRIPT}" images --version 0.62.0 --images argocd-plugin \
+        --targets "${TEST_ROOT}/targets.json" 2>&1)"; then
+        fail_test "an image excluded from patching must be rejected"
+    fi
+    [[ "${output}" == *"argocd-plugin is only updated by a new release"* ]] ||
+        fail_test "unexpected rejection: ${output}"
+}
+
 test_patch_skips_an_image_with_nothing_to_fix() {
     local findings
     for findings in "go other secret" "os-low"; do
@@ -1561,8 +1574,8 @@ test_patch_skips_an_image_with_nothing_to_fix() {
     fi
 }
 
-# chart_key must cover every Radius-built image the chart deploys in the real
-# targets file, with a key the chart's values define.
+# chart_key must cover every patchable Radius-built image in the real targets
+# file, with a key the chart's values define.
 test_every_radius_built_image_has_a_chart_key() {
     local root
     local name
@@ -1579,8 +1592,7 @@ test_every_radius_built_image_has_a_chart_key() {
         [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
             grep -c "^  image: ${name}$")" == "1" ]] ||
             fail_test "chart key ${key} does not deploy ${name}"
-    done < <(jq -r '.helm.expectedImages as $chart | .images[]
-        | select(.radiusBuild == true and (.name | IN($chart[]))) | .name' \
+    done < <(jq -r '.images[] | select(.radiusBuild == true and .releasePatching != false) | .name' \
         "${root}/.github/release-parity/targets.json")
     # The clear command must clear exactly the keys the install command sets.
     # shellcheck disable=SC2016
