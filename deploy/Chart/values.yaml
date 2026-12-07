@@ -253,6 +253,12 @@ ucp:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
     dequeueInterval: ""
+  executionModeFence:
+    # The latch token logged by an Off or DryRun UCP. Set it only after every Off or DryRun
+    # UCP has stopped and its forwarded work has finished; resource providers are fenced by
+    # credential revocation, not by this token. Enforce UCP refuses execution requests that
+    # reach activation until it matches the current latch. See the chart README.
+    confirmNonEnforceStopped: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

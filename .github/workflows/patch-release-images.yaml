@@ -176,24 +176,19 @@ jobs:
 
       # Fails unless the latest attempt of this image's patch job succeeded,
       # so a layout from an earlier attempt is never published after a later
-      # attempt failed its scan.
+      # attempt failed its scan. Waits briefly when the jobs API doesn't show
+      # the upload step's start time yet.
       - name: Find the patched layout
         id: layout
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ matrix.image }}
-          REPOSITORY: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[]' > "${RUNNER_TEMP}/jobs.json"
-          gh api --paginate "repos/${REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
-            --jq '.artifacts[]' > "${RUNNER_TEMP}/artifacts.json"
           artifact="$(bash ./.github/scripts/patch-release-images.sh layout-artifact \
             --image "${IMAGE}" \
             --targets .github/release-parity/targets.json \
-            --jobs "${RUNNER_TEMP}/jobs.json" \
-            --artifacts "${RUNNER_TEMP}/artifacts.json")"
+            --run-id "${RUN_ID}")"
           echo "artifact-id=${artifact}" >> "${GITHUB_OUTPUT}"
 
       - name: Download patched layout

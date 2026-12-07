@@ -38,6 +38,7 @@ var iamPrefixes = map[string]string{
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
+	"connect":                  "connect",
 	"databasemigrationservice": "dms",
 	"dax":                      "dax",
 	"docdb":                    "rds",
@@ -58,6 +59,7 @@ var iamPrefixes = map[string]string{
 	"opensearch":               "es",
 	"quicksight":               "quicksight",
 	"rds":                      "rds",
+	"redshift":                 "redshift",
 	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
@@ -66,6 +68,7 @@ var iamPrefixes = map[string]string{
 	"servicecatalog":           "servicecatalog",
 	"ses":                      "ses",
 	"sesv2":                    "ses",
+	"sns":                      "sns",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
 }

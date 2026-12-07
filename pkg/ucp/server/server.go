@@ -19,6 +19,7 @@ package server
 import (
 	"context"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/hosting"
 	"github.com/radius-project/radius/pkg/components/metrics/metricsservice"
@@ -29,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/api"
 	ucp_aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
 	"github.com/radius-project/radius/pkg/ucp/initializer"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
 
@@ -55,6 +57,11 @@ func NewServer(ctx context.Context, options *ucp.Options) (*hosting.Host, error)
 	services := []hosting.Service{
 		frontend,
 		backend.NewService(options),
+	}
+
+	switch options.Config.Authorization.EffectiveMode() {
+	case authz.ModeDryRun, authz.ModeEnforce:
+		services = append(services, execution.NewCleanupService(options.DatabaseProvider))
 	}
 
 	if options.UserAuthorization != nil {

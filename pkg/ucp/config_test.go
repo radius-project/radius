@@ -106,6 +106,18 @@ func Test_LoadConfig_AWS(t *testing.T) {
 	require.Error(t, err)
 }
 
+func Test_LoadConfig_ExecutionModeFence(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte("executionModeFence:\n  confirmNonEnforceStopped: \"3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f\"\n"))
+	require.NoError(t, err)
+	require.Equal(t, "3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f", config.ExecutionModeFence.ConfirmNonEnforceStopped)
+
+	config, err = LoadConfig([]byte("logging:\n  level: info\n"))
+	require.NoError(t, err)
+	require.Empty(t, config.ExecutionModeFence.ConfirmNonEnforceStopped)
+}
+
 func Test_LoadConfig_CallerAuthentication(t *testing.T) {
 	t.Parallel()
 	config, err := LoadConfig([]byte(`

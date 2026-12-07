@@ -77,12 +77,31 @@ data:
     workerServer:
       dequeueInterval: {{ . | quote }}
     {{- end }}
+    {{- with dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp }}
+
+    executionModeFence:
+      confirmNonEnforceStopped: {{ . | quote }}
+    {{- end }}
 
     ucp:
       kind: kubernetes
     
     routing:
       defaultDownstreamEndpoint: "http://dynamic-rp.radius-system:8082"
+      {{- if ne (include "radius.authz.mode" .) "off" }}
+      {{- /* Owners for internal component authorization. Route URLs never assign ownership. */}}
+      componentOwners:
+        - component: "applications-rp.{{ .Release.Namespace }}.svc"
+          namespaces:
+            - Applications.Core
+            - Radius.Core
+            - Applications.Dapr
+            - Applications.Datastores
+            - Applications.Messaging
+        - component: "bicep-de.{{ .Release.Namespace }}.svc"
+          namespaces:
+            - Microsoft.Resources
+      {{- end }}
       {{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
       authenticateDeploymentEngine: true
       {{- end }}

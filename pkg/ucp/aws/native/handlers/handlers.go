@@ -26,6 +26,7 @@ import (
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	codebuildsdk "github.com/aws/aws-sdk-go-v2/service/codebuild"
+	connectsdk "github.com/aws/aws-sdk-go-v2/service/connect"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
 	daxsdk "github.com/aws/aws-sdk-go-v2/service/dax"
 	docdbsdk "github.com/aws/aws-sdk-go-v2/service/docdb"
@@ -46,6 +47,7 @@ import (
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
 	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
+	redshiftsdk "github.com/aws/aws-sdk-go-v2/service/redshift"
 	redshiftserverlesssdk "github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
@@ -54,6 +56,7 @@ import (
 	servicecatalogsdk "github.com/aws/aws-sdk-go-v2/service/servicecatalog"
 	sessdk "github.com/aws/aws-sdk-go-v2/service/ses"
 	sesv2sdk "github.com/aws/aws-sdk-go-v2/service/sesv2"
+	snssdk "github.com/aws/aws-sdk-go-v2/service/sns"
 	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	transfersdk "github.com/aws/aws-sdk-go-v2/service/transfer"
 
@@ -66,6 +69,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/connect"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/docdb"
@@ -86,12 +90,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/servicecatalog"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ses"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sns"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/transfer"
 )
 
@@ -111,6 +117,7 @@ func All(cfg aws.Config) []native.Handler {
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
 	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
+	redshiftAPI := redshiftsdk.NewFromConfig(cfg)
 	redshiftServerlessAPI := redshiftserverlesssdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
@@ -170,6 +177,13 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewPackage(opensearchAPI, stsAPI),
 		opensearch.NewPackageAssociation(opensearchAPI),
 		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
+		redshift.NewDataShareAuthorization(redshiftAPI),
+		redshift.NewDataShareConsumerAssociation(redshiftAPI),
+		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
+		redshift.NewPartnerIntegration(redshiftAPI),
+		redshift.NewAuthenticationProfile(redshiftAPI),
+		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
+		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
 	}
 }
 
