@@ -20,6 +20,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -131,6 +133,36 @@ func Test_Suite_DataLakeSettings_Append(t *testing.T) {
 	nativetest.Run(t, settingsSuite(t, mutationAppend))
 }
 
+// Test_Ownership_DataLakeSettings checks which admins the alias owns after an APPEND update fails or UCP stops in it.
+// One Put removes adminB and adds reader. outside is an admin from before the update, added outside Radius, which the
+// template also lists, so it never becomes the alias's. A delete leaves the settings as they are, so only a rollback
+// removes admins.
+func Test_Ownership_DataLakeSettings(t *testing.T) {
+	appendAdmins := func(ids ...string) map[string]any {
+		return map[string]any{"MutationType": mutationAppend, "Admins": admins(ids...)}
+	}
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   settingsSuite(t, mutationAppend),
+		Last:    appendAdmins(adminA, adminB),
+		Next:    appendAdmins(adminA, outside, reader),
+		Outside: outside,
+		Calls:   []nativetest.MemberChange{{Removes: []string{adminB}, Adds: []string{reader}}},
+		Members: func(properties map[string]any) []string { return principalIDs(properties, "Admins") },
+		Add: func(store *awsfake.CloudControl, id string) {
+			current := store.Resource(settingsType, settingsIdentifier)
+			if current == nil {
+				current = map[string]any{"Admins": []any{}}
+			}
+			current["Admins"] = append(current["Admins"].([]any), map[string]any{"DataLakePrincipalIdentifier": id})
+			store.Put(settingsType, settingsIdentifier, current)
+		},
+		Fail: nativetest.FailAt(func(h native.Handler) *nativetest.Failer {
+			return &h.(*DataLakeSettings).api.(*fakeAPI).failer
+		}),
+		KeepOnDelete: true,
+	})
+}
+
 var salesDatabase = map[string]any{"DatabaseResource": map[string]any{"Name": "sales"}}
 
 func permissionsOf(resource map[string]any, perms []any, grants []any) map[string]any {
@@ -176,7 +208,6 @@ func permissionsSuite(t *testing.T, resource map[string]any, other map[string]an
 		OtherForm:          map[string]any{"Permissions": reversed},
 		MultiCall:          with(properties, map[string]any{"Permissions": multi, "PermissionsWithGrantOption": multiGrants}),
 		Calls:              2,
-		RejectedCalls:      1,
 		FailCall: nativetest.FailCall(2, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
@@ -195,6 +226,52 @@ func permissionsSuite(t *testing.T, resource map[string]any, other map[string]an
 			}
 		},
 	}
+}
+
+// permissionUnits returns the permissions and grant options properties list, as the units awsapi.ChangeOwned takes.
+func permissionUnits(properties map[string]any) []string {
+	out := []string{}
+	for _, unit := range units(awsapi.Strings(properties, "Permissions"), awsapi.Strings(properties, "PermissionsWithGrantOption")) {
+		out = append(out, unit.(string))
+	}
+	return out
+}
+
+// Test_Ownership_Permissions checks which permissions and grant options the alias owns after an update fails or UCP
+// stops in it. The update adds the grant option of DROP, which the principal has from before the update, granted
+// outside Radius, so the alias may own the grant option, but never DROP.
+func Test_Ownership_Permissions(t *testing.T) {
+	last := permissionsOf(salesDatabase, list("ALTER", "DESCRIBE"), nil)
+	id := identifierOf(t, last)
+	s := permissionsSuite(t, salesDatabase, map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}},
+		list("ALTER", "DESCRIBE"), nil, list("DESCRIBE"), list("DESCRIBE"), nil, "DROP")
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   s,
+		Last:    last,
+		Next:    permissionsOf(salesDatabase, list("DESCRIBE", "CREATE_TABLE"), list("DROP")),
+		Outside: permissionUnit + "DROP",
+		Calls: []nativetest.MemberChange{
+			{Removes: []string{permissionUnit + "ALTER"}},
+			{Adds: []string{permissionUnit + "CREATE_TABLE", grantUnit + "DROP"}},
+		},
+		Members: permissionUnits,
+		Add: func(store *awsfake.CloudControl, unit string) {
+			entry := store.Resource(outsideType, id)
+			if entry == nil {
+				entry = with(last, map[string]any{"Permissions": list(), "PermissionsWithGrantOption": list()})
+			}
+			if p, ok := strings.CutPrefix(unit, permissionUnit); ok {
+				entry["Permissions"] = append(entry["Permissions"].([]any), p)
+			} else if g, ok := strings.CutPrefix(unit, grantUnit); ok {
+				entry["Permissions"] = append(entry["Permissions"].([]any), g)
+				entry["PermissionsWithGrantOption"] = append(entry["PermissionsWithGrantOption"].([]any), g)
+			}
+			store.Put(outsideType, id, entry)
+		},
+		Fail: nativetest.FailAt(func(h native.Handler) *nativetest.Failer {
+			return &h.(*trackedPermissions).api.failer
+		}),
+	})
 }
 
 func Test_Suite_Permissions(t *testing.T) {
@@ -253,7 +330,7 @@ func Test_Suite_Permissions_Columns(t *testing.T) {
 		list("SELECT"), nil, list("SELECT"), list("SELECT"), nil, "INSERT")
 	s.SameResource = sameTargets(s.Properties, columns("total", "id"), columns("ID", "Total"))
 	// Lake Formation grants only SELECT on columns, so no update both revokes and grants a permission.
-	s.MultiCall, s.RejectedCalls = nil, 0
+	s.MultiCall = nil
 	nativetest.Run(t, s)
 }
 

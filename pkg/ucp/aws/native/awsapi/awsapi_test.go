@@ -19,6 +19,7 @@ package awsapi
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -241,6 +242,77 @@ func Test_Calls(t *testing.T) {
 
 	own := &native.Failure{Message: "rejected", Outcome: native.OutcomeRejected}
 	require.Same(t, own, Calls(call(0, nil), call(1, own)), "a handler's own failure is kept")
+}
+
+// Test_ChangeMembers checks which members of a parent the alias owns when one call of an update that removes ana and
+// adds cy and di fails. ed is in the parent and in the template from before the update, so no call adds it, and the
+// alias never owns it.
+func Test_ChangeMembers(t *testing.T) {
+	m := &native.Members{Parent: "GroupName", List: "Users", IgnoreCase: true}
+	owned := []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "BO"}}}
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue", Fault: smithy.FaultClient})
+	lost := response(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalFailure", Fault: smithy.FaultServer})
+	retried := attempts(response(http.StatusServiceUnavailable, nil), invalid)
+	throttled := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling"})
+	ownUnknown := &native.Failure{Message: "redacted", Outcome: native.OutcomeUnknown}
+	ownRejected := &native.Failure{Message: "no such parent", ClientError: true, Outcome: native.OutcomeRejected}
+
+	for _, tt := range []struct {
+		name      string
+		call      int
+		err       error
+		outcome   native.Outcome
+		client    bool
+		throttled bool
+		owned     []string
+	}{
+		{"AWS rejects the removal", 0, invalid, native.OutcomeRejected, true, false, []string{"ana", "bo"}},
+		{"AWS throttles the removal", 0, throttled, native.OutcomeRejected, false, true, []string{"ana", "bo"}},
+		{"the removal's response is lost, so the removal isn't confirmed", 0, lost, native.OutcomeUnknown, false, false, []string{"ana", "bo"}},
+		{"AWS rejects a retry of the removal", 0, retried, native.OutcomeUnknown, false, false, []string{"ana", "bo"}},
+		{"AWS rejects the first add", 1, invalid, native.OutcomePartial, true, false, []string{"bo"}},
+		{"the first add's response is lost", 1, lost, native.OutcomePartial, false, false, []string{"bo", "cy"}},
+		{"AWS rejects a retry of the first add", 1, retried, native.OutcomePartial, false, false, []string{"bo", "cy"}},
+		{"the handler can't tell whether the first add applied", 1, ownUnknown, native.OutcomePartial, false, false, []string{"bo", "cy"}},
+		{"the handler reports the first add applied none of it", 1, ownRejected, native.OutcomePartial, true, false, []string{"bo"}},
+		{"the last add's response is lost", 2, lost, native.OutcomePartial, false, false, []string{"bo", "cy", "di"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			made := []int{}
+			call := func(i int) func() error {
+				return func() error {
+					made = append(made, i)
+					if i == tt.call {
+						return tt.err
+					}
+					return nil
+				}
+			}
+			err := ChangeMembers(m, owned, "admins",
+				MemberCall{Removes: []any{"ANA"}, Call: call(0)},
+				MemberCall{Adds: []any{"cy"}, Call: call(1)},
+				MemberCall{Adds: []any{"di"}, Call: call(2)},
+			)
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tt.outcome, failure.Outcome)
+			require.Equal(t, tt.client, failure.ClientError)
+			require.Equal(t, tt.throttled, failure.Throttled)
+			require.Contains(t, failure.Message, tt.err.Error())
+			require.Len(t, made, tt.call+1, "the calls after the failed one are never made")
+
+			members := []string{}
+			for _, set := range failure.Owned {
+				_, list := m.Of("admins|alias", set)
+				members = append(members, list...)
+			}
+			slices.Sort(members)
+			require.Equal(t, tt.owned, slices.Compact(members))
+		})
+	}
+
+	require.NoError(t, ChangeMembers(m, owned, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
+	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "BO"}}}, owned, "the members owned before stay as they are")
 }
 
 func Test_FieldNames(t *testing.T) {

@@ -37,6 +37,8 @@ var (
 	_ native.Handler       = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedReader  = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedDeleter = (*VPNGatewayRoutePropagation)(nil)
+	_ native.MemberClaimer = (*VPNGatewayRoutePropagation)(nil)
+	_ native.Validator     = (*VPNGatewayRoutePropagation)(nil)
 )
 
 // VPNGatewayRoutePropagation serves AWS::EC2::VPNGatewayRoutePropagation: route tables a template has a virtual
@@ -197,34 +199,43 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 	return identifier, nil
 }
 
+// Validate rejects a template without a route table in RouteTableIds. A PUT can name the gateway in its name instead
+// of VpnGatewayId.
+func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
+	if len(routeTables(properties)) == 0 {
+		return &native.Failure{Message: "set at least one route table in RouteTableIds", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return nil
+}
+
 // Update turns off propagation to the route tables Current has and Desired doesn't, then turns it on for the ones
-// Desired has and Current doesn't, one call each. A failure while turning propagation off is reported as rejected,
-// even when its response is lost, so the record keeps every route table it may still have to turn off.
+// Desired has and Current doesn't, one call each. When a call fails, the alias owns the route tables it owned, without
+// those a call before turned off, and with those a call before turned on, and the route table the failed call turns
+// on unless EC2 rejected it (see awsapi.ChangeMembers).
 func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.UpdateRequest) error {
 	gateway, err := gatewayOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
 		return err
 	}
 	current, desired := routeTables(request.Current), routeTables(request.Desired)
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	for _, table := range current {
-		if slices.Contains(desired, table) {
-			continue
+		if !slices.Contains(desired, table) {
+			calls = append(calls, awsapi.MemberCall{Removes: []any{table}, Call: h.disable(ctx, request.Region, gateway, table)})
 		}
-		disable := h.disable(ctx, request.Region, gateway, table)
-		calls = append(calls, func() error {
-			if err := disable(); err != nil {
-				return awsapi.Unapplied(fmt.Sprintf("failed to turn off route propagation to a route table: %s", err), err)
-			}
-			return nil
-		})
 	}
 	for _, table := range desired {
 		if !slices.Contains(current, table) {
-			calls = append(calls, h.enable(ctx, request.Region, gateway, table))
+			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
 		}
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired["VpnGatewayId"], calls...)
+}
+
+// MayOwn returns the route tables the alias may own once request has run: request.Owned, and the route tables the
+// template lists that the gateway didn't propagate to.
+func (h *VPNGatewayRoutePropagation) MayOwn(request native.UpdateRequest) []map[string]any {
+	return h.Options().Members.MayOwn(request)
 }
 
 // Delete is not used: UCP deletes with DeleteScoped, so propagation Radius doesn't manage stays on.

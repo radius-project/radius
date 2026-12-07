@@ -251,6 +251,15 @@ func (readsOnlyScoped) ReadScoped(ctx context.Context, region string, identifier
 	return nil, nil
 }
 
+// scopedWithoutClaims has ReadScoped and DeleteScoped but no MayOwn.
+type scopedWithoutClaims struct {
+	readsOnlyScoped
+}
+
+func (scopedWithoutClaims) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
+	return nil
+}
+
 func Test_NewRegistry_Scoped(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	catalog := schemas.Catalog{Native: map[string]string{"AWS::IAM::UserToGroupAddition": `{}`}}
@@ -261,6 +270,9 @@ func Test_NewRegistry_Scoped(t *testing.T) {
 
 	_, err = native.NewRegistry(catalog, readsOnlyScoped{h})
 	require.EqualError(t, err, "the native handler for the AWS type AWS::IAM::UserToGroupAddition must have both ReadScoped and DeleteScoped, or neither")
+
+	_, err = native.NewRegistry(catalog, scopedWithoutClaims{readsOnlyScoped{h}})
+	require.EqualError(t, err, "the native handler for the AWS type AWS::IAM::UserToGroupAddition must have MayOwn exactly when it has ReadScoped")
 
 	h.Opts.ReadyTimeout = time.Minute
 	_, err = native.NewRegistry(catalog, h.Scoped("Users"))
@@ -301,6 +313,36 @@ func Test_Members(t *testing.T) {
 	require.Equal(t, []string{"arn:A", "arn:b"}, members, "ARNs keep their case")
 	require.Equal(t, []any{map[string]any{"CertificateArn": "arn:b"}}, certificates.Without(listed, map[string]bool{"arn:A": true})["Certificates"])
 	require.Equal(t, listed, certificates.Without(listed, map[string]bool{"arn:a": true}))
+}
+
+// Test_Members_MayOwn checks the members an update may own: those owned before, and those the template lists that AWS
+// didn't have. outsider is in the parent and the template, so it isn't one.
+func Test_Members_MayOwn(t *testing.T) {
+	users := &native.Members{Parent: "GroupName", List: "Users", IgnoreCase: true}
+	owned := []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "bo"}}}
+	got := users.MayOwn(native.UpdateRequest{
+		Identifier: "admins|radius-0123456789ab",
+		Owned:      owned,
+		Current:    map[string]any{"GroupName": "admins", "Users": []any{"ana", "Outsider"}},
+		Desired:    map[string]any{"GroupName": "admins", "Users": []any{"outsider", "cy", "CY"}},
+	})
+	require.Equal(t, []map[string]any{owned[0], {"GroupName": "admins", "Users": []any{"cy"}}}, got)
+
+	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"bo"}}}, users.Owned(owned, "admins", []any{"ANA"}, nil),
+		"a removed member is dropped from every set, ignoring case")
+	require.Equal(t, []any{"ana", "bo"}, owned[0]["Users"], "Owned doesn't change its argument")
+
+	credentials := &native.Members{Parent: "VoiceConnectorId", List: "Credentials", Key: "Username"}
+	got = credentials.MayOwn(native.UpdateRequest{
+		Identifier: "vc|radius-0123456789ab",
+		Current:    map[string]any{"Credentials": []any{map[string]any{"Username": "ana"}}},
+		Desired: map[string]any{"VoiceConnectorId": "vc", "Credentials": []any{
+			map[string]any{"Username": "ana", "Password": "secret-a"},
+			map[string]any{"Username": "bo", "Password": "secret-b"},
+		}},
+	})
+	require.Equal(t, []map[string]any{{"VoiceConnectorId": "vc", "Credentials": []any{map[string]any{"Username": "bo"}}}}, got,
+		"an item keeps only the field that names the member, never a password")
 }
 
 func Test_GenerateName(t *testing.T) {

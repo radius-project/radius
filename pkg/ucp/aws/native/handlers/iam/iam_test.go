@@ -53,7 +53,41 @@ func group(name string, users ...string) map[string]any {
 }
 
 func Test_Suite_UserToGroupAddition(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, userToGroupSuite(t))
+}
+
+// failer returns the Failer of the fake IAM client of a handler newTracked returned.
+func failer(h native.Handler) *nativetest.Failer {
+	return &h.(*tracked).api.failer
+}
+
+// addOutside adds user to the group name outside Radius.
+func addOutside(store *awsfake.CloudControl, name string, user string) {
+	current := store.Resource(outsideType, name)
+	if current == nil {
+		current = group(name)
+	}
+	current["Users"] = append(current["Users"].([]any), user)
+	store.Put(outsideType, name, current)
+}
+
+// Test_Ownership_UserToGroupAddition checks which users of the group the alias owns after an update fails or UCP
+// stops in it.
+func Test_Ownership_UserToGroupAddition(t *testing.T) {
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   userToGroupSuite(t),
+		Last:    group("admins", "ana", "bo"),
+		Next:    group("admins", "bo", outsider, "cy", "di"),
+		Outside: outsider,
+		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
+		Add:     func(store *awsfake.CloudControl, user string) { addOutside(store, "admins", user) },
+		Fail:    nativetest.FailAt(failer),
+	})
+}
+
+func userToGroupSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName: userToGroupAdditionType,
 		Schema:   readFile(t, "aws-iam-usertogroupaddition.json"),
 		Metadata: readFile(t, "aws-iam-usertogroupaddition.metadata.json"),
@@ -69,24 +103,18 @@ func Test_Suite_UserToGroupAddition(t *testing.T) {
 		OtherForm:        map[string]any{"Users": []any{"bo", "ana"}},
 		MultiCall:        group("admins", "bo", "cy", "di"),
 		Calls:            3,
-		RejectedCalls:    1,
-		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
-			return &h.(*tracked).api.failer
-		}),
-		API: userToGroupAdditionAPI,
+		// IAM can't take a group with no users, and every other value of a template that lists users is AWS's to check.
+		RejectedResend: []map[string]any{group("admins"), {"GroupName": "admins"}},
+		FailCall:       nativetest.FailCall(3, failer),
+		API:            userToGroupAdditionAPI,
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			name := properties["GroupName"].(string)
-			current := store.Resource(outsideType, name)
-			if current == nil {
-				current = group(name)
-			}
-			current["Users"] = append(current["Users"].([]any), outsider)
-			store.Put(outsideType, name, current)
+			addOutside(store, name, outsider)
 			return func() bool {
 				return slices.Contains(awsapi.Strings(store.Resource(outsideType, name), "Users"), outsider)
 			}
 		},
-	})
+	}
 }
 
 func Test_InRegion(t *testing.T) {

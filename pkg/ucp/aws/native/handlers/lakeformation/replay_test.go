@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
@@ -79,6 +80,39 @@ func Test_Replay_Permissions(t *testing.T) {
 		Session:    s,
 		Properties: properties,
 		Update:     with(properties, map[string]any{"Permissions": list("DESCRIBE")}),
+	}.Run(t)
+}
+
+// Test_Replay_Permissions_LostGrant replays the same calls, but the update's grant of DESCRIBE reaches AWS and loses
+// its response, and Lake Formation denies the SDK's retry. It may have granted DESCRIBE, so the alias owns it, and
+// ALTER, whose revoke it confirmed, is no longer the alias's. The principal also has ALL, granted outside Radius,
+// which the alias never owns.
+func Test_Replay_Permissions_LostGrant(t *testing.T) {
+	s := awsreplay.New(t, "testdata/permissions.json")
+	cfg := s.Config(t.Context())
+	api := lakeformation.NewFromConfig(cfg)
+	database := map[string]any{"DatabaseResource": map[string]any{"Name": s.Input("RADIUS_REC_GLUE_DATABASE")}}
+	properties := map[string]any{
+		"DataLakePrincipal": map[string]any{"DataLakePrincipalIdentifier": s.Input("RADIUS_REC_LAKE_PRINCIPAL_ARN")},
+		"Resource":          database,
+		"Permissions":       list("ALTER"),
+	}
+	nativetest.Lifecycle{
+		Handler:    NewPermissions(api, sts.NewFromConfig(cfg)),
+		Session:    s,
+		Properties: properties,
+		Update:     with(properties, map[string]any{"Permissions": list("DESCRIBE")}),
+		LoseUpdate: "GrantPermissions",
+		UpdateFailed: func(t testing.TB, err error) {
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomePartial, failure.Outcome)
+			require.False(t, failure.ClientError, "Lake Formation denied only a retry of a call that may have applied: %v", err)
+			require.Contains(t, failure.Message, "an earlier attempt may have reached AWS", "the SDK retried the call after its response was lost")
+			perms, grants := managedOf(failure.Owned)
+			require.Equal(t, []string{"DESCRIBE"}, perms)
+			require.Empty(t, grants)
+		},
 	}.Run(t)
 }
 

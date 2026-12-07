@@ -351,6 +351,7 @@ type scopedHandler interface {
 	native.Handler
 	native.ScopedReader
 	native.ScopedDeleter
+	native.MemberClaimer
 }
 
 func (s scopedTokens) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
@@ -374,16 +375,61 @@ func Test_Suite_ScopedWithDeleteToken(t *testing.T) {
 	})
 }
 
-func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) {
-	const typeName = "AWS::Test::Membership"
-	group := func(users ...string) map[string]any {
-		list := []any{}
-		for _, u := range users {
-			list = append(list, u)
-		}
-		return map[string]any{"Group": "admins", "Users": list}
+const membershipType = "AWS::Test::Membership"
+
+// group returns a template that adds the users to the group admins.
+func group(users ...string) map[string]any {
+	list := []any{}
+	for _, u := range users {
+		list = append(list, u)
 	}
-	Run(t, Suite{
+	return map[string]any{"Group": "admins", "Users": list}
+}
+
+func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) {
+	Run(t, scopedSuiteOf(wrap))
+}
+
+// Test_Ownership_Scoped checks which users of the group the alias owns after an update fails or UCP stops in it.
+func Test_Ownership_Scoped(t *testing.T) {
+	RunOwnership(t, Ownership{
+		Suite:   scopedSuiteOf(func(h *nativefake.Handler) native.Handler { return h.Scoped("Users") }),
+		Last:    group("ana", "bo"),
+		Next:    group("bo", "outsider", "cy", "di"),
+		Outside: "outsider",
+		Calls:   []MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		Members: func(properties map[string]any) []string {
+			out := []string{}
+			for _, u := range properties["Users"].([]any) {
+				out = append(out, u.(string))
+			}
+			return out
+		},
+		Add: func(store *awsfake.CloudControl, member string) {
+			current := store.Resource(membershipType, "admins")
+			if current == nil {
+				current = group()
+			}
+			current["Users"] = append(current["Users"].([]any), member)
+			store.Put(membershipType, "admins", current)
+		},
+		Fail: func(handler native.Handler, call int, err error, after bool) {
+			fake := handler.(interface {
+				FailOn(int, error)
+				FailAfter(int, error)
+			})
+			if after {
+				fake.FailAfter(call, err)
+			} else {
+				fake.FailOn(call, err)
+			}
+		},
+	})
+}
+
+func scopedSuiteOf(wrap func(h *nativefake.Handler) native.Handler) Suite {
+	const typeName = membershipType
+	return Suite{
 		TypeName: typeName,
 		Schema: `{
 			"typeName": "AWS::Test::Membership",
@@ -403,7 +449,6 @@ func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) 
 		CreateOnlyChange:   map[string]any{"Group": "readers", "Users": []any{"ana", "bo"}},
 		MultiCall:          group("bo", "cy", "di"),
 		Calls:              3,
-		RejectedCalls:      1,
 		FailCall: func(handler native.Handler, call int, err error) {
 			handler.(interface{ FailOn(int, error) }).FailOn(call, err)
 		},
@@ -420,7 +465,7 @@ func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) 
 				return props != nil && slices.Contains(props["Users"].([]any), any("outsider"))
 			}
 		},
-	})
+	}
 }
 
 // Test_SchemaTypes checks the schema type check on each kind of definition it follows.

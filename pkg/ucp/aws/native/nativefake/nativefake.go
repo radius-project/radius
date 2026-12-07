@@ -110,9 +110,11 @@ type Handler struct {
 	calls   []Call
 	running map[string]*operation
 
-	// failOn is the call of the next Update that fails, and failWith the error it fails with.
-	failOn   int
-	failWith error
+	// failOn is the call of the next Update that fails, and failWith the error it fails with. failAfter, for a
+	// handler Scoped returns, makes the call take effect first.
+	failOn    int
+	failWith  error
+	failAfter bool
 
 	// tags maps a client token to the resource the create sent with it made.
 	tags map[string]string
@@ -237,7 +239,15 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 func (h *Handler) FailOn(call int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.failOn, h.failWith = call, err
+	h.failOn, h.failWith, h.failAfter = call, err, false
+}
+
+// FailAfter makes the next Update of a handler Scoped returns fail with err at its call-th AWS call, counting from 0,
+// after the call took effect, as when its response is lost.
+func (h *Handler) FailAfter(call int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failOn, h.failWith, h.failAfter = call, err, true
 }
 
 // otherProduct returns a native.OtherProductError when the stored resource belongs to another product.
@@ -572,6 +582,18 @@ type scoped struct {
 	member string
 }
 
+var _ native.MemberClaimer = scoped{}
+
+// membersOf names the members of the parent, whose identifier property is the parent.
+func (s scoped) membersOf() *native.Members {
+	return &native.Members{Parent: s.Store.Identifiers[s.Name], List: s.member}
+}
+
+// MayOwn returns the members the alias owned, and those the template lists that the parent didn't have.
+func (s scoped) MayOwn(request native.UpdateRequest) []map[string]any {
+	return s.membersOf().MayOwn(request)
+}
+
 func (s scoped) members(properties map[string]any) []string {
 	out := []string{}
 	list, _ := properties[s.member].([]any)
@@ -656,22 +678,42 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 			changes = append(changes, change{m, false})
 		}
 	}
-	removals := len(changes)
 	for _, m := range desired {
 		if !slices.Contains(current, m) {
 			changes = append(changes, change{m, true})
 		}
 	}
-	failOn, failWith := s.failOn, s.failWith
+	failOn, failWith, failAfter := s.failOn, s.failWith, s.failAfter
 	s.failWith = nil
+	members := s.membersOf()
+	// fail returns the failure of the call-th change, which didn't take effect, as a handler that changes one member
+	// per call reports it (see awsapi.ChangeMembers): the alias owns what it did, without the members the calls before
+	// removed, and with those they added, and the member the failed call adds unless AWS rejected it.
 	fail := func(call int) error {
-		if call < removals {
-			return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, len(changes), failWith), ClientError: ucp_aws.IsClientFault(failWith), Outcome: native.OutcomeRejected}
+		removed, added := []any{}, []any{}
+		for _, c := range changes[:min(call, len(changes))] {
+			if c.add {
+				added = append(added, c.member)
+			} else {
+				removed = append(removed, c.member)
+			}
 		}
-		return s.failedCall(call, len(changes), failWith)
+		rejected := ucp_aws.IsClientFault(failWith) && !failAfter
+		if call < len(changes) && changes[call].add && !rejected {
+			added = append(added, changes[call].member)
+		}
+		failure := &native.Failure{Message: failWith.Error(), ClientError: ucp_aws.IsClientFault(failWith), Outcome: native.OutcomeUnknown}
+		var answered *native.Failure
+		if errors.As(s.failedCall(call, len(changes), failWith), &answered) {
+			failure.Message, failure.Outcome = answered.Message, answered.Outcome
+		} else if rejected {
+			failure.Outcome = native.OutcomeRejected
+		}
+		failure.Owned = members.Owned(request.Owned, request.Desired[members.Parent], removed, added)
+		return failure
 	}
 	for i, c := range changes {
-		if failWith != nil && i == failOn {
+		if failWith != nil && i == failOn && !failAfter {
 			return fail(i)
 		}
 		props := s.Store.Resource(s.Name, request.Identifier)
@@ -689,6 +731,9 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 		}
 		props[s.member] = list
 		s.Store.Put(s.Name, request.Identifier, props)
+		if failWith != nil && i == failOn && failAfter {
+			return fail(i)
+		}
 	}
 	if failWith != nil {
 		return fail(failOn)

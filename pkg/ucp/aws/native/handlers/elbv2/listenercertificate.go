@@ -48,6 +48,8 @@ var (
 	_ native.Handler       = (*ListenerCertificate)(nil)
 	_ native.ScopedReader  = (*ListenerCertificate)(nil)
 	_ native.ScopedDeleter = (*ListenerCertificate)(nil)
+	_ native.MemberClaimer = (*ListenerCertificate)(nil)
+	_ native.Validator     = (*ListenerCertificate)(nil)
 )
 
 // ListenerCertificate serves AWS::ElasticLoadBalancingV2::ListenerCertificate: certificates a template adds to the
@@ -211,34 +213,48 @@ func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateR
 	return identifier, nil
 }
 
+// Validate rejects a template without a certificate in Certificates. A PUT can name the listener in its name instead
+// of ListenerArn.
+func (h *ListenerCertificate) Validate(properties map[string]any) error {
+	if len(certificateArns(properties)) == 0 {
+		return &native.Failure{Message: "set at least one certificate in Certificates", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return nil
+}
+
 // Update removes the certificates Current has and Desired doesn't, then adds the ones Desired has and Current
-// doesn't, one call each. A failed removal is reported as rejected, even when its response is lost, so the record
-// keeps every certificate it may still have to remove.
+// doesn't, one call each. When a call fails, the alias owns the certificates it owned, without those a call before
+// removed, and with those a call before added, and the certificate the failed call adds unless ELB rejected it (see
+// awsapi.ChangeMembers).
 func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateRequest) error {
 	listener, err := listenerOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
 		return err
 	}
 	current, desired := certificateArns(request.Current), certificateArns(request.Desired)
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	for _, arn := range current {
-		if slices.Contains(desired, arn) {
-			continue
+		if !slices.Contains(desired, arn) {
+			calls = append(calls, awsapi.MemberCall{Removes: []any{certificateItem(arn)}, Call: h.remove(ctx, request.Region, listener, arn)})
 		}
-		remove := h.remove(ctx, request.Region, listener, arn)
-		calls = append(calls, func() error {
-			if err := remove(); err != nil {
-				return awsapi.Unapplied(fmt.Sprintf("failed to remove a certificate from the listener: %s", err), err)
-			}
-			return nil
-		})
 	}
 	for _, arn := range desired {
 		if !slices.Contains(current, arn) {
-			calls = append(calls, h.add(ctx, request.Region, listener, arn))
+			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
 		}
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired["ListenerArn"], calls...)
+}
+
+// certificateItem returns the item of the Certificates property for the certificate with the ARN.
+func certificateItem(arn string) map[string]any {
+	return map[string]any{"CertificateArn": arn}
+}
+
+// MayOwn returns the certificates the alias may own once request has run: request.Owned, and the certificates the
+// template lists that the listener didn't have.
+func (h *ListenerCertificate) MayOwn(request native.UpdateRequest) []map[string]any {
+	return h.Options().Members.MayOwn(request)
 }
 
 // Delete is not used: UCP deletes listener certificates with DeleteScoped, so certificates Radius doesn't manage

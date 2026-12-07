@@ -131,6 +131,15 @@ type IdentifierEncoder interface {
 	Identifier(properties map[string]any) (string, error)
 }
 
+// Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP calls
+// Validate with the template's properties before it reads or saves the record, takes over a resource, or calls AWS, so
+// a template it rejects is never saved, such as with a lost create UCP sends again, for a later DELETE to send again,
+// and never takes a resource over. UCP doesn't call it for an `existing` lookup, an identifier, or a lost create's
+// saved values. A value it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message.
+type Validator interface {
+	Validate(properties map[string]any) error
+}
+
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset, such as an account setting. On
 // DELETE, UCP calls Reset instead of Delete, then waits with Progress for OperationDelete, which reports Done when the
 // setting is back to AWS's default, or ErrNotFound when the setting then reads as absent. UCP removes the record.
@@ -188,8 +197,9 @@ type Cleaner interface {
 // ScopedReader is implemented by a handler whose resource is some members of a parent that others can add members to
 // as well, such as users a template adds to an existing IAM group. Read alone sees every member of the parent, so a
 // redeploy would remove members added outside Radius. UCP calls ReadScoped instead of Read, with the property sets the
-// alias may have applied: on a PUT, the last-applied, possibly applied, and desired properties, and otherwise the
-// last-applied and possibly applied ones. A handler that implements ScopedReader also implements ScopedDeleter.
+// alias may have applied: the last-applied properties, or the members the alias owns after an update that failed (see
+// MemberClaimer), the possibly applied properties, and on a PUT the desired ones. A handler that implements
+// ScopedReader also implements ScopedDeleter and MemberClaimer.
 type ScopedReader interface {
 	// ReadScoped returns the properties of the resource with the identifier, with only the members that one of
 	// managed lists, or ErrNotFound when the parent has none of them. managed is nil when UCP has no record of the
@@ -198,12 +208,30 @@ type ScopedReader interface {
 }
 
 // ScopedDeleter is implemented by a handler that implements ScopedReader. UCP calls DeleteScoped instead of Delete,
-// with the last-applied and possibly applied properties, so the delete removes only the members the alias may have
-// added and leaves the rest of the parent as it is.
+// with the property sets the alias may have applied, as for ReadScoped outside a PUT, so the delete removes only the
+// members the alias may have added and leaves the rest of the parent as it is.
 type ScopedDeleter interface {
 	// DeleteScoped starts removing the members managed lists from the resource with the identifier. It returns
 	// ErrNotFound when the parent has none of them.
 	DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error
+}
+
+// MemberClaimer is implemented by a handler that implements ScopedReader. It says which members of the parent the
+// alias owns when an update fails, or UCP stops before it sees the result: the members it owned before, without those
+// whose removal AWS confirmed, and with those the update may have added. A member the update may have added is one the
+// read before the update didn't show, whose own add succeeded or may have applied. A member AWS had before the update,
+// such as one added outside Radius, isn't owned because the template lists it, so a later deploy or delete never
+// removes it.
+//
+// Before the first call of an update, UCP saves what MayOwn returns on the record as the members the alias owns, so an
+// update UCP stops in owns no more than that. When Update fails, Failure.Owned says which members the alias owns. Once
+// a deploy succeeds, the alias owns the members its template lists.
+type MemberClaimer interface {
+	// MayOwn returns the members the alias may own once request has run, without calling AWS, as property sets in the
+	// form ReadScoped and DeleteScoped take: request.Owned, and the members request.Desired lists that
+	// request.Current doesn't. It returns nil when the update doesn't manage members of a parent, such as data lake
+	// settings that replace every admin, and UCP then owns the update's values as for any other handler.
+	MayOwn(request UpdateRequest) []map[string]any
 }
 
 // RecordReader is implemented by a handler that can't read some properties while the resource is in some states, such
@@ -310,6 +338,11 @@ type UpdateRequest struct {
 	// State is what UpdatePreparer.UpdateState returned before the first call of this update, for a handler that
 	// implements it, and "" otherwise.
 	State string
+
+	// Owned, for a handler that implements MemberClaimer, are the members the alias owned before this update, as
+	// property sets in the form ReadScoped takes. A failed Update reports what the alias owns from them
+	// (Failure.Owned).
+	Owned []map[string]any
 }
 
 // Resource is a resource List returns.
@@ -373,6 +406,11 @@ type Failure struct {
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
 	Outcome Outcome
+
+	// Owned, for a failed Update of a handler that implements MemberClaimer, are the members the alias owns after the
+	// failure, as property sets in the form ReadScoped takes (see MemberClaimer). nil means the handler doesn't say:
+	// UCP keeps what MayOwn returned, or what the alias owned before when Outcome is OutcomeRejected.
+	Owned []map[string]any
 }
 
 // Error returns the message.

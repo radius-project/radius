@@ -46,6 +46,8 @@ var (
 	_ native.IdentifierEncoder = (*TerminationCredentials)(nil)
 	_ native.ScopedReader      = (*TerminationCredentials)(nil)
 	_ native.ScopedDeleter     = (*TerminationCredentials)(nil)
+	_ native.MemberClaimer     = (*TerminationCredentials)(nil)
+	_ native.Validator         = (*TerminationCredentials)(nil)
 )
 
 // TerminationCredentials serves AWS::Chime::VoiceConnectorTerminationCredentials: the SIP credentials in Credentials,
@@ -126,9 +128,18 @@ func template(properties map[string]any) (string, []credential, error) {
 	if !voiceConnectorIDPattern.MatchString(vc) {
 		return "", nil, rejected("set %s to the ID of a Voice Connector: 21 or 22 lowercase letters and digits, or a UUID", voiceConnectorIDProperty)
 	}
+	credentials, err := credentialsOf(properties)
+	if err != nil {
+		return "", nil, err
+	}
+	return vc, credentials, nil
+}
+
+// credentialsOf returns the credentials of properties, as template does, without checking VoiceConnectorId.
+func credentialsOf(properties map[string]any) ([]credential, error) {
 	list, _ := properties[credentialsProperty].([]any)
 	if len(list) == 0 {
-		return "", nil, rejected("set at least one credential in %s", credentialsProperty)
+		return nil, rejected("set at least one credential in %s", credentialsProperty)
 	}
 	out := []credential{}
 	for i, item := range list {
@@ -136,14 +147,14 @@ func template(properties map[string]any) (string, []credential, error) {
 		username, _ := object[usernameField].(string)
 		password, _ := object[passwordField].(string)
 		if username == "" {
-			return "", nil, rejected("set %s of item %d of %s", usernameField, i, credentialsProperty)
+			return nil, rejected("set %s of item %d of %s", usernameField, i, credentialsProperty)
 		}
 		if slices.ContainsFunc(out, func(c credential) bool { return c.username == username }) {
-			return "", nil, rejected("item %d of %s has the %s of an earlier item. List each username once", i, credentialsProperty, usernameField)
+			return nil, rejected("item %d of %s has the %s of an earlier item. List each username once", i, credentialsProperty, usernameField)
 		}
 		out = append(out, credential{username: username, password: password})
 	}
-	return vc, out, nil
+	return out, nil
 }
 
 // withPasswords returns the Voice Connector ID and the credentials of a template, as template does, and a client
@@ -153,10 +164,18 @@ func withPasswords(properties map[string]any) (string, []credential, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if i := slices.IndexFunc(credentials, func(c credential) bool { return c.password == "" }); i >= 0 {
-		return "", nil, rejected("set %s of item %d of %s", passwordField, i, credentialsProperty)
+	if err := requirePasswords(credentials); err != nil {
+		return "", nil, err
 	}
 	return vc, credentials, nil
+}
+
+// requirePasswords returns a client failure when a credential sets no password.
+func requirePasswords(credentials []credential) error {
+	if i := slices.IndexFunc(credentials, func(c credential) bool { return c.password == "" }); i >= 0 {
+		return rejected("set %s of item %d of %s", passwordField, i, credentialsProperty)
+	}
+	return nil
 }
 
 // Identifier returns Id when the properties set it, as for `existing`, and "" otherwise, because the identifier holds
@@ -170,6 +189,18 @@ func (h *TerminationCredentials) Identifier(properties map[string]any) (string, 
 		}
 	}
 	return id, nil
+}
+
+// Validate rejects a template whose credentials AWS would reject or Radius can't track, such as one that leaves out
+// a password or lists a username twice. A template always sets every password, because UCP never stores them, so
+// without this, a deploy that sends a lost create again could save the template's usernames before Create rejects it.
+// A PUT can name the Voice Connector in its name instead of VoiceConnectorId, so Validate doesn't check it.
+func (h *TerminationCredentials) Validate(properties map[string]any) error {
+	credentials, err := credentialsOf(properties)
+	if err != nil {
+		return err
+	}
+	return requirePasswords(credentials)
 }
 
 // usernames returns the usernames of the Voice Connector's credentials, or ErrNotFound when AWS has no such Voice
@@ -356,8 +387,10 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 }
 
 // Update deletes the usernames the template no longer lists, then sets the credentials AWS doesn't list and those
-// whose password UCP sends. A failure of the delete is rejected, so the record keeps every username it may still have
-// to delete; deleting one AWS no longer has succeeds. A failure of the Put after the delete is partly applied.
+// whose password UCP sends. Deleting a username AWS no longer has succeeds. When a call fails, the alias owns the
+// usernames it owned, without those a delete before removed, and with the usernames the Put adds that AWS didn't
+// list, unless AWS rejected the Put (see awsapi.ChangeMembers). Setting the password of a username AWS already lists,
+// such as one added outside Radius, doesn't make it the alias's.
 func (h *TerminationCredentials) Update(ctx context.Context, request native.UpdateRequest) error {
 	vc, err := voiceConnectorOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
@@ -373,39 +406,41 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 	}
 	current := usernamesOf(request.Current)
 	sent := sentPasswords(target)
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	removed := slices.DeleteFunc(slices.Clone(current), func(name string) bool {
 		return slices.ContainsFunc(desired, func(c credential) bool { return c.username == name })
 	})
 	if len(removed) > 0 {
-		calls = append(calls, func() error {
-			err := h.remove(ctx, request.Region, vc, removed)
-			var accepted *native.Failure
-			if err == nil || errors.As(err, &accepted) {
-				return err
-			}
-			// AWS applied none of the delete, even when its response was lost, so the record keeps every username it
-			// may still have to delete.
-			var answered *native.Failure
-			client := ucp_aws.IsClientFault(err) || errors.As(awsapi.Rejected(err), &answered)
-			return &native.Failure{Message: err.Error(), ClientError: client, Outcome: native.OutcomeRejected}
-		})
+		calls = append(calls, awsapi.MemberCall{Removes: usernameItems(removed), Call: func() error { return h.remove(ctx, request.Region, vc, removed) }})
 	}
 	set := slices.DeleteFunc(slices.Clone(desired), func(c credential) bool {
 		return slices.Contains(current, c.username) && !sent[c.username]
 	})
 	if len(set) > 0 {
-		calls = append(calls, func() error {
-			err := h.put(ctx, request.Region, vc, set)
-			// A rejected Put applied none of the Put, but the delete before it changed AWS.
-			var failure *native.Failure
-			if len(removed) > 0 && errors.As(err, &failure) && failure.Outcome == native.OutcomeRejected {
-				failure.Outcome = native.OutcomePartial
+		added := []string{}
+		for _, c := range set {
+			if !slices.Contains(current, c.username) {
+				added = append(added, c.username)
 			}
-			return err
-		})
+		}
+		calls = append(calls, awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region, vc, set) }})
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Desired[voiceConnectorIDProperty], calls...)
+}
+
+// MayOwn returns the usernames the alias may own once request has run: request.Owned, and the usernames the template
+// lists that AWS didn't.
+func (h *TerminationCredentials) MayOwn(request native.UpdateRequest) []map[string]any {
+	return h.Options().Members.MayOwn(request)
+}
+
+// usernameItems returns the usernames as items of the Credentials property, without passwords.
+func usernameItems(usernames []string) []any {
+	out := []any{}
+	for _, name := range usernames {
+		out = append(out, map[string]any{usernameField: name})
+	}
+	return out
 }
 
 // sentPasswords returns the usernames whose password the properties of an update hold, because UCP sends it.

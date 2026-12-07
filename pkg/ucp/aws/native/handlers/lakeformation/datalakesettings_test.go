@@ -18,7 +18,7 @@ package lakeformation
 
 import (
 	"encoding/json"
-	"errors"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -76,9 +76,14 @@ func awsSettings(t *testing.T, api *fakeAPI) *types.DataLakeSettings {
 }
 
 func update(t *testing.T, h native.Handler, current map[string]any, desired map[string]any, removed ...string) error {
-	return h.Update(t.Context(), native.UpdateRequest{
+	return h.Update(t.Context(), updateRequest(t, current, desired, removed...))
+}
+
+// updateRequest returns the request of an update of the settings from current to desired.
+func updateRequest(t *testing.T, current map[string]any, desired map[string]any, removed ...string) native.UpdateRequest {
+	return native.UpdateRequest{
 		Region: region, Identifier: settingsIdentifier, Current: current, Desired: desired, Patch: patchOf(t, current, desired, removed...),
-	})
+	}
 }
 
 // Test_DataLakeSettings_Append deploys admins with MutationType APPEND to settings that have an admin added outside
@@ -131,44 +136,57 @@ func Test_DataLakeSettings_Append(t *testing.T) {
 	require.Equal(t, []string{adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 }
 
-// Test_DataLakeSettings_AppendRemovalFails fails an APPEND update that removes a managed admin. The failure is
-// rejected, so the record keeps the admin and the next deploy removes it. Other failed updates keep their error.
+// Test_DataLakeSettings_AppendRemovalFails fails an APPEND update that replaces the managed admin adminB with reader.
+// A failed read before the Put changed nothing, and neither did a Put AWS rejected, so the alias owns what it did. A
+// Put AWS may have applied may have added reader, so the alias owns reader too, but never outside, which AWS had
+// before the update and the template also lists. The Put's removal of adminB isn't confirmed, so the alias still owns
+// it.
 func Test_DataLakeSettings_AppendRemovalFails(t *testing.T) {
 	appendAdmins := func(ids ...string) map[string]any {
 		return map[string]any{"MutationType": "APPEND", "Admins": admins(ids...)}
 	}
 	for _, tt := range []struct {
-		name     string
-		call     string
-		err      error
-		current  map[string]any
-		desired  map[string]any
-		rejected bool
-		client   bool
+		name    string
+		call    string
+		err     error
+		current map[string]any
+		desired map[string]any
+		outcome native.Outcome
+		client  bool
+		owned   []string
 	}{
-		{"read fails", "GetDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, false},
-		{"put fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, false},
-		{"put is denied", "PutDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, true},
-		{"an update that only adds admins fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA), appendAdmins(adminA, adminB), false, false},
-		{"an update without APPEND fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), map[string]any{"Admins": admins(adminA, adminB)}, map[string]any{"Admins": admins(adminA)}, false, false},
+		{"read fails", "GetDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, false, nil},
+		{"read is denied", "GetDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, true, nil},
+		{"put fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeUnknown, false, []string{adminA, adminB, reader}},
+		{"put is denied", "PutDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, true, []string{adminA, adminB}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
 			api.errs[tt.call] = tt.err
-			err := update(t, h, tt.current, tt.desired)
+			request := updateRequest(t, tt.current, tt.desired)
+			request.Owned = []map[string]any{appendAdmins(adminA, adminB)}
+			err := h.Update(t.Context(), request)
 			var failure *native.Failure
-			if !tt.rejected {
-				require.ErrorIs(t, err, tt.err)
-				require.False(t, errors.As(err, &failure))
-				return
-			}
 			require.ErrorAs(t, err, &failure)
-			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Equal(t, tt.outcome, failure.Outcome)
 			require.Equal(t, tt.client, failure.ClientError)
+			if tt.owned == nil {
+				require.Nil(t, failure.Owned, "nothing was sent, so UCP keeps what the alias owned")
+			} else {
+				require.Equal(t, tt.owned, ownedAdminIDs(failure.Owned))
+			}
 			delete(api.errs, tt.call)
 			require.Equal(t, []string{outside, adminA, adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 		})
 	}
+
+	t.Run("an update without APPEND keeps the Put's error", func(t *testing.T) {
+		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
+		failed := nativefake.ServerError("InternalServiceException", "failed")
+		api.errs["PutDataLakeSettings"] = failed
+		err := update(t, h, map[string]any{"Admins": admins(adminA, adminB)}, map[string]any{"Admins": admins(adminA)})
+		require.ErrorIs(t, err, failed)
+	})
 
 	t.Run("a throttled put is rejected and not the request's fault", func(t *testing.T) {
 		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
@@ -179,6 +197,16 @@ func Test_DataLakeSettings_AppendRemovalFails(t *testing.T) {
 		require.False(t, failure.ClientError)
 		require.True(t, failure.Throttled)
 	})
+}
+
+// ownedAdminIDs returns the admins sets list, each once, sorted.
+func ownedAdminIDs(sets []map[string]any) []string {
+	out := []string{}
+	for _, m := range sets {
+		out = union(out, principalIDs(m, "Admins"))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Test_DataLakeSettings_Removed removes every setting from the template. Each goes back to AWS's default, except

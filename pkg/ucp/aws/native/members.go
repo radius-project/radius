@@ -90,6 +90,52 @@ func (m *Members) memberOf(item any) string {
 	return m.fold(name)
 }
 
+// MayOwn is MemberClaimer.MayOwn for a handler whose members m names: request.Owned, and the members request.Desired
+// lists that request.Current doesn't.
+func (m *Members) MayOwn(request UpdateRequest) []map[string]any {
+	have := map[string]bool{}
+	_, current := m.Of(request.Identifier, request.Current)
+	for _, member := range current {
+		have[member] = true
+	}
+	added := []any{}
+	list, _ := request.Desired[m.List].([]any)
+	for _, item := range list {
+		if member := m.memberOf(item); member != "" && !have[member] {
+			have[member] = true
+			added = append(added, item)
+		}
+	}
+	return m.Owned(request.Owned, request.Desired[m.Parent], nil, added)
+}
+
+// Owned returns the members owned lists, as property sets, without the members in removed, and with a set of the
+// members in added, whose parent is parent, the value of the Parent property. removed and added hold items as the
+// list does, such as {"CertificateArn": ...}. An item of a list of objects keeps only Key, so a set never holds another
+// field, such as a password.
+func (m *Members) Owned(owned []map[string]any, parent any, removed []any, added []any) []map[string]any {
+	drop := map[string]bool{}
+	for _, item := range removed {
+		drop[m.memberOf(item)] = true
+	}
+	out := []map[string]any{}
+	for _, properties := range owned {
+		out = append(out, m.Without(properties, drop))
+	}
+	if len(added) == 0 {
+		return out
+	}
+	items := []any{}
+	for _, item := range added {
+		if m.Key != "" {
+			object, _ := item.(map[string]any)
+			item = map[string]any{m.Key: object[m.Key]}
+		}
+		items = append(items, item)
+	}
+	return append(out, map[string]any{m.Parent: parent, m.List: items})
+}
+
 func (m *Members) fold(name string) string {
 	if m.IgnoreCase {
 		return strings.ToLower(name)
