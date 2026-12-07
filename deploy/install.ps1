@@ -558,12 +558,22 @@ $bicepFilePath = Join-Path (Join-Path (Join-Path $HOME ".rad") "bin") $bicepFile
 # file we clean up below is the one the download actually wrote.
 $savedBicepEnvVar = $env:BICEP
 $bicepInstalled = $false
+$bicepExisted = Test-Path -LiteralPath $bicepFilePath -PathType Leaf
+$bicepBackup = $null
+$bicepBackupReady = $false
 try {
+    # Older CLIs download in place, so preserve the binary even if they truncate it.
+    if ($bicepExisted) {
+        $bicepBackup = [System.IO.Path]::GetTempFileName()
+        Copy-Item -LiteralPath $bicepFilePath -Destination $bicepBackup -Force -ErrorAction Stop
+        $bicepBackupReady = $true
+    }
     Remove-Item Env:BICEP -ErrorAction SilentlyContinue
     $bicepProcess = Start-Process -FilePath $cliFilePath -ArgumentList 'bicep', 'download' -NoNewWindow -PassThru -ErrorAction Stop
     $bicepProcess | Wait-Process -Timeout $bicepTimeoutSeconds -ErrorAction SilentlyContinue
     if (-not $bicepProcess.HasExited) {
-        $bicepProcess | Stop-Process -Force -ErrorAction SilentlyContinue
+        $bicepProcess | Stop-Process -Force -ErrorAction Stop
+        $bicepProcess | Wait-Process -ErrorAction Stop
         Write-Warning "Timed out installing bicep after $bicepTimeoutSeconds seconds"
     }
     elseif ($bicepProcess.ExitCode -ne 0) {
@@ -581,16 +591,22 @@ finally {
     if ($null -ne $savedBicepEnvVar) {
         $env:BICEP = $savedBicepEnvVar
     }
+    if (-not $bicepInstalled) {
+        if ($bicepBackupReady) {
+            # Keep the backup for recovery if restoration fails.
+            Copy-Item -LiteralPath $bicepBackup -Destination $bicepFilePath -Force -ErrorAction Stop
+        }
+        elseif (-not $bicepExisted) {
+            Remove-Item -LiteralPath $bicepFilePath -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($null -ne $bicepBackup) {
+        Remove-Item -LiteralPath $bicepBackup -Force -ErrorAction Stop
+    }
 }
 
 if ($bicepInstalled) {
     Write-Output "bicep installed successfully"
-}
-else {
-    # `rad bicep download` creates and truncates the target file before starting the
-    # HTTP transfer, and rad treats any existing file as an installed bicep. Remove
-    # the partial download so later commands don't run a corrupt binary.
-    Remove-Item -LiteralPath $bicepFilePath -Force -ErrorAction SilentlyContinue
 }
 
 # Update PATH
