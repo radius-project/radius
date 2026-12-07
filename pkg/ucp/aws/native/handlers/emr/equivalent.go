@@ -208,7 +208,8 @@ func scaledGroupsCover(template any, aws any) bool {
 				if asMap(ti)["AutoScalingPolicy"] == nil {
 					continue
 				}
-				ti, aj = withoutCount(ti), withoutCount(aj)
+				matches[i][j] = coversWithout(ti, aj, "InstanceCount")
+				continue
 			}
 			matches[i][j] = covers(ti, aj, false)
 		}

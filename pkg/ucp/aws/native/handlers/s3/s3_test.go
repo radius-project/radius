@@ -111,6 +111,7 @@ func Test_Suite_MultiRegionAccessPointRoutes(t *testing.T) {
 		},
 		AlwaysPresent: true,
 		API:           routesAPI,
+		EmptyRejected: []string{"Routes/*/Bucket", "Routes/*/Region"},
 	})
 }
 

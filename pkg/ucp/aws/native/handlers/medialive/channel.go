@@ -378,7 +378,10 @@ func (h *Channel) Update(ctx context.Context, request native.UpdateRequest) erro
 	}
 
 	calls := []func() error{}
-	class := awsapi.String(request.Desired, "ChannelClass")
+	class, setsClass := request.Desired["ChannelClass"].(string)
+	if setsClass && class == "" && slices.Contains(changed, "ChannelClass") {
+		return awsapi.EmptyEnum[types.ChannelClass]("ChannelClass")
+	}
 	switch {
 	case slices.Contains(changed, "ChannelClass") && class != "":
 		others := slices.DeleteFunc(slices.Sorted(maps.Keys(values)), func(name string) bool { return name == "Destinations" })

@@ -105,7 +105,8 @@ func Test_Suite_Package(t *testing.T) {
 				"ConfigurationRequirement": "NONE", "LicenseRequirement": "REQUIRED", "LicenseFilepath": "licenses/../key",
 			}}),
 		},
-		API: packageAPI,
+		API:           packageAPI,
+		EmptyRejected: []string{"PackageType"},
 	})
 }
 

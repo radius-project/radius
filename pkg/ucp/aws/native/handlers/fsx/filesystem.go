@@ -306,6 +306,10 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		return "", err
 	}
 	p := request.Properties
+	if awsapi.SetsEmpty(p, "BackupId") {
+		// Treating "" as left out would create an empty file system instead of the restore the template names.
+		return "", awsapi.Empty("BackupId", "set the ID of a backup to restore, or leave it out (null) to create an empty file system")
+	}
 	token := aws.String(request.ClientToken)
 	tags := createTags(p, token)
 	opt := inRegion(request.Region)

@@ -118,6 +118,7 @@ func endpointProperties() map[string]any {
 		}},
 		"ConnectionLogOptions": map[string]any{"Enabled": false},
 		"Description":          "app vpn",
+		"SelfServicePortal":    "disabled",
 		"VpcId":                "vpc-1",
 		"SecurityGroupIds":     list("sg-1", "sg-2"),
 		"TagSpecifications":    []any{map[string]any{"ResourceType": "client-vpn-endpoint", "Tags": tags("env", "dev", "team", "a")}},
@@ -150,6 +151,10 @@ func Test_Suite_ClientVpnEndpoint(t *testing.T) {
 		Calls:    2,
 		FailCall: nativetest.FailCall(2, fs.failer),
 		API:      clientVpnEndpointAPI,
+		EmptyRejected: []string{
+			"AuthenticationOptions/*/Type", "TransportProtocol", "SelfServicePortal", "EndpointIpAddressType",
+			"TrafficIpAddressType",
+		},
 	})
 }
 
@@ -207,7 +212,8 @@ func Test_Suite_NetworkAclEntry(t *testing.T) {
 			with(entry, map[string]any{"RuleNumber": 32767}),
 			with(entry, map[string]any{"RuleNumber": 4294967396}),
 		},
-		API: networkAclEntryAPI,
+		EmptyRejected: []string{"RuleAction"},
+		API:           networkAclEntryAPI,
 	})
 }
 
@@ -224,6 +230,7 @@ func Test_Suite_NetworkInterfacePermission(t *testing.T) {
 		Changed:            permission,
 		CreateOnlyChange:   with(permission, map[string]any{"Permission": "EIP-ASSOCIATE"}),
 		Duplicates:         true,
+		EmptyRejected:      []string{"Permission"},
 		API:                networkInterfacePermissionAPI,
 	})
 }
@@ -278,6 +285,7 @@ func Test_Suite_VPNGatewayRoutePropagation(t *testing.T) {
 		RejectedCalls:      1,
 		FailCall:           nativetest.FailCall(3, fs.failer),
 		API:                vpnGatewayRoutePropagationAPI,
+		EmptyRejected:      []string{"RouteTableIds/*"},
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			gateway := awsapi.String(properties, "VpnGatewayId")
 			entry := store.Resource(outsidePropagationType, gateway)

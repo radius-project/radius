@@ -82,6 +82,15 @@ func gatewayOf(identifier string, properties ...map[string]any) (string, error) 
 	return "", invalidIdentifier(vpnGatewayRoutePropagationType, identifier, "VpnGatewayId|name")
 }
 
+// checkRouteTables rejects a RouteTableIds item set to "", which names no route table. routeTables would leave it out,
+// so the template would read as changed on every deploy.
+func checkRouteTables(properties map[string]any) error {
+	if slices.Contains(awsapi.Strings(properties, "RouteTableIds"), "") {
+		return awsapi.Empty("RouteTableIds/*", "set the ID of a route table")
+	}
+	return nil
+}
+
 // routeTables returns the RouteTableIds property, without repeats.
 func routeTables(properties map[string]any) []string {
 	out := []string{}
@@ -177,6 +186,9 @@ func (h *VPNGatewayRoutePropagation) disable(ctx context.Context, region string,
 // Create turns on propagation to each route table, one call each, and returns the identifier. A create that fails
 // after the first call returns the identifier with the failure, so UCP saves it.
 func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if err := checkRouteTables(request.Properties); err != nil {
+		return "", err
+	}
 	gateway := awsapi.String(request.Properties, "VpnGatewayId")
 	tables := routeTables(request.Properties)
 	if gateway == "" || len(tables) == 0 {
@@ -203,6 +215,9 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.UpdateRequest) error {
 	gateway, err := gatewayOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
+		return err
+	}
+	if err := checkRouteTables(request.Desired); err != nil {
 		return err
 	}
 	current, desired := routeTables(request.Current), routeTables(request.Desired)

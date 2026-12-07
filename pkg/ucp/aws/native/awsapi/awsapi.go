@@ -181,8 +181,11 @@ func throttled(err error) bool {
 
 // Decode sets out, a pointer to an AWS SDK struct, from properties. Property names match the SDK's field names,
 // ignoring case, as CloudFormation's names match the API's parameter names. Properties the struct has no field for
-// are ignored.
+// are ignored. A property that sets an enum field to "" is a rejected client failure (see emptyEnum).
 func Decode(properties map[string]any, out any) error {
+	if err := CheckEnums(properties, out); err != nil {
+		return err
+	}
 	b, err := json.Marshal(properties)
 	if err != nil {
 		return err
@@ -191,6 +194,16 @@ func Decode(properties map[string]any, out any) error {
 		return fmt.Errorf("failed to read the properties as %T: %w", out, err)
 	}
 	return nil
+}
+
+// Empty returns the rejected client failure for a template that sets the property at path, such as LogLevel or
+// Instances/CoreInstanceGroup/Market, to "", which AWS can't take there. want says what to set instead.
+func Empty(path string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s can't be empty: %s", path, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
 }
 
 // Encode returns the properties of v, an AWS SDK struct or a slice of them, by field name. Unset fields are left out,
@@ -271,6 +284,13 @@ func isEmpty(v any, inTags bool) bool {
 func String(properties map[string]any, name string) string {
 	s, _ := properties[name].(string)
 	return s
+}
+
+// SetsEmpty reports whether properties sets the property name to "", which a handler that treats a missing property
+// as unset must tell apart.
+func SetsEmpty(properties map[string]any, name string) bool {
+	s, ok := properties[name].(string)
+	return ok && s == ""
 }
 
 // Strings returns the list of strings property name of properties. Values that aren't strings are left out.

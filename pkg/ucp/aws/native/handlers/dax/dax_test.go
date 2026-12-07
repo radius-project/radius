@@ -118,7 +118,8 @@ func Test_Suite_Cluster(t *testing.T) {
 		FailCall: nativetest.FailCall(2, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: clusterAPI,
+		API:           clusterAPI,
+		EmptyRejected: []string{"ClusterEndpointEncryptionType", "NetworkType"},
 	})
 }
 

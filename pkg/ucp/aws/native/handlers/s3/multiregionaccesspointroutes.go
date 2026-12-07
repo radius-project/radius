@@ -118,11 +118,18 @@ func routesOf(properties map[string]any) ([]types.MultiRegionAccessPointRoute, e
 	return decoded.Routes, nil
 }
 
-// checkRoutes rejects routes AWS doesn't take: one that names neither a bucket nor a Region, or has no
-// TrafficDialPercentage of 0 or 100, and two that name the same bucket or Region.
+// checkRoutes rejects routes AWS doesn't take: one that names neither a bucket nor a Region, sets either to "", or has
+// no TrafficDialPercentage of 0 or 100, and two that name the same bucket or Region.
 func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 	seen := map[string]bool{}
 	for _, r := range routes {
+		// A route is named by its bucket or Region, so "" can't mean left out: it names no route AWS has.
+		if r.Bucket != nil && *r.Bucket == "" {
+			return awsapi.Empty("Routes/*/Bucket", "set the name of a bucket, or leave it out to name the route by Region")
+		}
+		if r.Region != nil && *r.Region == "" {
+			return awsapi.Empty("Routes/*/Region", "set an AWS Region, or leave it out to name the route by Bucket")
+		}
 		if aws.ToString(r.Bucket) == "" && aws.ToString(r.Region) == "" {
 			return rejected("each item of Routes must set Bucket, Region, or both")
 		}

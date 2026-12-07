@@ -181,6 +181,10 @@ func Test_Suite_LustreFileSystem(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
+		EmptyRejected: []string{
+			"BackupId", "FileSystemType", "StorageType", "LustreConfiguration/DeploymentType",
+			"LustreConfiguration/DataCompressionType", "LustreConfiguration/AutoImportPolicy",
+		},
 	})
 	require.Positive(t, requireOneBackupEach(t, &fs), "deleting a persistent Lustre file system takes a final backup")
 }
@@ -220,6 +224,7 @@ func Test_Suite_OntapFileSystem(t *testing.T) {
 		ChangedWriteOnly:   ontap(128, "Fsx-admin-two"),
 		Removable:          "Tags",
 		CreateOnlyChange:   with(properties, map[string]any{"FileSystemType": "WINDOWS"}),
+		EmptyRejected:      []string{"OntapConfiguration/DeploymentType"},
 		MultiCall:          with(ontap(256, "Fsx-admin-three"), map[string]any{"Tags": tags("env", "dev")}),
 		Calls:              3,
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
@@ -270,6 +275,7 @@ func Test_Suite_WindowsFileSystem(t *testing.T) {
 		ChangedWriteOnly:   windows("SINGLE_AZ_2", 32, "Ad-join-two"),
 		Removable:          "Tags",
 		CreateOnlyChange:   windows("MULTI_AZ_1", 32, "Ad-join-one"),
+		EmptyRejected:      []string{"WindowsConfiguration/DeploymentType"},
 	})
 	require.Positive(t, requireOneBackupEach(t, &fs), "deleting a Windows file system takes a final backup")
 }

@@ -323,6 +323,9 @@ func (h *Access) Create(ctx context.Context, request native.CreateRequest) (stri
 	if err != nil {
 		return "", err
 	}
+	if err := awsapi.CheckEnums(request.Properties, &transfer.CreateAccessInput{}); err != nil {
+		return "", err
+	}
 	if v.id.server == "" || v.id.external == "" || v.role == nil {
 		return "", clientFailure("an AWS::Transfer::Access needs ServerId, ExternalId, and Role")
 	}
@@ -382,6 +385,15 @@ func patched(request native.UpdateRequest) (values, error) {
 // sends Role, which is write-only, only when the template's value differs from the last one sent.
 func (h *Access) Update(ctx context.Context, request native.UpdateRequest) error {
 	if _, err := parse(request.Desired); err != nil {
+		return err
+	}
+	changed := map[string]any{}
+	for _, name := range awsapi.Changed(request) {
+		if value, ok := request.Desired[name]; ok {
+			changed[name] = value
+		}
+	}
+	if err := awsapi.CheckEnums(changed, &transfer.UpdateAccessInput{}); err != nil {
 		return err
 	}
 	id, err := parseID(request.Identifier)

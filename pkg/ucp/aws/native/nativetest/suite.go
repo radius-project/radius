@@ -193,6 +193,12 @@ type Suite struct {
 	// deploy after a deploy of Properties gets 400 and leaves AWS and the record as they were.
 	InvalidUpdate []map[string]any
 
+	// EmptyRejected are the paths of string properties where AWS can't take "", such as an enum or an ARN, like
+	// LogLevel or Instances/CoreInstanceGroup/Market. "*" matches every item of a list, and the objects and lists on
+	// the way must be in Properties. The handler rejects "" there as a client failure that names the property, before
+	// any AWS call, on create and on update, and a template that leaves the property out isn't rejected for it.
+	EmptyRejected []string
+
 	// SameResource are other templates for the resource Properties gives, such as one that sets a value AWS defaults
 	// to, like the current account. Two aliases must not both own the resource, whichever deploys first.
 	SameResource []map[string]any
@@ -286,6 +292,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("removed field of an array item", func(t *testing.T) { s.removedItemField(t) })
 	t.Run("template the handler rejects", func(t *testing.T) { s.invalid(t) })
 	t.Run("update the handler rejects", func(t *testing.T) { s.invalidUpdate(t) })
+	t.Run("an empty string the handler rejects", s.emptyRejected)
 	t.Run("another template for a resource another alias holds", func(t *testing.T) { s.sameResource(t, false) })
 	t.Run("a template for a resource another alias holds in another form", func(t *testing.T) { s.sameResource(t, true) })
 	t.Run("a take-over by a name for a resource another alias holds", s.sameResourceNames)
@@ -1539,6 +1546,90 @@ func (s Suite) invalidUpdate(t *testing.T) {
 		require.Equal(t, before, h.stored(), "AWS has the deployed values")
 		require.Equal(t, applied, h.record().Properties.LastApplied)
 		require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+	}
+}
+
+// emptyRejected checks each path of EmptyRejected. A create that sets "" there gets 400 naming the property, and AWS
+// has no new resource. A create that leaves the property out isn't rejected for it. When Properties sets a value there
+// that a deploy can change, an update to "" gets 400 naming the property and leaves AWS and the record as they were.
+func (s Suite) emptyRejected(t *testing.T) {
+	if len(s.EmptyRejected) == 0 {
+		t.Skip("the type has no string the handler rejects as empty")
+	}
+	var schema struct {
+		CreateOnly []string `json:"createOnlyProperties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(s.Schema), &schema))
+	for _, p := range s.EmptyRejected {
+		t.Run(p, func(t *testing.T) {
+			path := strings.Split(p, "/")
+			// The property's name, or a list's name and "/*" for an item of a list of strings.
+			name := path[len(path)-1]
+			if name == "*" && len(path) > 1 {
+				name = path[len(path)-2] + "/*"
+			}
+			requireRejected := func(resp response) {
+				t.Helper()
+				require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+				require.Contains(t, strings.ToLower(resp.raw), strings.ToLower(name)+" can't be empty", resp.raw)
+			}
+			empty := normalizeValue(s.Properties).(map[string]any)
+			setEvery(empty, path, "")
+			require.Contains(t, valuesAt(empty, path), "", "Properties has the objects on the way to %s", p)
+
+			h := s.newHarness(t)
+			count := h.cc.Count(s.TypeName)
+			requireRejected(h.put(empty))
+			require.Equal(t, count, h.cc.Count(s.TypeName), "AWS has no new resource")
+			require.Nil(t, h.record())
+
+			if path[len(path)-1] != "*" {
+				omitted := normalizeValue(s.Properties).(map[string]any)
+				removeAt(omitted, path)
+				h = s.newHarness(t)
+				require.NotContains(t, h.tryDeploy(omitted), "can't be empty", "a template without %s isn't rejected for it", p)
+			}
+
+			values := valuesAt(normalizeValue(s.Properties), path)
+			createOnly := slices.ContainsFunc(schema.CreateOnly, func(fixed string) bool {
+				at := "/properties/" + strings.ReplaceAll(p, "/*", "")
+				return at == fixed || strings.HasPrefix(at, fixed+"/")
+			})
+			if len(values) == 0 || isEmpty(values[0]) || createOnly {
+				return
+			}
+			h = s.newHarness(t)
+			h.deploy(s.Properties)
+			before, applied := h.stored(), h.record().Properties.LastApplied
+			requireRejected(h.put(empty))
+			require.Equal(t, before, h.stored(), "AWS has the deployed values")
+			require.Equal(t, applied, h.record().Properties.LastApplied)
+			require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+		})
+	}
+}
+
+// setEvery sets the value at the path segments of v, where "*" matches every array item. Objects and lists on the
+// way must exist.
+func setEvery(v any, segments []string, value any) {
+	switch t := v.(type) {
+	case map[string]any:
+		if len(segments) == 1 {
+			t[segments[0]] = value
+			return
+		}
+		setEvery(t[segments[0]], segments[1:], value)
+	case []any:
+		if segments[0] != "*" {
+			return
+		}
+		for i := range t {
+			if len(segments) == 1 {
+				t[i] = value
+			} else {
+				setEvery(t[i], segments[1:], value)
+			}
+		}
 	}
 }
 

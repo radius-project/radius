@@ -114,7 +114,8 @@ func Test_Suite_ActivityStream(t *testing.T) {
 			with(stream, map[string]any{"ResourceArn": arnPrefix + "db:app-oracle"}),
 			with(stream, map[string]any{"ResourceArn": "app-aurora"}),
 		},
-		API: activityStreamAPI,
+		API:           activityStreamAPI,
+		EmptyRejected: []string{"Mode"},
 	})
 }
 

@@ -245,6 +245,13 @@ func validate(properties map[string]any) error {
 			}
 		}
 	}
+	// AWS needs both, so "" can't mean left out.
+	if awsapi.SetsEmpty(properties, "DBClusterIdentifier") {
+		return awsapi.Empty("DBClusterIdentifier", "set the identifier of a Neptune cluster")
+	}
+	if awsapi.SetsEmpty(properties, "EndpointType") {
+		return awsapi.Empty("EndpointType", "set READER, WRITER, or ANY")
+	}
 	if t := awsapi.String(properties, "EndpointType"); t != "" && !slices.Contains(endpointTypes, t) {
 		return wrongType("EndpointType", "READER, WRITER, or ANY")
 	}

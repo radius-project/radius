@@ -471,25 +471,39 @@ var connAPI = map[string]nativetest.Call{
 // Test_Suite_OutboundConnection_AllProperties runs the suite with templates that set every property, to values AWS may
 // leave out or report in another form, so an unchanged redeploy must still send nothing.
 func Test_Suite_OutboundConnection_AllProperties(t *testing.T) {
-	for name, properties := range map[string]map[string]any{
-		"defaults set": connTemplate(map[string]any{
-			"LocalDomainInfo":      connDomainProperty("logs", connAccount, connRegion),
-			"RemoteDomainInfo":     connDomainProperty("archive", connAccount, connRegion),
-			"ConnectionMode":       "DIRECT",
-			"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
-		}),
-		"VPC endpoint": connTemplate(map[string]any{
-			"RemoteDomainInfo":     connDomainProperty("shared", connOtherAccount, ""),
-			"ConnectionMode":       "VPC_ENDPOINT",
-			"ConnectionProperties": map[string]any{"Endpoint": "vpc-shared.us-west-2.es.amazonaws.com", "CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
-		}),
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		// empty are the values the handler would fill in a default for, which it rejects as "".
+		empty []string
+	}{
+		"defaults set": {
+			properties: connTemplate(map[string]any{
+				"LocalDomainInfo":      connDomainProperty("logs", connAccount, connRegion),
+				"RemoteDomainInfo":     connDomainProperty("archive", connAccount, connRegion),
+				"ConnectionMode":       "DIRECT",
+				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
+			}),
+			empty: []string{
+				"LocalDomainInfo/AWSDomainInformation/OwnerId", "LocalDomainInfo/AWSDomainInformation/Region",
+				"RemoteDomainInfo/AWSDomainInformation/Region", "ConnectionMode",
+				"ConnectionProperties/CrossClusterSearch/SkipUnavailable",
+			},
+		},
+		"VPC endpoint": {
+			properties: connTemplate(map[string]any{
+				"RemoteDomainInfo":     connDomainProperty("shared", connOtherAccount, ""),
+				"ConnectionMode":       "VPC_ENDPOINT",
+				"ConnectionProperties": map[string]any{"Endpoint": "vpc-shared.us-west-2.es.amazonaws.com", "CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
+			}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := connSuite(t)
-			s.Properties, s.Changed = properties, properties
-			s.CreateOnlyChange = maps.Clone(properties)
+			s.Properties, s.Changed = tc.properties, tc.properties
+			s.CreateOnlyChange = maps.Clone(tc.properties)
 			s.CreateOnlyChange["ConnectionAlias"] = "archive2"
 			s.Invalid = nil
+			s.EmptyRejected = tc.empty
 			nativetest.Run(t, s)
 		})
 	}

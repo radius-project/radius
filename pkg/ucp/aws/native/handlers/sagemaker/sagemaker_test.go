@@ -112,7 +112,8 @@ func Test_Suite_TrialComponent(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: trialComponentAPI,
+		API:           trialComponentAPI,
+		EmptyRejected: []string{"DisplayName", "StartTime", "EndTime", "Status/PrimaryStatus"},
 	})
 }
 

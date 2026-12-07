@@ -116,9 +116,21 @@ func (h *GraphQLSchema) Update(ctx context.Context, request native.UpdateRequest
 		return nil
 	}
 	if awsapi.String(request.Desired, "Definition") == "" && awsapi.String(request.Desired, "DefinitionS3Location") == "" {
-		return nil
+		return emptyDefinition(request.Desired)
 	}
 	return h.start(ctx, request.Region, request.Identifier, request.Desired)
+}
+
+// emptyDefinition returns the failure for properties that give no definition but set Definition or
+// DefinitionS3Location to "", or nil. AWS needs a definition, and treating "" as left out would keep the schema AWS
+// has while the template reads as changed on every deploy.
+func emptyDefinition(properties map[string]any) error {
+	for _, name := range []string{"Definition", "DefinitionS3Location"} {
+		if awsapi.SetsEmpty(properties, name) {
+			return awsapi.Empty(name, "set the schema's definition in Definition, or its S3 location in DefinitionS3Location")
+		}
+	}
+	return nil
 }
 
 // start sends the definition the properties give with StartSchemaCreation.
@@ -146,6 +158,11 @@ func (h *GraphQLSchema) definition(ctx context.Context, region string, propertie
 		return []byte(definition), nil
 	}
 	location := awsapi.String(properties, "DefinitionS3Location")
+	if location == "" {
+		if err := emptyDefinition(properties); err != nil {
+			return nil, err
+		}
+	}
 	bucket, key, ok := strings.Cut(strings.TrimPrefix(location, "s3://"), "/")
 	if location == "" || !strings.HasPrefix(location, "s3://") || !ok || bucket == "" || key == "" {
 		return nil, &native.Failure{

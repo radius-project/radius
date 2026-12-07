@@ -148,7 +148,8 @@ func Test_Suite_EndpointAccess(t *testing.T) {
 			with(endpoint, map[string]any{"SubnetIds": []any{"subnet-1", 2}}),
 			with(endpoint, map[string]any{"WorkgroupName": 5}),
 		},
-		API: endpointAPI,
+		API:           endpointAPI,
+		EmptyRejected: []string{"OwnerAccount"},
 	})
 }
 

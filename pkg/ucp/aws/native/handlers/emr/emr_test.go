@@ -172,6 +172,9 @@ func Test_Suite_Cluster(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
+		EmptyRejected: []string{
+			"Instances/MasterInstanceGroup/Market", "Instances/CoreInstanceGroup/Market", "ScaleDownBehavior",
+		},
 		API: clusterAPI,
 		RecordedForm: &nativetest.RecordedForm{
 			Property: "Configurations",
@@ -461,6 +464,10 @@ func Test_Update_Unchangeable(t *testing.T) {
 		{"removed core group name", with(base, map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": map[string]any{"InstanceCount": 1, "InstanceType": "m5.xlarge", "Market": "ON_DEMAND"}})}), "Instances/CoreInstanceGroup"},
 		{"removed core group market", with(base, map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": map[string]any{"InstanceCount": 1, "InstanceType": "m5.xlarge", "Name": "core"}})}), "Instances/CoreInstanceGroup"},
 		{"added task group", with(base, map[string]any{"Instances": instances(1, map[string]any{"TaskInstanceGroups": []any{map[string]any{"InstanceCount": 1, "InstanceType": "m5.xlarge"}}})}), "Instances/TaskInstanceGroups"},
+		// A "" where AWS has a value is a change, as another value is, not a value left out.
+		{"empty core group name", with(base, map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": map[string]any{"InstanceCount": 1, "InstanceType": "m5.xlarge", "Market": "ON_DEMAND", "Name": ""}})}), "Instances/CoreInstanceGroup"},
+		{"empty core instance type", with(base, map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": map[string]any{"InstanceCount": 1, "InstanceType": "", "Market": "ON_DEMAND", "Name": "core"}})}), "Instances/CoreInstanceGroup"},
+		{"empty core group market", with(base, map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": map[string]any{"InstanceCount": 1, "InstanceType": "m5.xlarge", "Market": "", "Name": "core"}})}), "Instances/CoreInstanceGroup/Market can't be empty: set one of ON_DEMAND, SPOT"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -485,6 +492,26 @@ func Test_Update_Unchangeable(t *testing.T) {
 			Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Name", Value: "other"}}})
 		require.ErrorContains(t, err, "EMR can't change these properties of a running cluster: Name.")
 	})
+}
+
+// Test_Update_EmptyWhereAWSHasNone checks that a group's "" where AWS has no value, as AWS has no name for a group
+// created without one, counts as the same, so a resize still goes through.
+func Test_Update_EmptyWhereAWSHasNone(t *testing.T) {
+	core := func(count int, name any) map[string]any {
+		g := map[string]any{"InstanceCount": count, "InstanceType": "m5.xlarge", "Market": "ON_DEMAND"}
+		if name != nil {
+			g["Name"] = name
+		}
+		return with(clusterProperties(), map[string]any{"Instances": with(instances(1, nil), map[string]any{"CoreInstanceGroup": g})})
+	}
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewCluster(api)
+	base := core(1, nil)
+	id := create(t, h, base)
+	api.calls = nil
+	desired := core(2, "")
+	require.NoError(t, update(t, h, id, desired, awsoperations.RemovedPaths(jsonValue(t, base), jsonValue(t, desired))...))
+	require.Contains(t, api.calls, "ModifyInstanceGroups")
 }
 
 func Test_Progress(t *testing.T) {
@@ -840,7 +867,7 @@ func Test_Conversions(t *testing.T) {
 
 	policy := &types.AutoScalingPolicyDescription{Rules: []types.ScalingRule{{Name: aws.String("no trigger")}}}
 	require.Equal(t, map[string]any{"Constraints": (*types.ScalingConstraints)(nil), "Rules": policy.Rules}, autoScalingPolicy(policy, "j-1"))
-	require.Nil(t, withoutCount(func() {}))
+	require.Nil(t, without(func() {}, "InstanceCount"))
 
 	var options emr.Options
 	inRegion("eu-west-2")(&options)
