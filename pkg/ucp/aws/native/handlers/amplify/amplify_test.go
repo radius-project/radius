@@ -18,11 +18,13 @@ package amplify
 
 import (
 	"maps"
+	"net/http"
 	"os"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/service/amplify"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -173,6 +175,48 @@ func Test_CreateRejectedReadFails(t *testing.T) {
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.False(t, failure.ClientError)
 	require.Contains(t, failure.Message, "InternalFailureException")
+}
+
+// Test_CreateRejectedReadThrottled covers a rejected create whose check for an environment an earlier attempt made is
+// throttled, whether the SDK models the throttle as a client fault or not. A throttle doesn't show whether AWS has the
+// environment, so UCP keeps the record and answers 429.
+func Test_CreateRejectedReadThrottled(t *testing.T) {
+	for name, readErr := range map[string]error{
+		"modeled":   fault("ThrottlingException"),
+		"unmodeled": &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusTooManyRequests}}, Err: &smithy.GenericAPIError{Code: limitExceeded}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			h := NewBackendEnvironment(api)
+			api.errs["CreateBackendEnvironment"] = fault(badRequestCode)
+			api.errs["GetBackendEnvironment"] = readErr
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomeUnknown, failure.Outcome, "an earlier attempt may have made the environment")
+			require.True(t, failure.Throttled)
+			require.False(t, failure.ClientError)
+		})
+	}
+}
+
+// Test_CreateLimitExceeded covers a create Amplify answers with 429 LimitExceededException, which is a throttle, and
+// can also be a quota the user must free or raise.
+func Test_CreateLimitExceeded(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewBackendEnvironment(api)
+	api.errs["CreateBackendEnvironment"] = &smithy.OperationError{ServiceID: "Amplify", OperationName: "CreateBackendEnvironment", Err: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusTooManyRequests}},
+		Err:      &smithy.GenericAPIError{Code: limitExceeded, Message: "Rate exceeded", Fault: smithy.FaultClient},
+	}}
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: staging(nil)})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Contains(t, failure.Message, "AWS limited the rate of calls")
+	require.Contains(t, failure.Message, "free capacity")
+	require.Contains(t, failure.Message, "higher quota")
 }
 
 func Test_CreateServerError(t *testing.T) {
