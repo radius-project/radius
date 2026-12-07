@@ -124,7 +124,7 @@ No recipe contract change.
 
 ### High Level Design
 
-- The release workflow's retained-image job builds the plugin image next to the `bicep` image, from the release's own `rad` binaries.
+- A separate release job, `build-and-push-argocd-plugin-image`, builds the plugin image from the release's own `rad` binaries. It runs after `build-and-push-bicep-types`, because the image pre-fetches the release's full-version Radius Bicep extensions. The retained-image matrix stays `bicep` only.
 - After the image lock is written, a render step copies the `main` templates and replaces the `:edge` image with the locked reference. The workflow attaches the results to the release.
 - The release checks require the image, its lock, and the three files whenever the release targets include `argocd-plugin`.
 - The release image patching workflow patches the plugin like other Radius-built images. Its job summary explains how to roll out the patched image in Argo CD.
@@ -152,6 +152,7 @@ sequenceDiagram
     participant WF as build-release workflow
     participant Rel as Draft GitHub release
     participant GHCR as ghcr.io
+    WF->>WF: wait for the staged Bicep extensions
     WF->>Rel: download rad_linux_{amd64,arm64} and .sha256
     WF->>WF: verify checksums
     WF->>GHCR: publish argocd-plugin:<version> (multi-arch, immutable)
@@ -219,11 +220,11 @@ sequenceDiagram
 | Rebuild `rad`           | Self-contained             | Second build of the same version      |
 | Use the release's `rad` | Same binary users download | Depends on the draft release's assets |
 
-**Proposed Option:** Download `rad_linux_amd64` and `rad_linux_arm64` from the draft release, verify their checksums, and build the image with them in the retained-image job next to `bicep`.
+**Proposed Option:** Download `rad_linux_amd64` and `rad_linux_arm64` from the draft release, verify their checksums, and build the image with them in its own job after `build-and-push-bicep-types`. Building it in the retained-image matrix would deadlock a fresh release: the image pre-fetches the full-version Bicep extensions, which are published only after that matrix finishes.
 
-**Consequences:** The image and the CLI release share binaries. The job runs only after the CLI is staged.
+**Consequences:** The image and the CLI release share binaries. The job runs only after the CLI and the Bicep extensions are staged, and release attestation waits for it.
 
-**How we'll know it's right:** A checksum mismatch fails the job. The contract check requires the plugin image in the retained-image matrix.
+**How we'll know it's right:** A checksum mismatch fails the job. The contract check requires the separate plugin job, its dependency on `build-and-push-bicep-types`, and that the retained-image matrix excludes the plugin.
 
 **Outcome:**
 
@@ -281,10 +282,10 @@ No CLI changes.
 
 Release tooling only; no control plane changes. See the [Appendix](#appendix-optional) for the change list.
 
-- **Release workflow:** the retained-image matrix becomes `bicep` and `argocd-plugin`. The plugin steps download and verify the CLI, publish the image, and write its lock. After the lock, the workflow renders and attaches the install files, and includes the lock in the release attestation.
+- **Release workflow:** a new `build-and-push-argocd-plugin-image` job runs after `build-and-push-bicep-types`; the retained-image matrix stays `bicep` only. The job reuses the retained-image intent, lock, and unclaimed-tag guards, downloads and verifies the CLI, publishes the image, and writes its lock. After the lock, it renders and attaches the install files. `attest-release` waits for the job and includes the lock in the release attestation.
 - **Release targets:** `argocd-plugin` is a Radius-built, non-Go image for linux/amd64 and linux/arm64.
 - **Release checks:** when the targets include `argocd-plugin`, the parity manifest requires the three files and allows the plugin lock, and the build contract check requires the plugin publish, render, and upload steps.
-- **Release image patching:** includes `argocd-plugin` by default. The summary prints an Argo CD section for it instead of the generic "No chart key is known" message.
+- **Release image patching:** includes `argocd-plugin` by default for releases whose targets declare it; older releases skip it. The summary prints an Argo CD section for it instead of the generic "No chart key is known" message.
 
 ### Error Handling
 
@@ -297,7 +298,7 @@ Release tooling only; no control plane changes. See the [Appendix](#appendix-opt
 
 ## Test plan
 
-- Script tests: render (pinning, every file, missing `:edge`), build contract, release cutover matrix, parity manifest, and release image patching (default inclusion and the Argo CD summary). All run with `make test`.
+- Script tests: render (pinning, every file, missing `:edge`), build contract, release cutover job graph, parity manifest (plugin assets present, each missing, and a release without the plugin), and release image patching (default inclusion and the Argo CD summary). All run with `make test`.
 - Go tests in `deploy/argocd-plugin` for the template image.
 - End to end on the next release candidate: check the three assets, inspect the multi-arch image, and install Argo CD on kind with the release's values URL.
 
