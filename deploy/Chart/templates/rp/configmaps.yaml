@@ -17,7 +17,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://applications_rp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/applications_rp?sslmode=disable"
+        {{- include "radius.database.postgresql" (dict "ctx" . "name" "applications_rp") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -35,9 +35,9 @@ data:
       serviceName: "applications-rp"
       prometheus:
         path: "/metrics"
-        port: 9090
+        port: {{ .Values.global.prometheus.port }}
     profilerProvider:
-      enabled: true
+      enabled: {{ .Values.rp.profilerEnabled | default false }}
       port: 6060
     secretProvider:
       provider: kubernetes
@@ -63,8 +63,7 @@ data:
       podSecurityLevel: {{ $podSecurityLevel | quote }}
       controlPlaneNamespace: {{ .Release.Namespace | quote }}
       controlPlaneSecrets: {{ include "radius.authz.controlPlaneSecrets" . }}
-      certificateDirectory: {{ include "radius.authz.mtls.mountPath" . | quote }}
-      namespace: {{ .Release.Namespace | quote }}
+      {{- include "radius.authz.identityConfig" . | nindent 6 }}
     {{- end }}
     {{- if and .Values.global.zipkin .Values.global.zipkin.url }}
     tracerProvider:

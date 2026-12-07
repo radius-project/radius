@@ -144,6 +144,26 @@ install-syft: ## Install the pinned Syft SBOM generator into a user-owned bin di
 		SYFT_INSTALL_DIR="$(SYFT_INSTALL_DIR)" \
 		./build/scripts/install-syft.sh
 
+.PHONY: install-copa
+install-copa: ## Install the pinned Copacetic (copa) image patcher into a user-owned bin dir (no sudo).
+	@COPA_VERSION="$(COPA_VERSION)" \
+		COPA_CHECKSUM_LINUX_AMD64="$(COPA_CHECKSUM_LINUX_AMD64)" \
+		COPA_CHECKSUM_LINUX_ARM64="$(COPA_CHECKSUM_LINUX_ARM64)" \
+		COPA_CHECKSUM_DARWIN_AMD64="$(COPA_CHECKSUM_DARWIN_AMD64)" \
+		COPA_CHECKSUM_DARWIN_ARM64="$(COPA_CHECKSUM_DARWIN_ARM64)" \
+		COPA_INSTALL_DIR="$(COPA_INSTALL_DIR)" \
+		./build/scripts/install-copa.sh
+
+.PHONY: install-trivy
+install-trivy: ## Install the pinned Trivy vulnerability scanner into a user-owned bin dir (no sudo).
+	@TRIVY_VERSION="$(TRIVY_VERSION)" \
+		TRIVY_CHECKSUM_LINUX_AMD64="$(TRIVY_CHECKSUM_LINUX_AMD64)" \
+		TRIVY_CHECKSUM_LINUX_ARM64="$(TRIVY_CHECKSUM_LINUX_ARM64)" \
+		TRIVY_CHECKSUM_DARWIN_AMD64="$(TRIVY_CHECKSUM_DARWIN_AMD64)" \
+		TRIVY_CHECKSUM_DARWIN_ARM64="$(TRIVY_CHECKSUM_DARWIN_ARM64)" \
+		TRIVY_INSTALL_DIR="$(TRIVY_INSTALL_DIR)" \
+		./build/scripts/install-trivy.sh
+
 .PHONY: install-git-cliff
 install-git-cliff: ## Install the pinned git-cliff CLI into a user-owned bin dir (no sudo).
 	@GIT_CLIFF_VERSION="$(GIT_CLIFF_VERSION)" \

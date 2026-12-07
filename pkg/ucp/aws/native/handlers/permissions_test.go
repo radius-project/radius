@@ -27,12 +27,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 // iamPrefixes maps the AWS SDK service package a handler's client uses to the service's prefix in IAM actions.
 var iamPrefixes = map[string]string{
+	"amplify":                  "amplify",
 	"appsync":                  "appsync",
+	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
 	"databasemigrationservice": "dms",
@@ -42,21 +45,36 @@ var iamPrefixes = map[string]string{
 	"elasticloadbalancingv2":   "elasticloadbalancing",
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
+	"glue":                     "glue",
+	"grafana":                  "grafana",
 	"iam":                      "iam",
+	"iot":                      "iot",
 	"kinesisanalyticsv2":       "kinesisanalytics",
+	"kms":                      "kms",
 	"lakeformation":            "lakeformation",
+	"lambdamicrovms":           "lambda",
 	"medialive":                "medialive",
+	"neptune":                  "rds",
+	"opensearch":               "es",
+	"quicksight":               "quicksight",
+	"rds":                      "rds",
+	"redshift":                 "redshift",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
 	"sagemaker":                "sagemaker",
 	"servicecatalog":           "servicecatalog",
+	"ses":                      "ses",
+	"sesv2":                    "ses",
 	"sts":                      "sts",
+	"transfer":                 "transfer",
 }
 
 // operationsOf maps a handler method to the schema handler operations whose permissions must cover the AWS calls it
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
-// update, or a delete.
+// update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
+// (native.UpdatePreparer).
 var operationsOf = map[string][]string{
 	"Create":     {"create"},
 	"Find":       {"create", "delete"},
@@ -65,6 +83,8 @@ var operationsOf = map[string][]string{
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
+	"UpdateState":       {"update"},
+	"UpdateProgress":    {"update"},
 	"Delete":            {"delete"},
 	"DeleteScoped":      {"delete"},
 	"DeleteToken":       {"delete"},
@@ -97,10 +117,15 @@ func Test_SchemaPermissionsCoverAWSCalls(t *testing.T) {
 			} `json:"handlers"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(registry.Lookup(h.TypeName()).Schema), &schema), h.TypeName())
+		// UCP calls nothing of the handler on a delete whose metadata calls nothing in AWS.
+		onDelete := registry.Lookup(h.TypeName()).Metadata.OnDelete
 		for method, ops := range operationsOf {
 			for _, call := range src.Calls(typ.Name(), method) {
 				action := src.iam[call] + ":" + call
 				for _, op := range ops {
+					if op == "delete" && (onDelete == "nothing" || onDelete == "leave") {
+						continue
+					}
 					gap := h.TypeName() + " " + op + ": " + action
 					if !slices.Contains(schema.Handlers[op].Permissions, action) && !slices.Contains(missing, gap) {
 						missing = append(missing, gap)
@@ -113,6 +138,49 @@ func Test_SchemaPermissionsCoverAWSCalls(t *testing.T) {
 	require.Empty(t, missing, "add each AWS call to the handler permissions of the operation that makes it")
 }
 
+// Test_ResendDeletePermissionsCoverCreate checks that the delete permissions of a handler whose Recovery is
+// RecoverByResend cover its create: a DELETE of a record whose create may have reached AWS sends the create again to
+// find the resource. They must list every AWS call Create makes, and every create permission, which also covers what
+// the call does, such as tagging the resource or iam:PassRole. The resend has no write-only values, so a permission in
+// writeOnlyOnly, for a call Create makes only when the write-only property is set, isn't needed.
+func Test_ResendDeletePermissionsCoverCreate(t *testing.T) {
+	writeOnlyOnly := map[string]map[string]string{
+		"AWS::FSx::FileSystem": {"fsx:CreateFileSystemFromBackup": "/properties/BackupId"},
+	}
+	registry, err := NewRegistry(aws.Config{})
+	require.NoError(t, err)
+	missing := []string{}
+	for _, h := range All(aws.Config{}) {
+		if h.Options().Recovery != native.RecoverByResend {
+			continue
+		}
+		typ := reflect.TypeOf(h).Elem()
+		src := parseHandlerSource(t, filepath.Base(typ.PkgPath()))
+		var schema struct {
+			Handlers map[string]struct {
+				Permissions []string `json:"permissions"`
+			} `json:"handlers"`
+			WriteOnlyProperties []string `json:"writeOnlyProperties"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(registry.Lookup(h.TypeName()).Schema), &schema), h.TypeName())
+		required := slices.Clone(schema.Handlers["create"].Permissions)
+		for _, call := range src.Calls(typ.Name(), "Create") {
+			required = append(required, src.iam[call]+":"+call)
+		}
+		for _, action := range required {
+			if property, ok := writeOnlyOnly[h.TypeName()][action]; ok && slices.Contains(schema.WriteOnlyProperties, property) {
+				continue
+			}
+			gap := h.TypeName() + " delete: " + action
+			if !slices.Contains(schema.Handlers["delete"].Permissions, action) && !slices.Contains(missing, gap) {
+				missing = append(missing, gap)
+			}
+		}
+	}
+	slices.Sort(missing)
+	require.Empty(t, missing, "add each permission of the create to the delete permissions of a handler that recovers by resending the create")
+}
+
 // Test_SchemaPermissionsAreUsed checks the other way: every permission of the handler's own service in a schema is
 // for a call the handler makes for that operation, or for Read, which UCP calls during every operation, so a schema
 // never asks for more than the handler needs. AWS also checks some permissions for what a call does, such as tagging
@@ -123,8 +191,19 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
 			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
+			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
-		"delete": {"rds:CreateDBClusterSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+		"delete": {"rds:CreateDBClusterSnapshot", "rds:CreateDBSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+	}
+	// AWS checks the permission to change the asset's permissions when Quick Sight adds an asset to a folder or
+	// removes it.
+	quicksightAssets := []string{
+		"quicksight:UpdateAnalysisPermissions", "quicksight:UpdateDashboardPermissions", "quicksight:UpdateDataSetPermissions",
+		"quicksight:UpdateDataSourcePermissions", "quicksight:UpdateTopicPermissions",
+	}
+	for _, op := range []string{"create", "delete"} {
+		implied[op] = append(implied[op], quicksightAssets...)
 	}
 	// PutTableReplication also needs these on the source and destination tables, as its API reference says.
 	tableReplication := []string{
@@ -133,6 +212,24 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 	}
 	implied["create"] = append(implied["create"], tableReplication...)
 	implied["update"] = append(implied["update"], tableReplication...)
+	// AWS checks the caller for this on a Chime streaming Put with a MediaInsightsConfiguration.
+	implied["create"] = append(implied["create"], "chime:GetMediaInsightsPipelineConfiguration")
+	implied["update"] = append(implied["update"], "chime:GetMediaInsightsPipelineConfiguration")
+	// AWS authorizes Glue's CreatePartitionIndex and DeletePartitionIndex with glue:UpdateTable on the table, and
+	// GetPartitionIndexes, which every operation calls, with glue:GetTable.
+	implied["create"] = append(implied["create"], "glue:UpdateTable", "glue:GetTable")
+	implied["delete"] = append(implied["delete"], "glue:UpdateTable", "glue:GetTable")
+	implied["read"] = append(implied["read"], "glue:GetTable")
+	implied["update"] = append(implied["update"], "glue:GetTable")
+	// AWS checks these EC2 permissions when OpenSearch Service creates, changes, or deletes the interface VPC
+	// endpoint it manages in the caller's VPC.
+	opensearchEC2 := []string{
+		"ec2:CreateVpcEndpoint", "ec2:DescribeVpcEndpoints", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints", "ec2:CreateTags",
+		"ec2:DescribeTags", "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeVpcs",
+	}
+	for _, op := range []string{"create", "update", "delete"} {
+		implied[op] = append(implied[op], opensearchEC2...)
+	}
 	registry, err := NewRegistry(aws.Config{})
 	require.NoError(t, err)
 	unused := []string{}
@@ -150,6 +247,10 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 					used[op] = append(used[op], src.iam[call]+":"+call)
 				}
 			}
+		}
+		if h.Options().Recovery == native.RecoverByResend {
+			// A DELETE that finds a lost create sends the create again (see Test_ResendDeletePermissionsCoverCreate).
+			used["delete"] = slices.Concat(used["delete"], used["create"], implied["create"])
 		}
 		// The services the handler's clients call. Permissions of other services, such as iam:PassRole, are for
 		// what a call does, and aren't checked.

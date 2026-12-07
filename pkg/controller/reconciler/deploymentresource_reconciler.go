@@ -83,35 +83,41 @@ func (r *DeploymentResourceReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if child.DeletionTimestamp != nil {
-		ref := metav1.GetControllerOf(child)
-		if ref != nil && ref.Kind == deploymentTemplateKind && ref.APIVersion == radappiov1alpha3.GroupVersion.String() {
-			owner := &radappiov1alpha3.DeploymentTemplate{}
-			if err := reader.Get(ctx, client.ObjectKey{Namespace: child.Namespace, Name: ref.Name}, owner); err == nil {
-				if owner.UID == ref.UID {
-					return ctrl.Result{}, nil
-				}
-			} else if !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, err
-			}
-		}
-		// An orphan is not authorized to delete an external resource.
-		if controllerutil.RemoveFinalizer(child, DeploymentResourceFinalizer) {
-			r.EventRecorder.Event(child, corev1.EventTypeNormal, EventDeploymentResourceDeleteSkipped, "Skipping output deletion for an orphaned inventory tracker")
-			return ctrl.Result{}, r.Client.Update(ctx, child)
-		}
-		return ctrl.Result{}, nil
+		return r.reconcileDelete(ctx, reader, child)
 	}
 	if child.Status.Operation != nil || child.Status.Phrase == radappiov1alpha3.DeploymentResourcePhraseDeleting ||
 		child.Status.Phrase == radappiov1alpha3.DeploymentResourcePhraseFailed {
 		// Preserve legacy evidence until the coordinator has adopted it.
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, syncDisplayLabels(ctx, r.Client, child)
 	}
-	if child.Status.Phrase == radappiov1alpha3.DeploymentResourcePhraseReady && child.Status.Id == child.Spec.Id {
-		return ctrl.Result{}, nil
+	if child.Status.Phrase != radappiov1alpha3.DeploymentResourcePhraseReady || child.Status.Id != child.Spec.Id {
+		child.Status.Phrase = radappiov1alpha3.DeploymentResourcePhraseReady
+		child.Status.Id = child.Spec.Id
+		if err := r.Client.Status().Update(ctx, child); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	child.Status.Phrase = radappiov1alpha3.DeploymentResourcePhraseReady
-	child.Status.Id = child.Spec.Id
-	return ctrl.Result{}, r.Client.Status().Update(ctx, child)
+	return ctrl.Result{}, syncDisplayLabels(ctx, r.Client, child)
+}
+
+func (r *DeploymentResourceReconciler) reconcileDelete(ctx context.Context, reader client.Reader, child *radappiov1alpha3.DeploymentResource) (ctrl.Result, error) {
+	ref := metav1.GetControllerOf(child)
+	if ref != nil && ref.Kind == deploymentTemplateKind && ref.APIVersion == radappiov1alpha3.GroupVersion.String() {
+		owner := &radappiov1alpha3.DeploymentTemplate{}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: child.Namespace, Name: ref.Name}, owner); err == nil {
+			if owner.UID == ref.UID {
+				return ctrl.Result{}, syncDisplayLabels(ctx, r.Client, child)
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+	}
+	// An orphan is not authorized to delete an external resource.
+	if controllerutil.RemoveFinalizer(child, DeploymentResourceFinalizer) {
+		r.EventRecorder.Event(child, corev1.EventTypeNormal, EventDeploymentResourceDeleteSkipped, "Skipping output deletion for an orphaned inventory tracker")
+		return ctrl.Result{}, r.Client.Update(ctx, child)
+	}
+	return ctrl.Result{}, nil
 }
 
 func (r *DeploymentResourceReconciler) deleteKubernetesOutput(ctx context.Context, trackerNamespace string, id resources.ID) (bool, error) {
@@ -258,14 +264,6 @@ func resourceWithinScope(resourceID, scope string) (bool, error) {
 		return false, err
 	}
 	return strings.EqualFold(strings.TrimRight(id.RootScope(), "/"), strings.TrimRight(scope, "/")), nil
-}
-
-func isApplicationOrEnvironment(outputID string) (bool, error) {
-	id, err := resources.ParseResource(outputID)
-	if err != nil {
-		return false, err
-	}
-	return strings.EqualFold(id.Type(), "Applications.Core/applications") || strings.EqualFold(id.Type(), "Applications.Core/environments"), nil
 }
 
 // SetupWithManager registers passive tracker status maintenance.

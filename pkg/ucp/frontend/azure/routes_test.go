@@ -19,15 +19,18 @@ package azure
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/secret"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -35,9 +38,57 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization/routetest"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 )
 
 const pathBase = "/some-path-base"
+
+func TestAzureExecutionProxyAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mode      authz.Mode
+		method    string
+		component string
+		record    bool
+		status    int
+	}{
+		{"engine put", authz.ModeEnforce, http.MethodPut, "bicep-de", false, http.StatusForbidden},
+		{"engine delete", authz.ModeEnforce, http.MethodDelete, "bicep-de", false, http.StatusForbidden},
+		{"engine post", authz.ModeEnforce, http.MethodPost, "bicep-de", false, http.StatusForbidden},
+		{"engine get", authz.ModeEnforce, http.MethodGet, "bicep-de", false, http.StatusNoContent},
+		{"user put", authz.ModeEnforce, http.MethodPut, "", false, http.StatusNoContent},
+		{"other component put", authz.ModeEnforce, http.MethodPut, "dynamic-rp", false, http.StatusNoContent},
+		{"dry run engine put", authz.ModeDryRun, http.MethodPut, "bicep-de", false, http.StatusNoContent},
+		{"off engine put", authz.ModeOff, http.MethodPut, "bicep-de", false, http.StatusNoContent},
+		{"named callback fails closed without adapters", authz.ModeEnforce, http.MethodPut, "bicep-de", true, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &ucp.Options{Config: &ucp.Config{
+				Server:        hostoptions.ServerOptions{PathBase: pathBase},
+				Authorization: authz.Options{Mode: tc.mode, Namespace: "radius-system"},
+			}}
+			path := pathBase + "/planes/azure/azurecloud/subscriptions/sub/resourceGroups/dev/providers/Microsoft.Storage/storageAccounts/account"
+			req := httptest.NewRequest(tc.method, path, nil)
+			if tc.component != "" {
+				req = req.WithContext(authz.WithIdentity(t.Context(), authz.Identity{Component: tc.component, Namespace: "radius-system"}))
+			}
+			req.Header.Set("X-Radius-Component", "bicep-de")
+			if tc.record {
+				req.Header.Set(execution.RecordHeader, "not-a-grant")
+			}
+			forwarded := false
+			handler := executionProxyAdmission(options)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				forwarded = true
+				require.Equal(t, path, r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			require.Equal(t, tc.status == http.StatusNoContent, forwarded)
+		})
+	}
+}
 
 func Test_Routes(t *testing.T) {
 	tests := []rpctest.HandlerTestSpec{

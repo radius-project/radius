@@ -193,13 +193,34 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 	}
 
-	deleted, err := client.DeleteResource(ctx, r.FullyQualifiedResourceTypeName, r.ResourceName, r.Force)
+	// A forced delete also deletes the resource's managed secret with force. Read the secret's pending recipe
+	// deployments first, because they can't be listed once the secret is gone.
+	var secretID string
+	var secretPending []string
+	if r.Force {
+		var readErr error
+		secretID, secretPending, readErr = cmd.ManagedSecretPendingRecipeDeployments(ctx, client, resource)
+		if readErr != nil {
+			defer r.Output.LogInfo(cmd.MsgManagedSecretPendingUnreadable, *resource.ID, readErr)
+		}
+	}
+
+	result, err := client.DeleteResource(ctx, r.FullyQualifiedResourceTypeName, r.ResourceName, r.Force)
+	// A failed delete may still have deleted the secret, or finish deleting the resource on the server. An owner
+	// that was already gone left its secret alone.
+	if r.Force && !clients.Is404Error(err) && (err != nil || result.Deleted) {
+		defer cmd.LogMaySkipRecipeDeployments(r.Output, secretID, secretPending)
+		if err != nil && resource.ID != nil {
+			defer cmd.LogMaySkipRecipeDeployments(r.Output, *resource.ID, cmd.PendingRecipeDeployments(resource.Properties))
+		}
+	}
 	if err != nil {
 		return err
 	}
 
-	if deleted {
+	if result.Deleted {
 		r.Output.LogInfo("%s/%s deleted", r.FullyQualifiedResourceTypeName, r.ResourceName)
+		cmd.LogSkippedRecipeDeployments(r.Output, r.FullyQualifiedResourceTypeName+"/"+r.ResourceName, result)
 	} else {
 		r.Output.LogInfo("%s/%s not found", r.FullyQualifiedResourceTypeName, r.ResourceName)
 	}

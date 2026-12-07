@@ -17,6 +17,7 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 ---
 name: Functional Tests (with Cloud Resources)
+run-name: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.correlation_id || '' }}
 
 on:
   # Enable manual trigger
@@ -26,6 +27,10 @@ on:
         description: Branch to run the workflow on
         required: true
         default: main
+      control-plane-profiling:
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
+        type: boolean
+        default: false
   schedule:
     # Run three times a day at 6 AM PDT (1 PM UTC), 12 PM PDT (7 PM UTC), and 6 PM PDT (1 AM UTC next day)
     - cron: 0 1,13,19 * * *
@@ -33,12 +38,12 @@ on:
   repository_dispatch:
     types: [deployment-engine.run-functional-tests]
     # Expected client_payload:
-    #   src_image: Source image in ACR (e.g. radiusdeploymentengine.azurecr.io/deployment-engine)
+    #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
-  # Native stacks use the ultimate stack base for triggers and the controller,
-  # not the immediately preceding PR branch. Setup verifies native membership.
-  # pull_request_target runs in the context of the base branch, providing access to secrets.
+  # pull_request_target runs the workflow from main. The filters below select PR
+  # targets, not the execution ref; for native stacks they use the ultimate base.
+  # Setup checks target protection and verifies native stack membership.
   # For external contributors, the approval-gate job requires manual approval before tests run.
   # SECURITY: We use pull_request_target but do NOT run any code from the PR until after approval.
   pull_request_target:
@@ -94,10 +99,14 @@ env:
   TF_RECIPE_MODULE_SERVER_URL: http://tf-module-server.radius-test-tf-module-server.svc.cluster.local
   # Private Git repository where terraform module for testing is stored.
   TF_RECIPE_PRIVATE_GIT_SOURCE: git::https://github.com/radius-project/terraform-private-modules//kubernetes-redis
-  # bicep-types ACR url for pulling latest Radius Bicep types (AWS)
-  BICEP_TYPES_REGISTRY: biceptypes.azurecr.io
+  # Public production AWS extension (private Test-tenant types stay separate).
+  BICEP_TYPES_REGISTRY: ghcr.io/radius-project
   # bicep-types ACR url for uploading test Radius Bicep types
   TEST_BICEP_TYPES_REGISTRY: ${{ vars.TEST_BICEP_TYPES_REGISTRY }}
+  # Long-lived storage account for Terraform cloud backend state (#13545). Set both or neither;
+  # without them Test_TerraformCloudBackend_AzureRM creates a per-run account.
+  TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
+  TEST_TERRAFORM_STATE_STORAGE_ACCOUNT: ${{ vars.TEST_TERRAFORM_STATE_STORAGE_ACCOUNT }}
   # Kubernetes client QPS and Burst settings for high-concurrency CI environments
   RADIUS_QPS_AND_BURST: "800"
 
@@ -125,7 +134,7 @@ jobs:
     steps:
       - name: Generate App Token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
           private-key: ${{ secrets.FUNCTIONAL_TEST_APP_PRIVATE_KEY }}
@@ -288,7 +297,7 @@ jobs:
     steps:
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -384,7 +393,7 @@ jobs:
           allow-unsafe-pr-checkout: true
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -424,17 +433,19 @@ jobs:
         run: make generate-bicep-types VERSION="${REL_VERSION}"
 
       - name: Publish Radius types locally
+        # OCI publishing treats loopback names as HTTP; use the existing TLS alias.
         run: |
           bicep publish-extension ./hack/bicep-types-radius/generated/index.json \
-            --target "br:localhost:5000/test/radius:${REL_VERSION}" --force
+            --target "br:radius-registry:5000/test/radius:${REL_VERSION}" --force
 
       - name: Generate test bicepconfig.json
         run: |
           cat <<EOF > ./test/bicepconfig.json
           {
+            "experimentalFeaturesEnabled": {"ociEnabled": true},
             "extensions": {
-              "radius": "br:localhost:5000/test/radius:${REL_VERSION}",
-              "aws": "br:${BICEP_TYPES_REGISTRY}/aws:latest"
+              "radius": "br:radius-registry:5000/test/radius:${REL_VERSION}",
+              "aws": "br:${BICEP_TYPES_REGISTRY}/bicep-types-aws:edge"
             }
           }
           EOF
@@ -450,7 +461,7 @@ jobs:
           rad version
           make publish-test-bicep-recipes
         env:
-          BICEP_RECIPE_REGISTRY: localhost:5000
+          BICEP_RECIPE_REGISTRY: radius-registry:5000
           BICEP_RECIPE_TAG_VERSION: ${{ env.REL_VERSION }}
 
       - name: Checkout current export format
@@ -506,7 +517,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -591,7 +602,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -687,7 +698,7 @@ jobs:
     steps:
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -767,7 +778,7 @@ jobs:
           allow-unsafe-pr-checkout: true
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -831,7 +842,7 @@ jobs:
       # The role-to-assume is the role that the github action will assume to execute aws commands and
       # construct cloud control client in test code.
       - name: configure aws credentials using assumed role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -957,6 +968,7 @@ jobs:
 
       - name: Install Radius
         env:
+          PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
           AZURE_SUBSCRIPTIONID_TESTS: ${{ secrets.AZURE_SUBSCRIPTIONID_TESTS }}
           AZURE_SP_TESTS_APPID: ${{ secrets.AZURE_SP_TESTS_APPID }}
           AZURE_SP_TESTS_TENANTID: ${{ secrets.AZURE_SP_TESTS_TENANTID }}
@@ -969,6 +981,9 @@ jobs:
           echo "*** Installing Radius to Kubernetes ***"
           rad install kubernetes \
             --chart "${RADIUS_CHART_LOCATION}" \
+            --set "ucp.profilerEnabled=${PROFILING}" \
+            --set "rp.profilerEnabled=${PROFILING}" \
+            --set "dynamicrp.profilerEnabled=${PROFILING}" \
             --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}" \
             --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}" \
             --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}" \
@@ -1070,7 +1085,7 @@ jobs:
             "experimentalFeaturesEnabled": {"ociEnabled": true},
             "extensions": {
               "radius": "br:${TEST_BICEP_TYPES_REGISTRY}/test/radius:$RADIUS_VERSION",
-              "aws": "br:${BICEP_TYPES_REGISTRY}/aws:latest"
+              "aws": "br:${BICEP_TYPES_REGISTRY}/bicep-types-aws:edge"
             },
             "cloud": {
               "credentialPrecedence": ["AzureCLI", "Environment"]
@@ -1096,7 +1111,7 @@ jobs:
 
       - name: Create private-module read token
         id: private-module-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_TERRAFORM_PRIVATE_MODULES_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_TERRAFORM_PRIVATE_MODULES_PRIVATE_KEY }}
@@ -1283,7 +1298,7 @@ jobs:
           persist-credentials: false
 
       - name: Get GitHub app token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
