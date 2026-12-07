@@ -124,7 +124,8 @@ func lowerNames(v any) any {
 
 // covers reports whether aws has every value template sets. An object covers another when it has each of its
 // properties with a covering value. A list of objects covers another of the same length when each item has its own
-// covering item, in any order, or of any length when extra is true. Other values must be equal.
+// covering item, in any order, or of any length when extra is true. A "" covers no value, and other values must be
+// equal.
 func covers(template any, aws any, extra bool) bool {
 	switch t := template.(type) {
 	case map[string]any:
@@ -155,6 +156,10 @@ func covers(template any, aws any, extra bool) bool {
 		}
 		_, ok = matching(matches)
 		return ok
+	}
+	if t, ok := template.(string); ok && t == "" {
+		// A read leaves out AWS's "", so the template's "" matches only a value AWS doesn't have.
+		return aws == nil || aws == ""
 	}
 	return reflect.DeepEqual(template, aws)
 }

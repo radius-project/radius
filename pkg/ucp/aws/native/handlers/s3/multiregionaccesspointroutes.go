@@ -123,7 +123,9 @@ func routesOf(properties map[string]any) ([]types.MultiRegionAccessPointRoute, e
 func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 	seen := map[string]bool{}
 	for _, r := range routes {
-		// A route is named by its bucket or Region, so "" can't mean left out: it names no route AWS has.
+		// A route is named by its bucket or Region, so "" can't mean left out: it names no route AWS has. Identifier
+		// checks routes too, as for every value of this setting AWS always has, so a template UCP rejects never takes
+		// the setting over.
 		if r.Bucket != nil && *r.Bucket == "" {
 			return awsapi.Empty("Routes/*/Bucket", "set the name of a bucket, or leave it out to name the route by Region")
 		}

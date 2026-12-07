@@ -160,15 +160,33 @@ func connectionString(object map[string]any, name string, what string) (string, 
 	return s, nil
 }
 
-// connectionNonEmpty is connectionString for a value AWS can't take as "", which want says what to set instead of. The
-// handler fills in a default for a value the template leaves out, such as the caller's account, which AWS then
-// reports, so treating "" as left out would make every later deploy change a create-only property.
-func connectionNonEmpty(object map[string]any, name string, what string, want string) (string, error) {
-	s, err := connectionString(object, name, what)
-	if err == nil && object[name] == "" {
-		return "", awsapi.Empty(what, want)
+// connectionDefaults are the values of a connection a create fills in when the template leaves them out, by path, with
+// what to set instead of "". AWS then reports the default, so treating "" as left out would make every later deploy
+// change a create-only property. Only Create checks them: Identifier and Find read "" as left out, as they did before,
+// because they also read the values of a lost create and `existing` lookups.
+var connectionDefaults = []struct {
+	path []string
+	want string
+}{
+	{[]string{"LocalDomainInfo", "AWSDomainInformation", "OwnerId"}, "set a 12-digit AWS account ID, or leave it out for the caller's account"},
+	{[]string{"LocalDomainInfo", "AWSDomainInformation", "Region"}, "set an AWS Region, such as us-west-2, or leave it out"},
+	{[]string{"RemoteDomainInfo", "AWSDomainInformation", "Region"}, "set an AWS Region, such as us-west-2, or leave it out"},
+	{[]string{"ConnectionMode"}, fmt.Sprintf("set one of %v, or leave it out", types.ConnectionMode("").Values())},
+	{[]string{"ConnectionProperties", "CrossClusterSearch", "SkipUnavailable"}, fmt.Sprintf("set one of %v, or leave it out", types.SkipUnavailableStatus("").Values())},
+}
+
+// checkConnectionDefaults rejects a template that sets a value of connectionDefaults to "".
+func checkConnectionDefaults(properties map[string]any) error {
+	for _, d := range connectionDefaults {
+		object := properties
+		for _, name := range d.path[:len(d.path)-1] {
+			object, _ = object[name].(map[string]any)
+		}
+		if awsapi.SetsEmpty(object, d.path[len(d.path)-1]) {
+			return awsapi.Empty(strings.Join(d.path, "."), d.want)
+		}
 	}
-	return s, err
+	return nil
 }
 
 // parseConnectionDomain returns the domain a LocalDomainInfo or RemoteDomainInfo value names.
@@ -183,13 +201,8 @@ func parseConnectionDomain(value any, what string) (connectionDomain, error) {
 		return connectionDomain{}, err
 	}
 	strs := map[string]string{}
-	wants := map[string]string{
-		"DomainName": "set the name of a domain",
-		"OwnerId":    "set a 12-digit AWS account ID, or leave it out for the caller's account",
-		"Region":     "set an AWS Region, such as us-west-2, or leave it out",
-	}
 	for _, name := range []string{"DomainName", "OwnerId", "Region"} {
-		if strs[name], err = connectionNonEmpty(info, name, what+".AWSDomainInformation."+name, wants[name]); err != nil {
+		if strs[name], err = connectionString(info, name, what+"."+name); err != nil {
 			return connectionDomain{}, err
 		}
 	}
@@ -230,7 +243,7 @@ func parseConnection(properties map[string]any) (connectionTemplate, error) {
 			return c, invalid(outboundConnectionType, "RemoteDomainInfo.AWSDomainInformation.OwnerId must be the ID of the AWS account that owns the destination domain")
 		}
 	}
-	mode, err := connectionNonEmpty(properties, "ConnectionMode", "ConnectionMode", fmt.Sprintf("set one of %v, or leave it out", types.ConnectionMode("").Values()))
+	mode, err := connectionString(properties, "ConnectionMode", "ConnectionMode")
 	if err != nil {
 		return c, err
 	}
@@ -253,7 +266,7 @@ func parseConnection(properties map[string]any) (connectionTemplate, error) {
 			if err != nil {
 				return c, err
 			}
-			skip, err := connectionNonEmpty(search, "SkipUnavailable", "ConnectionProperties.CrossClusterSearch.SkipUnavailable", fmt.Sprintf("set one of %v, or leave it out", types.SkipUnavailableStatus("").Values()))
+			skip, err := connectionString(search, "SkipUnavailable", "ConnectionProperties.CrossClusterSearch.SkipUnavailable")
 			if err != nil {
 				return c, err
 			}
@@ -650,6 +663,9 @@ func connectionBusy(what string, cause error) error {
 func (h *OutboundConnection) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	t, err := parseConnectionRequest(request.Properties, request.Region)
 	if err != nil {
+		return "", err
+	}
+	if err := checkConnectionDefaults(request.Properties); err != nil {
 		return "", err
 	}
 	s, err := h.search(ctx, request.Region, t)

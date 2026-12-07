@@ -55,8 +55,10 @@ func emptyEnum(v any, t reflect.Type, path string) error {
 			return nil
 		}
 		for _, item := range v {
-			// An enum item of a list is sent even when it is "", so only objects in lists are checked.
-			if _, ok := item.(map[string]any); ok {
+			// An enum item of a list is sent even when it is "", so only objects in lists, including lists of
+			// lists such as a CodeBuild webhook's FilterGroups, are checked.
+			switch item.(type) {
+			case map[string]any, []any:
 				if err := emptyEnum(item, t.Elem(), join(path, "*")); err != nil {
 					return err
 				}

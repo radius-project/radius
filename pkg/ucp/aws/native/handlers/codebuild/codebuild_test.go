@@ -458,6 +458,38 @@ func Test_EmptyVisibility(t *testing.T) {
 	}
 }
 
+// Test_EmptyWebhookFilterType checks that a webhook filter whose Type is "", inside FilterGroups, a list of lists, is
+// rejected before any AWS write: on create, before CreateProject, and on an update that replaces the webhook for a new
+// scope, before DeleteWebhook.
+func Test_EmptyWebhookFilterType(t *testing.T) {
+	base := map[string]any{"Name": "app-build", "Source": githubSource}
+	emptyType := func(scope string) map[string]any {
+		return map[string]any{
+			"Webhook":            true,
+			"FilterGroups":       []any{[]any{map[string]any{"Type": "EVENT", "Pattern": "PUSH"}, map[string]any{"Type": "", "Pattern": "main"}}},
+			"ScopeConfiguration": map[string]any{"Name": scope, "Scope": "GITHUB_ORGANIZATION"},
+		}
+	}
+	message := "FilterGroups/*/*/Type can't be empty"
+
+	api := newFakeAPI(awsfake.NewCloudControl())
+	_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Triggers": emptyType("example")})})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Contains(t, failure.Message, message)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Empty(t, api.takeCalls(), "nothing reaches AWS")
+	require.Nil(t, api.store.Resource(projectType, "app-build"))
+
+	scoped := with(base, map[string]any{"Triggers": with(triggers("PUSH"), map[string]any{"ScopeConfiguration": map[string]any{"Name": "example", "Scope": "GITHUB_ORGANIZATION"}})})
+	h, api := deployed(t, scoped)
+	err = deploy(t, h, scoped, with(base, map[string]any{"Triggers": emptyType("other")}))
+	require.ErrorAs(t, err, &failure)
+	require.Contains(t, failure.Message, message)
+	require.Equal(t, []string{"BatchGetProjects", "BatchGetProjects"}, api.takeCalls(), "the update only reads AWS")
+	require.Equal(t, "example", api.store.Resource(projectType, "app-build")["Triggers"].(map[string]any)["ScopeConfiguration"].(map[string]any)["Name"], "AWS keeps the webhook")
+}
+
 func Test_Delete(t *testing.T) {
 	base := map[string]any{"Name": "app-build", "Source": githubSource}
 

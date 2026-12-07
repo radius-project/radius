@@ -1590,6 +1590,11 @@ func (s Suite) emptyRejected(t *testing.T) {
 				require.NotContains(t, h.tryDeploy(omitted), "can't be empty", "a template without %s isn't rejected for it", p)
 			}
 
+			if path[len(path)-1] != "*" {
+				s.emptyLookup(t, path)
+				s.emptyRecovery(t, path)
+			}
+
 			values := valuesAt(normalizeValue(s.Properties), path)
 			createOnly := slices.ContainsFunc(schema.CreateOnly, func(fixed string) bool {
 				at := "/properties/" + strings.ReplaceAll(p, "/*", "")
@@ -1607,6 +1612,75 @@ func (s Suite) emptyRejected(t *testing.T) {
 			require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
 		})
 	}
+}
+
+// emptyLookup checks that an `existing` lookup whose properties set path to "" gets what one without the value gets:
+// only a create or update rejects "". A type whose setting AWS always has checks its template when UCP computes the
+// identifier, so a template UCP rejects never takes the setting over, and is skipped.
+func (s Suite) emptyLookup(t *testing.T, path []string) {
+	if s.AlwaysPresent {
+		return
+	}
+	h := s.newHarness(t)
+	h.deploy(s.Properties)
+	omitted := normalizeValue(s.Properties).(map[string]any)
+	removeAt(omitted, path)
+	empty := normalizeValue(s.Properties).(map[string]any)
+	setEvery(empty, path, "")
+	want, got := h.lookup(omitted), h.lookup(empty)
+	require.Equal(t, want.status, got.status, "an existing lookup reads \"\" as a value left out: %s", got.raw)
+}
+
+// emptyRecovery checks that a DELETE after a lost create whose record saved "" at path, as a create could before UCP
+// rejected "", ends as one whose record left the value out: UCP finds or sends the lost create again with the
+// record's values, read as they were when the create was first sent (native.CreateRequest.FromRecord). It applies to a
+// handler that finds a lost create by search or by sending it again.
+func (s Suite) emptyRecovery(t *testing.T, path []string) {
+	if s.AlwaysPresent {
+		return
+	}
+	if r := s.NewHandler(awsfake.NewCloudControl()).Options().Recovery; r != native.RecoverBySearch && r != native.RecoverByResend {
+		return
+	}
+	pending := s.readable(s.Properties)
+	if len(valuesAt(normalizeValue(pending), path)) == 0 {
+		return
+	}
+	type outcome struct {
+		status  int
+		record  bool
+		created int
+	}
+	deleteLost := func(edit func(pending map[string]any)) outcome {
+		h := s.newHarness(t)
+		if od := h.onDelete(); od == schemas.OnDeleteNothing || od == schemas.OnDeleteLeave || od == schemas.OnDeleteReject {
+			return outcome{}
+		}
+		h.handler.lose("Create", true)
+		resp := h.put(s.Properties)
+		require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+		id, err := resources.ParseResource(h.path())
+		require.NoError(t, err)
+		store := records.NewStore(h.db)
+		rec, etag, err := store.Get(t.Context(), id)
+		require.NoError(t, err)
+		require.Empty(t, rec.Properties.AWSIdentifier, "the create was lost before UCP saved its identifier")
+		rec.Properties.PendingLastApplied = normalizeValue(rec.Properties.PendingLastApplied).(map[string]any)
+		edit(rec.Properties.PendingLastApplied)
+		_, err = store.Save(t.Context(), rec, etag)
+		require.NoError(t, err)
+		for range maxAttempts {
+			resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+			h.finish()
+			if resp.status != http.StatusConflict {
+				break
+			}
+		}
+		return outcome{status: resp.status, record: h.record() != nil, created: h.cc.Count(s.TypeName)}
+	}
+	want := deleteLost(func(pending map[string]any) { removeAt(pending, path) })
+	got := deleteLost(func(pending map[string]any) { setEvery(pending, path, "") })
+	require.Equal(t, want, got, "a DELETE reads a lost create's saved \"\" as a value left out")
 }
 
 // setEvery sets the value at the path segments of v, where "*" matches every array item. Objects and lists on the
@@ -2568,7 +2642,12 @@ func (h *harness) get() response {
 
 // existingResponse reads the resource as an `existing` block does, by the template's properties and the identifier.
 func (h *harness) existingResponse() response {
-	properties := maps.Clone(h.s.Properties)
+	return h.lookup(h.s.Properties)
+}
+
+// lookup reads the resource as an `existing` block does, by properties and the identifier.
+func (h *harness) lookup(properties map[string]any) response {
+	properties = maps.Clone(properties)
 	switch {
 	case h.s.IdentifierProperties != nil:
 		maps.Copy(properties, h.s.IdentifierProperties(h.identifier()))

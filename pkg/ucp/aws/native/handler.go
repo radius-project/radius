@@ -255,6 +255,12 @@ type CreateRequest struct {
 	// including from concurrent requests, and each call must return the same resource without creating a second one.
 	ClientToken string
 
+	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template: UCP
+	// searches with them (Find), or a DELETE sends the create again. The create was accepted when it was first sent,
+	// so a handler reads them as it did then, and doesn't reject a value it has rejected since, such as an enum set to
+	// "" (see awsapi.DecodeUnchecked).
+	FromRecord bool
+
 	// Held, set only for Find, reports whether another alias holds the resource with the identifier. A handler whose
 	// search can match resources other aliases manage, because AWS accepts duplicates, leaves those out before it
 	// counts the matches, so they don't make the search ambiguous.

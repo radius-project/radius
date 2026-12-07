@@ -23,6 +23,7 @@ package neptune
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -245,13 +246,6 @@ func validate(properties map[string]any) error {
 			}
 		}
 	}
-	// AWS needs both, so "" can't mean left out.
-	if awsapi.SetsEmpty(properties, "DBClusterIdentifier") {
-		return awsapi.Empty("DBClusterIdentifier", "set the identifier of a Neptune cluster")
-	}
-	if awsapi.SetsEmpty(properties, "EndpointType") {
-		return awsapi.Empty("EndpointType", "set READER, WRITER, or ANY")
-	}
 	if t := awsapi.String(properties, "EndpointType"); t != "" && !slices.Contains(endpointTypes, t) {
 		return wrongType("EndpointType", "READER, WRITER, or ANY")
 	}
@@ -276,6 +270,23 @@ func validate(properties map[string]any) error {
 					return wrongType("Each tag's Value", "a string")
 				}
 			}
+		}
+	}
+	return nil
+}
+
+// nonEmpty are the properties AWS needs, so "" can't mean left out, with what to set instead. Only Create and Update
+// check them: Identifier reads "" as before, because it also reads `existing` lookups.
+var nonEmpty = map[string]string{
+	"DBClusterIdentifier": "set the identifier of a Neptune cluster",
+	"EndpointType":        "set READER, WRITER, or ANY",
+}
+
+// checkNonEmpty rejects the first of names, in order, that is in nonEmpty and that properties set to "".
+func checkNonEmpty(properties map[string]any, names []string) error {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if want, ok := nonEmpty[name]; ok && awsapi.SetsEmpty(properties, name) {
+			return awsapi.Empty(name, want)
 		}
 	}
 	return nil
@@ -338,6 +349,9 @@ func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateReque
 	if err := validate(request.Properties); err != nil {
 		return "", err
 	}
+	if err := checkNonEmpty(request.Properties, slices.Collect(maps.Keys(nonEmpty))); err != nil {
+		return "", err
+	}
 	static, excluded, err := memberLists(request.Properties)
 	if err != nil {
 		return "", err
@@ -395,6 +409,9 @@ func nameTaken(err error) error {
 // member list, so a template that removes it is rejected.
 func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateRequest) error {
 	if err := validate(request.Desired); err != nil {
+		return err
+	}
+	if err := checkNonEmpty(request.Desired, awsapi.Changed(request)); err != nil {
 		return err
 	}
 	static, excluded, err := memberLists(request.Desired)

@@ -682,7 +682,7 @@ func (e *engine) findCreate(ctx context.Context, r *request, rec *datamodel.AWSR
 		holder, err := e.holderOf(ctx, r, identifier)
 		return holder != "", err
 	}
-	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, Held: held})
+	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, Held: held})
 }
 
 // searches reports whether r's native handler finds a lost create with its Find.
@@ -732,7 +732,7 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 		var err error
 		pending := rec.Properties.PendingLastApplied
 		if r.handler.Options().Recovery == native.RecoverByResend {
-			identifier, err = e.resendCreate(ctx, r, rec, pending)
+			identifier, err = e.resendCreate(ctx, r, rec, pending, true)
 		} else {
 			identifier, err = e.findCreate(ctx, r, rec, pending)
 		}
@@ -800,7 +800,7 @@ func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.
 		return "", "", resp, err
 	}
 	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
-		return e.resendCreate(ctx, r, rec, properties)
+		return e.resendCreate(ctx, r, rec, properties, false)
 	})
 }
 
@@ -910,13 +910,14 @@ func (e *engine) identifierToKeep(ctx context.Context, r *request, identifier st
 
 // resendCreate sends the record's first create again with its client token, for a handler whose Recovery is
 // RecoverByResend, and returns the identifier of the resource AWS has. That resource may have the values of the first
-// create, not properties, so the caller reads it and reconciles it as a found resource.
-func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any) (string, error) {
+// create, not properties, so the caller reads it and reconciles it as a found resource. fromRecord is true when
+// properties are the record's pending values rather than a template (see native.CreateRequest.FromRecord).
+func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any, fromRecord bool) (string, error) {
 	properties, err := withGeneratedName(r, rec, properties)
 	if err != nil {
 		return "", err
 	}
-	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord})
 	err = startError(err)
 	if err == nil && identifier == "" {
 		return "", fmt.Errorf("the native handler for %s sent the create of the AWS resource %q again, but returned no identifier", r.typeName, r.id.Name())

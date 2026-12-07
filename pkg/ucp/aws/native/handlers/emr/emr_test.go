@@ -989,6 +989,31 @@ func Test_ScaledCounts(t *testing.T) {
 		unscaled := with(base, map[string]any{"ManagedScalingPolicy": nil})
 		require.ErrorContains(t, update(t, h, id, unscaled, "ManagedScalingPolicy/ComputeLimits/MaximumCapacityUnits"), "Instances/CoreInstanceFleet, Instances/TaskInstanceFleets",
 			"EMR has no call here to set a fleet's capacity")
+
+		// A task fleet's "" where AWS has a name is a change EMR can't make, not a value left out.
+		emptyName := fleets(3, "m5.xlarge")
+		asMap(asList(emptyName["TaskInstanceFleets"])[0])["Name"] = ""
+		require.ErrorContains(t, update(t, h, id, with(base, map[string]any{"Instances": emptyName})), "Instances/TaskInstanceFleets")
+	})
+
+	t.Run("a task fleet's empty name matches a fleet AWS has without one", func(t *testing.T) {
+		fleets := func(spot int, name any) map[string]any {
+			task := map[string]any{"TargetSpotCapacity": spot, "InstanceTypeConfigs": []any{map[string]any{"InstanceType": "m5.xlarge"}}}
+			if name != nil {
+				task["Name"] = name
+			}
+			return map[string]any{
+				"MasterInstanceFleet": map[string]any{"Name": "master", "TargetOnDemandCapacity": 1, "InstanceTypeConfigs": []any{map[string]any{"InstanceType": "m5.xlarge"}}},
+				"CoreInstanceFleet":   map[string]any{"Name": "core", "TargetSpotCapacity": 2, "InstanceTypeConfigs": []any{map[string]any{"InstanceType": "m5.xlarge"}}},
+				"TaskInstanceFleets":  []any{task},
+				"Ec2SubnetIds":        []any{"subnet-0a1"},
+			}
+		}
+		api := newFakeAPI(awsfake.NewCloudControl())
+		h := NewCluster(api)
+		base := with(clusterProperties(), map[string]any{"ManagedScalingPolicy": scaling, "Instances": fleets(2, nil)})
+		id := create(t, h, base)
+		require.NoError(t, update(t, h, id, with(base, map[string]any{"Instances": fleets(3, "")})))
 	})
 }
 

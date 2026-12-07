@@ -306,8 +306,9 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		return "", err
 	}
 	p := request.Properties
-	if awsapi.SetsEmpty(p, "BackupId") {
-		// Treating "" as left out would create an empty file system instead of the restore the template names.
+	if awsapi.SetsEmpty(p, "BackupId") && !request.FromRecord {
+		// Treating "" as left out would create an empty file system instead of the restore the template names. A
+		// create sent again from the record keeps the meaning it had when it was first sent.
 		return "", awsapi.Empty("BackupId", "set the ID of a backup to restore, or leave it out (null) to create an empty file system")
 	}
 	token := aws.String(request.ClientToken)
@@ -317,7 +318,7 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 	var err error
 	if awsapi.String(p, "BackupId") != "" {
 		input := &fsx.CreateFileSystemFromBackupInput{}
-		if err := restoreInput(p, input); err != nil {
+		if err := restoreInput(p, input, awsapi.DecodeFor(request)); err != nil {
 			return "", err
 		}
 		input.ClientRequestToken, input.Tags = token, tags
@@ -327,7 +328,7 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		}
 	} else {
 		input := &fsx.CreateFileSystemInput{}
-		if err := awsapi.Decode(createProperties(p), input); err != nil {
+		if err := awsapi.DecodeFor(request)(createProperties(p), input); err != nil {
 			return "", err
 		}
 		input.ClientRequestToken, input.Tags = token, tags
@@ -348,9 +349,9 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 	return *fs.FileSystemId, nil
 }
 
-// restoreInput sets input from properties for a restore from a backup. It rejects a property the restore can't take,
-// such as OntapConfiguration: FSx backs up ONTAP volumes, not file systems.
-func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBackupInput) error {
+// restoreInput sets input from properties with decode, for a restore from a backup. It rejects a property the restore
+// can't take, such as OntapConfiguration: FSx backs up ONTAP volumes, not file systems.
+func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBackupInput, decode func(map[string]any, any) error) error {
 	fields := map[string]bool{"tags": true, "filesystemtype": true}
 	for _, f := range awsapi.FieldNames(input) {
 		fields[strings.ToLower(f)] = true
@@ -369,7 +370,7 @@ func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBack
 			Outcome:     native.OutcomeRejected,
 		}
 	}
-	return awsapi.Decode(awsapi.Without(properties, "Tags", "FileSystemType"), input)
+	return decode(awsapi.Without(properties, "Tags", "FileSystemType"), input)
 }
 
 // findByToken returns the file system tagged with the operation token, or rejected, the error FSx returned for the

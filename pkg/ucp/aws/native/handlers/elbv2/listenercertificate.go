@@ -203,8 +203,10 @@ func (h *ListenerCertificate) remove(ctx context.Context, region string, listene
 // Create adds the certificates to the listener, one call each, and returns the identifier. A create that fails after
 // the first call returns the identifier with the failure, so UCP saves it.
 func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	if err := checkCertificates(request.Properties); err != nil {
-		return "", err
+	if !request.FromRecord {
+		if err := checkCertificates(request.Properties); err != nil {
+			return "", err
+		}
 	}
 	listener := awsapi.String(request.Properties, "ListenerArn")
 	arns := certificateArns(request.Properties)

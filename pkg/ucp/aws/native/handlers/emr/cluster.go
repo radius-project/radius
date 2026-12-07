@@ -1003,27 +1003,67 @@ func groupResizes(key string, desired any, groups []types.InstanceGroup, cluster
 	return out, true
 }
 
-// coversWithout reports whether aws, an instance group or fleet as AWS has it, covers template, the template's, apart
-// from the properties names. A "" the template sets must have no value in AWS: without leaves it out, as a read
-// leaves out AWS's "", so covers alone would count it as the same as any value AWS has.
+// coversWithout reports whether aws, an instance group or fleet as AWS has it, or a list of them, covers template, the
+// template's, apart from the properties names. The template's "" stays, so covers matches it only to a value AWS
+// doesn't have, including in the AWS item a list's matching picks.
 func coversWithout(template any, aws any, names ...string) bool {
-	a := without(aws, names...)
-	return covers(without(template, names...), a, false) && coversEmpty(template, a)
+	return covers(templateWithout(template, names...), without(aws, names...), false)
 }
 
-// coversEmpty reports whether aws has no value wherever template sets "" in its objects.
-func coversEmpty(template any, aws any) bool {
-	t, ok := template.(map[string]any)
-	if !ok {
-		return true
+// templateWithout is without for the template's value: it leaves out unset values and empty lists and objects, as a
+// read leaves them out of AWS's, but keeps "".
+func templateWithout(v any, names ...string) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
 	}
-	a, _ := aws.(map[string]any)
-	for k, v := range t {
-		if (v == "" && a[k] != nil) || !coversEmpty(v, a[k]) {
-			return false
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	out = dropUnset(out)
+	if list, ok := out.([]any); ok {
+		for i, item := range list {
+			list[i] = awsapi.Without(asMap(item), names...)
 		}
+		return list
 	}
-	return true
+	return awsapi.Without(asMap(out), names...)
+}
+
+// dropUnset returns v without nil values, or empty lists and objects, at any depth.
+func dropUnset(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, value := range t {
+			if value = dropUnset(value); isUnset(value) {
+				delete(t, k)
+			} else {
+				t[k] = value
+			}
+		}
+	case []any:
+		out := []any{}
+		for _, value := range t {
+			if value = dropUnset(value); !isUnset(value) {
+				out = append(out, value)
+			}
+		}
+		return out
+	}
+	return v
+}
+
+func isUnset(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+	return false
 }
 
 // capacities are the properties of an instance fleet that managed scaling changes.

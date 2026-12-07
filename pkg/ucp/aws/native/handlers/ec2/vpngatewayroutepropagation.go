@@ -186,8 +186,10 @@ func (h *VPNGatewayRoutePropagation) disable(ctx context.Context, region string,
 // Create turns on propagation to each route table, one call each, and returns the identifier. A create that fails
 // after the first call returns the identifier with the failure, so UCP saves it.
 func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
-	if err := checkRouteTables(request.Properties); err != nil {
-		return "", err
+	if !request.FromRecord {
+		if err := checkRouteTables(request.Properties); err != nil {
+			return "", err
+		}
 	}
 	gateway := awsapi.String(request.Properties, "VpnGatewayId")
 	tables := routeTables(request.Properties)

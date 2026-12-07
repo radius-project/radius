@@ -124,6 +124,19 @@ func Test_ListenerCertificate_CreateAndRead(t *testing.T) {
 	require.True(t, progress.Done)
 }
 
+// Test_ListenerCertificate_EmptyArn checks that a certificate ARN of "" is rejected before any call, while a create
+// UCP sends again from a lost create's record, which may hold one from before, leaves it out as it did then.
+func Test_ListenerCertificate_EmptyArn(t *testing.T) {
+	h := newTracked(awsfake.NewCloudControl())
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token})
+	require.ErrorContains(t, err, "Certificates/*/CertificateArn can't be empty")
+	require.Empty(t, h.api.calls)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token, FromRecord: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"AddListenerCertificates"}, h.api.calls)
+}
+
 func Test_ListenerCertificate_ReadScoped(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	h := newTracked(store)

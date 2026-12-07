@@ -186,6 +186,22 @@ func Decode(properties map[string]any, out any) error {
 	if err := CheckEnums(properties, out); err != nil {
 		return err
 	}
+	return DecodeUnchecked(properties, out)
+}
+
+// DecodeFor returns Decode for a create of a template, and DecodeUnchecked for one UCP sends again with the values of a
+// lost create (native.CreateRequest.FromRecord), which it reads as it did when it first sent them.
+func DecodeFor(request native.CreateRequest) func(map[string]any, any) error {
+	if request.FromRecord {
+		return DecodeUnchecked
+	}
+	return Decode
+}
+
+// DecodeUnchecked is Decode without the check for an enum set to "". A handler uses it for properties that aren't a
+// template to create or update with: an identifier, the properties of an `existing` lookup, and the values of a lost
+// create UCP saved (native.CreateRequest.FromRecord), which may set an enum to "" from before Decode rejected it.
+func DecodeUnchecked(properties map[string]any, out any) error {
 	b, err := json.Marshal(properties)
 	if err != nil {
 		return err

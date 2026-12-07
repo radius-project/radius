@@ -19,6 +19,7 @@ package awsapi
 import (
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/medialive"
 	medialivetypes "github.com/aws/aws-sdk-go-v2/service/medialive/types"
@@ -64,6 +65,11 @@ func Test_Decode_EmptyEnum(t *testing.T) {
 			out:        &ec2.CreateClientVpnEndpointInput{},
 			message:    "AuthenticationOptions/*/Type can't be empty: set one of certificate-authentication, directory-service-authentication, federated-authentication",
 		},
+		"enum in an object in a list of lists": {
+			properties: map[string]any{"FilterGroups": []any{[]any{map[string]any{"Type": "EVENT", "Pattern": "PUSH"}, map[string]any{"Type": "", "Pattern": "main"}}}},
+			out:        &codebuild.CreateWebhookInput{},
+			message:    "FilterGroups/*/*/Type can't be empty: set one of ACTOR_ACCOUNT_ID, BASE_REF, COMMIT_MESSAGE, EVENT, FILE_PATH, HEAD_REF, ORGANIZATION_NAME, RELEASE_NAME, REPOSITORY_NAME, TAG_NAME, WORKFLOW_NAME",
+		},
 		"json tag": {
 			properties: map[string]any{"level": ""},
 			out:        &tagged{},
@@ -93,11 +99,12 @@ func Test_Decode_EmptyEnum(t *testing.T) {
 
 func Test_Decode_EnumValues(t *testing.T) {
 	for name, properties := range map[string]map[string]any{
-		"enum omitted":          {"Name": "app"},
-		"enum set":              {"LogLevel": "INFO", "InputSpecification": map[string]any{"Resolution": "HD"}},
-		"empty string not enum": {"Name": "", "RoleArn": ""},
-		"empty list item":       {"ChannelSecurityGroups": []any{""}},
-		"not a field":           {"Unknown": ""},
+		"enum omitted":                  {"Name": "app"},
+		"enum set":                      {"LogLevel": "INFO", "InputSpecification": map[string]any{"Resolution": "HD"}},
+		"empty string not enum":         {"Name": "", "RoleArn": ""},
+		"empty list item":               {"ChannelSecurityGroups": []any{""}},
+		"empty item of a list of lists": {"Destinations": []any{map[string]any{"LogicalInterfaceNames": []any{""}}}},
+		"not a field":                   {"Unknown": ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := &medialive.CreateChannelInput{}
@@ -124,6 +131,13 @@ func Test_EmptyEnum(t *testing.T) {
 	require.Equal(t, "ChannelClass can't be empty: set one of SINGLE_PIPELINE, STANDARD", failure.Message)
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+}
+
+func Test_DecodeUnchecked(t *testing.T) {
+	in := &medialive.CreateChannelInput{}
+	require.NoError(t, DecodeUnchecked(map[string]any{"LogLevel": "", "Name": "app"}, in))
+	require.Equal(t, medialivetypes.LogLevel(""), in.LogLevel, "the SDK leaves it out, as before Decode rejected it")
+	require.Equal(t, "app", *in.Name)
 }
 
 func Test_CheckEnums(t *testing.T) {
