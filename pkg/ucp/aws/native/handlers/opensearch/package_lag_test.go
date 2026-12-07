@@ -19,6 +19,7 @@ package opensearch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -88,24 +89,15 @@ type pkgPauses []time.Duration
 
 func (p *pkgPauses) wait(_ context.Context, d time.Duration) { *p = append(*p, d) }
 
-// total returns how long the pauses add up to.
-func (p pkgPauses) total() time.Duration {
-	var total time.Duration
-	for _, d := range p {
-		total += d
-	}
-	return total
-}
-
-// Test_ListLag_NeverListed checks that a create's Progress, and Find, stop after about 20 seconds of reads when AWS
+// Test_ListLag_NeverListed checks that a create's Progress, and Find, stop after 10 reads, 2 seconds apart, when AWS
 // never lists the resource: Progress returns ErrNotFound, so UCP sends the create again or a DELETE removes the record,
-// and Find returns none. A read that fails, or a context that ends, stops them at once.
+// and Find returns none. A read that fails, even with an error that wraps ErrNotFound, or a context that ends, stops
+// them at once.
 func Test_ListLag_NeverListed(t *testing.T) {
 	requireBound := func(t *testing.T, pauses pkgPauses, reads int) {
 		t.Helper()
-		require.Equal(t, createReads, reads)
-		require.Len(t, pauses, createReads-1)
-		require.Equal(t, 18*time.Second, pauses.total())
+		require.Equal(t, 10, reads)
+		require.Equal(t, pkgPauses(slices.Repeat([]time.Duration{2 * time.Second}, 9)), pauses)
 	}
 	t.Run("package", func(t *testing.T) {
 		h, api := newPackageHandler()
@@ -160,6 +152,17 @@ func Test_ListLag_NeverListed(t *testing.T) {
 		require.ErrorContains(t, err, "describe down")
 		require.NotErrorIs(t, err, native.ErrNotFound)
 		require.Equal(t, 1, api.calls["DescribePackages"])
+
+		h, api = newPackageHandler()
+		createPackage(t, h, dictionaryTemplate())
+		stsNotFound := fmt.Errorf("%w: sts lost the account", native.ErrNotFound)
+		api.errs["GetCallerIdentity"] = stsNotFound
+		api.calls = map[string]int{}
+		found, err := h.Find(t.Context(), native.CreateRequest{Region: pkgRegion, Properties: withProps(dictionaryTemplate(), map[string]any{"PackageSource": nil})})
+		require.ErrorIs(t, err, stsNotFound, "an error that wraps ErrNotFound isn't taken as no package")
+		require.Empty(t, found)
+		require.Equal(t, 1, api.calls["DescribePackages"])
+		require.Equal(t, 1, api.calls["GetCallerIdentity"])
 	})
 }
 

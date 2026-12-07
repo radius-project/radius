@@ -369,14 +369,19 @@ func (h *Package) Find(ctx context.Context, request native.CreateRequest) (strin
 	if !packageNamePattern.MatchString(name) {
 		return "", invalid(packageType, "PackageName must be 3 to 256 lowercase letters, digits, and hyphens, starting with a letter")
 	}
+	// Only a search that finds nothing reads again. find's error is kept out of createProgress, so one that wraps
+	// ErrNotFound still stops Find and isn't taken as none.
 	var found string
+	var findErr error
 	_, err := createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-		var err error
-		if found, err = h.find(ctx, request, name); err == nil && found == "" {
+		if found, findErr = h.find(ctx, request, name); findErr == nil && found == "" {
 			return native.Progress{}, native.ErrNotFound
 		}
-		return native.Progress{}, err
+		return native.Progress{}, nil
 	})
+	if findErr != nil {
+		return "", findErr
+	}
 	if errors.Is(err, native.ErrNotFound) {
 		return "", nil
 	}
