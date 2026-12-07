@@ -17,15 +17,23 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"uuid"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/components/database"
+	corerpdm "github.com/radius-project/radius/pkg/corerp/datamodel"
+	extprocessor "github.com/radius-project/radius/pkg/corerp/processors/extenders"
+	"github.com/radius-project/radius/pkg/portableresources/processors"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
 	"github.com/radius-project/radius/pkg/recipes/engine"
@@ -179,4 +187,122 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Bicep recipe can create a Radius resource whose application isn't a resource ID. Its create fails, and since the
+// recipe's cleanup inventory is kept, deleting the recipe's resource deletes it too. That delete must succeed.
+func TestDeleteResource_Run_InvalidApplicationID(t *testing.T) {
+	const invalidApplicationID = "not an id, just deal with it"
+	const failedExtenderID = "/planes/radius/local/resourceGroups/radius-test-rg/providers/Applications.Core/extenders/tr-failure"
+
+	for name, application := range map[string]string{
+		"manually provisioned extender":                     invalidApplicationID,
+		"manually provisioned extender with no application": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			mctrl := gomock.NewController(t)
+			db := database.NewMockClient(mctrl)
+			db.EXPECT().Get(gomock.Any(), failedExtenderID).Return(&database.Object{Data: map[string]any{
+				"id":       failedExtenderID,
+				"name":     "tr-failure",
+				"type":     corerpdm.ExtenderResourceType,
+				"location": v1.LocationGlobal,
+				"properties": map[string]any{
+					"application":          application,
+					"environment":          TestEnvironmentID,
+					"resourceProvisioning": "manual",
+					"provisioningState":    "Failed",
+				},
+			}}, nil)
+			db.EXPECT().Delete(gomock.Any(), failedExtenderID).Return(nil)
+
+			remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db},
+				processors.ResourceProcessor[*corerpdm.Extender, corerpdm.Extender](&extprocessor.Processor{}),
+				engine.NewMockEngine(mctrl), newEnvironmentOnlyLoader(t))
+			require.NoError(t, err)
+
+			result, err := remove.Run(t.Context(), &ctrl.Request{ResourceID: failedExtenderID})
+			require.NoError(t, err)
+			require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
+		})
+	}
+
+	t.Run("recipe engine gets the stored application ID", func(t *testing.T) {
+		mctrl := gomock.NewController(t)
+		db := database.NewMockClient(mctrl)
+		db.EXPECT().Get(gomock.Any(), TestResourceID).Return(&database.Object{Data: map[string]any{
+			"id":       TestResourceID,
+			"name":     "tr",
+			"type":     TestResourceType,
+			"location": v1.LocationGlobal,
+			"properties": map[string]any{
+				"application": invalidApplicationID,
+				"environment": TestEnvironmentID,
+				"recipe":      map[string]any{"name": "default"},
+			},
+		}}, nil)
+		db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+		eng := engine.NewMockEngine(mctrl)
+		eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
+			// Terraform recipe state is keyed by the application name, so the engine must see the stored ID.
+			require.Equal(t, invalidApplicationID, opts.Recipe.ApplicationID)
+			return nil
+		})
+		processor := &runtimeRecordingProcessor{}
+
+		remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db},
+			processors.ResourceProcessor[*TestResource, TestResource](processor), eng, newEnvironmentOnlyLoader(t))
+		require.NoError(t, err)
+
+		result, err := remove.Run(t.Context(), &ctrl.Request{ResourceID: TestResourceID})
+		require.NoError(t, err)
+		require.Equal(t, v1.ProvisioningStateSucceeded, result.ProvisioningState())
+		require.Equal(t, []string{"test-env-namespace"}, processor.namespaces)
+	})
+}
+
+// newEnvironmentOnlyLoader returns the real configuration loader backed by a UCP server that serves only the
+// TestEnvironmentID environment. Any other request, such as fetching an application, fails the test.
+func newEnvironmentOnlyLoader(t *testing.T) configloader.ConfigurationLoader {
+	t.Helper()
+	environmentPath := TestEnvironmentID
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != environmentPath {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":       TestEnvironmentID,
+			"name":     "test-env",
+			"type":     "Applications.Core/environments",
+			"location": v1.LocationGlobal,
+			"properties": map[string]any{
+				"compute": map[string]any{"kind": "kubernetes", "namespace": "test-env-namespace"},
+			},
+		})
+	}))
+	t.Cleanup(server.Close)
+
+	return configloader.NewEnvironmentLoader(&arm.ClientOptions{
+		Transport: server.Client(),
+		Cloud: cloud.Configuration{
+			Services: map[cloud.ServiceName]cloud.ServiceConfiguration{
+				cloud.ResourceManager: {Endpoint: server.URL, Audience: "https://management.core.windows.net"},
+			},
+		},
+		InsecureAllowCredentialWithHTTP: true,
+	})
+}
+
+// runtimeRecordingProcessor records the Kubernetes namespace of each Delete call.
+type runtimeRecordingProcessor struct {
+	SuccessProcessor
+	namespaces []string
+}
+
+func (p *runtimeRecordingProcessor) Delete(_ context.Context, _ *TestResource, options processors.Options) error {
+	p.namespaces = append(p.namespaces, options.RuntimeConfiguration.Kubernetes.Namespace)
+	return nil
 }
