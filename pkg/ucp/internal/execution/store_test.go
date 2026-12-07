@@ -117,7 +117,10 @@ func TestCreateRecordRequiresRoutesInBounds(t *testing.T) {
 func fixture(t *testing.T) (*Store, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
-	return NewStore(inmemory.NewClient(), func() time.Time { return now }), &now
+	db := inmemory.NewClient()
+	_, err := model.ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
+	return NewStore(db, func() time.Time { return now }), &now
 }
 
 func TestRecordLifecycle(t *testing.T) {

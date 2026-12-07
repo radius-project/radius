@@ -74,6 +74,10 @@ type OwnedOutput struct {
 	Application string           `json:"application"`
 	Environment string           `json:"environment"`
 	Evidence    CreationEvidence `json:"evidence"`
+	// FenceEpoch is the mode fence epoch read before the create was
+	// prepared. The owner is deletable only while it is the active enforce
+	// epoch. Entries written before the fence have epoch zero and never are.
+	FenceEpoch uint64 `json:"fenceEpoch,omitempty"`
 }
 
 // Validate rejects entries UCP's store cannot have written.
@@ -142,6 +146,9 @@ type PendingCreate struct {
 	InventoryHolder
 	ID         string    `json:"id"`
 	PreparedAt time.Time `json:"preparedAt"`
+	// FenceEpoch is the mode fence epoch read before this preparation. A
+	// confirmed owner inherits it.
+	FenceEpoch uint64 `json:"fenceEpoch,omitempty"`
 }
 
 // Validate rejects create preparations UCP's store cannot have written.
@@ -265,8 +272,9 @@ func (r inventoryReader) GetInventoryEntry(ctx context.Context, resourceID strin
 }
 
 // GetOwnedOutput returns resourceID's deletable owner and the entry's ETag. A
-// pending entry is ErrOutputPending, a malformed one database.ErrInvalid and a
-// missing one database.ErrNotFound.
+// pending entry is ErrOutputPending, an owner outside the active enforce epoch
+// ErrInventoryFenced, a malformed entry database.ErrInvalid, an unreadable or
+// malformed fence ErrFenceUnavailable and a missing entry database.ErrNotFound.
 func (r inventoryReader) GetOwnedOutput(ctx context.Context, resourceID string) (*OwnedOutput, string, error) {
 	entry, etag, err := r.GetInventoryEntry(ctx, resourceID)
 	if err != nil {
@@ -275,13 +283,19 @@ func (r inventoryReader) GetOwnedOutput(ctx context.Context, resourceID string) 
 	if !entry.Deletable() {
 		return nil, "", ErrOutputPending
 	}
+	if err := CheckOwnerFence(ctx, r.db, entry.Owned); err != nil {
+		return nil, "", err
+	}
 	return entry.Owned, etag, nil
 }
 
 // ListOwnedOutputs returns every deletable owner whose origin equals source
-// exactly. Pending entries are omitted. An owner, pending or not, for the same
-// source UID under a different reference, or any malformed entry, fails the
-// whole read closed.
+// exactly and that was prepared in the active enforce epoch. Pending and
+// fenced entries are omitted. Without an active enforce epoch it returns
+// ErrInventoryFenced. An owner, pending or not, for the same source UID under
+// a different reference, or any malformed entry or fence, fails the whole
+// read closed. A fence that cannot be read or is malformed is
+// ErrFenceUnavailable, wrapping the cause.
 func (r inventoryReader) ListOwnedOutputs(ctx context.Context, source SourceRef) ([]OwnedOutput, error) {
 	if err := source.Validate(); err != nil {
 		return nil, err
@@ -294,6 +308,15 @@ func (r inventoryReader) ListOwnedOutputs(ctx context.Context, source SourceRef)
 	if page.PaginationToken != "" {
 		return nil, inventory("query was unexpectedly paginated")
 	}
+	// The fence is read after the entries, as for a single owner, so a
+	// transition after the query is seen here.
+	epoch, enforcing, err := FenceEpoch(ctx, r.db)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrFenceUnavailable, err)
+	}
+	if !enforcing {
+		return nil, fmt.Errorf("%w: no enforce epoch is active", ErrInventoryFenced)
+	}
 	for i := range page.Items {
 		entry, err := decodeEntry(&page.Items[i])
 		if err != nil {
@@ -303,7 +326,7 @@ func (r inventoryReader) ListOwnedOutputs(ctx context.Context, source SourceRef)
 		switch {
 		case out == nil:
 		case out.Origin == source:
-			if entry.Deletable() {
+			if entry.Deletable() && out.FenceEpoch == epoch {
 				outputs = append(outputs, *out)
 			}
 		case out.Origin.ClusterID == source.ClusterID && out.Origin.Source.UID == source.Source.UID:

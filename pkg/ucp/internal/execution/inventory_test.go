@@ -156,7 +156,7 @@ func TestRecordOwnedOutput(t *testing.T) {
 	require.Nil(t, pending.Owned)
 	require.Equal(t, model.PendingCreate{ID: w.preparationID, InventoryHolder: model.InventoryHolder{
 		RecordID: w.record.ID, OperationID: w.envelope.OperationID, AttemptID: w.attempt.ID,
-		Generation: w.attempt.Generation, Component: worker}, PreparedAt: *now}, *pending.Pending)
+		Generation: w.attempt.Generation, Component: worker}, PreparedAt: *now, FenceEpoch: 1}, *pending.Pending)
 	require.NoError(t, saveResource(s, ownedResource))
 	out, err := w.confirm(s, ownedResource)
 	require.NoError(t, err)
@@ -166,6 +166,7 @@ func TestRecordOwnedOutput(t *testing.T) {
 		Evidence: model.CreationEvidence{RecordID: w.record.ID, OperationID: w.envelope.OperationID,
 			AttemptID: w.attempt.ID, Generation: w.attempt.Generation, Component: worker,
 			PreparationID: w.preparationID, CreatedAt: *now},
+		FenceEpoch: 1,
 	}, *out)
 
 	got, etag, err := s.GetOwnedOutput(t.Context(), ownedResource)

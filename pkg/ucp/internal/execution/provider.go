@@ -121,6 +121,9 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	}
 	input := req.Input
 	method, target := input.Method, input.Path
+	if int64(len(input.Body)) > model.MaxRoutedBodyBytes {
+		return nil, deny(v1.CodeOperationInputMismatch, method, target, errors.New("child input body exceeds the routed body limit"))
+	}
 	held, err := a.verifyParent(ctx, req.Parent)
 	if err != nil {
 		return nil, err
@@ -247,6 +250,12 @@ func childRequest(ctx context.Context, input model.Input) (*http.Request, error)
 	}
 	if input.IfNoneMatch != "" {
 		req.Header.Set("If-None-Match", input.IfNoneMatch)
+	}
+	if input.ContentType != "" {
+		req.Header.Set("Content-Type", input.ContentType)
+	}
+	if input.SystemData != "" {
+		req.Header.Set("X-Ms-Arm-Resource-System-Data", input.SystemData)
 	}
 	return req, nil
 }

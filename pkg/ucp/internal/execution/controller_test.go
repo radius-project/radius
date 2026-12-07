@@ -693,6 +693,18 @@ func TestDeriveDeleteOnlyDenials(t *testing.T) {
 			approval := subjectApproval(t, f, sourceProvenance())
 			recordOutput(t, f.store, approval, strings.Replace(ownedResource, "applications.core/containers", "unknown.provider/widgets", 1))
 		}, v1.CodeGrantScopeExceeded},
+		// A fence that cannot be checked is unavailable, unlike a malformed
+		// inventory entry, which is a lack of cleanup authority.
+		"fence malformed": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, _ *model.Provenance) {
+			require.NoError(t, f.store.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: model.FenceKey()},
+				Data: map[string]any{"id": "wrong"}}))
+		}, v1.CodeAuthorizationUnavailable},
+		"inventory entry under another key": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, _ *model.Provenance) {
+			obj, err := f.store.db.Get(t.Context(), mustKey(t, ownedResource))
+			require.NoError(t, err)
+			require.NoError(t, f.store.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{
+				ID: mustKey(t, strings.Replace(ownedResource, "/web", "/web2", 1))}, Data: obj.Data}))
+		}, v1.CodeGrantScopeExceeded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, a, v := newControllerFixture(t)

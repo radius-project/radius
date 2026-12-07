@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -170,6 +171,47 @@ func Test_Run(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, response)
 	})
+
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("request binder (stop=%t)", stop), func(t *testing.T) {
+			p, databaseClient, _, roundTripper, _ := createController(t)
+			binder := &fakeBinder{}
+			if stop {
+				binder.response = rest.NewConflictResponse("denied")
+			}
+			WithRequestBinder(binder)(p)
+
+			req := httptest.NewRequest(http.MethodGet, id.String()+"?api-version="+apiVersion, nil)
+			ctx := v1.WithARMRequestContext(t.Context(), &v1.ARMRequestContext{APIVersion: apiVersion, ResourceID: id, OriginalURL: *req.URL})
+			req.Header.Set("X-Test-Bind", "strip")
+
+			databaseClient.EXPECT().Get(gomock.Any(), id.PlaneScope(), gomock.Any()).Return(&database.Object{Data: plane}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), resourceTypeID.String(), gomock.Any()).Return(&database.Object{Data: resourceTypeResource}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), id.RootScope(), gomock.Any()).Return(&database.Object{Data: resourceGroup}, nil).Times(1)
+			databaseClient.EXPECT().Get(gomock.Any(), locationResource.ID).Return(&database.Object{Data: locationResource}, nil).Times(1)
+
+			downstreamResponse := httptest.NewRecorder()
+			downstreamResponse.WriteHeader(http.StatusOK)
+			roundTripper.Response = downstreamResponse.Result()
+
+			response, err := p.Run(ctx, httptest.NewRecorder(), req.WithContext(ctx))
+			require.NoError(t, err)
+			require.NotNil(t, binder.seen)
+			require.Equal(t, "/planes/test/local/resourceGroups/test-rg/providers/Applications.Test/testResources/my-resource", binder.seen.URL.Path,
+				"the binder sees the downstream request")
+			require.Equal(t, id.String(), binder.escapedPath, "the binder sees the caller's escaped path")
+			if stop {
+				require.Equal(t, binder.response, response)
+				require.Nil(t, roundTripper.Response.Request, "a binder response must stop forwarding")
+				return
+			}
+			require.Nil(t, response)
+			forwarded := roundTripper.Response.Request
+			require.NotNil(t, forwarded)
+			require.Equal(t, "bound", forwarded.Context().Value(bindKey{}))
+			require.Empty(t, forwarded.Header.Get("X-Test-Bind"))
+		})
+	}
 
 	t.Run("success (tracked terminal response)", func(t *testing.T) {
 		p, databaseClient, updater, roundTripper, _ := createController(t)
@@ -589,4 +631,22 @@ func (rt *mockRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 		rt.Response.Request = r
 	}
 	return rt.Response, rt.Err
+}
+
+type bindKey struct{}
+
+type fakeBinder struct {
+	response    rest.Response
+	seen        *http.Request
+	escapedPath string
+}
+
+func (b *fakeBinder) BindProxyRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
+	b.seen = req
+	b.escapedPath = escapedPath
+	if b.response != nil {
+		return nil, b.response
+	}
+	req.Header.Del("X-Test-Bind")
+	return req.WithContext(context.WithValue(req.Context(), bindKey{}, "bound")), nil
 }

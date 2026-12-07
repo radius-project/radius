@@ -41,9 +41,12 @@ const (
 	boundedOperation = "00000000-0000-0000-0000-0000000000d1"
 )
 
-// saveOutput stores o as a confirmed, deletable inventory entry.
+// saveOutput stores o as a confirmed inventory entry and activates the first
+// enforce epoch, so an owner from testOutput is deletable.
 func saveOutput(t *testing.T, db database.Client, o OwnedOutput) {
 	t.Helper()
+	_, err := ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
 	saveEntry(t, db, InventoryEntry{ID: o.ID, ResourceID: o.ResourceID, Owned: &o})
 }
 

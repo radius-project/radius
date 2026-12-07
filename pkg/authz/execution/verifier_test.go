@@ -754,3 +754,74 @@ func TestLeaseAttemptAndHeldBy(t *testing.T) {
 	require.False(t, l.HeldBy(rpComponent, a, l.ExpiresAt))
 	require.False(t, Lease{}.HeldBy("", Attempt{}, now), "an empty lease is never held")
 }
+
+func envelopeHeader(value string) http.Header {
+	header := http.Header{}
+	if value != "" {
+		header.Set(EnvelopeHeader, value)
+	}
+	return header
+}
+
+func TestVerifyRequestFromUCP(t *testing.T) {
+	t.Parallel()
+	valid := "v=1;recordId=" + recordA + ";operationId=" + operation1
+	for name, tc := range map[string]struct {
+		caller   identity
+		header   http.Header
+		work     RoutedWork
+		code     string
+		sentinel error
+	}{
+		// Authentication is checked first, so an unauthenticated caller learns
+		// nothing about the header format.
+		"unauthenticated with malformed header": {identity{ucpComponent, false}, envelopeHeader("v=9"), work(approvedBody), v1.CodeInvalidAuthenticationInfo, nil},
+		"non-UCP caller":                        {identity{otherComponent, true}, envelopeHeader(valid), work(approvedBody), v1.CodeAuthorizationFailed, nil},
+		"missing header":                        {identity{ucpComponent, true}, envelopeHeader(""), work(approvedBody), v1.CodeOperationNotAssigned, ErrEnvelopeMissing},
+		"malformed header":                      {identity{ucpComponent, true}, envelopeHeader(valid + ";x=y"), work(approvedBody), v1.CodeOperationNotAssigned, ErrEnvelopeMalformed},
+		"oversize header":                       {identity{ucpComponent, true}, envelopeHeader(strings.Repeat("v", MaxEnvelopeHeaderBytes+1)), work(approvedBody), v1.CodeOperationNotAssigned, ErrEnvelopeTooLarge},
+		"unknown version":                       {identity{ucpComponent, true}, envelopeHeader("v=2;recordId=" + recordA + ";operationId=" + operation1), work(approvedBody), v1.CodeOperationNotAssigned, ErrEnvelopeUnsupportedVersion},
+		"envelope for other input":              {identity{ucpComponent, true}, envelopeHeader("v=1;recordId=" + recordA + ";operationId=" + operation2), work(approvedBody), v1.CodeOperationInputMismatch, nil},
+		"envelope for other resource":           {identity{ucpComponent, true}, envelopeHeader(valid), RoutedWork{ResourceID: testPath + "2", Action: writeAction, Input: testInput(approvedBody)}, v1.CodeGrantScopeExceeded, nil},
+		"operation in other record":             {identity{ucpComponent, true}, envelopeHeader("v=1;recordId=" + recordB + ";operationId=" + operation1), work(approvedBody), v1.CodeOperationNotAssigned, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			v, err := NewUCPRequestVerifier(NewReader(f.db), tc.caller, f.clock, ucpComponent, rpComponent)
+			require.NoError(t, err)
+			read, err := v.VerifyRequestFromUCP(t.Context(), tc.header, tc.work)
+			require.Nil(t, read)
+			requireDenied(t, err, tc.code)
+			if tc.sentinel != nil {
+				require.ErrorIs(t, err, tc.sentinel)
+			}
+		})
+	}
+
+	t.Run("accepts the canonical envelope", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		v, err := NewUCPRequestVerifier(NewReader(f.db), identity{ucpComponent, true}, f.clock, ucpComponent, rpComponent)
+		require.NoError(t, err)
+		read, err := v.VerifyRequestFromUCP(t.Context(), envelopeHeader(valid), work(approvedBody))
+		require.NoError(t, err)
+		require.Equal(t, operation1, read.Operation.ID)
+	})
+}
+
+func TestContextIdentity(t *testing.T) {
+	t.Parallel()
+	_, ok := ContextIdentity{}.VerifiedComponent(t.Context())
+	require.False(t, ok, "missing identity is not authentication")
+
+	_, ok = ContextIdentity{}.VerifiedComponent(authz.WithoutIdentity(authz.WithIdentity(t.Context(), authz.Identity{Component: "ucp", Namespace: "radius-system"})))
+	require.False(t, ok, "masked identity is not authentication")
+
+	_, ok = ContextIdentity{}.VerifiedComponent(authz.WithIdentity(t.Context(), authz.Identity{Component: "UCP", Namespace: "radius-system"}))
+	require.False(t, ok, "noncanonical identity is rejected")
+
+	name, ok := ContextIdentity{}.VerifiedComponent(authz.WithIdentity(t.Context(), authz.Identity{Component: "ucp", Namespace: "radius-system"}))
+	require.True(t, ok)
+	require.Equal(t, ucpComponent, name)
+}
