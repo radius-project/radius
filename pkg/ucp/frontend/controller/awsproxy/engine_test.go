@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +54,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -2144,4 +2146,38 @@ func Test_Put_UncertainCreateWithWriteOnly_Fingerprints(t *testing.T) {
 		require.Contains(t, patch, "/Password")
 		require.Equal(t, "rotated", h.cc.Resource(credentialType, "id-1")["Password"])
 	})
+}
+
+// Test_failedMembers checks which members the record of a handler whose resource is some members of a parent claims
+// after an update failed: both deploys' when a call that adds members may have run, and only the last deploy's when
+// the handler reports that the update failed before any add (native.Failure.BeforeAdd).
+func Test_failedMembers(t *testing.T) {
+	scoped := nativefake.New("AWS::Test::Scoped", awsfake.NewCloudControl()).Scoped("Members")
+	last := map[string]any{"Parent": "p", "Members": []any{"ana", "bo"}}
+	update := map[string]any{"Parent": "p", "Members": []any{"bo", "cy"}, "Extra": []any{"x"}}
+	cases := []struct {
+		name    string
+		handler native.Handler
+		outcome native.Outcome
+		err     error
+		want    map[string]any
+	}{
+		{"the add may have run", scoped, native.OutcomeUnknown, &native.Failure{Message: "lost"}, map[string]any{"Parent": "p", "Members": []any{"bo", "cy", "ana"}, "Extra": []any{"x"}}},
+		{"an interrupted update", scoped, native.OutcomeUnknown, nil, map[string]any{"Parent": "p", "Members": []any{"bo", "cy", "ana"}, "Extra": []any{"x"}}},
+		{"unknown before any add", scoped, native.OutcomeUnknown, &native.Failure{Message: "lost", BeforeAdd: true}, map[string]any{"Parent": "p", "Members": []any{"ana", "bo"}}},
+		{"partly applied before any add", scoped, native.OutcomePartial, &native.Failure{Message: "add rejected", Outcome: native.OutcomePartial, BeforeAdd: true}, map[string]any{"Parent": "p", "Members": []any{"ana", "bo"}}},
+		{"partly applied after an add", scoped, native.OutcomePartial, &native.Failure{Message: "second add rejected", Outcome: native.OutcomePartial}, update},
+		{"rejected", scoped, native.OutcomeRejected, &native.Failure{Message: "no", Outcome: native.OutcomeRejected, BeforeAdd: true}, update},
+		{"not scoped", nativefake.New("AWS::Test::Plain", awsfake.NewCloudControl()), native.OutcomeUnknown, &native.Failure{Message: "lost", BeforeAdd: true}, update},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &datamodel.AWSResource{}
+			rec.Properties.LastApplied = maps.Clone(last)
+			rec.Properties.PendingLastApplied = maps.Clone(update)
+			failedMembers(&request{route: route{handler: tc.handler}}, rec, tc.outcome, tc.err)
+			require.Equal(t, tc.want, rec.Properties.PendingLastApplied)
+			require.Equal(t, last, rec.Properties.LastApplied)
+		})
+	}
 }
