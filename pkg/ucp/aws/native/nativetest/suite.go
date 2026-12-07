@@ -39,7 +39,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -143,8 +145,9 @@ type Suite struct {
 	FailCall  func(handler native.Handler, call int, err error)
 
 	// RejectedCalls is how many of the first calls of MultiCall only remove members, for a handler whose resource is
-	// some members of a parent (native.ScopedReader). Such a handler reports a failure in them as rejected, even when
-	// the response is lost, so the record keeps every member it may still have to remove.
+	// some members of a parent (native.ScopedReader). The record keeps every member a failure in them may still leave
+	// to remove: the handler reports a failure AWS applied none of as rejected, and UCP keeps the members of both
+	// deploys for one whose outcome is unknown, such as a lost response.
 	RejectedCalls int
 
 	// CloudControlCreate, when set, returns the identifier and properties the suite's Cloud Control gives a new
@@ -1949,10 +1952,11 @@ func (s Suite) interruptedScopedUpdate(t *testing.T) {
 }
 
 // multiCall fails an update that makes several AWS calls before each call and after the last one, with an error
-// AWS returns, with a throttle, and with a lost response, and deploys again. The record keeps the pending values as
-// possibly applied, except when AWS rejected or throttled the first call, and makes them last-applied when every call
-// took effect. A throttle is never the request's fault, so UCP answers it with 429. The next deploy ends fully
-// applied.
+// AWS returns, with a throttle, and with a lost response, and deploys again. AWS answers a throttle before it acts on a
+// call, so after the last call, a throttle is the SDK's retry of the call whose response was lost (errLostThenThrottled).
+// The record keeps the pending values as possibly applied, except when AWS rejected or throttled the first call, and
+// makes them last-applied when every call took effect. A throttle is never the request's fault, so UCP answers it with
+// 429. The next deploy ends fully applied.
 func (s Suite) multiCall(t *testing.T) {
 	if s.MultiCall == nil {
 		t.Skip("every update makes one AWS call")
@@ -1971,11 +1975,15 @@ func (s Suite) multiCall(t *testing.T) {
 			if call == s.Calls {
 				name = "a call after the last change fails, " + failure.name
 			}
+			err := failure.err
+			if call == s.Calls && err == errThrottled {
+				err = errLostThenThrottled
+			}
 			t.Run(name, func(t *testing.T) {
 				h := s.newHarness(t)
 				h.deploy(s.Properties)
 				before := h.record().Properties.LastApplied
-				s.FailCall(h.handler.Handler, call, failure.err)
+				s.FailCall(h.handler.Handler, call, err)
 
 				resp := h.put(s.MultiCall)
 				require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
@@ -1985,7 +1993,7 @@ func (s Suite) multiCall(t *testing.T) {
 				applied := h.record().Properties.LastApplied
 				switch {
 				case call < s.RejectedCalls:
-					require.Equal(t, before, applied, "the call only removed members, so the record keeps every member it may still have to remove")
+					requireMembersKept(t, before, applied)
 				case call == 0 && failure.err != errLost:
 					require.Equal(t, before, applied, "AWS rejected the first call, so the pending values are dropped")
 				case call == s.Calls:
@@ -2190,6 +2198,24 @@ func withValue(properties map[string]any, property string, value any) map[string
 // requireSubset requires got to have every value of want. An object in want is compared the same way, so got may have
 // more values inside it, such as an AccountId AWS fills in, as UCP's patch keeps a value AWS has that the template
 // leaves out. Any other value, including a list, must be equal.
+// requireMembersKept requires every member of each list in before to be in the same list in applied, as the record
+// keeps after a call that only removed members failed: it may still have to remove them.
+func requireMembersKept(t testing.TB, before map[string]any, applied map[string]any) {
+	t.Helper()
+	before, applied = normalize(t, before).(map[string]any), normalize(t, applied).(map[string]any)
+	for name, value := range before {
+		members, ok := value.([]any)
+		if !ok {
+			require.Equal(t, value, applied[name], name)
+			continue
+		}
+		kept, _ := applied[name].([]any)
+		for _, member := range members {
+			require.Contains(t, kept, member, "the call only removed members, so the record keeps every member it may still have to remove")
+		}
+	}
+}
+
 func requireSubset(t testing.TB, want map[string]any, got map[string]any) {
 	t.Helper()
 	requireSubsetAt(t, "", normalize(t, want).(map[string]any), normalize(t, got).(map[string]any))
@@ -2755,6 +2781,16 @@ var errLost = nativefake.ServerError("InternalFailure", "the response was lost")
 
 // errThrottled is AWS limiting the rate of calls, which it answers before it acts on a call, as a modeled client fault.
 var errThrottled = nativefake.ClientError("Throttling", "Rate exceeded")
+
+// errLostThenThrottled is the error of a call that took effect, but whose response was lost, so the SDK sent it again,
+// and AWS throttled the retry until the SDK used up its attempts.
+var errLostThenThrottled = func() error {
+	var throttle *smithy.OperationError
+	if !errors.As(errThrottled, &throttle) {
+		panic("nativefake.ClientError returns an operation error")
+	}
+	return &smithy.OperationError{ServiceID: throttle.ServiceID, OperationName: throttle.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: throttle.Err}}
+}()
 
 // encoder and finder pass the optional methods of the handler under test through a recorder.
 type encoder struct {

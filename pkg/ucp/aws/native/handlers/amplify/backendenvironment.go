@@ -34,6 +34,9 @@ import (
 
 const backendEnvironmentType = "AWS::Amplify::BackendEnvironment"
 
+// limitExceeded is the error code Amplify answers with 429 for too many calls, and for a quota it counts.
+const limitExceeded = "LimitExceededException"
+
 // API is the part of the AWS Amplify client the handler uses.
 type API interface {
 	CreateBackendEnvironment(ctx context.Context, params *amplify.CreateBackendEnvironmentInput, optFns ...func(*amplify.Options)) (*amplify.CreateBackendEnvironmentOutput, error)
@@ -188,8 +191,14 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 	}, inRegion(request.Region))
 	if ucp_aws.IsThrottled(err) {
 		// AWS answers a throttle before it acts on the call, so the attempts, not a read, show whether an earlier one
-		// may have made the environment (see awsapi.Rejected).
-		return "", awsapi.Rejected(err)
+		// may have made the environment (see awsapi.Rejected). Amplify answers a quota it counts, as well as the rate
+		// of calls, with 429 LimitExceededException, so the message says what to do when waiting doesn't help.
+		rejected := awsapi.Rejected(err)
+		var failure *native.Failure
+		if errors.As(rejected, &failure) && awsapi.HasCode(err, limitExceeded) {
+			failure.Message += ". If AWS keeps answering " + limitExceeded + ", free capacity, such as by deleting backend environments the app no longer uses, or ask AWS for a higher quota"
+		}
+		return "", rejected
 	}
 	if ucp_aws.IsClientFault(err) {
 		// UCP reads AWS by the identifier before it creates an environment, so one AWS has now may be the one an
@@ -204,12 +213,14 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 				ClientError: true,
 				Outcome:     native.OutcomeUnknown,
 			}
-		case !errors.Is(getErr, native.ErrNotFound) && !ucp_aws.IsClientFault(getErr):
-			// A server or transport error doesn't show whether AWS has the environment, so UCP keeps the record. AWS
-			// rejecting the read too, such as for a Gen 2 app, means the create was rejected.
+		case ucp_aws.IsThrottled(getErr), !errors.Is(getErr, native.ErrNotFound) && !ucp_aws.IsClientFault(getErr):
+			// A throttle, or a server or transport error, doesn't show whether AWS has the environment, so UCP keeps
+			// the record. A throttle is checked first, because the SDK reads one as a client fault. AWS rejecting the
+			// read too, such as for a Gen 2 app, means the create was rejected.
 			return "", &native.Failure{
-				Message: fmt.Sprintf("AWS rejected the create of the backend environment %q, and reading it to check whether an earlier attempt made it failed: %v. Deploy again: %v", e.name, getErr, err),
-				Outcome: native.OutcomeUnknown,
+				Message:   fmt.Sprintf("AWS rejected the create of the backend environment %q, and reading it to check whether an earlier attempt made it failed: %v. Deploy again: %v", e.name, getErr, err),
+				Throttled: ucp_aws.IsThrottled(getErr),
+				Outcome:   native.OutcomeUnknown,
 			}
 		}
 	}

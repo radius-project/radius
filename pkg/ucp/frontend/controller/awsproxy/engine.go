@@ -166,15 +166,21 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	return out, nil, nil
 }
 
-// keepPending treats the values of an interrupted operation as applied, as records.KeepPending does. For a native
-// handler whose resource is some members of a parent (native.ScopedReader), a member list keeps the members of both
-// the last deploy and the interrupted one: the operation may have stopped before it removed the old members, so Radius
-// still owns them until a later deploy removes them.
+// keepPending treats the values of an interrupted operation as applied, as records.KeepPending does, keeping the
+// members of both deploys (see keepMembers).
 func keepPending(r *request, rec *datamodel.AWSResource) {
+	keepMembers(r, rec)
+	records.KeepPending(rec)
+}
+
+// keepMembers adds to each member list of the pending values the members of the last deploy, for a native handler
+// whose resource is some members of a parent (native.ScopedReader), before UCP keeps the pending values of an
+// operation that may not have finished, such as an interrupted one or one whose outcome is unknown. The operation may
+// have stopped before it removed the old members, so Radius still owns them until a later deploy removes them.
+func keepMembers(r *request, rec *datamodel.AWSResource) {
 	if _, scoped := r.handler.(native.ScopedReader); scoped {
 		addMembers(rec.Properties.PendingLastApplied, rec.Properties.LastApplied)
 	}
-	records.KeepPending(rec)
 }
 
 // addMembers adds to each list in properties the members of the same list in previous that it doesn't have.
@@ -723,7 +729,11 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 			// deploy that omits one clears it. That deploy sends the update token again, in case AWS has this update.
 			// A rejected resend keeps the token too: AWS rejected only this attempt, such as by throttling, and may
 			// have accepted an earlier one.
-			records.StartFailed(rec, records.OperationUpdate, records.OutcomeOf(err), "", resend)
+			outcome := records.OutcomeOf(err)
+			if outcome == native.OutcomeUnknown {
+				keepMembers(r, rec)
+			}
+			records.StartFailed(rec, records.OperationUpdate, outcome, "", resend)
 			rec.SetProvisioningState(prior)
 		})
 		return handleError(ctx, r.id, err)
