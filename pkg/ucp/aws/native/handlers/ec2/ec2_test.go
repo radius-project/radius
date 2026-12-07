@@ -284,6 +284,7 @@ func Test_Ownership_VPNGatewayRoutePropagation(t *testing.T) {
 		Next:    propagation("vgw-1", "rtb-2", "rtb-outside", "rtb-3", "rtb-4"),
 		Outside: "rtb-outside",
 		Calls:   []nativetest.MemberChange{{Removes: []string{"rtb-1"}}, {Adds: []string{"rtb-3"}}, {Adds: []string{"rtb-4"}}},
+		Holds:   func(table string) map[string]any { return propagation("vgw-1", table) },
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "RouteTableIds") },
 		Add:     func(store *awsfake.CloudControl, table string) { addPropagation(store, "vgw-1", table) },
 		Fail:    nativetest.FailAt(fs.failer),

@@ -65,6 +65,11 @@ type Ownership struct {
 	// After runs fn once the call-th AWS call of the next update of handler took effect, counting from 0.
 	After func(handler native.Handler, call int, fn func())
 
+	// Holds returns a template another alias deploys that lists only member, on the parent Last names, for a type whose
+	// members two aliases never share (native.Options.Members). Nil skips the checks of the members a stopped update
+	// holds against another alias.
+	Holds func(member string) map[string]any
+
 	// KeepOnDelete is true when the type's metadata makes a delete leave the resource in AWS, so only a rollback
 	// removes members.
 	KeepOnDelete bool
@@ -139,6 +144,61 @@ func RunOwnership(t *testing.T, o Ownership) {
 		h, owned, last := o.stoppedUpdate(t)
 		o.rollback(h, owned, last)
 	})
+	if call, sent, unsent, ok := o.sentAndUnsent(); o.Holds != nil && ok {
+		name := fmt.Sprintf("UCP stops after call %d of %d", call+1, len(o.Calls))
+		t.Run(name+", then another alias lists a member the stale update never sent", func(t *testing.T) {
+			o.heldAfterStop(t, call, unsent, true, false)
+		})
+		t.Run(name+", then another alias lists a member the stale update added", func(t *testing.T) {
+			o.heldAfterStop(t, call, sent, true, true)
+		})
+		t.Run(name+", then another alias lists a member the running update will send", func(t *testing.T) {
+			o.heldAfterStop(t, call, unsent, false, true)
+		})
+	}
+}
+
+// sentAndUnsent returns the first call that adds a member, sent, after which a later call adds another, unsent.
+func (o Ownership) sentAndUnsent() (int, string, string, bool) {
+	for i, c := range o.Calls {
+		if len(c.Adds) == 0 {
+			continue
+		}
+		for _, later := range o.Calls[i+1:] {
+			if len(later.Adds) > 0 {
+				return i, c.Adds[0], later.Adds[0], true
+			}
+		}
+	}
+	return 0, "", "", false
+}
+
+// heldAfterStop deploys Last and updates to Next, but UCP stops once the update's call-th AWS call took effect. When
+// stale is true, a later request finds the update stale. Another alias then deploys a template that lists member. It
+// gets 409 naming the alias when held is true. Otherwise its deploy succeeds, and a rollback of the stopped alias
+// leaves member, which the other alias now holds.
+func (o Ownership) heldAfterStop(t *testing.T, call int, member string, stale bool, held bool) {
+	h, _ := o.deployLast(t)
+	stop(t, h, func(fn func()) { o.After(h.handler.Handler, call, fn) })
+	resp := h.put(o.Next)
+	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+	require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
+	if stale {
+		t.Cleanup(func() { records.Now = time.Now })
+		records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	}
+
+	resp = h.putAt(otherPath(h), o.Holds(member))
+	if held {
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.raw, `Remove it from this template, or wait for that operation to finish, or redeploy or delete the alias \"`+alias+`\", then retry.`)
+		require.Nil(t, h.recordAt(otherPath(h)))
+		return
+	}
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+	h.deployEventually(o.Last)
+	records.Now = time.Now
+	require.Contains(t, o.members(h, h.identifier()), member, "the rollback leaves the member the other alias holds")
 }
 
 // deployLast adds Outside to the parent and deploys Last. It returns the harness, and the members the alias owns.

@@ -167,18 +167,18 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	if err != nil {
 		return nil, nil, err
 	}
-	// held maps a parent to its members and the alias that holds each, and kept to those a delete must leave.
-	held := map[string]map[string]string{}
+	// held maps a parent to its members and the record that holds each, and kept to those a delete must leave.
+	held := map[string]map[string]*datamodel.AWSResource{}
 	kept := map[string]map[string]bool{}
 	for _, other := range others {
 		deleting := records.IsRunning(other) && records.PendingOperation(other) == records.OperationDelete
-		for _, properties := range managedValues(other, nil, keys) {
+		for _, properties := range heldValues(other, keys) {
 			parent, members := m.Of(other.Properties.AWSIdentifier, properties)
 			if held[parent] == nil {
-				held[parent], kept[parent] = map[string]string{}, map[string]bool{}
+				held[parent], kept[parent] = map[string]*datamodel.AWSResource{}, map[string]bool{}
 			}
 			for _, member := range members {
-				held[parent][member] = other.ID
+				held[parent][member] = other
 				kept[parent][member] = kept[parent][member] || !deleting
 			}
 		}
@@ -186,8 +186,14 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	if desired != nil {
 		parent, members := m.Of(identifier, desired)
 		for _, member := range members {
-			if holder, ok := held[parent][member]; ok {
-				return nil, conflict("%q in %s of %q is already managed under the alias %q. Remove it from this template, or from the other alias first.", member, m.List, parent, records.AliasOf(holder)), nil
+			holder, ok := held[parent][member]
+			switch {
+			case !ok:
+			case records.IsRunning(holder):
+				alias := records.AliasOf(holder.ID)
+				return nil, conflict("%q in %s of %q is held by the alias %q, whose last operation is still running or was interrupted. Remove it from this template, or wait for that operation to finish, or redeploy or delete the alias %q, then retry.", member, m.List, parent, alias, alias), nil
+			default:
+				return nil, conflict("%q in %s of %q is already managed under the alias %q. Remove it from this template, or from the other alias first.", member, m.List, parent, records.AliasOf(holder.ID)), nil
 			}
 		}
 	}
@@ -202,6 +208,20 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	r.owned = without(r.owned)
 	out := without(managed)
 	return out, nil, nil
+}
+
+// heldValues returns the property sets whose members another alias's record holds against this one: those it may
+// have applied (managedValues). An update that UCP reserved but never tracked, and that went stale, stopped: it owns
+// the members its last checkpoint saved (OwnedMembers), and will never send the rest of its template, because the
+// request that resumes it keeps only those (see keepPending). So it holds only OwnedMembers, and a member its template
+// lists that it never sent doesn't block another alias.
+func heldValues(rec *datamodel.AWSResource, ownedKeys []string) []map[string]any {
+	stopped := records.IsRunning(rec) && records.IsStale(rec) && rec.Properties.RequestToken == "" &&
+		records.PendingOperation(rec) == records.OperationUpdate
+	if stopped && rec.Properties.OwnedMembers != nil {
+		return rec.Properties.OwnedMembers
+	}
+	return managedValues(rec, nil, ownedKeys)
 }
 
 // keepPending treats the values of an interrupted operation as applied, as records.KeepPending does. For a native

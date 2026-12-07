@@ -89,6 +89,7 @@ func Test_Ownership_ListenerCertificate(t *testing.T) {
 		Next:    properties(listener, certB, outsider, certC, certD),
 		Outside: outsider,
 		Calls:   []nativetest.MemberChange{{Removes: []string{certA}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
+		Holds:   func(arn string) map[string]any { return properties(listener, arn) },
 		Members: certificateArns,
 		Add:     func(store *awsfake.CloudControl, arn string) { addOutside(store, listener, arn) },
 		Fail:    nativetest.FailAt(failer),
