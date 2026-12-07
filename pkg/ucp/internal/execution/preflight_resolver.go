@@ -185,17 +185,16 @@ func (*PreflightResolver) RootExpansionOnly() bool { return true }
 // Callback resolves work.Request, a request made under work.Anchor, an
 // operation of work.Record whose lease the authority verified the caller
 // holds: the root operation for a submitter's callback, or the parent of a
-// provider's child. It never trusts the request for bounds: they are the
-// record's approved bounds. A request with a body must send exactly the
-// canonical body the engine reported for its route when UCP approved the
-// work, and a PUT always must; see checkApprovedBody. For a PUT, the
-// body must carry exactly the record's property references for the target, or
-// only some of them when the route has several approved bodies,
-// and the extra checks are their semantic checks. Any other body must carry
-// no resource IDs. An environment that declares a cloud provider is refused,
-// since its credential use cannot be checked. Writes to unbound credential
-// types are refused regardless of body or approved references. The caller
-// still requires the route to be planned.
+// provider's child. Its bounds are always the record's approved bounds, never
+// the request's. A request with a body, and every PUT, must send a canonical
+// body approved for its route (see checkApprovedBodyWith). A PUT body must
+// carry exactly the record's property references for the target (or a subset
+// when the route has several approved bodies), whose semantic checks are the
+// extra checks; any other body must carry no resource IDs. A write of an
+// environment that declares a cloud also checks credential use on that
+// cloud's trusted plane, and a credential field of a gateway or settings write
+// may name only a secret approved for it. The caller still requires the route
+// to be planned.
 func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
 	req := work.Request
 	if work.Record == nil || work.Anchor == nil || req == nil || req.URL == nil || work.Anchor.RecordID != work.Record.ID {
@@ -205,13 +204,10 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	if path != req.URL.Path {
 		return WorkBounds{}, nil, errors.New("callback path must not be escaped")
 	}
-	if req.Method == http.MethodPut || req.Method == http.MethodPatch {
-		id, err := resources.ParseResource(path)
-		if err != nil {
+	write := req.Method == http.MethodPut || req.Method == http.MethodPatch
+	if write {
+		if _, err := resources.ParseResource(path); err != nil {
 			return WorkBounds{}, nil, err
-		}
-		if unboundCredentialType(id.Type()) {
-			return WorkBounds{}, nil, fmt.Errorf("%w: credential-bearing resource writes are not supported", ErrUnplannedBody)
 		}
 	}
 	var body []byte
@@ -222,23 +218,28 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 		}
 	}
 	approval := work.Record.Approval
+	refs := sourceReferences(approval.PropertyReferences, path)
 	if err := checkApprovedBodyWith(ctx, approval.Bodies, req.Method, path, body, work.Outputs); err != nil {
 		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
-	if err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, approvedBodies(approval.Bodies, req.Method, path) <= 1); err != nil {
+	if err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, len(routeBodies(approval.Bodies, req.Method, path)) <= 1); err != nil {
 		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
-	if declaresCloudProvider(path, body) {
-		return WorkBounds{}, nil, fmt.Errorf("%w: an environment's cloud provider needs credential use UCP cannot check for a callback", ErrUnplannedBody)
+	if err := checkCredentialFields(path, body, refs); err != nil {
+		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
 	var extra []authorization.Check
 	if req.Method == http.MethodPut {
 		var err error
-		if extra, _, err = propertyChecks(r.catalog, sourceReferences(approval.PropertyReferences, path)); err != nil {
+		if extra, _, err = propertyChecks(r.catalog, refs); err != nil {
 			return WorkBounds{}, nil, err
 		}
 	}
-	if (req.Method == http.MethodPut || req.Method == http.MethodPatch) && len(bytes.TrimSpace(body)) > 0 {
+	if !write {
+		return approvedBounds(approval), extra, nil
+	}
+	extra = append(extra, cloudCredentialChecks(path, body)...)
+	if len(bytes.TrimSpace(body)) > 0 {
 		var actual map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(body))
 		decoder.UseNumber()
@@ -265,52 +266,99 @@ func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (Wo
 	return approvedBounds(approval), extra, nil
 }
 
-// unboundCredentialType identifies writes whose credential fields cannot be
-// completely authorized from the preflight reference grammar.
-func unboundCredentialType(resourceType string) bool {
-	switch strings.ToLower(resourceType) {
-	case "applications.core/gateways", "radius.core/bicepsettings", "radius.core/terraformsettings":
-		return true
-	default:
-		return false
-	}
+// credentialFields are the members of gateway and settings writes that name a
+// secret the resource provider reads with the caller's work. "*" is any
+// dictionary key.
+var credentialFields = map[string][]string{
+	"applications.core/gateways":    {"properties", "tls", "certificateFrom"},
+	"radius.core/bicepsettings":     {"properties", "registryAuthentications", "*", "basicAuthSecretId"},
+	"radius.core/terraformsettings": {"properties", "terraformrc", "credentials", "*", "secret"},
 }
 
-// cloudEnvironmentTypes are the environment types whose properties.providers
-// declares Azure or AWS, which the catalog checks as credential use on the
-// trusted cloud plane.
-var cloudEnvironmentTypes = []string{"Applications.Core/environments", "Radius.Core/environments"}
+// credentialTargetTypes are the secret types each credential field names.
+var credentialTargetTypes = map[string]string{
+	"applications.core/gateways":    "Applications.Core/secretStores",
+	"radius.core/bicepsettings":     "Radius.Security/secrets",
+	"radius.core/terraformsettings": "Radius.Security/secrets",
+}
 
-// declaresCloudProvider reports whether body is an environment at path that
-// declares an Azure or AWS provider. The resource providers decode each of
-// properties, providers, azure and aws by its exact member name, and a body
-// may also carry case variants of those names, which the scanner does not
-// refuse. Every case variant of each control is therefore inspected, so the
-// one the provider keeps is always among them and the answer never depends
-// on which variant is seen first. A cloud declaration under any variant
-// refuses. Other members and dictionaries keep their exact names.
-func declaresCloudProvider(path string, body []byte) bool {
+// checkCredentialFields requires every secret a gateway or settings body at
+// path names in a credential field to be one of refs, the property references
+// approved for the write. The providers decode members case-insensitively, so
+// every case variant of each member is inspected. A credential field that is
+// not a string or null is refused.
+func checkCredentialFields(path string, body []byte, refs []model.PropertyReference) error {
 	id, err := resources.ParseResource(path)
-	if err != nil || !slices.ContainsFunc(cloudEnvironmentTypes, func(t string) bool { return model.SameID(t, id.Type()) }) {
-		return false
+	if err != nil {
+		return nil
 	}
-	members := func(raws []json.RawMessage, name string) []json.RawMessage {
-		var values []json.RawMessage
-		for _, raw := range raws {
-			var object map[string]json.RawMessage
-			if json.Unmarshal(raw, &object) != nil {
-				continue
-			}
-			for key, value := range object {
-				if model.SameID(key, name) {
-					values = append(values, value)
-				}
+	fields, ok := credentialFields[strings.ToLower(id.Type())]
+	if !ok {
+		return nil
+	}
+	raws := []json.RawMessage{body}
+	for _, name := range fields {
+		raws = jsonMembers(raws, name)
+	}
+	values := make([]string, len(raws))
+	for i, raw := range raws {
+		if err := json.Unmarshal(raw, &values[i]); err != nil {
+			return errors.New("a credential field is not a resource ID")
+		}
+	}
+	for _, value := range values {
+		if value != "" && !slices.ContainsFunc(refs, func(ref model.PropertyReference) bool { return model.SameID(ref.Target, value) }) {
+			return errors.New("a credential field names a secret that is not approved for the write")
+		}
+	}
+	return nil
+}
+
+// jsonMembers returns the values of the members of the objects in raws whose
+// names equal name in any case; "*" matches every member. Other values are
+// skipped.
+func jsonMembers(raws []json.RawMessage, name string) []json.RawMessage {
+	var values []json.RawMessage
+	for _, raw := range raws {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) != nil {
+			continue
+		}
+		for key, value := range object {
+			if name == "*" || model.SameID(key, name) {
+				values = append(values, value)
 			}
 		}
-		return values
 	}
-	providers := members(members([]json.RawMessage{body}, "properties"), "providers")
-	return len(members(providers, "azure")) > 0 || len(members(providers, "aws")) > 0
+	return values
+}
+
+// isEnvironmentType reports whether typ is an environment type, whose
+// properties.providers declares the clouds it uses.
+func isEnvironmentType(typ string) bool {
+	return model.SameID(typ, "Applications.Core/environments") || model.SameID(typ, "Radius.Core/environments")
+}
+
+// cloudCredentialChecks returns credential use on the trusted plane of each
+// cloud an environment body at path declares, sorted. The providers decode
+// properties, providers, azure and aws by exact member name, but a body may
+// also carry case variants the scanner does not refuse. Every variant is
+// therefore inspected, so the one the provider keeps is always among them and
+// the answer never depends on map order: a cloud declared under any variant
+// requires its check.
+func cloudCredentialChecks(path string, body []byte) []authorization.Check {
+	id, err := resources.ParseResource(path)
+	if err != nil || !isEnvironmentType(id.Type()) {
+		return nil
+	}
+	providers := jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "providers")
+	var checks []authorization.Check
+	for _, cloud := range []struct{ name, namespace string }{{"aws", "AWS"}, {"azure", "Azure"}} {
+		if len(jsonMembers(providers, cloud.name)) > 0 {
+			checks = append(checks, authorization.Check{Permission: "System." + cloud.namespace + "/credentials/use/action", Target: cloudPlanes[cloud.name]})
+		}
+	}
+	return checks
 }
 
 const preflightAPIVersion = "api-version=2020-10-01"
@@ -325,10 +373,6 @@ var ErrMalformedDeployment = errors.New("the deployment is not a supported inlin
 
 // ErrPlanScope means a complete expansion cannot fit one execution approval.
 var ErrPlanScope = errors.New("preflight must name exactly one application and one environment")
-
-// ErrUnboundCredentialWrite rejects resource writes whose credential references
-// cannot yet be authorized from the preflight contract.
-var ErrUnboundCredentialWrite = errors.New("preflight cannot approve gateway, Bicep settings or Terraform settings writes until credential-reference permission checks are available")
 
 // ErrUnboundPropertyWrite rejects writes with unresolved semantic reference checks.
 var ErrUnboundPropertyWrite = errors.New("preflight cannot approve writes with property references until semantic reference permission checks are available")
@@ -360,14 +404,8 @@ func checkApprovedBody(bodies []model.ApprovedBody, method, path string, body []
 // checkApprovedBodyWith is checkApprovedBody with the evidence of the
 // record's callback operations; see checkSlots.
 func checkApprovedBodyWith(ctx context.Context, bodies []model.ApprovedBody, method, path string, body []byte, evidence outputEvidence) error {
-	planned := false
-	for _, approved := range bodies {
-		if approved.Method == method && model.SameID(approved.Target, path) {
-			planned = true
-			break
-		}
-	}
-	if !planned {
+	routed := routeBodies(bodies, method, path)
+	if len(routed) == 0 {
 		if method != http.MethodPut && emptyBody(body) {
 			return nil
 		}
@@ -377,12 +415,8 @@ func checkApprovedBodyWith(ctx context.Context, bodies []model.ApprovedBody, met
 		return errors.New("the request body is not canonical JSON")
 	}
 	var slotErr error
-	for _, approved := range bodies {
-		if approved.Method != method || !model.SameID(approved.Target, path) {
-			continue
-		}
-		digest, err := preflight.MaskedSlotDigest(body, approved.SecurePaths, slotPaths(approved.Slots))
-		if err != nil || digest != approved.Digest {
+	for _, approved := range routed {
+		if !matchesBody(approved, body) {
 			continue
 		}
 		if slotErr = checkSlots(ctx, approved, body, evidence); slotErr == nil {
@@ -400,12 +434,9 @@ func checkApprovedBodyWith(ctx context.Context, bodies []model.ApprovedBody, met
 // is the same step, or else the digest of its canonical form. An empty body
 // has none.
 func stepDigest(bodies []model.ApprovedBody, method, path string, body []byte) (string, error) {
-	for _, approved := range bodies {
-		if approved.Method != method || !model.SameID(approved.Target, path) {
-			continue
-		}
-		if digest, err := preflight.MaskedSlotDigest(body, approved.SecurePaths, slotPaths(approved.Slots)); err == nil && digest == approved.Digest {
-			return digest, nil
+	for _, approved := range routeBodies(bodies, method, path) {
+		if matchesBody(approved, body) {
+			return approved.Digest, nil
 		}
 	}
 	if emptyBody(body) {
@@ -414,15 +445,22 @@ func stepDigest(bodies []model.ApprovedBody, method, path string, body []byte) (
 	return preflight.Digest(body)
 }
 
-// approvedBodies counts the approved bodies of the request method on path.
-func approvedBodies(bodies []model.ApprovedBody, method, path string) int {
-	n := 0
+// routeBodies returns the approved bodies of the request method on path.
+func routeBodies(bodies []model.ApprovedBody, method, path string) []model.ApprovedBody {
+	var routed []model.ApprovedBody
 	for _, approved := range bodies {
 		if approved.Method == method && model.SameID(approved.Target, path) {
-			n++
+			routed = append(routed, approved)
 		}
 	}
-	return n
+	return routed
+}
+
+// matchesBody reports whether body is approved once its secure and runtime
+// values are masked.
+func matchesBody(approved model.ApprovedBody, body []byte) bool {
+	digest, err := preflight.MaskedSlotDigest(body, approved.SecurePaths, slotPaths(approved.Slots))
+	return err == nil && digest == approved.Digest
 }
 
 // emptyBody reports whether body carries no values.
@@ -569,6 +607,7 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	if err != nil {
 		return DeploymentPlan{}, err
 	}
+	checks = append(checks, e.credentials...)
 	for _, target := range dependencies {
 		e.add(Route{Method: http.MethodGet, Path: target})
 	}
@@ -629,6 +668,9 @@ type expansion struct {
 	environments []string
 	properties   []model.PropertyReference
 	bodies       []model.ApprovedBody
+	// credentials are credential use on the cloud planes the environment
+	// writes declare.
+	credentials []authorization.Check
 	// scopes are the cloud scopes the expansion's environment writes declare,
 	// by lowercased environment ID.
 	scopes map[string]CloudScope
@@ -681,9 +723,6 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 		id, err := e.target(opID, lookup)
 		if err != nil {
 			return err
-		}
-		if op.Kind == preflight.KindWrite && unboundCredentialType(id.Type()) {
-			return ErrUnboundCredentialWrite
 		}
 		if lookup != (id.IsResourceCollection()) {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
@@ -744,6 +783,11 @@ func (e *expansion) body(op preflight.Operation, route Route, level map[string]p
 		return fmt.Errorf("preflight read %q reports a request body", op.OperationID)
 	}
 	if route.Method == http.MethodPut {
+		for _, check := range cloudCredentialChecks(route.Path, op.Body.Content) {
+			if !slices.Contains(e.credentials, check) {
+				e.credentials = append(e.credentials, check)
+			}
+		}
 		if err := e.environmentScope(route.Path, op.Body.Content); err != nil {
 			return err
 		}
@@ -828,14 +872,12 @@ func slotRef(op preflight.Operation, level map[string]preflight.Operation, sourc
 		if src.ActionName == nil || !listAction(*src.ActionName) {
 			break
 		}
+		// listOutputsWithSecureValues is the only list action of a deployment,
+		// which must be nested at op's level.
 		deployment := model.SameID(resourceType(*src.ID), "Microsoft.Resources/deployments")
-		if deployment != strings.EqualFold(*src.ActionName, model.ListOutputsWithSecureValues) {
-			break
+		if deployment == strings.EqualFold(*src.ActionName, model.ListOutputsWithSecureValues) && (!deployment || nestedDeploymentAt(level, *src.ID)) {
+			return model.SlotRef{Source: *src.ID, Action: *src.ActionName, Output: output}, nil
 		}
-		if deployment && !nestedDeploymentAt(level, *src.ID) {
-			break
-		}
-		return model.SlotRef{Source: *src.ID, Action: *src.ActionName, Output: output}, nil
 	}
 	return model.SlotRef{}, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write or list action", ErrRuntimeSlot, op.OperationID)
 }
@@ -923,9 +965,9 @@ func (e *expansion) reference(ref preflight.Reference) error {
 // property records a resource ID in a write body. It adds no route: the ID
 // joins the application and environment derivation, is kept in the bounds,
 // and Expand derives its semantic checks with propertyChecks, which rejects
-// a reference no catalog rule checks with ErrUnboundPropertyWrite.
-// Writes to gateway and settings types with unbound credential references are
-// rejected by operations regardless of the references the engine reports.
+// a reference no catalog rule checks with ErrUnboundPropertyWrite. A secret a
+// gateway or settings write names in a credential field is also a planned
+// read.
 func (e *expansion) property(op preflight.Operation, source string, ref preflight.Reference) error {
 	if op.Kind != preflight.KindWrite {
 		return fmt.Errorf("preflight operation %q has a property reference but is not a write", op.OperationID)
@@ -961,6 +1003,14 @@ func (e *expansion) property(op preflight.Operation, source string, ref prefligh
 		return errors.New("preflight has too many property references")
 	}
 	e.properties = append(e.properties, property)
+	// The resource provider reads a credential a gateway or settings write
+	// names while it runs that write, so the secret is a planned read of the
+	// deployment. Its use is still checked by the write's reference checks.
+	if parsed, err := resources.ParseResource(source); err == nil && !cloudTarget {
+		if _, ok := credentialFields[strings.ToLower(parsed.Type())]; ok {
+			e.add(Route{Method: http.MethodGet, Path: *ref.ID})
+		}
+	}
 	return nil
 }
 
@@ -968,11 +1018,7 @@ func (e *expansion) property(op preflight.Operation, source string, ref prefligh
 // declares in body. Writes of one environment must agree.
 func (e *expansion) environmentScope(path string, body []byte) error {
 	id, err := resources.ParseResource(path)
-	if err != nil {
-		return nil
-	}
-	typ := strings.ToLower(id.Type())
-	if typ != "applications.core/environments" && typ != "radius.core/environments" {
+	if err != nil || !isEnvironmentType(id.Type()) {
 		return nil
 	}
 	scope, err := EnvironmentCloudScope(id.Type(), body)

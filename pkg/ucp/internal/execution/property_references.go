@@ -196,6 +196,10 @@ func sourceReferences(refs []model.PropertyReference, source string) []model.Pro
 	return out
 }
 
+// cloudPlanes are the trusted credential planes of the clouds a reference can
+// name.
+var cloudPlanes = map[string]string{"aws": "/planes/aws/aws", "azure": "/planes/azure/azure"}
+
 // propertyChecks returns the semantic checks the property references require,
 // sorted and without duplicates, and the cloud resources they name, which the
 // caller plans as dependency reads. Each reference is checked alone, at its
@@ -203,10 +207,6 @@ func sourceReferences(refs []model.PropertyReference, source string) []model.Pro
 // connect to a connection source. A reference the rules reject is an error. A
 // reference the rules do not cover is rejected with ErrUnboundPropertyWrite:
 // route write permission alone does not authorize what the reference grants.
-// cloudPlanes are the trusted credential planes of the clouds a reference can
-// name.
-var cloudPlanes = map[string]string{"aws": "/planes/aws/aws", "azure": "/planes/azure/azure"}
-
 func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReference) ([]authorization.Check, []string, error) {
 	var checks []authorization.Check
 	var dependencies []string
@@ -224,7 +224,6 @@ func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReferen
 			continue
 		}
 		volumeKind(ref.Source, body)
-		var covered bool
 		found, err := catalog.ReferenceChecks(http.MethodPut, ref.Source, body, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: property reference at %s: %w", ErrInvalidPropertyReference, ref.Path, err)
@@ -238,13 +237,13 @@ func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReferen
 			dependencies = appendFold(dependencies, target)
 			continue
 		}
+		covered := len(checks)
 		for _, check := range found {
 			if model.SameID(check.Target, ref.Target) {
-				covered = true
 				checks = append(checks, check)
 			}
 		}
-		if !covered {
+		if len(checks) == covered {
 			return nil, nil, fmt.Errorf("%w: property at %s", ErrUnboundPropertyWrite, ref.Path)
 		}
 	}
@@ -262,18 +261,12 @@ func credentialPropertyCheck(catalog *authorization.Catalog, ref model.PropertyR
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid source", ErrInvalidPropertyReference)
 	}
-	var path []string
-	var targetType string
-	switch strings.ToLower(source.Type()) {
-	case "applications.core/gateways":
-		path, targetType = []string{"properties", "tls", "certificateFrom"}, "Applications.Core/secretStores"
-	case "radius.core/bicepsettings":
-		path, targetType = []string{"properties", "registryAuthentications", "*", "basicAuthSecretId"}, "Radius.Security/secrets"
-	case "radius.core/terraformsettings":
-		path, targetType = []string{"properties", "terraformrc", "credentials", "*", "secret"}, "Radius.Security/secrets"
-	default:
+	sourceType := strings.ToLower(source.Type())
+	path, ok := credentialFields[sourceType]
+	if !ok {
 		return nil, nil
 	}
+	targetType := credentialTargetTypes[sourceType]
 	var value any = body
 	for _, name := range path {
 		members, ok := value.(map[string]any)

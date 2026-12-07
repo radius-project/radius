@@ -1299,9 +1299,6 @@ func expandError(req *http.Request, err error) error {
 	if errors.Is(err, ErrPlanScope) {
 		return badRequest(ErrPlanScope)
 	}
-	if errors.Is(err, ErrUnboundCredentialWrite) {
-		return badRequest(ErrUnboundCredentialWrite)
-	}
 	if errors.Is(err, ErrUnboundPropertyWrite) {
 		return badRequest(ErrUnboundPropertyWrite)
 	}

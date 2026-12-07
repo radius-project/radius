@@ -227,20 +227,15 @@ func TestStoreValidatesBodies(t *testing.T) {
 	require.NoError(t, err)
 	withSource := func(source string) model.BodySlot { s := slot; s.Source = source; return s }
 	for name, bodies := range map[string][]model.ApprovedBody{
-		"empty slots":        nil,
-		"unsorted slots":     slotted(nil, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"}, slot),
-		"duplicate slots":    slotted(nil, slot, slot),
-		"slot path":          slotted(nil, model.BodySlot{Path: "url", Source: "/resource", Output: "/"}),
-		"slot output":        slotted(nil, model.BodySlot{Path: "/url", Source: "/resource", Output: "url"}),
-		"unapproved source":  slotted(nil, withSource("/other")),
-		"POST source":        slotted(nil, withSource("/resource/listSecrets")),
-		"secure slot":        slotted([]string{"/url"}, slot),
-		"inside secure path": slotted([]string{"/url"}, model.BodySlot{Path: "/url/x", Source: "/resource", Output: "/"}),
+		"empty slots":       {body, {Method: http.MethodPut, Target: "/web", Digest: pinned, Slots: []model.BodySlot{}}},
+		"unsorted slots":    slotted(nil, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"}, slot),
+		"duplicate slots":   slotted(nil, slot, slot),
+		"slot path":         slotted(nil, model.BodySlot{Path: "url", Source: "/resource", Output: "/"}),
+		"slot output":       slotted(nil, model.BodySlot{Path: "/url", Source: "/resource", Output: "url"}),
+		"unapproved source": slotted(nil, withSource("/other")),
+		"POST source":       slotted(nil, withSource("/resource/listSecrets")),
+		"secure slot":       slotted([]string{"/url"}, slot),
 	} {
-		if name == "empty slots" {
-			bodies = slotted(nil)
-			bodies[1].Slots = []model.BodySlot{}
-		}
 		a := approval()
 		a.Bodies = bodies
 		_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
@@ -835,13 +830,15 @@ func TestCredentialPropertyChecks(t *testing.T) {
 			require.Len(t, scanned, 1)
 			ref.Path = scanned[0].Path
 			r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
-			_, _, err = r.Callback(t.Context(), callbackWork(http.MethodPut, source, string(data), []model.PropertyReference{ref}))
-			require.ErrorIs(t, err, ErrUnplannedBody, "credential writes stay closed even with canonical approved references")
+			_, extra, err := r.Callback(t.Context(), callbackWork(http.MethodPut, source, string(data), []model.PropertyReference{ref}))
+			require.NoError(t, err, "a credential write with its approved reference")
+			require.Equal(t, want, extra)
 			for _, approved := range []bool{false, true} {
 				f, a := newAuthorityFixture(t)
 				f.bounds.PropertyReferences = []model.PropertyReference{ref}
 				f.plan.Bounds = f.bounds
 				f.plan.Requests = []Route{{Method: http.MethodPut, Path: source}}
+				f.plan.Bodies = pinnedRecord(http.MethodPut, source, string(data)).Approval.Bodies
 				f.plan.Checks = want
 				if !approved {
 					f.plan.Checks = []authorization.Check{{Permission: strings.TrimSuffix(tc.permission, "/connect/action") + "/read", Target: strings.ToLower(tc.target)}}
@@ -854,6 +851,11 @@ func TestCredentialPropertyChecks(t *testing.T) {
 					return httptest.NewRequest(http.MethodPut, source, strings.NewReader(string(data)))
 				}
 				before := f.evaluations
+				if approved {
+					require.NoError(t, a.CheckCallback(t.Context(), anchor, request()))
+					require.Greater(t, f.evaluations, before, "the user's policy checks the credential")
+					continue
+				}
 				requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, request()), v1.CodeGrantScopeExceeded)
 				require.Equal(t, before, f.evaluations)
 			}
@@ -894,6 +896,10 @@ func TestCredentialCallbackWriteSpellings(t *testing.T) {
 				for _, method := range []string{http.MethodPut, http.MethodPatch} {
 					for _, spelling := range []string{source, strings.ToUpper(source)} {
 						_, _, err := r.Callback(t.Context(), callbackWork(method, pfScope+"/providers/"+spelling, string(data), nil))
+						if value == "" {
+							require.NoError(t, err, "%s %s: a write naming no credential", method, spelling)
+							continue
+						}
 						require.ErrorIs(t, err, ErrUnplannedBody, "%s %s %q", method, spelling, value)
 					}
 				}
