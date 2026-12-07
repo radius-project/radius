@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/stretchr/testify/require"
+	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
@@ -120,6 +121,36 @@ func Test_Replay_Throttles(t *testing.T) {
 	err = all["AWS::OpenSearchService::VpcEndpoint"].Delete(ctx, awsreplay.Region, "aos-0123456789abcdef")
 	requireThrottled(t, err, native.OutcomeRejected)
 	require.NotContains(t, err.Error(), "earlier attempt", "the read before the delete changed nothing, however the SDK retried it")
+}
+
+// Test_Replay_ThrottledRemoval checks a Chime Voice credentials update whose delete of a username AWS throttles,
+// against Chime SDK Voice's responses, with the attempts RecordAttempts keeps. The SDK retries a 503 but not
+// ThrottledClientException, so after a 503 the throttle answers the second attempt: the first may have deleted the
+// username, so the outcome is unknown. A throttle on the only attempt deleted nothing. Either way the update failed
+// before it set any credential (native.Failure.BeforeAdd), so it sends no Put.
+func Test_Replay_ThrottledRemoval(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from Chime SDK Voice's API reference; recording it needs AWS to throttle on purpose")
+	}
+	s := awsreplay.New(t, "testdata/throttledremoval.json")
+	h := retrying(t, s)["AWS::Chime::VoiceConnectorTerminationCredentials"]
+	const vc = "abcdefghijklmnopqrstuv"
+	current := map[string]any{"VoiceConnectorId": vc, "Credentials": []any{map[string]any{"Username": "ana"}, map[string]any{"Username": "bo"}}}
+	desired := map[string]any{"VoiceConnectorId": vc, "Credentials": []any{
+		map[string]any{"Username": "bo", "Password": "Throttle-Pass-1234"}, map[string]any{"Username": "cy", "Password": "Throttle-Pass-5678"},
+	}}
+	patch, err := jsondiff.Compare(current, desired)
+	require.NoError(t, err)
+	update := func() *native.Failure {
+		err := h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.BeforeAdd, "the delete failed before the Put")
+		return failure
+	}
+
+	requireThrottled(t, update(), native.OutcomeUnknown)
+	requireThrottled(t, update(), native.OutcomeRejected)
 }
 
 // retrying returns the handlers from All, by type name, with clients that replay s and make up to 3 attempts at a

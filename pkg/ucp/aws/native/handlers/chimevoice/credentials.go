@@ -360,11 +360,12 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 }
 
 // Update deletes the usernames the template no longer lists, then sets the credentials AWS doesn't list and those
-// whose password UCP sends. A failure of the delete that AWS applied none of is rejected, so the record keeps the
-// usernames of the last deploy. A failure of a delete AWS may have applied, such as a lost response or a throttled
-// retry of it, has an unknown outcome, and UCP keeps the usernames of both deploys (see native.ScopedReader). Either
-// way, the record keeps every username it may still have to delete; deleting one AWS no longer has succeeds. A
-// failure of the Put after the delete is partly applied.
+// whose password UCP sends. A failure of the delete that AWS applied none of is rejected. A failure of a delete AWS may
+// have applied, such as a lost response or a throttled retry of it, has an unknown outcome. Either way the Put never
+// ran (native.Failure.BeforeAdd), so the record keeps the usernames of the last deploy, which it may still have to
+// delete, and none of the update's, which may be credentials someone set outside Radius; deleting one AWS no longer
+// has succeeds. A failure of the Put after the delete is partly applied, and is BeforeAdd too when AWS applied none of
+// the Put.
 func (h *TerminationCredentials) Update(ctx context.Context, request native.UpdateRequest) error {
 	vc, err := voiceConnectorOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
@@ -387,11 +388,10 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 	if len(removed) > 0 {
 		calls = append(calls, func() error {
 			err := h.remove(ctx, request.Region, vc, removed)
-			var accepted *native.Failure
-			if err == nil || errors.As(err, &accepted) {
-				return err
+			if err == nil {
+				return nil
 			}
-			return awsapi.Rejected(err)
+			return beforeAdd(awsapi.Rejected(err))
 		})
 	}
 	set := slices.DeleteFunc(slices.Clone(desired), func(c credential) bool {
@@ -401,15 +401,27 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 		calls = append(calls, func() error {
 			err := h.put(ctx, request.Region, vc, set)
 			// The delete before the Put changed AWS, so a Put that applied none or maybe some of its credentials
-			// leaves the update partly applied, and the record needn't keep the usernames the delete removed.
+			// leaves the update partly applied. A Put AWS applied none of added no usernames.
 			var failure *native.Failure
 			if len(removed) > 0 && errors.As(err, &failure) && (failure.Outcome == native.OutcomeRejected || failure.Outcome == native.OutcomeUnknown) {
+				failure.BeforeAdd = failure.Outcome == native.OutcomeRejected
 				failure.Outcome = native.OutcomePartial
 			}
 			return err
 		})
 	}
 	return awsapi.Calls(calls...)
+}
+
+// beforeAdd returns err, the error of a call that ran before any call that sets credentials, as a native.Failure that
+// says so (native.Failure.BeforeAdd), with an unknown outcome unless err has another.
+func beforeAdd(err error) error {
+	var failure *native.Failure
+	if !errors.As(err, &failure) {
+		return &native.Failure{Message: err.Error(), Outcome: native.OutcomeUnknown, BeforeAdd: true}
+	}
+	failure.BeforeAdd = true
+	return err
 }
 
 // sentPasswords returns the usernames whose password the properties of an update hold, because UCP sends it.

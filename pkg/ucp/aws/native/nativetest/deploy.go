@@ -21,6 +21,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 )
 
 // Deployment deploys templates of one alias through UCP's controllers and worker, as the suite's cases do, with the
@@ -55,4 +57,14 @@ func (d *Deployment) Put(properties map[string]any) (int, string) {
 	}
 	require.NotNil(d.h.t, rec.Properties)
 	return resp.status, rec.Properties.AWSIdentifier
+}
+
+// Delete sends a DELETE of the alias and finishes the operation it starts. It returns the DELETE's HTTP status.
+func (d *Deployment) Delete() int {
+	d.h.t.Helper()
+	resp := d.h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, d.h.path(), owner, nil)
+	if resp.status < http.StatusBadRequest {
+		d.h.finish()
+	}
+	return resp.status
 }
