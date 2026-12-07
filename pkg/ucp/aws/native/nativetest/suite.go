@@ -1592,8 +1592,8 @@ func (s Suite) emptyRejected(t *testing.T) {
 
 			if path[len(path)-1] != "*" {
 				s.emptyLookup(t, path)
-				s.emptyRecovery(t, path)
 			}
+			s.emptyRecovery(t, path)
 
 			values := valuesAt(normalizeValue(s.Properties), path)
 			createOnly := slices.ContainsFunc(schema.CreateOnly, func(fixed string) bool {
@@ -1635,7 +1635,8 @@ func (s Suite) emptyLookup(t *testing.T, path []string) {
 }
 
 // emptyRecovery checks that a DELETE after a lost create whose record saved "" at path, as a create could before UCP
-// rejected "", ends as one whose record left the value out: UCP finds or sends the lost create again with the
+// rejected "", ends as one whose record left the value out, or, for an item of a list, as one whose list had only its
+// valid item: UCP finds or sends the lost create again with the
 // record's values, read as they were when the create was first sent (native.CreateRequest.FromRecord). It applies to a
 // handler that finds a lost create by search or by sending it again.
 func (s Suite) emptyRecovery(t *testing.T, path []string) {
@@ -1654,13 +1655,15 @@ func (s Suite) emptyRecovery(t *testing.T, path []string) {
 		record  bool
 		created int
 	}
-	deleteLost := func(edit func(pending map[string]any)) outcome {
+	// deleteLost loses a create of properties that reached AWS, applies edit to the pending values the record saved,
+	// and deletes the alias.
+	deleteLost := func(properties map[string]any, edit func(pending map[string]any)) outcome {
 		h := s.newHarness(t)
 		if od := h.onDelete(); od == schemas.OnDeleteNothing || od == schemas.OnDeleteLeave || od == schemas.OnDeleteReject {
 			return outcome{}
 		}
 		h.handler.lose("Create", true)
-		resp := h.put(s.Properties)
+		resp := h.put(properties)
 		require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
 		id, err := resources.ParseResource(h.path())
 		require.NoError(t, err)
@@ -1681,12 +1684,55 @@ func (s Suite) emptyRecovery(t *testing.T, path []string) {
 		}
 		return outcome{status: resp.status, record: h.record() != nil, created: h.cc.Count(s.TypeName)}
 	}
-	want := deleteLost(func(pending map[string]any) { removeAt(pending, path) })
-	if want == (outcome{}) || !slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) || want.record || want.created != 0 {
-		// The type doesn't delete a lost create, or the delete needs the value.
+
+	properties := normalizeValue(s.Properties).(map[string]any)
+	omit := func(pending map[string]any) { removeAt(pending, path) }
+	empty := func(pending map[string]any) { setEvery(pending, path, "") }
+	star := slices.Index(path, "*")
+	if star >= 0 {
+		// An item of a list: the lost create sent one valid item, and the record saved it with one that sets "", as
+		// against only the valid item.
+		list, item := path[:star], path[star+1:]
+		items, _ := valuesAt(properties, list)[0].([]any)
+		require.NotEmpty(t, items, "Properties sets %s", strings.Join(list, "/"))
+		valid := items[0]
+		var blank any = ""
+		if len(item) > 0 {
+			blank = normalizeValue(valid)
+			setEvery(blank, item, "")
+		}
+		setAt(properties, list, []any{valid})
+		omit = func(map[string]any) {}
+		empty = func(pending map[string]any) { setAt(pending, list, []any{normalizeValue(valid), blank}) }
+	}
+
+	// Only a create AWS took before UCP rejected "" leaves such a record: one AWS rejects, such as for a required
+	// value the SDK leaves out, never had a resource, and UCP removed its record.
+	// The handler's own "" rejection doesn't count: a create sent from the record skips it, and that is what's checked.
+	// A create with the valid values must succeed for the check to tell.
+	create := func(edit func(map[string]any)) error {
+		sent := normalizeValue(properties).(map[string]any)
+		edit(sent)
+		_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Region: region, Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
+		return err
+	}
+	if err := create(empty); create(omit) == nil && err != nil && !strings.Contains(err.Error(), "can't be empty") {
 		return
 	}
-	got := deleteLost(func(pending map[string]any) { setEvery(pending, path, "") })
+
+	want := deleteLost(properties, omit)
+	if want == (outcome{}) {
+		// The type doesn't delete a lost create.
+		return
+	}
+	deleted := slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) && !want.record && want.created == 0
+	if star >= 0 {
+		require.True(t, deleted, "a DELETE of a lost create that saved one valid item removes it: %+v", want)
+	} else if !deleted {
+		// The delete needs the value.
+		return
+	}
+	got := deleteLost(properties, empty)
 	require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, got.status, "a DELETE reads a lost create's saved \"\" as a value left out")
 	require.False(t, got.record, "the DELETE removes the record")
 	require.Zero(t, got.created, "AWS has no resource left")
