@@ -36,6 +36,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -171,8 +172,8 @@ func isRejected(err error) bool {
 }
 
 // later returns calls with each call after the first reporting its error as partly applied, because the calls before
-// it changed AWS. A 4xx answer stays a client error, even one the SDK doesn't model, and a failure that says the
-// whole operation applied stays as it is.
+// it changed AWS. A 4xx answer stays a client error, even one the SDK doesn't model, a throttle is throttled, as
+// awsapi.Calls reports it, and a failure that says the whole operation applied stays as it is.
 func later(calls ...func() error) []func() error {
 	out := make([]func() error, len(calls))
 	for i, call := range calls {
@@ -186,7 +187,7 @@ func later(calls ...func() error) []func() error {
 			if err == nil || (errors.As(err, &failure) && failure.Outcome == native.OutcomeApplied) {
 				return err
 			}
-			return &native.Failure{Message: err.Error(), ClientError: isRejected(err), Outcome: native.OutcomePartial}
+			return &native.Failure{Message: err.Error(), ClientError: isRejected(err), Throttled: ucp_aws.IsThrottled(err), Outcome: native.OutcomePartial}
 		}
 	}
 	return out

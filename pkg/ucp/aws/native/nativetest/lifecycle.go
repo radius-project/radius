@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 )
 
@@ -150,11 +151,13 @@ func (l Lifecycle) Run(t testing.TB) string {
 
 // mayHaveCreated reports whether a create that returned err may have made the resource: it succeeded, or failed after
 // AWS applied some of it, or failed without saying. A create AWS rejected, by its outcome or as a client fault, made
-// nothing.
+// nothing. It reads err as UCP does (awsapi.StartError), so a throttle or a client fault after the SDK retried the
+// create, whose earlier attempt may have reached AWS, may have made it.
 func mayHaveCreated(err error) bool {
 	if err == nil {
 		return true
 	}
+	err = awsapi.StartError(err)
 	var failure *native.Failure
 	if errors.As(err, &failure) {
 		return failure.Outcome != native.OutcomeRejected

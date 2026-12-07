@@ -102,10 +102,11 @@ func invalid(typeName string, format string, args ...any) error {
 }
 
 // beforeChange returns err, from a call made before any call that changes AWS, as a failure AWS applied none of, so UCP
-// drops the pending values instead of counting them as possibly applied. ErrNotFound and a native.Failure stay as
-// they are.
+// drops the pending values instead of counting them as possibly applied. Those calls only read, so an SDK retry of one
+// doesn't make the outcome unknown (awsapi.RejectedRead), and a throttle is a throttled failure. ErrNotFound and a
+// native.Failure stay as they are.
 func beforeChange(err error) error {
-	err = awsapi.Rejected(err)
+	err = awsapi.RejectedRead(err)
 	var failure *native.Failure
 	if err == nil || errors.Is(err, native.ErrNotFound) || errors.As(err, &failure) {
 		return err

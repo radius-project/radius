@@ -260,12 +260,16 @@ func (h *TerminationCredentials) put(ctx context.Context, region string, vc stri
 
 // withoutPasswords returns err, from a Put of credentials, as a failure whose message has none of their passwords,
 // because AWS's message can repeat a value it was sent, and UCP shows and logs the message. AWS's API reference doesn't
-// say a Put that fails applies none of its credentials, so the outcome is unknown, and UCP keeps the record. The one
-// exception is a Voice Connector AWS doesn't have, which can hold no credentials.
+// say a Put that fails applies none of its credentials, so the outcome is unknown, and UCP keeps the record. The
+// exceptions are a Voice Connector AWS doesn't have, which can hold no credentials, and a throttle, which AWS answers
+// before it acts on the Put, so its outcome follows the attempts (see awsapi.Rejected).
 func withoutPasswords(err error, credentials []credential) error {
 	failure := &native.Failure{Message: redact(err.Error(), credentials), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeUnknown}
 	var answered *native.Failure
 	if errors.As(awsapi.Rejected(err), &answered) {
+		if answered.Throttled {
+			return &native.Failure{Message: redact(answered.Message, credentials), Throttled: true, Outcome: answered.Outcome}
+		}
 		failure.ClientError = answered.ClientError
 	}
 	if awsapi.HasCode(err, notFoundCode) {
@@ -385,10 +389,13 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 				return err
 			}
 			// AWS applied none of the delete, even when its response was lost, so the record keeps every username it
-			// may still have to delete.
+			// may still have to delete. A throttle isn't the request's fault.
 			var answered *native.Failure
-			client := ucp_aws.IsClientFault(err) || errors.As(awsapi.Rejected(err), &answered)
-			return &native.Failure{Message: err.Error(), ClientError: client, Outcome: native.OutcomeRejected}
+			rejected := errors.As(awsapi.Rejected(err), &answered)
+			if rejected && answered.Throttled {
+				return &native.Failure{Message: answered.Message, Throttled: true, Outcome: native.OutcomeRejected}
+			}
+			return &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err) || rejected, Outcome: native.OutcomeRejected}
 		})
 	}
 	set := slices.DeleteFunc(slices.Clone(desired), func(c credential) bool {

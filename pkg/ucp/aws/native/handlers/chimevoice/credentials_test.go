@@ -240,6 +240,19 @@ func Test_Create(t *testing.T) {
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "AWS may have applied it")
 		require.NotContains(t, failure.Message, "secret-ana")
 	})
+
+	t.Run("a throttle that repeats a password", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		h.api.errs["PutVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down for secret-ana")
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		require.Empty(t, got, "AWS throttled the Put, so it set no credentials")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled)
+		require.False(t, failure.ClientError)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.NotContains(t, failure.Message, "secret-ana")
+	})
 }
 
 func Test_ReadScoped(t *testing.T) {
@@ -340,9 +353,21 @@ func Test_Update(t *testing.T) {
 
 	t.Run("a failed delete is rejected", func(t *testing.T) {
 		h, identifier := setup(t)
-		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
+		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = badRequest("no")
 		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
 		requireFailure(t, err, native.OutcomeRejected, true)
+		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
+	})
+
+	t.Run("a throttled delete is rejected, and not the request's fault", func(t *testing.T) {
+		h, identifier := setup(t)
+		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
+		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
+		requireFailure(t, err, native.OutcomeRejected, false)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled)
+		require.Contains(t, failure.Message, "AWS limited the rate of calls")
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
 	})
 

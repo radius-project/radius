@@ -186,6 +186,11 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 		StackName:           optional(e.stack),
 		DeploymentArtifacts: optional(e.artifacts),
 	}, inRegion(request.Region))
+	if ucp_aws.IsThrottled(err) {
+		// AWS answers a throttle before it acts on the call, so the attempts, not a read, show whether an earlier one
+		// may have made the environment (see awsapi.Rejected).
+		return "", awsapi.Rejected(err)
+	}
 	if ucp_aws.IsClientFault(err) {
 		// UCP reads AWS by the identifier before it creates an environment, so one AWS has now may be the one an
 		// earlier attempt of this create made, such as when the SDK retried a call whose response was lost. The docs
