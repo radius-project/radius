@@ -17,9 +17,12 @@ limitations under the License.
 package processors
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"strings"
 	"sync"
 	"testing"
 
@@ -33,6 +36,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/kubernetesclient/kubernetesclientprovider"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/sdk"
+	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
@@ -170,7 +174,9 @@ func Test_Delete_ARM(t *testing.T) {
 				handleDeleteSuccess()(w, r)
 				return
 			}
-			handleNotFound(t)(w, r)
+			handleJSONResponse(t, map[string]any{
+				"error": map[string]string{"code": "ResourceNotFound", "message": "resource is absent"},
+			}, http.StatusNotFound)(w, r)
 		})
 		mux.HandleFunc(ARMProviderPath, handleJSONResponse(t, armresources.Provider{
 			Namespace: new("Microsoft.Compute"),
@@ -558,6 +564,406 @@ func Test_Delete_UCP(t *testing.T) {
 	})
 }
 
+func Test_Delete_RadiusAPIVersion(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		resourceID   string
+		providerPath string
+		typeName     string
+		versions     map[string]any
+		defaultVer   string
+		summaryCode  int
+		deleteCode   int
+		asyncDelete  bool
+		wantVersion  string
+		wantErr      string
+	}{
+		{
+			name:         "Radius.Core modern API version",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/dev",
+			providerPath: "/planes/radius/local/providers/Radius.Core",
+			typeName:     "environments",
+			versions:     map[string]any{"2025-08-01-preview": map[string]any{}},
+			summaryCode:  http.StatusOK,
+			deleteCode:   http.StatusOK,
+			wantVersion:  "2025-08-01-preview",
+		},
+		{
+			name:         "Applications.Core legacy API version",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/containers/app",
+			providerPath: "/planes/radius/local/providers/Applications.Core",
+			typeName:     "containers",
+			versions:     map[string]any{"2023-10-01-preview": map[string]any{}},
+			summaryCode:  http.StatusOK,
+			deleteCode:   http.StatusOK,
+			wantVersion:  "2023-10-01-preview",
+		},
+		{
+			name:         "UDT non-date version",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/MyCompany.Custom/widgets/w1",
+			providerPath: "/planes/radius/local/providers/MyCompany.Custom",
+			typeName:     "widgets",
+			versions:     map[string]any{"v1alpha1": map[string]any{}},
+			summaryCode:  http.StatusOK,
+			deleteCode:   http.StatusOK,
+			wantVersion:  "v1alpha1",
+		},
+		{
+			name:         "Radius delete returns 404 after version lookup",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/dev",
+			providerPath: "/planes/radius/local/providers/Radius.Core",
+			typeName:     "environments",
+			versions:     map[string]any{"2025-08-01-preview": map[string]any{}},
+			summaryCode:  http.StatusOK,
+			deleteCode:   http.StatusNotFound,
+			wantVersion:  "2025-08-01-preview",
+		},
+		{
+			name:         "Radius async delete polls to completion",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/dev",
+			providerPath: "/planes/radius/local/providers/Radius.Core",
+			typeName:     "environments",
+			versions:     map[string]any{"2025-08-01-preview": map[string]any{}},
+			summaryCode:  http.StatusOK,
+			deleteCode:   http.StatusAccepted,
+			asyncDelete:  true,
+			wantVersion:  "2025-08-01-preview",
+		},
+		{
+			name:         "missing provider summary returns error without deleting",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/dev",
+			providerPath: "/planes/radius/local/providers/Radius.Core",
+			summaryCode:  http.StatusNotFound,
+			wantErr:      "404",
+		},
+		{
+			name:         "empty API versions returns error without deleting",
+			resourceID:   "/planes/radius/local/resourceGroups/test-rg/providers/Radius.Core/environments/dev",
+			providerPath: "/planes/radius/local/providers/Radius.Core",
+			typeName:     "environments",
+			versions:     map[string]any{},
+			summaryCode:  http.StatusOK,
+			wantErr:      `resource type "Radius.Core/environments" has no supported API versions`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var gotDeleteVersion string
+			deleteCalled := false
+			mux := http.NewServeMux()
+			var serverURL string
+			operationPath := "/planes/radius/local/providers/Radius.Core/locations/global/operationStatuses/op-1"
+			mux.HandleFunc(tt.providerPath, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.summaryCode)
+				if tt.summaryCode != http.StatusOK {
+					_ = json.NewEncoder(w).Encode(v1.ErrorResponse{
+						Error: &v1.ErrorDetails{Code: v1.CodeNotFound, Message: "provider not found"},
+					})
+					return
+				}
+
+				rt := map[string]any{"apiVersions": tt.versions}
+				if tt.defaultVer != "" {
+					rt["defaultApiVersion"] = tt.defaultVer
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"name": "test",
+					"resourceTypes": map[string]any{
+						tt.typeName: rt,
+					},
+				})
+			})
+			mux.HandleFunc(operationPath, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "Succeeded"})
+			})
+			mux.HandleFunc(tt.resourceID, func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodDelete, r.Method)
+				deleteCalled = true
+				gotDeleteVersion = r.URL.Query().Get("api-version")
+				if tt.deleteCode == http.StatusNotFound {
+					handleNotFound(t)(w, r)
+					return
+				}
+				if tt.asyncDelete {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Azure-AsyncOperation", serverURL+operationPath+"?api-version="+gotDeleteVersion)
+					w.WriteHeader(http.StatusAccepted)
+					_ = json.NewEncoder(w).Encode(map[string]any{})
+					return
+				}
+				handleDeleteSuccess()(w, r)
+			})
+
+			server := httptest.NewServer(mux)
+			serverURL = server.URL
+			defer server.Close()
+
+			connection, err := sdk.NewDirectConnection(server.URL)
+			require.NoError(t, err)
+
+			c := NewResourceClient(nil, connection, nil)
+			err = c.Delete(t.Context(), tt.resourceID)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.False(t, deleteCalled)
+				return
+			}
+
+			require.NoError(t, err)
+			require.True(t, deleteCalled)
+			require.Equal(t, tt.wantVersion, gotDeleteVersion)
+		})
+	}
+}
+
+func Test_Delete_UCP_AWSOwnerHeader(t *testing.T) {
+	const radiusResourceID = "/planes/radius/local/resourceGroups/test-rg/providers/Applications.Core/containers/test-container"
+	const owner = "recipe;app;env;resource"
+
+	tests := []struct {
+		name       string
+		id         string
+		ctx        func(context.Context) context.Context
+		wantHeader string
+	}{
+		{
+			name:       "AWS resource with an owner",
+			id:         AWSResourceID,
+			ctx:        func(ctx context.Context) context.Context { return WithAWSOwner(ctx, owner) },
+			wantHeader: owner,
+		},
+		{
+			name: "AWS resource without an owner",
+			id:   AWSResourceID,
+			ctx:  func(ctx context.Context) context.Context { return ctx },
+		},
+		{
+			name: "AWS resource with an empty owner",
+			id:   AWSResourceID,
+			ctx:  func(ctx context.Context) context.Context { return WithAWSOwner(ctx, "") },
+		},
+		{
+			name: "non-AWS UCP resource with an owner",
+			id:   radiusResourceID,
+			ctx:  func(ctx context.Context) context.Context { return WithAWSOwner(ctx, owner) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deletes := 0
+			var got []string
+			mux := http.NewServeMux()
+			mux.HandleFunc("/planes/radius/local/providers/Applications.Core", handleJSONResponse(t, map[string]any{
+				"name": "Applications.Core",
+				"resourceTypes": map[string]any{
+					"containers": map[string]any{
+						"apiVersions": map[string]any{
+							"2023-10-01-preview": map[string]any{},
+						},
+					},
+				},
+			}, http.StatusOK))
+			mux.HandleFunc(tt.id, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					deletes++
+					got = r.Header.Values(sdkclients.AWSResourceOwnerHeader)
+				}
+				handleDeleteSuccess()(w, r)
+			})
+
+			server := httptest.NewServer(mux)
+			defer server.Close()
+
+			connection, err := sdk.NewDirectConnection(server.URL)
+			require.NoError(t, err)
+
+			c := NewResourceClient(nil, connection, nil)
+
+			err = c.Delete(tt.ctx(t.Context()), tt.id)
+			require.NoError(t, err)
+			require.Equal(t, 1, deletes)
+			if tt.wantHeader == "" {
+				require.Empty(t, got)
+			} else {
+				require.Equal(t, []string{tt.wantHeader}, got)
+			}
+		})
+	}
+}
+
+func Test_AWSOwnerFromContext(t *testing.T) {
+	require.Empty(t, AWSOwnerFromContext(t.Context()))
+	require.Equal(t, "o", AWSOwnerFromContext(WithAWSOwner(t.Context(), "o")))
+}
+
+func Test_GetProperties(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc(AWSResourceID, func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodGet, r.Method)
+			handleJSONResponse(t, map[string]any{
+				"id":         AWSResourceID,
+				"name":       "test-stream",
+				"type":       "AWS.Kinesis/Streams",
+				"properties": map[string]any{"Arn": "arn:aws:kinesis:us-east-1:0000:stream/test-stream", "Name": "test-stream"},
+			}, 200)(w, r)
+		})
+
+		server := httptest.NewServer(mux)
+		defer server.Close()
+
+		connection, err := sdk.NewDirectConnection(server.URL)
+		require.NoError(t, err)
+
+		c := NewResourceClient(nil, connection, nil)
+
+		properties, err := c.GetProperties(t.Context(), AWSResourceID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"Arn": "arn:aws:kinesis:us-east-1:0000:stream/test-stream", "Name": "test-stream"}, properties)
+	})
+
+	t.Run("failure - resource not found", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc(AWSResourceID, handleNotFound(t))
+
+		server := httptest.NewServer(mux)
+		defer server.Close()
+
+		connection, err := sdk.NewDirectConnection(server.URL)
+		require.NoError(t, err)
+
+		c := NewResourceClient(nil, connection, nil)
+
+		properties, err := c.GetProperties(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.IsType(t, &ResourceError{}, err)
+		require.Contains(t, err.Error(), AWSResourceID)
+	})
+
+	t.Run("failure - not a UCP resource", func(t *testing.T) {
+		c := NewResourceClient(nil, nil, nil)
+
+		properties, err := c.GetProperties(t.Context(), "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/account")
+		require.Nil(t, properties)
+		require.EqualError(t, err, "resource \"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/account\" is not a UCP resource")
+	})
+
+	t.Run("failure - connection has no endpoint", func(t *testing.T) {
+		c := NewResourceClient(nil, noEndpointConnection{}, nil)
+
+		properties, err := c.GetProperties(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.ErrorContains(t, err, "missing Azure Resource Manager configuration")
+	})
+
+	t.Run("failure - invalid resource ID", func(t *testing.T) {
+		c := NewResourceClient(nil, nil, nil)
+
+		properties, err := c.GetProperties(t.Context(), "invalid")
+		require.Nil(t, properties)
+		require.Error(t, err)
+	})
+}
+
+func Test_GetAWSPropertiesByIdentifier(t *testing.T) {
+	collection := strings.TrimSuffix(AWSResourceID, "/"+path.Base(AWSResourceID))
+
+	serve := func(t *testing.T, status int, response string) sdk.Connection {
+		mux := http.NewServeMux()
+		mux.HandleFunc(collection+"/:get", func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodPost, r.Method)
+			require.NotEmpty(t, r.URL.Query().Get("api-version"))
+			body := map[string]any{}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			require.Equal(t, map[string]any{"name": path.Base(AWSResourceID), "properties": map[string]any{}}, body)
+			require.Equal(t, AWSResourceID, r.Header.Get(sdkclients.AWSResourceIDHeader))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(response))
+		})
+		server := httptest.NewServer(mux)
+		t.Cleanup(server.Close)
+		connection, err := sdk.NewDirectConnection(server.URL)
+		require.NoError(t, err)
+		return connection
+	}
+
+	t.Run("success", func(t *testing.T) {
+		c := NewResourceClient(nil, serve(t, http.StatusOK, `{"id": "x", "properties": {"Arn": "arn:aws:kinesis:us-east-1:0000:stream/test-stream"}}`), nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.NoError(t, err)
+		require.Equal(t, map[string]any{"Arn": "arn:aws:kinesis:us-east-1:0000:stream/test-stream"}, properties)
+	})
+
+	t.Run("failure - resource not found", func(t *testing.T) {
+		c := NewResourceClient(nil, serve(t, http.StatusNotFound, `{"error": {"code": "NotFound", "message": "not found"}}`), nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.IsType(t, &ResourceError{}, err)
+		require.True(t, clientv2.Is404Error(err))
+	})
+
+	t.Run("failure - response is not JSON", func(t *testing.T) {
+		c := NewResourceClient(nil, serve(t, http.StatusOK, `not json`), nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.IsType(t, &ResourceError{}, err)
+	})
+
+	t.Run("failure - UCP cannot be reached", func(t *testing.T) {
+		server := httptest.NewServer(http.NotFoundHandler())
+		server.Close()
+		connection, err := sdk.NewDirectConnection(server.URL)
+		require.NoError(t, err)
+		c := NewResourceClient(nil, connection, nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.IsType(t, &ResourceError{}, err)
+	})
+
+	t.Run("failure - not an AWS resource", func(t *testing.T) {
+		c := NewResourceClient(nil, nil, nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/c")
+		require.Nil(t, properties)
+		require.ErrorContains(t, err, "is not an AWS resource")
+	})
+
+	t.Run("failure - connection has no endpoint", func(t *testing.T) {
+		c := NewResourceClient(nil, noEndpointConnection{}, nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.ErrorContains(t, err, "missing Azure Resource Manager configuration")
+	})
+
+	t.Run("failure - endpoint is not a valid URL", func(t *testing.T) {
+		c := NewResourceClient(nil, invalidEndpointConnection{}, nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), AWSResourceID)
+		require.Nil(t, properties)
+		require.ErrorContains(t, err, "invalid control character")
+	})
+
+	t.Run("failure - invalid resource ID", func(t *testing.T) {
+		c := NewResourceClient(nil, nil, nil)
+		properties, err := c.GetAWSPropertiesByIdentifier(t.Context(), "invalid")
+		require.Nil(t, properties)
+		require.Error(t, err)
+	})
+}
+
+// invalidEndpointConnection has an endpoint that is not a valid URL.
+type invalidEndpointConnection struct{}
+
+func (invalidEndpointConnection) Client() *http.Client { return http.DefaultClient }
+func (invalidEndpointConnection) Endpoint() string     { return "http://bad\x7fhost" }
+
 func newArmOptions(url string) *armauth.ArmConfig {
 	return &armauth.ArmConfig{
 		ClientOptions: clientv2.Options{
@@ -629,3 +1035,10 @@ type wrapper struct {
 func (w *wrapper) Do(req *http.Request) (*http.Response, error) {
 	return w.Client.Do(req)
 }
+
+// noEndpointConnection is a UCP connection with no endpoint, which the generated UCP clients reject.
+type noEndpointConnection struct{}
+
+func (noEndpointConnection) Client() *http.Client { return http.DefaultClient }
+
+func (noEndpointConnection) Endpoint() string { return "" }

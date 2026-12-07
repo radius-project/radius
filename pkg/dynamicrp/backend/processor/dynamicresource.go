@@ -18,6 +18,7 @@ package processor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -56,7 +57,7 @@ func (d *DynamicProcessor) Delete(ctx context.Context, resource *datamodel.Dynam
 	if !hasManagedSecret(resource) {
 		return nil
 	}
-	return d.SecretMaterializer.Delete(ctx, resource.ID)
+	return d.SecretMaterializer.Delete(ctx, resource.ID, options.Force)
 }
 
 // Process validates resource properties, and applies output values from the recipe output.
@@ -79,10 +80,14 @@ func (d *DynamicProcessor) Process(ctx context.Context, resource *datamodel.Dyna
 			continue
 		}
 		// Secret values originating from a direct module's outputs may not be strings
-		// (e.g. numeric or boolean Terraform outputs). Stringify defensively to avoid a panic.
+		// (e.g. numeric, boolean, or object Terraform outputs). Preserve their structure as JSON.
 		strValue, ok := value.(string)
 		if !ok {
-			strValue = fmt.Sprintf("%v", value)
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return fmt.Errorf("failed to encode recipe secret %q: %w", key, err)
+			}
+			strValue = string(encoded)
 		}
 		validator.AddOptionalSecretField(key, &strValue)
 	}
@@ -222,7 +227,7 @@ func (d *DynamicProcessor) materializeRecipeSecrets(ctx context.Context, resourc
 // clears the public `secrets.name` reference.
 func (d *DynamicProcessor) clearStaleManagedSecret(ctx context.Context, resource *datamodel.DynamicResource) error {
 	if hasManagedSecret(resource) && d.SecretMaterializer != nil {
-		if err := d.SecretMaterializer.Delete(ctx, resource.ID); err != nil {
+		if err := d.SecretMaterializer.Delete(ctx, resource.ID, false); err != nil {
 			return err
 		}
 	}

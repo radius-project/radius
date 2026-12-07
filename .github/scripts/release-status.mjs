@@ -29,7 +29,9 @@ export function releaseStatus({
     ),
     ...downstream.map(
       (entry) =>
-        `${entry.name}: ${entry.state} ${entry.url ?? entry.recovery ?? ""}`
+        `${entry.name}: ${entry.state} ${entry.url ?? entry.recovery ?? ""}` +
+        (entry.docsCommit ? ` (docs commit ${entry.docsCommit})` : "") +
+        (entry.samplesCommit ? ` (samples commit ${entry.samplesCommit})` : "")
     )
   ];
   const markdown = [

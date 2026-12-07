@@ -85,6 +85,7 @@ ContainerService
 ContainerVolumes
 Contoso
 ControlPlaneHealthCheck
+Copa
 CoreRP
 CreateOrUpdate
 createorupdateazurecredential
@@ -137,7 +138,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -154,6 +154,7 @@ ExecHealthProbeProperties
 ExtenderListSecretResponse
 ExtenderProperties
 ExtenderResource
+FIPS
 Fairfax
 Fargate
 FindSecretIDs
@@ -164,6 +165,7 @@ GCP
 GH
 GOARCH
 GODEBUG
+GOPATH
 GPG
 GPUs
 GVK
@@ -275,6 +277,7 @@ NodeJS
 Nowak
 OAuth
 OCC
+OSPS
 OSS
 ObserverFunc
 ObserverResult
@@ -374,9 +377,11 @@ SARIF
 SBOMs
 SDKs
 SKUs
+SLSA
 SMIL
 SNI
 SNS
+SPDY
 SQLServer
 SQS
 SRE
@@ -401,6 +406,7 @@ Sidekiq
 SignalR
 Snyk
 SPIFFE
+SPIFFEID
 SplitNamespace
 SqlDatabase
 SqlDatabaseListSecretsResult
@@ -559,6 +565,7 @@ buildctl
 buildkitd
 buildx
 caBundle
+cainjector
 camelCased
 cancelled
 carte
@@ -593,6 +600,7 @@ codespace
 compilable
 componentName
 computeRecipePack
+copa
 confi
 config
 configmap
@@ -617,6 +625,8 @@ crd
 createdAt
 createdBy
 createdByType
+crradfunctest
+crradfunctestl
 crypto
 cryptographic
 cryptographically
@@ -820,6 +830,7 @@ jsonResponse
 jsondiff
 judgement
 jwt
+keyid
 keyspace
 keyvault
 kube
@@ -982,8 +993,10 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
+pg_trgm
 pkgs
 plaidResource
 plainHTTP
@@ -1119,6 +1132,7 @@ roleARN
 rollout
 rollouts
 rootca
+rootfs
 roundtrips
 rp
 rpc
@@ -1153,6 +1167,7 @@ serviceaccount
 servicebus
 servicecontext
 setenv
+sethvargo
 severities
 sha
 shellcheck
@@ -1168,6 +1183,7 @@ sql
 sqlDatabases
 sqldatabases
 sqlite
+squote
 src
 sslPassthrough
 stateStores
@@ -1263,6 +1279,7 @@ untagged
 untrusted
 untyped
 unvalidated
+unwired
 upc
 upgradeable
 upmerge
@@ -1340,6 +1357,7 @@ rolname
 dbregistrykey
 sumdb
 jqlang
+ltrimstr
 tfrg
 dessant
 dkdkkdkfkkd

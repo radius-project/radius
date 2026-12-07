@@ -17,8 +17,14 @@ limitations under the License.
 package kubernetes
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/radius-project/radius/test/k8sutil"
@@ -27,8 +33,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestEnsureNamespace(t *testing.T) {
@@ -47,6 +55,54 @@ func TestEnsureNamespace(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// PerformRadiusCleanup runs after Helm removed Radius, so a canceled caller must stop it from deleting more data and
+// must not see success.
+func TestPerformRadiusCleanup_StopsWhenCanceled(t *testing.T) {
+	plan := CleanupPlan{
+		APIServices: []string{"v1alpha3.api.ucp.dev"},
+		CRDs:        []string{"recipes.radapp.io"},
+		Namespaces:  []string{"radius-system"},
+	}
+	for _, tt := range []struct {
+		name          string
+		cancelFirst   bool
+		wantDeletions int
+	}{
+		{name: "canceled before the cleanup", cancelFirst: true, wantDeletions: 0},
+		{name: "canceled during the first deletion", wantDeletions: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var mu sync.Mutex
+			var deletions []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					mu.Lock()
+					deletions = append(deletions, r.URL.Path)
+					mu.Unlock()
+					cancel()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+			}))
+			defer server.Close()
+			k8sutil.WriteKubeconfig(t, k8sutil.IsolateKubeconfig(t), "test-context", map[string]string{"test-context": server.URL})
+			if tt.cancelFirst {
+				cancel()
+			}
+
+			err := (&Impl{}).PerformRadiusCleanup(ctx, "test-context", plan)
+
+			require.ErrorIs(t, err, context.Canceled)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, deletions, tt.wantDeletions)
+		})
+	}
+}
+
 func TestDeleteNamespace(t *testing.T) {
 	namespace := "radius-test"
 	f := k8sfake.NewClientset(&v1.Namespace{Name: namespace})
@@ -57,6 +113,36 @@ func TestDeleteNamespace(t *testing.T) {
 	err = deleteNamespace(ctx, f, namespace)
 	require.NoError(t, err)
 	_, err = f.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
+	require.True(t, apierrors.IsNotFound(err), "expected not found error but got %v", err)
+}
+
+// A namespace that replaced the one the user confirmed for purge must survive the purge.
+func TestDeleteNamespaceUID(t *testing.T) {
+	namespace := "radius-test"
+	ctx := t.Context()
+
+	replaced := k8sfake.NewClientset(&v1.Namespace{Name: namespace, UID: "replacement"})
+	// The fake tracker ignores delete preconditions, so enforce the UID precondition as the API server does.
+	replaced.PrependReactor("delete", "namespaces", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		preconditions := action.(clienttesting.DeleteAction).GetDeleteOptions().Preconditions
+		if preconditions == nil || preconditions.UID == nil || *preconditions.UID == "replacement" {
+			return false, nil, nil
+		}
+		return true, nil, apierrors.NewConflict(v1.Resource("namespaces"), namespace, errors.New("UID precondition failed"))
+	})
+	uids, err := namespaceUIDs(ctx, replaced, []string{namespace, "missing"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]types.UID{namespace: "replacement"}, uids)
+	err = deleteNamespaceUID(ctx, replaced, namespace, "confirmed")
+	require.ErrorContains(t, err, "was replaced after it was confirmed")
+	// PerformRadiusCleanup joins the refusal with other cleanup errors; the command must still find it.
+	require.Equal(t, []string{namespace}, ReplacedNamespaces(fmt.Errorf("purge: %w", errors.Join(errors.New("other"), err))))
+	_, err = replaced.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
+	require.NoError(t, err, "rad must keep the replacement namespace")
+
+	confirmed := k8sfake.NewClientset(&v1.Namespace{Name: namespace, UID: "confirmed"})
+	require.NoError(t, deleteNamespaceUID(ctx, confirmed, namespace, "confirmed"))
+	_, err = confirmed.CoreV1().Namespaces().Get(ctx, namespace, meta_v1.GetOptions{})
 	require.True(t, apierrors.IsNotFound(err), "expected not found error but got %v", err)
 }
 
@@ -167,4 +253,54 @@ users:
 			}
 		})
 	}
+}
+
+// Test_GetKubeContext_UsesKUBECONFIG verifies that GetKubeContext reads the kubeconfig that KUBECONFIG selects
+// instead of ~/.kube/config, as Helm does.
+func Test_GetKubeContext_UsesKUBECONFIG(t *testing.T) {
+	useEnvKubeconfig(t)
+
+	config, err := (&Impl{}).GetKubeContext()
+	require.NoError(t, err)
+	require.Equal(t, "env-context", config.CurrentContext)
+	require.NotContains(t, config.Contexts, "home-context")
+}
+
+// Test_GetContextFromConfigFileIfExists_UsesKUBECONFIG verifies that GetContextFromConfigFileIfExists reads the
+// kubeconfig that KUBECONFIG selects when no path is given.
+func Test_GetContextFromConfigFileIfExists_UsesKUBECONFIG(t *testing.T) {
+	explicitPath := useEnvKubeconfig(t)
+
+	t.Run("default kubeconfig", func(t *testing.T) {
+		contextName, err := GetContextFromConfigFileIfExists("", "")
+		require.NoError(t, err)
+		require.Equal(t, "env-context", contextName)
+
+		_, err = GetContextFromConfigFileIfExists("", "home-context")
+		require.ErrorContains(t, err, "kubernetes context 'home-context' could not be found")
+	})
+
+	t.Run("explicit path ignores KUBECONFIG", func(t *testing.T) {
+		contextName, err := GetContextFromConfigFileIfExists(explicitPath, "")
+		require.NoError(t, err)
+		require.Equal(t, "explicit-context", contextName)
+	})
+}
+
+// useEnvKubeconfig writes a home kubeconfig with home-context and points KUBECONFIG at a file with env-context. It
+// returns the path of a third kubeconfig, with explicit-context, that KUBECONFIG does not list.
+func useEnvKubeconfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	k8sutil.WriteKubeconfig(t, k8sutil.IsolateKubeconfig(t), "home-context", map[string]string{
+		"home-context": "https://home.example.com",
+	})
+	envPath := filepath.Join(dir, "env.yaml")
+	k8sutil.WriteKubeconfig(t, envPath, "env-context", map[string]string{"env-context": "https://env.example.com"})
+	explicitPath := filepath.Join(dir, "explicit.yaml")
+	k8sutil.WriteKubeconfig(t, explicitPath, "explicit-context", map[string]string{
+		"explicit-context": "https://explicit.example.com",
+	})
+	t.Setenv(clientcmd.RecommendedConfigPathEnvVar, envPath)
+	return explicitPath
 }

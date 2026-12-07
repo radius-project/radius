@@ -17,14 +17,19 @@ limitations under the License.
 package delete
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/radius-project/radius/pkg/cli/clients"
 	"github.com/radius-project/radius/pkg/cli/clients_new/generated"
+	"github.com/radius-project/radius/pkg/cli/cmd"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/output"
@@ -152,7 +157,7 @@ func Test_Run(t *testing.T) {
 
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(false, nil).
+				Return(clients.DeleteResourceResult{}, nil).
 				Times(1)
 
 			outputSink := &output.MockOutput{}
@@ -194,7 +199,7 @@ func Test_Run(t *testing.T) {
 				Times(1)
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			outputSink := &output.MockOutput{}
@@ -221,6 +226,37 @@ func Test_Run(t *testing.T) {
 			require.Equal(t, expected, outputSink.Writes)
 		})
 
+		t.Run("Success (forced delete skipped recipe deployments)", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			appManagementClient.EXPECT().
+				GetResource(gomock.Any(), "Applications.Core/containers", "test-container").
+				Return(generated.GenericResource{}, nil)
+			appManagementClient.EXPECT().
+				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", true).
+				Return(clients.DeleteResourceResult{Deleted: true, SkippedRecipeDeployments: []string{"deployment-1"}}, nil).
+				Times(1)
+
+			outputSink := &output.MockOutput{}
+			runner := &Runner{
+				ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Output:                         outputSink,
+				Workspace:                      &workspaces.Workspace{},
+				FullyQualifiedResourceTypeName: "Applications.Core/containers",
+				ResourceName:                   "test-container",
+				Format:                         "table",
+				Confirm:                        true,
+				Force:                          true,
+			}
+
+			require.NoError(t, runner.Run(t.Context()))
+			require.Equal(t, output.LogOutput{
+				Format: cmd.MsgSkippedRecipeDeployments,
+				Params: []any{"Applications.Core/containers/test-container", "deployment-1"},
+			}, outputSink.Writes[len(outputSink.Writes)-1])
+		})
+
 		t.Run("Success: Prompt Confirmed (case 1: application-scoped standard resource)", func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			defer ctrl.Finish()
@@ -243,7 +279,7 @@ func Test_Run(t *testing.T) {
 				Times(1)
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			workspace := &workspaces.Workspace{
@@ -299,7 +335,7 @@ func Test_Run(t *testing.T) {
 				Times(1)
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			workspace := &workspaces.Workspace{
@@ -366,7 +402,7 @@ func Test_Run(t *testing.T) {
 				Times(1)
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			workspace := &workspaces.Workspace{
@@ -422,7 +458,7 @@ func Test_Run(t *testing.T) {
 
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", false).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			workspace := &workspaces.Workspace{
@@ -519,7 +555,7 @@ func Test_Run(t *testing.T) {
 				Times(1)
 			appManagementClient.EXPECT().
 				DeleteResource(gomock.Any(), "Applications.Core/containers", "test-container", true).
-				Return(true, nil).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
 				Times(1)
 
 			outputSink := &output.MockOutput{}
@@ -549,6 +585,343 @@ func Test_Run(t *testing.T) {
 			}
 			require.Equal(t, expected, outputSink.Writes)
 		})
+
+		// The resource's Terraform recipe output and another resource's Bicep recipe output refer to
+		// the same S3 bucket under different output resource IDs. The warning names the other
+		// resource, is shown before the prompt, and does not stop the delete.
+		for _, confirm := range []bool{false, true} {
+			t.Run(fmt.Sprintf("Success: warns about shared output resources and still deletes (yes=%v)", confirm), func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+
+				const bucketARN = "arn:aws:s3:::shared-bucket"
+				resourceID := "/planes/radius/local/resourceGroups/test-group/providers/Radius.Storage/buckets/data"
+				otherResourceID := "/planes/radius/local/resourceGroups/other-group/providers/Radius.Storage/buckets/data"
+				resource := generated.GenericResource{
+					ID: &resourceID,
+					Properties: map[string]any{
+						"environment": "/planes/radius/local/resourceGroups/test-group/providers/Radius.Core/environments/my-test-env",
+						"application": "/planes/radius/local/resourceGroups/test-group/providers/Radius.Core/applications/my-test-app",
+						"status": map[string]any{"outputResources": []any{
+							map[string]any{"id": "/planes/aws/aws/accounts/123456789012/regions/global/providers/Terraform.AWS/aws_s3_bucket/shared-bucket", "providerResourceId": bucketARN, "radiusManaged": true},
+						}},
+					},
+				}
+				otherResource := generated.GenericResource{
+					ID: &otherResourceID,
+					Properties: map[string]any{"status": map[string]any{"outputResources": []any{
+						map[string]any{"id": "/planes/aws/aws/accounts/123456789012/regions/global/providers/AWS.S3/Bucket/shared-bucket", "providerResourceId": bucketARN, "radiusManaged": true},
+					}}},
+				}
+
+				appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+				appManagementClient.EXPECT().
+					GetResource(gomock.Any(), "Radius.Storage/buckets", "data").
+					Return(resource, nil).
+					Times(1)
+				appManagementClient.EXPECT().
+					ListResourcesInPlane(gomock.Any()).
+					Return([]generated.GenericResource{resource, otherResource}, nil).
+					Times(1)
+				appManagementClient.EXPECT().
+					DeleteResource(gomock.Any(), "Radius.Storage/buckets", "data", false).
+					Return(clients.DeleteResourceResult{Deleted: true}, nil).
+					Times(1)
+
+				outputSink := &output.MockOutput{}
+				var logsAtPromptTime []any
+				promptMock := prompt.NewMockInterface(ctrl)
+				if !confirm {
+					promptMock.EXPECT().
+						GetListInput(gomock.Any(), gomock.Any()).
+						DoAndReturn(func(choices []string, promptMsg string) (string, error) {
+							logsAtPromptTime = append([]any{}, outputSink.Writes...)
+							return prompt.ConfirmYes, nil
+						}).
+						Times(1)
+				}
+
+				runner := &Runner{
+					ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+					Output:                         outputSink,
+					InputPrompter:                  promptMock,
+					Workspace:                      &workspaces.Workspace{},
+					FullyQualifiedResourceTypeName: "Radius.Storage/buckets",
+					ResourceName:                   "data",
+					Format:                         "table",
+					Confirm:                        confirm,
+				}
+
+				err := runner.Run(t.Context())
+				require.NoError(t, err)
+
+				warning := []any{
+					output.LogOutput{Format: "WARNING: Deleting %s also deletes output resources that other Radius resources use:", Params: []any{"Radius.Storage/buckets/data"}},
+					output.LogOutput{Format: "  - %s, also used by %s", Params: []any{bucketARN, otherResourceID}},
+				}
+				expected := append(append([]any{}, warning...), output.LogOutput{
+					Format: "%s/%s deleted",
+					Params: []any{"Radius.Storage/buckets", "data"},
+				})
+				require.Equal(t, expected, outputSink.Writes)
+				if !confirm {
+					require.Equal(t, warning, logsAtPromptTime)
+				}
+			})
+		}
+
+		// A different bucket elsewhere gives no warning, and a failed check logs a warning. Both
+		// still delete the resource.
+		for _, tc := range []struct {
+			name           string
+			otherARN       string
+			listErr        error
+			expectedWrites []any
+		}{
+			{name: "no match", otherARN: "arn:aws:s3:::other-bucket"},
+			{
+				name:    "listing fails",
+				listErr: fmt.Errorf("list failed"),
+				expectedWrites: []any{
+					output.LogOutput{Format: "WARNING: Could not check whether other Radius resources use the output resources of %s: %v", Params: []any{"Radius.Storage/buckets/data", fmt.Errorf("list failed")}},
+				},
+			},
+		} {
+			t.Run("Success: deletes when "+tc.name, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+
+				resourceID := "/planes/radius/local/resourceGroups/test-group/providers/Radius.Storage/buckets/data"
+				otherResourceID := "/planes/radius/local/resourceGroups/other-group/providers/Radius.Storage/buckets/data"
+				resource := generated.GenericResource{
+					ID: &resourceID,
+					Properties: map[string]any{"status": map[string]any{"outputResources": []any{
+						map[string]any{"id": "/planes/aws/aws/accounts/123456789012/regions/global/providers/Terraform.AWS/aws_s3_bucket/shared-bucket", "providerResourceId": "arn:aws:s3:::shared-bucket", "radiusManaged": true},
+					}}},
+				}
+				otherResource := generated.GenericResource{
+					ID: &otherResourceID,
+					Properties: map[string]any{"status": map[string]any{"outputResources": []any{
+						map[string]any{"id": "/planes/aws/aws/accounts/123456789012/regions/global/providers/AWS.S3/Bucket/other-bucket", "providerResourceId": tc.otherARN, "radiusManaged": true},
+					}}},
+				}
+
+				appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+				appManagementClient.EXPECT().
+					GetResource(gomock.Any(), "Radius.Storage/buckets", "data").
+					Return(resource, nil).
+					Times(1)
+				if tc.listErr != nil {
+					appManagementClient.EXPECT().ListResourcesInPlane(gomock.Any()).Return(nil, tc.listErr).Times(1)
+				} else {
+					appManagementClient.EXPECT().ListResourcesInPlane(gomock.Any()).Return([]generated.GenericResource{resource, otherResource}, nil).Times(1)
+				}
+				appManagementClient.EXPECT().
+					DeleteResource(gomock.Any(), "Radius.Storage/buckets", "data", false).
+					Return(clients.DeleteResourceResult{Deleted: true}, nil).
+					Times(1)
+
+				outputSink := &output.MockOutput{}
+				runner := &Runner{
+					ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+					Output:                         outputSink,
+					Workspace:                      &workspaces.Workspace{},
+					FullyQualifiedResourceTypeName: "Radius.Storage/buckets",
+					ResourceName:                   "data",
+					Format:                         "table",
+					Confirm:                        true,
+				}
+
+				err := runner.Run(t.Context())
+				require.NoError(t, err)
+
+				expected := append(append([]any{}, tc.expectedWrites...), output.LogOutput{
+					Format: "%s/%s deleted",
+					Params: []any{"Radius.Storage/buckets", "data"},
+				})
+				require.Equal(t, expected, outputSink.Writes)
+			})
+		}
+
+		t.Run("Success: names every owner of a provider resource listed under two output resource IDs", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			const bucketARN = "arn:aws:s3:::shared-bucket"
+			bicepID := "/planes/aws/aws/accounts/123456789012/regions/global/providers/AWS.S3/Bucket/shared-bucket"
+			terraformID := "/planes/aws/aws/accounts/123456789012/regions/global/providers/Terraform.AWS/aws_s3_bucket/shared-bucket"
+			resourceID := "/planes/radius/local/resourceGroups/team-a/providers/Radius.Storage/buckets/data"
+			teamB := "/planes/radius/local/resourceGroups/team-b/providers/Radius.Storage/buckets/data"
+			teamC := "/planes/radius/local/resourceGroups/team-c/providers/Radius.Storage/buckets/data"
+			resource := generated.GenericResource{
+				ID: &resourceID,
+				Properties: map[string]any{"status": map[string]any{"outputResources": []any{
+					map[string]any{"id": bicepID, "providerResourceId": bucketARN, "radiusManaged": true},
+					map[string]any{"id": terraformID, "providerResourceId": bucketARN, "radiusManaged": true},
+				}}},
+			}
+			// Older references without provider resource IDs, one for each output resource ID.
+			reference := func(id string, outputResourceID string) generated.GenericResource {
+				return generated.GenericResource{
+					ID: new(id),
+					Properties: map[string]any{"status": map[string]any{"outputResources": []any{
+						map[string]any{"id": outputResourceID, "radiusManaged": false},
+					}}},
+				}
+			}
+
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			appManagementClient.EXPECT().
+				GetResource(gomock.Any(), "Radius.Storage/buckets", "data").
+				Return(resource, nil).
+				Times(1)
+			appManagementClient.EXPECT().
+				ListResourcesInPlane(gomock.Any()).
+				Return([]generated.GenericResource{resource, reference(teamB, bicepID), reference(teamC, terraformID)}, nil).
+				Times(1)
+			appManagementClient.EXPECT().
+				DeleteResource(gomock.Any(), "Radius.Storage/buckets", "data", false).
+				Return(clients.DeleteResourceResult{Deleted: true}, nil).
+				Times(1)
+
+			outputSink := &output.MockOutput{}
+			runner := &Runner{
+				ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Output:                         outputSink,
+				Workspace:                      &workspaces.Workspace{},
+				FullyQualifiedResourceTypeName: "Radius.Storage/buckets",
+				ResourceName:                   "data",
+				Format:                         "table",
+				Confirm:                        true,
+			}
+
+			err := runner.Run(t.Context())
+			require.NoError(t, err)
+
+			require.Equal(t, []any{
+				output.LogOutput{Format: "WARNING: Deleting %s also deletes output resources that other Radius resources use:", Params: []any{"Radius.Storage/buckets/data"}},
+				output.LogOutput{Format: "  - %s, also used by %s", Params: []any{bucketARN, teamB + ", " + teamC}},
+				output.LogOutput{Format: "%s/%s deleted", Params: []any{"Radius.Storage/buckets", "data"}},
+			}, outputSink.Writes)
+		})
+
+		t.Run("Failure: an environment that is not a resource ID stops the delete", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			// No DeleteResource or ListResourcesInPlane expectation: the mock fails the test if either is called.
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			appManagementClient.EXPECT().
+				GetResource(gomock.Any(), "Radius.Storage/buckets", "data").
+				Return(generated.GenericResource{Properties: map[string]any{"environment": 42}}, nil).
+				Times(1)
+
+			runner := &Runner{
+				ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Output:                         &output.MockOutput{},
+				Workspace:                      &workspaces.Workspace{},
+				FullyQualifiedResourceTypeName: "Radius.Storage/buckets",
+				ResourceName:                   "data",
+				Format:                         "table",
+				Confirm:                        true,
+			}
+
+			err := runner.Run(t.Context())
+			require.EqualError(t, err, "resource ID is not a string")
+		})
 	})
 
+}
+
+func Test_Run_ForcedDeleteReportsManagedSecretPendingDeployments(t *testing.T) {
+	const (
+		resourceType = "Applications.Datastores/redisCaches"
+		scope        = "/planes/radius/local/resourceGroups/test-group"
+		ownerID      = scope + "/providers/" + resourceType + "/cache"
+		secretID     = scope + "/providers/Radius.Security/secrets/cache-secret"
+	)
+	secretWithPending := generated.GenericResource{ID: to.Ptr(secretID), Properties: map[string]any{
+		"status": map[string]any{"pendingRecipeDeployments": []any{"p1", "p2"}},
+	}}
+	readErr := &azcore.ResponseError{StatusCode: http.StatusInternalServerError}
+	for _, tt := range []struct {
+		name           string
+		force          bool
+		ownerPending   bool
+		secrets        map[string]any
+		wantUnreadable bool
+		secret         generated.GenericResource
+		secretErr      error
+		deleteErr      error
+		deleted        bool
+		want           *output.LogOutput
+		wantErr        bool
+	}{
+		{name: "warns about the secret's pending deployments", force: true, secret: secretWithPending, deleted: true,
+			want: &output.LogOutput{Format: cmd.MsgMaySkipRecipeDeployments, Params: []any{secretID, "p1, p2"}}},
+		{name: "warns when the owner delete fails after it may have deleted the secret", force: true, secret: secretWithPending,
+			deleteErr: errors.New("delete failed"), wantErr: true,
+			want: &output.LogOutput{Format: cmd.MsgMaySkipRecipeDeployments, Params: []any{secretID, "p1, p2"}}},
+		{name: "warns about the owner's own pending deployments when its delete fails", force: true, ownerPending: true,
+			secretErr: &azcore.ResponseError{StatusCode: http.StatusNotFound}, deleteErr: context.Canceled, wantErr: true,
+			want: &output.LogOutput{Format: cmd.MsgMaySkipRecipeDeployments, Params: []any{ownerID, "own"}}},
+		{name: "a completed delete doesn't guess the owner's own pending deployments", force: true, ownerPending: true,
+			secretErr: &azcore.ResponseError{StatusCode: http.StatusNotFound}, deleted: true},
+		{name: "no warning when the owner is already gone", force: true, secret: secretWithPending, deleted: false},
+		{name: "no warning when the secret has no pending deployments", force: true, deleted: true},
+		{name: "no warning when the secret is gone", force: true, secretErr: &azcore.ResponseError{StatusCode: http.StatusNotFound}, deleted: true},
+		{name: "warns when the secret can't be read", force: true, secretErr: readErr, deleted: true,
+			want: &output.LogOutput{Format: cmd.MsgManagedSecretPendingUnreadable, Params: []any{ownerID, readErr}}},
+		{name: "warns when the secret reference is invalid", force: true, secrets: map[string]any{"name": "Not A Name"}, deleted: true,
+			wantUnreadable: true},
+		{name: "doesn't read a secret the resource doesn't have", force: true, secrets: map[string]any{}, deleted: true},
+		{name: "doesn't read the secret without force", deleted: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			client := clients.NewMockApplicationsManagementClient(ctrl)
+			secrets := map[string]any{"name": "cache-secret"}
+			if tt.secrets != nil {
+				secrets = tt.secrets
+			}
+			owner := generated.GenericResource{ID: to.Ptr(ownerID), Properties: map[string]any{"secrets": secrets}}
+			if tt.ownerPending {
+				owner.Properties["status"] = map[string]any{"pendingRecipeDeployments": []any{"own"}}
+			}
+			client.EXPECT().GetResource(gomock.Any(), resourceType, "cache").Return(owner, nil)
+			if tt.force && tt.secrets == nil {
+				client.EXPECT().GetResource(gomock.Any(), "Radius.Security/secrets", strings.ToLower(secretID)).Return(tt.secret, tt.secretErr)
+			}
+			client.EXPECT().DeleteResource(gomock.Any(), resourceType, "cache", tt.force).Return(clients.DeleteResourceResult{Deleted: tt.deleted}, tt.deleteErr)
+
+			sink := &output.MockOutput{}
+			runner := &Runner{
+				ConnectionFactory:              &connections.MockFactory{ApplicationsManagementClient: client},
+				Output:                         sink,
+				Workspace:                      &workspaces.Workspace{},
+				FullyQualifiedResourceTypeName: resourceType,
+				ResourceName:                   "cache",
+				Confirm:                        true,
+				Force:                          tt.force,
+			}
+			err := runner.Run(t.Context())
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			var warnings []output.LogOutput
+			for _, write := range sink.Writes {
+				if log, ok := write.(output.LogOutput); ok && (log.Format == cmd.MsgMaySkipRecipeDeployments || log.Format == cmd.MsgManagedSecretPendingUnreadable) {
+					warnings = append(warnings, log)
+				}
+			}
+			if tt.wantUnreadable {
+				require.Len(t, warnings, 1)
+				require.Equal(t, cmd.MsgManagedSecretPendingUnreadable, warnings[0].Format)
+				require.Equal(t, ownerID, warnings[0].Params[0])
+				require.ErrorContains(t, warnings[0].Params[1].(error), "invalid properties.secrets.name")
+			} else if tt.want == nil {
+				require.Empty(t, warnings)
+			} else {
+				require.Equal(t, []output.LogOutput{*tt.want}, warnings)
+			}
+		})
+	}
 }

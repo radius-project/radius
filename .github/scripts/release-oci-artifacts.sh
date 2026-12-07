@@ -620,23 +620,35 @@ image_reference_state() {
     done
 }
 
-external_image_matches() {
-    local raw="$1"
-    local expected_platforms="$2"
-
-    jq -e --arg source "${SOURCE_SHA}" \
-        --argjson platforms "${expected_platforms}" '
+# Prints the sorted platform set and source revisions of an inspected external
+# image, ignoring attestation manifests.
+external_image_observation() {
+    jq -c '
         def platform_name:
             .os + "/" + .architecture +
             (if (.variant // "") == "" then "" else "/" + .variant end);
-        ([if .manifest.manifests then
-            .manifest.manifests[] | select(.platform.os != "unknown") | .platform
-          else .image end | platform_name] | sort) == $platforms and
-        ([if .manifest.manifests then
-            .image | to_entries[] | select(.key != "unknown/unknown") | .value
-          else .image end | .config.Labels."org.opencontainers.image.revision"] |
-         unique) == [$source]
-    ' <<< "${raw}" > /dev/null
+        {
+            platforms: ([if .manifest.manifests then
+                .manifest.manifests[] | select(.platform.os != "unknown") | .platform
+              else .image end | platform_name] | sort),
+            revisions: ([if .manifest.manifests then
+                .image | to_entries[] | select(.key != "unknown/unknown") | .value
+              else .image end | .config.Labels."org.opencontainers.image.revision"] |
+             unique)
+        }
+    ' <<< "$1"
+}
+
+# Prints the observation an external image must have for the planned platform
+# set and source.
+external_image_plan() {
+    jq -cn --argjson platforms "$1" --arg source "${SOURCE_SHA}" \
+        '{platforms: $platforms, revisions: [$source]}'
+}
+
+external_image_matches() {
+    [[ "$(external_image_observation "$1" || true)" == \
+        "$(external_image_plan "$2")" ]]
 }
 
 # Prints the inspection of an external image reference once it exists and
@@ -649,8 +661,9 @@ await_external_image() {
     local expected_platforms="$2"
     local immutable="$3"
     local deadline=$((SECONDS + EXTERNAL_IMAGE_WAIT_SECONDS))
-    local raw problem
+    local raw problem expected observed
 
+    expected="$(external_image_plan "${expected_platforms}")"
     while true; do
         if [[ "$(image_reference_state "${reference}")" == "absent" ]]; then
             problem="external image is not published: ${reference}"
@@ -658,11 +671,12 @@ await_external_image() {
             raw="$(retry_read "external image inspection" \
                 docker buildx imagetools inspect --format '{{json .}}' \
                 "${reference}")"
-            if external_image_matches "${raw}" "${expected_platforms}"; then
+            observed="$(external_image_observation "${raw}" || true)"
+            if [[ "${observed}" == "${expected}" ]]; then
                 printf '%s\n' "${raw}"
                 return
             fi
-            problem="external image source or platforms differ from the plan: ${reference}"
+            problem="external image differs from the plan: ${reference} has ${observed:-an unreadable inspection}, the plan expects ${expected}"
         fi
         if [[ "${immutable}" == "true" ]] || ((SECONDS >= deadline)); then
             fail "${problem}"
@@ -1088,8 +1102,7 @@ verify_locks() {
             if [[ "${VERIFY_ALIASES}" == "true" ]]; then
                 repository="${immutable_reference%@*}"
                 verify_image_alias "${repository}:${CHANNEL}" "${digest}"
-                if [[ "${PROMOTE_LATEST}" == "true" &&
-                    "${radius_build}" == "true" ]]; then
+                if [[ "${PROMOTE_LATEST}" == "true" ]]; then
                     verify_image_alias "${repository}:latest" "${digest}"
                 fi
             fi
@@ -1181,9 +1194,10 @@ promote_aliases() {
             promote_image_aliases "${repository}" "${CHANNEL}" "${digest}" \
                 "${immutable_reference}"
         else
-            # ORAS preserves a single-manifest dashboard digest. External
-            # latest tags remain owned by those repositories' edge builds.
-            PROMOTE_LATEST=false promote_cli_aliases \
+            # ORAS preserves a single-manifest dashboard digest. Like Radius
+            # images, external latest names the newest stable release; their
+            # main builds publish only edge.
+            promote_cli_aliases \
                 "${repository}" "${CHANNEL}" "${digest}" \
                 "${immutable_reference}"
         fi

@@ -78,23 +78,20 @@ is responsible for:
 
 The deployment engine is configured via environment variables:
 
-| Variable | Purpose | Example |
-| --- | --- | --- |
-| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3` |
-| `ASPNETCORE_URLS` | Listening URL | `http://+:6443` |
-| `ARM_AUTH_METHOD` | Authentication method | `UCPCredential` |
-| `SKIP_ARM` | Skip Azure ARM integration | `true` / `false` |
-| `kubernetes` | Enable Kubernetes mode | `true` |
+| Variable           | Purpose                    | Example                                                       |
+|--------------------|----------------------------|---------------------------------------------------------------|
+| `RADIUSBACKENDURL` | UCP endpoint for callbacks | `https://ucp.radius-system.svc:443/apis/api.ucp.dev/v1alpha3` |
+| `ASPNETCORE_URLS`  | Listening URL              | `http://+:6443`                                               |
+| `ARM_AUTH_METHOD`  | Authentication method      | `UCPCredential`                                               |
+| `SKIP_ARM`         | Skip Azure ARM integration | `true` / `false`                                              |
+| `kubernetes`       | Enable Kubernetes mode     | `true`                                                        |
 
-In production the `RADIUSBACKENDURL` points to the UCP service inside the
-cluster (`https://ucp.radius-system:443/apis/api.ucp.dev/v1alpha3`). In
-development, debug scripts/manifests set it to host-reachable UCP endpoints
-such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker
-debug) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3`
-(Kubernetes debug manifest).
+With the engine gate off, `RADIUSBACKENDURL` uses a name in UCP's serving certificate: `https://ucp.<namespace>:443/apis/api.ucp.dev/v1alpha3` with authorization off and `https://ucp.<namespace>.svc:443/apis/api.ucp.dev/v1alpha3` in DryRun or Enforce. In development, debug manifests use host-reachable endpoints such as `http://host.docker.internal:9000/apis/api.ucp.dev/v1alpha3` (Docker) or `http://host.k3d.internal:9000/apis/api.ucp.dev/v1alpha3` (Kubernetes).
 
 Debug manifests may also include provider toggles such as `AZURE_ENABLED`,
 `AWS_ENABLED`, and `KUBERNETES_ENABLED`.
+
+The Helm chart gates token-capable engine integration with `de.internalAuth.enabled=true` and a non-off global authorization mode. Both `global.rbac.tls.provider=radius` (default) and `external` project separate receiver tokens with bare audiences `ucp` and `bicep-de`; Kubernetes API credentials remain separate. Radius TLS uses the engine's own server-only certificate Secret at `/var/run/radius/spiffe` and public CA at `/var/run/radius/ca`, with exact URI-only SPIFFE verification and no client certificate. External uses HTTP without internal TLS mounts; operators must provide authenticated encryption before enabling it. Callbacks target `ucp.<namespace>.svc:9444/apis/api.ucp.dev/v1alpha3`, and UCP targets the sole engine listener at `bicep-de.<namespace>.svc:6443`, using HTTPS for Radius or HTTP for external. The UCP initializer registers that endpoint for `Microsoft.Resources` only when the gate is on; gate-off installs keep `http://bicep-de.radius-system:6443`. The active gate removes anonymous metrics annotations. In Enforce mode, only the UCP ServiceAccount can access `/metrics`; there is no supported Prometheus scraper identity. A compatible engine image must be selected explicitly; the default image, gate-off callback endpoint, and aggregation compatibility path remain unchanged. The obsolete enabled `de.ucpMTLS` contract is rejected. See the [chart integration prerequisite](../../deploy/Chart/README.md#deployment-engine-token-authentication-integration-prerequisite) for exact environment variables, migration, and pending image/live and observer integration.
 
 ## How Deployments Work
 
@@ -281,6 +278,21 @@ executes the recipe by:
 5. Polling until the deployment completes
 6. Garbage-collecting output resources that are no longer needed from previous deployments
 
+If recipe execution fails after submission, the Bicep driver uses a final, explicit owned-resource inventory from polling when available. Otherwise, including an unknown submission outcome, it reads the deployment's inventory with `ResourceDeploymentsClient.Get`. The recipe engine and resource controller retain these resource IDs alongside any previous output resources, while reporting the original deployment error. If a later image-build hook or garbage collection fails, known resource IDs from the successful deployment are also retained. Failed template outputs are not used as connection values or secrets.
+
+If that inventory is missing, invalid, or not yet final, Radius saves the deployment ID in `status.pendingRecipeDeployments`. Deletion must recover a final, explicit `outputResources` list for each pending deployment before it deletes output resources or removes the Radius resource. A missing or null list is not an empty inventory. This requires a deployment engine that reports partial owned-resource inventory for failed and canceled deployments; older engines leave deletion blocked rather than reporting false success.
+
+PUT retries preserve stored cleanup state. During deletion, Radius saves each recovered inventory and clears its pending deployment ID before it deletes infrastructure. If a later delete step fails, the next attempt uses the saved resource IDs without reading that deployment again.
+
+Some pending inventory can never be recovered: the deployment engine answers `204 No Content` once it no longer has the deployment (after a restart, after its idle retention expires, or when its state was not restored), and a finished deployment without a complete inventory stays that way. Radius treats these as unrecoverable. Other errors, such as an unreachable engine or a deployment that is still running, are transient.
+
+- **Redeploy.** Before a Bicep recipe deploys, the driver reads each pending deployment. Recovered resource IDs join the previous state, so garbage collection deletes the ones the new deployment no longer creates and keeps tracking any it fails to delete. Recovered entries are cleared whether or not the new deployment succeeds. Unrecoverable entries are cleared only when the new deployment succeeds. Transient entries stay pending.
+- **Delete.** An unrecoverable entry fails deletion with `RecipeCleanupInventoryUnavailable`, naming the deployment and recipe and pointing to force. A transient entry fails with `RecipeDeletionFailed` and asks for a retry.
+- **Forced delete.** `force=true` on DELETE (`--force` in `rad`) reaches the backend controller as `Request.Force`. The driver still recovers what it can and deletes every known resource, but it skips pending deployments it can't recover. Skipped entries stay pending until the Radius resource is removed, so a failed forced delete doesn't hide them. A successful forced delete lists them in the operation status as `properties.skippedRecipeDeployments`, and `rad` prints a warning for each resource, because resources those deployments created may remain. A forced delete also forces the delete of the resource's managed `Radius.Security/secrets`. The owner doesn't wait for that delete, so `rad` reads the secret's pending deployments before or while deleting and warns about them as ones that may have been skipped, also when the command stops on another failure, because they can't be listed once the secret is gone. For the same reason, when a forced delete returns an error, which can happen after the server has finished it, `rad` warns about the resource's own pending deployments. Only dynamic (`Radius.*`) resources return `pendingRecipeDeployments` in their status, so `rad` can't list them for built-in `Applications.*` types.
+- **Moves.** A dynamic resource with pending deployments can't change its environment or application, the same as one with output resources, because their resources are cleaned up with the scope they were deployed with.
+
+When the controller (`DeploymentTemplateReconciler`) or recipe output cleanup (`pkg/portableresources/processors/resourceclient.go`) deletes a Radius-plane output resource (`/planes/radius/...`), it resolves a supported API version from UCP's provider summary (`GET /planes/radius/{plane}/providers/{provider}?api-version=2023-10-01-preview` via `clients.ResolveAPIVersion`) before issuing the `DELETE` request, preferring `defaultApiVersion` when advertised and otherwise selecting a deterministic supported version from `apiVersions`.
+
 ## Component Interaction Diagram
 
 ```mermaid
@@ -334,17 +346,17 @@ graph LR
 
 ### Key Interfaces and Types
 
-| Type | Location | Purpose |
-| --- | --- | --- |
-| `ResourceDeploymentsClient` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Interface for creating/deleting deployments |
-| `ResourceDeploymentsClientImpl` | Same file | HTTP implementation that talks to UCP |
-| `ResourceDeploymentOperationsClient` | [pkg/sdk/clients/resourcedeploymentoperationsclient.go](../../pkg/sdk/clients/resourcedeploymentoperationsclient.go) | Client for listing deployment operations (progress) |
-| `Deployment` / `DeploymentProperties` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Request payload containing template, parameters, and provider config |
-| `ProviderConfig` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go) | Scopes for Radius, Azure, AWS, and deployment targets (helper functions in [providerconfig.go](../../pkg/sdk/clients/providerconfig.go)) |
-| `ResourceDeploymentClient` | [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go) | CLI-layer wrapper that adds progress monitoring |
-| `ProxyController` | [pkg/ucp/frontend/controller/radius/proxy.go](../../pkg/ucp/frontend/controller/radius/proxy.go) | UCP controller that proxies requests to downstream RPs and the DE |
-| `DeploymentTemplateReconciler` | [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go) | Kubernetes reconciler for `DeploymentTemplate` CRDs |
-| `bicepDriver` | [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go) | Recipe driver that deploys Bicep templates via the DE |
+| Type                                  | Location                                                                                                                       | Purpose                                                                                                                                  |
+|---------------------------------------|--------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------|
+| `ResourceDeploymentsClient`           | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Interface for creating/deleting deployments                                                                                              |
+| `ResourceDeploymentsClientImpl`       | Same file                                                                                                                      | HTTP implementation that talks to UCP                                                                                                    |
+| `ResourceDeploymentOperationsClient`  | [pkg/sdk/clients/resourcedeploymentoperationsclient.go](../../pkg/sdk/clients/resourcedeploymentoperationsclient.go)           | Client for listing deployment operations (progress)                                                                                      |
+| `Deployment` / `DeploymentProperties` | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Request payload containing template, parameters, and provider config                                                                     |
+| `ProviderConfig`                      | [pkg/sdk/clients/resourcedeploymentsclient.go](../../pkg/sdk/clients/resourcedeploymentsclient.go)                             | Scopes for Radius, Azure, AWS, and deployment targets (helper functions in [providerconfig.go](../../pkg/sdk/clients/providerconfig.go)) |
+| `ResourceDeploymentClient`            | [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go)                                                             | CLI-layer wrapper that adds progress monitoring                                                                                          |
+| `ProxyController`                     | [pkg/ucp/frontend/controller/radius/proxy.go](../../pkg/ucp/frontend/controller/radius/proxy.go)                               | UCP controller that proxies requests to downstream RPs and the DE                                                                        |
+| `DeploymentTemplateReconciler`        | [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go) | Kubernetes reconciler for `DeploymentTemplate` CRDs                                                                                      |
+| `bicepDriver`                         | [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go)                                                   | Recipe driver that deploys Bicep templates via the DE                                                                                    |
 
 ## Deployment Lifecycle
 
@@ -503,18 +515,25 @@ There are three places where a `ProviderConfig` is constructed:
    [pkg/cli/deployment/deploy.go](../../pkg/cli/deployment/deploy.go) calls
    `NewDefaultProviderConfig()` to set the Radius and deployments scopes, then
    optionally adds Azure and AWS scopes based on the user's workspace
-   configuration.
+   configuration. The AWS provider also gets an `owner`
+   (`deploy;<resource group ID>;<application ID>;<environment ID>`), which UCP
+   uses to check that only the owner of an AWS alias changes it.
 
 2. **Bicep recipe driver** — `newProviderConfig()` in
    [pkg/recipes/driver/bicep/bicep.go](../../pkg/recipes/driver/bicep/bicep.go)
    builds a config using the recipe's environment provider settings (Azure
-   subscription/resource group, AWS account/region).
+   subscription/resource group, AWS account/region). The AWS provider also
+   gets an `owner` (`recipe;<application ID>;<environment ID>;<resource ID>`).
+   The driver sends the same owner in the `X-Radius-Resource-Owner` header when
+   it deletes the recipe's AWS output resources.
 
 3. **DeploymentTemplate reconciler** —
    [pkg/controller/reconciler/deploymenttemplate_reconciler.go](../../pkg/controller/reconciler/deploymenttemplate_reconciler.go)
    reads the provider config from the `DeploymentTemplate` CRD's
    `spec.providerConfig` field, which is populated by whoever creates the
-   Kubernetes custom resource.
+   Kubernetes custom resource. `rad bicep generate-kubernetes-manifest
+   --aws-scope` builds it with `GenerateProviderConfig()`, which gives the AWS
+   provider the owner `deploy;<resource group ID>;;`.
 
 In all cases the `ProviderConfig` travels as part of the PUT request body to
 the deployment engine, which reads it to determine the scope prefix for each

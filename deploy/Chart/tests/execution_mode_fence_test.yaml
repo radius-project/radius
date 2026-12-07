@@ -1,0 +1,44 @@
+suite: test execution mode fence confirmation
+templates:
+  - ucp/configmaps.yaml
+  - ucp/deployment.yaml
+tests:
+  - it: renders no confirmation by default
+    template: ucp/configmaps.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'executionModeFence'
+
+  - it: renders the confirmed latch token into the UCP configuration
+    template: ucp/configmaps.yaml
+    set:
+      ucp.executionModeFence.confirmNonEnforceStopped: 3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^executionModeFence:\n  confirmNonEnforceStopped: "3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f"$'
+
+  - it: restarts UCP when the confirmation changes
+    template: ucp/deployment.yaml
+    set:
+      ucp.executionModeFence.confirmNonEnforceStopped: 3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/execution-mode-fence"]
+          value: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  # helm upgrade --reuse-values renders with the previous release's values, which predate
+  # executionModeFence.
+  - it: renders values from releases that predate the confirmation
+    set:
+      ucp.executionModeFence: null
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'executionModeFence'
+        template: ucp/configmaps.yaml
+      - equal:
+          path: spec.template.metadata.annotations["checksum/execution-mode-fence"]
+          value: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        template: ucp/deployment.yaml

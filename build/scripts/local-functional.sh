@@ -65,7 +65,7 @@ configure_environment() {
     export GIT_HTTP_EMAIL="testuser@radapp.io"
     export GIT_HTTP_PASSWORD="not-a-secret-password"
     export DE_IMAGE="ghcr.io/radius-project/deployment-engine"
-    export DE_TAG="latest"
+    export DE_TAG="edge"
     export RADIUS_TEST_FAST_CLEANUP=false
     export TEST_TIMEOUT="${TEST_TIMEOUT:-1h}"
 }
@@ -120,12 +120,18 @@ create_cluster() {
 }
 
 install_radius() {
+    if [[ "${LOCAL_FUNCTIONAL_PROFILING:-false}" == true ]]; then
+        set -- "$@" \
+            --set ucp.profilerEnabled=true \
+            --set rp.profilerEnabled=true \
+            --set dynamicrp.profilerEnabled=true
+    fi
     rad install kubernetes --chart "${RADIUS_CHART_LOCATION}" \
         --set "global.imageRegistry=${DOCKER_REGISTRY}" \
         --set "global.imageTag=${TAG}" \
         --set "de.image=${DE_IMAGE},de.tag=${DE_TAG}" \
         --set dashboard.image=ghcr.io/radius-project/dashboard \
-        --set dashboard.tag=latest \
+        --set dashboard.tag=edge \
         --set-file "global.rootCA.cert=${CA_FILE}" "$@"
     local gateway_resources attempt
     for attempt in {1..36}; do
@@ -198,7 +204,7 @@ setup() {
         exit 1
         ;;
     esac
-    for tool in docker git go make k3d kubectl helm openssl jq yq python3 \
+    for tool in docker git go make k3d kubectl helm openssl jq yq zip \
         flux curl envsubst sudo; do
         command -v "${tool}" || {
             echo "Missing required tool: ${tool}. See running-functional-tests.md." >&2
@@ -333,13 +339,14 @@ fixtures() (
     ) &
     fixture_pids+=("$!")
     make publish-test-terraform-recipes
+    # Native Bicep OCI publishing treats loopback registry names as HTTP.
     bicep publish-extension hack/bicep-types-radius/generated/index.json \
-        --target "br:localhost:${REGISTRY_PORT}/radius:${TAG}" --force
+        --target "br:${REGISTRY}:${REGISTRY_PORT}/radius:${TAG}" --force
     rad bicep publish-extension \
         -f test/functional-portable/dynamicrp/noncloud/resources/testdata/testresourcetypes.yaml \
-        --target "br:localhost:${REGISTRY_PORT}/testresources:${TAG}" --force
+        --target "br:${REGISTRY}:${REGISTRY_PORT}/testresources:${TAG}" --force
     BICEP_RECIPE_PUBLISH_PARALLELISM=4 make publish-test-bicep-recipes \
-        BICEP_RECIPE_REGISTRY="localhost:${REGISTRY_PORT}"
+        BICEP_RECIPE_REGISTRY="${REGISTRY}:${REGISTRY_PORT}"
     if [[ ! -d "${STATE}/samples/.git" ]]; then
         git clone --depth 1 --branch edge \
             https://github.com/radius-project/samples.git "${STATE}/samples"
@@ -542,10 +549,13 @@ prepare_configs() {
         fi
         cat >"${config}" <<EOF
 {
+  "experimentalFeaturesEnabled": {
+    "ociEnabled": true
+  },
   "extensions": {
-    "radius": "br:localhost:${REGISTRY_PORT}/radius:${TAG}",
-    "aws": "br:biceptypes.azurecr.io/aws:latest",
-    "testresources": "br:localhost:${REGISTRY_PORT}/testresources:${TAG}"
+    "radius": "br:${REGISTRY}:${REGISTRY_PORT}/radius:${TAG}",
+    "aws": "br:ghcr.io/radius-project/bicep-types-aws:edge",
+    "testresources": "br:${REGISTRY}:${REGISTRY_PORT}/testresources:${TAG}"
   }
 }
 EOF

@@ -26,15 +26,12 @@ FILES_FILE=""
 BASE_SHA=""
 HEAD_DIR=""
 REPOSITORY=""
+BACKPORTS_FILE=""
 TEMP_DIR=""
 GENERATED_WORKTREE=""
 PREPARE_RELEASE_SCRIPT="${PREPARE_RELEASE_SCRIPT:-}"
-COLLECT_BACKPORTS_SCRIPT="${COLLECT_BACKPORTS_SCRIPT:-}"
 if [[ -z "${PREPARE_RELEASE_SCRIPT}" ]]; then
     PREPARE_RELEASE_SCRIPT="${SCRIPT_DIR}/prepare-release.sh"
-fi
-if [[ -z "${COLLECT_BACKPORTS_SCRIPT}" ]]; then
-    COLLECT_BACKPORTS_SCRIPT="${SCRIPT_DIR}/collect-release-backports.sh"
 fi
 
 cleanup() {
@@ -56,7 +53,8 @@ fail() {
 usage() {
     cat << 'EOF'
 Usage: validate-release-plan.sh --body-file <path> --files-file <path> \
-    --base-sha <commit> --head-dir <path> --repository <owner/repo>
+    --base-sha <commit> --head-dir <path> --repository <owner/repo> \
+    --backports-file <fresh shared-action collection>
 EOF
 }
 
@@ -139,19 +137,6 @@ normalize_release_notes() {
     ' > "${output}"
 }
 
-collect_expected_backports() {
-    local channel="$1"
-    local output="${TEMP_DIR}/expected-backports.json"
-
-    if [[ -n "${EXPECTED_BACKPORTS_FILE:-}" ]]; then
-        cp "${EXPECTED_BACKPORTS_FILE}" "${output}"
-    else
-        bash "${COLLECT_BACKPORTS_SCRIPT}" --repository "${REPOSITORY}" \
-            --channel "${channel}" --output "${output}"
-    fi
-    printf '%s\n' "${output}"
-}
-
 sibling_repository_url() {
     local name="$1"
 
@@ -190,6 +175,20 @@ verify_planned_siblings() {
         git -C "${scratch}" merge-base --is-ancestor "${source_commit}" \
             "${head}" 2> /dev/null \
                                   || fail "planned ${name} commit ${source_commit} is not reachable from ${source_ref} at ${head}"
+        if [[ "${name}" == "bicep-types-aws" ]]; then
+            if jq -e 'any(.[]; has("radiusPin"))' "${planned}" >/dev/null; then
+                node "${SCRIPT_DIR}/aws-pin-plan.mjs" verify "${scratch}" \
+                    "$(plan_value '.source.productCommit')" \
+                    "$(jq -ce '.[] | select(.name == "bicep-types-aws")' "${planned}")" \
+                    < /dev/null
+                bash "${SCRIPT_DIR}/verify-aws-pin-readers.sh" \
+                    "$(plan_value '.source.productCommit')"
+            else
+                bash "${SCRIPT_DIR}/verify-bicep-types-aws-radius-pin.sh" \
+                    "${scratch}" "${source_commit}" \
+                    "$(plan_value '.source.productCommit')" < /dev/null
+            fi
+        fi
     done < <(jq -r '.[] | [.name, .sourceRef, .sourceCommit] | @tsv' \
         "${planned}")
 }
@@ -201,6 +200,15 @@ regenerate_release() {
     local backports_file="$4"
     local siblings_file="$5"
     local output_dir="${TEMP_DIR}/generated-output"
+    local product_ref product_commit
+    local -a source_options=()
+
+    product_ref="$(plan_value '.source.productRef')"
+    product_commit="$(plan_value '.source.productCommit')"
+    if [[ "${product_ref}" == "refs/heads/main" ||
+        "${product_ref}" == "HEAD" ]]; then
+        source_options=(--product-commit "${product_commit}")
+    fi
 
     GENERATED_WORKTREE="${TEMP_DIR}/generated-worktree"
     git worktree add --quiet --detach "${GENERATED_WORKTREE}" "${BASE_SHA}"
@@ -211,8 +219,22 @@ regenerate_release() {
         --release-date "${release_date}" \
         --backports-file "${backports_file}" \
         --sibling-repositories-file "${siblings_file}" \
+        "${source_options[@]}" \
         --output-dir "${output_dir}" > /dev/null
     popd > /dev/null
+
+    # Legacy plans retain their exact-main contract until re-preparation.
+    if [[ "${product_ref}" == "HEAD" ]]; then
+        local plan_path
+        plan_path="$(plan_value '.releasePlanPath')"
+        local generated_plan
+        for generated_plan in "${output_dir}/release-plan.yaml" \
+            "${GENERATED_WORKTREE}/${plan_path}"; do
+            yq -i '.source.productRef = "HEAD" |
+                .source.releaseCommitResolution =
+                    "release PR squash commit on main"' "${generated_plan}"
+        done
+    fi
 }
 
 validate_generated_contents() {
@@ -222,8 +244,9 @@ validate_generated_contents() {
     local release_date="$4"
     local plan_path="$5"
     local expected_backports planned_siblings expected_notes actual_notes
+    local recipe_commit="" docs_commit="" samples_commit="" content_commits plan_format='.'
 
-    expected_backports="$(collect_expected_backports "${channel}")"
+    expected_backports="${BACKPORTS_FILE}"
     canonical_json "${TEMP_DIR}/release-plan.yaml" '.includedBackports' \
         "${TEMP_DIR}/planned-backports.json"
     jq -S -c . "${expected_backports}" > "${TEMP_DIR}/live-backports.json"
@@ -237,25 +260,40 @@ validate_generated_contents() {
         '.siblingRepositories' "${planned_siblings}"
     verify_planned_siblings "${channel}" "${planned_siblings}"
 
-    regenerate_release "${release_type}" "${channel}" "${release_date}" \
+    if [[ "${release_type}" == final ]]; then
+        recipe_commit="$(bash "${SCRIPT_DIR}/resolve-recipe-source.sh" \
+            "${TEMP_DIR}/release-plan.yaml")"
+        # The build checks these pins against the last RC's receipts.
+        content_commits="$(yq -o=json -I=0 'to_entries' "${TEMP_DIR}/release-plan.yaml" | jq -ers '
+            select(length == 1) | .[0] | select(length == (unique_by(.key) | length)) |
+            from_entries | [.docsSourceCommit, .samplesSourceCommit] |
+            select(all(.[]; type == "string" and test("^[0-9a-f]{40}\\z"))) | join(" ")
+        ')" || fail "a final plan must pin unambiguous docsSourceCommit and samplesSourceCommit values"
+        read -r docs_commit samples_commit <<<"${content_commits}"
+        # Keep duplicate top-level keys visible in the committed copy too.
+        plan_format='to_entries | sort_by(.key)'
+    fi
+    RECIPE_SOURCE_COMMIT="${recipe_commit}" DOCS_SOURCE_COMMIT="${docs_commit}" \
+        SAMPLES_SOURCE_COMMIT="${samples_commit}" regenerate_release \
+        "${release_type}" "${channel}" "${release_date}" \
         "${expected_backports}" "${planned_siblings}"
 
-    canonical_json "${TEMP_DIR}/release-plan.yaml" '.' \
+    canonical_json "${TEMP_DIR}/release-plan.yaml" "${plan_format}" \
         "${TEMP_DIR}/actual-plan.json"
-    canonical_json "${TEMP_DIR}/generated-output/release-plan.yaml" '.' \
+    canonical_json "${TEMP_DIR}/generated-output/release-plan.yaml" "${plan_format}" \
         "${TEMP_DIR}/expected-plan.json"
     if ! diff -u "${TEMP_DIR}/expected-plan.json" \
         "${TEMP_DIR}/actual-plan.json"; then
         fail "release plan differs from trusted regeneration"
     fi
 
-    canonical_json "${HEAD_DIR}/${plan_path}" '.' \
+    canonical_json "${HEAD_DIR}/${plan_path}" "${plan_format}" \
         "${TEMP_DIR}/committed-plan.json"
     if ! diff -u "${TEMP_DIR}/actual-plan.json" \
         "${TEMP_DIR}/committed-plan.json"; then
         fail "committed release plan differs from the pull request body"
     fi
-    canonical_json "${GENERATED_WORKTREE}/${plan_path}" '.' \
+    canonical_json "${GENERATED_WORKTREE}/${plan_path}" "${plan_format}" \
         "${TEMP_DIR}/generated-tracked-plan.json"
     if ! diff -u "${TEMP_DIR}/expected-plan.json" \
         "${TEMP_DIR}/generated-tracked-plan.json"; then
@@ -305,6 +343,20 @@ validate_source() {
     if [[ "$(plan_value '.source.releaseCommitResolution')" == "null" ]]; then
         fail "releaseCommitResolution is required"
     fi
+    [[ "${product_commit}" =~ ^[0-9a-f]{40}$ ]] ||
+        fail "product commit must be a full commit SHA"
+
+    if [[ "${product_ref}" == "refs/heads/main" ]]; then
+        [[ "$(plan_value '.releaseType')" == "rc" &&
+            "$(plan_value '.version')" == "v${channel}.0-rc.1" ]] ||
+            fail "frozen main sources are only valid for a first RC"
+        git merge-base --is-ancestor "${product_commit}" "${BASE_SHA}" ||
+            fail "frozen product commit is not reachable from the trusted base"
+        git diff --quiet "${product_commit}" "${BASE_SHA}" -- \
+            versions.yaml CHANGELOG.md ||
+            fail "release metadata on main changed since the frozen product commit"
+        return
+    fi
 
     if [[ "${product_ref}" == "HEAD" ]]; then
         if [[ "${product_commit}" != "${BASE_SHA}" ]]; then
@@ -315,7 +367,7 @@ validate_source() {
 
     expected_ref="refs/remotes/origin/release/${channel}"
     if [[ "${product_ref}" != "${expected_ref}" ]]; then
-        fail "productRef must be HEAD or ${expected_ref}"
+        fail "productRef must be refs/heads/main, HEAD, or ${expected_ref}"
     fi
     if ! actual_commit="$(git rev-parse "${expected_ref}^{commit}")"; then
         fail "release/${channel} is not available"
@@ -367,6 +419,10 @@ main() {
                 REPOSITORY="${2:-}"
                 shift 2
                 ;;
+            --backports-file)
+                BACKPORTS_FILE="${2:-}"
+                shift 2
+                ;;
             -h | --help)
                 usage
                 exit 0
@@ -387,6 +443,10 @@ main() {
     fi
     command -v jq > /dev/null || fail "required command not found: jq"
     command -v yq > /dev/null || fail "required command not found: yq"
+    [[ -f "${BACKPORTS_FILE}" ]] \
+        || fail "fresh backports file from the shared action is required"
+    jq -e 'type == "array"' "${BACKPORTS_FILE}" > /dev/null \
+        || fail "backports file must contain a JSON array"
 
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/release-plan-test-XXXXXX")"
     extract_plan

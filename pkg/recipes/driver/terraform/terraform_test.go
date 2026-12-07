@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	gomock "go.uber.org/mock/gomock"
 
 	"github.com/radius-project/radius/pkg/recipes/driver"
+	"github.com/radius-project/radius/pkg/recipes/paramresolver"
 	"github.com/radius-project/radius/pkg/recipes/terraform"
 	recipes_util "github.com/radius-project/radius/pkg/recipes/util"
 	"github.com/stretchr/testify/require"
@@ -230,6 +232,36 @@ func Test_Terraform_Execute_InvalidOutputMapping(t *testing.T) {
 			verifyDirectoryCleanup(t, tfDriver.options.Path, armCtx.OperationID.String())
 		})
 	}
+}
+
+func Test_Terraform_Execute_UnresolvedParameterExpression(t *testing.T) {
+	ctx := t.Context()
+	armCtx := &v1.ARMRequestContext{
+		OperationID: uuid.New(),
+	}
+	ctx = v1.WithARMRequestContext(ctx, armCtx)
+
+	tfExecutor, tfDriver := setup(t)
+	envConfig, recipeMetadata, envRecipe := buildTestInputs()
+
+	resolutionErr := &paramresolver.ResolutionError{Errors: []error{errors.New(`parameter "name": unresolved expression {{context.resource.unknown}}: unknown context path "context.resource.unknown"`)}}
+	tfExecutor.EXPECT().Deploy(ctx, gomock.Any()).Times(1).Return(nil, fmt.Errorf("wrapped: %w", resolutionErr))
+
+	output, err := tfDriver.Execute(ctx, driver.ExecuteOptions{
+		Configuration: envConfig,
+		Recipe:        recipeMetadata,
+		Definition:    envRecipe,
+	})
+
+	require.Nil(t, output)
+	require.Equal(t, &recipes.RecipeError{
+		ErrorDetails: v1.ErrorDetails{
+			Code:    recipes.RecipeDeploymentFailed,
+			Message: "wrapped: " + resolutionErr.Error(),
+		},
+		DeploymentStatus: recipes_util.ExecutionError,
+	}, err)
+	verifyDirectoryCleanup(t, tfDriver.options.Path, armCtx.OperationID.String())
 }
 
 func Test_Terraform_Execute_OutputsFailure(t *testing.T) {
@@ -606,6 +638,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 							{
 								Resources: []*tfjson.StateResource{
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "aws_subnet",
 										ProviderName: "registry.terraform.io/hashicorp/aws",
 										AttributeValues: map[string]any{
@@ -613,6 +646,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 										},
 									},
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "aws_subnet",
 										ProviderName: "registry.terraform.io/hashicorp/aws",
 										AttributeValues: map[string]any{
@@ -620,6 +654,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 										},
 									},
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										ProviderName: "registry.terraform.io/hashicorp/azurerm",
 										AttributeValues: map[string]any{
 											"id": "/subscriptions/66d1209e-1382-45d3-99bb-650e6bf63fc0/resourceGroups/vhiremath-dev/providers/Microsoft.DocumentDB/databaseAccounts/tf-test-cosmos",
@@ -627,12 +662,14 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 									},
 									// resource with id value not in the ARM resource format
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										ProviderName: "registry.terraform.io/hashicorp/azurerm",
 										AttributeValues: map[string]any{
 											"id": "outputResourceId2",
 										},
 									},
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "kubernetes_deployment",
 										ProviderName: "registry.terraform.io/hashicorp/kubernetes",
 										AttributeValues: map[string]any{
@@ -645,6 +682,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 										},
 									},
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "kubernetes_service_account",
 										ProviderName: "registry.terraform.io/hashicorp/kubernetes",
 										AttributeValues: map[string]any{
@@ -657,6 +695,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 										},
 									},
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "kubernetes_manifest",
 										ProviderName: "registry.terraform.io/hashicorp/kubernetes",
 										AttributeValues: map[string]any{
@@ -693,6 +732,87 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 					"/planes/kubernetes/local/namespaces/default/providers/core/ServiceAccount/test-service-account",
 					"/planes/kubernetes/local/namespaces/test-namespace/providers/dapr.io/Component/test-dapr",
 				},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_subnet/subnet-0ddfaa93733f98002": "arn:aws:ec2:us-east-2:179022619019:subnet/subnet-0ddfaa93733f98002",
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_subnet/Subnet-0ddfaa93733f98002": "arn:aws:ec2:us-east-2:179022619019:Subnet/Subnet-0ddfaa93733f98002",
+				},
+				Status: &rpv1.RecipeStatus{
+					TemplateKind:    recipes.TemplateKindTerraform,
+					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
+					TemplateVersion: "1.0",
+				},
+			},
+		},
+		{
+			desc: "data sources are not output resources",
+			state: &tfjson.State{
+				Values: &tfjson.StateValues{
+					RootModule: &tfjson.StateModule{
+						Resources: []*tfjson.StateResource{
+							{
+								Mode:         tfjson.DataResourceMode,
+								Type:         "kubernetes_config_map",
+								ProviderName: "registry.terraform.io/hashicorp/kubernetes",
+								AttributeValues: map[string]any{
+									"metadata": []any{
+										map[string]any{
+											"name":      "sentinel",
+											"namespace": "default",
+										},
+									},
+								},
+							},
+							{
+								Mode:         tfjson.DataResourceMode,
+								Type:         "azurerm_key_vault",
+								ProviderName: "registry.terraform.io/hashicorp/azurerm",
+								AttributeValues: map[string]any{
+									"id": "/subscriptions/66d1209e-1382-45d3-99bb-650e6bf63fc0/resourceGroups/shared/providers/Microsoft.KeyVault/vaults/shared-vault",
+								},
+							},
+							{
+								Mode:         tfjson.DataResourceMode,
+								Type:         "aws_caller_identity",
+								ProviderName: "registry.terraform.io/hashicorp/aws",
+								AttributeValues: map[string]any{
+									"id":  "179022619019",
+									"arn": "arn:aws:iam::179022619019:user/deployer",
+								},
+							},
+							{
+								Mode:         tfjson.ManagedResourceMode,
+								Type:         "kubernetes_config_map",
+								ProviderName: "registry.terraform.io/hashicorp/kubernetes",
+								AttributeValues: map[string]any{
+									"metadata": []any{
+										map[string]any{
+											"name":      "owned-cache",
+											"namespace": "default",
+										},
+									},
+								},
+							},
+						},
+						ChildModules: []*tfjson.StateModule{
+							{
+								Resources: []*tfjson.StateResource{
+									{
+										Mode:         tfjson.DataResourceMode,
+										Type:         "aws_vpc",
+										ProviderName: "registry.terraform.io/hashicorp/aws",
+										AttributeValues: map[string]any{
+											"id":  "vpc-0ddfaa93733f98002",
+											"arn": "arn:aws:ec2:us-east-2:179022619019:vpc/vpc-0ddfaa93733f98002",
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResponse: &recipes.RecipeOutput{
+				Resources: []string{"/planes/kubernetes/local/namespaces/default/providers/core/configmap/owned-cache"},
 				Status: &rpv1.RecipeStatus{
 					TemplateKind:    recipes.TemplateKindTerraform,
 					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
@@ -716,6 +836,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 							{
 								Resources: []*tfjson.StateResource{
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										ProviderName: "registry.terraform.io/hashicorp/aws",
 										AttributeValues: map[string]any{
 											"arn": "arn:aws:ec2:us-east-2:179022619019",
@@ -731,12 +852,153 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 			expectedErr:      errors.New("\"arn:aws:ec2:us-east-2:179022619019\" is not a valid ARN"),
 		},
 		{
+			desc: "AWS ARN is not moved to a result resource whose name differs by case",
+			state: &tfjson.State{
+				Values: &tfjson.StateValues{
+					Outputs: map[string]*tfjson.StateOutput{
+						recipes.ResultPropertyName: {
+							Value: map[string]any{
+								"resources": []any{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_sns_topic/Orders"},
+							},
+						},
+					},
+					RootModule: &tfjson.StateModule{
+						Resources: []*tfjson.StateResource{
+							{
+								Mode:         tfjson.ManagedResourceMode,
+								Type:         "aws_sns_topic",
+								ProviderName: "registry.terraform.io/hashicorp/aws",
+								AttributeValues: map[string]any{
+									"arn": "arn:aws:sns:us-east-2:179022619019:orders",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResponse: &recipes.RecipeOutput{
+				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_sns_topic/Orders"},
+				// The deployed "orders" topic is a different topic, so its ARN is not stored for "Orders".
+				ProviderResourceIDs: map[string]string{},
+				Secrets:             map[string]any{},
+				Values:              map[string]any{},
+				Status: &rpv1.RecipeStatus{
+					TemplateKind:    recipes.TemplateKindTerraform,
+					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
+					TemplateVersion: "1.0",
+				},
+			},
+		},
+		{
+			desc: "AWS log group ARN is stored without a trailing wildcard",
+			state: &tfjson.State{
+				Values: &tfjson.StateValues{
+					RootModule: &tfjson.StateModule{
+						Resources: []*tfjson.StateResource{
+							{
+								Mode:         tfjson.ManagedResourceMode,
+								Type:         "aws_cloudwatch_log_group",
+								ProviderName: "registry.terraform.io/hashicorp/aws",
+								AttributeValues: map[string]any{
+									"id":  "orders",
+									"arn": "arn:aws:logs:us-east-2:179022619019:log-group:orders:*",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResponse: &recipes.RecipeOutput{
+				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_cloudwatch_log_group/orders"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_cloudwatch_log_group/orders": "arn:aws:logs:us-east-2:179022619019:log-group:orders",
+				},
+				Status: &rpv1.RecipeStatus{
+					TemplateKind:    recipes.TemplateKindTerraform,
+					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
+					TemplateVersion: "1.0",
+				},
+			},
+		},
+		{
+			desc: "AWS log group ARN from the Terraform AWS provider is stored unchanged",
+			state: &tfjson.State{
+				Values: &tfjson.StateValues{
+					RootModule: &tfjson.StateModule{
+						Resources: []*tfjson.StateResource{
+							{
+								Mode:         tfjson.ManagedResourceMode,
+								Type:         "aws_cloudwatch_log_group",
+								ProviderName: "registry.terraform.io/hashicorp/aws",
+								AttributeValues: map[string]any{
+									"id":  "orders",
+									"arn": "arn:aws:logs:us-east-2:179022619019:log-group:orders",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResponse: &recipes.RecipeOutput{
+				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_cloudwatch_log_group/orders"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_cloudwatch_log_group/orders": "arn:aws:logs:us-east-2:179022619019:log-group:orders",
+				},
+				Status: &rpv1.RecipeStatus{
+					TemplateKind:    recipes.TemplateKindTerraform,
+					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
+					TemplateVersion: "1.0",
+				},
+			},
+		},
+		{
+			desc: "AWS ARN is kept under the result resource ID when it differs only by case",
+			state: &tfjson.State{
+				Values: &tfjson.StateValues{
+					Outputs: map[string]*tfjson.StateOutput{
+						recipes.ResultPropertyName: {
+							Value: map[string]any{
+								"resources": []any{"/planes/aws/aws/accounts/179022619019/regions/global/providers/terraform.aws/aws_s3_bucket/my-bucket"},
+							},
+						},
+					},
+					RootModule: &tfjson.StateModule{
+						Resources: []*tfjson.StateResource{
+							{
+								Mode:         tfjson.ManagedResourceMode,
+								Type:         "aws_s3_bucket",
+								ProviderName: "registry.terraform.io/hashicorp/aws",
+								AttributeValues: map[string]any{
+									"id":  "my-bucket",
+									"arn": "arn:aws:s3:::my-bucket",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedResponse: &recipes.RecipeOutput{
+				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/global/providers/terraform.aws/aws_s3_bucket/my-bucket"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/global/providers/terraform.aws/aws_s3_bucket/my-bucket": "arn:aws:s3:::my-bucket",
+				},
+				Secrets: map[string]any{},
+				Values:  map[string]any{},
+				Status: &rpv1.RecipeStatus{
+					TemplateKind:    recipes.TemplateKindTerraform,
+					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
+					TemplateVersion: "1.0",
+				},
+			},
+		},
+		{
 			desc: "AWS S3 bucket ARN uses Terraform AWS output resource identity",
 			state: &tfjson.State{
 				Values: &tfjson.StateValues{
 					RootModule: &tfjson.StateModule{
 						Resources: []*tfjson.StateResource{
 							{
+								Mode:         tfjson.ManagedResourceMode,
 								Type:         "aws_s3_bucket",
 								ProviderName: "registry.terraform.io/hashicorp/aws",
 								AttributeValues: map[string]any{
@@ -750,6 +1012,9 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 			},
 			expectedResponse: &recipes.RecipeOutput{
 				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/global/providers/Terraform.AWS/aws_s3_bucket/my-bucket"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/global/providers/Terraform.AWS/aws_s3_bucket/my-bucket": "arn:aws:s3:::my-bucket",
+				},
 				Status: &rpv1.RecipeStatus{
 					TemplateKind:    recipes.TemplateKindTerraform,
 					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
@@ -764,6 +1029,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 					RootModule: &tfjson.StateModule{
 						Resources: []*tfjson.StateResource{
 							{
+								Mode:         tfjson.ManagedResourceMode,
 								Type:         "aws_ecs_task_definition",
 								ProviderName: "registry.terraform.io/hashicorp/aws",
 								AttributeValues: map[string]any{
@@ -777,6 +1043,9 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 			},
 			expectedResponse: &recipes.RecipeOutput{
 				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_ecs_task_definition/orders:42"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_ecs_task_definition/orders:42": "arn:aws:ecs:us-east-2:179022619019:task-definition/orders:42",
+				},
 				Status: &rpv1.RecipeStatus{
 					TemplateKind:    recipes.TemplateKindTerraform,
 					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
@@ -791,6 +1060,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 					RootModule: &tfjson.StateModule{
 						Resources: []*tfjson.StateResource{
 							{
+								Mode:         tfjson.ManagedResourceMode,
 								Type:         "aws_ecs_task_definition",
 								ProviderName: "registry.terraform.io/hashicorp/aws",
 								AttributeValues: map[string]any{
@@ -803,6 +1073,9 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 			},
 			expectedResponse: &recipes.RecipeOutput{
 				Resources: []string{"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_ecs_task_definition/orders:42"},
+				ProviderResourceIDs: map[string]string{
+					"/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/Terraform.AWS/aws_ecs_task_definition/orders:42": "arn:aws:ecs:us-east-2:179022619019:task-definition/orders:42",
+				},
 				Status: &rpv1.RecipeStatus{
 					TemplateKind:    recipes.TemplateKindTerraform,
 					TemplatePath:    "radiusdev.azurecr.io/recipes/functionaltest/parameters/mongodatabases/azure:1.0",
@@ -817,6 +1090,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 					RootModule: &tfjson.StateModule{
 						Resources: []*tfjson.StateResource{
 							{
+								Mode:         tfjson.ManagedResourceMode,
 								ProviderName: "registry.terraform.io/hashicorp/aws",
 								AttributeValues: map[string]any{
 									"arn": "arn:aws:s3:::my-bucket",
@@ -845,6 +1119,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 							{
 								Resources: []*tfjson.StateResource{
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "kubernetes_manifest",
 										ProviderName: "registry.terraform.io/hashicorp/kubernetes",
 										AttributeValues: map[string]any{
@@ -882,6 +1157,7 @@ func Test_Terraform_PrepareRecipeResponse(t *testing.T) {
 							{
 								Resources: []*tfjson.StateResource{
 									{
+										Mode:         tfjson.ManagedResourceMode,
 										Type:         "kubernetes_deployment",
 										ProviderName: "registry.terraform.io/hashicorp/kubernetes",
 										AttributeValues: map[string]any{
@@ -1441,5 +1717,26 @@ func createTerraformConfigWithEnvSecrets() recipes.Configuration {
 				},
 			},
 		},
+	}
+}
+
+func Test_SameResourceName(t *testing.T) {
+	const prefix = "/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/"
+	tests := []struct {
+		name string
+		x, y string
+		want bool
+	}{
+		{name: "namespace case differs", x: prefix + "Terraform.AWS/aws_sns_topic/orders", y: "/planes/aws/aws/accounts/179022619019/regions/us-east-2/providers/terraform.aws/aws_sns_topic/orders", want: true},
+		{name: "name case differs", x: prefix + "Terraform.AWS/aws_sns_topic/Orders", y: prefix + "Terraform.AWS/aws_sns_topic/orders", want: false},
+		{name: "nested name case differs", x: prefix + "AWS.Example/Parent/p/Child/Orders", y: prefix + "AWS.Example/Parent/p/Child/orders", want: false},
+		{name: "different nesting", x: prefix + "AWS.Example/Parent/p/Child/c", y: prefix + "AWS.Example/Parent/p", want: false},
+		{name: "invalid first ID", x: "not-an-id", y: prefix + "Terraform.AWS/aws_sns_topic/orders", want: false},
+		{name: "invalid second ID", x: prefix + "Terraform.AWS/aws_sns_topic/orders", y: "not-an-id", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, sameResourceName(tt.x, tt.y))
+		})
 	}
 }

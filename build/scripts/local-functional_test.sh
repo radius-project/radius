@@ -33,6 +33,7 @@ mkdir -p "${work_dir}/build/scripts" "${work_dir}/bin" \
     "${work_dir}/hack/bicep-types-radius/generated" \
     "${work_dir}/.github/actions/install-git-http-backend"
 cp "${SCRIPT_DIR}/local-functional.sh" "${work_dir}/build/scripts/"
+cp "${SCRIPT_DIR}/../../bicepconfig.json" "${work_dir}/bicepconfig.json"
 extension_fixture="test/functional-portable/dynamicrp/noncloud/resources/testdata/testResourceSchema-validAny.bicep"
 cp "${SCRIPT_DIR}/../../${extension_fixture}" "${work_dir}/${extension_fixture}"
 runner="${work_dir}/build/scripts/local-functional.sh"
@@ -55,7 +56,7 @@ export MOCK_CLUSTERS="" MOCK_CONTAINERS="" MOCK_NETWORKS=""
 export MOCK_DOCKER_PLATFORM=linux/x86_64
 export MOCK_GOTEST_OPTS="-count=1"
 export MOCK_GATEWAY_DISCOVERY=ready
-unset MAKEFLAGS MFLAGS GOTEST_OPTS
+unset MAKEFLAGS MFLAGS GOTEST_OPTS LOCAL_FUNCTIONAL_PROFILING
 cat >"${MOCK_FIXTURE_HELPER}" <<'EOF'
 #!/bin/bash
 set -euo pipefail
@@ -99,7 +100,7 @@ git)
     *) echo "Unexpected git command: $*" >&2; exit 1 ;;
     esac
     ;;
-go | helm | python3 | flux | envsubst | update-ca-certificates | dapr) ;;
+go | helm | zip | flux | envsubst | update-ca-certificates | dapr) ;;
 rad)
     if [[ "${1:-} ${2:-}" == "install kubernetes" ]]; then
         touch "${gateway_discovery_pending}"
@@ -123,9 +124,12 @@ yq)
 bicep)
     case "${1:-}" in
     restore)
-        grep -F '"radius": "br:localhost:5443/radius:deadbeef1"' \
+        grep -F '"ociEnabled": true' test/bicepconfig.json >/dev/null
+        grep -F '"aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"' \
             test/bicepconfig.json >/dev/null
-        grep -F '"testresources": "br:localhost:5443/testresources:deadbeef1"' \
+        grep -F '"radius": "br:radius-local-registry:5443/radius:deadbeef1"' \
+            test/bicepconfig.json >/dev/null
+        grep -F '"testresources": "br:radius-local-registry:5443/testresources:deadbeef1"' \
             test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json >/dev/null
         mkdir -p "${HOME}/.bicep/br"
         touch "${HOME}/.bicep/br/extensions-ready"
@@ -250,9 +254,13 @@ make)
             echo "recipes published without the fixture lock" >&2
             exit 1
         }
-        grep -F '"radius": "br:localhost:5443/radius:deadbeef1"' \
+        grep -F '"ociEnabled": true' \
+            test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json >/dev/null
+        grep -F '"aws": "br:ghcr.io/radius-project/bicep-types-aws:edge"' \
+            test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json >/dev/null
+        grep -F '"radius": "br:radius-local-registry:5443/radius:deadbeef1"' \
             test/bicepconfig.json >/dev/null
-        grep -F '"testresources": "br:localhost:5443/testresources:deadbeef1"' \
+        grep -F '"testresources": "br:radius-local-registry:5443/testresources:deadbeef1"' \
             test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json >/dev/null
         ;;
     test-functional-*)
@@ -275,7 +283,7 @@ make)
 esac
 EOF
 chmod +x "${work_dir}/bin/mock"
-for tool in git go docker make k3d kubectl helm openssl jq yq python3 sleep \
+for tool in git go docker make k3d kubectl helm openssl jq yq zip sleep \
     flux curl envsubst sudo update-ca-certificates bicep dapr rad; do
     ln -s mock "${work_dir}/bin/${tool}"
 done
@@ -306,7 +314,7 @@ for platform in linux/arm windows/amd64 windows/arm64; do
     assert_not_contains "${calls}" "make "
 done
 export LOCAL_FUNCTIONAL_HOST_OS=linux LOCAL_FUNCTIONAL_HOST_ARCH=amd64
-for tool in envsubst update-ca-certificates yq; do
+for tool in envsubst update-ca-certificates yq zip; do
     rm "${work_dir}/bin/${tool}"
     run_runner 1 setup
     assert_contains "${output}" "${tool}"
@@ -410,6 +418,8 @@ for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
     fi
     assert_contains "${calls}" \
         "127.0.0.1 radius-local-registry # radius-local-functional"
+    assert_contains "${calls}" \
+        "subjectAltName=DNS:localhost,DNS:radius-local-registry"
     assert_contains "${calls}" "DOCKER_BUILD_ARCH=${LOCAL_FUNCTIONAL_HOST_ARCH}"
     [[ "$(<"${work_dir}/test/bicepconfig.json")" == "original config" ]] ||
         fail "${platform} setup did not restore existing config"
@@ -422,6 +432,7 @@ export MOCK_DOCKER_PLATFORM=linux/x86_64
 for suite in "" database multicluster upgrade dynamicrp; do
     export LOCAL_FUNCTIONAL_SUITE="${suite}"
     run_runner 0 install
+    assert_not_contains "${calls}" "profilerEnabled=true"
     assert_contains "${calls}" \
         "rad deploy ./test/infra/radius/legacy-test-environment.bicep --parameters name=kind-radius --parameters namespace=default"
     assert_contains "${calls}" \
@@ -435,6 +446,10 @@ for suite in "" database multicluster upgrade dynamicrp; do
     assert_not_contains "${calls}" "rad env "
 done
 export LOCAL_FUNCTIONAL_SUITE=""
+LOCAL_FUNCTIONAL_PROFILING=true run_runner 0 install
+for service in ucp rp dynamicrp; do
+    assert_contains "${calls}" "--set ${service}.profilerEnabled=true"
+done
 export MOCK_GATEWAY_DISCOVERY=delayed
 run_runner 0 install
 assert_contains "${output}" "Waiting for Gateway API discovery (1/36)"
@@ -464,6 +479,15 @@ export MOCK_FAILURE=""
 [[ -d "${state}/samples/.git" ]] || fail "samples were not cloned"
 run_runner 0 fixtures
 assert_contains "${calls}" "git -C ${state}/samples pull --ff-only origin edge"
+# Publishers run at the repository root, not beside the temporary test configs.
+assert_contains "$(<"${work_dir}/bicepconfig.json")" '"ociEnabled": true'
+assert_contains "${calls}" \
+    "bicep publish-extension hack/bicep-types-radius/generated/index.json --target br:radius-local-registry:5443/radius:deadbeef1 --force"
+assert_contains "${calls}" \
+    "rad bicep publish-extension -f test/functional-portable/dynamicrp/noncloud/resources/testdata/testresourcetypes.yaml --target br:radius-local-registry:5443/testresources:deadbeef1 --force"
+assert_contains "${calls}" \
+    "make publish-test-bicep-recipes BICEP_RECIPE_REGISTRY=radius-local-registry:5443"
+assert_not_contains "${calls}" "--target br:localhost:5443/"
 export MOCK_PULL_STATUS=77
 run_runner 77 fixtures
 export MOCK_PULL_STATUS=0
@@ -489,7 +513,7 @@ for outcome in success failure signal; do
         fail "${outcome} fixture publication leaked fixtures or a lock"
 done
 export MOCK_FIXTURE_CONCURRENCY="" MOCK_FIXTURE_TEST_STATUS=0 MOCK_FIXTURE_SIGNAL=""
-export MOCK_FAILURE="make publish-test-bicep-recipes BICEP_RECIPE_REGISTRY=localhost:5443"
+export MOCK_FAILURE="make publish-test-bicep-recipes BICEP_RECIPE_REGISTRY=radius-local-registry:5443"
 run_runner 1 fixtures
 assert_contains "${output}" "mock failure: ${MOCK_FAILURE}"
 [[ "$(<"${work_dir}/test/bicepconfig.json")" == "original config" ]] ||
@@ -571,7 +595,7 @@ for outcome in success failure signal; do
     assert_contains "${calls}" "bicep restore ${extension_fixture} --force"
     assert_contains "${calls}" \
         "bicep build ${extension_fixture} --stdout --no-restore"
-    assert_contains "${calls}" '"radius": "br:localhost:5443/radius:deadbeef1"'
+    assert_contains "${calls}" '"radius": "br:radius-local-registry:5443/radius:deadbeef1"'
     [[ "$(<"${work_dir}/test/bicepconfig.json")" == "original config" ]] ||
         fail "${outcome} did not restore existing config"
     [[ ! -e "${dynamic_config}" ]] || fail "${outcome} did not restore absent config"

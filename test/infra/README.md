@@ -2,4 +2,6 @@
 
 This directory includes the infrastructure templates to deploy test environments for Radius.
 
-- [azure](./azure/): includes the bicep template for Radius test infrastructure on Azure.
+- [radius](./radius/): includes the legacy Radius environment that functional tests deploy.
+
+The AKS cluster for the long-running tests is provisioned with OpenTofu in [radius-project/wellknown](https://github.com/radius-project/wellknown/tree/main/modules/20-functional-tests/submodules/lrtest).

@@ -61,15 +61,39 @@ func (rdc *MockResourceDeploymentsClient) CompleteOperation(operationID string, 
 	}
 
 	state.Complete = true
+	if value, ok := state.Value.(ClientCreateOrUpdateResponse); ok {
+		properties := armdeployments.DeploymentPropertiesExtended{}
+		if value.Properties != nil {
+			properties = *value.Properties
+		}
+		status := armdeployments.ProvisioningStateSucceeded
+		if state.Err != nil {
+			status = armdeployments.ProvisioningStateFailed
+		}
+		properties.ProvisioningState = &status
+		value.Properties = &properties
+		state.Value = value
+		rdc.resourceDeployments[state.ResourceID] = &value
+	}
+}
+
+func (rdc *MockResourceDeploymentsClient) Get(ctx context.Context, resourceID, apiVersion string) (ClientCreateOrUpdateResponse, error) {
+	rdc.lock.Lock()
+	defer rdc.lock.Unlock()
+	if value, ok := rdc.resourceDeployments[resourceID]; ok {
+		return *value, nil
+	}
+	return ClientCreateOrUpdateResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound}
 }
 
 func (rdc *MockResourceDeploymentsClient) CreateOrUpdate(ctx context.Context, parameters Deployment, resourceID, apiVersion string) (Poller[ClientCreateOrUpdateResponse], error) {
 	rdc.lock.Lock()
 	defer rdc.lock.Unlock()
 
+	status := armdeployments.ProvisioningStateRunning
 	value := ClientCreateOrUpdateResponse{
 		ID:         &resourceID,
-		Properties: &armdeployments.DeploymentPropertiesExtended{},
+		Properties: &armdeployments.DeploymentPropertiesExtended{ProvisioningState: &status},
 	}
 	state := &OperationState{
 		Kind:       http.MethodPut,
