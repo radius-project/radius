@@ -98,6 +98,18 @@ urlencode() {
 }
 
 list_packages() {
+    # GITHUB_TOKEN can list versions by name, but cannot list org packages.
+    if (($#)); then
+        local name
+        while IFS= read -r name || [[ -n "${name}" ]]; do
+            [[ "${name}" =~ ^dev/([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*$ &&
+                "${name}" == "${PACKAGE_PREFIX}"* ]] ||
+                fail "Invalid cleanup package: ${name}"
+            printf '%s\n' "${name}"
+        done < "$1" || return "$?"
+        return 0
+    fi
+
     local page=1
     local response="${WORK_DIR}/packages.json"
     local count
@@ -223,6 +235,7 @@ purge_packages() {
         versions="$(
             list_expired_versions "${package_name}" "${cutoff}"
         )" || return "$?"
+        echo "Checked ${package_name}"
         while IFS= read -r version_id; do
             [[ -n "${version_id}" ]] || continue
             delete_version "${package_name}" "${version_id}" ||
@@ -249,8 +262,11 @@ main() {
     )}"
     local packages
     local status=0
-    packages="$(list_packages)" || status=$?
+    packages="$(list_packages "$@")" || status=$?
     if ((status == 0)); then
+        if (($#)) && [[ -z "${packages}" ]]; then
+            fail "Empty cleanup package inventory: $1"
+        fi
         purge_packages "${cutoff}" "${packages}" || status=$?
     fi
 

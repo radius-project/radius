@@ -534,4 +534,24 @@ for operation in delete read; do
     done
 done
 
+cleanup
+: > "${TEST_DIR}/gets"
+: > "${TEST_DIR}/deletes"
+printf '%s\n' dev/example dev/next > "${TEST_DIR}/inventory"
+SKIP_TRANSIENT_FAILURE=true main "${TEST_DIR}/inventory" > "${TEST_DIR}/output"
+[[ "$(wc -l < "${TEST_DIR}/gets")" -eq 2 ]] ||
+    fail_test "inventory should only query the two named version endpoints"
+for package in example next; do
+    grep -q "/dev%2F${package}/versions?" "${TEST_DIR}/gets" ||
+        fail_test "missing version query for dev/${package}"
+done
+
+: > "${TEST_DIR}/gets"
+printf '%s\n' production/example >> "${TEST_DIR}/inventory"
+if main "${TEST_DIR}/inventory" > "${TEST_DIR}/output" 2>&1; then
+    fail_test "inventory accepted a non-dev package"
+fi
+[[ ! -s "${TEST_DIR}/gets" ]] ||
+    fail_test "cleanup started before the entire inventory was validated"
+
 echo "purge-old-images tests passed"

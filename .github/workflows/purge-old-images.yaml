@@ -41,7 +41,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_OWNER: ${{ github.repository_owner }}
           PURGE_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
-        run: bash ./.github/scripts/purge-old-images.sh
+        # Add new dev/ packages to the inventory when first published.
+        run: bash ./.github/scripts/purge-old-images.sh .github/scripts/purge-old-images-packages.txt
 
   create_issue_on_failure:
     name: Create issue for failing purge old images resources run
