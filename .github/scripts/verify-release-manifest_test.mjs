@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -873,17 +881,61 @@ for (const script of [
   });
 }
 
-// The entry file can disappear after it starts, for example when a temp
-// checkout is cleaned up. Importing the script must then skip main, not throw.
-// The entry patches realpathSync only after Node has loaded it, so Node's own
-// module resolution is unaffected.
-for (const script of [
-  "aws-pin-plan.mjs",
-  "azure-oidc-login.mjs",
-  "release-bicep-extensions.mjs",
-  "validate-conventional-commits.mjs",
-  "verify-release-manifest.mjs"
-]) {
+// The entry file can disappear after Node loads it, for example when a temp
+// checkout is cleaned up. A script run directly must still run its main
+// function, and a script imported from a removed wrapper must not.
+const entryScripts = {
+  "aws-pin-plan.mjs": /Expected capture/,
+  "azure-oidc-login.mjs": /AZURE_CLIENT_ID is required/,
+  "release-bicep-extensions.mjs": /ERR_INVALID_ARG_TYPE/,
+  "validate-conventional-commits.mjs": /usage: validate-conventional-commits/,
+  "verify-release-manifest.mjs": /ERR_INVALID_ARG_TYPE/
+};
+
+for (const [script, mainError] of Object.entries(entryScripts)) {
+  test(`${script} runs when its entry file is removed after it loads`, (t) => {
+    const root = mkdtempSync(
+      path.join(os.tmpdir(), "verify-release-manifest-entry-")
+    );
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    // Copy the scripts so the hook removes a copy, and the script's own imports
+    // still resolve.
+    const scripts = path.join(root, "scripts");
+    cpSync(path.dirname(fileURLToPath(import.meta.url)), scripts, {
+      recursive: true
+    });
+    const entry = path.join(scripts, script);
+    const hook = path.join(root, "remove-entry.mjs");
+    writeFileSync(
+      hook,
+      `import { unlinkSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { fileURLToPath } from "node:url";
+registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    if (url === ${JSON.stringify(pathToFileURL(realpathSync(entry)).href)}) {
+      unlinkSync(fileURLToPath(url));
+    }
+    return result;
+  }
+});
+`
+    );
+    const result = spawnSync(
+      process.execPath,
+      ["--import", pathToFileURL(hook).href, entry],
+      { env: process.env, encoding: "utf8" }
+    );
+    assert.equal(existsSync(entry), false, "the hook did not remove the entry");
+    assert.notEqual(
+      result.status,
+      0,
+      "the script did not run its main function"
+    );
+    assert.match(result.stderr, mainError);
+  });
+
   test(`${script} can be imported after the entry file is removed`, (t) => {
     const root = mkdtempSync(
       path.join(os.tmpdir(), "verify-release-manifest-entry-")
@@ -895,18 +947,8 @@ for (const script of [
     ).href;
     writeFileSync(
       entry,
-      `import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const realpathSync = fs.realpathSync;
-fs.realpathSync = (file, ...rest) => {
-  if (file === process.argv[1]) {
-    const error = new Error("ENOENT: no such file or directory, realpath " + file);
-    error.code = "ENOENT";
-    throw error;
-  }
-  return realpathSync(file, ...rest);
-};
-syncBuiltinESMExports();
+      `import { unlinkSync } from "node:fs";
+unlinkSync(process.argv[1]);
 await import(${JSON.stringify(target)});
 console.log("imported");
 `
@@ -915,6 +957,7 @@ console.log("imported");
       env: process.env,
       encoding: "utf8"
     });
+    assert.equal(existsSync(entry), false, "the wrapper was not removed");
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "imported\n");
   });

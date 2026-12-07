@@ -17,8 +17,6 @@
 // ------------------------------------------------------------
 
 import { readFile } from "node:fs/promises";
-import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 const allowedTypes = [
   "build",
@@ -183,19 +181,13 @@ async function main() {
   process.exitCode = 1;
 }
 
-// Compare real paths: on macOS the temp directory is reached through a /var symlink.
-// A missing or unreadable argv[1] means this module was imported, not run.
-function invokedDirectly() {
-  try {
-    return (
-      realpathSync(fileURLToPath(import.meta.url)) ===
-      realpathSync(process.argv[1])
-    );
-  } catch {
-    return false;
-  }
+// import.meta.main is true only when Node runs this file as its entry point, also through a
+// symlink or after the file is removed. Node before 22.18 leaves it undefined, which would
+// skip the script without an error.
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("This script needs Node.js 22.18 or later.");
 }
 
-if (process.argv[1] && invokedDirectly()) {
+if (import.meta.main) {
   await main();
 }
