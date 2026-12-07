@@ -244,6 +244,8 @@ When a request needs long-running processing, the status manager:
 This is what lets the API layer return an ARM-style async response while the
 real work happens later.
 
+Each async worker sweeps its provider's datastore at startup and then hourly. It retains `Succeeded`, `Failed`, and `Canceled` operation statuses for seven days after their end time. After removal, the operation status and result URLs return `404 Not Found`; the target resource is unchanged. Active operations do not expire.
+
 ### Worker service
 
 [pkg/armrpc/asyncoperation/worker/service.go](../../pkg/armrpc/asyncoperation/worker/service.go)
