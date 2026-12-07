@@ -317,6 +317,13 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 	var fs *types.FileSystem
 	var err error
 	if awsapi.String(p, "BackupId") != "" {
+		// A restore takes its file system type from the backup, so its input has no FileSystemType for the enum check
+		// to read. A template that sets it to "" would restore, and then fail every deploy on a create-only change.
+		if _, ok := p["FileSystemType"]; ok && !request.FromRecord {
+			if err := awsapi.CheckEnums(map[string]any{"FileSystemType": p["FileSystemType"]}, &fsx.CreateFileSystemInput{}); err != nil {
+				return "", err
+			}
+		}
 		input := &fsx.CreateFileSystemFromBackupInput{}
 		if err := restoreInput(p, input, awsapi.DecodeFor(request)); err != nil {
 			return "", err

@@ -485,6 +485,45 @@ func Test_FinalBackupFails(t *testing.T) {
 	requireDeleted(t, h, id)
 }
 
+// Test_Create_RestoreFileSystemType checks a restore whose template sets FileSystemType: "" is rejected before any call,
+// while one that leaves it out or names the backup's type restores, and a create sent again from a lost create's
+// record restores as it did before UCP rejected "".
+func Test_Create_RestoreFileSystemType(t *testing.T) {
+	restore := func(fileSystemType any) map[string]any {
+		p := map[string]any{"BackupId": "backup-0a1b2c3d4", "SubnetIds": []any{"subnet-0a1b2c3d4"}}
+		if fileSystemType != nil {
+			p["FileSystemType"] = fileSystemType
+		}
+		return p
+	}
+	for name, tc := range map[string]struct {
+		fileSystemType any
+		fromRecord     bool
+		rejected       bool
+	}{
+		"empty":                  {fileSystemType: "", rejected: true},
+		"left out":               {},
+		"the backup's type":      {fileSystemType: "OPENZFS"},
+		"empty, from the record": {fileSystemType: "", fromRecord: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			api.sources["backup-0a1b2c3d4"] = openZFSBackup()
+			_, err := NewFileSystem(api).Create(t.Context(), native.CreateRequest{Region: testRegion, Properties: jsonValue(t, restore(tc.fileSystemType)), ClientToken: "token-a", FromRecord: tc.fromRecord})
+			if !tc.rejected {
+				require.NoError(t, err)
+				require.Contains(t, api.calls, "CreateFileSystemFromBackup")
+				return
+			}
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Contains(t, failure.Message, "FileSystemType can't be empty")
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Empty(t, api.calls, "nothing reaches AWS")
+		})
+	}
+}
+
 func Test_Create(t *testing.T) {
 	ontap := map[string]any{
 		"FileSystemType": "ONTAP", "StorageCapacity": 1024, "SubnetIds": []any{"subnet-0a1b2c3d4"},
