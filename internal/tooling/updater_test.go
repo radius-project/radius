@@ -223,6 +223,8 @@ func TestUpdateManifestKeepsDisabledToolPinned(t *testing.T) {
 	defer server.Close()
 
 	manifest := githubToolManifest(server.URL, 7)
+	// Windows is specific to this tool, not a required platform for every tool.
+	manifest.Tools[0].Platforms["windows_arm64"] = manifest.Tools[0].Platforms["linux_amd64"]
 	update := false
 	manifest.Tools[0].Update = &update
 	client := NewClient("")
@@ -240,6 +242,9 @@ func TestUpdateManifestKeepsDisabledToolPinned(t *testing.T) {
 	}
 	if got := manifest.Tools[0].Platforms["linux_amd64"].Checksum; got != checksum {
 		t.Fatalf("checksum = %q, want refreshed pinned-version checksum %q", got, checksum)
+	}
+	if got := manifest.Tools[0].Platforms["windows_arm64"].Checksum; got != checksum {
+		t.Fatalf("Windows checksum = %q, want refreshed pinned-version checksum %q", got, checksum)
 	}
 }
 
