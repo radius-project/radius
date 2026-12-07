@@ -182,3 +182,4 @@ func Test_Register_Binder(t *testing.T) {
 }
 
 // isolationReady is a test-only readiness check; production supplies none yet.
+func isolationReady(context.Context) error { return nil }
