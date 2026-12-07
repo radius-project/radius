@@ -562,7 +562,7 @@ func TestVerifyFailsClosedOnStoredState(t *testing.T) {
 		"expired but not materialized": {func(t *testing.T, f *fixture) {
 			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, CreatedAt: f.now.Add(-time.Hour), ExpiresAt: f.now})
 		}, v1.CodeExecutionRecordNotActive},
-		"parent-bearing record": {func(t *testing.T, f *fixture) {
+		"nested record that does not narrow its parent": {func(t *testing.T, f *fixture) {
 			f.saveRecord(t, Record{ID: recordA, Status: RecordActive, CreatedAt: f.now, ExpiresAt: f.now.Add(time.Hour),
 				Approval: Approval{ParentRecordID: recordB}})
 		}, v1.CodeGrantScopeExceeded},

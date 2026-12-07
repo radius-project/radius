@@ -149,9 +149,13 @@ Input hashes use `input:v2:sha256:` and reject the previous format. They bind th
 
 #### Work and leases
 
-A worker must claim an operation through UCP before running it, and only the assigned component can claim it. Claim admission checks that the operation's exact action/resource pair is in both the record's `Routes` and `Bounds` before either acquiring a lease or returning a completed result. A lease never outlives its record, and ending a record cancels its open operations in bounded pages on backends that support pagination. Malformed rows are reported by storage key without blocking other rows; storage failures stop the pass. The scan still traverses unrelated operations, and Kubernetes listing remains unbounded; record-scoped indexing and bounded Kubernetes enumeration are follow-up work.
+A worker must claim an operation through UCP before running it, and only the assigned component can claim it. Claim admission checks that the operation's exact action/resource pair is in both the record's `Routes` and `Bounds` before either acquiring a lease or returning a completed result. A lease never outlives its record, and ending a record cancels its open operations in bounded pages on backends that support pagination. Malformed rows are reported by storage key without blocking other rows; storage failures stop the pass. The scan still traverses unrelated operations, and Kubernetes listing remains unbounded; record-scoped indexing and bounded Kubernetes enumeration are follow-up work. The lease holder may read the dependencies its input declares and add child operations within the approval, and UCP assigns each child to the component that owns its resource type.
 
 Each successful acquisition returns a fresh 256-bit proof only through `Claim.Attempt()`. The lease stores its SHA-256 digest, never the proof. Later holder checks require the exact component, attempt ID, generation and proof; ordinary reads cannot reconstruct a usable attempt. Extension preserves the proof, while reclaim or release followed by a new claim rotates it. Completed replay returns no attempt. If a claim response is lost, the proof cannot be recovered by rereading: wait for reclaim. A claim whose lease expires during persistence returns `ErrLeaseExpired`, not an acquired claim. Workers must also discard responses whose lease expired in transit and recheck before each step. Proofs belong only in transient authenticated holder calls, not queues, results, persisted callback or inventory state, logs or errors.
+
+#### Nested records
+
+A submitter can issue a nested record for a sub-step. The nested record must narrow its parent: a subset of the approval and no later expiry. Ending a record ends its descendants.
 
 ### User Authorization Policy Lifecycle
 

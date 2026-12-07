@@ -26,10 +26,18 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 )
 
-// Cleanup performs one retryable pass, deleting operations before records.
-// Orphaned operations from interrupted creation or a concurrent record deletion
-// are removed on the next pass. Scheduling belongs to the UCP host.
+// Cleanup performs one retryable pass. It first completes interrupted
+// cascades: it ends every active nested record whose ancestor ended, expired,
+// is missing or is invalid, and cancels open operations of every
+// record that is no longer effectively active. It then deletes operations
+// before records. Orphaned operations from interrupted creation or a concurrent
+// record deletion are removed on the next pass. A nested record outlives a
+// deleted parent only as a denied record, since readers fail closed on a
+// missing ancestor. Scheduling belongs to the UCP host.
 func (s *Store) Cleanup(ctx context.Context) error {
+	if err := s.recoverCascades(ctx); err != nil {
+		return err
+	}
 	now := s.now().UTC()
 	operationErr := s.each(ctx, model.OperationType, func(obj database.Object) error {
 		var op struct {
@@ -97,6 +105,81 @@ type cleanupRowError struct{ err error }
 func (e *cleanupRowError) Error() string { return e.err.Error() }
 func (e *cleanupRowError) Unwrap() error { return e.err }
 
+// recoverCascades ends active nested records whose ancestors no longer grant
+// anything, then cancels open operations of records that are not effectively
+// active. Each scan collects work first and writes after it finishes.
+func (s *Store) recoverCascades(ctx context.Context) error {
+	now := s.now()
+	var orphaned []string
+	if err := s.each(ctx, model.RecordType, func(obj database.Object) error {
+		var r model.Record
+		if err := obj.As(&r); err != nil {
+			// The retention sweep reports malformed rows by storage key.
+			return nil
+		}
+		if !r.Active(now) || r.Approval.ParentRecordID == "" {
+			return nil
+		}
+		_, err := model.CheckAncestors(ctx, s, &r, now)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, model.ErrParentNotActive), errors.Is(err, &database.ErrInvalid{}):
+			orphaned = append(orphaned, r.ID)
+			return nil
+		default:
+			return err
+		}
+	}); err != nil {
+		return err
+	}
+	for _, id := range orphaned {
+		if _, err := s.endInheritedRecord(ctx, id); err != nil && !errors.Is(err, &database.ErrNotFound{}) {
+			return err
+		}
+	}
+	type open struct{ recordID, operationID string }
+	var cancel []open
+	if err := s.each(ctx, model.OperationType, func(obj database.Object) error {
+		var op struct {
+			ID       string                `json:"operationId"`
+			RecordID string                `json:"recordId"`
+			Status   model.OperationStatus `json:"status"`
+		}
+		if err := obj.As(&op); err != nil {
+			return nil
+		}
+		if (model.Operation{Status: op.Status}).Final() {
+			return nil
+		}
+		r, _, err := s.GetRecord(ctx, op.RecordID)
+		if errors.Is(err, &database.ErrNotFound{}) || errors.Is(err, &database.ErrInvalid{}) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = s.checkEffective(ctx, r)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, ErrNotActive), errors.Is(err, &database.ErrInvalid{}):
+			cancel = append(cancel, open{op.RecordID, op.ID})
+			return nil
+		default:
+			return err
+		}
+	}); err != nil {
+		return err
+	}
+	for _, c := range cancel {
+		if err := s.cancelOperation(ctx, c.recordID, c.operationID); err != nil && !errors.Is(err, &database.ErrNotFound{}) {
+			return err
+		}
+	}
+	return nil
+}
+
 func cleanupDue(r *model.Record, now time.Time) (bool, error) {
 	if r.ExpiresAt.IsZero() {
 		return false, invalid("execution record has no expiry")
@@ -139,6 +222,7 @@ func (s *Store) each(ctx context.Context, kind string, visit func(database.Objec
 		if err != nil {
 			return errors.Join(append(rowErrors, fmt.Errorf("query execution state: %w", err))...)
 		}
+
 		for _, obj := range page.Items {
 			if err := ctx.Err(); err != nil {
 				return errors.Join(append(rowErrors, err)...)

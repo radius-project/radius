@@ -16,6 +16,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
+	"github.com/google/uuid"
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
@@ -731,7 +732,7 @@ func TestAuthorityRejectsLegacyParentAndTamperedRecords(t *testing.T) {
 		{"unknown subject version", func(a *model.Approval) { a.Subject = "principal:v2:{}" }, v1.CodeInvalidAuthenticationInfo},
 		{"malformed subject", func(a *model.Approval) { a.Subject = "principal:v1:{" }, v1.CodeInvalidAuthenticationInfo},
 		{"unknown subject fields", func(a *model.Approval) { a.Subject = a.Subject[:len(a.Subject)-1] + `,"token":"forged"}` }, v1.CodeInvalidAuthenticationInfo},
-		{"parent", func(a *model.Approval) { a.ParentRecordID = "00000000-0000-0000-0000-000000000001" }, v1.CodeGrantScopeExceeded},
+		{"missing parent", func(a *model.Approval) { a.ParentRecordID = "00000000-0000-0000-0000-000000000001" }, v1.CodeExecutionRecordNotActive},
 		{"missing pairs", func(a *model.Approval) { a.Bounds = nil }, v1.CodeGrantScopeExceeded},
 		{"changed pairs", func(a *model.Approval) { a.Bounds[0].Target += "2"; a.Targets[0] += "2" }, v1.CodeGrantScopeExceeded},
 		{"ambiguous target", func(a *model.Approval) { a.Bounds[0].Target += "/../web"; a.Targets[0] = a.Bounds[0].Target }, v1.CodeGrantScopeExceeded},
@@ -742,9 +743,10 @@ func TestAuthorityRejectsLegacyParentAndTamperedRecords(t *testing.T) {
 			require.NoError(t, err)
 			tc.change(&record.Approval)
 			// Bypass writer validation to exercise invalid persisted state.
+			record.ID = uuid.NewString()
 			key, err := model.RecordKey(record.ID)
 			require.NoError(t, err)
-			err = f.store.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: record})
+			_, err = f.store.save(t.Context(), key, record, database.WithCreateOnly())
 			require.NoError(t, err)
 			requireAuthorityCode(t, a.CheckCallback(t.Context(), record.ID, authorityRequest()), tc.code)
 		})
@@ -805,4 +807,218 @@ func TestAuthorityRejectsIncompleteConfiguration(t *testing.T) {
 		_, err := NewAuthority(a.options)
 		require.Error(t, err)
 	}
+}
+
+const nestedOther = authorityScope + "/providers/Applications.Core/containers/old"
+
+func TestAuthorityNestedRoutesExcludeParentPrerequisites(t *testing.T) {
+	f, a := newAuthorityFixture(t)
+	f.plan.Checks = []authorization.Check{{Permission: "Applications.Core/applications/write", Target: f.bounds.Application}}
+	parent, err := a.Issue(t.Context(), authorityRequest())
+	require.NoError(t, err)
+	child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+	require.NoError(t, err)
+	require.Equal(t, parent.Approval.Routes, child.Approval.Routes)
+	f.plan.Requests = []Route{{Method: http.MethodPut, Path: f.bounds.Application}}
+	_, err = a.IssueNested(t.Context(), parent.ID, authorityRequest())
+	requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+}
+
+// issueParent issues a root record for two routes and narrows the fixture's
+// plan to the first one, ready for IssueNested.
+func issueParent(t *testing.T, f *authorityFixture, a *Authority) *model.Record {
+	t.Helper()
+	f.plan.Requests = []Route{{Method: http.MethodPut, Path: authorityTarget}, {Method: http.MethodDelete, Path: nestedOther}}
+	parent, err := a.Issue(t.Context(), authorityRequest())
+	require.NoError(t, err)
+	require.Len(t, parent.Approval.Bounds, 2)
+	f.plan.Requests = f.plan.Requests[:1]
+	f.policyChecks = nil
+	return parent
+}
+
+func TestAuthorityIssueNested(t *testing.T) {
+	f, a := newAuthorityFixture(t)
+	parent := issueParent(t, f, a)
+	f.plan.ExpiresAt = f.now.Add(2 * time.Hour)
+	child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+	require.NoError(t, err)
+	require.Equal(t, parent.ID, child.Approval.ParentRecordID)
+	require.Equal(t, parent.Approval.Subject, child.Approval.Subject)
+	require.Equal(t, parent.Approval.Submitter, child.Approval.Submitter)
+	require.Equal(t, parent.ExpiresAt, child.ExpiresAt, "a later plan expiry is clamped to the parent's")
+	require.Equal(t, []model.ActionTarget{parent.Approval.Bounds[0]}, child.Approval.Bounds)
+	require.Len(t, f.policyChecks, 1, "the user's current permission is rechecked")
+
+	require.NoError(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()))
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
+	require.NoError(t, a.CheckCallback(t.Context(), parent.ID, httptest.NewRequest(http.MethodDelete, nestedOther, nil)))
+
+	f.plan.ExpiresAt = f.now.Add(30 * time.Minute)
+	grandchild, err := a.IssueNested(t.Context(), child.ID, authorityRequest())
+	require.NoError(t, err)
+	require.Equal(t, f.plan.ExpiresAt, grandchild.ExpiresAt, "an earlier plan expiry is kept")
+	require.NoError(t, a.CheckCallback(t.Context(), grandchild.ID, authorityRequest()))
+
+	_, err = f.store.EndRecord(t.Context(), parent.ID, etagOf(t, f.store, parent.ID), model.RecordRevoked)
+	require.NoError(t, err)
+	for _, id := range []string{child.ID, grandchild.ID} {
+		requireAuthorityCode(t, a.CheckCallback(t.Context(), id, authorityRequest()), v1.CodeExecutionRecordNotActive)
+		require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, id))
+	}
+}
+
+func TestAuthorityIssueNestedDenials(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *authorityFixture, *model.Record)
+		code   string
+	}{
+		{"other component", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.component = "dynamic-rp.radius-system.svc" }, v1.CodeAuthorizationFailed},
+		{"unverified component", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.verified = false }, v1.CodeInvalidAuthenticationInfo},
+		{"route outside parent", func(_ *testing.T, f *authorityFixture, _ *model.Record) {
+			f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: authorityTarget + "2"})
+		}, v1.CodeGrantScopeExceeded},
+		{"action outside parent", func(_ *testing.T, f *authorityFixture, _ *model.Record) {
+			f.plan.Requests = []Route{{Method: http.MethodDelete, Path: authorityTarget}}
+		}, v1.CodeGrantScopeExceeded},
+		{"extra check outside parent", func(_ *testing.T, f *authorityFixture, _ *model.Record) {
+			f.plan.Checks = []authorization.Check{{Permission: "Applications.Core/containers/read", Target: authorityTarget}}
+		}, v1.CodeGrantScopeExceeded},
+		{"different template", func(_ *testing.T, f *authorityFixture, _ *model.Record) {
+			f.plan.Bounds.TemplateDigest = "sha256:" + strings.Repeat("1", 64)
+		}, v1.CodeGrantScopeExceeded},
+		{"different recipe", func(_ *testing.T, f *authorityFixture, _ *model.Record) {
+			f.plan.Bounds.Recipe = &model.RecipeReference{Reference: "registry/other@sha256:" + strings.Repeat("2", 64)}
+		}, v1.CodeGrantScopeExceeded},
+		{"no requests", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.plan.Requests = nil }, v1.CodeGrantScopeExceeded},
+		{"expand failure", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.workErr = errUnavailable }, v1.CodeAuthorizationUnavailable},
+		{"policy denied", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.denied = true }, v1.CodeAuthorizationFailed},
+		{"policy failure", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.policyErr = errUnavailable }, v1.CodeAuthorizationUnavailable},
+		{"resolver failure", func(_ *testing.T, f *authorityFixture, _ *model.Record) { f.resolveErr = errUnavailable }, v1.CodeAuthorizationUnavailable},
+		{"ended parent", func(t *testing.T, f *authorityFixture, p *model.Record) {
+			_, err := f.store.EndRecord(t.Context(), p.ID, etagOf(t, f.store, p.ID), model.RecordClosed)
+			require.NoError(t, err)
+		}, v1.CodeExecutionRecordNotActive},
+		{"expired parent", func(_ *testing.T, f *authorityFixture, p *model.Record) { *f.now = p.ExpiresAt }, v1.CodeExecutionRecordNotActive},
+		{"parent revoked during policy", func(t *testing.T, f *authorityFixture, p *model.Record) {
+			f.onEvaluate = func() {
+				f.onEvaluate = nil
+				_, err := f.store.EndRecord(t.Context(), p.ID, etagOf(t, f.store, p.ID), model.RecordRevoked)
+				require.NoError(t, err)
+			}
+		}, v1.CodeExecutionRecordNotActive},
+		{"parent expires during policy", func(_ *testing.T, f *authorityFixture, p *model.Record) {
+			f.onEvaluate = func() { *f.now = p.ExpiresAt }
+		}, v1.CodeExecutionRecordNotActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			parent := issueParent(t, f, a)
+			tc.change(t, f, parent)
+			_, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+			requireAuthorityCode(t, err, tc.code)
+			*f.now = parent.ExpiresAt.Add(-time.Minute)
+			requireNoActiveChild(t, f.store, parent.ID)
+		})
+	}
+}
+
+func TestAuthorityIssueNestedParentLookup(t *testing.T) {
+	f, a := newAuthorityFixture(t)
+	_, err := a.IssueNested(t.Context(), uuid.NewString(), authorityRequest())
+	requireAuthorityCode(t, err, v1.CodeExecutionRecordNotActive)
+	_, err = a.IssueNested(t.Context(), "not-a-uuid", authorityRequest())
+	require.Error(t, err)
+
+	parent := issueParent(t, f, a)
+	a.options.Store = authorityReadFailure{recordStore: f.store}
+	_, err = a.IssueNested(t.Context(), parent.ID, authorityRequest())
+	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
+}
+
+func TestAuthorityIssueNestedRequiresEnforcement(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun} {
+		t.Run(string(mode), func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			parent := issueParent(t, f, a)
+			a.options.ComponentMode = mode
+			_, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+			require.ErrorIs(t, err, ErrEnforcementDisabled)
+			requireNoActiveChild(t, f.store, parent.ID)
+		})
+	}
+}
+
+func TestAuthorityIssueNestedUserOverlay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*authorityFixture, *Authority)
+		code   string
+	}{
+		{"unconfigured", func(_ *authorityFixture, a *Authority) { a.options.Policy, a.options.Subjects = nil, nil }, ""},
+		{"disabled", func(f *authorityFixture, _ *Authority) { f.mode = api.UserAuthorizationModeDisabled }, ""},
+		{"dry run would deny", func(f *authorityFixture, _ *Authority) {
+			f.mode, f.resolveErr = api.UserAuthorizationModeDryRun, nil
+		}, ""},
+		{"dry run stale", func(f *authorityFixture, _ *Authority) {
+			f.mode, f.resolveErr, f.policyErr = api.UserAuthorizationModeDryRun, nil, authorization.ErrAuthorizationUnavailable
+		}, v1.CodeAuthorizationUnavailable},
+		{"enforce groups unavailable", func(f *authorityFixture, _ *Authority) { f.denied = false }, v1.CodeAuthorizationUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			parent := issueParent(t, f, a)
+			resolves := f.resolves
+			// The user is denied and groups are unavailable; neither matters
+			// unless the overlay is on.
+			f.denied, f.resolveErr = true, errors.New("groups unavailable")
+			tc.change(f, a)
+			child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+			if tc.code != "" {
+				requireAuthorityCode(t, err, tc.code)
+				requireNoActiveChild(t, f.store, parent.ID)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, parent.Approval.Subject, child.Approval.Subject)
+			require.Equal(t, []model.ActionTarget{parent.Approval.Bounds[0]}, child.Approval.Bounds)
+			if f.mode != api.UserAuthorizationModeDryRun {
+				require.Equal(t, resolves, f.resolves, "no subject is resolved while the overlay is off")
+			}
+			// The parent's bounds still constrain the child.
+			f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: authorityTarget + "2"})
+			_, err = a.IssueNested(t.Context(), parent.ID, authorityRequest())
+			requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+		})
+	}
+}
+
+// TestAuthorityNestedCallbackRechecksAncestors revokes the root while the
+// callback's user permission is evaluated; the final reread must deny.
+func TestAuthorityNestedCallbackRechecksAncestors(t *testing.T) {
+	f, a := newAuthorityFixture(t)
+	parent := issueParent(t, f, a)
+	child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+	require.NoError(t, err)
+	f.onEvaluate = func() {
+		f.onEvaluate = nil
+		// End the root without its cascade so only the ancestor check can deny.
+		endDirectly(t, f.store, parent.ID, model.RecordRevoked)
+	}
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+	require.Equal(t, model.RecordActive, recordStatus(t, f.store, child.ID))
+	requireAuthorityCode(t, a.CheckCallback(t.Context(), child.ID, authorityRequest()), v1.CodeExecutionRecordNotActive)
+}
+
+func requireNoActiveChild(t *testing.T, s *Store, parentID string) {
+	t.Helper()
+	require.NoError(t, s.each(t.Context(), model.RecordType, func(obj database.Object) error {
+		var r model.Record
+		require.NoError(t, obj.As(&r))
+		if r.Approval.ParentRecordID == parentID {
+			require.NotEqual(t, model.RecordActive, r.Status, "a denied request must not leave an active child")
+		}
+		return nil
+	}))
 }
