@@ -195,6 +195,9 @@ type Record struct {
 	ExpiresAt time.Time    `json:"expiresAt"`
 	Status    RecordStatus `json:"status"`
 	EndedAt   *time.Time   `json:"endedAt,omitempty"`
+	// PolicyGeneration is the controller policy generation the record was
+	// issued under, set only for policy-bound records (see PolicyBound).
+	PolicyGeneration uint64 `json:"policyGeneration,omitempty"`
 }
 
 // Active checks only this record's status and hard expiry. It is not an

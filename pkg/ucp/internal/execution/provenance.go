@@ -52,7 +52,16 @@ type Admission func(context.Context, model.Approval) error
 // IssueSource and DeriveDeleteOnly compose a live source check into admit.
 // Object revocation must start after that live read can observe the deletion
 // or ownership change, so the same publication rule covers RevokeObject.
-func (s *Store) CreateSourceRecord(ctx context.Context, approval model.Approval, expiresAt time.Time, admit Admission) (*model.Record, string, error) {
+//
+// generation is the controller policy generation admit evaluates, at least as
+// new as the policy admit reads (see AdvancePolicyGeneration). It is required
+// for every record except a delete-only one, which carries none and must pass
+// 0. It must equal the persisted generation before the write and still equal
+// it after the second admit; otherwise the call fails with an error wrapping
+// ErrStalePolicyGeneration, revoking the record if it was written. This keeps
+// a replica holding an older in-process policy from issuing records once the
+// host has advanced the generation, without fencing replicas.
+func (s *Store) CreateSourceRecord(ctx context.Context, approval model.Approval, generation uint64, expiresAt time.Time, admit Admission) (*model.Record, string, error) {
 	if approval.ParentRecordID != "" {
 		return nil, "", invalid("nested execution records require CreateNestedRecord")
 	}
@@ -62,10 +71,19 @@ func (s *Store) CreateSourceRecord(ctx context.Context, approval model.Approval,
 	if admit == nil {
 		return nil, "", invalid("source-bound execution records require an admission check")
 	}
+	bound := model.PolicyBound(approval)
+	if !bound && generation != 0 {
+		return nil, "", invalid("delete-only execution records carry no policy generation")
+	}
+	if bound {
+		if err := s.currentGeneration(ctx, generation); err != nil {
+			return nil, "", err
+		}
+	}
 	if err := admit(ctx, cloneApproval(approval)); err != nil {
 		return nil, "", fmt.Errorf("%w: %w", ErrNotAdmitted, err)
 	}
-	record, etag, err := s.createRoot(ctx, approval, expiresAt)
+	record, etag, err := s.createRoot(ctx, approval, generation, expiresAt)
 	if err != nil {
 		return nil, "", err
 	}
@@ -75,7 +93,33 @@ func (s *Store) CreateSourceRecord(ctx context.Context, approval model.Approval,
 		}
 		return nil, "", fmt.Errorf("%w: source record persisted but admission revalidation failed: %w", ErrNotAdmitted, err)
 	}
+	if bound {
+		if err := s.currentGeneration(ctx, generation); err != nil {
+			if _, endErr := s.revoke(ctx, record.ID); endErr != nil {
+				err = errors.Join(err, endErr)
+			}
+			return nil, "", fmt.Errorf("source record persisted but policy generation revalidation failed: %w", err)
+		}
+	}
 	return record, etag, nil
+}
+
+// currentGeneration requires generation to be a valid generation equal to the
+// persisted one. A missing generation object is generation 0, which admits
+// nothing.
+func (s *Store) currentGeneration(ctx context.Context, generation uint64) error {
+	if !model.ValidPolicyGeneration(generation) {
+		return fmt.Errorf("%w: policy-bound records require a generation in [1, %d], got %d",
+			ErrStalePolicyGeneration, model.MaxPolicyGeneration, generation)
+	}
+	current, err := s.PolicyGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	if current != generation {
+		return fmt.Errorf("%w: requested %d, current %d", ErrStalePolicyGeneration, generation, current)
+	}
+	return nil
 }
 
 // RevokeNamespace ends the active source-bound records from a namespace that
@@ -135,7 +179,8 @@ func (s *Store) RevokeObject(ctx context.Context, clusterID string, namespace mo
 }
 
 // FindActiveRecord returns an effectively active record whose approval equals
-// approval exactly, or database.ErrNotFound. When several match it returns
+// approval exactly, or database.ErrNotFound. A policy-bound record issued
+// under an older policy generation is not reused. When several match it returns
 // the one that expires last.
 func (s *Store) FindActiveRecord(ctx context.Context, approval model.Approval) (*model.Record, string, error) {
 	want, err := json.Marshal(approval)
@@ -167,6 +212,11 @@ func (s *Store) FindActiveRecord(ctx context.Context, approval model.Approval) (
 			return nil, "", err
 		}
 		if _, err := s.checkEffective(ctx, r); errors.Is(err, ErrNotActive) {
+			continue
+		} else if err != nil {
+			return nil, "", err
+		}
+		if err := s.checkPolicyGeneration(ctx, r); errors.Is(err, ErrNotActive) {
 			continue
 		} else if err != nil {
 			return nil, "", err

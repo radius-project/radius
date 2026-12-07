@@ -102,13 +102,17 @@ func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expir
 	if approval.Provenance != nil || approval.DeleteOnly {
 		return nil, "", invalid("source-bound execution records require CreateSourceRecord")
 	}
-	return s.createRoot(ctx, approval, expiresAt)
+	return s.createRoot(ctx, approval, 0, expiresAt)
 }
 
-// createRoot validates and stores a root record under a new ID.
-func (s *Store) createRoot(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
+// createRoot validates and stores a root record under a new ID, stamped with
+// generation. Only policy-bound records carry a generation, and they must.
+func (s *Store) createRoot(ctx context.Context, approval model.Approval, generation uint64, expiresAt time.Time) (*model.Record, string, error) {
 	if err := validateApproval(approval); err != nil {
 		return nil, "", err
+	}
+	if model.PolicyBound(approval) != (generation != 0) || generation > model.MaxPolicyGeneration {
+		return nil, "", invalid("execution policy generation does not match the record")
 	}
 	now := s.now().UTC()
 	if expiresAt.IsZero() {
@@ -117,7 +121,8 @@ func (s *Store) createRoot(ctx context.Context, approval model.Approval, expires
 	if !expiresAt.After(now) {
 		return nil, "", invalid("execution expiry must be in the future")
 	}
-	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt.UTC(), Status: model.RecordActive}
+	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt.UTC(), Status: model.RecordActive,
+		PolicyGeneration: generation}
 	key, err := model.RecordKey(r.ID)
 	if err != nil {
 		return nil, "", err
@@ -497,12 +502,18 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 	return s.saveOperation(ctx, read)
 }
 
+// checkRecord requires the record and its ancestors to be active, a
+// policy-bound record to carry the current policy generation and, when
+// expected is set, its ETag to equal expected.
 func (s *Store) checkRecord(ctx context.Context, id, expected string) (*model.Record, error) {
 	r, etag, err := s.GetRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := s.checkEffective(ctx, r); err != nil {
+		return nil, err
+	}
+	if err := s.checkPolicyGeneration(ctx, r); err != nil {
 		return nil, err
 	}
 	if expected != "" {

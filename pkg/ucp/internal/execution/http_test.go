@@ -944,7 +944,7 @@ func TestExecutionLeaseAPIErrorCodes(t *testing.T) {
 		t.Run("delete-only scope lost: "+name, func(t *testing.T) {
 			s, _ := fixture(t)
 			ownedByA(t, s)
-			record, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), time.Time{}, admitAll)
+			record, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), 0, time.Time{}, admitAll)
 			require.NoError(t, err)
 			work := model.RoutedWork{ResourceID: ownedResource, Action: ownedDelete, Input: writeInput(ownedResource)}
 			binding, err := model.BindInput(ownedResource, ownedDelete, worker, work.Input)

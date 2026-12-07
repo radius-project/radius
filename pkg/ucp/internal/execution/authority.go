@@ -146,8 +146,9 @@ type recordStore interface {
 	GetOperation(context.Context, string, string) (*model.OperationRead, error)
 	CreateRecord(context.Context, model.Approval, time.Time) (*model.Record, string, error)
 	CreateNestedRecord(context.Context, string, string, model.Approval, time.Time) (*model.Record, string, error)
-	CreateSourceRecord(context.Context, model.Approval, time.Time, Admission) (*model.Record, string, error)
+	CreateSourceRecord(context.Context, model.Approval, uint64, time.Time, Admission) (*model.Record, string, error)
 	FindActiveRecord(context.Context, model.Approval) (*model.Record, string, error)
+	PolicyGeneration(context.Context) (uint64, error)
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
 }
@@ -271,7 +272,10 @@ func previewCode(err error) string {
 // and stores it unchanged. The initiator identity is the subject, as for
 // Issue. admit is the current namespace policy; it runs before and after the
 // write alongside a live source check (see Store.CreateSourceRecord).
-func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov model.Provenance, admit Admission) (*model.Record, error) {
+// generation is the persisted policy generation of the snapshot admit
+// evaluates (see Store.AdvancePolicyGeneration); a stale generation is denied
+// as ExecutionRecordNotActive, wrapping ErrStalePolicyGeneration.
+func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov model.Provenance, generation uint64, admit Admission) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
@@ -291,7 +295,7 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 		return nil, err
 	}
 	var sourceErr error
-	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, expiresAt, func(ctx context.Context, current model.Approval) error {
+	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, generation, expiresAt, func(ctx context.Context, current model.Approval) error {
 		if err := admit(ctx, current); err != nil {
 			return err
 		}
@@ -304,6 +308,8 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 		return record, nil
 	case errors.As(sourceErr, &sourceDenial):
 		return nil, denial(sourceDenial.Code, req, err)
+	case errors.Is(err, ErrStalePolicyGeneration):
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, err)
 	case errors.Is(err, ErrNotAdmitted):
 		return nil, denial(v1.CodeAuthorizationFailed, req, err)
 	case errors.Is(err, &database.ErrInvalid{}):
@@ -870,7 +876,8 @@ func foldedMembers(raw json.RawMessage) (map[string]json.RawMessage, error) {
 // Denials: an unverified component is InvalidAuthenticationInfo; a component
 // other than the submitter, or a policy denial, is AuthorizationFailed; a
 // missing, malformed, unheld or non-root anchor is OperationNotAssigned; an
-// inactive record or ancestor is ExecutionRecordNotActive; an unplanned route,
+// inactive record or ancestor, or a source record issued under an older
+// controller policy generation, is ExecutionRecordNotActive; an unplanned route,
 // check or body is GrantScopeExceeded; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) CheckCallback(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
@@ -899,6 +906,9 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
+	}
+	if err := checkGeneration(ctx, a.options.Store, record, req.Method, req.URL.Path); err != nil {
+		return err
 	}
 	if err := checkSource(ctx, a.options.Controller, approval, req.Method, req.URL.Path); err != nil {
 		return err
@@ -962,6 +972,9 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
 	}
+	if err := checkGeneration(ctx, a.options.Store, latest.Record, req.Method, req.URL.Path); err != nil {
+		return err
+	}
 	if err := checkSource(ctx, a.options.Controller, latest.Record.Approval, req.Method, req.URL.Path); err != nil {
 		return err
 	}
@@ -981,8 +994,9 @@ func impliedByWrite(catalog *authorization.Catalog, approval model.Approval, che
 
 // checkPoll checks a submitter's status read of op, a callback operation UCP
 // created under anchor's record that recorded the read's path from its
-// provider's response. The anchor must be held and the record and its
-// ancestors active; the read adds no approval, so no user check applies.
+// provider's response. The anchor must be held, the record and its ancestors
+// active and a source record issued under the current controller policy
+// generation; the read adds no approval, so no user check applies.
 func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *http.Request, op *model.Operation) error {
 	if err := a.enabled(); err != nil {
 		return err
@@ -1000,6 +1014,9 @@ func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *h
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, held.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
+	}
+	if err := checkGeneration(ctx, a.options.Store, held.Record, req.Method, req.URL.Path); err != nil {
+		return err
 	}
 	return checkSource(ctx, a.options.Controller, held.Record.Approval, req.Method, req.URL.Path)
 }
@@ -1041,6 +1058,23 @@ func (a *Authority) anchor(ctx context.Context, component string, anchor Callbac
 		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
 	}
 	return read, nil
+}
+
+// checkGeneration denies a policy-bound record not issued under the current
+// policy generation as ExecutionRecordNotActive, and a failed generation read
+// as AuthorizationUnavailable.
+func checkGeneration(ctx context.Context, store recordStore, record *model.Record, method, target string) error {
+	if !model.PolicyBound(record.Approval) {
+		return nil
+	}
+	current, err := store.PolicyGeneration(ctx)
+	if err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if err := model.CheckPolicyGeneration(record, current); err != nil {
+		return deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	return nil
 }
 
 // recordReadCode maps a record read failure to a denial code.

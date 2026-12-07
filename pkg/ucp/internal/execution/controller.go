@@ -207,7 +207,7 @@ func (a *Authority) deriveDeleteOnly(ctx context.Context, prov model.Provenance)
 		case err == nil:
 			err = admit(ctx, approval)
 		case errors.Is(err, &database.ErrNotFound{}):
-			record, _, err = a.options.Store.CreateSourceRecord(ctx, approval, a.options.Now().Add(DefaultLifetime), admit)
+			record, _, err = a.options.Store.CreateSourceRecord(ctx, approval, 0, a.options.Now().Add(DefaultLifetime), admit)
 		}
 		var denied *authz.DeniedError
 		switch {
