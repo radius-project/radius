@@ -17,7 +17,7 @@ Each row is one tier. Run the unit tier on every change; run the higher tiers wh
 
 | Tier                    | Command                               | Audience and scope                                                                                                                                                                             | Learn more                                                                                                      |
 |-------------------------|---------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------|
-| Unit                    | `make test`                           | Every contributor, every PR. Runs the Go unit tests under `./pkg/...` plus the Helm chart unit tests, so it needs the basic prerequisites and Helm.                                            | This page; [first-commit walkthrough](../contributing-code-first-commit/first-commit-05-running-tests/index.md) |
+| Unit                    | `make test`                           | Every contributor, every PR. Runs the Go unit tests under `./pkg/...` and `./cmd/ucpd/...` plus the Helm chart unit tests, so it needs the basic prerequisites and Helm.                       | This page; [first-commit walkthrough](../contributing-code-first-commit/first-commit-05-running-tests/index.md) |
 | Integration             | `make test`                           | Contributors changing stateful subsystems. Integration tests live alongside the unit tests under `./pkg/...` and run as part of `make test` (see [Integration tests](#integration-tests)).     | [Integration tests](#integration-tests)                                                                         |
 | CLI integration         | `make test-validate-cli`              | Contributors changing `rad` CLI commands. Runs `./pkg/cli/cmd/...` and `./cmd/rad/...`.                                                                                                        | [`pkg/cli/cmd/README.md`](../../../../pkg/cli/cmd/README.md)                                                    |
 | Workflow and tooling    | `make test-scripts`                   | Contributors changing workflow, release, or build scripts. Runs the shell, Node.js, and Python script tests; add a new script test target as a `test-scripts` prerequisite in `build/test.mk`. | [GitHub workflows](../contributing-code-github-workflows/README.md#verification)                                |
@@ -34,9 +34,11 @@ Run the unit tests with:
 make test
 ```
 
-`make test` runs the Go unit tests under `./pkg/...` and the Helm chart unit tests. We require unit tests for new code and for fixes or refactors of existing code; as a rule, every PR should add or change some tests. Unit tests must run with only the [basic prerequisites](../contributing-code-prerequisites/) installed — do not add external dependencies for a unit test; write an integration test instead.
+`make test` runs the Go unit tests under `./pkg/...` and `./cmd/ucpd/...` and the Helm chart unit tests. We require unit tests for new code and for fixes or refactors of existing code; as a rule, every PR should add or change some tests. Unit tests must run with only the [basic prerequisites](../contributing-code-prerequisites/) installed — do not add external dependencies for a unit test; write an integration test instead.
 
-To compile every test without running them, use `make test-compile`.
+The Go test timeout is 30 minutes per package so Helm tests can start isolated API servers serially, including under the race detector. To override it locally, set `UNIT_TEST_TIMEOUT` when running `make test`.
+
+To compile these Go unit tests (`./pkg/...` and `./cmd/ucpd/...`) without running them, use `make test-compile`.
 
 Unit tests run on Linux in CI. To check that Go code and tests also compile and pass `go vet` on Windows, run `make lint-go-windows`. It runs `GOOS=windows go vet ./...` for amd64; set `WINDOWS_VET_ARCHS="amd64 arm64"` to add arm64. Files that cannot build on Windows, such as envtest-based tests, use `//go:build !windows`. This check catches compile errors only, not runtime bugs such as using `path` instead of `path/filepath` on OS paths.
 

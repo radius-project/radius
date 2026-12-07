@@ -30,6 +30,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/validator"
 	"github.com/radius-project/radius/swagger"
 	kube_rest "k8s.io/client-go/rest"
@@ -73,6 +74,10 @@ type Options struct {
 	// UserAuthorization is nil unless the policy runtime is configured.
 	// Its State/Ready methods distinguish unconfigured from unavailable policy.
 	UserAuthorization *authorization.PolicyRuntime
+
+	// Execution serves the execution APIs and binds routed operations. It is nil when
+	// component authorization is off.
+	Execution *execution.Runtime
 }
 
 // NewOptions creates a new Options instance from the given configuration.
@@ -105,6 +110,14 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 		if err != nil {
 			return nil, fmt.Errorf("create user authorization runtime: %w", err)
 		}
+	}
+
+	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization)
+	if err != nil {
+		return nil, err
+	}
+	if err := PublishExecutionModeFence(ctx, config, databaseClient); err != nil {
+		return nil, err
 	}
 
 	queueClient, err := options.QueueProvider.GetClient(ctx)

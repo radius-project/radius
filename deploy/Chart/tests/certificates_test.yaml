@@ -4,6 +4,9 @@ templates:
 release:
   name: radius
   namespace: radius-system
+capabilities:
+  apiVersions:
+    - admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy
 tests:
   - it: renders nothing when authorization is off
     asserts:
@@ -23,6 +26,48 @@ tests:
     asserts:
       - hasDocuments:
           count: 8
+
+  - it: omits the component CA and issuer but retains aggregation issuers for external dryRun
+    set:
+      global.rbac.dryRun: true
+      global.rbac.tls.provider: external
+    asserts: &externalCAs
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: metadata.name
+          value: radius-selfsigned-bootstrap
+        documentIndex: 0
+      - equal:
+          path: spec.selfSigned
+          value: {}
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: radius-apiserver-ca
+        documentIndex: 1
+      - equal:
+          path: spec.secretName
+          value: radius-apiserver-ca
+        documentIndex: 1
+      - equal:
+          path: spec.issuerRef.name
+          value: radius-selfsigned-bootstrap
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: radius-apiserver-issuer
+        documentIndex: 2
+      - equal:
+          path: spec.ca.secretName
+          value: radius-apiserver-ca
+        documentIndex: 2
+
+  - it: retains only aggregation CAs and issuers for external enforce
+    set:
+      global.rbac.enabled: true
+      global.rbac.tls.provider: external
+    asserts: *externalCAs
 
   - it: renders the self-signed bootstrap issuer and Radius CA
     set:
@@ -70,6 +115,12 @@ tests:
       - equal:
           path: spec.issuerRef.name
           value: radius-selfsigned-bootstrap
+        documentIndex: 1
+      - equal:
+          path: spec.secretTemplate.annotations
+          value:
+            radapp.io/release-name: radius
+            radapp.io/release-namespace: radius-system
         documentIndex: 1
       - isKind:
           of: Issuer
@@ -173,21 +224,21 @@ tests:
           path: spec.secretName
           pattern: '-mtls$'
 
-  - it: fails for caSecret mode
+  - it: fails for caSecret without explicit public trust
     set:
       global.rbac.enabled: true
       global.rbac.certificates.mode: caSecret
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=caSecret is not supported yet. Use selfSigned."
+          errorMessage: "global.rbac.certificates.caBundle must contain exactly one public dedicated CA certificate in PEM format, not a private key or organization chain."
 
-  - it: fails for issuerRef mode
+  - it: fails for issuerRef without explicit public trust
     set:
       global.rbac.enabled: true
       global.rbac.certificates.mode: issuerRef
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=issuerRef is not supported yet. Use selfSigned."
+          errorMessage: "global.rbac.certificates.caBundle must contain exactly one public dedicated CA certificate in PEM format, not a private key or organization chain."
 
   - it: fails for an unknown mode
     set:
@@ -195,7 +246,7 @@ tests:
       global.rbac.certificates.mode: bogus
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=\"bogus\" is not valid. Use selfSigned."
+          errorMessage: "global.rbac.certificates.mode=\"bogus\" is not valid. Use selfSigned, caSecret or issuerRef."
 
   - it: renders a SPIFFE server certificate for each receiver
     set:
@@ -231,6 +282,10 @@ tests:
           path: spec
           value:
             secretName: ucp-spiffe
+            secretTemplate:
+              annotations:
+                radapp.io/release-name: radius
+                radapp.io/release-namespace: radius-system
             duration: 24h
             renewBefore: 8h
             privateKey:
@@ -336,7 +391,7 @@ tests:
       global.rbac.certificates.mode: false
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=\"false\" is not valid. Use selfSigned."
+          errorMessage: "global.rbac.certificates.mode=\"false\" is not valid. Use selfSigned, caSecret or issuerRef."
 
   - it: fails for a zero mode instead of defaulting
     set:
@@ -344,7 +399,7 @@ tests:
       global.rbac.certificates.mode: 0
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=\"0\" is not valid. Use selfSigned."
+          errorMessage: "global.rbac.certificates.mode=\"0\" is not valid. Use selfSigned, caSecret or issuerRef."
 
   - it: fails for an empty mode instead of defaulting
     set:
@@ -352,7 +407,7 @@ tests:
       global.rbac.certificates.mode: ""
     asserts:
       - failedTemplate:
-          errorMessage: "global.rbac.certificates.mode=\"\" is not valid. Use selfSigned."
+          errorMessage: "global.rbac.certificates.mode=\"\" is not valid. Use selfSigned, caSecret or issuerRef."
 
   - it: ignores the certificate mode when authorization is off
     set:
@@ -360,6 +415,39 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: issues a URI-only server certificate for the opted-in engine
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+    documentSelector:
+      path: metadata.name
+      value: bicep-de-spiffe
+    asserts:
+      - equal:
+          path: spec
+          value:
+            secretName: bicep-de-spiffe
+            secretTemplate:
+              annotations:
+                radapp.io/release-name: radius
+                radapp.io/release-namespace: radius-system
+            duration: 24h
+            renewBefore: 8h
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+              rotationPolicy: Always
+            usages:
+              - digital signature
+              - server auth
+            uris:
+              - spiffe://radius.internal/ns/radius-system/sa/bicep-de
+            issuerRef:
+              group: cert-manager.io
+              kind: Issuer
+              name: radius-ca-issuer
 
   - it: fails when global.rootCA.secretName names a receiver's SPIFFE Secret
     set:
@@ -369,6 +457,35 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "global.rootCA.secretName must not be \"ucp-spiffe\": cert-manager writes ucp's SPIFFE server certificate and key to that Secret"
+
+  - it: rejects an active external shared CA alias for the aggregation signer
+    set:
+      global.rbac.enabled: true
+      global.rbac.tls.provider: external
+      global.rootCA.cert: test-ca
+      global.rootCA.secretName: radius-apiserver-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"radius-apiserver-ca\": cert-manager writes the UCP API server CA certificate and signing key to that Secret"
+
+  - it: rejects an external target-cluster alias for the aggregation serving key
+    set:
+      global.rbac.dryRun: true
+      global.rbac.tls.provider: external
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: ucp-apiserver-tls
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"ucp-apiserver-tls\": cert-manager writes UCP's API server certificate and key to that Secret"
+
+  - it: reserves the engine serving key after the engine gate is disabled
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: true
+      global.targetCluster.secretName: bicep-de-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "global.targetCluster.secretName must not be \"bicep-de-spiffe\": cert-manager writes bicep-de's SPIFFE server certificate and key to that Secret"
 
   - it: fails when global.targetCluster.secretName names a receiver's SPIFFE Secret in dryRun
     set:
@@ -447,6 +564,49 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: fails when the external database Secret is the opted-in engine's SPIFFE Secret
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: bicep-de-spiffe
+    asserts:
+      - failedTemplate:
+          errorMessage: "database.external.existingSecret must not be \"bicep-de-spiffe\": cert-manager writes bicep-de's SPIFFE server certificate and key to that Secret, so the key would be written into the database credential Secret"
+
+  - it: fails when the external database Secret is radius-ca in dryRun
+    set:
+      global.rbac.dryRun: true
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: radius-ca
+    asserts:
+      - failedTemplate:
+          errorMessage: "database.external.existingSecret must not be \"radius-ca\": cert-manager writes the Radius CA certificate and signing key to that Secret, so the key would be written into the database credential Secret"
+
+  - it: allows a distinct external database Secret with the opted-in engine
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.host: db.example.com
+      database.external.existingSecret: radius-db
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: ignores an existingSecret override when the external database is not in use
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      database.enabled: true
+      database.external.existingSecret: bicep-de-spiffe
+    asserts:
+      - notFailedTemplate: {}
+
   - it: fails when global.rootCA.secretName is radius-ca with enabled
     set:
       global.rbac.enabled: true
@@ -510,15 +670,15 @@ tests:
       - hasDocuments:
           count: 8
 
-  - it: does not validate reserved authorization Secret names when authorization is off
+  - it: does not expose a prior aggregation signer when authorization is off
     set:
       global.rootCA.cert: test-ca
       global.rootCA.secretName: radius-apiserver-ca
       global.targetCluster.enabled: true
       global.targetCluster.secretName: ucp-apiserver-tls
     asserts:
-      - hasDocuments:
-          count: 0
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"radius-apiserver-ca\": cert-manager writes the UCP API server CA certificate and signing key to that Secret"
 
   - it: ignores inactive shared Secret names that match a receiver's SPIFFE Secret
     set:
@@ -529,12 +689,12 @@ tests:
       - hasDocuments:
           count: 8
 
-  - it: renders no receiver Certificate and does not validate shared Secret names when authorization is off
+  - it: does not expose the active legacy serving key when authorization is off
     set:
       global.rootCA.cert: test-ca
-      global.rootCA.secretName: ucp-spiffe
+      global.rootCA.secretName: ucp-cert
       global.targetCluster.enabled: true
       global.targetCluster.secretName: ucp-spiffe
     asserts:
-      - hasDocuments:
-          count: 0
+      - failedTemplate:
+          errorMessage: "global.rootCA.secretName must not be \"ucp-cert\": the chart writes UCP's legacy API server certificate and key to that Secret"

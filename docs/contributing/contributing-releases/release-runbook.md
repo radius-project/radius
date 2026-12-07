@@ -11,7 +11,7 @@ Use this checklist to run a Radius RC, final, or patch release. The [full releas
 - If resource types or recipe packs changed, [release them and merge the generated Radius update](./README.md#release-resource-type-namespaces-and-recipe-packs) first. Unchanged, already-pinned releases need no action.
 - For an existing channel, select only PRs merged into `main`, label them `backport release/X.Y`, and **rebase-merge** their generated backports before preparation. Automation processes one PR at a time in main's merge order, regardless of input order. Keep each source marker and cherry-pick trailer; require `Validate release branch commits` in the branch rules. Every `supported` version in [`versions.yaml`](../../../versions.yaml) must already have its Radius tag; finish any pending release first.
 - Use the same label and shared backport workflow in `bicep-types-aws`, `dashboard`, and `recipes` after their [caller and credential rollout](https://github.com/radius-project/.github/blob/main/eng/SYNC.md#release-backports). Merge those backports before preparation freezes sibling commits; a change only on a sibling's `main` does not enter an existing release channel.
-- Once `bicep-types-aws` has a `radius` submodule, its `release/X.Y` must pin the Radius commit the release ships. For a later RC, a final, or a patch, [set the pin](./README.md#pin-radius-in-bicep-types-aws) before preparation. For a first RC, set it after the first Prepare Release run, then rerun.
+- Confirm the [AWS channel prerequisites](./README.md#verify-the-approved-aws-source): backported receipt readers, required **Build and test** on AWS `release/X.Y`, the protected receipt refs, and the release App's AWS permissions. Do not merge AWS backports for this channel between preparation and tagging.
 
 ## Steps
 
@@ -22,7 +22,7 @@ Choose the release type:
 | Type    | When to use it                                                                                                                                   |
 |---------|--------------------------------------------------------------------------------------------------------------------------------------------------|
 | `rc`    | First or subsequent candidate for a new minor release.                                                                                           |
-| `final` | Promote the last RC after its docs upmerge, samples upmerge, and sample tests succeed. Do not add untested product or Deployment Engine changes. |
+| `final` | Promote the last RC after its docs validation and sample tests succeed. Do not add untested product, Deployment Engine, docs or samples changes. |
 | `patch` | Release fixes on an existing stable channel.                                                                                                     |
 
 Run [Prepare Release](https://github.com/radius-project/radius/actions/workflows/prepare-release.yaml) from `main`:
@@ -33,17 +33,17 @@ gh workflow run prepare-release.yaml --repo radius-project/radius --ref main -f 
 
 For a final or patch, change `release-type=rc` to `release-type=final` or `release-type=patch`. Preparation computes the full version; do not choose an RC number yourself. For an existing channel, optionally select merged main PRs with `-f backport-pr-numbers="12345,12346"`, using their actual numbers.
 
-For a first RC, preparation freezes the checked-out `main` commit. To select an earlier reachable cutoff, add `-f product-commit="<full-40-character-SHA>"`; preparation verifies that its release metadata and build tooling are compatible. Later `main` or merge-queue changes do not enter that release. This override is not available for subsequent RCs, finals, or patches.
+For a first RC, preparation freezes the checked-out `main` commit by default. To select an earlier reachable cutoff, add `-f product-commit="<full-40-character-SHA>"`; preparation verifies that its release metadata and build tooling are compatible. The AWS pin intent uses this cutoff, and the controller lands the pin only after release approval. Later `main` or merge-queue changes do not enter that release. This override is not available for subsequent RCs, finals, or patches.
 
 Open the run and follow **Summary > Release pull request**. If the CLI did not return a run URL, find your invocation in that workflow's Actions page.
 
-While the first-RC PR remains open, rerunning with the same type/channel retains its cutoff, sibling commits, release date, and curated Highlights/Upgrading. Normally omit `product-commit` on reruns; a different cutoff for the same open preparation is rejected.
+While the first-RC PR remains open, rerunning with the same type/channel retains its cutoff, sibling commits, AWS pin intent, release date, and curated Highlights/Upgrading. Normally omit `product-commit` on reruns; a different cutoff for the same open preparation is rejected.
 
 ### 2. Review and merge the release PR
 
 Review the generated draft PR: version, product commit, sibling commits, selected backports, and expected outputs in `.github/release-plans/`. For RC/final notes, edit only **Highlights** and **Upgrading**; retain the image-pinning warning. Patch notes are fully generated.
 
-For a new final, review `recipeSourceCommit` in `resource-types-contrib` and confirm its `main` push published the signed recipe inventory. This is separate from the `recipes` sibling commit. Preparation retries retain the original recipe SHA.
+For a new final, review `recipeSourceCommit` in `resource-types-contrib` and confirm its `main` push published the signed recipe inventory. This is separate from the `recipes` sibling commit. Preparation retries retain the original recipe SHA. Also review `docsSourceCommit` and `samplesSourceCommit`: preparation pins the commits the last RC validated, and the final publishes exactly those.
 
 Root `CHANGELOG.md` contains finals and patches only. RC.1 and final notes cover the full new-version changes; later RCs show only changes since the preceding RC, and patches only changes since the preceding stable tag in that channel. Entries are newest first within each category. New plans record `changelogPolicy: stable-only`; an RC changes three metadata files, leaving the root changelog unchanged.
 
@@ -56,6 +56,10 @@ For an existing `release/X.Y` channel, also review and **rebase-merge the genera
 Open the automatically started [Release controller](https://github.com/radius-project/radius/actions/workflows/release-controller.yaml). For an existing channel, select the run started by the metadata backport merge and confirm **State: validated and ready to reconcile**, not the initial main-merge run that reports waiting. Review its version, Radius source commit, Deployment Engine commit, and frozen sibling commits. Record the exact **version and source commit** from this run's summary for recovery.
 
 - **Until v0.63.0 final ships:** confirm the Deployment Engine commit includes radius-project/deployment-engine#705 (`e537d7e4b`). This release removes the AWS routes that older Deployment Engines call.
+
+Before approving, read **Validate release plan and source → Report release protection settings (advisory)**. **Present** and **Verified missing** describe the named setting in the effective rulesets or environment policy GitHub returned. **Not visible** means the read was inconclusive (including HTTP 403/404); ask a maintainer to check Settings rather than granting the workflow more access. Review missing settings there too. The report checks Radius and AWS release-branch rules and this version's Radius source, lock, and receipt refs; it does not inspect classic branch protections or ruleset bypass lists. Confirm only the release App can bypass ref restrictions.
+
+The `release` and `publish-bicep` jobs use the `main` branch and `v*` tags; a branch pattern named `v*` does not permit tags. The `release-coordination` environment stores receipts and must remain unprotected. These observations do not block reconciliation or replace the mandatory `release` reviewer check.
 
 In **Review deployments**, approve **Approve release reconciliation** in the `release` environment.
 
@@ -76,15 +80,15 @@ Then require **Publish sibling GitHub Releases** to succeed for recipes, dashboa
 
 ### 5. Finish downstream work
 
-Follow the exact downstream run and PR links in the release summary:
+Follow the exact downstream run links in the release summary:
 
-| Type  | Maintainer action                                                                                                                                                                                                                      |
-|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| RC    | Review and squash-merge the docs and samples upmerge PRs into `edge`, if created. Then [resume the same release](#troubleshooting) so sample tests run. Require all three successful coordination receipts before preparing the final. |
-| Final | Confirm docs publication, samples publication, sample tests, and the final Bicep recipe run all succeed.                                                                                                                               |
-| Patch | Confirm sample tests succeed; no docs/samples release-branch recut is needed.                                                                                                                                                          |
+| Type  | Maintainer action                                                                                                                                                                      |
+|-------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| RC    | Confirm docs validation and sample tests succeed on `edge`. The summary records the tested docs and samples commits; both successful receipts are required before preparing the final. |
+| Final | Confirm docs and samples publish `vX.Y` from the plan's pinned `docsSourceCommit` and `samplesSourceCommit`, sample tests pass on `vX.Y`, and the final Bicep recipe run succeeds.     |
+| Patch | Confirm sample tests succeed on `vX.Y`; docs and samples are not republished.                                                                                                          |
 
-RC upmerges affect only `edge`, not the docs/samples default release branches. Only a final publishes their new `vX.Y` branches and switches their defaults; patches only run sample tests.
+Docs and samples have no upmerges, and `edge` stays their default branch. Fix their content on `edge` first; a final never ships content its last RC did not validate, so cut another RC to include it. Backport a fix a supported release needs with a separate PR into that repository's `vX.Y`. See [docs and samples snapshots](./README.md#monitor-and-approve-publication).
 
 **Finals with `recipeSourceCommit`:** follow the `bicep-recipes / vX.Y.0-<full Radius release commit>` run from the release summary. It publishes the version tags and eligible `latest` aliases from the approved recipe inventory. If the receipt has no run URL, [reconcile the unknown dispatch](./README.md#lost-dispatch-response); do not launch a second publisher.
 
@@ -96,9 +100,9 @@ gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-
 
 ## Verification
 
-- [ ] The release build and required downstream stages succeeded; no approval or upmerge is still pending.
+- [ ] The release build and required downstream stages succeeded; no approval is still pending.
 - [ ] The GitHub Release is public with the correct version, and `release-manifest.json` and staged-installation evidence match the approved source.
-- [ ] RC: all three coordination receipts succeeded. Final/patch: eligible aliases were promoted from verified digests. Final: Bicep recipe publication succeeded.
+- [ ] RC: both coordination receipts succeeded and recorded docs and samples commits. Final/patch: eligible aliases were promoted from verified digests. Final: docs and samples `vX.Y` branch from the plan's pinned commits, and Bicep recipe publication succeeded.
 - [ ] Save the version, source commit, PR links, workflow URLs, and verification evidence in the Teams release thread. A public GitHub Release alone does not mean downstream work is complete.
 
 ## Troubleshooting
@@ -106,8 +110,10 @@ gh workflow run publish-bicep-recipes.yaml --repo radius-project/resource-types-
 **Resume a failed or interrupted release:** fix the reported cause, then use [Resume Release](https://github.com/radius-project/radius/actions/workflows/resume-release.yaml) from `main`. Prefer the exact command in the failed summary. Otherwise replace both example inputs below with that summary's version and full source SHA:
 
 ```bash
-gh workflow run resume-release.yaml --repo radius-project/radius --ref main -f version=v0.62.0-rc.1 -f source-commit="<source-commit-from-summary>"
+gh workflow run resume-release.yaml --repo radius-project/radius --ref main -f version=v0.63.0-rc.1 -f source-commit="<source-commit-from-summary>"
 ```
+
+Resume requires the current GHCR-only Bicep and Deployment Engine release contract, including for published releases. A release whose tagged workflows still use the retired `azure-octo/radius-publisher` cannot resume.
 
 For a frozen first RC, use the resolved release commit from the summary. Before resolution, use the merged metadata PR commit; replaying that same approval identity reuses the original resolved commit. Legacy first RCs and existing-channel releases retain their original release PR squash or metadata-backport commit. **Never substitute the raw product cutoff or current branch tip.** Resume preserves matching tags and locked digests; approvals may be required again.
 
@@ -121,14 +127,12 @@ For a frozen first RC, use the resolved release commit from the summary. Before 
 
 **Provenance attestation or verification failed:** for a transient GitHub or Sigstore error, resume the same release; signing the same staged digests again is safe. A missing or mismatched attestation means the artifact did not come from this tag build. Investigate it instead of bypassing verification.
 
-**Upmerge PR closed without merging:** with the updated coordinator, resume the same release to rerun the bound downstream workflow and create a replacement PR. Merged upmerges are reused. Clean merges create ready PRs; real content conflicts stop for resolution rather than creating draft snapshots. An older tagged coordinator does not gain this behavior by rerunning: follow [closed or conflicting upmerge recovery](./README.md#closed-or-conflicting-upmerge-pull-requests).
+**Docs validation or sample tests failed:** merge the fix into `edge` (or `vX.Y` for final and patch sample tests), then resume the same release. The coordinator dispatches one fresh run on that branch; for an RC, its commit becomes the snapshot the final publishes. See [retrying failed validation](./README.md#retrying-failed-docs-validation-or-sample-tests).
 
 **Controller never started after merge:** follow [manual-start recovery](./README.md#controller-never-started-after-merge) to get the version and source commit from the merged release PR or metadata backport, then run [Approve Release](https://github.com/radius-project/radius/actions/workflows/approve-release.yaml) from `main`. This starts reconciliation; it does not bypass environment approval.
 
 **Preparation blocked:** merge missing backports or finish the preceding release, then rerun Prepare Release with the same inputs. Never edit the generated plan to bypass validation.
 
-**Release plan check fails on the bicep-types-aws Radius pin:** the planned `bicep-types-aws` commit doesn't pin the plan's product commit. [Set the pin](./README.md#pin-radius-in-bicep-types-aws) on `bicep-types-aws` `release/X.Y` to the product commit named in the error, then rerun Prepare Release with the same inputs.
-
-**Release controller fails on the bicep-types-aws Radius pin:** the release PR merged without a passing release plan check. Nothing was tagged, but the merged plan and its `bicep-types-aws` commit can't change, so resuming fails the same way. Follow [break-glass recovery](./README.md#break-glass-recovery).
+**AWS pin validation fails:** do not merge a mismatched plan or change a frozen tag. If it reports AWS changes outside the approved plan, revert them through a reviewed AWS PR and resume the same version, as described in [Verify the approved AWS source](./README.md#verify-the-approved-aws-source).
 
 Never move approved tags, delete locks, overwrite published artifacts, or disable verification. Follow [break-glass recovery](./README.md#break-glass-recovery) for conflicts or fixes needed in already-tagged build code.
