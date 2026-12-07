@@ -1,6 +1,6 @@
 {
   "typeName": "AWS::RedshiftServerless::UsageLimit",
-  "description": "A usage limit of an Amazon Redshift Serverless workgroup, made with Redshift Serverless's CreateUsageLimit. It caps the compute or cross-Region data sharing the workgroup uses in a period, and says what happens when the workgroup reaches it.",
+  "description": "A usage limit of an Amazon Redshift Serverless workgroup, made with Redshift Serverless's CreateUsageLimit. It caps the compute or cross-Region data sharing the workgroup uses in a period, and says what happens when the workgroup reaches it. AWS takes no token or tag on a usage limit and accepts two with the same values, so when Radius loses a create, it looks for a limit with the values it sent that no other Radius resource holds. It adopts that limit, even one made outside Radius, and fails when more than one is left. A delete finishes once the limit is gone, and the workgroup may stay busy for a few seconds after.",
   "properties": {
     "ResourceArn": {
       "type": "string",

@@ -336,6 +336,8 @@ func Run(t *testing.T, s Suite) {
 	t.Run("create-only change after a lost create", func(t *testing.T) { s.lostResendCreateOnly(t) })
 	t.Run("lost create that matches more than one resource", func(t *testing.T) { s.lostCreateDuplicates(t) })
 	t.Run("lost create that also matches a resource another alias holds", func(t *testing.T) { s.lostCreateHeldDuplicate(t) })
+	t.Run("delete a lost create that reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, true) })
+	t.Run("delete a lost create that never reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, false) })
 	if s.NewHandler(awsfake.NewCloudControl()).Options().Recovery == native.RecoverByResend {
 		t.Run("deploy after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodPut, errPartway) })
 		t.Run("delete after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodDelete, errPartway) })
@@ -1196,6 +1198,39 @@ func (s Suite) lostCreateHeldDuplicate(t *testing.T) {
 	h.removeEventually()
 	require.Nil(t, h.record())
 	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
+}
+
+// lostCreateHeldDuplicateDelete deploys the template under another alias, then loses a create of the same template,
+// after it reached AWS or before, and deletes the alias with no deploy between. Find leaves out the resource the other
+// alias holds, so the delete finds only the lost create's resource, or nothing, and removes the record either way. The
+// other alias keeps its resource and its record.
+func (s Suite) lostCreateHeldDuplicateDelete(t *testing.T, reached bool) {
+	if !s.FindSkipsHeld {
+		t.Skip("the handler's Find doesn't leave out resources other aliases hold")
+	}
+	h := s.newHarness(t)
+	if od := h.onDelete(); od != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete it in AWS (onDelete %s)", od)
+	}
+	other := otherPath(h)
+	h.deployAt(other, s.Properties)
+	held := h.recordAt(other).Properties.AWSIdentifier
+
+	h.handler.lose("Create", reached)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	require.True(t, records.IsFirstCreate(h.record()))
+	if reached {
+		require.Equal(t, 2, h.cc.Count(s.TypeName))
+		h.removeEventually()
+	} else {
+		require.Equal(t, []string{held}, h.cc.List(s.TypeName))
+		resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+	}
+	require.Nil(t, h.record())
+	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
+	require.Equal(t, held, h.recordAt(other).Properties.AWSIdentifier, "the other alias keeps its record")
 }
 
 // lostCreateFailedDelete loses a create that reached AWS, and deletes the alias. The delete finds the resource, and
