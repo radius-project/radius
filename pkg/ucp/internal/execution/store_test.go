@@ -41,12 +41,76 @@ func approval() model.Approval {
 	return model.Approval{
 		Subject: "user", Submitter: "deployment-engine.radius-system.svc",
 		Application: "/app", Environment: "/env", Actions: []string{"write"}, Targets: []string{"/resource"},
+		Bounds:         []model.ActionTarget{{Action: "write", Target: "/resource"}},
+		Routes:         []model.ActionTarget{{Action: "write", Target: "/resource"}},
 		TemplateDigest: "sha256:approved", Recipe: &model.RecipeReference{Reference: "registry/recipe@sha256:pinned"},
 	}
 }
 
 func operation() model.OperationApproval {
-	return model.OperationApproval{ResourceID: "/resource", Action: "write", AssignedComponent: "dynamic-rp.radius-system.svc", InputHash: "canonical-input-contract-pending"}
+	input := model.Input{Method: "PUT", Path: "/resource", APIVersion: "2023-10-01-preview", Body: []byte(`{"properties":{}}`)}
+	approval, err := model.BindInput("/resource", "write", "dynamic-rp.radius-system.svc", input)
+	if err != nil {
+		panic(err)
+	}
+	return approval
+}
+
+func TestCreateOperationRequiresCanonicalBinding(t *testing.T) {
+	s, _ := fixture(t)
+	r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+	require.NoError(t, err)
+	for name, mutate := range map[string]func(*model.OperationApproval){
+		"legacy opaque hash":     func(a *model.OperationApproval) { a.InputHash = "canonical-input-contract-pending" },
+		"empty hash":             func(a *model.OperationApproval) { a.InputHash = "" },
+		"noncanonical component": func(a *model.OperationApproval) { a.AssignedComponent = "dynamic-rp" },
+		"ambiguous resource":     func(a *model.OperationApproval) { a.ResourceID = "/planes/../resource" },
+		"empty action":           func(a *model.OperationApproval) { a.Action = " " },
+	} {
+		bound := operation()
+		mutate(&bound)
+		_, _, err := s.CreateOperation(t.Context(), r.ID, etag, bound)
+		require.ErrorIs(t, err, &database.ErrInvalid{}, name)
+	}
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+	require.NoError(t, err)
+	require.Equal(t, model.Envelope{RecordID: r.ID, OperationID: op.ID}, op.Envelope())
+}
+
+func TestCreateOperationRequiresApprovedPair(t *testing.T) {
+	for _, pairs := range [][]model.ActionTarget{
+		nil,
+		{{Action: "write", Target: "/other"}},
+		{{Action: "delete", Target: "/resource"}},
+		{{Action: "write", Target: "/other"}, {Action: "delete", Target: "/resource"}},
+	} {
+		s, _ := fixture(t)
+		a := approval()
+		a.Actions = append(a.Actions, "delete")
+		a.Targets = append(a.Targets, "/other")
+		a.Bounds = pairs
+		a.Routes = nil
+		r, etag, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.NoError(t, err)
+		op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+		require.Nil(t, op)
+		require.ErrorIs(t, err, &database.ErrInvalid{})
+	}
+}
+
+func TestCreateRecordRequiresRoutesInBounds(t *testing.T) {
+	for _, pairs := range [][]model.ActionTarget{
+		nil,
+		{{Action: "write", Target: "/other"}},
+	} {
+		s, _ := fixture(t)
+		a := approval()
+		a.Targets = append(a.Targets, "/other")
+		a.Bounds = pairs
+		a.Routes = []model.ActionTarget{{Action: "write", Target: "/resource"}}
+		_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.ErrorIs(t, err, &database.ErrInvalid{})
+	}
 }
 
 func fixture(t *testing.T) (*Store, *time.Time) {

@@ -1,0 +1,243 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package execution
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
+)
+
+// Envelope is the only execution data carried with routed work: two opaque IDs.
+// It is not authentication and carries no approval; receivers load the bound
+// resource, action, assigned component and input hash from storage.
+type Envelope struct {
+	RecordID    string `json:"recordId"`
+	OperationID string `json:"operationId"`
+}
+
+// Envelope returns the wire identifiers for this operation.
+func (o Operation) Envelope() Envelope {
+	return Envelope{RecordID: o.RecordID, OperationID: o.ID}
+}
+
+// ComponentIdentity returns the caller's canonical component name only from
+// verified authentication context. Missing context must return false; headers,
+// request bodies, and other asserted strings are never identity.
+type ComponentIdentity interface {
+	VerifiedComponent(context.Context) (string, bool)
+}
+
+// RoutedWork is what a receiver derived from the request it actually received.
+// ResourceID and Action must come from the receiver's trusted route mapping.
+type RoutedWork struct {
+	ResourceID string
+	Action     string
+	Input      Input
+}
+
+// Each receiver mode below matches one hop in the design's check table. The mode
+// is fixed by the verifier type a receiver constructs, never inferred from the
+// work or the caller. Every mode is a check-time decision only: none claims the
+// operation, and a revocation after a check passes still requires fencing at the
+// resource-write boundary. Repeating the same envelope with equivalent input is
+// a retry and is accepted while the operation is open; altered input, or input
+// presented with another operation's envelope whose bound input differs, is
+// rejected. Two open operations that bind identical work both accept it;
+// duplicate-execution prevention belongs to worker claims. Only v1 hashes are
+// accepted.
+
+// UCPRequestVerifier is the resource provider's check for requests UCP routes
+// to it: the verified caller is UCP and the operation is assigned to this
+// provider.
+type UCPRequestVerifier struct {
+	check    inputCheck
+	identity ComponentIdentity
+	ucp      string
+}
+
+// NewUCPRequestVerifier requires the canonical names UCP authenticates as and
+// this provider runs as. They come from receiver configuration, never requests.
+func NewUCPRequestVerifier(reader Reader, identity ComponentIdentity, now func() time.Time, ucpComponent, selfComponent string) (*UCPRequestVerifier, error) {
+	if identity == nil {
+		return nil, errors.New("UCP request verifier requires a verified identity source")
+	}
+	if !ValidComponentName(ucpComponent) || !ValidComponentName(selfComponent) || ucpComponent == selfComponent {
+		return nil, errors.New("UCP request verifier requires canonical, distinct UCP and receiver components")
+	}
+	check, err := newInputCheck(reader, now, selfComponent)
+	if err != nil {
+		return nil, err
+	}
+	return &UCPRequestVerifier{check: check, identity: identity, ucp: ucpComponent}, nil
+}
+
+// VerifyFromUCP requires a verified UCP caller, an operation assigned to this
+// provider, and matching resource, action and request input.
+func (v *UCPRequestVerifier) VerifyFromUCP(ctx context.Context, envelope Envelope, work RoutedWork) (*OperationRead, error) {
+	caller, err := verifiedCaller(ctx, v.identity, work)
+	if err != nil {
+		return nil, err
+	}
+	if caller != v.ucp {
+		return nil, deny(work, v1.CodeAuthorizationFailed, nil)
+	}
+	return v.check.verify(ctx, envelope, work, v.check.self)
+}
+
+// QueuedWorkVerifier is a worker's check for work it dequeued. Queued work has
+// no caller; the worker checks the operation is assigned to itself.
+type QueuedWorkVerifier struct {
+	check inputCheck
+}
+
+// NewQueuedWorkVerifier requires the canonical name this worker runs as.
+func NewQueuedWorkVerifier(reader Reader, now func() time.Time, selfComponent string) (*QueuedWorkVerifier, error) {
+	if !ValidComponentName(selfComponent) {
+		return nil, errors.New("queued work verifier requires a canonical receiver component")
+	}
+	check, err := newInputCheck(reader, now, selfComponent)
+	if err != nil {
+		return nil, err
+	}
+	return &QueuedWorkVerifier{check: check}, nil
+}
+
+// VerifyQueued requires an operation assigned to this worker and queued inputs,
+// including the recipe reference, that hash to the bound input.
+func (v *QueuedWorkVerifier) VerifyQueued(ctx context.Context, envelope Envelope, work RoutedWork) (*OperationRead, error) {
+	return v.check.verify(ctx, envelope, work, v.check.self)
+}
+
+// AssignedCallerVerifier is the check for a service the assigned component
+// calls directly, such as the credential broker. The verified caller must be
+// the operation's assigned component. Lease ownership is checked separately.
+type AssignedCallerVerifier struct {
+	check    inputCheck
+	identity ComponentIdentity
+}
+
+// NewAssignedCallerVerifier rejects missing dependencies rather than defaulting them.
+func NewAssignedCallerVerifier(reader Reader, identity ComponentIdentity, now func() time.Time) (*AssignedCallerVerifier, error) {
+	if identity == nil {
+		return nil, errors.New("assigned caller verifier requires a verified identity source")
+	}
+	check, err := newInputCheck(reader, now, "")
+	if err != nil {
+		return nil, err
+	}
+	return &AssignedCallerVerifier{check: check, identity: identity}, nil
+}
+
+// VerifyAssignedCaller requires a verified caller equal to the operation's
+// assigned component and matching resource, action and input.
+func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envelope Envelope, work RoutedWork) (*OperationRead, error) {
+	caller, err := verifiedCaller(ctx, v.identity, work)
+	if err != nil {
+		return nil, err
+	}
+	return v.check.verify(ctx, envelope, work, caller)
+}
+
+type inputCheck struct {
+	reader Reader
+	now    func() time.Time
+	self   string
+}
+
+// newInputCheck leaves self empty for the assigned-caller mode, which compares
+// against the verified caller instead; constructors validate self names.
+func newInputCheck(reader Reader, now func() time.Time, self string) (inputCheck, error) {
+	if reader == nil || now == nil {
+		return inputCheck{}, errors.New("execution input verifier requires a reader and clock")
+	}
+	return inputCheck{reader: reader, now: now, self: self}, nil
+}
+
+func verifiedCaller(ctx context.Context, identity ComponentIdentity, work RoutedWork) (string, error) {
+	caller, verified := identity.VerifiedComponent(ctx)
+	if !verified || !ValidComponentName(caller) {
+		return "", deny(work, v1.CodeInvalidAuthenticationInfo, nil)
+	}
+	return caller, nil
+}
+
+func deny(work RoutedWork, code string, cause error) error {
+	err := &authz.DeniedError{Code: code, Action: work.Input.Method, Target: work.Input.Path}
+	if cause != nil {
+		return fmt.Errorf("%w: %w", err, cause)
+	}
+	return err
+}
+
+// verify checks stored state against work. assignedTo is the component the
+// mode requires the operation to be assigned to; it is never empty here.
+func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWork, assignedTo string) (*OperationRead, error) {
+	if !ValidComponentName(assignedTo) {
+		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
+	}
+	// Hash what was received before any lookup, so malformed input never
+	// depends on stored state.
+	received, err := work.Input.Hash()
+	if err != nil {
+		return nil, deny(work, v1.CodeOperationInputMismatch, err)
+	}
+	read, err := c.reader.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
+	if err != nil {
+		if errors.Is(err, ErrRecordNotFound) {
+			return nil, deny(work, v1.CodeExecutionRecordNotActive, err)
+		}
+		if errors.Is(err, &database.ErrNotFound{}) || errors.Is(err, &database.ErrInvalid{}) {
+			return nil, deny(work, v1.CodeOperationNotAssigned, err)
+		}
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, err)
+	}
+	if read == nil || read.Record == nil || read.Operation == nil {
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, nil)
+	}
+	record, op := read.Record, read.Operation
+	if !record.Active(c.now()) {
+		return nil, deny(work, v1.CodeExecutionRecordNotActive, nil)
+	}
+	// Effective parent authority is not implemented; never treat a nested
+	// record's local status as sufficient.
+	if record.Approval.ParentRecordID != "" {
+		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+	}
+	if op.Final() || op.Approval.AssignedComponent != assignedTo {
+		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
+	}
+	if !ValidInputHash(op.Approval.InputHash) {
+		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
+	}
+	if !SameID(op.Approval.ResourceID, work.ResourceID) || !SameID(op.Approval.Action, work.Action) {
+		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+	}
+	if !ContainsPair(record.Approval.Bounds, op.Approval.Action, op.Approval.ResourceID) ||
+		!ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
+		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+	}
+	if op.Approval.InputHash != received {
+		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
+	}
+	return read, nil
+}
