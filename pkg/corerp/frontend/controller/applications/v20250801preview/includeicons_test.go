@@ -20,13 +20,34 @@ import (
 	"bytes"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/authz/execution"
 	corerpv20250801preview "github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestGraphMediaTypeChangesBoundInput(t *testing.T) {
+	var hashes []string
+	for _, contentType := range []string{"", "application/json"} {
+		req := httptest.NewRequest(http.MethodPost,
+			"/planes/radius/local/resourceGroups/dev/providers/Radius.Core/applications/app/getGraph?api-version=2025-08-01-preview",
+			bytes.NewBufferString(`{"includeIcons":true}`))
+		req.Header.Set("Content-Type", contentType)
+		input, err := execution.InputFromRequest(req, "", 1024)
+		require.NoError(t, err)
+		graph, err := readGraphRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, contentType != "", to.Bool(graph.IncludeIcons))
+		hash, err := input.Hash()
+		require.NoError(t, err)
+		hashes = append(hashes, hash)
+	}
+	require.NotEqual(t, hashes[0], hashes[1], "the real handler observes different work")
+}
 
 // Test_readGraphRequest enumerates the request-body shapes getGraph must
 // tolerate. Both includeIcons and dependsOnEdges are additive on the wire, so

@@ -21,6 +21,9 @@ POSTGRES_CONTAINER_NAME=radius-postgres
 
 ##@ Database
 
+# db-init mounts only init-db.sh and its SQL file: the PostgreSQL image runs
+# every *.sh in its init directory, and deploy/init-db also holds scripts for
+# external servers.
 .PHONY: db-init
 db-init: db-dependency-docker-running ## Initialize a local PostgresSQL database for testing
 	@echo "$(ARROW) Initializing local PostgresSQL database"
@@ -41,7 +44,8 @@ db-init: db-dependency-docker-running ## Initialize a local PostgresSQL database
 			--publish 5432:5432 \
 			--env POSTGRES_USER=$(POSTGRES_USER) \
 			--env POSTGRES_PASSWORD=$(POSTGRES_PASSWORD) \
-			--volume $(PWD)/deploy/init-db/:/docker-entrypoint-initdb.d/ \
+			--volume $(PWD)/deploy/init-db/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro \
+			--volume $(PWD)/deploy/init-db/db.sql.txt:/docker-entrypoint-initdb.d/db.sql.txt:ro \
 			$(POSTGRES_IMAGE) 1> /dev/null; \
 		echo "Started PostgresSQL container $(POSTGRES_CONTAINER_NAME)"; \
 	fi;

@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	gomock "go.uber.org/mock/gomock"
+	types "k8s.io/apimachinery/pkg/types"
 	api "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -228,6 +229,45 @@ func (c *MockInterfaceGetKubeContextCall) Do(f func() (*api.Config, error)) *Moc
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockInterfaceGetKubeContextCall) DoAndReturn(f func() (*api.Config, error)) *MockInterfaceGetKubeContextCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// NamespaceUIDs mocks base method.
+func (m *MockInterface) NamespaceUIDs(ctx context.Context, kubeContext string, namespaces []string) (map[string]types.UID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NamespaceUIDs", ctx, kubeContext, namespaces)
+	ret0, _ := ret[0].(map[string]types.UID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NamespaceUIDs indicates an expected call of NamespaceUIDs.
+func (mr *MockInterfaceMockRecorder) NamespaceUIDs(ctx, kubeContext, namespaces any) *MockInterfaceNamespaceUIDsCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NamespaceUIDs", reflect.TypeOf((*MockInterface)(nil).NamespaceUIDs), ctx, kubeContext, namespaces)
+	return &MockInterfaceNamespaceUIDsCall{Call: call}
+}
+
+// MockInterfaceNamespaceUIDsCall wrap *gomock.Call
+type MockInterfaceNamespaceUIDsCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceNamespaceUIDsCall) Return(arg0 map[string]types.UID, arg1 error) *MockInterfaceNamespaceUIDsCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceNamespaceUIDsCall) Do(f func(context.Context, string, []string) (map[string]types.UID, error)) *MockInterfaceNamespaceUIDsCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceNamespaceUIDsCall) DoAndReturn(f func(context.Context, string, []string) (map[string]types.UID, error)) *MockInterfaceNamespaceUIDsCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }
