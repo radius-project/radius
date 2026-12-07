@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 const (
@@ -33,6 +34,9 @@ const (
 
 	// binaryRepo is the name of the remote bicep binary repository
 	binaryRepo = "https://github.com/Azure/bicep/releases/download/" + bicepVersion + "/"
+
+	// bicepDownloadTimeout limits the duration of a download, including reading the response body.
+	bicepDownloadTimeout = 5 * time.Minute
 )
 
 // validPlatforms is a map of valid platforms to download for. The key is the combination of GOOS and GOARCH.
@@ -48,7 +52,6 @@ var validPlatforms = map[string]string{
 // GetLocalFilepath returns the local binary file path. It does not verify that the file
 // exists on disk.
 //
-
 // GetLocalFilepath checks for an override path in an environment variable, and if it exists, returns it. If not, it
 // returns the path to the binary in the user's home directory. It returns an error if it cannot find the user's home
 // directory or if the filename is invalid.
@@ -104,7 +107,6 @@ func getOverridePath(overrideEnvVarName string, binaryName string) (string, erro
 
 // GetValidPlatform returns the valid platform for the current OS and architecture.
 //
-
 // GetValidPlatform checks if the given OS and architecture combination is supported and returns the corresponding
 // platform string if it is, or an error if it is not.
 func GetValidPlatform(currentOS, currentArch string) (string, error) {
@@ -130,8 +132,18 @@ func DownloadToFolder(filepath string) error {
 	return downloadToFolder(filepath, binaryRepo+binaryName)
 }
 
+// downloadToFolder uses a bounded HTTP client so stalled downloads return an error.
 func downloadToFolder(filename, downloadURL string) error {
-	resp, err := http.Get(downloadURL)
+	client := &http.Client{
+		Timeout: bicepDownloadTimeout,
+	}
+
+	return downloadWithClient(client, filename, downloadURL)
+}
+
+// downloadWithClient downloads the binary using the supplied HTTP client.
+func downloadWithClient(client *http.Client, filename, downloadURL string) error {
+	resp, err := client.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
 	}
@@ -160,7 +172,7 @@ func downloadToFolder(filename, downloadURL string) error {
 		return fmt.Errorf("failed to change permissions for %s: %w", filename, err)
 	}
 	if err := bicepBinary.Close(); err != nil {
-		return fmt.Errorf("failed to close downloaded bicep file: %w", err)
+		return fmt.Errorf("failed to close downloaded bicep file %s: %w", filename, err)
 	}
 	if err := os.Rename(bicepBinary.Name(), filename); err != nil {
 		return fmt.Errorf("failed to replace bicep binary %s: %w", filename, err)

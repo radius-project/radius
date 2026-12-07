@@ -19,6 +19,7 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/radius-project/radius/internal/tooling"
 	"github.com/stretchr/testify/require"
@@ -100,6 +102,66 @@ func TestDownloadToFolder(t *testing.T) {
 					require.Empty(t, temporaryFiles)
 				})
 			}
+		})
+	}
+}
+
+func TestDownloadTimeoutPreservesExistingBinary(t *testing.T) {
+	t.Parallel()
+
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+
+				_, err := w.Write([]byte("partial download"))
+				if err != nil {
+					t.Errorf("write download response: %v", err)
+					return
+				}
+
+				// Send part of the response before stalling the download.
+				w.(http.Flusher).Flush()
+
+				// Wait for the client to cancel the request when its timeout expires.
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+
+			filename := filepath.Join(t.TempDir(), "bin", "bicep")
+			const previous = "previous binary"
+
+			if installed {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0o755))
+				require.NoError(t, os.WriteFile(filename, []byte(previous), 0o755))
+			}
+
+			// Use a short timeout to exercise the stalled download without delaying the test suite.
+			client := &http.Client{
+				Timeout: time.Second,
+			}
+
+			err := downloadWithClient(client, filename, server.URL)
+			require.Error(t, err)
+			require.ErrorContains(t, err, server.URL)
+
+			var timeoutErr net.Error
+			require.ErrorAs(t, err, &timeoutErr)
+			require.True(t, timeoutErr.Timeout())
+
+			// A failed download must preserve the installed binary and must not leave a partial binary.
+			if installed {
+				actual, err := os.ReadFile(filename)
+				require.NoError(t, err)
+				require.Equal(t, previous, string(actual))
+			} else {
+				_, err := os.Stat(filename)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+
+			temporaryFiles, err := filepath.Glob(filepath.Join(filepath.Dir(filename), ".bicep-*"))
+			require.NoError(t, err)
+			require.Empty(t, temporaryFiles)
 		})
 	}
 }
