@@ -633,9 +633,10 @@ func Test_Deploy_PutErrorKeepsTracking(t *testing.T) {
 	require.Equal(t, "secret-ana", h.api.password(testVC, "ana"))
 }
 
-// Test_Deploy_FailedDeleteLeavesOutsideCredential checks that an update whose delete of a username fails, including
-// one AWS may have applied, claims none of the usernames it adds: cy was set outside Radius, so neither a delete of the
-// alias nor a deploy that goes back to the last template removes it.
+// Test_Deploy_FailedDeleteLeavesOutsideCredential checks that an update whose delete of a username AWS applied, but
+// whose call failed, such as with a lost response or a throttle on the SDK's retry, claims none of the usernames it
+// adds: cy was set outside Radius, so neither a delete of the alias nor a deploy that goes back to the last template
+// removes it.
 func Test_Deploy_FailedDeleteLeavesOutsideCredential(t *testing.T) {
 	var throttle *smithy.OperationError
 	require.ErrorAs(t, apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down"), &throttle)
@@ -670,10 +671,12 @@ func Test_Deploy_FailedDeleteLeavesOutsideCredential(t *testing.T) {
 				outside[credentialsProperty] = append(outside[credentialsProperty].([]any), map[string]any{usernameField: "cy", passwordField: "secret-outside"})
 				store.Put(outsideType, testVC, outside)
 
-				h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = failure.err
+				// The delete of ana takes effect in AWS, and then its call fails.
+				h.api.failer.FailOn(0, failure.err, true)
 				status, _ := d.Put(creds(testVC, "bo", "secret-bo", "cy", "secret-cy"))
 				require.Equal(t, failure.status, status)
-				delete(h.api.errs, "DeleteVoiceConnectorTerminationCredentials")
+				require.NotContains(t, h.api.usernames(testVC), "ana", "AWS applied the delete")
+				require.Equal(t, "secret-outside", h.api.password(testVC, "cy"), "the update never sent its Put")
 
 				then(t, d)
 				require.Contains(t, h.api.usernames(testVC), "cy", "Radius never claimed the credential set outside it")

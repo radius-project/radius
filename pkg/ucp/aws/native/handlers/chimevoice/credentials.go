@@ -360,8 +360,9 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 }
 
 // Update deletes the usernames the template no longer lists, then sets the credentials AWS doesn't list and those
-// whose password UCP sends. A failure of the delete is rejected, so the record keeps every username it may still have
-// to delete; deleting one AWS no longer has succeeds. A failure of the Put after the delete is partly applied.
+// whose password UCP sends. A failure of the delete is rejected, even one AWS may have applied, so the record keeps
+// every username it may still have to delete; deleting one AWS no longer has succeeds. A failure of the Put after the
+// delete is partly applied.
 func (h *TerminationCredentials) Update(ctx context.Context, request native.UpdateRequest) error {
 	vc, err := voiceConnectorOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
@@ -388,8 +389,11 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 			if err == nil || errors.As(err, &accepted) {
 				return err
 			}
-			// AWS applied none of the delete, even when its response was lost, so the record keeps every username it
-			// may still have to delete. A throttle isn't the request's fault.
+			// AWS may have applied the delete, such as when its response was lost or an earlier attempt of it reached
+			// AWS, but the failure is reported as rejected either way, so the record keeps the usernames of the last
+			// deploy, which it may still have to delete, and claims none of the update's, which may be credentials
+			// someone set outside Radius. Deleting a username AWS no longer has succeeds. A throttle isn't the
+			// request's fault.
 			var answered *native.Failure
 			rejected := errors.As(awsapi.Rejected(err), &answered)
 			if rejected && answered.Throttled {

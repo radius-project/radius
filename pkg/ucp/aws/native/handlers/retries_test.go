@@ -27,7 +27,9 @@ import (
 	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 // Test_Replay_Retries checks how a handler from All reports an error the SDK got after retrying a call, against RDS's
@@ -117,6 +119,16 @@ func Test_Replay_Throttles(t *testing.T) {
 	requireThrottled(t, err, native.OutcomeRejected)
 	_, err = create("AWS::Amplify::BackendEnvironment", environment)
 	requireThrottled(t, err, native.OutcomeUnknown)
+	// A create AWS rejects on the only attempt made nothing, so the handler doesn't read whether one made the
+	// environment. After a 500, the read is throttled, so UCP can't tell, and keeps the record.
+	_, err = create("AWS::Amplify::BackendEnvironment", environment)
+	require.ErrorContains(t, err, "BadRequestException")
+	require.Equal(t, native.OutcomeRejected, records.OutcomeOf(awsapi.StartError(err)))
+	_, err = create("AWS::Amplify::BackendEnvironment", environment)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 
 	err = all["AWS::OpenSearchService::VpcEndpoint"].Delete(ctx, awsreplay.Region, "aos-0123456789abcdef")
 	requireThrottled(t, err, native.OutcomeRejected)
