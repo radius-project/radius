@@ -55,6 +55,7 @@ const (
 
 // API names reported by MissingAdaptersError and Runtime.Status.
 const (
+	APIIssue       = "issue"
 	APIIssueNested = "issueNested"
 	APICallback    = "callback"
 	APIChildren    = "children"
@@ -95,6 +96,7 @@ func (e *MissingAdaptersError) Is(target error) bool { return target == ErrAdapt
 // overlay is on and either is unavailable, the request fails with 503
 // AuthorizationUnavailable.
 var requirements = map[string][]string{
+	APIIssue:       {AdapterStore, AdapterCatalog, AdapterWork, AdapterSubmitter, AdapterRouter},
 	APIIssueNested: {AdapterStore, AdapterCatalog, AdapterWork, AdapterWorkNested, AdapterSubmitter},
 	APICallback:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterSubmitter, AdapterRouter},
 	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterRouter, AdapterDependencies},
@@ -238,20 +240,25 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 }
 
 // BindProxyRequest prepares a request UCP is about to proxy to a resource
-// provider. It always removes RecordHeader. Without that header, verified
-// submitter mutations are denied in enforce mode and reported in dry-run mode.
-// Other unanchored requests and requests outside enforce mode remain unbound.
-// In enforce mode a request that names
-// a record must pass Authority.CheckCallback; UCP then creates an operation
-// for the request's input under that record and binds it with
-// WithRoutedOperation, so the envelope transport attaches the envelope. Any
-// failure returns a response and req must not be forwarded.
+// provider. It always removes RecordHeader. In enforce mode a request that
+// names a record must pass Authority.CheckCallback; UCP then creates an
+// operation for the request's input under that record. A header-less PUT that
+// can reach the deployment engine on a radius plane is approved with
+// Authority.Issue instead, and UCP creates the root operation for the
+// deployment (see bindDeployment). Either is bound as WithRoutedOperation
+// binds it, with its path, so the envelope transport attaches the envelope,
+// including under a downstream path base. Any failure returns a
+// response and req must not be forwarded. In dryRun a deployment PUT is
+// previewed and forwarded unbound; any other request, and every request
+// outside enforce and dryRun, is returned unbound.
+// Verified submitter mutations without a record header are denied before
+// root or callback dispatch in enforce, and reported in dryRun.
 //
 // req must be the outgoing request, with UCP's path base already removed.
 // escapedPath is the caller's escaped path with the same base removed. A named
-// callback whose escaped path differs from the canonical escaping of req's
-// path is denied, because the operation would bind a spelling the caller did
-// not send.
+// callback or deployment whose escaped path differs from the canonical
+// escaping of req's path is denied, because the operation would bind a
+// spelling the caller did not send.
 func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
 	recordID := req.Header.Get(RecordHeader)
 	named := len(req.Header.Values(RecordHeader)) > 0
@@ -267,14 +274,32 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 			}
 		}
 	}
-	if !named || r.Mode() != authz.ModeEnforce {
+	mode := r.Mode()
+	if mode == authz.ModeDryRun && !named && deploymentCandidate(req, escapedPath) {
+		r.previewDeployment(req, escapedPath)
 		return req, nil
 	}
-	op, err := r.bindCallback(req, recordID, escapedPath)
+	if mode != authz.ModeEnforce {
+		return req, nil
+	}
+	var op *model.Operation
+	var err error
+	switch {
+	case named:
+		op, err = r.bindCallback(req, recordID, escapedPath)
+	case deploymentCandidate(req, escapedPath):
+		op, err = r.bindDeployment(req, escapedPath)
+	default:
+		return req, nil
+	}
 	if err != nil {
+		var invalid *invalidRequestError
+		if errors.As(err, &invalid) {
+			return nil, rest.NewBadRequestResponse(invalid.Error())
+		}
 		return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 	}
-	return req.WithContext(WithRoutedOperation(req.Context(), op)), nil
+	return withRoutedPath(req, op), nil
 }
 
 func (r *Runtime) bindCallback(req *http.Request, recordID, escapedPath string) (*model.Operation, error) {

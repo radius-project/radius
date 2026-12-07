@@ -90,6 +90,10 @@ func (*PreflightResolver) Callback(context.Context, *http.Request) (WorkBounds, 
 
 const preflightAPIVersion = "api-version=2020-10-01"
 
+// ErrUnsupportedDeploymentVersion matches an Expand error for an unsupported
+// deployment API version, before any preflight call.
+var ErrUnsupportedDeploymentVersion = errors.New("preflight requires exactly " + preflightAPIVersion)
+
 // ErrMalformedDeployment matches an Expand error for a deployment body that UCP
 // rejects locally, before any preflight call.
 var ErrMalformedDeployment = errors.New("the deployment is not a supported inline incremental deployment")
@@ -116,7 +120,8 @@ func (e *PreflightIncompleteError) Error() string {
 }
 
 // UnusablePlaneError is the Expand error for a deployment in a radius plane
-// whose deployment engine endpoint UCP cannot use. It matches
+// that has no deployment engine endpoint UCP can use, because none is
+// configured or the configured one is unusable. It matches
 // ErrAdapterUnavailable. Its message names only the plane, never the endpoint,
 // so the authority can return it to the caller.
 type UnusablePlaneError struct {
@@ -126,7 +131,7 @@ type UnusablePlaneError struct {
 
 // Error implements error.
 func (e *UnusablePlaneError) Error() string {
-	return fmt.Sprintf("the deployment engine endpoint configured for plane %q cannot be used for preflight: %s", e.Plane, ErrAdapterUnavailable)
+	return fmt.Sprintf("plane %q has no deployment engine endpoint UCP can use for preflight: %s", e.Plane, ErrAdapterUnavailable)
 }
 
 // Is matches ErrAdapterUnavailable.
@@ -149,14 +154,14 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, errors.New("preflight approves only radius-plane deployment PUTs")
 	}
 	if req.URL.RawQuery != preflightAPIVersion {
-		return DeploymentPlan{}, fmt.Errorf("preflight requires exactly %s", preflightAPIVersion)
+		return DeploymentPlan{}, ErrUnsupportedDeploymentVersion
 	}
 	if r.unusable[strings.ToLower(match[1])] {
 		return DeploymentPlan{}, &UnusablePlaneError{Plane: match[1]}
 	}
 	client, ok := r.clients[strings.ToLower(match[1])]
 	if !ok {
-		return DeploymentPlan{}, fmt.Errorf("no deployment engine is configured for plane %q", match[1])
+		return DeploymentPlan{}, &UnusablePlaneError{Plane: match[1]}
 	}
 	body, err := readBody(req)
 	if err != nil {
