@@ -199,8 +199,10 @@ func (h *TemplateAlias) ReadRecorded(ctx context.Context, region string, identif
 	return properties, nil, nil
 }
 
-// point points the alias to version, for an alias that exists, and waits until a read shows it.
-func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, version int64) error {
+// point points the alias to version, for an alias that exists, and waits until a read shows it. checked says the
+// worker checks the version again once point returns (see UpdateProgress): only then can AWS's answer to the update
+// confirm it for reads without a version.
+func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, version int64, checked bool) error {
 	out, err := h.api.UpdateTemplateAlias(ctx, &quicksight.UpdateTemplateAliasInput{
 		AwsAccountId:          aws.String(id.account),
 		TemplateId:            aws.String(id.template),
@@ -210,19 +212,20 @@ func (h *TemplateAlias) point(ctx context.Context, region string, id aliasID, ve
 	if err != nil {
 		return startError(templateAliasType, "template", err)
 	}
-	return h.confirm(ctx, region, id, version, answers(out.TemplateAlias, id, version))
+	return h.confirm(ctx, region, id, version, checked && answers(out.TemplateAlias, region, id, version))
 }
 
-// answers reports whether alias, from AWS's answer to an update, shows the alias with the identifier pointing to
-// version. An answer that names another alias, by its name or its ARN, shows nothing.
-func answers(alias *types.TemplateAlias, id aliasID, version int64) bool {
-	if alias == nil || aws.ToInt64(alias.TemplateVersionNumber) != version {
+// answers reports whether alias, from AWS's answer to an update in region, shows the alias with the identifier
+// pointing to version. The answer must name the alias, by its name or its ARN, and an answer that names another
+// alias, or the alias in another region or account, shows nothing.
+func answers(alias *types.TemplateAlias, region string, id aliasID, version int64) bool {
+	if alias == nil || aws.ToInt64(alias.TemplateVersionNumber) != version || alias.AliasName == nil && alias.Arn == nil {
 		return false
 	}
 	if alias.AliasName != nil && *alias.AliasName != id.alias {
 		return false
 	}
-	return alias.Arn == nil || strings.HasSuffix(*alias.Arn, fmt.Sprintf(":%s:template/%s/alias/%s", id.account, id.template, id.alias))
+	return alias.Arn == nil || strings.HasSuffix(*alias.Arn, fmt.Sprintf(":quicksight:%s:%s:template/%s/alias/%s", region, id.account, id.template, id.alias))
 }
 
 // confirm reads the alias until it shows version, for up to confirmReads reads. AWS accepted the change, but until a
@@ -287,7 +290,8 @@ func (h *TemplateAlias) Create(ctx context.Context, request native.CreateRequest
 		TemplateVersionNumber: aws.Int64(version),
 	}, inRegion(request.Region))
 	if awsapi.HasCode(err, "ResourceExistsException") {
-		pointErr := h.point(ctx, request.Region, id, version)
+		// Create's progress doesn't check the version, so only a read that shows it confirms it.
+		pointErr := h.point(ctx, request.Region, id, version, false)
 		if pointErr != nil && awsapi.Retried(err) {
 			// An earlier attempt of this create may have made the alias, so a failed update doesn't show the create
 			// made nothing, and UCP keeps the record.
@@ -323,7 +327,9 @@ func (h *TemplateAlias) Update(ctx context.Context, request native.UpdateRequest
 	if err != nil {
 		return err
 	}
-	return h.point(ctx, request.Region, id, version)
+	// An update UCP reserved before it kept the version as the update's state has none, and then its progress doesn't
+	// check the version, so only a read that shows it confirms it.
+	return h.point(ctx, request.Region, id, version, request.State != "")
 }
 
 // Delete changes nothing. AWS's docs say DeleteTemplateAlias also deletes the template version the alias points to,

@@ -144,8 +144,8 @@ type fakeAPI struct {
 	afterUpdate []int64
 	scripted    []int64
 
-	// answerAlias makes UpdateTemplateAlias answer with this AliasName instead of the alias it updated.
-	answerAlias string
+	// answerEdit changes the alias UpdateTemplateAlias answers with, such as to name another alias.
+	answerEdit func(*types.TemplateAlias)
 
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
@@ -492,8 +492,8 @@ func (f *fakeAPI) UpdateTemplateAlias(ctx context.Context, in *quicksight.Update
 	if !f.noVersion {
 		out.TemplateVersionNumber = in.TemplateVersionNumber
 	}
-	if f.answerAlias != "" {
-		out.AliasName, out.Arn = aws.String(f.answerAlias), nil
+	if f.answerEdit != nil {
+		f.answerEdit(out)
 	}
 	f.scripted, f.afterUpdate = f.afterUpdate, nil
 	return &quicksight.UpdateTemplateAliasOutput{TemplateAlias: out, Status: 200}, nil

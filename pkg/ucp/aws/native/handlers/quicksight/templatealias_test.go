@@ -18,13 +18,16 @@ package quicksight
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/quicksight"
+	"github.com/aws/aws-sdk-go-v2/service/quicksight/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
@@ -410,13 +413,58 @@ func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
 	require.Nil(t, p.Failure, "a read without a version doesn't fail the update")
 }
 
-// Test_TemplateAlias_AnswerForAnotherAlias checks that an update whose answer names another alias doesn't confirm the
-// update when reads have no version.
-func Test_TemplateAlias_AnswerForAnotherAlias(t *testing.T) {
+// Test_TemplateAlias_AnswerConfirms checks which answers to an update confirm it when reads have no version: one that
+// names the alias, by its name or its ARN in the alias's region and account, and only for an update whose progress
+// checks the version (native.UpdatePreparer state). Anything else fails the update with an unknown outcome.
+func Test_TemplateAlias_AnswerConfirms(t *testing.T) {
+	arn := func(region string, account string) string {
+		return fmt.Sprintf("arn:aws:quicksight:%s:%s:template/report/alias/live", region, account)
+	}
+	desired := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
+	for _, tc := range []struct {
+		name      string
+		edit      func(*types.TemplateAlias)
+		state     bool
+		confirmed bool
+	}{
+		{"the alias by name and ARN", func(*types.TemplateAlias) {}, true, true},
+		{"the alias by name only", func(a *types.TemplateAlias) { a.Arn = nil }, true, true},
+		{"the alias by ARN only", func(a *types.TemplateAlias) { a.AliasName = nil }, true, true},
+		{"another alias", func(a *types.TemplateAlias) { a.AliasName, a.Arn = aws.String("staging"), nil }, true, false},
+		{"no name or ARN", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, nil }, true, false},
+		{"an ARN in another region", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, aws.String(arn("eu-west-1", account)) }, true, false},
+		{"an ARN in another account", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, aws.String(arn(region, "999999999999")) }, true, false},
+		{"an update reserved without state", func(*types.TemplateAlias) {}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, api := newAliasHandler()
+			id := makeAlias(t, h, aliasTemplate())
+			api.describeNoVersion, api.answerEdit = true, tc.edit
+			state := ""
+			if tc.state {
+				state = "3"
+			}
+			err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state})
+			if tc.confirmed {
+				require.NoError(t, err)
+				return
+			}
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		})
+	}
+}
+
+// Test_TemplateAlias_CreateExistingVersionless checks a create that finds the alias already there and points it to the
+// template's version when reads have no version. A create's progress doesn't check the version, so AWS's answer to
+// the update doesn't confirm it, and the create fails with an unknown outcome that keeps the identifier.
+func Test_TemplateAlias_CreateExistingVersionless(t *testing.T) {
 	h, api := newAliasHandler()
-	id := makeAlias(t, h, aliasTemplate())
-	api.describeNoVersion, api.answerAlias = true, "staging"
-	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	makeAlias(t, h, aliasTemplate())
+	api.describeNoVersion = true
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	require.Equal(t, account+"|report|live", id)
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)

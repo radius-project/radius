@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,17 +114,12 @@ func Test_ConflictAfterRetry(t *testing.T) {
 // ResourceExistsException, the alias was there before the create, so the update's rejection stands.
 func Test_TemplateAlias_ExistsAfterRetry(t *testing.T) {
 	createWith := func(t *testing.T, failFirst bool) (string, int, error) {
-		var mu sync.Mutex
-		creates := 0
+		var creates atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.Method {
 			case http.MethodPost:
-				mu.Lock()
-				creates++
-				first := creates == 1
-				mu.Unlock()
-				if first && failFirst {
+				if creates.Add(1) == 1 && failFirst {
 					w.Header().Set("X-Amzn-Errortype", "InternalFailureException")
 					w.WriteHeader(http.StatusInternalServerError)
 					_, _ = w.Write([]byte(`{"Message": "internal error"}`))
@@ -154,7 +150,7 @@ func Test_TemplateAlias_ExistsAfterRetry(t *testing.T) {
 			},
 		})
 		id, err := NewTemplateAlias(client).Create(t.Context(), native.CreateRequest{Region: region, Properties: aliasTemplate()})
-		return id, creates, err
+		return id, int(creates.Load()), err
 	}
 
 	id, creates, err := createWith(t, true)
