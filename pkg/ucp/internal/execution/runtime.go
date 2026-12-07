@@ -46,6 +46,8 @@ const (
 	AdapterStore        = "store"
 	AdapterCatalog      = "catalog"
 	AdapterWork         = "work"
+	AdapterWorkCallback = "workCallback"
+	AdapterWorkNested   = "workNested"
 	AdapterSubmitter    = "submitter"
 	AdapterRouter       = "router"
 	AdapterDependencies = "dependencies"
@@ -93,9 +95,9 @@ func (e *MissingAdaptersError) Is(target error) bool { return target == ErrAdapt
 // overlay is on and either is unavailable, the request fails with 503
 // AuthorizationUnavailable.
 var requirements = map[string][]string{
-	APIIssueNested: {AdapterStore, AdapterCatalog, AdapterWork, AdapterSubmitter},
-	APICallback:    {AdapterStore, AdapterCatalog, AdapterWork, AdapterSubmitter, AdapterRouter},
-	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWork, AdapterRouter, AdapterDependencies},
+	APIIssueNested: {AdapterStore, AdapterCatalog, AdapterWork, AdapterWorkNested, AdapterSubmitter},
+	APICallback:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterSubmitter, AdapterRouter},
+	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterRouter, AdapterDependencies},
 	APILeases:      {AdapterStore},
 }
 
@@ -156,6 +158,13 @@ func (r *Runtime) present(adapter string) bool {
 		return o.Catalog != nil
 	case AdapterWork:
 		return o.Work != nil
+	case AdapterWorkCallback, AdapterWorkNested:
+		// An expand-only resolver, such as PreflightResolver, cannot resolve
+		// callbacks or prove that a nested deployment is a subset of its
+		// parent's approved expansion, so the callback, children and nested
+		// issuance APIs stay fail-closed.
+		expandOnly, ok := o.Work.(interface{ ExpandOnly() bool })
+		return o.Work != nil && !(ok && expandOnly.ExpandOnly())
 	case AdapterSubmitter:
 		return model.ValidComponentName(o.Submitter)
 	case AdapterRouter:
@@ -383,6 +392,9 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	if errors.Is(err, ErrIsolationUnavailable) {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Execution isolation is unavailable")
 		return errorResponse(http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable, ErrIsolationUnavailable.Error(), target)
+	}
+	if invalid, ok := errors.AsType[*invalidRequestError](err); ok {
+		return rest.NewBadRequestResponse(invalid.Error())
 	}
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {

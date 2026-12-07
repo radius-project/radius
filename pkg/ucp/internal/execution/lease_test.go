@@ -206,6 +206,9 @@ func TestClaimRequiresRecordPair(t *testing.T) {
 					s, _ := fixture(t)
 					env, _ := queuedOperation(t, s, approval())
 					read := stored(t, s, env)
+					read.Operation.Status = status
+					_, err := s.saveOperation(t.Context(), read)
+					require.NoError(t, err)
 					if field == "bounds" {
 						read.Record.Approval.Bounds = pairs
 					} else {
@@ -214,9 +217,6 @@ func TestClaimRequiresRecordPair(t *testing.T) {
 					key, err := model.RecordKey(env.RecordID)
 					require.NoError(t, err)
 					require.NoError(t, s.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: read.Record}))
-					read.Operation.Status = status
-					_, err = s.saveOperation(t.Context(), read.Operation, read.ETag)
-					require.NoError(t, err)
 					before := stored(t, s, env).ETag
 					c, err := s.ClaimOperation(t.Context(), env, worker, routedWork(), DefaultLeaseDuration)
 					require.ErrorIs(t, err, ErrInputMismatch)

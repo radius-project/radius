@@ -178,6 +178,12 @@ The Radius and Azure proxies reject unanchored mutations from the authenticated 
 
 Child-operation input bodies are limited to 4 MiB before admission; the larger execution API request limit accommodates both the parent and child input plus their metadata. Provider-write isolation and the non-enforce confirmation token are separate prerequisites: the staging gate does not implement credential revocation or infer isolation from the token.
 
+#### Deployments
+
+This layer supplies a resolver that can expand a deployment `PUT` through the deployment engine's side-effect-free preflight endpoint and pin its input and expansion digests. Ordinary user deployment requests still forward unchanged: public root issuance and approval-bound forwarding integration remain pending, and nested issuance rejects this expand-only resolver.
+
+The resolver rejects writes with property references until their semantic permission checks can be resolved; route write permission alone does not authorize environment use, application attachment, or connections.
+
 ### User Authorization Policy Lifecycle
 
 `userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.

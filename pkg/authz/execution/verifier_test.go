@@ -114,7 +114,12 @@ func (f *fixture) saveInput(t *testing.T, recordID, id string, in Input, status 
 	f.save(t, op)
 }
 
+// save stores op as UCP would. These fixture records have no recipe, so an
+// operation without an explicit origin gets the template origin.
 func (f *fixture) save(t *testing.T, op Operation) {
+	if op.Origin.Kind == "" {
+		op.Origin = OperationOrigin{Kind: OriginTemplate}
+	}
 	key, err := OperationKey(op.ID)
 	require.NoError(t, err)
 	require.NoError(t, f.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: op}))

@@ -102,7 +102,26 @@ func TestMissingAdaptersError(t *testing.T) {
 	var missing *MissingAdaptersError
 	require.ErrorAs(t, err, &missing)
 	require.Equal(t, APIIssueNested, missing.API)
-	require.Equal(t, []string{"catalog", "store", "submitter", "work"}, missing.Missing)
+	require.Equal(t, []string{"catalog", "store", "submitter", "work", "workNested"}, missing.Missing)
+
+	// A preflight resolver expands root work but cannot resolve callbacks or
+	// prove a nested deployment is a subset of its parent's expansion.
+	resolver, err := NewPreflightResolver(map[string]PreflightClient{"local": &recordingClient{}}, time.Now)
+	require.NoError(t, err)
+	expandOnly := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Work: resolver})
+	require.ErrorAs(t, expandOnly.Missing(APIIssueNested), &missing)
+	require.NotContains(t, missing.Missing, AdapterWork)
+	require.Contains(t, missing.Missing, AdapterWorkNested)
+	for _, api := range []string{APICallback, APIChildren} {
+		require.ErrorAs(t, expandOnly.Missing(api), &missing)
+		require.Contains(t, missing.Missing, AdapterWorkCallback, api)
+		require.NotContains(t, missing.Missing, AdapterWork, api)
+	}
+	full := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Work: &authorityFixture{}})
+	require.ErrorAs(t, full.Missing(APICallback), &missing)
+	require.NotContains(t, missing.Missing, AdapterWorkCallback)
+	require.ErrorAs(t, full.Missing(APIIssueNested), &missing)
+	require.NotContains(t, missing.Missing, AdapterWorkNested)
 
 	var nilRuntime *Runtime
 	require.ErrorIs(t, nilRuntime.Missing(APILeases), ErrAdapterUnavailable)
@@ -369,6 +388,15 @@ func TestExecutionIssueAPIs(t *testing.T) {
 
 	w = serve(t, r, componentContext(t.Context(), "bicep-de"), http.MethodPost, nested, `{"request":{}}`)
 	requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
+
+	// A deployment the resolver rejects locally is a caller error that quotes no value.
+	f.workErr = fmt.Errorf("%w: JSON string %q would be read as a date", ErrMalformedDeployment, "s3cret")
+	w = serve(t, r, componentContext(t.Context(), "bicep-de"), http.MethodPost, nested, issueJSON(authorityTarget))
+	requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
+	require.NotContains(t, w.Body.String(), "s3cret")
+	f.workErr = errors.New("deployment preflight failed")
+	w = serve(t, r, componentContext(t.Context(), "bicep-de"), http.MethodPost, nested, issueJSON(authorityTarget))
+	requireHTTPCode(t, w, http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable)
 }
 
 // The production subject resolver cannot read a user's current groups, so a
@@ -460,6 +488,9 @@ func TestBindProxyRequest(t *testing.T) {
 		op := stored(t, r.options.Store, env).Operation
 		require.Equal(t, testOwner, op.Approval.AssignedComponent)
 		require.Equal(t, model.OperationQueued, op.Status)
+		// The callback carries no recipe; UCP takes the origin from the record.
+		require.Equal(t, model.OriginRecipe, op.Origin.Kind)
+		require.Equal(t, model.OriginFor(record.Approval), op.Origin)
 	})
 
 	t.Run("tampered request is not forwarded", func(t *testing.T) {
