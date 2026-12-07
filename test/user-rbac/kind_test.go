@@ -101,32 +101,41 @@ func TestKindUserRBAC(t *testing.T) {
 	assignment := func(role, typ, subject string) map[string]any {
 		return map[string]any{"properties": map[string]any{"roleDefinitionId": "/providers/Radius.Core/roleDefinitions/" + role, "principal": principal(typ, subject)}}
 	}
+	// The installing cluster administrator is the bootstrap Radius administrator
+	// and holds the Kubernetes permission that gates mode changes before Enforce.
+	rootHTTP, err := rest.HTTPClientFor(config)
+	require.NoError(t, err)
+	root := apiClient{t, config, rootHTTP, "cluster-admin"}
 	mode := func(value string) {
-		admin.request(http.MethodPut, settings, map[string]any{"properties": map[string]string{"mode": value}}, http.StatusOK)
+		root.request(http.MethodPut, settings, map[string]any{"properties": map[string]string{"mode": value}}, http.StatusOK)
 	}
-	// A repeat run must use a freshly recreated kit cluster. Initialization is
-	// deliberately create-only, including when the proposed policy is identical.
 	if os.Getenv("RADIUS_USER_RBAC_RESUME") != "true" {
-		admin.request(http.MethodPost, "/providers/Radius.Core/initializeAuthorization", nil, http.StatusCreated)
-		admin.request(http.MethodPost, "/providers/Radius.Core/initializeAuthorization", nil, http.StatusConflict)
-		admin.request(http.MethodPut, "/providers/Radius.Core/roleAssignments/permanent-admins",
+		root.request(http.MethodPut, "/providers/Radius.Core/roleAssignments/permanent-admins",
 			assignment("radius-administrator", "group", "poc-admins"), http.StatusOK)
-		t.Run("Disabled protects policy but passes workloads", func(t *testing.T) {
-			outsider := outsider.forTest(t)
-			outsider.request(http.MethodPut, "/providers/Radius.Core/roleAssignments/attack",
-				assignment("radius-administrator", "user", "poc-outsider"), http.StatusForbidden)
-			outsider.request(http.MethodPut, "/planes/radius/local/resourceGroups/rbac-poc-disabled",
-				map[string]any{"location": "global", "properties": map[string]any{}}, http.StatusOK, http.StatusCreated)
-			outsider.request(http.MethodPut, settings, map[string]any{"properties": map[string]string{"mode": "Enforce"}}, http.StatusForbidden)
-		})
-		mode("DryRun")
-		t.Run("DryRun protects policy but passes workloads", func(t *testing.T) {
-			outsider := outsider.forTest(t)
-			outsider.request(http.MethodPut, "/providers/Radius.Core/roleDefinitions/attack",
-				map[string]any{"properties": map[string]any{"permissions": []string{"Radius.Core/roleAssignments/write"}}}, http.StatusForbidden)
-			outsider.request(http.MethodPut, "/planes/radius/local/resourceGroups/rbac-poc-dryrun",
-				map[string]any{"location": "global", "properties": map[string]any{}}, http.StatusOK, http.StatusCreated)
-		})
+		var current struct {
+			Properties struct{ Mode string } `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(admin.request(http.MethodGet, settings, nil, http.StatusOK), &current))
+		if current.Properties.Mode != "Disabled" {
+			t.Logf("Installed in %s; Disabled and DryRun scenarios need RBAC_POC_USER_MODE=Disabled.", current.Properties.Mode)
+		} else {
+			t.Run("Disabled protects policy but passes workloads", func(t *testing.T) {
+				outsider := outsider.forTest(t)
+				outsider.request(http.MethodPut, "/providers/Radius.Core/roleAssignments/attack",
+					assignment("radius-administrator", "user", "poc-outsider"), http.StatusForbidden)
+				outsider.request(http.MethodPut, "/planes/radius/local/resourceGroups/rbac-poc-disabled",
+					map[string]any{"location": "global", "properties": map[string]any{}}, http.StatusOK, http.StatusCreated)
+				outsider.request(http.MethodPut, settings, map[string]any{"properties": map[string]string{"mode": "Enforce"}}, http.StatusForbidden)
+			})
+			mode("DryRun")
+			t.Run("DryRun protects policy but passes workloads", func(t *testing.T) {
+				outsider := outsider.forTest(t)
+				outsider.request(http.MethodPut, "/providers/Radius.Core/roleDefinitions/attack",
+					map[string]any{"properties": map[string]any{"permissions": []string{"Radius.Core/roleAssignments/write"}}}, http.StatusForbidden)
+				outsider.request(http.MethodPut, "/planes/radius/local/resourceGroups/rbac-poc-dryrun",
+					map[string]any{"location": "global", "properties": map[string]any{}}, http.StatusOK, http.StatusCreated)
+			})
+		}
 	} else {
 		t.Log("Resuming owned fixtures through authorized APIs; initialization and Disabled/DryRun scenarios are not repeated.")
 		admin.request(http.MethodGet, "/providers/Radius.Core/whoami", nil, http.StatusOK)

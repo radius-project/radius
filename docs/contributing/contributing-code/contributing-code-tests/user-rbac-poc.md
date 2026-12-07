@@ -6,7 +6,7 @@ Test read-only access, environment restrictions, custom roles, revocation, and a
 
 Both user and internal RBAC are enforced. Internal component authentication uses the token stack (draft PRs #13725, #13726, #13728, #13729, at `326322bff`): each internal call carries a projected ServiceAccount token whose audience is the receiver, and the receiver takes the caller's component name only from the verified token. Use only a disposable local cluster: the deployment engine cannot send a token yet, so UCP identifies it by pod IP, and component read/shared-store isolation is incomplete.
 
-`RBAC_POC_INTERNAL_MODE` selects internal authorization: `enforce` (default), `dryRun`, or `off`. Only `enforce` runs the whole `test` suite. In `dryRun`, user RBAC works in Disabled and DryRun modes, but switching it to Enforce fails with `ComponentProtocolNotEnforced`. `off` also turns user RBAC off. Each `test` run needs a fresh cluster because authorization can be initialized only once.
+`RBAC_POC_INTERNAL_MODE` selects internal authorization: `enforce` (default), `dryRun`, or `off`. Only `enforce` runs the whole `test` suite. In `dryRun`, user RBAC works in Disabled and DryRun modes, but switching it to Enforce fails with `ComponentProtocolNotEnforced`. `off` also turns user RBAC off. `RBAC_POC_USER_MODE` sets the user authorization mode at install: `Enforce` by default with internal `enforce`, otherwise `DryRun`; set `Disabled` to also run `test`'s Disabled and DryRun scenarios. Each `test` run needs a fresh cluster because the bootstrap policy is created only on first install.
 
 Servers use csi-driver-spiffe certificates that rotate without restarts. UCP still trusts `X-Remote-*` user headers only after verifying the Kubernetes aggregation (front-proxy) client certificate, which must have explicit client-authentication usage. Its full user enforcement and broader admission rules remain prototype-specific; the smaller production stacks are not drop-in replacements.
 
@@ -60,19 +60,19 @@ bash hack/user-rbac/poc.sh test
 
 For an isolated rehearsal, set a unique `RBAC_POC_CLUSTER=radius-user-rbac-poc-<suffix>` and `RBAC_POC_IMAGE_TAG` before `up`. This keeps state and local component tags separate from other kits. Pin external images with `RBAC_POC_ENGINE_IMAGE=ghcr.io/radius-project/deployment-engine@sha256:<digest>` and `RBAC_POC_BICEP_IMAGE=ghcr.io/radius-project/bicep@sha256:<digest>`; digest references take precedence over their tag settings. Record the source commit, binary hashes, image IDs, rendered values, and running pod image IDs, not just mutable local tags.
 
-`up` builds and installs Radius on the dedicated kind cluster. It grants authenticated test users entry to the Radius API, not access to Radius resources. It also gives `poc-admin` the Kubernetes permission Radius checks before allowing initial administrator bootstrap.
+`up` builds and installs Radius on the dedicated kind cluster. It grants authenticated test users entry to the Radius API, not access to Radius resources. `rad install kubernetes` reads the installing user (the kind cluster administrator, `kubernetes-admin`) with a SelfSubjectReview and sets `rbac.bootstrapAdministrators`, so UCP creates that user's Radius administrator assignment before it serves requests. `up` also gives `poc-admin` the Kubernetes permission Radius checks before changing the mode out of DryRun.
 
-`test` initializes Radius authorization, creates the bootstrap administrator, grants permanent installation-wide administration to `poc-admins`, and creates the test fixtures. It runs API, CLI, and Bicep scenarios and leaves enforcement enabled. The identities and broad API-entry binding are test setup; the bootstrap itself uses Radius's permission-checked initialization API. Normal `rad install` does not yet perform this user-RBAC bootstrap.
+`test` uses the cluster administrator to grant permanent installation-wide administration to `poc-admins`, then creates the test fixtures. It runs API, CLI, and Bicep scenarios and leaves enforcement enabled. The identities and broad API-entry binding are test setup. Bootstrapping an existing install (`rad auth enforcement dry-run` in the design) is not implemented.
 
 Enabling enforcement preserves the protected bootstrap administrator. An authorized imperative PUT to its existing assignment ID with the same role and principal promotes it to a permanent assignment; unchanged descriptive metadata does not skip promotion. Deployment-owned assignments cannot promote it. The kit's last-permanent-administrator check still protects the `poc-admins` assignment until another permanent administrator exists.
 
-For an existing, initialized kit, repeat setup with:
+For an existing kit that already ran `test`, repeat setup with:
 
 ```sh
 RADIUS_USER_RBAC_RESUME=true bash hack/user-rbac/poc.sh test
 ```
 
-Resume skips initialization and the initial Disabled/DryRun scenarios; it repeats the remaining scenarios against the existing policy.
+Resume skips the administrator grant and the initial Disabled/DryRun scenarios; it repeats the remaining scenarios against the existing policy.
 
 **Expected:** tests pass and leave `cli-demo`, staging/production environments, and these test workspaces:
 
@@ -391,5 +391,5 @@ The automated API and CLI tests are in [test/user-rbac/](../../../../test/user-r
 | Cluster stopped after a VM restart        | Run `podman start radius-user-rbac-poc-control-plane` for this kit's existing node. Do not recreate the cluster. |
 | Missing `~/.kube/config`                  | Check the `HOME="$RAD_HOME"` prefix and repeat Step 2.                                                           |
 | Missing `cli/rad.json`                    | Complete Step 1.                                                                                                 |
-| Initialization returns `409` during setup | The kit is already initialized. Use the resume command in Step 1.                                                |
+| `permanent-admins` already exists         | The kit already ran `test`. Use the resume command in Step 1.                                                    |
 | `AuthorizationIndeterminate` or `503`     | Not an expected permission denial. Run `bash hack/user-rbac/poc.sh logs` and inspect the UCP log.                |

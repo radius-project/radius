@@ -20,8 +20,6 @@ PLATFORM="${PLANE}/resourceGroups/rbac-demo-platform"
 TEAM="${PLANE}/resourceGroups/rbac-demo-team"
 STAGING="${PLATFORM}/providers/Radius.Core/environments/staging"
 PRODUCTION="${PLATFORM}/providers/Radius.Core/environments/production"
-API=/apis/api.ucp.dev/v1alpha3
-API_VERSION=2025-08-01-preview
 PASSED=0
 FAILED=0
 
@@ -41,7 +39,10 @@ Environment:
   DEMO_PAUSE=true   Wait for Enter before each step.
   DEMO_SKIP_BUILD=true Reuse the built rad binary and Bicep extension.
 
-The demo initializes authorization, so run it once per fresh cluster.
+Radius is installed with user authorization enforced, and the cluster
+administrator who installed it is the first Radius administrator. alice and
+bob sign in to Kubernetes with their own client certificates, which setup
+issues through the Kubernetes certificates API. Run once per fresh cluster.
 Output: dist/<cluster>/demo/demo.log
 EOF
 }
@@ -123,18 +124,6 @@ expect_denied() {
     fi
 }
 
-# api calls the Radius API as one identity through Kubernetes aggregation.
-api() {
-    local identity="$1" verb="$2" path="$3" body="${4:-}"
-    local args=(--kubeconfig "${DEMO}/home/.kube/config" --context "demo-${identity}"
-        "${verb}" --raw "${API}${path}?api-version=${API_VERSION}")
-    if [[ -n "${body}" ]]; then
-        printf '%s\n' "${body}" >"${DEMO}/request.json"
-        args+=(-f "${DEMO}/request.json")
-    fi
-    kubectl "${args[@]}"
-}
-
 # cluster runs kubectl with the cluster-admin credentials for setup and checks.
 cluster() {
     kubectl --kubeconfig "${STATE}/kubeconfig" --context "${CONTEXT}" "$@"
@@ -144,6 +133,29 @@ owned() {
     [[ -f "${STATE}/owner" ]] || die "no ownership marker; run poc.sh up first"
     [[ "$(cat "${STATE}/owner")" == "${CLUSTER}" ]] ||
         die "ownership marker names another cluster"
+}
+
+# issue_user gets a Kubernetes client certificate for one person: CN is the
+# user name and O the group, signed by the cluster's client CA.
+issue_user() {
+    local name="$1" group="$2" key="${DEMO}/users/$1.key" attempt certificate=""
+    openssl genrsa -out "${key}" 2048 2>/dev/null
+    openssl req -new -key "${key}" -subj "/CN=${name}/O=${group}" -out "${DEMO}/users/${name}.csr"
+    cluster delete csr "rbac-demo-${name}" --ignore-not-found >/dev/null
+    jq -n --arg name "rbac-demo-${name}" --arg request "$(base64 <"${DEMO}/users/${name}.csr" | tr -d '\n')" '{
+        apiVersion: "certificates.k8s.io/v1", kind: "CertificateSigningRequest",
+        metadata: {name: $name},
+        spec: {request: $request, signerName: "kubernetes.io/kube-apiserver-client",
+            expirationSeconds: 86400, usages: ["client auth"]}}' | cluster apply -f - >/dev/null
+    cluster certificate approve "rbac-demo-${name}" >/dev/null
+    for ((attempt = 0; attempt < 30; attempt++)); do
+        certificate="$(cluster get csr "rbac-demo-${name}" -o jsonpath='{.status.certificate}')"
+        [[ -z "${certificate}" ]] || break
+        sleep 1
+    done
+    [[ -n "${certificate}" ]] || die "Kubernetes did not issue ${name}'s certificate"
+    printf '%s' "${certificate}" >"${DEMO}/users/${name}.crt.b64"
+    base64 <"${key}" | tr -d '\n' >"${DEMO}/users/${name}.key.b64"
 }
 
 prepare_cli() {
@@ -163,19 +175,23 @@ prepare_cli() {
     jq -n --arg extension "${DEMO}/radius.tgz" '{extensions: {radius: $extension}}' \
         >"${DEMO}/bicepconfig.json"
 
-    # One impersonating kubeconfig context per person. Impersonation is only
-    # how the demo acts as each person; Radius sees the user and groups through the API server.
-    mkdir -p "${DEMO}/home/.kube"
+    # The administrator uses the cluster-admin credentials that installed
+    # Radius. alice and bob use their own Kubernetes client certificates.
+    mkdir -p "${DEMO}/home/.kube" "${DEMO}/users"
+    chmod 700 "${DEMO}/users"
+    issue_user alice platform-engineers
+    issue_user bob app-developers
     cluster config view --minify --flatten -o json |
-        jq '.clusters[0].name as $cluster | .users[0].user as $user |
-            def person($name; $group): {
-                context: {name: "demo-\($name)", context: {cluster: $cluster, user: $name}},
-                user: {name: $name, user: ($user + {as: $name,
-                    "as-groups": ["system:authenticated", $group]})}};
-            [person("radius-admin"; "radius-admins"),
-             person("alice"; "platform-engineers"),
-             person("bob"; "app-developers")] as $people |
-            .contexts = [$people[].context] | .users = [$people[].user] |
+        jq --rawfile aliceCert "${DEMO}/users/alice.crt.b64" --rawfile aliceKey "${DEMO}/users/alice.key.b64" \
+            --rawfile bobCert "${DEMO}/users/bob.crt.b64" --rawfile bobKey "${DEMO}/users/bob.key.b64" '
+            .clusters[0].name as $cluster |
+            def context($name): {name: "demo-\($name)", context: {cluster: $cluster, user: $name}};
+            def certificate($cert; $key): {"client-certificate-data": ($cert | rtrimstr("\n")),
+                "client-key-data": ($key | rtrimstr("\n"))};
+            .contexts = [context("radius-admin"), context("alice"), context("bob")] |
+            .users = [{name: "radius-admin", user: .users[0].user},
+                {name: "alice", user: certificate($aliceCert; $aliceKey)},
+                {name: "bob", user: certificate($bobCert; $bobKey)}] |
             ."current-context" = "demo-bob"' >"${DEMO}/home/.kube/config"
     chmod 600 "${DEMO}/home/.kube/config"
     jq -n --arg platform "${PLATFORM}" --arg team "${TEAM}" \
@@ -216,29 +232,11 @@ publish_recipe() {
     return "${status}"
 }
 
-bootstrap() {
-    local issuer
-    issuer="$(cat "${STATE}/issuer")"
-    # The Kubernetes binding only lets radius-admin call initialization.
-    cluster create clusterrolebinding radius-demo-bootstrap \
-        --clusterrole radius-rbac-bootstrap --user radius-admin \
-        --dry-run=client -o yaml | cluster apply -f -
-    log "\$ POST ${API}/providers/Radius.Core/initializeAuthorization (as radius-admin)"
-    api radius-admin create /providers/Radius.Core/initializeAuthorization '{}' >/dev/null
-    log "\$ PUT /providers/Radius.Core/roleAssignments/radius-admins (as radius-admin)"
-    api radius-admin replace /providers/Radius.Core/roleAssignments/radius-admins \
-        "$(jq -cn --arg issuer "${issuer}" '{properties: {
-            roleDefinitionId: "/providers/Radius.Core/roleDefinitions/radius-administrator",
-            principal: {type: "group", issuer: $issuer, subject: "radius-admins"}}}')" >/dev/null
-    expect_success "Administrator previews enforcement" radius-admin auth enforcement preview --yes
-    expect_success "Administrator enables enforcement" radius-admin auth enforcement enable --yes
-}
-
 main() {
     [[ "${CLUSTER}" =~ ^radius-user-rbac-poc(-[a-z0-9-]+)?$ ]] ||
         die "use a clearly dedicated radius-user-rbac-poc[-suffix] name"
     owned
-    for tool in go make kubectl jq; do
+    for tool in go make kubectl jq openssl; do
         command -v "${tool}" >/dev/null || die "missing ${tool}"
     done
     mkdir -p "${DEMO}"
@@ -252,9 +250,13 @@ main() {
     step "Setup: publish the platform engineer's recipe to an in-cluster registry"
     publish_recipe
 
-    step "1. The Radius administrator turns on user authorization"
-    bootstrap
+    step "1. Radius enforces user authorization from install; the installing cluster admin is its administrator"
     expect_success "Administrator checks the identity Radius sees" radius-admin auth whoami
+    if run_as radius-admin auth enforcement show -o json && grep -q '"Enforce"' <<<"${OUTPUT}"; then
+        record PASS "User authorization is already enforced"
+    else
+        record FAIL "User authorization is not enforced"
+    fi
 
     step "2. The administrator creates resource groups, roles, and assignments with Bicep"
     for group in rbac-demo-platform rbac-demo-team; do
@@ -325,11 +327,9 @@ main() {
     expect_denied "Bob deploys storefront to production" Radius.Core/environments/read \
         bob deploy "${DEMO}/storefront.bicep" --environment "${PRODUCTION}" \
         --parameters applicationName=storefront-prod
-    log "\$ GET ${TEAM}/providers/Radius.Core/applications/storefront-prod (as radius-admin)"
-    if api radius-admin get "${TEAM}/providers/Radius.Core/applications/storefront-prod" \
-        >/dev/null 2>"${DEMO}/missing.log"; then
+    if run_as radius-admin app show storefront-prod --group rbac-demo-team; then
         record FAIL "The denied production application exists"
-    elif grep -qiE 'not ?found' "${DEMO}/missing.log"; then
+    elif grep -q "was not found" <<<"${OUTPUT}"; then
         record PASS "The denied production application was not created"
     else
         record FAIL "Could not confirm the production application is absent"

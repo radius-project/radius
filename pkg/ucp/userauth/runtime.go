@@ -10,10 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
-	"github.com/google/uuid"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
@@ -26,7 +26,6 @@ import (
 )
 
 const settingsPath = "/providers/radius.core/authorizationsettings/default"
-const initializePath = "/providers/radius.core/initializeauthorization"
 
 // Options explicitly enables the prototype. Existing installations are unaffected.
 type Options struct {
@@ -35,6 +34,10 @@ type Options struct {
 	KubernetesIssuer string `yaml:"kubernetesIssuer"`
 	// AcceptIncompleteHistory is a visible POC-only waiver, not a production default.
 	AcceptIncompleteHistory bool `yaml:"acceptIncompleteHistory"`
+	// BootstrapAdministrators ("user:<name>" or "group:<name>") become radius-administrator at "/" on first start.
+	BootstrapAdministrators []string `yaml:"bootstrapAdministrators"`
+	// Mode is the starting user RBAC mode on first start. It defaults to Enforce.
+	Mode string `yaml:"mode"`
 }
 
 // Runtime owns the policy store and cache for one UCP frontend.
@@ -148,50 +151,94 @@ func (r *Runtime) ValidateSettingsChange(ctx context.Context, actor authorizatio
 	return nil
 }
 
-type initializationVerifier struct {
-	runtime  *Runtime
-	identity authorization.Identity
+type installationVerifier struct {
+	runtime *Runtime
 }
 
-func (v initializationVerifier) VerifyPolicyInitialization(ctx context.Context, policy authorization.Policy) error {
-	if err := v.runtime.bootstrapAllowed(ctx, v.identity); err != nil {
+// VerifyPolicyInitialization accepts only the policy derived from this installation's trusted settings.
+func (v installationVerifier) VerifyPolicyInitialization(ctx context.Context, policy authorization.Policy) error {
+	expected, err := v.runtime.installationPolicy()
+	if err != nil {
 		return err
 	}
-	if policy.Settings.Properties.Mode == nil || *policy.Settings.Properties.Mode != api.UserAuthorizationModeDisabled || len(policy.Assignments) != 1 {
-		return fmt.Errorf("invalid initial bootstrap policy")
+	if *policy.Settings.Properties.Mode != *expected.Settings.Properties.Mode || len(policy.Assignments) != len(expected.Assignments) {
+		return fmt.Errorf("initial policy does not match installation settings")
+	}
+	if *policy.Settings.Properties.Mode == api.UserAuthorizationModeEnforce && v.runtime.ComponentMode != authz.ModeEnforce {
+		return fmt.Errorf("ComponentProtocolNotEnforced: internal authorization must be enforce")
 	}
 	return nil
 }
 
-func (r *Runtime) initialize(w http.ResponseWriter, req *http.Request, identity authorization.Identity) {
-	initializer, err := authorization.NewPolicyInitializer(r.Store, initializationVerifier{r, identity})
-	if err != nil {
-		fail(w, err)
-		return
+// installationPolicy makes each configured bootstrap administrator a radius-administrator at "/".
+func (r *Runtime) installationPolicy() (authorization.Policy, error) {
+	mode := api.UserAuthorizationMode(r.Options.Mode)
+	if mode == "" {
+		mode = api.UserAuthorizationModeEnforce
 	}
-	assignmentID := "/providers/Radius.Core/roleAssignments/bootstrap-" + uuid.NewString()
-	creator := *identity.Principal.Subject
+	if !slices.Contains([]api.UserAuthorizationMode{api.UserAuthorizationModeDisabled, api.UserAuthorizationModeDryRun, api.UserAuthorizationModeEnforce}, mode) {
+		return authorization.Policy{}, fmt.Errorf("userRBAC.mode must be Disabled, DryRun, or Enforce")
+	}
+	if len(r.Options.BootstrapAdministrators) == 0 {
+		return authorization.Policy{}, fmt.Errorf("userRBAC.bootstrapAdministrators must name at least one administrator")
+	}
 	policy := authorization.Policy{
-		Settings: api.AuthorizationSettingsResource{ID: to.Ptr(settingsPath), Properties: &api.AuthorizationSettingsProperties{Mode: to.Ptr(api.UserAuthorizationModeDisabled), Generation: to.Ptr(int64(0))}},
-		Assignments: []api.RoleAssignmentResource{{
-			ID: to.Ptr(assignmentID),
+		Settings: api.AuthorizationSettingsResource{ID: to.Ptr(settingsPath), Properties: &api.AuthorizationSettingsProperties{Mode: to.Ptr(mode), Generation: to.Ptr(int64(0))}},
+	}
+	for i, entry := range r.Options.BootstrapAdministrators {
+		typ, subject, ok := strings.Cut(entry, ":")
+		if !ok || subject == "" {
+			return authorization.Policy{}, fmt.Errorf("bootstrap administrator %q must be user:<name> or group:<name>", entry)
+		}
+		principal := api.Principal{Issuer: to.Ptr(r.Options.KubernetesIssuer), Subject: to.Ptr(subject)}
+		switch {
+		case typ == "user" && strings.HasPrefix(subject, "system:serviceaccount:"):
+			principal.Type = to.Ptr(api.PrincipalTypeWorkload)
+		case typ == "user":
+			principal.Type = to.Ptr(api.PrincipalTypeUser)
+		case typ == "group":
+			principal.Type = to.Ptr(api.PrincipalTypeGroup)
+		default:
+			return authorization.Policy{}, fmt.Errorf("bootstrap administrator %q must be user:<name> or group:<name>", entry)
+		}
+		policy.Assignments = append(policy.Assignments, api.RoleAssignmentResource{
+			ID: to.Ptr(fmt.Sprintf("/providers/Radius.Core/roleAssignments/bootstrap-%d", i)),
 			Properties: &api.RoleAssignmentProperties{
-				Principal: &identity.Principal, RoleDefinitionID: to.Ptr("/providers/Radius.Core/roleDefinitions/radius-administrator"),
-				Scope: to.Ptr("/"), CreatedBy: &creator,
+				Principal: &principal, RoleDefinitionID: to.Ptr("/providers/Radius.Core/roleDefinitions/radius-administrator"),
+				Scope: to.Ptr("/"), CreatedBy: to.Ptr("installation"),
 				ManagedBy: &api.AssignmentManagement{Kind: to.Ptr(api.AssignmentManagementKindBootstrap)},
 			},
-		}},
+		})
 	}
-	if err := initializer.Initialize(req.Context(), policy); err != nil {
-		fail(w, err)
-		return
+	return policy, nil
+}
+
+// Bootstrap creates the first policy from installation settings when none exists.
+// Existing policy is never replaced, so a restart or upgrade cannot change it.
+func (r *Runtime) Bootstrap(ctx context.Context) error {
+	_, err := r.Store.LoadPolicy(ctx, -1)
+	if err == nil {
+		return r.Cache.Refresh(ctx)
 	}
-	if err := r.Cache.Refresh(req.Context()); err != nil {
-		fail(w, err)
-		return
+	if !errors.Is(err, &database.ErrNotFound{}) {
+		return err
 	}
-	ucplog.FromContextOrDiscard(req.Context()).Info("user RBAC explicitly initialized", "principal", creator, "highImpact", true)
-	write(w, http.StatusCreated, policy.Settings)
+	policy, err := r.installationPolicy()
+	if err != nil {
+		return err
+	}
+	initializer, err := authorization.NewPolicyInitializer(r.Store, installationVerifier{r})
+	if err != nil {
+		return err
+	}
+	var conflict *database.ErrConcurrency
+	if err := initializer.Initialize(ctx, policy); err != nil && !errors.As(err, &conflict) {
+		return err
+	} else if err == nil {
+		ucplog.FromContextOrDiscard(ctx).Info("user RBAC bootstrapped from installation settings",
+			"mode", *policy.Settings.Properties.Mode, "administrators", r.Options.BootstrapAdministrators, "highImpact", true)
+	}
+	return r.Cache.Refresh(ctx)
 }
 
 func write(w http.ResponseWriter, status int, body any) {

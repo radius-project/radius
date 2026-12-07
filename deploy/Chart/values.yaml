@@ -4,6 +4,12 @@ rbac:
   kubernetesIssuer: ""
   # POC-only explicit waiver until durable dry-run history is implemented.
   acceptIncompleteHistory: false
+  # Identities that become radius-administrator at "/" on first install, as
+  # "user:<name>" or "group:<name>". rad install adds the installing user.
+  bootstrapAdministrators: []
+  # Starting mode on first install: Disabled, DryRun, or Enforce. Later
+  # changes use rad auth enforcement; Helm never overwrites a saved mode.
+  mode: Enforce
 
 global:
   # Configure global.imageRegistry to use a custom container registry for all Radius images.

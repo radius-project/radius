@@ -17,6 +17,7 @@ limitations under the License.
 package kubernetes
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -53,6 +54,38 @@ func TestSkipRBACOverridesHelmValues(t *testing.T) {
 	mock.EXPECT().InstallRadius(gomock.Any(), options, "").Return(nil)
 	require.NoError(t, runner.Run(t.Context()))
 	require.Equal(t, []string{"global.rbac.enabled=true"}, runner.Set)
+}
+
+func TestUserRBACBootstrapsInstallingUser(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		set  []string
+		want []string
+	}{
+		"adds installing user": {
+			set:  []string{"rbac.enabled=true"},
+			want: []string{"rbac.enabled=true", `rbac.bootstrapAdministrators={user:kubernetes-admin\,x}`},
+		},
+		"keeps explicit administrators": {
+			set:  []string{"rbac.enabled=true,rbac.bootstrapAdministrators={group:admins}"},
+			want: []string{"rbac.enabled=true,rbac.bootstrapAdministrators={group:admins}"},
+		},
+		"disabled": {
+			set:  []string{"rbac.enabled=true", "rbac.enabled=false"},
+			want: []string{"rbac.enabled=true", "rbac.enabled=false"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mock := helm.NewMockInterface(gomock.NewController(t))
+			runner := &Runner{Helm: mock, Output: &output.MockOutput{}, Set: tc.set,
+				CurrentUser: func(context.Context, string) (string, error) { return "kubernetes-admin,x", nil }}
+			mock.EXPECT().CheckRadiusInstall("").Return(helm.InstallState{}, nil)
+			options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{Radius: helm.ChartOptions{SetArgs: tc.want}})
+			mock.EXPECT().InstallRadius(gomock.Any(), options, "").Return(nil)
+			require.NoError(t, runner.Run(t.Context()))
+		})
+	}
 }
 
 func Test_Validate(t *testing.T) {

@@ -74,6 +74,14 @@ data:
       enabled: true
       kubernetesIssuer: {{ required "rbac.kubernetesIssuer must identify this cluster" .Values.rbac.kubernetesIssuer | quote }}
       acceptIncompleteHistory: {{ .Values.rbac.acceptIncompleteHistory }}
+      mode: {{ .Values.rbac.mode | quote }}
+      {{- if not .Values.rbac.bootstrapAdministrators }}
+      {{- fail "rbac.bootstrapAdministrators must name at least one administrator" }}
+      {{- end }}
+      bootstrapAdministrators:
+      {{- range .Values.rbac.bootstrapAdministrators }}
+        - {{ . | quote }}
+      {{- end }}
     {{- end }}
     {{- with dig "workerServer" "dequeueInterval" "" .Values.ucp }}
 

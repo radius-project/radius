@@ -214,7 +214,6 @@ rules:
       - planes
       - planes/local
       - providers
-      - providers/initializeAuthorization
       - providers/whoami
       - providers/whoAmI
       - providers/roleDefinitions

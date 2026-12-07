@@ -9,6 +9,7 @@ tests:
       global.rbac.enabled: true
       rbac.enabled: true
       rbac.kubernetesIssuer: kubernetes:test
+      rbac.bootstrapAdministrators: ["user:kubernetes-admin"]
     documentSelector:
       path: metadata.name
       value: radius-api-user
@@ -19,7 +20,6 @@ tests:
             - planes
             - planes/local
             - providers
-            - providers/initializeAuthorization
             - providers/whoami
             - providers/whoAmI
             - providers/roleDefinitions
@@ -42,6 +42,7 @@ tests:
     set:
       rbac.enabled: true
       rbac.kubernetesIssuer: kubernetes:test
+      rbac.bootstrapAdministrators: ["user:kubernetes-admin"]
     asserts:
       - failedTemplate:
           errorMessage: rbac.enabled requires internal authorization (global.rbac)
@@ -51,6 +52,7 @@ tests:
       global.rbac.enabled: true
       rbac.enabled: true
       rbac.kubernetesIssuer: kubernetes:test
+      rbac.bootstrapAdministrators: ["user:kubernetes-admin"]
     asserts:
       - matchRegex:
           path: data["ucp-config.yaml"]
@@ -58,3 +60,15 @@ tests:
       - matchRegex:
           path: data["ucp-config.yaml"]
           pattern: 'acceptIncompleteHistory: false'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^  mode: "Enforce"\n  bootstrapAdministrators:\n    - "user:kubernetes-admin"$'
+  - it: requires a bootstrap administrator
+    template: ucp/configmaps.yaml
+    set:
+      global.rbac.enabled: true
+      rbac.enabled: true
+      rbac.kubernetesIssuer: kubernetes:test
+    asserts:
+      - failedTemplate:
+          errorMessage: rbac.bootstrapAdministrators must name at least one administrator

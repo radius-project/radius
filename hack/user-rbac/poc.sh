@@ -36,6 +36,11 @@ Environment:
   RBAC_POC_INTERNAL_MODE Internal component authorization: enforce (default),
                    dryRun, or off. off also turns user RBAC off. test needs
                    enforce: user RBAC Enforce requires internal enforce.
+  RBAC_POC_USER_MODE User authorization mode at install: Enforce (default with
+                   internal enforce), DryRun (default otherwise) or Disabled.
+                   The installing cluster administrator is the first Radius
+                   administrator. Set Disabled to run test's Disabled and
+                   DryRun scenarios.
   RADIUS_USER_RBAC_RESUME=true Repeat workload tests on existing kit policy.
 
 State: dist/user-rbac-poc for the default cluster, dist/$RBAC_POC_CLUSTER otherwise.
@@ -119,12 +124,17 @@ up() {
             rm "${archive}"
         done
     fi
-    local internal_enabled=true internal_dry_run=false user_rbac=true
+    local internal_enabled=true internal_dry_run=false user_rbac=true user_mode=Enforce
     case "${RBAC_POC_INTERNAL_MODE:-enforce}" in
         enforce) ;;
-        dryRun) internal_enabled=false internal_dry_run=true ;;
+        dryRun) internal_enabled=false internal_dry_run=true user_mode=DryRun ;;
         off) internal_enabled=false user_rbac=false ;;
         *) die "RBAC_POC_INTERNAL_MODE must be enforce, dryRun, or off" ;;
+    esac
+    user_mode="${RBAC_POC_USER_MODE:-${user_mode}}"
+    case "${user_mode}" in
+        Enforce | DryRun | Disabled) ;;
+        *) die "RBAC_POC_USER_MODE must be Enforce, DryRun, or Disabled" ;;
     esac
     local issuer rad
     issuer="kubernetes:$(kubectl --context "${CONTEXT}" get ns kube-system \
@@ -148,7 +158,7 @@ up() {
         --set "de.tag=${RBAC_POC_ENGINE_TAG:-latest}" \
         --set dashboard.enabled=false \
         --set "rbac.enabled=${user_rbac}" --set "rbac.kubernetesIssuer=${issuer}" \
-        --set rbac.acceptIncompleteHistory=true
+        --set "rbac.mode=${user_mode}" --set rbac.acceptIncompleteHistory=true
     )
     local release
     release="$(helm list --kube-context "${CONTEXT}" -n radius-system \
@@ -180,8 +190,9 @@ up() {
         radius-poc-api-users --clusterrole radius-api-user \
         --group system:authenticated --dry-run=client -o yaml |
         kubectl --context "${CONTEXT}" apply -f -
+    # test's poc-admin changes the mode from DryRun, which needs this Kubernetes permission.
     kubectl --context "${CONTEXT}" create clusterrolebinding \
-        radius-poc-bootstrap --clusterrole radius-rbac-bootstrap \
+        radius-poc-mode-changes --clusterrole radius-rbac-bootstrap \
         --user poc-admin --dry-run=client -o yaml |
         kubectl --context "${CONTEXT}" apply -f -
     printf '[INFO] Installed; run: bash hack/user-rbac/poc.sh test\n'

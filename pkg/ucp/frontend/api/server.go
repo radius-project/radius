@@ -155,10 +155,9 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 		if err != nil {
 			return nil, err
 		}
-		// An absent anchor remains unavailable until the explicit SAR-guarded
-		// initialization request. Never silently bootstrap during a restart.
-		if err := s.userRBAC.Cache.Refresh(ctx); err != nil {
-			ucplog.FromContextOrDiscard(ctx).Error(err, "user authorization is not ready; explicit initialization may be required")
+		// UCP serves no requests until the installation's bootstrap administrators and mode exist.
+		if err := s.userRBAC.Bootstrap(ctx); err != nil {
+			return nil, fmt.Errorf("bootstrap user authorization: %w", err)
 		}
 		app = s.userRBAC.Middleware(app)
 	}

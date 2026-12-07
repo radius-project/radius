@@ -51,10 +51,6 @@ func (r *Runtime) Middleware(next http.Handler) http.Handler {
 		req.Header.Del(records.HeaderRecord)
 		req.Header.Del(records.HeaderOperation)
 		req.Header.Del(records.HeaderSourceNamespace)
-		if lower == initializePath && req.Method == http.MethodPost {
-			r.initialize(w, req, identity)
-			return
-		}
 		snapshot, err := r.Cache.Snapshot()
 		if err != nil {
 			fail(w, err)

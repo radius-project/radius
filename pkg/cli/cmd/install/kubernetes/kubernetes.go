@@ -26,9 +26,12 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/helm"
+	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/version"
 	"github.com/spf13/cobra"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // NewCommand creates an instance of the `rad install kubernetes` command and runner.
@@ -162,6 +165,9 @@ type Runner struct {
 	Reinstall bool
 	SkipRBAC  bool
 
+	// CurrentUser returns the Kubernetes user name of the installer. Defaults to a SelfSubjectReview.
+	CurrentUser func(ctx context.Context, kubeContext string) (string, error)
+
 	// Timeout is how long to wait for the Radius control plane resources to become ready.
 	Timeout time.Duration
 }
@@ -241,6 +247,17 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.Output.LogInfo("Installing Radius version %s to namespace: %s...", version, helm.RadiusSystemNamespace)
 	}
 
+	if enabled, _ := setValue(set, "rbac.enabled"); enabled == "true" && !hasSetValue(set, "rbac.bootstrapAdministrators") {
+		// PROTOTYPE: the installing user becomes the first Radius administrator.
+		user, err := r.currentUser(ctx)
+		if err != nil {
+			return clierrors.MessageWithCause(err, "Failed to identify the installing Kubernetes user for rbac.bootstrapAdministrators.")
+		}
+		escaped := strings.NewReplacer(`\`, `\\`, ",", `\,`, "{", `\{`, "}", `\}`).Replace(user)
+		cliOptions.Radius.SetArgs = append(cliOptions.Radius.SetArgs, "rbac.bootstrapAdministrators={user:"+escaped+"}")
+		r.Output.LogInfo("User authorization is enabled; %s will be the first Radius administrator.", user)
+	}
+
 	clusterOptions := helm.PopulateDefaultClusterOptions(cliOptions)
 	clusterOptions.RadiusReleaseValues = state.RadiusValues
 
@@ -250,6 +267,42 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// setValue returns the last --set value for key. Comma-joined pairs are split.
+func setValue(set []string, key string) (string, bool) {
+	value, found := "", false
+	for _, arg := range set {
+		for _, pair := range strings.Split(arg, ",") {
+			if k, v, ok := strings.Cut(pair, "="); ok && (k == key || strings.HasPrefix(k, key+"[")) {
+				value, found = v, true
+			}
+		}
+	}
+	return value, found
+}
+
+func hasSetValue(set []string, key string) bool {
+	_, found := setValue(set, key)
+	return found
+}
+
+func (r *Runner) currentUser(ctx context.Context) (string, error) {
+	if r.CurrentUser != nil {
+		return r.CurrentUser(ctx, r.KubeContext)
+	}
+	client, _, err := kubernetes.NewClientset(r.KubeContext)
+	if err != nil {
+		return "", err
+	}
+	review, err := client.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return "", err
+	}
+	if review.Status.UserInfo.Username == "" {
+		return "", fmt.Errorf("SelfSubjectReview returned no user name")
+	}
+	return review.Status.UserInfo.Username, nil
 }
 
 // reinstallCommand returns the command that installs or repairs Contour on a cluster that has Radius, with the Radius

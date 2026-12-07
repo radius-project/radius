@@ -6,9 +6,11 @@ Show user-facing Radius RBAC with three people on one team:
 
 | Person         | Kubernetes identity                        | Radius access                                                                                                                        |
 |----------------|--------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `radius-admin` | user `radius-admin`, group `radius-admins` | Radius administrator for the installation                                                                                            |
-| `alice`        | user `alice`                               | Custom `platform-engineer` role on the platform resource group                                                                       |
-| `bob`          | user `bob`                                 | Custom `app-developer` role on the team resource group, and the built-in `environment-deployer` role on the staging environment only |
+| `radius-admin` | cluster administrator `kubernetes-admin`   | Radius administrator for the installation                                                                                            |
+| `alice`        | user `alice`, group `platform-engineers`   | Custom `platform-engineer` role on the platform resource group                                                                       |
+| `bob`          | user `bob`, group `app-developers`         | Custom `app-developer` role on the team resource group, and the built-in `environment-deployer` role on the staging environment only |
+
+Everyone is already signed in to Kubernetes, and Radius uses the identity the API server authenticated. The administrator is the cluster administrator who installed Radius: `rad install kubernetes` reads the installing user with a SelfSubjectReview and makes them the first Radius administrator, and user authorization is enforced from install. Setup issues alice and bob their own client certificates through the Kubernetes certificates API, as a cluster's identity provider would.
 
 The demo covers these scenarios:
 
@@ -21,7 +23,7 @@ The demo covers these scenarios:
 
 ## Prerequisites
 
-Follow [Testing the user RBAC prototype](../../../docs/contributing/contributing-code/contributing-code-tests/user-rbac-poc.md) through `poc.sh up`, using a fresh cluster. Do not run `poc.sh test` on it first: the demo initializes authorization, which can happen only once per cluster.
+Follow [Testing the user RBAC prototype](../../../docs/contributing/contributing-code/contributing-code-tests/user-rbac-poc.md) through `poc.sh up`, using a fresh cluster with the default `RBAC_POC_INTERNAL_MODE=enforce`, so user authorization is enforced from install. Do not run `poc.sh test` on it first.
 
 The cluster nodes must be able to pull `registry:2.8.3` and `ghcr.io/radius-project/mirror/redis:6.2`.
 
@@ -42,7 +44,7 @@ The script runs these steps:
 | Step | Who          | Action                                                        | Expected result                                                           |
 |------|--------------|---------------------------------------------------------------|---------------------------------------------------------------------------|
 | 0    | alice        | Publish `redis-recipe.bicep` to the in-cluster registry       | Published                                                                 |
-| 1    | radius-admin | Initialize authorization, then preview and enable enforcement | `Enforce`                                                                 |
+| 1    | radius-admin | Show the identity Radius sees and the enforcement mode        | `kubernetes-admin`; `Enforce`                                             |
 | 2    | radius-admin | Create resource groups, deploy both access templates          | Two roles and three assignments exist; discovery role granted with `rad`  |
 | 3    | alice        | Deploy `platform.bicep`                                       | `redis-pack`, `staging`, and `production` exist                           |
 | 4    | alice        | Redeploy with `maxMemory=128mb`                               | `rad recipe-pack show redis-pack` shows `128mb`                           |
@@ -69,8 +71,8 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 
 ## Prototype limits
 
-- Users never sign in to Radius. Radius uses the user and groups the Kubernetes API server authenticated. The demo has no real cluster users, so one administrator kubeconfig impersonates each person (`as: alice`). A real cluster authenticates users with its own identity provider, and Radius behaves the same.
-- The bootstrap uses the `initializeAuthorization` API directly; `rad` has no bootstrap command yet.
+- Users never sign in to Radius. Radius uses the user and groups the Kubernetes API server authenticated. A kind cluster has no identity provider, so setup issues one-day client certificates through the Kubernetes certificates API. A real cluster authenticates users with its own identity provider, and Radius behaves the same.
+- Only a new install bootstraps the first administrator. Enabling user authorization on an existing install (`rad auth enforcement dry-run` in the design) is not implemented.
 - Kubernetes `system:authenticated` users get a discovery role so `rad deploy` can list resource providers. The script grants it with `rad auth`, because a Bicep role assignment's scope must be inside the deployment's resource group, and this one is at the plane.
 - `rad deploy` reads the target environment before deploying, so bob's production denial names `Radius.Core/environments/read` rather than `Radius.Core/environments/use/action`.
 - Bob's environment template sets `recipePacks` explicitly. Without it, `rad deploy` first creates the `default` resource group and recipe pack, and the denial names that write instead.
@@ -82,5 +84,5 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 ## Troubleshooting
 
 - `no ownership marker`: run `poc.sh up` with the same `RBAC_POC_CLUSTER` first.
-- `initializeAuthorization` returns `409 Conflict`: the cluster is already initialized. Delete it with `poc.sh down` and run `poc.sh up` again.
+- A step reports that a resource group or role already exists: the demo already ran on this cluster. Delete it with `poc.sh down` and run `poc.sh up` again.
 - A recipe deployment fails: check that the node can pull the Redis image, and inspect `kubectl -n radius-system logs deployment/dynamic-rp`.

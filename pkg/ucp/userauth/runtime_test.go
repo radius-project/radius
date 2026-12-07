@@ -38,7 +38,7 @@ func testRuntime(t *testing.T) (*Runtime, http.Handler, *int) {
 		require.Equal(t, "update", review.Spec.ResourceAttributes.Verb)
 		return true, &authv1.SubjectAccessReview{Status: authv1.SubjectAccessReviewStatus{Allowed: review.Spec.User == "admin"}}, nil
 	})
-	r, err := New(inmemory.NewClient(), client, Options{Enabled: true, KubernetesIssuer: "kubernetes:test", AcceptIncompleteHistory: true}, "", authz.ModeEnforce)
+	r, err := New(inmemory.NewClient(), client, Options{Enabled: true, KubernetesIssuer: "kubernetes:test", AcceptIncompleteHistory: true, BootstrapAdministrators: []string{"user:admin"}, Mode: "Disabled"}, "", authz.ModeEnforce)
 	require.NoError(t, err)
 	writes := 0
 	next := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -49,8 +49,8 @@ func testRuntime(t *testing.T) (*Runtime, http.Handler, *int) {
 		writes++
 		w.WriteHeader(http.StatusOK)
 	})
+	require.NoError(t, r.Bootstrap(t.Context()))
 	h := r.Middleware(next)
-	require.Equal(t, http.StatusCreated, call(t, h, "admin", nil, http.MethodPost, initializePath, nil).Code)
 	// Install a permanent group in addition to the protected bootstrap administrator.
 	require.Equal(t, http.StatusOK, call(t, h, "admin", nil, http.MethodPut,
 		"/providers/Radius.Core/roleAssignments/permanent", assignmentBody("radius-administrator", "group", "admins")).Code)
@@ -124,7 +124,10 @@ func TestModesPolicyProtectionAndRevocation(t *testing.T) {
 func TestBootstrapAndProvenance(t *testing.T) {
 	t.Parallel()
 	r, h, _ := testRuntime(t)
-	require.Equal(t, http.StatusConflict, call(t, h, "admin", nil, http.MethodPost, initializePath, nil).Code)
+	// A restart never replaces existing policy, even if installation settings changed.
+	r.Options.BootstrapAdministrators = []string{"user:mallory"}
+	require.NoError(t, r.Bootstrap(t.Context()))
+	require.Equal(t, http.StatusForbidden, call(t, h, "mallory", nil, http.MethodGet, "/providers/Radius.Core/roleAssignments", nil).Code)
 	require.Equal(t, http.StatusForbidden, call(t, h, "mallory", nil, http.MethodPut, settingsPath, map[string]any{"properties": map[string]string{"mode": "DryRun"}}).Code)
 	body := assignmentBody("reader", "user", "alice")
 	body["properties"].(map[string]any)["managedBy"] = map[string]string{"kind": "Bootstrap"}
@@ -446,4 +449,47 @@ func TestRecipeDeploymentRequiresAssignedOperation(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, code, name)
 	}
 	require.Equal(t, 1, *writes)
+}
+
+func TestInstallationBootstrap(t *testing.T) {
+	t.Parallel()
+	newRuntime := func(t *testing.T, mode authz.Mode, options Options) *Runtime {
+		options.Enabled, options.KubernetesIssuer = true, "kubernetes:test"
+		r, err := New(inmemory.NewClient(), fake.NewClientset(), options, "", mode)
+		require.NoError(t, err)
+		return r
+	}
+	t.Run("defaults to Enforce with the configured administrators", func(t *testing.T) {
+		t.Parallel()
+		r := newRuntime(t, authz.ModeEnforce, Options{BootstrapAdministrators: []string{"user:kubernetes-admin", "group:platform"}})
+		require.NoError(t, r.Bootstrap(t.Context()))
+		snapshot, err := r.Cache.Snapshot()
+		require.NoError(t, err)
+		policy, err := snapshot.Policy()
+		require.NoError(t, err)
+		require.Equal(t, api.UserAuthorizationModeEnforce, *policy.Settings.Properties.Mode)
+		require.Len(t, policy.Assignments, 2)
+		require.Equal(t, api.PrincipalTypeGroup, *policy.Assignments[1].Properties.Principal.Type)
+		h := r.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+		require.Equal(t, http.StatusOK, call(t, h, "kubernetes-admin", nil, http.MethodGet, applicationPath, nil).Code)
+		require.Equal(t, http.StatusForbidden, call(t, h, "alice", nil, http.MethodGet, applicationPath, nil).Code)
+	})
+	for name, tc := range map[string]struct {
+		mode    authz.Mode
+		options Options
+		want    string
+	}{
+		"no administrators":        {authz.ModeEnforce, Options{}, "at least one administrator"},
+		"malformed administrator":  {authz.ModeEnforce, Options{BootstrapAdministrators: []string{"alice"}}, "user:<name> or group:<name>"},
+		"unknown mode":             {authz.ModeEnforce, Options{BootstrapAdministrators: []string{"user:a"}, Mode: "On"}, "Disabled, DryRun, or Enforce"},
+		"enforce without internal": {authz.ModeDryRun, Options{BootstrapAdministrators: []string{"user:a"}}, "ComponentProtocolNotEnforced"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRuntime(t, tc.mode, tc.options)
+			require.ErrorContains(t, r.Bootstrap(t.Context()), tc.want)
+			_, err := r.Store.LoadPolicy(t.Context(), -1)
+			require.Error(t, err, "a rejected bootstrap must not create policy")
+		})
+	}
 }
