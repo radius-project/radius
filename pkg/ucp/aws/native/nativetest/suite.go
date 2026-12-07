@@ -144,6 +144,11 @@ type Suite struct {
 	Calls     int
 	FailCall  func(handler native.Handler, call int, err error)
 
+	// LastCallSentOnce is true when the handler sends the last call of MultiCall without SDK retries, such as a call
+	// whose retry after a lost response AWS would answer as if it rejected the call. A throttle can then never follow
+	// a lost response of that call, so the suite checks only the lost response after it.
+	LastCallSentOnce bool
+
 	// RejectedCalls is how many of the first calls of MultiCall only remove members, for a handler whose resource is
 	// some members of a parent (native.ScopedReader). Such a handler reports a failure in them as rejected, even when
 	// the response is lost, so the record keeps every member it may still have to remove and claims none of the
@@ -1953,7 +1958,8 @@ func (s Suite) interruptedScopedUpdate(t *testing.T) {
 
 // multiCall fails an update that makes several AWS calls before each call and after the last one, with an error
 // AWS returns, with a throttle, and with a lost response, and deploys again. AWS answers a throttle before it acts on a
-// call, so after the last call, a throttle is the SDK's retry of the call whose response was lost (errLostThenThrottled).
+// call, so after the last call, a throttle is the SDK's retry of the call whose response was lost (errLostThenThrottled),
+// unless the handler sends that call once (LastCallSentOnce).
 // The record keeps the pending values as possibly applied, except when AWS rejected or throttled the first call, and
 // makes them last-applied when every call took effect. A throttle is never the request's fault, so UCP answers it with
 // 429. The next deploy ends fully applied.
@@ -1977,6 +1983,9 @@ func (s Suite) multiCall(t *testing.T) {
 			}
 			err := failure.err
 			if call == s.Calls && err == errThrottled {
+				if s.LastCallSentOnce {
+					continue
+				}
 				err = errLostThenThrottled
 			}
 			t.Run(name, func(t *testing.T) {

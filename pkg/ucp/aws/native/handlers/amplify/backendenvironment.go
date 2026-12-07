@@ -200,11 +200,13 @@ func (h *BackendEnvironment) Create(ctx context.Context, request native.CreateRe
 		}
 		return "", rejected
 	}
-	if ucp_aws.IsClientFault(err) {
-		// UCP reads AWS by the identifier before it creates an environment, so one AWS has now may be the one an
-		// earlier attempt of this create made, such as when the SDK retried a call whose response was lost. The docs
+	if ucp_aws.IsClientFault(err) && awsapi.Retried(err) {
+		// UCP reads AWS by the identifier before it creates an environment, so after the SDK retried the create, such
+		// as one whose response was lost, an environment AWS has now may be the one an earlier attempt made. The docs
 		// name no error for a name in use, so any rejection is checked. The outcome is then unknown, so UCP keeps the
-		// record and the next deploy finds the environment by its identifier.
+		// record and the next deploy finds the environment by its identifier. A rejection of a create the SDK sent once
+		// made nothing, so it isn't checked: an environment AWS has then is another's, which UCP must not take as this
+		// create's.
 		_, getErr := h.get(ctx, request.Region, e)
 		switch {
 		case getErr == nil:

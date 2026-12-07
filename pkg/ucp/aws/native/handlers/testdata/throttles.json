@@ -131,6 +131,69 @@
       "body": "{\"message\":\"Rate exceeded\"}"
     },
     {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "BadRequestException"
+      },
+      "body": "{\"message\":\"Backend environment radiusrec could not be created\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 500,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "InternalFailureException"
+      },
+      "body": "{\"message\":\"Internal failure\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "CreateBackendEnvironment",
+      "request": "{\"environmentName\":\"radiusrec\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "BadRequestException"
+      },
+      "body": "{\"message\":\"Backend environment radiusrec could not be created\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
+      "service": "Amplify",
+      "operation": "GetBackendEnvironment",
+      "status": 429,
+      "headers": {
+        "Content-Type": "application/json",
+        "X-Amzn-Errortype": "LimitExceededException"
+      },
+      "body": "{\"message\":\"Rate exceeded\"}"
+    },
+    {
       "service": "OpenSearch",
       "operation": "DescribeVpcEndpoints",
       "request": "{\"VpcEndpointIds\":[\"aos-0123456789abcdef\"]}",
