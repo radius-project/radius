@@ -112,7 +112,14 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 		}
 	}
 
-	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization)
+	// The runtime is built before the fence, while UCP's connection is not yet
+	// set, so its Azure metadata lookup is bound after the connection below.
+	azure := newAzureMetadata(config)
+	var lookup execution.AzureMetadata
+	if azure != nil {
+		lookup = azure
+	}
+	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +155,12 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	options.UCP, err = ucpconfig.NewConnectionFromUCPConfig(&config.UCP, cfg, config.Authorization)
 	if err != nil {
 		return nil, err
+	}
+
+	if azure != nil {
+		if err := azure.bind(options.SecretProvider, options.UCP); err != nil {
+			return nil, err
+		}
 	}
 
 	return &options, nil

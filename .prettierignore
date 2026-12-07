@@ -6,3 +6,6 @@ hack/bicep-types-radius/generated/*
 bicep-types/*
 
 swagger/*
+
+# Byte-for-byte deployment-engine fixtures
+pkg/ucp/internal/execution/preflight/testdata/de_cloud_vectors.json

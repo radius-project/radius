@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -373,13 +374,14 @@ func BenchmarkSecureParameterSetComparison(b *testing.B) {
 
 // recordingClient captures the context the resolver calls preflight with.
 type recordingClient struct {
+	azure  []preflight.AzureTarget
 	ctx    context.Context
 	result *preflight.Result
 	err    error
 }
 
-func (c *recordingClient) Preflight(ctx context.Context, _ string, _ []byte) (*preflight.Result, error) {
-	c.ctx = ctx
+func (c *recordingClient) Preflight(ctx context.Context, _ string, _ []byte, azure []preflight.AzureTarget) (*preflight.Result, error) {
+	c.ctx, c.azure = ctx, azure
 	return c.result, c.err
 }
 
@@ -553,7 +555,23 @@ func TestPreflightResolverDenies(t *testing.T) {
 			return ops
 		})},
 		"non-UCP id": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
-			return append(ops, pt.Op(preflight.KindWrite, "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a"))
+			return append(ops, pt.Op(preflight.KindWrite, "/tenants/t/providers/Microsoft.Storage/storageAccounts/a"))
+		})},
+		"cloud collection write": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			return append(ops, pt.Op(preflight.KindWrite, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))
+		})},
+		"cloud get on a collection": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			return append(ops, pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))
+		})},
+		"aws lookup on a resource": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			read := pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b").WithBody(`{}`)
+			read.Method = str(http.MethodPost)
+			return append(ops, read)
+		})},
+		"aws lookup without a body": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			read := pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket")
+			read.Method = str(http.MethodPost)
+			return append(ops, read)
 		})},
 		"escaped id": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
 			return append(ops, pt.Op(preflight.KindWrite, pfScope+"/providers/Applications.Core/containers/w%2Fx"))
@@ -1231,9 +1249,11 @@ func TestPreflightResolverPropertyReferenceDenies(t *testing.T) {
 		"secret reference property": {ops: legacy(pt.UnknownProp("properties.environment", "secretReference"))},
 		"two environments":          {ops: legacy(pt.Prop("properties.other", pfEnvironment+"2"))},
 		"two applications":          {ops: legacy(pt.Prop("properties.other", pfApplication+"2"))},
-		"subscription id": {ops: legacy(pt.Prop("properties.storage",
-			"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a"))},
-		"other plane":        {ops: legacy(pt.Prop("properties.bucket", "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b"))},
+		"azure resource group":      {ops: legacy(pt.Prop("properties.storage", "/subscriptions/s/resourceGroups/rg"))},
+		"aws global resource":       {ops: legacy(pt.Prop("properties.role", "/planes/aws/aws/accounts/1/providers/AWS.IAM/Role/r"))},
+		"aws collection":            {ops: legacy(pt.Prop("properties.bucket", "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))},
+		"escaped cloud id": {ops: legacy(pt.Prop("properties.bucket",
+			"/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/a%2Fb"))},
 		"malformed id":       {ops: legacy(pt.Prop("properties.target", "/planes/radius/local/resourcegroups"))},
 		"escaped id":         {ops: legacy(pt.Prop("properties.target", pfScope+"/providers/Applications.Core/containers/a%2Fb"))},
 		"property on a read": {ops: readWithProperty},
@@ -1668,4 +1688,477 @@ func TestCallbackCloudProvidersAgreeWithConverters(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestPreflightResolverDeploymentEngineCloudResponses serves the request and
+// response pairs deployment engine #746 (b5e2f33a) returned for cloud
+// deployments. The engine's fixtures deploy no application, so each response
+// gains the environment and application writes a Radius deployment carries;
+// the environment write declares the clouds the records' routes may use.
+func TestPreflightResolverDeploymentEngineCloudResponses(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Cases []struct {
+			Name     string          `json:"name"`
+			Request  json.RawMessage `json:"request"`
+			Response json.RawMessage `json:"response"`
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(must(os.ReadFile("preflight/testdata/de_cloud_vectors.json")), &vectors))
+	const (
+		scope       = "/planes/radius/local/resourceGroups/rg"
+		deployment  = scope + "/providers/Microsoft.Resources/deployments/d"
+		application = scope + "/providers/Applications.Core/applications/app"
+		environment = scope + "/providers/Applications.Core/environments/dev"
+		aws         = "/planes/aws/aws/accounts/111111111111/regions/us-west-2"
+		azure       = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden"
+		storage     = "/planes/azure/azure" + azure + "/providers/Microsoft.Storage/storageAccounts/"
+	)
+	envBody := `{"properties":{"providers":{"aws":{"scope":"` + aws + `"},"azure":{"scope":"` + azure + `"}}}}`
+	withApplication := func(t *testing.T, response json.RawMessage) string {
+		decoder := json.NewDecoder(strings.NewReader(string(response)))
+		decoder.UseNumber()
+		var doc map[string]any
+		require.NoError(t, decoder.Decode(&doc))
+		env := pt.Op(preflight.KindWrite, environment).WithBody(envBody)
+		app := pt.Op(preflight.KindWrite, application)
+		app.References = []pt.Reference{pt.Prop("properties.environment", environment)}
+		app = app.WithBody(`{"properties":{"environment":"` + environment + `"}}`)
+		var added []any
+		require.NoError(t, json.Unmarshal(must(json.Marshal([]pt.Operation{env, app})), &added))
+		deployment := doc["deployment"].(map[string]any)
+		deployment["operations"] = append(deployment["operations"].([]any), added...)
+		doc["expansionDigest"] = must(preflight.Digest(must(json.Marshal(deployment))))
+		return string(must(json.Marshal(doc)))
+	}
+	expand := func(t *testing.T, request json.RawMessage, response string) (DeploymentPlan, error) {
+		server := pt.NewServer(t, func(w http.ResponseWriter, _ pt.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = w.Write([]byte(response))
+		})
+		req := httptest.NewRequest(http.MethodPut, deployment+"?api-version=2020-10-01", strings.NewReader(string(request)))
+		input, err := preflight.ParseInput(request)
+		require.NoError(t, err)
+		plan, err := pfResolver(t, server, time.Now()).WithAzureMetadata(azureLookup{}).Expand(allowAzureLookup(t.Context()), req)
+		if input.Azure != nil && len(server.Requests()) == 1 {
+			// The engine's ARM cases are scoped to a resource group; UCP sends
+			// its metadata with the preflight.
+			require.Len(t, server.Requests()[0].AzureMetadata, 1)
+		}
+		return plan, err
+	}
+	lookup := func(collection string) Route {
+		return Route{Method: http.MethodPost, Path: aws + "/providers/" + collection + "/:get"}
+	}
+	seen := map[string]bool{}
+	for _, c := range vectors.Cases {
+		seen[c.Name] = true
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			if c.Name == "arm-read-write-action" {
+				_, err := expand(t, c.Request, string(c.Response))
+				var incomplete *PreflightIncompleteError
+				require.ErrorAs(t, err, &incomplete, "the engine could not complete the write bodies")
+				return
+			}
+			if c.Name == "nested-child-write" {
+				plan, err := expand(t, c.Request, string(c.Response))
+				require.NoError(t, err)
+				require.Equal(t, scope+"/providers/Applications.Core/applications/nestedapp", plan.Bounds.Application)
+				require.Equal(t, scope+"/providers/Applications.Core/environments/green", plan.Bounds.Environment)
+				require.Nil(t, plan.EnvironmentScope, "the existing environment declares the clouds cloud routes may use")
+				require.Contains(t, plan.Requests, Route{Method: http.MethodPut, Path: scope + "/providers/Applications.Core/applications/nestedapp"})
+				return
+			}
+			_, err := expand(t, c.Request, string(c.Response))
+			require.ErrorIs(t, err, ErrPlanScope, "an expansion with no application is not a Radius deployment")
+
+			plan, err := expand(t, c.Request, withApplication(t, c.Response))
+			require.NoError(t, err)
+			require.Equal(t, application, plan.Bounds.Application)
+			require.Equal(t, environment, plan.Bounds.Environment)
+			require.Equal(t, &CloudScope{AWS: strings.ToLower(aws), Azure: strings.ToLower("/planes/azure/azure" + azure)}, plan.EnvironmentScope)
+			bodies := map[Route]bool{}
+			for _, b := range plan.Bodies {
+				bodies[Route{Method: b.Method, Path: b.Target}] = true
+			}
+			switch c.Name {
+			case "aws-identifier", "aws-properties":
+				route := lookup(map[string]string{"aws-identifier": "AWS.EC2/VPC", "aws-properties": "AWS.Kinesis/Stream"}[c.Name])
+				require.Contains(t, plan.Reads, route, "a read by identifier is a planned read")
+				require.NotContains(t, plan.Requests, route, "a read creates no operation")
+				require.True(t, bodies[route], "the read pins its lookup body")
+			case "aws-alias-get":
+				route := Route{Method: http.MethodGet, Path: aws + "/providers/AWS.EC2/VPC/shared-vpc"}
+				require.Contains(t, plan.Reads, route)
+				require.False(t, bodies[route])
+			case "arm-public-write":
+				for _, name := range []string{"semantic0", "semantic1"} {
+					route := Route{Method: http.MethodPut, Path: storage + name}
+					require.Contains(t, plan.Requests, route, "an ARM ID routes through the Azure plane")
+					require.True(t, bodies[route])
+				}
+			case "nested":
+				require.Contains(t, plan.Requests, Route{Method: http.MethodPut, Path: scope + "/providers/Microsoft.Resources/deployments/nested-output-child"})
+			default:
+				t.Fatalf("unexpected vector %q", c.Name)
+			}
+		})
+	}
+	require.Len(t, seen, 7)
+}
+
+// A Radius resource may reference a cloud resource the environment's
+// credential reaches: the reference is a dependency read on a cloud the
+// environment declares, never a write. A cloud resource cannot carry
+// a Radius reference, and a reference to a resource found by identifier needs
+// the lookup that finds it.
+func TestPreflightResolverCloudReferences(t *testing.T) {
+	t.Parallel()
+	const (
+		bucket  = cloudAWSScope + "/providers/AWS.S3/Bucket/b1"
+		buckets = cloudAWSScope + "/providers/AWS.S3/Bucket"
+	)
+	expand := func(t *testing.T, ops func() []pt.Operation) (DeploymentPlan, error) {
+		return pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+	}
+
+	t.Run("radius to cloud", func(t *testing.T) {
+		t.Parallel()
+		plan, err := expand(t, func() []pt.Operation {
+			ops := pfLegacyOperations()
+			ops[0].References = append(ops[0].References, pt.Prop("properties.bucket", bucket))
+			return ops
+		})
+		require.NoError(t, err)
+		require.Contains(t, plan.Reads, Route{Method: http.MethodGet, Path: bucket})
+		require.NotContains(t, plan.Requests, Route{Method: http.MethodGet, Path: bucket})
+		require.Contains(t, plan.Bounds.PropertyReferences, model.PropertyReference{Source: pfContainer, Path: "properties.bucket", Target: bucket})
+	})
+
+	t.Run("cloud to radius", func(t *testing.T) {
+		t.Parallel()
+		_, err := expand(t, func() []pt.Operation {
+			write := pt.Op(preflight.KindWrite, bucket)
+			write.References = []pt.Reference{pt.Prop("properties.tag", pfEnvironment)}
+			return append(pfLegacyOperations(), write)
+		})
+		require.ErrorIs(t, err, ErrUnboundPropertyWrite)
+	})
+
+	t.Run("collection read without its lookup", func(t *testing.T) {
+		t.Parallel()
+		_, err := expand(t, func() []pt.Operation {
+			ops := pfLegacyOperations()
+			ops[0].References = append(ops[0].References, pt.Ref(preflight.ReferenceRead, buckets))
+			return ops
+		})
+		require.Error(t, err)
+	})
+
+	t.Run("collection read with its lookup", func(t *testing.T) {
+		t.Parallel()
+		plan, err := expand(t, func() []pt.Operation {
+			ops := pfLegacyOperations()
+			ops[0].References = append(ops[0].References, pt.Ref(preflight.ReferenceRead, buckets))
+			read := pt.Op(preflight.KindRead, buckets).WithBody(`{"BucketName":"b1"}`)
+			read.Method = str(http.MethodPost)
+			return append(ops, read)
+		})
+		require.NoError(t, err)
+		require.Contains(t, plan.Reads, Route{Method: http.MethodPost, Path: buckets + "/:get"})
+		for _, route := range plan.Reads {
+			require.NotEqual(t, buckets, route.Path, "a collection reference grants no collection read")
+		}
+	})
+}
+
+// The resolver plans a reference to a cloud resource as a dependency read; the
+// authority requires the environment to declare that cloud, wherever the
+// resource is.
+func TestPreflightAuthorityCloudReferenceScope(t *testing.T) {
+	ops := func() []pt.Operation {
+		ops := pfLegacyOperations()
+		ops[0].References = append(ops[0].References, pt.Prop("properties.bucket", cloudAWSScope+"/providers/AWS.S3/Bucket/b1"))
+		return ops
+	}
+	for name, tc := range map[string]struct {
+		scope CloudScope
+		code  string
+	}{
+		"inside":       {scope: CloudScope{AWS: strings.ToLower(cloudAWSScope)}},
+		"other region": {scope: CloudScope{AWS: "/planes/aws/aws/accounts/123456789012/regions/us-west-2"}},
+		"no aws":       {scope: CloudScope{Azure: strings.ToLower(cloudAzureScope)}, code: v1.CodeGrantScopeExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
+			a.options.Environments = &fakeEnvironments{scope: tc.scope}
+			record, err := a.Issue(t.Context(), pfRequest(pfBody("s1")))
+			if tc.code != "" {
+				requireAuthorityCode(t, err, tc.code)
+				return
+			}
+			require.NoError(t, err)
+			require.Contains(t, record.Approval.Bounds, model.ActionTarget{
+				Action: "aws.s3/bucket/read", Target: strings.ToLower(cloudAWSScope + "/providers/AWS.S3/Bucket/b1"),
+			})
+		})
+	}
+}
+
+// azureLookup answers any lookup with the metadata ARM would return.
+type azureLookup struct{}
+
+func (azureLookup) Lookup(_ context.Context, subscriptionID, resourceGroupName string) (preflight.AzureTarget, error) {
+	return preflight.AzureTarget{
+		SubscriptionID: subscriptionID, ResourceGroupName: resourceGroupName, TenantID: "tenant",
+		Subscription: preflight.AzureSubscription{ID: "/subscriptions/" + subscriptionID},
+		ResourceGroup: preflight.AzureResourceGroup{
+			ID: "/subscriptions/" + subscriptionID + "/resourceGroups/" + resourceGroupName, Name: resourceGroupName,
+			Location: "eastus", Type: "Microsoft.Resources/resourceGroups",
+		},
+	}, nil
+}
+
+type fakeAzureMetadata struct {
+	target preflight.AzureTarget
+	err    error
+	calls  [][2]string
+}
+
+func (f *fakeAzureMetadata) Lookup(_ context.Context, subscriptionID, resourceGroupName string) (preflight.AzureTarget, error) {
+	f.calls = append(f.calls, [2]string{subscriptionID, resourceGroupName})
+	return f.target, f.err
+}
+
+func TestPreflightResolverAzureMetadata(t *testing.T) {
+	t.Parallel()
+	azureBody := []byte(strings.Replace(string(pfBody("s1")), `"providerconfig":{`,
+		`"providerconfig":{"az":{"type":"AzureResourceManager","value":{"scope":"/subscriptions/Sub/resourceGroups/RG"}},`, 1))
+	target := preflight.AzureTarget{
+		SubscriptionID: "Sub", ResourceGroupName: "RG", TenantID: "tenant",
+		Subscription: preflight.AzureSubscription{ID: "/subscriptions/sub"},
+		ResourceGroup: preflight.AzureResourceGroup{
+			ID: "/subscriptions/sub/resourceGroups/rg", Name: "rg", Location: "eastus", Type: "Microsoft.Resources/resourceGroups",
+		},
+	}
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+
+	t.Run("sends the metadata of the named group", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{target: target}
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(allowAzureLookup(t.Context()), pfRequest(azureBody))
+		require.NoError(t, err)
+		require.Equal(t, [][2]string{{"Sub", "RG"}}, lookup.calls)
+		want, err := preflight.EncodeAzureMetadata(target)
+		require.NoError(t, err)
+		require.Equal(t, []string{want}, server.Requests()[0].AzureMetadata)
+		require.Equal(t, "/planes/azure/azure/subscriptions/sub/resourcegroups/rg", plan.AzureScope)
+	})
+
+	t.Run("no Azure provider reads nothing", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{err: errors.New("unexpected")}
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(t.Context(), pfRequest(pfBody("s1")))
+		require.NoError(t, err)
+		require.Empty(t, lookup.calls)
+		require.Nil(t, server.Requests()[0].AzureMetadata)
+		require.Empty(t, plan.AzureScope)
+	})
+
+	other := target
+	other.ResourceGroupName = "other"
+	for name, lookup := range map[string]AzureMetadata{
+		"no lookup":       nil,
+		"lookup fails":    &fakeAzureMetadata{err: errors.New("arm unavailable")},
+		"another group":   &fakeAzureMetadata{target: other},
+		"invalid targets": &fakeAzureMetadata{target: preflight.AzureTarget{SubscriptionID: "Sub", ResourceGroupName: "RG"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := pfEngine(t, pfOperations, nil)
+			_, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(allowAzureLookup(t.Context()), pfRequest(azureBody))
+			require.Error(t, err)
+			require.Empty(t, server.Requests(), "the engine is never asked without the metadata")
+			requireAuthorityCode(t, expandError(pfRequest(azureBody), err), v1.CodeAuthorizationUnavailable)
+		})
+	}
+
+	t.Run("malformed scope", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		body := []byte(strings.Replace(string(azureBody), "/resourceGroups/RG", "", 1))
+		_, err := pfResolver(t, server, now).WithAzureMetadata(&fakeAzureMetadata{target: target}).Expand(allowAzureLookup(t.Context()), pfRequest(body))
+		require.ErrorIs(t, err, ErrMalformedDeployment)
+		require.Empty(t, server.Requests())
+	})
+
+	t.Run("no gate reads nothing", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{target: target}
+		_, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(t.Context(), pfRequest(azureBody))
+		require.ErrorIs(t, err, ErrAzureMetadataUnavailable)
+		require.Empty(t, lookup.calls)
+		require.Empty(t, server.Requests())
+	})
+
+	t.Run("gate denial reads nothing", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{target: target}
+		denied := deny(v1.CodeAuthorizationFailed, http.MethodPut, "/x", nil)
+		gates := 0
+		ctx := withAzureLookupGate(t.Context(), func(context.Context) error {
+			gates++
+			return denied
+		})
+		_, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(ctx, pfRequest(azureBody))
+		require.Equal(t, 1, gates)
+		require.Empty(t, lookup.calls)
+		require.Empty(t, server.Requests())
+		require.Same(t, denied, expandError(pfRequest(azureBody), err))
+	})
+
+	// The engine names any further pair it needs; UCP reads each new pair
+	// and preflights again with the union, the provider's pair first.
+	sequence := func(t *testing.T, responses ...func(http.ResponseWriter, pt.Request)) *pt.Server {
+		var mu sync.Mutex
+		calls := 0
+		return pt.NewServer(t, func(w http.ResponseWriter, req pt.Request) {
+			mu.Lock()
+			respond := responses[min(calls, len(responses)-1)]
+			calls++
+			mu.Unlock()
+			respond(w, req)
+		})
+	}
+	ok := func(w http.ResponseWriter, req pt.Request) {
+		pt.JSON(w, http.StatusOK, pt.Respond(pfDeployment, req.Body, pfOperations()))
+	}
+	need := func(pairs ...[2]string) func(http.ResponseWriter, pt.Request) {
+		return func(w http.ResponseWriter, _ pt.Request) { pt.AzureMetadataRequired(w, pairs...) }
+	}
+	header := func(t *testing.T, pairs ...[2]string) string {
+		var targets []preflight.AzureTarget
+		for _, pair := range pairs {
+			target, err := azureLookup{}.Lookup(t.Context(), pair[0], pair[1])
+			require.NoError(t, err)
+			targets = append(targets, target)
+		}
+		value, err := preflight.EncodeAzureMetadata(targets...)
+		require.NoError(t, err)
+		return value
+	}
+
+	t.Run("retries with the pairs the engine requires", func(t *testing.T) {
+		t.Parallel()
+		server := sequence(t, need([2]string{"Sub", "RG"}, [2]string{"Sub2", "RG2"}), ok)
+		lookup := &recordingLookup{}
+		gates := 0
+		ctx := withAzureLookupGate(t.Context(), func(context.Context) error { gates++; return nil })
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(ctx, pfRequest(azureBody))
+		require.NoError(t, err)
+		require.Equal(t, 1, gates, "the caller is authorized once")
+		require.Equal(t, [][2]string{{"Sub", "RG"}, {"Sub2", "RG2"}}, lookup.calls, "a pair already sent is not read again")
+		requests := server.Requests()
+		require.Len(t, requests, 2)
+		require.Equal(t, []string{header(t, [2]string{"Sub", "RG"})}, requests[0].AzureMetadata)
+		require.Equal(t, []string{header(t, [2]string{"Sub", "RG"}, [2]string{"Sub2", "RG2"})}, requests[1].AzureMetadata)
+		require.Equal(t, "/planes/azure/azure/subscriptions/sub/resourcegroups/rg", plan.AzureScope)
+	})
+
+	t.Run("a deployment without an Azure provider can require a pair", func(t *testing.T) {
+		t.Parallel()
+		server := sequence(t, need([2]string{"S", "R"}), ok)
+		lookup := &recordingLookup{}
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(allowAzureLookup(t.Context()), pfRequest(pfBody("s1")))
+		require.NoError(t, err)
+		require.Equal(t, [][2]string{{"S", "R"}}, lookup.calls)
+		requests := server.Requests()
+		require.Nil(t, requests[0].AzureMetadata)
+		require.Equal(t, []string{header(t, [2]string{"S", "R"})}, requests[1].AzureMetadata)
+		require.Empty(t, plan.AzureScope)
+	})
+
+	for name, tc := range map[string]struct {
+		server   func(t *testing.T) *pt.Server
+		lookup   AzureMetadata
+		body     []byte
+		requests int
+	}{
+		"no new pair": {
+			server: func(t *testing.T) *pt.Server { return sequence(t, need([2]string{"sub", "rg"})) }, lookup: &recordingLookup{},
+			body: azureBody, requests: 1,
+		},
+		"rounds are bounded": {
+			server: func(t *testing.T) *pt.Server {
+				n := 0
+				var mu sync.Mutex
+				return pt.NewServer(t, func(w http.ResponseWriter, _ pt.Request) {
+					mu.Lock()
+					n++
+					group := fmt.Sprintf("rg%d", n)
+					mu.Unlock()
+					pt.AzureMetadataRequired(w, [2]string{"sub", group})
+				})
+			},
+			lookup: &recordingLookup{}, body: azureBody, requests: 4,
+		},
+		"requested pair lookup fails": {
+			server: func(t *testing.T) *pt.Server { return sequence(t, need([2]string{"S", "R"}), ok) },
+			lookup: &fakeAzureMetadata{err: errors.New("arm unavailable")}, body: pfBody("s1"), requests: 1,
+		},
+		"no lookup": {
+			server: func(t *testing.T) *pt.Server { return sequence(t, need([2]string{"S", "R"}), ok) },
+			body:   pfBody("s1"), requests: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := tc.server(t)
+			r := pfResolver(t, server, now)
+			if tc.lookup != nil {
+				r = r.WithAzureMetadata(tc.lookup)
+			}
+			_, err := r.Expand(allowAzureLookup(t.Context()), pfRequest(tc.body))
+			require.ErrorIs(t, err, ErrAzureMetadataUnavailable)
+			require.Len(t, server.Requests(), tc.requests)
+			requireAuthorityCode(t, expandError(pfRequest(tc.body), err), v1.CodeAuthorizationUnavailable)
+		})
+	}
+
+	t.Run("gate denies a pair the engine requires", func(t *testing.T) {
+		t.Parallel()
+		server := sequence(t, need([2]string{"S", "R"}), ok)
+		lookup := &recordingLookup{}
+		denied := deny(v1.CodeAuthorizationFailed, http.MethodPut, "/x", nil)
+		ctx := withAzureLookupGate(t.Context(), func(context.Context) error { return denied })
+		_, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(ctx, pfRequest(pfBody("s1")))
+		require.Same(t, denied, expandError(pfRequest(pfBody("s1")), err))
+		require.Empty(t, lookup.calls)
+		require.Len(t, server.Requests(), 1)
+	})
+}
+
+// recordingLookup answers like azureLookup and records each pair it reads.
+type recordingLookup struct {
+	mu    sync.Mutex
+	calls [][2]string
+}
+
+func (r *recordingLookup) Lookup(ctx context.Context, subscriptionID, resourceGroupName string) (preflight.AzureTarget, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, [2]string{subscriptionID, resourceGroupName})
+	r.mu.Unlock()
+	return azureLookup{}.Lookup(ctx, subscriptionID, resourceGroupName)
+}
+
+// allowAzureLookup returns ctx with a gate that admits every Azure metadata
+// lookup, as an authorized caller's Issue sets.
+func allowAzureLookup(ctx context.Context) context.Context {
+	return withAzureLookupGate(ctx, func(context.Context) error { return nil })
 }

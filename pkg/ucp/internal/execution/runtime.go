@@ -20,6 +20,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -73,6 +74,8 @@ const (
 	APICallback    = "callback"
 	APIChildren    = "children"
 	APILeases      = "leases"
+	// APIAWSPlane binds AWS-plane requests and worker operations to records.
+	APIAWSPlane = "awsPlane"
 )
 
 var (
@@ -114,6 +117,7 @@ var requirements = map[string][]string{
 	APICallback:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterSubmitter, AdapterRouter},
 	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterRouter, AdapterDependencies},
 	APILeases:      {AdapterStore},
+	APIAWSPlane:    {AdapterStore, AdapterCatalog},
 }
 
 // RuntimeOptions are the UCP-owned dependencies of the execution APIs. Any
@@ -134,6 +138,10 @@ type RuntimeOptions struct {
 	Policy       PolicyEvaluator
 	Router       ComponentRouter
 	Dependencies DependencyResolver
+	// Environments reads the cloud scope an existing environment declares.
+	// When it is unset, work with a cloud route outside a scope its own
+	// expansion declares fails closed.
+	Environments EnvironmentScopes
 	// Submitter is the component that submits root records, such as
 	// bicep-de.<namespace>.svc.
 	Submitter     string
@@ -241,7 +249,7 @@ func (r *Runtime) authority() (*Authority, error) {
 		Store: r.options.Store, Catalog: r.options.Catalog, Identities: ContextIdentities{},
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
 		Submitter: r.options.Submitter, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
 	})
 }
 
@@ -424,6 +432,17 @@ func removeHeader(header http.Header, name string) {
 			delete(header, key)
 		}
 	}
+}
+
+// StripInboundHeaders removes, from every request UCP receives, the headers
+// only UCP may send to a component: the Azure metadata a preflight carries.
+// The deployment engine trusts that header from UCP's authenticated call, so
+// no caller may have UCP forward one.
+func StripInboundHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		removeHeader(req.Header, preflight.AzureMetadataHeader)
+		next.ServeHTTP(w, req)
+	})
 }
 
 // bindCallback binds a callback. A write gets a new callback operation and

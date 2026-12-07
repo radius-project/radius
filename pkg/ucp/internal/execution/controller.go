@@ -184,7 +184,7 @@ func (a *Authority) deriveDeleteOnly(ctx context.Context, prov model.Provenance)
 		}
 		if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 			return resolveSubject(ctx, a.options.Subjects, principal, approval.Subject, method, target)
-		}, checks, method, target); err != nil {
+		}, userChecks(checks), method, target); err != nil {
 			return nil, err
 		}
 		admit := func(ctx context.Context, _ model.Approval) error {
@@ -252,6 +252,7 @@ func (a *Authority) deleteOnlyApprovals(ctx context.Context, prov model.Provenan
 	}
 	partitions := map[partition]int{}
 	var approvals []model.Approval
+	var deleted [][]string
 	for _, out := range outputs {
 		key := partition{out.Subject, strings.ToLower(out.Application), strings.ToLower(out.Environment)}
 		index, ok := partitions[key]
@@ -262,26 +263,46 @@ func (a *Authority) deleteOnlyApprovals(ctx context.Context, prov model.Provenan
 				Subject: out.Subject, Submitter: a.options.Controller.Component, Application: out.Application,
 				Environment: out.Environment, Provenance: &prov, DeleteOnly: true,
 			})
+			deleted = append(deleted, nil)
 		}
 		approval := &approvals[index]
-		mapped, err := mapRoute(a.options.Catalog, Route{Method: method, Path: out.ResourceID})
-		if err != nil || len(mapped) != 1 || !model.IsDeleteAction(mapped[0].Permission) || mapped[0].Target != out.ResourceID {
+		// A cloud output is deleted by its inventory ID alone, even when its
+		// environment no longer exists: the inventory, not the environment's
+		// current cloud scope, is the cleanup authority.
+		route := Route{Method: method, Path: out.ResourceID}
+		mapped, err := planRoute(a.options.Catalog, route)
+		if err != nil || len(mapped) != 1 || !model.IsDeleteAction(mapped[0].Permission) ||
+			(mapped[0].Target != out.ResourceID && !(isCloudPath(out.ResourceID) && mapped[0].Target == strings.ToLower(out.ResourceID))) {
+			return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+		}
+		credentials, err := cloudUserChecks(a.options.Catalog, []Route{route})
+		if err != nil {
 			return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 		}
 		check := mapped[0]
-		bound := model.ActionTarget{Action: check.Permission, Target: check.Target}
-		approval.Bounds = append(approval.Bounds, bound)
-		// Every delete-only pair is a delete request the record plans.
-		if !slices.Contains(approval.Routes, bound) {
-			approval.Routes = append(approval.Routes, bound)
+		planned := model.ActionTarget{Action: check.Permission, Target: check.Target}
+		// Every delete-only route is a delete request the record plans; the
+		// credential use a cloud delete needs is a bound, not a route.
+		if !slices.Contains(approval.Routes, planned) {
+			approval.Routes = append(approval.Routes, planned)
 		}
-		approval.Targets = append(approval.Targets, check.Target)
-		if !slices.Contains(approval.Actions, check.Permission) {
-			approval.Actions = append(approval.Actions, check.Permission)
+		deleted[index] = append(deleted[index], check.Target)
+		for _, check := range append([]authorization.Check{check}, credentials...) {
+			bound := model.ActionTarget{Action: check.Permission, Target: check.Target}
+			if slices.Contains(approval.Bounds, bound) {
+				continue
+			}
+			approval.Bounds = append(approval.Bounds, bound)
+			if !slices.Contains(approval.Targets, check.Target) {
+				approval.Targets = append(approval.Targets, check.Target)
+			}
+			if !slices.Contains(approval.Actions, check.Permission) {
+				approval.Actions = append(approval.Actions, check.Permission)
+			}
 		}
 	}
 	for i := range approvals {
-		approvals[i].TemplateDigest = DeleteOnlyDigest(approvals[i].Targets)
+		approvals[i].TemplateDigest = DeleteOnlyDigest(deleted[i])
 	}
 	return approvals, nil
 }

@@ -197,21 +197,27 @@ func sourceReferences(refs []model.PropertyReference, source string) []model.Pro
 }
 
 // propertyChecks returns the semantic checks the property references require,
-// sorted and without duplicates. Each reference is checked alone, at its
+// sorted and without duplicates, and the cloud resources they name, which the
+// caller plans as dependency reads. Each reference is checked alone, at its
 // path, by the catalog's reference rules, such as use of an environment or
 // connect to a connection source. A reference the rules reject is an error. A
 // reference the rules do not cover is rejected with ErrUnboundPropertyWrite:
 // route write permission alone does not authorize what the reference grants.
-func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReference) ([]authorization.Check, error) {
+// cloudPlanes are the trusted credential planes of the clouds a reference can
+// name.
+var cloudPlanes = map[string]string{"aws": "/planes/aws/aws", "azure": "/planes/azure/azure"}
+
+func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReference) ([]authorization.Check, []string, error) {
 	var checks []authorization.Check
+	var dependencies []string
 	for _, ref := range refs {
 		body, err := pathBody(ref.Path, ref.Target)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		credential, err := credentialPropertyCheck(catalog, ref, body)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if credential != nil {
 			checks = append(checks, *credential)
@@ -219,9 +225,18 @@ func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReferen
 		}
 		volumeKind(ref.Source, body)
 		var covered bool
-		found, err := catalog.ReferenceChecks(http.MethodPut, ref.Source, body, authorization.ReferenceOptions{})
+		found, err := catalog.ReferenceChecks(http.MethodPut, ref.Source, body, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
 		if err != nil {
-			return nil, fmt.Errorf("%w: property reference at %s: %w", ErrInvalidPropertyReference, ref.Path, err)
+			return nil, nil, fmt.Errorf("%w: property reference at %s: %w", ErrInvalidPropertyReference, ref.Path, err)
+		}
+		if target := armToUCP(ref.Target); isCloudPath(target) {
+			// A cloud resource a Radius resource names, such as a connection
+			// source, is read with the environment's credential. It is a
+			// dependency read, so the environment must declare its cloud and
+			// the user overlay checks credential use on its plane.
+			checks = append(checks, found...)
+			dependencies = appendFold(dependencies, target)
+			continue
 		}
 		for _, check := range found {
 			if model.SameID(check.Target, ref.Target) {
@@ -230,13 +245,13 @@ func propertyChecks(catalog *authorization.Catalog, refs []model.PropertyReferen
 			}
 		}
 		if !covered {
-			return nil, fmt.Errorf("%w: property at %s", ErrUnboundPropertyWrite, ref.Path)
+			return nil, nil, fmt.Errorf("%w: property at %s", ErrUnboundPropertyWrite, ref.Path)
 		}
 	}
 	slices.SortFunc(checks, func(a, b authorization.Check) int {
 		return strings.Compare(a.Permission+"\x00"+a.Target, b.Permission+"\x00"+b.Target)
 	})
-	return slices.Compact(checks), nil
+	return slices.Compact(checks), dependencies, nil
 }
 
 // credentialPropertyCheck covers credential fields the catalog's generic

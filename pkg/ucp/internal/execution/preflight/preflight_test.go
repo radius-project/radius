@@ -534,7 +534,7 @@ func TestClientPreflight(t *testing.T) {
 	})
 	client, err := preflight.NewClient(server.URL+"/", http.DefaultTransport, 0)
 	require.NoError(t, err)
-	r, err := client.Preflight(t.Context(), deploymentPath, request)
+	r, err := client.Preflight(t.Context(), deploymentPath, request, nil)
 	require.NoError(t, err)
 	input, err := preflight.ParseInput(request)
 	require.NoError(t, err)
@@ -598,7 +598,7 @@ func TestClientPreflightFailures(t *testing.T) {
 			server := preflighttest.NewServer(t, tc.handle)
 			client, err := preflight.NewClient(server.URL, http.DefaultTransport, 30*time.Second)
 			require.NoError(t, err)
-			_, err = client.Preflight(t.Context(), deploymentPath, body("s1", "v"))
+			_, err = client.Preflight(t.Context(), deploymentPath, body("s1", "v"), nil)
 			require.Error(t, err)
 			var rejected *preflight.RejectedError
 			if tc.status != 0 {
@@ -625,7 +625,7 @@ func TestClientPreflightCancellation(t *testing.T) {
 	})
 	client, err := preflight.NewClient(server.URL, http.DefaultTransport, 30*time.Second)
 	require.NoError(t, err)
-	_, err = client.Preflight(ctx, deploymentPath, body("s1", "v"))
+	_, err = client.Preflight(ctx, deploymentPath, body("s1", "v"), nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, server.Requests(), 1)
 }

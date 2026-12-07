@@ -68,7 +68,10 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 // User authorization is an optional overlay, not an adapter. policy is nil unless
 // userAuthorization.enabled is set; then no user check runs. Otherwise execution.CheckUser reads
 // the mode from the policy runtime on every request, so Disabled skips the check.
-func NewExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime) (*execution.Runtime, error) {
+//
+// azure reads the Azure metadata a deployment's preflight needs; nil denies
+// every deployment that names an Azure resource group.
+func NewExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata) (*execution.Runtime, error) {
 	mode := config.Authorization.EffectiveMode()
 	if mode == authz.ModeOff {
 		return nil, nil
@@ -91,6 +94,13 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	}
 	if db != nil {
 		options.Store = execution.NewStore(db, time.Now).WithNonEnforceConfirmation(config.ExecutionModeFence.ConfirmNonEnforceStopped)
+		// An unusable downstream leaves the reader unset, so a cloud route
+		// that needs an existing environment's scope fails closed.
+		if transport, err := NewDownstreamTransport(config); err == nil {
+			if environments, err := newEnvironmentScopes(db, transport, config.Routing.DefaultDownstreamEndpoint); err == nil {
+				options.Environments = environments
+			}
+		}
 	}
 	// Avoid a typed-nil interface, so an unconfigured policy runtime means no overlay.
 	if policy != nil {
@@ -98,7 +108,7 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	}
 	// Like the router, an unusable engine configuration leaves the work adapter missing.
 	if work, err := newPreflightResolver(config, catalog); err == nil && work != nil {
-		options.Work = work
+		options.Work = work.WithAzureMetadata(azure)
 	}
 	if issuer := kubernetesIssuer(config); issuer != "" {
 		subjects, err := execution.NewKubernetesSubjectResolver(issuer)

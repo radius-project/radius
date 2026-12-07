@@ -55,6 +55,10 @@ type authorityFixture struct {
 	callbacksMu  sync.Mutex
 	callbacks    []CallbackWork
 	expanded     []*http.Request
+	// azure makes Expand run the Azure lookup gate before it reads metadata,
+	// as the resolver does.
+	azure        bool
+	azureLookups int
 }
 
 func newAuthorityFixture(t *testing.T) (*authorityFixture, *Authority) {
@@ -93,10 +97,16 @@ func (f *authorityFixture) Resolve(context.Context, api.Principal) (authorizatio
 	f.resolves++
 	return f.identity, f.resolveErr
 }
-func (f *authorityFixture) Expand(_ context.Context, req *http.Request) (DeploymentPlan, error) {
+func (f *authorityFixture) Expand(ctx context.Context, req *http.Request) (DeploymentPlan, error) {
 	f.callbacksMu.Lock()
 	f.expanded = append(f.expanded, req)
 	f.callbacksMu.Unlock()
+	if f.azure {
+		if err := checkAzureLookup(ctx); err != nil {
+			return DeploymentPlan{}, err
+		}
+		f.azureLookups++
+	}
 	return f.plan, f.workErr
 }
 func (f *authorityFixture) Callback(_ context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {

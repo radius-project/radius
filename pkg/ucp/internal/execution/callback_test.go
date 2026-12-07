@@ -754,7 +754,7 @@ func TestPropertyChecksKeepCatalogSemantics(t *testing.T) {
 	refs := []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.source", Target: volume}}
 	connect := []authorization.Check{{Permission: "Applications.Core/volumes/connect/action", Target: strings.ToLower(volume)}}
 
-	checks, err := propertyChecks(catalog, refs)
+	checks, _, err := propertyChecks(catalog, refs)
 	require.NoError(t, err)
 	require.Equal(t, connect, checks, "issuance")
 
@@ -764,10 +764,10 @@ func TestPropertyChecksKeepCatalogSemantics(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, connect, extra, "callback")
 
-	_, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.other", Target: volume}})
+	_, _, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.other", Target: volume}})
 	require.ErrorIs(t, err, ErrUnboundPropertyWrite, "a volume property the catalog does not check")
 
-	_, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.environment", Target: pfContainer}})
+	_, _, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.environment", Target: pfContainer}})
 	require.Error(t, err, "an environment reference to a container is not an environment")
 }
 
@@ -789,7 +789,7 @@ func TestCredentialPropertyChecks(t *testing.T) {
 			source := pfScope + "/providers/" + tc.source
 			ref := model.PropertyReference{Source: source, Path: tc.path, Target: tc.target}
 			want := []authorization.Check{{Permission: tc.permission, Target: strings.ToLower(tc.target)}}
-			got, err := propertyChecks(catalog, []model.PropertyReference{ref})
+			got, _, err := propertyChecks(catalog, []model.PropertyReference{ref})
 			require.NoError(t, err)
 			require.Equal(t, want, got)
 			body, err := pathBody(tc.path, tc.target)
@@ -829,7 +829,7 @@ func TestCredentialPropertyChecks(t *testing.T) {
 					continue
 				}
 				ref.Target = wrong
-				_, err := propertyChecks(catalog, []model.PropertyReference{ref})
+				_, _, err := propertyChecks(catalog, []model.PropertyReference{ref})
 				require.ErrorIs(t, err, ErrInvalidPropertyReference, wrong)
 			}
 		})

@@ -20,12 +20,94 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 )
 
 // PreflightClient asks the deployment engine to expand a deployment without
 // side effects. preflight.Client implements it.
 type PreflightClient interface {
-	Preflight(ctx context.Context, deploymentPath string, body []byte) (*preflight.Result, error)
+	Preflight(ctx context.Context, deploymentPath string, body []byte, azure []preflight.AzureTarget) (*preflight.Result, error)
+}
+
+// AzureMetadata reads, with the credential UCP has registered for Azure, the
+// subscription and resource group metadata the deployment engine needs to
+// preflight a deployment scoped to that resource group. The engine has no
+// credential before a lease, so UCP reads it and sends it with the preflight.
+type AzureMetadata interface {
+	Lookup(ctx context.Context, subscriptionID, resourceGroupName string) (preflight.AzureTarget, error)
+}
+
+// ErrAzureMetadataUnavailable means UCP could not read the Azure metadata a
+// deployment's preflight needs, so it did not preflight the deployment.
+var ErrAzureMetadataUnavailable = errors.New("UCP could not read the Azure subscription and resource group the deployment names")
+
+// azureMetadataRounds bounds how many times Expand preflights again after the
+// engine names Azure pairs it needs.
+const azureMetadataRounds = 3
+
+// azureLookupGate decides, before UCP reads any Azure metadata for a
+// deployment, whether the caller may make UCP read it. A non-nil error is the
+// denial to return, and UCP reads nothing.
+type azureLookupGate func(ctx context.Context) error
+
+type azureLookupGateKey struct{}
+
+// withAzureLookupGate returns ctx carrying gate. Expand reads Azure metadata
+// only through a gate the Authority set for the request it is issuing.
+func withAzureLookupGate(ctx context.Context, gate azureLookupGate) context.Context {
+	return context.WithValue(ctx, azureLookupGateKey{}, gate)
+}
+
+// azureGateError is a gate's denial, returned unchanged by Issue.
+type azureGateError struct{ err error }
+
+func (e *azureGateError) Error() string { return e.err.Error() }
+func (e *azureGateError) Unwrap() error { return e.err }
+
+// checkAzureLookup runs the gate ctx carries. Without a gate it fails closed.
+func checkAzureLookup(ctx context.Context) error {
+	gate, _ := ctx.Value(azureLookupGateKey{}).(azureLookupGate)
+	if gate == nil {
+		return fmt.Errorf("%w: no authorization gate for the lookup", ErrAzureMetadataUnavailable)
+	}
+	if err := gate(ctx); err != nil {
+		return &azureGateError{err: err}
+	}
+	return nil
+}
+
+// azureLookups is the Azure metadata one Expand has read, in order. It reads
+// a pair only after the Authority's gate authorizes the caller, once.
+type azureLookups struct {
+	resolver *PreflightResolver
+	gated    bool
+	targets  []preflight.AzureTarget
+}
+
+func (l *azureLookups) has(pair preflight.AzureScope) bool {
+	return slices.ContainsFunc(l.targets, func(target preflight.AzureTarget) bool { return target.Scope().SameScope(pair) })
+}
+
+// add reads pair's metadata with the environment's Azure credential.
+func (l *azureLookups) add(ctx context.Context, pair preflight.AzureScope) error {
+	if l.resolver.azure == nil {
+		return ErrAzureMetadataUnavailable
+	}
+	if !l.gated {
+		if err := checkAzureLookup(ctx); err != nil {
+			return err
+		}
+		l.gated = true
+	}
+	target, err := l.resolver.azure.Lookup(ctx, pair.SubscriptionID, pair.ResourceGroupName)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrAzureMetadataUnavailable, err)
+	}
+	if target.Scope() != pair {
+		return fmt.Errorf("%w: the lookup described another resource group", ErrAzureMetadataUnavailable)
+	}
+	l.targets = append(l.targets, target)
+	return nil
 }
 
 // PreflightResolver is the production WorkResolver. Expand sends the exact
@@ -40,6 +122,7 @@ type PreflightResolver struct {
 	unusable map[string]bool
 	catalog  *authorization.Catalog
 	now      func() time.Time
+	azure    AzureMetadata
 }
 
 // NewPreflightResolver returns a resolver that uses clients, keyed by radius
@@ -75,6 +158,14 @@ func (r *PreflightResolver) WithUnusablePlanes(planes ...string) *PreflightResol
 	for _, plane := range planes {
 		r.unusable[strings.ToLower(plane)] = true
 	}
+	return r
+}
+
+// WithAzureMetadata sets how the resolver reads the Azure metadata of a
+// deployment whose provider configuration names an Azure resource group.
+// Without it such a deployment is denied before preflight.
+func (r *PreflightResolver) WithAzureMetadata(lookup AzureMetadata) *PreflightResolver {
+	r.azure = lookup
 	return r
 }
 
@@ -143,7 +234,7 @@ func (r *PreflightResolver) Callback(_ context.Context, work CallbackWork) (Work
 	var extra []authorization.Check
 	if req.Method == http.MethodPut {
 		var err error
-		if extra, err = propertyChecks(r.catalog, sourceReferences(approval.PropertyReferences, path)); err != nil {
+		if extra, _, err = propertyChecks(r.catalog, sourceReferences(approval.PropertyReferences, path)); err != nil {
 			return WorkBounds{}, nil, err
 		}
 	}
@@ -160,7 +251,7 @@ func (r *PreflightResolver) Callback(_ context.Context, work CallbackWork) (Work
 			if !model.SameID(name, "properties") {
 				continue
 			}
-			checks, err := r.catalog.ReferenceChecks(req.Method, path, map[string]any{"properties": properties}, authorization.ReferenceOptions{})
+			checks, err := r.catalog.ReferenceChecks(req.Method, path, map[string]any{"properties": properties}, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
 			if err != nil {
 				return WorkBounds{}, nil, fmt.Errorf("%w: invalid typed resource reference: %w", ErrUnplannedBody, err)
 			}
@@ -391,7 +482,37 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	}
 
 	// Preflight is UCP's own call, not routed work for an operation.
-	result, err := client.Preflight(context.WithValue(ctx, routedOperationKey{}, nil), path, body)
+	ctx = context.WithValue(ctx, routedOperationKey{}, nil)
+	lookups := azureLookups{resolver: r}
+	azureScope := ""
+	if input.Azure != nil {
+		// UCP first supplies the pair the deployment's provider configuration
+		// names, which is the pair the engine deploys into.
+		if err := lookups.add(ctx, *input.Azure); err != nil {
+			return DeploymentPlan{}, err
+		}
+		azureScope = strings.ToLower("/planes/azure/azure/subscriptions/" + input.Azure.SubscriptionID + "/resourcegroups/" + input.Azure.ResourceGroupName)
+	}
+	var result *preflight.Result
+	for round := 0; ; round++ {
+		result, err = client.Preflight(ctx, path, body, lookups.targets)
+		var required *preflight.AzureMetadataRequiredError
+		if !errors.As(err, &required) {
+			break
+		}
+		// The engine names the further pairs it needs. UCP reads each new
+		// one and preflights again with all of them, a bounded number of
+		// times; only the environment's credential limits the pairs.
+		fresh := slices.DeleteFunc(slices.Clone(required.Targets), lookups.has)
+		if round == azureMetadataRounds || len(fresh) == 0 || len(lookups.targets)+len(fresh) > preflight.MaxAzureMetadataTargets {
+			return DeploymentPlan{}, fmt.Errorf("%w: the deployment engine requires Azure metadata UCP did not supply", ErrAzureMetadataUnavailable)
+		}
+		for _, pair := range fresh {
+			if err := lookups.add(ctx, pair); err != nil {
+				return DeploymentPlan{}, err
+			}
+		}
+	}
 	if err != nil {
 		return DeploymentPlan{}, err
 	}
@@ -409,7 +530,7 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, errors.New("deployment engine preflight describes another deployment")
 	}
 
-	e := expansion{seen: map[Route]bool{}}
+	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}}
 	e.add(Route{Method: http.MethodPut, Path: path})
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
@@ -417,9 +538,21 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	if len(e.applications) != 1 || len(e.environments) != 1 {
 		return DeploymentPlan{}, ErrPlanScope
 	}
-	checks, err := propertyChecks(r.catalog, e.properties)
+	for _, collection := range e.lookupReferences {
+		if !e.seen[Route{Method: http.MethodPost, Path: collection + awsLookupSuffix}] {
+			return DeploymentPlan{}, fmt.Errorf("preflight read reference to AWS collection %q names no planned read", collection)
+		}
+	}
+	var environmentScope *CloudScope
+	if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
+		environmentScope = &scope
+	}
+	checks, dependencies, err := propertyChecks(r.catalog, e.properties)
 	if err != nil {
 		return DeploymentPlan{}, err
+	}
+	for _, target := range dependencies {
+		e.add(Route{Method: http.MethodGet, Path: target})
 	}
 	return DeploymentPlan{
 		Bounds: WorkBounds{
@@ -427,11 +560,13 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 			TemplateDigest: input.Digest, ExpansionDigest: result.ExpansionDigest,
 			PropertyReferences: e.properties,
 		},
-		Requests:  e.routes,
-		Reads:     e.reads,
-		Checks:    checks,
-		Bodies:    e.bodies,
-		ExpiresAt: now.Add(DefaultLifetime),
+		Requests:         e.routes,
+		Reads:            e.reads,
+		Checks:           checks,
+		Bodies:           e.bodies,
+		EnvironmentScope: environmentScope,
+		AzureScope:       azureScope,
+		ExpiresAt:        now.Add(DefaultLifetime),
 	}, nil
 }
 
@@ -476,16 +611,22 @@ type expansion struct {
 	environments []string
 	properties   []model.PropertyReference
 	bodies       []model.ApprovedBody
+	// scopes are the cloud scopes the expansion's environment writes declare,
+	// by lowercased environment ID.
+	scopes map[string]CloudScope
+	// lookupReferences are the AWS collections that read references name;
+	// each must be the target of a planned read by identifier.
+	lookupReferences []string
 }
 
-// add records a planned request once. GETs are read prerequisites; every
-// other method is an executable route.
+// add records a planned request once. GETs and AWS reads by identifier are
+// read prerequisites; every other method is an executable route.
 func (e *expansion) add(route Route) {
 	if e.seen[route] {
 		return
 	}
 	e.seen[route] = true
-	if route.Method == http.MethodGet {
+	if route.Method == http.MethodGet || isAWSLookup(route) {
 		e.reads = append(e.reads, route)
 		return
 	}
@@ -505,15 +646,25 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 		if !ok {
 			return fmt.Errorf("preflight operation %q has unapprovable kind %q", op.OperationID, op.Kind)
 		}
-		if op.Unknown != nil || op.ID == nil || op.Method == nil || *op.Method != method {
+		if op.Unknown != nil || op.ID == nil || op.Method == nil {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
 		}
-		id, err := e.target(*op.ID)
+		// An AWS read by name or identifier properties is a POST to the
+		// resource type's collection, whose body names the resource.
+		lookup := op.Kind == preflight.KindRead && *op.Method == http.MethodPost
+		if *op.Method != method && !lookup {
+			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
+		}
+		opID := armToUCP(*op.ID)
+		id, err := e.target(opID, lookup)
 		if err != nil {
 			return err
 		}
 		if op.Kind == preflight.KindWrite && unboundCredentialType(id.Type()) {
 			return ErrUnboundCredentialWrite
+		}
+		if lookup != (id.IsResourceCollection()) {
+			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
 		}
 		if op.Type != nil && !model.SameID(*op.Type, id.Type()) {
 			return fmt.Errorf("preflight operation %q type does not match its target", op.OperationID)
@@ -524,11 +675,14 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 		if op.Kind != preflight.KindNestedDeployment && len(op.Children) > 0 {
 			return fmt.Errorf("preflight operation %q has unexpected children", op.OperationID)
 		}
-		route := Route{Method: method, Path: *op.ID}
-		if op.Kind == preflight.KindAction {
-			if route.Path, err = actionPath(*op.ID, *op.ActionName); err != nil {
+		route := Route{Method: method, Path: opID}
+		switch {
+		case op.Kind == preflight.KindAction:
+			if route.Path, err = actionPath(opID, *op.ActionName); err != nil {
 				return err
 			}
+		case lookup:
+			route = Route{Method: http.MethodPost, Path: opID + awsLookupSuffix}
 		}
 		if op.Kind == preflight.KindNestedDeployment && !model.SameID(id.Type(), "Microsoft.Resources/deployments") {
 			return fmt.Errorf("preflight nested deployment %q is not a deployment", op.OperationID)
@@ -539,7 +693,7 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 		}
 		for _, ref := range op.References {
 			if ref.Kind == preflight.ReferenceProperty {
-				if err := e.property(op, ref); err != nil {
+				if err := e.property(op, opID, ref); err != nil {
 					return err
 				}
 				continue
@@ -561,14 +715,19 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 // it runs comes from an approved resource's outputs.
 func (e *expansion) body(op preflight.Operation, route Route) error {
 	switch {
-	case op.Body == nil && (op.Kind == preflight.KindWrite || op.Kind == preflight.KindNestedDeployment):
+	case op.Body == nil && (op.Kind == preflight.KindWrite || op.Kind == preflight.KindNestedDeployment || isAWSLookup(route)):
 		return ErrUnreportedBody
 	case op.Body == nil:
 		return nil
-	case op.Kind == preflight.KindRead:
+	case op.Kind == preflight.KindRead && !isAWSLookup(route):
 		return fmt.Errorf("preflight read %q reports a request body", op.OperationID)
 	case len(op.Body.RuntimeSlots) > 0:
 		return ErrRuntimeSlot
+	}
+	if route.Method == http.MethodPut {
+		if err := e.environmentScope(route.Path, op.Body.Content); err != nil {
+			return err
+		}
 	}
 	body := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths}
 	if model.ContainsBody(e.bodies, body) {
@@ -586,7 +745,7 @@ func (e *expansion) reference(ref preflight.Reference) error {
 		// A dependency orders work the expansion already lists; it needs no
 		// route of its own, but a named target must still be well formed.
 		if ref.ID != nil {
-			_, err := e.target(*ref.ID)
+			_, err := e.target(armToUCP(*ref.ID), true)
 			return err
 		}
 		return nil
@@ -594,7 +753,9 @@ func (e *expansion) reference(ref preflight.Reference) error {
 	if ref.ID == nil {
 		return fmt.Errorf("preflight %s reference has no target", ref.Kind)
 	}
-	if _, err := e.target(*ref.ID); err != nil {
+	target := armToUCP(*ref.ID)
+	id, err := e.target(target, ref.Kind == preflight.ReferenceRead)
+	if err != nil {
 		return err
 	}
 	switch ref.Kind {
@@ -602,12 +763,19 @@ func (e *expansion) reference(ref preflight.Reference) error {
 		if ref.ActionName != nil {
 			return errors.New("preflight read reference has an action name")
 		}
-		e.add(Route{Method: http.MethodGet, Path: *ref.ID})
+		if id.IsResourceCollection() {
+			// A reference to an AWS read by identifier names its collection.
+			// It grants nothing of its own: Expand requires the planned read,
+			// whose body the record pins.
+			e.lookupReferences = appendFold(e.lookupReferences, target)
+			return nil
+		}
+		e.add(Route{Method: http.MethodGet, Path: target})
 	case preflight.ReferenceAction:
 		if ref.ActionName == nil {
 			return errors.New("preflight action reference has no action name")
 		}
-		path, err := actionPath(*ref.ID, *ref.ActionName)
+		path, err := actionPath(target, *ref.ActionName)
 		if err != nil {
 			return err
 		}
@@ -624,20 +792,34 @@ func (e *expansion) reference(ref preflight.Reference) error {
 // a reference no catalog rule checks with ErrUnboundPropertyWrite.
 // Writes to gateway and settings types with unbound credential references are
 // rejected by operations regardless of the references the engine reports.
-func (e *expansion) property(op preflight.Operation, ref preflight.Reference) error {
+func (e *expansion) property(op preflight.Operation, source string, ref preflight.Reference) error {
 	if op.Kind != preflight.KindWrite {
 		return fmt.Errorf("preflight operation %q has a property reference but is not a write", op.OperationID)
 	}
 	if ref.Unknown != nil || ref.ID == nil || ref.Path == nil || ref.ActionName != nil {
 		return fmt.Errorf("preflight operation %q has an unresolved property reference", op.OperationID)
 	}
-	if !strings.HasPrefix(strings.ToLower(*ref.ID), "/planes/radius/") {
-		return fmt.Errorf("preflight property reference %q is outside the radius plane", *ref.ID)
+	target := armToUCP(*ref.ID)
+	cloudTarget := isCloudPath(target)
+	if !cloudTarget && !strings.HasPrefix(strings.ToLower(target), "/planes/radius/") {
+		return fmt.Errorf("preflight property reference %q is outside the radius and cloud planes", *ref.ID)
 	}
-	if _, err := e.target(*ref.ID); err != nil {
+	if _, err := e.target(target, false); err != nil {
 		return err
 	}
-	property := model.PropertyReference{Source: *op.ID, Path: *ref.Path, Target: *ref.ID}
+	if isCloudPath(source) {
+		// The engine sends a cloud write's body to the cloud, which resolves
+		// a cloud ID in it with the environment's credential; the record pins
+		// that body. A Radius ID there grants the cloud nothing UCP checks, so
+		// it is refused.
+		if !cloudTarget {
+			return fmt.Errorf("%w: cloud write %q names Radius resource %q", ErrUnboundPropertyWrite, source, *ref.ID)
+		}
+		return nil
+	}
+	// The ID is kept as the body spells it, since UCP matches the body of the
+	// write against it.
+	property := model.PropertyReference{Source: source, Path: *ref.Path, Target: *ref.ID}
 	if slices.Contains(e.properties, property) {
 		return nil
 	}
@@ -648,9 +830,48 @@ func (e *expansion) property(op preflight.Operation, ref preflight.Reference) er
 	return nil
 }
 
+// environmentScope records the cloud scope a write of an environment at path
+// declares in body. Writes of one environment must agree.
+func (e *expansion) environmentScope(path string, body []byte) error {
+	id, err := resources.ParseResource(path)
+	if err != nil {
+		return nil
+	}
+	typ := strings.ToLower(id.Type())
+	if typ != "applications.core/environments" && typ != "radius.core/environments" {
+		return nil
+	}
+	scope, err := EnvironmentCloudScope(id.Type(), body)
+	if err != nil {
+		return err
+	}
+	key := strings.ToLower(path)
+	if previous, ok := e.scopes[key]; ok && previous != scope {
+		return fmt.Errorf("%w: preflight writes environment %q with different cloud scopes", ErrCloudScopeConflict, path)
+	}
+	e.scopes[key] = scope
+	return nil
+}
+
 // target validates a concrete UCP resource ID and records it if it names an
-// application or environment.
-func (e *expansion) target(id string) (resources.ID, error) {
+// application or environment. A cloud ID must name one resource of a regional
+// AWS scope, or one resource of an Azure subscription or resource group, as
+// cloudPair requires; when collection is true it may instead name a regional
+// AWS resource type's collection, the target of a read by identifier.
+func (e *expansion) target(id string, collection bool) (resources.ID, error) {
+	if isCloudPath(id) {
+		parsed, err := cloudID(id)
+		lower := strings.ToLower(id)
+		switch {
+		case err != nil:
+		case strings.HasPrefix(lower, awsPlanePrefix) && awsRegional(parsed) &&
+			(resources_aws.IsAWSResource(parsed) || collection && parsed.IsResourceCollection()):
+			return parsed, nil
+		case strings.HasPrefix(lower, azurePlanePrefix) && azureScoped(parsed) && parsed.IsResource():
+			return parsed, nil
+		}
+		return resources.ID{}, fmt.Errorf("preflight target %q is not one cloud resource in a scope UCP can bound", id)
+	}
 	if !strings.HasPrefix(strings.ToLower(id), "/planes/") || strings.ContainsAny(id, "%?#") ||
 		strings.ContainsFunc(id, isSpace) || strings.Contains(id, "//") || strings.HasSuffix(id, "/") {
 		return resources.ID{}, fmt.Errorf("preflight target %q is not a canonical UCP resource ID", id)
@@ -669,6 +890,12 @@ func (e *expansion) target(id string) (resources.ID, error) {
 		e.environments = appendFold(e.environments, id)
 	}
 	return parsed, nil
+}
+
+// isAWSLookup reports whether route is an AWS read by identifier.
+func isAWSLookup(route Route) bool {
+	return route.Method == http.MethodPost && strings.HasSuffix(route.Path, awsLookupSuffix) &&
+		strings.HasPrefix(strings.ToLower(route.Path), awsPlanePrefix)
 }
 
 func actionPath(id, action string) (string, error) {

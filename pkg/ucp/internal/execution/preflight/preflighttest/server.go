@@ -174,6 +174,8 @@ type Request struct {
 	Query       string
 	ContentType string
 	Body        []byte
+	// AzureMetadata is every AzureMetadataHeader value, or nil.
+	AzureMetadata []string
 }
 
 // Server is a fake deployment engine. Handle writes each response.
@@ -190,7 +192,8 @@ func NewServer(t *testing.T, handle func(w http.ResponseWriter, req Request)) *S
 	s := &Server{handle: handle}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		req := Request{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, ContentType: r.Header.Get("Content-Type"), Body: body}
+		req := Request{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery, ContentType: r.Header.Get("Content-Type"), Body: body,
+			AzureMetadata: r.Header.Values("X-Radius-Azure-Metadata")}
 		s.mu.Lock()
 		s.requests = append(s.requests, req)
 		s.mu.Unlock()
@@ -218,5 +221,20 @@ func JSON(w http.ResponseWriter, status int, value any) {
 func InvalidDeployment(w http.ResponseWriter, code string) {
 	JSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
 		"code": "InvalidDeployment", "message": "invalid", "details": []any{map[string]any{"code": code, "message": "invalid"}},
+	}})
+}
+
+// AzureMetadataRequired writes the engine's 400 response asking for the Azure
+// metadata of pairs, each a subscription and resource group name.
+func AzureMetadataRequired(w http.ResponseWriter, pairs ...[2]string) {
+	targets := make([]any, 0, len(pairs))
+	for _, pair := range pairs {
+		targets = append(targets, map[string]any{"subscriptionId": pair[0], "resourceGroupName": pair[1]})
+	}
+	JSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+		"code": "InvalidDeployment", "message": "invalid", "details": []any{map[string]any{
+			"code": "AzureMetadataRequired", "message": "invalid",
+			"additionalInfo": []any{map[string]any{"type": "RadiusAzureMetadataTargets", "info": map[string]any{"version": 1, "targets": targets}}},
+		}},
 	}})
 }

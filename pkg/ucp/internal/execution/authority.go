@@ -95,6 +95,16 @@ type DeploymentPlan struct {
 	// and action that carries one, as the deployment engine reported it.
 	Bodies    []model.ApprovedBody
 	ExpiresAt time.Time
+	// EnvironmentScope is the cloud scope the expansion's own write of its
+	// environment declares, or nil when the expansion does not write its
+	// environment. It, or else the scope the existing environment declares,
+	// must declare the cloud of every cloud route.
+	EnvironmentScope *CloudScope
+	// AzureScope is the lowercased UCP ID of the Azure resource group the
+	// deployment's provider configuration names, or empty when it names none.
+	// The environment must declare Azure even when no route targets it,
+	// because the engine deploys into it.
+	AzureScope string
 }
 
 // WorkResolver is a trusted engine/route adapter, not an HTTP body decoder that
@@ -157,6 +167,10 @@ type AuthorityOptions struct {
 	// Controller enables source-bound records. When nil, every record that
 	// carries provenance is denied.
 	Controller *ControllerSources
+	// Environments reads an existing environment's cloud scope. When nil, a
+	// plan with cloud routes whose expansion does not write its environment
+	// is denied as unavailable.
+	Environments EnvironmentScopes
 }
 
 // Authority implements admission-time approval decisions only. It installs no
@@ -315,7 +329,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if !verified || err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	plan, err := a.options.Work.Expand(ctx, req)
+	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, a.rootAzureGate(req, identity)), req)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, expandError(req, err)
 	}
@@ -326,19 +340,13 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if !plan.ExpiresAt.After(now) || plan.ExpiresAt.After(now.Add(DefaultLifetime)) {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	var routes []authorization.Check
-	for _, route := range plan.Requests {
-		mapped, err := mapRoute(a.options.Catalog, route)
-		if err != nil {
-			return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
-		}
-		routes = append(routes, mapped...)
-	}
-	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	routes, reads, checks, err := planChecks(a.options.Catalog, plan)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	checks := slices.Concat(plan.Checks, reads, routes)
+	if err := a.checkCloudScope(ctx, req, plan, checks); err != nil {
+		return model.Approval{}, time.Time{}, user, err
+	}
 	approval := model.Approval{
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
@@ -370,7 +378,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	}
 	user, err = CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return identity, nil
-	}, checks, req.Method, req.URL.Path)
+	}, userChecks(checks), req.Method, req.URL.Path)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, err
 	}
@@ -455,7 +463,10 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if err != nil {
 		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	plan, err := a.options.Work.Expand(ctx, req)
+	// The caller is the parent's engine, which UCP authorized when it issued
+	// the parent; the environment's credential limits the pairs it reads.
+	gate := func(context.Context) error { return nil }
+	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, gate), req)
 	if err != nil {
 		return nil, expandError(req, err)
 	}
@@ -463,19 +474,12 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
-	var routes []authorization.Check
-	for _, route := range plan.Requests {
-		mapped, err := mapRoute(a.options.Catalog, route)
-		if err != nil {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
-		}
-		routes = append(routes, mapped...)
-	}
-	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	// Every cloud pair must be an exact parent pair, whose cloud the parent's
+	// issuance already required the environment to declare.
+	routes, reads, checks, err := planChecks(a.options.Catalog, plan)
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	checks := slices.Concat(plan.Checks, reads, routes)
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
 		TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
@@ -532,7 +536,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	}
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
-	}, checks, req.Method, req.URL.Path); err != nil {
+	}, userChecks(checks), req.Method, req.URL.Path); err != nil {
 		return nil, err
 	}
 	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
@@ -1116,6 +1120,9 @@ func mapRequest(catalog *authorization.Catalog, route Route) ([]authorization.Ch
 }
 
 func validCheck(catalog *authorization.Catalog, check authorization.Check) error {
+	if isCloudPair(check) {
+		return validCloudCheck(check)
+	}
 	if err := catalog.ValidatePermissions([]string{check.Permission}); err != nil {
 		return err
 	}
@@ -1148,8 +1155,12 @@ func matchPair(catalog *authorization.Catalog, approval model.Approval, pairs []
 		}
 		// Exact pairs only. Scope ancestry validates canonical paths but does
 		// not turn an expanded concrete target into blanket descendant access.
-		within, err := authorization.ScopeContains(bound.Target, check.Target)
-		if err == nil && within && model.SameID(bound.Target, check.Target) &&
+		within := isCloudPair(check) && isCloudPair(authorization.Check{Permission: bound.Action, Target: bound.Target})
+		if !within {
+			contained, err := authorization.ScopeContains(bound.Target, check.Target)
+			within = err == nil && contained
+		}
+		if within && model.SameID(bound.Target, check.Target) &&
 			slices.Contains(approval.Actions, bound.Action) && slices.Contains(approval.Targets, bound.Target) {
 			return bound, true
 		}
@@ -1273,7 +1284,27 @@ func expandError(req *http.Request, err error) error {
 	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
 		return &UnusablePlaneError{Plane: unusable.Plane}
 	}
+	if gate, ok := errors.AsType[*azureGateError](err); ok {
+		return gate.err
+	}
 	return denial(v1.CodeAuthorizationUnavailable, req, err)
+}
+
+// rootAzureGate returns the gate for a root deployment's Azure metadata
+// lookup. The caller must hold the deployment write under user policy, as for
+// any other deployment request, before UCP reads anything. The environment's
+// credential, not its declared scope, limits the pairs UCP reads.
+func (a *Authority) rootAzureGate(req *http.Request, identity authorization.Identity) azureLookupGate {
+	return func(ctx context.Context) error {
+		checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
+		if err != nil || len(checks) != 1 {
+			return denial(v1.CodeGrantScopeExceeded, req, err)
+		}
+		_, err = CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return identity, nil
+		}, checks, req.Method, req.URL.Path)
+		return err
+	}
 }
 
 func denial(code string, req *http.Request, cause error) error {
