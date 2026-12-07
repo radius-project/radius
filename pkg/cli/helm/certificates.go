@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -176,28 +177,58 @@ func validateSigningCAAt(certPEM, keyPEM []byte, now *time.Time) (*x509.Certific
 	return certs[0], nil
 }
 
-// chartContainsPrivateKey reports whether a file loaded with the chart or its dependencies holds key, as PEM in
-// any supported encoding or as raw DER. Helm stores loaded chart files in release history; matching the parsed
-// key catches copies, symlinks and re-encoded keys regardless of path.
+// chartContainsPrivateKey reports whether a file or value loaded with the chart or its dependencies holds key.
+// Helm stores loaded chart files and values in release history; matching the parsed key catches copies, symlinks
+// and re-encoded keys regardless of path.
 func chartContainsPrivateKey(selected *chart.Chart, key crypto.PrivateKey) bool {
+	for _, files := range [][]*common.File{selected.Raw, selected.Files, selected.Templates} {
+		if slices.ContainsFunc(files, func(file *common.File) bool { return dataContainsPrivateKey(file.Data, key) }) {
+			return true
+		}
+	}
+	return valueContainsPrivateKey(selected.Values, key) ||
+		slices.ContainsFunc(selected.Dependencies(), func(dependency *chart.Chart) bool { return chartContainsPrivateKey(dependency, key) })
+}
+
+// valueContainsPrivateKey reports whether a decoded chart value, or the base64 decoding of a string value, holds key.
+func valueContainsPrivateKey(value any, key crypto.PrivateKey) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if valueContainsPrivateKey(item, key) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, func(item any) bool { return valueContainsPrivateKey(item, key) })
+	case string:
+		decoded, err := base64.StdEncoding.DecodeString(v)
+		return dataContainsPrivateKey([]byte(v), key) || err == nil && dataContainsPrivateKey(decoded, key)
+	}
+	return false
+}
+
+// dataContainsPrivateKey reports whether data is key as DER or holds it as PEM in any supported encoding, including
+// indented PEM such as a YAML block scalar.
+func dataContainsPrivateKey(data []byte, key crypto.PrivateKey) bool {
 	matches := func(der []byte) bool {
 		candidate, err := parsePrivateKeyDER(der)
 		equal, ok := candidate.(interface{ Equal(crypto.PrivateKey) bool })
 		return err == nil && ok && equal.Equal(key)
 	}
-	for _, files := range [][]*common.File{selected.Raw, selected.Files, selected.Templates} {
-		for _, file := range files {
-			if matches(file.Data) {
-				return true
-			}
-			for block, rest := pem.Decode(file.Data); block != nil; block, rest = pem.Decode(rest) {
-				if matches(block.Bytes) {
-					return true
-				}
-			}
+	if matches(data) {
+		return true
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	for i := range lines {
+		lines[i] = bytes.TrimLeft(lines[i], " \t")
+	}
+	for block, rest := pem.Decode(bytes.Join(lines, []byte("\n"))); block != nil; block, rest = pem.Decode(rest) {
+		if matches(block.Bytes) {
+			return true
 		}
 	}
-	return slices.ContainsFunc(selected.Dependencies(), func(dependency *chart.Chart) bool { return chartContainsPrivateKey(dependency, key) })
+	return false
 }
 
 // parsePrivateKeyDER parses the unencrypted private key encodings accepted for --ca-key: PKCS#8, PKCS#1 and SEC1.

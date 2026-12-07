@@ -28,6 +28,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -35,6 +36,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -539,7 +541,7 @@ func TestLocalChartImportInputsStayOutsideHelm(t *testing.T) {
 	require.NoError(t, err)
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(ecKey)
 	require.NoError(t, err)
-	for _, scenario := range []string{"key in chart", "symlinked key", "embedded key", "key in dependency", "SEC1 copy", "PKCS1 copy", "DER copy", "helmignored key"} {
+	for _, scenario := range []string{"key in chart", "symlinked key", "embedded key", "key in dependency", "SEC1 copy", "PKCS1 copy", "DER copy", "YAML block scalar", "quoted value", "base64 value", "helmignored key"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			cert, key := ecCert, ecPEM
@@ -575,6 +577,16 @@ func TestLocalChartImportInputsStayOutsideHelm(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "rsa.pem"), pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}), 0600))
 			case "DER copy":
 				require.NoError(t, os.WriteFile(filepath.Join(chartDir, "ca.der"), pkcs8, 0600))
+			case "YAML block scalar", "quoted value", "base64 value":
+				value := map[string]string{
+					"YAML block scalar": "|\n    " + strings.ReplaceAll(strings.TrimSpace(string(key)), "\n", "\n    "),
+					"quoted value":      strconv.Quote(string(key)),
+					"base64 value":      base64.StdEncoding.EncodeToString(key),
+				}[scenario]
+				values, err := os.OpenFile(filepath.Join(chartDir, "values.yaml"), os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				_, err = values.WriteString("importTest:\n  signingKey: " + value + "\n")
+				require.NoError(t, errors.Join(err, values.Close()))
 			}
 			selected, err := loader.Load(chartDir)
 			require.NoError(t, err)
