@@ -204,13 +204,13 @@ func copySetting(settings *types.DataLakeSettings, from *types.DataLakeSettings,
 	}
 }
 
-// mergeAdmins returns the admins to put. REPLACE puts the template's admins. APPEND keeps the admins AWS has, except
-// the managed ones (current) the template no longer lists, and adds the template's.
-func mergeAdmins(appendMode bool, have []string, current []string, desired []string) []types.DataLakePrincipal {
+// mergeAdmins returns the admins to put. REPLACE puts the template's admins. APPEND keeps the admins AWS has (have),
+// except those the alias owns (owned) that the template no longer lists, and adds the template's.
+func mergeAdmins(appendMode bool, have []string, owned []string, desired []string) []types.DataLakePrincipal {
 	if !appendMode {
 		return principals(desired)
 	}
-	return principals(union(minus(have, minus(current, desired)), desired))
+	return principals(union(minus(have, minus(owned, desired)), desired))
 }
 
 // Create sets the settings the template sets and leaves the others as AWS has them. AWS always has settings, so UCP
@@ -287,10 +287,11 @@ func applyParameters(settings *types.DataLakeSettings, patch jsondiff.Patch, des
 // AWS's default, except Parameters, which keeps AWS's value. A failed read before the Put, or a template value the
 // settings can't take, changed nothing, so it is rejected. A failed Put is sorted by awsapi.Rejected.
 //
-// With APPEND, one Put removes the managed admins the template no longer lists and adds the template's admins. When it
-// fails, the alias owns the admins it owned, and, unless AWS rejected the Put, the admins the Put adds that the read
-// before it didn't show (see awsapi.ChangeOwned). An admin added outside Radius before the update stays theirs, even
-// when the template lists it.
+// With APPEND, one Put removes the admins the alias owns (request.Owned) that the template no longer lists, and adds the
+// template's admins, from the read the Put is built from. REPLACE puts the template's admins. Either way, when the Put
+// fails, the alias owns the admins it owned, and, unless AWS rejected the Put, the admins the Put adds that its read
+// didn't show (see awsapi.ChangeOwned), which UCP saves before the Put. An admin added outside Radius before the update
+// stays theirs, even when the template lists it.
 func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequest) error {
 	settings, err := h.get(ctx, request.Region)
 	if err != nil {
@@ -322,12 +323,9 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	}
 	had := sdkPrincipalIDs(settings.DataLakeAdmins)
 	if admins {
-		settings.DataLakeAdmins = mergeAdmins(appends(request.Desired), had, principalIDs(request.Current, "Admins"), sdkPrincipalIDs(desired.DataLakeAdmins))
+		settings.DataLakeAdmins = mergeAdmins(appends(request.Desired), had, ownedAdminIDs(request.Owned), sdkPrincipalIDs(desired.DataLakeAdmins))
 	}
 	put := func() error { return h.put(ctx, request.Region, settings) }
-	if !appends(request.Desired) {
-		return awsapi.Rejected(put())
-	}
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
 	return awsapi.ChangeOwned(request, func(removedAdmins []any, addedAdmins []any) []map[string]any {
@@ -338,10 +336,7 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 // ownedAdmins returns the admins owned lists, without the admin IDs in removed and with those in added, as one set
 // with APPEND, so ReadScoped reads only them.
 func ownedAdmins(owned []map[string]any, removed []any, added []any) []map[string]any {
-	ids := []string{}
-	for _, m := range owned {
-		ids = union(ids, principalIDs(m, "Admins"))
-	}
+	ids := ownedAdminIDs(owned)
 	for _, id := range removed {
 		ids = minus(ids, []string{id.(string)})
 	}
@@ -353,6 +348,15 @@ func ownedAdmins(owned []map[string]any, removed []any, added []any) []map[strin
 		list = append(list, map[string]any{"DataLakePrincipalIdentifier": id})
 	}
 	return []map[string]any{{"MutationType": mutationAppend, "Admins": list}}
+}
+
+// ownedAdminIDs returns the admins the sets in owned list, each once.
+func ownedAdminIDs(owned []map[string]any) []string {
+	ids := []string{}
+	for _, m := range owned {
+		ids = union(ids, principalIDs(m, "Admins"))
+	}
+	return ids
 }
 
 // Delete changes nothing. The type's metadata makes a delete leave the settings as they are, so UCP never calls it.

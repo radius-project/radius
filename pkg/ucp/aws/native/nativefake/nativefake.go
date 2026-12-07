@@ -119,6 +119,10 @@ type Handler struct {
 	failAfter   bool
 	afterCallAt int
 	afterCall   func()
+	// beforeCall, for a handler Scoped returns, runs when the beforeCallAt-th call of the next Update starts, after
+	// UCP saved the members the alias owns for it.
+	beforeCallAt int
+	beforeCall   func()
 
 	// tags maps a client token to the resource the create sent with it made.
 	tags map[string]string
@@ -252,6 +256,14 @@ func (h *Handler) AfterCall(call int, fn func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.afterCallAt, h.afterCall = call, fn
+}
+
+// BeforeCall runs fn when the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns starts,
+// after UCP saved the members the alias owns for it, such as to stop UCP before it sends the call.
+func (h *Handler) BeforeCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeCallAt, h.beforeCall = call, fn
 }
 
 // FailAfter makes the next Update of a handler Scoped returns fail with err at its call-th AWS call, counting from 0,
@@ -690,11 +702,15 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 	}
 	failOn, failWith, failAfter := s.failOn, s.failWith, s.failAfter
 	afterCallAt, afterCall := s.afterCallAt, s.afterCall
-	s.failWith, s.afterCall = nil, nil
+	beforeCallAt, beforeCall := s.beforeCallAt, s.beforeCall
+	s.failWith, s.afterCall, s.beforeCall = nil, nil, nil
 	// Each change is one AWS call, which the handler makes and reports as a real one does (see awsapi.ChangeMembers).
 	calls := []awsapi.MemberCall{}
 	for i, c := range changes {
 		call := awsapi.MemberCall{Call: func() error {
+			if beforeCall != nil && i == beforeCallAt {
+				beforeCall()
+			}
 			if failWith != nil && i == failOn && !failAfter {
 				return failWith
 			}

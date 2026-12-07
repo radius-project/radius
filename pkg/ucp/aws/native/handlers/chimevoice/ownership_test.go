@@ -61,6 +61,30 @@ func Test_Deploy_LostPutThenRollback(t *testing.T) {
 	require.Equal(t, []string{"ana", "bo"}, api.usernames(testVC), "the rollback deletes cy, which a list didn't show yet")
 }
 
+// Test_Deploy_LostReplaceAllThenRollback replaces ana, the only username, with cy. AWS confirms ana's delete, then
+// applies the Put of cy but its response is lost, and the last template is deployed again at once, while a list still
+// misses cy. The Voice Connector then lists no username the alias may own, but it still exists, so the rollback stays
+// an update: it deletes cy, which the alias owns, and puts ana back.
+func Test_Deploy_LostReplaceAllThenRollback(t *testing.T) {
+	var api *fakeAPI
+	s := credentialsSuite(t, func(store *awsfake.CloudControl) native.Handler {
+		h := newTracked(store)
+		api = h.api
+		return h
+	})
+	d := nativetest.NewDeployment(t, s)
+	last := creds(testVC, "ana", "secret-ana")
+	d.Deploy(last)
+
+	api.failer.FailOn(1, apiError(http.StatusInternalServerError, "ServiceFailureException", "failed"), true)
+	status, _ := d.Put(creds(testVC, "cy", "secret-cy"))
+	require.Equal(t, http.StatusInternalServerError, status, "AWS may have applied the Put")
+	require.Equal(t, []string{"cy"}, api.usernames(testVC), "AWS deleted ana and applied the Put")
+
+	d.Deploy(last)
+	require.Equal(t, []string{"ana"}, api.usernames(testVC), "the rollback deletes cy, which a list didn't show yet")
+}
+
 // Test_Update_ThrottledPutThroughSDK sends, through the real Amazon Chime SDK Voice client, a Put that adds cy, which
 // AWS throttles on every attempt the SDK makes, as the SDK's retries allow. A throttle comes before AWS acts on a call, so the Put applied nothing:
 // the update is throttled, which UCP answers with 429, and the alias doesn't own cy. When the first attempt failed with

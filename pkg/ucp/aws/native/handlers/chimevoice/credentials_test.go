@@ -259,8 +259,11 @@ func Test_ReadScoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, read(identifier, testVC, "bo"), props, "usernames are case sensitive, so Ana isn't ana")
 
-	_, err = h.ReadScoped(ctx, region, identifier, []map[string]any{creds(testVC, "zed", "x")})
-	require.ErrorIs(t, err, native.ErrNotFound, "none of the managed usernames")
+	props, err = h.ReadScoped(ctx, region, identifier, []map[string]any{creds(testVC, "zed", "x")})
+	require.NoError(t, err)
+	require.Equal(t, read(identifier, testVC), props, "the Voice Connector has none of the managed usernames, which a list may not show yet")
+	_, err = h.ReadScoped(ctx, region, identifier, []map[string]any{{voiceConnectorIDProperty: testVC, credentialsProperty: []any{}}})
+	require.ErrorIs(t, err, native.ErrNotFound, "managed lists no username")
 	_, err = h.Read(ctx, region, missingVC+"|x")
 	require.ErrorIs(t, err, native.ErrNotFound, "no such Voice Connector")
 

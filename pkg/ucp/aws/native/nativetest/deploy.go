@@ -19,6 +19,7 @@ package nativetest
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -80,4 +81,20 @@ func (d *Deployment) Edit(change func(rec *datamodel.AWSResource)) {
 	change(rec)
 	_, err = store.Save(d.h.t.Context(), rec, etag)
 	require.NoError(d.h.t, err)
+}
+
+// StopAt makes UCP stop at the point hook runs the function it is given, during the next request: every later save of
+// that request fails, as when UCP stops, and the record keeps what it had.
+func (d *Deployment) StopAt(hook func(stop func())) {
+	d.h.t.Helper()
+	stop(d.h.t, d.h, hook)
+}
+
+// DeployStale deploys properties once the operation UCP stopped in has gone stale, as a request after UCP restarts
+// does, and fails the test unless the deploy succeeds.
+func (d *Deployment) DeployStale(properties map[string]any) {
+	d.h.t.Helper()
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	defer func() { records.Now = time.Now }()
+	d.h.deployEventually(properties)
 }

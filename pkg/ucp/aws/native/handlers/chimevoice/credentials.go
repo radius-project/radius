@@ -251,8 +251,9 @@ func (h *TerminationCredentials) Read(ctx context.Context, region string, identi
 }
 
 // ReadScoped returns the credentials of the Voice Connector whose usernames managed lists, or every credential when
-// managed is nil, each with its username only. It returns ErrNotFound when the Voice Connector has none of them, or
-// AWS has no such Voice Connector.
+// managed is nil, each with its username only. It returns ErrNotFound when AWS has no such Voice Connector, or it has
+// no credentials and managed lists no username. A Voice Connector that has none of the usernames managed lists is
+// returned with no credentials.
 func (h *TerminationCredentials) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
 	vc, err := voiceConnectorOf(identifier, managed...)
 	if err != nil {
@@ -269,7 +270,10 @@ func (h *TerminationCredentials) ReadScoped(ctx context.Context, region string, 
 			list = append(list, map[string]any{usernameField: name})
 		}
 	}
-	if len(list) == 0 {
+	// A list can miss a username a Put just added, so a Voice Connector that lists none of the usernames the alias may
+	// have applied still answers, and a deploy updates it, removing the usernames the alias owns that the template omits,
+	// rather than creating it again, which would never remove them.
+	if len(list) == 0 && len(listed) == 0 {
 		return nil, native.ErrNotFound
 	}
 	return map[string]any{"Id": identifier, voiceConnectorIDProperty: vc, credentialsProperty: list}, nil

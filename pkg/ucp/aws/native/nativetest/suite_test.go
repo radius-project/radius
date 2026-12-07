@@ -19,6 +19,7 @@ package nativetest
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,7 +32,9 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 // Test_Suite_NativeType runs the suite for a fake handler of a type that has a CloudFormation type. Its identifier
@@ -427,6 +430,35 @@ func Test_Ownership_Scoped(t *testing.T) {
 			}
 		},
 	})
+}
+
+// Test_Ownership_StopBeforeSend deploys users ana and bo of a group, then updates to bo, cy, and di, but UCP stops
+// after it saved that the alias owns di, the add it is about to send, and before it sends it. Someone then adds di
+// outside Radius. UCP can't tell that the add never reached AWS, so the alias owns di, and a rollback removes it. This
+// is the cost of saving each add before it is sent (see native.UpdateRequest.Checkpoint).
+func Test_Ownership_StopBeforeSend(t *testing.T) {
+	var fake *nativefake.Handler
+	s := scopedSuiteOf(func(h *nativefake.Handler) native.Handler {
+		fake = h
+		return h.Scoped("Users")
+	})
+	h := s.newHarness(t)
+	h.deploy(group("ana", "bo"))
+	stop(t, h, func(fn func()) { fake.BeforeCall(2, fn) })
+	fake.FailOn(2, errLost)
+	resp := h.put(group("bo", "cy", "di"))
+	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+	o := Ownership{Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") }}
+	require.ElementsMatch(t, []string{"bo", "cy", "di"}, o.saved(h), "the alias owns di, which UCP saved before it stopped")
+	require.NotContains(t, awsapi.Strings(h.cc.Resource(membershipType, "admins"), "Users"), "di", "the add of di was never sent")
+
+	current := h.cc.Resource(membershipType, "admins")
+	current["Users"] = append(current["Users"].([]any), "di")
+	h.cc.Put(membershipType, "admins", current)
+	t.Cleanup(func() { records.Now = time.Now })
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.deployEventually(group("ana", "bo"))
+	require.ElementsMatch(t, []any{"bo", "ana"}, h.cc.Resource(membershipType, "admins")["Users"], "the rollback removes di, added outside Radius")
 }
 
 func scopedSuiteOf(wrap func(h *nativefake.Handler) native.Handler) Suite {
