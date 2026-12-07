@@ -373,14 +373,6 @@ type Failure struct {
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
 	Outcome Outcome
-
-	// BeforeAdd is true when an update of a handler whose resource is some members of a parent (ScopedReader) failed
-	// before any call that adds members could run, such as in a call that only removes them. It matters only when
-	// Outcome is OutcomeUnknown or OutcomePartial: UCP then keeps the members of the last deploy, which the update may
-	// not have removed yet, and claims none of the update's, which may be members someone added outside Radius. When
-	// it is false, a call that adds members may have run, such as one call that both removes and adds them, and UCP
-	// keeps the members of both deploys for an unknown outcome.
-	BeforeAdd bool
 }
 
 // Error returns the message.

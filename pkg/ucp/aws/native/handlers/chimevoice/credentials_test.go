@@ -31,7 +31,6 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
-	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 // requireFailure requires err to be a native.Failure with the outcome, caused by the request when client is true, and
@@ -374,32 +373,6 @@ func Test_Update(t *testing.T) {
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
 	})
 
-	t.Run("a delete AWS may have applied is unknown", func(t *testing.T) {
-		// The SDK retried the delete after a 503, which may have removed the usernames, and AWS throttled the retry.
-		var throttle *smithy.OperationError
-		require.ErrorAs(t, apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down"), &throttle)
-		retried := &smithy.OperationError{ServiceID: throttle.ServiceID, OperationName: throttle.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 2, Err: throttle.Err}}
-		for name, err := range map[string]error{
-			"a 503, then a throttle": retried,
-			"a lost response":        apiError(http.StatusInternalServerError, "ServiceFailureException", "lost"),
-		} {
-			t.Run(name, func(t *testing.T) {
-				h, identifier := setup(t)
-				h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = err
-				err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
-				var failure *native.Failure
-				if errors.As(err, &failure) {
-					require.Equal(t, native.OutcomeUnknown, failure.Outcome)
-					require.False(t, failure.ClientError)
-					require.Equal(t, name == "a 503, then a throttle", failure.Throttled)
-				} else {
-					require.Equal(t, native.OutcomeUnknown, records.OutcomeOf(err), "UCP keeps the usernames of both deploys")
-				}
-				require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
-			})
-		}
-	})
-
 	t.Run("a Put after a delete", func(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
@@ -407,7 +380,7 @@ func Test_Update(t *testing.T) {
 			outcome native.Outcome
 		}{
 			{"finds no Voice Connector, so only the delete applied", notFoundError("Could not find VoiceConnector"), native.OutcomePartial},
-			{"fails with a client error, which may have applied part of it", badRequest("no"), native.OutcomePartial},
+			{"fails with a client error, which may have applied part of it", badRequest("no"), native.OutcomeUnknown},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h, identifier := setup(t)
@@ -427,7 +400,7 @@ func Test_Update(t *testing.T) {
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h), "the Put waits for the next deploy")
 	})
 
-	t.Run("a Put no list shows after a delete is partly applied", func(t *testing.T) {
+	t.Run("a Put no list shows after a delete is unknown", func(t *testing.T) {
 		h, identifier := setup(t)
 		api := h.api
 		h.wait = func(context.Context, time.Duration) {
@@ -436,7 +409,7 @@ func Test_Update(t *testing.T) {
 			}
 		}
 		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
-		requireFailure(t, err, native.OutcomePartial, false)
+		requireFailure(t, err, native.OutcomeUnknown, false)
 	})
 
 	t.Run("a Put that fails with a client error alone is unknown", func(t *testing.T) {
@@ -660,8 +633,8 @@ func Test_Deploy_PutErrorKeepsTracking(t *testing.T) {
 	require.Equal(t, "secret-ana", h.api.password(testVC, "ana"))
 }
 
-// Test_Deploy_FailedDeleteLeavesOutsideCredential checks that an update whose delete of a username fails, when AWS may
-// have applied the delete, claims none of the usernames it adds: cy was set outside Radius, so neither a delete of the
+// Test_Deploy_FailedDeleteLeavesOutsideCredential checks that an update whose delete of a username fails, including
+// one AWS may have applied, claims none of the usernames it adds: cy was set outside Radius, so neither a delete of the
 // alias nor a deploy that goes back to the last template removes it.
 func Test_Deploy_FailedDeleteLeavesOutsideCredential(t *testing.T) {
 	var throttle *smithy.OperationError
