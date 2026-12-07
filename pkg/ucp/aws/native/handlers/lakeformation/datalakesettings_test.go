@@ -180,6 +180,18 @@ func Test_DataLakeSettings_AppendRemovalFails(t *testing.T) {
 		})
 	}
 
+	t.Run("a value the settings can't take is rejected before any change", func(t *testing.T) {
+		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
+		desired := with(appendAdmins(adminA, reader), map[string]any{"Parameters": map[string]any{"CROSS_ACCOUNT_VERSION": 4}})
+		err := update(t, h, appendAdmins(adminA, adminB), desired)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.True(t, failure.ClientError)
+		require.Nil(t, failure.Owned)
+		require.Equal(t, []string{outside, adminA, adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
+	})
+
 	t.Run("an update without APPEND keeps the Put's error", func(t *testing.T) {
 		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
 		failed := nativefake.ServerError("InternalServiceException", "failed")

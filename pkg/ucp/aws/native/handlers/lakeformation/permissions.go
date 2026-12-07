@@ -623,7 +623,11 @@ func (h *Permissions) Update(ctx context.Context, request native.UpdateRequest) 
 		return err
 	}
 	t, err := targetOf(request.Identifier, request.Current, request.Desired)
-	if err != nil {
+	var failure *native.Failure
+	if err != nil && !errors.As(err, &failure) {
+		// Nothing was sent, so AWS changed nothing.
+		return &native.Failure{Message: err.Error(), Outcome: native.OutcomeRejected}
+	} else if err != nil {
 		return err
 	}
 	c := changeOf(request)

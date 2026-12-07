@@ -285,8 +285,8 @@ func applyParameters(settings *types.DataLakeSettings, patch jsondiff.Patch, des
 }
 
 // Update reads the settings and changes only the ones the patch changes. A setting the template removed goes back to
-// AWS's default, except Parameters, which keeps AWS's value. A failed read before the Put changed nothing, so it is
-// rejected. A failed Put is sorted by awsapi.Rejected.
+// AWS's default, except Parameters, which keeps AWS's value. A failed read before the Put, or a template value the
+// settings can't take, changed nothing, so it is rejected. A failed Put is sorted by awsapi.Rejected.
 //
 // With APPEND, one Put removes the managed admins the template no longer lists and adds the template's admins. When it
 // fails, the alias owns the admins it owned, and, unless AWS rejected the Put, the admins the Put adds that the read
@@ -302,7 +302,8 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	}
 	desired, err := decodeSettings(request.Desired)
 	if err != nil {
-		return err
+		// A value the settings can't take, such as a number in Parameters. Nothing was sent.
+		return &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
 	}
 	defaults := defaultSettings()
 	admins := false

@@ -411,14 +411,24 @@ func Test_Update(t *testing.T) {
 		require.Equal(t, owns("bo", "cy"), owned(t, err))
 	})
 
-	t.Run("a delete no list shows is unknown, not rejected", func(t *testing.T) {
+	t.Run("a Put AWS doesn't authorize is rejected, so the alias doesn't own its usernames", func(t *testing.T) {
+		h, identifier := setup(t)
+		h.api.errs["PutVoiceConnectorTerminationCredentials"] = apiError(http.StatusForbidden, "ForbiddenException", "denied")
+		request := update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "ana", "secret-ana", "bo", "secret-bo", "cy", "secret-cy"), "ana", "bo", "cy")
+		request.Owned = before
+		err := h.Update(ctx, request)
+		requireFailure(t, err, native.OutcomeRejected, true)
+		require.Equal(t, owns("ana", "bo"), owned(t, err))
+	})
+
+	t.Run("a delete no list shows yet is confirmed by AWS's answer", func(t *testing.T) {
 		h, identifier := setup(t)
 		h.api.errs["ListVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
 		request := update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo"), "bo")
 		request.Owned = before
 		err := h.Update(ctx, request)
-		requireFailure(t, err, native.OutcomeUnknown, false)
-		require.Equal(t, owns("ana", "bo"), owned(t, err), "no list showed the delete, so it isn't confirmed")
+		requireFailure(t, err, native.OutcomePartial, false)
+		require.Equal(t, owns("bo"), owned(t, err), "AWS answered the delete with success, which confirms it")
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h), "the Put waits for the next deploy")
 	})
 
