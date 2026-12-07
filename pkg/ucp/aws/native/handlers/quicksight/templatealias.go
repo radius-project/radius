@@ -18,6 +18,7 @@ package quicksight
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -243,7 +244,8 @@ func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, 
 }
 
 // Create creates the alias. When AWS already has it, such as after a create whose response was lost, Create points it
-// to the template's version instead, so it ends as the template sets it either way.
+// to the template's version instead, so it ends as the template sets it either way. When that fails after the SDK
+// retried the create (awsapi.Retried), the outcome is unknown, because the create's first attempt may have made it.
 func (h *TemplateAlias) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	id, ok, err := parseAlias(request.Properties)
 	if err != nil {
@@ -263,7 +265,19 @@ func (h *TemplateAlias) Create(ctx context.Context, request native.CreateRequest
 		TemplateVersionNumber: aws.Int64(version),
 	}, inRegion(request.Region))
 	if awsapi.HasCode(err, "ResourceExistsException") {
-		return id.String(), h.point(ctx, request.Region, id, version)
+		pointErr := h.point(ctx, request.Region, id, version)
+		if pointErr != nil && awsapi.Retried(err) {
+			// An earlier attempt of this create may have made the alias, so a failed update doesn't show the create
+			// made nothing, and UCP keeps the record.
+			var failure *native.Failure
+			return id.String(), &native.Failure{
+				Message: fmt.Sprintf("%s: AWS answered a retry of the create with ResourceExistsException, so an earlier attempt may have made the alias %q, and pointing it to version %d failed. Deploy again: %v",
+					templateAliasType, id, version, pointErr),
+				Throttled: errors.As(pointErr, &failure) && failure.Throttled,
+				Outcome:   native.OutcomeUnknown,
+			}
+		}
+		return id.String(), pointErr
 	}
 	if err == nil {
 		return id.String(), nil
