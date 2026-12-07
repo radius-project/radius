@@ -67,7 +67,8 @@ func takeAPIServer() startedAPIServer {
 	return server
 }
 
-// stopSpareAPIServer stops the server that no test took.
+// stopSpareAPIServer stops the server that no test took. If a test panics or the run times out, TestMain does not
+// run, so the spare server keeps running, as the server of the test that timed out already does.
 func stopSpareAPIServer() error {
 	spareAPIServer.mu.Lock()
 	defer spareAPIServer.mu.Unlock()
