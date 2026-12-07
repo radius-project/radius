@@ -370,3 +370,54 @@ func Test_Deploy_TemplateAliasVersionlessReads(t *testing.T) {
 	require.Less(t, status, http.StatusBadRequest)
 	require.Equal(t, updates, api.calls["UpdateTemplateAlias"], "a redeploy sends nothing")
 }
+
+// Test_Deploy_TemplateAliasOtherVersionFirst checks, through UCP's controllers and worker, a deploy that points the
+// alias to version 3, whose update AWS answers with version 3, when the first read after it shows version 2 and later
+// reads show no version. A read without a version never hides the other version: the deploy fails with an unknown
+// outcome, so UCP doesn't record version 3 as what AWS has.
+func Test_Deploy_TemplateAliasOtherVersionFirst(t *testing.T) {
+	var api *fakeAPI
+	d := nativetest.NewDeployment(t, aliasSuite(t, func(f *fakeAPI) { api = f }))
+	d.Deploy(aliasTemplate())
+	api.describeNoVersion = true
+	api.afterUpdate = []int64{2}
+
+	status, _ := d.Put(with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)}))
+	require.Equal(t, http.StatusInternalServerError, status, "a read showed version 2")
+}
+
+// Test_TemplateAlias_OtherVersionAfterConfirm checks the other order: the update's answer and a read without a version
+// confirm the update, and the worker's next read shows version 2. UCP keeps the version the update points to
+// (native.UpdatePreparer), so the worker fails the update with an unknown outcome instead of finishing it.
+func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
+	h, api := newAliasHandler()
+	id := makeAlias(t, h, aliasTemplate())
+	desired := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
+	state, err := h.UpdateState(t.Context(), region, id, desired)
+	require.NoError(t, err)
+	api.describeNoVersion = true
+	api.afterUpdate = []int64{0, 2}
+
+	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state}))
+	p, err := h.UpdateProgress(t.Context(), region, id, state)
+	require.NoError(t, err)
+	require.True(t, p.Done)
+	require.NotNil(t, p.Failure, "a read showed version 2")
+	require.Equal(t, native.OutcomeUnknown, p.Failure.Outcome)
+
+	p, err = h.UpdateProgress(t.Context(), region, id, state)
+	require.NoError(t, err)
+	require.Nil(t, p.Failure, "a read without a version doesn't fail the update")
+}
+
+// Test_TemplateAlias_AnswerForAnotherAlias checks that an update whose answer names another alias doesn't confirm the
+// update when reads have no version.
+func Test_TemplateAlias_AnswerForAnotherAlias(t *testing.T) {
+	h, api := newAliasHandler()
+	id := makeAlias(t, h, aliasTemplate())
+	api.describeNoVersion, api.answerAlias = true, "staging"
+	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+}

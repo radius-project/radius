@@ -139,6 +139,14 @@ type fakeAPI struct {
 	// describeNoVersion makes DescribeTemplateAlias alone leave out an alias's TemplateVersionNumber.
 	describeNoVersion bool
 
+	// afterUpdate is the TemplateVersionNumber each DescribeTemplateAlias returns, in order, after the next
+	// UpdateTemplateAlias, with 0 for none. Once they are used up, reads answer as before.
+	afterUpdate []int64
+	scripted    []int64
+
+	// answerAlias makes UpdateTemplateAlias answer with this AliasName instead of the alias it updated.
+	answerAlias string
+
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
 
@@ -484,6 +492,10 @@ func (f *fakeAPI) UpdateTemplateAlias(ctx context.Context, in *quicksight.Update
 	if !f.noVersion {
 		out.TemplateVersionNumber = in.TemplateVersionNumber
 	}
+	if f.answerAlias != "" {
+		out.AliasName, out.Arn = aws.String(f.answerAlias), nil
+	}
+	f.scripted, f.afterUpdate = f.afterUpdate, nil
 	return &quicksight.UpdateTemplateAliasOutput{TemplateAlias: out, Status: 200}, nil
 }
 
@@ -503,6 +515,14 @@ func (f *fakeAPI) DescribeTemplateAlias(ctx context.Context, in *quicksight.Desc
 	out := f.templateAlias(id)
 	if f.describeNoVersion {
 		out.TemplateVersionNumber = nil
+	}
+	if len(f.scripted) > 0 {
+		out.TemplateVersionNumber = nil
+		if f.scripted[0] != 0 {
+			out.TemplateVersionNumber = aws.Int64(f.scripted[0])
+		}
+		f.scripted = f.scripted[1:]
+		return &quicksight.DescribeTemplateAliasOutput{TemplateAlias: out, Status: 200}, nil
 	}
 	if old, ok := f.stale[id]; ok && out.TemplateVersionNumber != nil {
 		out.TemplateVersionNumber = aws.Int64(int64(old.version))

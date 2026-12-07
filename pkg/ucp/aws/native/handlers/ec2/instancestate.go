@@ -301,7 +301,7 @@ func endedAttempt(before instanceBefore, now instanceBefore) bool {
 }
 
 // UpdateState returns the instance as it is before the update, as JSON.
-func (h *InstanceState) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *InstanceState) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	instance, err := h.instance(ctx, region, identifier)
 	if err != nil {
 		return "", err

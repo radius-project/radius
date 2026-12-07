@@ -53,7 +53,7 @@ type stateful struct {
 	cleanErr *error
 }
 
-func (s stateful) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (s stateful) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	if *s.stateErr != nil {
 		return "", *s.stateErr
 	}

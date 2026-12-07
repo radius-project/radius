@@ -181,7 +181,7 @@ func Test_InstanceState_Create(t *testing.T) {
 
 // update returns the update of testInstance to the desired state, after UpdateState read the instance.
 func update(t *testing.T, h *InstanceState, desired string) native.UpdateRequest {
-	state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+	state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 	require.NoError(t, err)
 	request := updateRequest(t, testInstance, map[string]any{}, instanceState(desired))
 	request.State = state
@@ -356,7 +356,7 @@ func Test_InstanceState_Progress(t *testing.T) {
 func Test_InstanceState_UpdateProgress(t *testing.T) {
 	t.Run("a read that doesn't show the change yet", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameStopped, map[string]any{"StateReason": "Client.UserInitiatedShutdown"})
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"state": "stopped", "reason": "Client.UserInitiatedShutdown", "launched": "2026-11-19T12:00:00Z"}`, state)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -444,7 +444,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 	// A describe that leaves out State can't tell UCP whether the instance exists or which state it is in.
 	t.Run("a describe without State", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameStopped, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		api.noState = true
 		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -457,7 +457,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a running instance with no reason, as before", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
 		require.NoError(t, err)
@@ -466,7 +466,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a pending instance that stopped", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNamePending, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		putInstance(api.store, testInstance, types.InstanceStateNameStopped, nil)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -484,12 +484,12 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a terminated instance", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		api.store.Remove(instanceStateType, testInstance)
 		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		_, err = h.UpdateState(t.Context(), testRegion, testInstance)
+		_, err = h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -515,7 +515,7 @@ func (describeErr) DescribeInstances(context.Context, *awsec2.DescribeInstancesI
 
 func Test_InstanceState_DescribeFails(t *testing.T) {
 	h := NewInstanceState(describeErr{})
-	_, err := h.UpdateState(t.Context(), testRegion, testInstance)
+	_, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 	require.ErrorContains(t, err, "EC2 failed")
 	_, err = h.Progress(t.Context(), testRegion, testInstance, native.OperationCreate)
 	require.ErrorContains(t, err, "EC2 failed")

@@ -190,7 +190,7 @@ func Test_Package_UpdateAfterOutsideUpdate(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 
@@ -223,7 +223,7 @@ func Test_Package_UpdateReplacedOutside(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -247,7 +247,7 @@ func Test_Package_HistoryFails(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -315,7 +315,7 @@ func Test_Package_UpdateHistoryTimes(t *testing.T) {
 	start := func(t *testing.T, api *pkgFake, h *Package) (string, string) {
 		id := createPackage(t, h, dictionaryTemplate())
 		request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-		state, err := h.UpdateState(t.Context(), pkgRegion, id)
+		state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 		require.NoError(t, err)
 		request.State = state
 		require.NoError(t, h.Update(t.Context(), request))
@@ -377,7 +377,7 @@ func Test_Package_UpdateResendWithoutVersions(t *testing.T) {
 	h := pkgWithoutWait(NewPackage(pkgHistoryTimes{pkgFake: api, noVersions: true}, api))
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
