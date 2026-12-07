@@ -1,9 +1,15 @@
 // Copyright 2026 The Radius Authors. Licensed under the Apache License, Version 2.0.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { radiusSubmodulePin } from "./verify-aws-final-inputs.mjs";
 
@@ -139,10 +145,20 @@ export function capture(plan, remote = `https://github.com/${repo}.git`) {
   }
 }
 
-if (
-  process.argv[1] &&
-  pathToFileURL(process.argv[1]).href === import.meta.url
-) {
+// Compare real paths: on macOS the temp directory is reached through a /var symlink.
+// A missing or unreadable argv[1] means this module was imported, not run.
+function invokedDirectly() {
+  try {
+    return (
+      realpathSync(fileURLToPath(import.meta.url)) ===
+      realpathSync(process.argv[1])
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && invokedDirectly()) {
   const [mode, file, product, value] = process.argv.slice(2);
   if (mode === "capture") {
     const siblings = JSON.parse(readFileSync(file, "utf8"));

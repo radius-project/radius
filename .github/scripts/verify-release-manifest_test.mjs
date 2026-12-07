@@ -850,7 +850,8 @@ test("the manifest command verifies files and rejects a changed approved snapsho
 
 for (const script of [
   "verify-release-manifest.mjs",
-  "release-bicep-extensions.mjs"
+  "release-bicep-extensions.mjs",
+  "aws-pin-plan.mjs"
 ]) {
   test(`${script} runs when reached through a symlinked directory`, (t) => {
     const root = mkdtempSync(
@@ -874,8 +875,27 @@ for (const script of [
 
 // The entry file can disappear after it starts, for example when a temp
 // checkout is cleaned up. Importing the script must then skip main, not throw.
-const entryRemovedPreload = `
-import fs from "node:fs";
+// The entry patches realpathSync only after Node has loaded it, so Node's own
+// module resolution is unaffected.
+for (const script of [
+  "aws-pin-plan.mjs",
+  "azure-oidc-login.mjs",
+  "release-bicep-extensions.mjs",
+  "validate-conventional-commits.mjs",
+  "verify-release-manifest.mjs"
+]) {
+  test(`${script} can be imported after the entry file is removed`, (t) => {
+    const root = mkdtempSync(
+      path.join(os.tmpdir(), "verify-release-manifest-entry-")
+    );
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const entry = path.join(root, "entry.mjs");
+    const target = pathToFileURL(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), script)
+    ).href;
+    writeFileSync(
+      entry,
+      `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const realpathSync = fs.realpathSync;
 fs.realpathSync = (file, ...rest) => {
@@ -887,34 +907,14 @@ fs.realpathSync = (file, ...rest) => {
   return realpathSync(file, ...rest);
 };
 syncBuiltinESMExports();
-`;
-
-for (const script of [
-  "azure-oidc-login.mjs",
-  "release-bicep-extensions.mjs",
-  "validate-conventional-commits.mjs",
-  "verify-release-manifest.mjs"
-]) {
-  test(`${script} can be imported after the entry file is removed`, (t) => {
-    const root = mkdtempSync(
-      path.join(os.tmpdir(), "verify-release-manifest-entry-")
+await import(${JSON.stringify(target)});
+console.log("imported");
+`
     );
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    const preload = path.join(root, "preload.mjs");
-    writeFileSync(preload, entryRemovedPreload);
-    const entry = path.join(root, "entry.mjs");
-    const target = pathToFileURL(
-      path.join(path.dirname(fileURLToPath(import.meta.url)), script)
-    ).href;
-    writeFileSync(
-      entry,
-      `await import(${JSON.stringify(target)});\nconsole.log("imported");\n`
-    );
-    const result = spawnSync(
-      process.execPath,
-      ["--import", pathToFileURL(preload).href, entry],
-      { env: process.env, encoding: "utf8" }
-    );
+    const result = spawnSync(process.execPath, [entry], {
+      env: process.env,
+      encoding: "utf8"
+    });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, "imported\n");
   });
