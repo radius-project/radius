@@ -248,7 +248,7 @@ func (f *templateReconcileFixture) completePut(ids ...string) {
 	require.NotNil(f.t, owner.Status.Operation)
 	require.EqualValues(f.t, radappiov1alpha3.OperationKindPut, owner.Status.Operation.OperationKind)
 	f.deployments.CompleteOperation(owner.Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
-		var refs []*armdeployments.ResourceReference
+		refs := make([]*armdeployments.ResourceReference, 0, len(ids))
 		for _, id := range ids {
 			refs = append(refs, &armdeployments.ResourceReference{ID: new(id)})
 		}
@@ -416,7 +416,7 @@ func Test_DeploymentTemplateReconciler_MigratesLegacyStatusHash(t *testing.T) {
 func Test_DeploymentTemplateReconciler_OutputResources(t *testing.T) {
 	t.Parallel()
 	for _, keepContainer := range []bool{false, true} {
-		name := "nil outputs"
+		name := "empty outputs"
 		if keepContainer {
 			name = "retired dependency"
 		}
