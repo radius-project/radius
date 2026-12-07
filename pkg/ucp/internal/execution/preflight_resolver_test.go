@@ -214,10 +214,36 @@ func TestPreflightResolverExpandRequiresBodies(t *testing.T) {
 			inner.Children = []pt.Operation{pt.Op(preflight.KindWrite, pfDatabase)}
 			return []pt.Operation{inner}
 		}, ErrUnreportedBody},
-		"runtime slot": {func() []pt.Operation {
-			web := pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"url":""}}`)
-			web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+		"runtime slot not a dependency": {func() []pt.Operation {
+			web, db := slotted(pfDatabase)
+			web.DependsOn = []string{}
+			return []pt.Operation{web, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from another level": {func() []pt.Operation {
+			web, db := slotted(pfDatabase)
+			inner := pt.Op(preflight.KindNestedDeployment, pfNested).WithBody(`{"properties":{}}`)
+			inner.Children = []pt.Operation{web}
+			return []pt.Operation{inner, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from itself": {func() []pt.Operation {
+			web, _ := slotted(pfDatabase)
+			web.Body.RuntimeSlots[0].Source = web.OperationID
+			web.DependsOn = []string{web.OperationID}
 			return []pt.Operation{web}
+		}, ErrRuntimeSlot},
+		"runtime slot from a read": {func() []pt.Operation {
+			web, _ := slotted(pfDatabase)
+			read := pt.Op(preflight.KindRead, pfDatabase)
+			web.Body.RuntimeSlots[0].Source, web.DependsOn = read.OperationID, []string{read.OperationID}
+			return []pt.Operation{web, read}
+		}, ErrRuntimeSlot},
+		"runtime slot from AWS": {func() []pt.Operation {
+			web, db := slotted("/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b")
+			return []pt.Operation{web, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from Azure": {func() []pt.Operation {
+			web, db := slotted("/subscriptions/s/resourceGroups/g/providers/Microsoft.Cache/redis/r")
+			return []pt.Operation{web, db}
 		}, ErrRuntimeSlot},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2161,4 +2187,38 @@ func (r *recordingLookup) Lookup(ctx context.Context, subscriptionID, resourceGr
 // lookup, as an authorized caller's Issue sets.
 func allowAzureLookup(ctx context.Context) context.Context {
 	return withAzureLookupGate(ctx, func(context.Context) error { return nil })
+}
+
+// slotted returns a container write whose body takes /properties/url from the
+// output of a write to source, which it depends on.
+func slotted(source string) (web, db pt.Operation) {
+	db = pt.Op(preflight.KindWrite, source)
+	web = pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"image":"x","url":{"$runtime":true}}}`)
+	web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "/properties/url", Source: db.OperationID, Output: "/properties/host"}}
+	web.DependsOn = []string{db.OperationID}
+	return web, db
+}
+
+// A body value the engine takes from the output of a Radius write it depends
+// on at its level is approved as a slot, which names that write's target, so
+// the callback can check the value against what UCP saw the write return.
+func TestPreflightResolverExpandRuntimeSlots(t *testing.T) {
+	t.Parallel()
+	ops := func() []pt.Operation {
+		web, db := slotted(pfDatabase)
+		app := pt.Op(preflight.KindWrite, pfApplication)
+		app.References = []pt.Reference{pt.Ref(preflight.ReferenceRead, pfEnvironment)}
+		web.References = []pt.Reference{pt.Ref(preflight.ReferenceDependency, pfApplication)}
+		return []pt.Operation{app, db, web}
+	}
+	plan, err := pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+	require.NoError(t, err)
+	i := slices.IndexFunc(plan.Bodies, func(b model.ApprovedBody) bool { return b.Target == pfContainer })
+	require.GreaterOrEqual(t, i, 0)
+	body := plan.Bodies[i]
+	require.Equal(t, []model.BodySlot{{Path: "/properties/url", Source: pfDatabase, Output: "/properties/host"}}, body.Slots)
+	require.Nil(t, body.SecurePaths)
+	want, err := preflight.Digest([]byte(`{"properties":{"image":"x","url":{"$runtime":true}}}`))
+	require.NoError(t, err)
+	require.Equal(t, want, body.Digest, "the pin masks the runtime value")
 }

@@ -34,6 +34,7 @@ var (
 	bodyKeys       = []string{"properties", "location", "tags"}
 	propertiesKeys = []string{"mode", "parameters", "providerConfig", "template"}
 	secureValue    = &node{kind: 'o', keys: []string{"$secure"}, items: []*node{{kind: 'b', value: true}}}
+	runtimeValue   = &node{kind: 'o', keys: []string{"$runtime"}, items: []*node{{kind: 'b', value: true}}}
 )
 
 // ParseInput reads a deployment PUT body and computes the input digest the

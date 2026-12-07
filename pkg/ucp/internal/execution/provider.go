@@ -156,7 +156,8 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if err != nil {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
-	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: held.Record, Anchor: held.Operation, Request: httpReq})
+	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: held.Record, Anchor: held.Operation, Request: httpReq,
+		Outputs: evidenceFor(a.options.Store, a.options.Catalog, held.Record.ID)})
 	if errors.Is(err, ErrUnplannedBody) {
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}

@@ -256,6 +256,7 @@ func cloneApproval(a model.Approval) model.Approval {
 	a.Bodies = slices.Clone(a.Bodies)
 	for i := range a.Bodies {
 		a.Bodies[i].SecurePaths = slices.Clone(a.Bodies[i].SecurePaths)
+		a.Bodies[i].Slots = slices.Clone(a.Bodies[i].Slots)
 	}
 	if a.Recipe != nil {
 		recipe := *a.Recipe

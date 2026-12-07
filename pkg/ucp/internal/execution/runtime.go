@@ -537,6 +537,13 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		model.SameID(checks[0].Permission, "Microsoft.Resources/deployments/listOutputsWithSecureValues/action")) {
 		// A read is checked but creates no operation, so it never holds a
 		// route's one open operation. It may read what the submitter owns.
+		// A read of a write's resource that slots read outputs of records
+		// them once the write has succeeded.
+		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
+				return nil, r.readOutputs(recordID, binding, outputs), component, nil
+			}
+		}
 		return nil, nil, component, nil
 	}
 	if component == record.Approval.Submitter {
@@ -554,7 +561,7 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return op, r.finalizer(recordID, op.ID, writeOutcomeFor(rewritePrefixes(req, target))), "", nil
+	return op, r.writeFinalizer(recordID, op.ID, slotOutputs(record.Approval.Bodies, target), writeOutcomeFor(rewritePrefixes(req, target))), "", nil
 }
 
 // createCallbackOperation creates a callback operation for binding and its
@@ -695,7 +702,7 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 		return cleanup(err)
 	}
 	// The parent operation ends the nested record when it fails.
-	return op, r.finalizer(recordID, parentOp.ID, writeOutcomeFor(rewritePrefixes(req, target))), nil
+	return op, r.writeFinalizer(recordID, parentOp.ID, slotOutputs(record.Approval.Bodies, target), writeOutcomeFor(rewritePrefixes(req, target))), nil
 }
 
 // ErrCallbackInProgress means the record already has an open operation for a
@@ -742,6 +749,11 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {
 		if response, rerr := denied.Response(); rerr == nil {
+			if slot, ok := errors.AsType[*slotEvidenceError](err); ok {
+				if r, ok := response.(*authz.DeniedResponse); ok && r.Body.Error != nil {
+					r.Body.Error.Message += ": " + slot.Error()
+				}
+			}
 			return response
 		}
 	}

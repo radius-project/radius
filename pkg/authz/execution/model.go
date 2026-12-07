@@ -137,15 +137,33 @@ type ApprovedBody struct {
 	// SecurePaths are the sorted JSON Pointers (RFC 6901) of the secure
 	// values in the body. UCP keeps no secure value and no body content.
 	SecurePaths []string `json:"securePaths,omitempty"`
+	// Slots are the values the engine resolves only while it runs, sorted by
+	// Path. Digest masks each as {"$runtime":true}. UCP admits a body only
+	// when each slot's value is one UCP observed as the slot's output.
+	Slots []BodySlot `json:"slots,omitempty"`
+}
+
+// BodySlot is the value at Path, a JSON Pointer in an approved body, that the
+// engine fills from the value at Output, a JSON Pointer in the resource
+// representation of Source. Source is the target of a PUT body of the same
+// approval, the write the body's work depends on. UCP checks the value
+// against the output digests it recorded on Source's callback operation.
+type BodySlot struct {
+	Path   string `json:"path"`
+	Source string `json:"source"`
+	Output string `json:"output"`
 }
 
 // MaxSecurePaths bounds the secure values one approved body masks.
 const MaxSecurePaths = 256
 
+// MaxBodySlots bounds the runtime values of one approved body.
+const MaxBodySlots = 256
+
 // Equal reports whether b and other pin the same body for the same route.
 func (b ApprovedBody) Equal(other ApprovedBody) bool {
 	return b.Method == other.Method && b.Target == other.Target && b.Digest == other.Digest &&
-		slices.Equal(b.SecurePaths, other.SecurePaths)
+		slices.Equal(b.SecurePaths, other.SecurePaths) && slices.Equal(b.Slots, other.Slots)
 }
 
 // ContainsBody reports whether bodies has a body equal to body.
@@ -343,6 +361,20 @@ type Operation struct {
 	// approved body digest UCP matched the request to, or the canonical
 	// digest of an unpinned body. UCP derives it; an empty body has none.
 	BodyDigest string `json:"bodyDigest,omitempty"`
+	// Outputs are digests of the values a succeeded callback operation's
+	// resource returned at the outputs its record's body slots read, sorted
+	// by Output. UCP pins them once, from the response the engine consumed:
+	// the provider's synchronous response for the operation, or the first
+	// read of its resource after the operation succeeded. It keeps no value.
+	Outputs []OutputDigest `json:"outputs,omitempty"`
+}
+
+// OutputDigest is the digest of the canonical JSON value at Output, a JSON
+// Pointer in a resource representation. Digest is empty when the pinned
+// response had no value there, so no slot value matches it.
+type OutputDigest struct {
+	Output string `json:"output"`
+	Digest string `json:"digest"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode

@@ -217,6 +217,35 @@ func TestStoreValidatesBodies(t *testing.T) {
 	a.Bodies = []model.ApprovedBody{body, {Method: http.MethodPost, Target: "/resource/listSecrets", Digest: pinned}}
 	_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
 	require.NoError(t, err)
+	slot := model.BodySlot{Path: "/url", Source: "/RESOURCE", Output: "/properties/url"}
+	slotted := func(secure []string, slots ...model.BodySlot) []model.ApprovedBody {
+		return []model.ApprovedBody{body, {Method: http.MethodPut, Target: "/web", Digest: pinned, SecurePaths: secure, Slots: slots}}
+	}
+	a = approval()
+	a.Bodies = slotted([]string{"/password"}, slot, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"})
+	_, _, err = s.CreateRecord(t.Context(), a, time.Time{})
+	require.NoError(t, err)
+	withSource := func(source string) model.BodySlot { s := slot; s.Source = source; return s }
+	for name, bodies := range map[string][]model.ApprovedBody{
+		"empty slots":        nil,
+		"unsorted slots":     slotted(nil, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"}, slot),
+		"duplicate slots":    slotted(nil, slot, slot),
+		"slot path":          slotted(nil, model.BodySlot{Path: "url", Source: "/resource", Output: "/"}),
+		"slot output":        slotted(nil, model.BodySlot{Path: "/url", Source: "/resource", Output: "url"}),
+		"unapproved source":  slotted(nil, withSource("/other")),
+		"POST source":        slotted(nil, withSource("/resource/listSecrets")),
+		"secure slot":        slotted([]string{"/url"}, slot),
+		"inside secure path": slotted([]string{"/url"}, model.BodySlot{Path: "/url/x", Source: "/resource", Output: "/"}),
+	} {
+		if name == "empty slots" {
+			bodies = slotted(nil)
+			bodies[1].Slots = []model.BodySlot{}
+		}
+		a := approval()
+		a.Bodies = bodies
+		_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.ErrorIs(t, err, &database.ErrInvalid{}, name)
+	}
 	for name, bodies := range map[string][]model.ApprovedBody{
 		"empty":        {},
 		"method":       {{Method: http.MethodDelete, Target: "/resource", Digest: pinned}},
@@ -256,6 +285,11 @@ func TestCloneApprovalBodies(t *testing.T) {
 	clone.Bodies[0].SecurePaths[0] = "/q"
 	require.Equal(t, "sha256:a", a.Bodies[0].Digest)
 	require.Equal(t, []string{"/p"}, a.Bodies[0].SecurePaths)
+
+	a.Bodies[0].Slots = []model.BodySlot{{Path: "/u", Source: "/resource", Output: "/o"}}
+	clone = cloneApproval(a)
+	clone.Bodies[0].Slots[0].Output = "/x"
+	require.Equal(t, "/o", a.Bodies[0].Slots[0].Output)
 }
 
 // approvedBody pins body, as the engine reports it with secure values masked,

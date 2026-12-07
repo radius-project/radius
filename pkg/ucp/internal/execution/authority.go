@@ -124,6 +124,9 @@ type CallbackWork struct {
 	Record  *model.Record
 	Anchor  *model.Operation
 	Request *http.Request
+	// Outputs is the output evidence of Record's callback operations, which
+	// a body's runtime slots are checked against. Nil admits no slot.
+	Outputs outputEvidence
 }
 
 // CallbackAnchor names the root operation a submitter's callback runs under
@@ -617,7 +620,8 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	if err := checkApprovedBody(held.Record.Approval.Bodies, req.Method, req.URL.Path, body); err != nil {
+	evidence := evidenceFor(a.options.Store, a.options.Catalog, held.Record.ID)
+	if err := checkApprovedBodyWith(ctx, held.Record.Approval.Bodies, req.Method, req.URL.Path, body, evidence); err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("%w: %w", ErrUnplannedBody, err))
 	}
 	preflight, err := nestedPreflightRequest(req)
@@ -903,7 +907,8 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if err != nil {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req})
+	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req,
+		Outputs: evidenceFor(a.options.Store, a.options.Catalog, record.ID)})
 	if errors.Is(err, ErrUnplannedBody) {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}

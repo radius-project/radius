@@ -586,6 +586,34 @@ func validApprovedBodies(bodies []model.ApprovedBody) error {
 				return invalid("approved body secure paths must be JSON Pointers")
 			}
 		}
+		if err := validBodySlots(body, bodies); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validBodySlots checks body's runtime slots: bounded, sorted and distinct by
+// path, JSON Pointers that overlap no secure path, and each from the target
+// of a PUT body in the same approval.
+func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error {
+	slots := body.Slots
+	if (slots != nil && len(slots) == 0) || len(slots) > model.MaxBodySlots ||
+		!slices.IsSortedFunc(slots, func(a, b model.BodySlot) int { return strings.Compare(a.Path, b.Path) }) {
+		return invalid("approved body slots must be nil when empty, bounded and sorted")
+	}
+	paths := slices.Clone(body.SecurePaths)
+	for _, slot := range slots {
+		if !preflight.ValidSecurePath(slot.Path) || !preflight.ValidSecurePath(slot.Output) ||
+			!slices.ContainsFunc(bodies, func(b model.ApprovedBody) bool {
+				return b.Method == http.MethodPut && model.SameID(b.Target, slot.Source)
+			}) {
+			return invalid("approved body slots must be JSON Pointers from an approved write")
+		}
+		paths = append(paths, slot.Path)
+	}
+	if preflight.PathsOverlap(paths) {
+		return invalid("approved body masked paths must be distinct and not overlap")
 	}
 	return nil
 }

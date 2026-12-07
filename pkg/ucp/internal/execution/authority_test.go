@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -55,6 +56,9 @@ type authorityFixture struct {
 	callbacksMu  sync.Mutex
 	callbacks    []CallbackWork
 	expanded     []*http.Request
+	// checkBodies makes Callback check the request body against the
+	// record's approved bodies, as PreflightResolver does.
+	checkBodies bool
 	// azure makes Expand run the Azure lookup gate before it reads metadata,
 	// as the resolver does.
 	azure        bool
@@ -113,6 +117,16 @@ func (f *authorityFixture) Callback(_ context.Context, work CallbackWork) (WorkB
 	f.callbacksMu.Lock()
 	f.callbacks = append(f.callbacks, work)
 	f.callbacksMu.Unlock()
+	if f.checkBodies {
+		body, err := readBody(work.Request)
+		if err != nil {
+			return WorkBounds{}, nil, err
+		}
+		req := work.Request
+		if err := checkApprovedBodyWith(req.Context(), work.Record.Approval.Bodies, req.Method, req.URL.Path, body, work.Outputs); err != nil {
+			return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
+		}
+	}
 	return f.bounds, f.extra, f.workErr
 }
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // Operation kinds a deployment engine preflight reports.
@@ -96,11 +97,11 @@ type Operation struct {
 }
 
 // Body is a PreflightOperationBody: the exact request body the engine will
-// send for an operation, with each secure value masked as {"$secure":true}.
+// send for an operation, with each secure value masked as {"$secure":true}
+// and each value it resolves only while it runs masked as {"$runtime":true}.
 // Content is the masked body's canonical JSON object, Digest its sha256
-// digest and SecurePaths the JSON Pointers of the masked values. RuntimeSlots
-// name values the engine can resolve only while it runs, such as an earlier
-// resource's outputs.
+// digest and SecurePaths the JSON Pointers of the secure values. RuntimeSlots,
+// sorted by Path, name each runtime value exactly once.
 type Body struct {
 	Content      []byte
 	Digest       string
@@ -108,8 +109,10 @@ type Body struct {
 	RuntimeSlots []RuntimeSlot
 }
 
-// RuntimeSlot is a value at Path in a body that the engine fills from Output
-// of the resource Source while it runs.
+// RuntimeSlot is the value at Path, a JSON Pointer in a body, that the engine
+// fills while it runs from the value at Output, a JSON Pointer in the
+// resource representation it consumed for the operation whose operationId is
+// Source.
 type RuntimeSlot struct {
 	Path   string
 	Source string
@@ -391,9 +394,9 @@ func (d *decoder) body(raw json.RawMessage) (*Body, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest, paths, err := PinBody(f["content"])
+	digest, paths, runtime, err := PinSlotBody(f["content"])
 	if err != nil {
-		return nil, fmt.Errorf("preflight body content must be a canonicalizable JSON object with secure values masked: %w", err)
+		return nil, fmt.Errorf("preflight body content must be a canonicalizable JSON object with secure and runtime values masked: %w", err)
 	}
 	content, err := Canonical(f["content"])
 	if err != nil {
@@ -418,10 +421,16 @@ func (d *decoder) body(raw json.RawMessage) (*Body, error) {
 				return nil, err
 			}
 		}
-		if !validPath(slot.Path) || slot.Source == "" || slot.Output == "" {
-			return nil, errors.New("preflight runtime slot must have a valid path, a source and an output")
+		if !ValidSecurePath(slot.Path) || slot.Source == "" || !ValidSecurePath(slot.Output) {
+			return nil, errors.New("preflight runtime slot must have JSON Pointer path and output and a source")
 		}
 		out.RuntimeSlots = append(out.RuntimeSlots, slot)
+	}
+	// Each runtime value must be exactly one slot's, and each slot must
+	// name one.
+	slices.SortFunc(out.RuntimeSlots, func(a, b RuntimeSlot) int { return strings.Compare(a.Path, b.Path) })
+	if !slices.EqualFunc(out.RuntimeSlots, runtime, func(slot RuntimeSlot, path string) bool { return slot.Path == path }) {
+		return nil, errors.New("preflight runtime slots must name exactly the body's runtime values, once each")
 	}
 	return out, nil
 }

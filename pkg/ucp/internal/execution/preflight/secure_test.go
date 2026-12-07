@@ -99,3 +99,86 @@ func TestMaskedDigest(t *testing.T) {
 		require.True(t, preflight.ValidSecurePath(path), path)
 	}
 }
+
+// A reported body carries {"$runtime":true} where the engine fills a value
+// while it runs. UCP pins the masked body and where those values are, and a
+// request matches its pin whatever runtime value it carries.
+func TestRuntimeValues(t *testing.T) {
+	t.Parallel()
+	const content = `{"properties":{"url":{"$runtime":true},"password":{"$secure":true},"list":[{"$runtime":true}],"image":"x"}}`
+	pin, secure, runtime, err := preflight.PinSlotBody([]byte(content))
+	require.NoError(t, err)
+	require.Equal(t, []string{"/properties/password"}, secure)
+	require.Equal(t, []string{"/properties/list/0", "/properties/url"}, runtime)
+	_, _, err = preflight.PinBody([]byte(content))
+	require.Error(t, err, "PinBody admits no runtime value")
+
+	request := func(url, image string) []byte {
+		return []byte(`{"properties":{"url":` + url + `,"password":"s3cret","list":[1],"image":"` + image + `"}}`)
+	}
+	for _, url := range []string{`"https://db"`, `null`, `{"a":[1]}`} {
+		got, err := preflight.MaskedSlotDigest(request(url, "x"), secure, runtime)
+		require.NoError(t, err, url)
+		require.Equal(t, pin, got, url)
+	}
+	changed, err := preflight.MaskedSlotDigest(request(`"u"`, "attacker"), secure, runtime)
+	require.NoError(t, err)
+	require.NotEqual(t, pin, changed, "values outside the slots stay bound")
+	unmasked, err := preflight.MaskedDigest(request(`"u"`, "x"), secure)
+	require.NoError(t, err)
+	require.NotEqual(t, pin, unmasked, "a runtime value must be masked as one")
+	_, err = preflight.MaskedSlotDigest([]byte(`{"properties":{"password":"s","list":[1],"image":"x"}}`), secure, runtime)
+	require.Error(t, err, "a missing runtime value is not null")
+	_, err = preflight.MaskedSlotDigest(request(`"u"`, "x"), []string{"/properties"}, runtime)
+	require.Error(t, err, "masked paths must not overlap")
+
+	for name, content := range map[string]string{
+		"false":        `{"p":{"$runtime":false}}`,
+		"extra key":    `{"p":{"$runtime":true,"value":"s"}}`,
+		"case variant": `{"p":{"$RUNTIME":true}}`,
+		"whole body":   `{"$runtime":true}`,
+		"both markers": `{"p":{"$runtime":true,"$secure":true}}`,
+	} {
+		_, _, _, err := preflight.PinSlotBody([]byte(content))
+		require.Error(t, err, name)
+	}
+}
+
+// ValueDigest digests the typed JSON value at a pointer, with exact keys, and
+// tells a missing value from null.
+func TestValueDigest(t *testing.T) {
+	t.Parallel()
+	doc := []byte(`{"properties":{"url":"u","none":null,"n":1,"a/b":[true],"outputs":{"x":{"value":{"k":"v"}}}}}`)
+	digest := func(v string) string {
+		d, err := preflight.Digest([]byte(v))
+		require.NoError(t, err)
+		return d
+	}
+	for path, want := range map[string]string{
+		"/properties/url":               digest(`"u"`),
+		"/properties/none":              digest(`null`),
+		"/properties/n":                 digest(`1`),
+		"/properties/a~1b/0":            digest(`true`),
+		"/properties/outputs/x/value":   digest(`{"k":"v"}`),
+		"/properties/outputs/x/value/k": digest(`"v"`),
+	} {
+		got, ok, err := preflight.ValueDigest(doc, path)
+		require.NoError(t, err, path)
+		require.True(t, ok, path)
+		require.Equal(t, want, got, path)
+	}
+	for _, path := range []string{"/properties/URL", "/properties/missing", "/properties/a~1b/1", "/properties/url/x"} {
+		_, ok, err := preflight.ValueDigest(doc, path)
+		require.NoError(t, err, path)
+		require.False(t, ok, path)
+	}
+	_, _, err := preflight.ValueDigest(doc, "properties")
+	require.Error(t, err)
+	_, _, err = preflight.ValueDigest([]byte(`{`), "/p")
+	require.Error(t, err)
+	n, _, err := preflight.ValueDigest([]byte(`{"n":1}`), "/n")
+	require.NoError(t, err)
+	s, _, err := preflight.ValueDigest([]byte(`{"n":"1"}`), "/n")
+	require.NoError(t, err)
+	require.NotEqual(t, n, s, "values compare by JSON type")
+}

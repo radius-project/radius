@@ -196,7 +196,7 @@ func (*PreflightResolver) RootExpansionOnly() bool { return true }
 // since its credential use cannot be checked. Writes to unbound credential
 // types are refused regardless of body or approved references. The caller
 // still requires the route to be planned.
-func (r *PreflightResolver) Callback(_ context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
+func (r *PreflightResolver) Callback(ctx context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
 	req := work.Request
 	if work.Record == nil || work.Anchor == nil || req == nil || req.URL == nil || work.Anchor.RecordID != work.Record.ID {
 		return WorkBounds{}, nil, errors.New("callback is not anchored to an operation of its record")
@@ -222,7 +222,7 @@ func (r *PreflightResolver) Callback(_ context.Context, work CallbackWork) (Work
 		}
 	}
 	approval := work.Record.Approval
-	if err := checkApprovedBody(approval.Bodies, req.Method, path, body); err != nil {
+	if err := checkApprovedBodyWith(ctx, approval.Bodies, req.Method, path, body, work.Outputs); err != nil {
 		return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
 	}
 	if err := checkBodyReferences(req.Method, path, body, approval.PropertyReferences, approvedBodies(approval.Bodies, req.Method, path) <= 1); err != nil {
@@ -337,19 +337,29 @@ var ErrUnboundPropertyWrite = errors.New("preflight cannot approve writes with p
 // write or nested deployment, so UCP cannot bind that request's values.
 var ErrUnreportedBody = errors.New("preflight must report the exact request body of every write and nested deployment")
 
-// ErrRuntimeSlot means a reported body has values the engine resolves only
-// while it runs. UCP cannot yet verify that they come from approved outputs.
-var ErrRuntimeSlot = errors.New("preflight reports body values resolved at run time, which UCP cannot verify before execution")
+// ErrRuntimeSlot means a reported body has a value the engine resolves only
+// while it runs that UCP cannot check against an approved output: its source
+// is not a write the operation depends on at the same level, or not one on
+// the Radius plane, whose responses UCP observes.
+var ErrRuntimeSlot = errors.New("preflight reports a body value resolved at run time from a source UCP cannot verify")
 
 // checkApprovedBody reports whether body is an approved body of the request
 // method on path. bodies pin, for each planned route that carries one, the
 // digest of the body the deployment engine reported when UCP approved the
-// work, with secure values masked. A request whose route has approved bodies
-// must match one of them once the values at its secure paths are masked the
-// same way; a missing or extra secure value is a mismatch. A PUT must always
-// have one. Any other request may carry
-// only an empty body or an empty JSON object. The error never quotes the body.
+// work, with secure and runtime values masked. A request whose route has
+// approved bodies must match one of them once the values at its secure and
+// runtime paths are masked the same way; a missing or extra masked value is a
+// mismatch. Each runtime value must also be the output evidence names for
+// its slot; with nil evidence, no body with slots matches. A PUT must always
+// have an approved body. Any other request may carry only an empty body or an
+// empty JSON object. The error never quotes the body.
 func checkApprovedBody(bodies []model.ApprovedBody, method, path string, body []byte) error {
+	return checkApprovedBodyWith(context.Background(), bodies, method, path, body, nil)
+}
+
+// checkApprovedBodyWith is checkApprovedBody with the evidence of the
+// record's callback operations; see checkSlots.
+func checkApprovedBodyWith(ctx context.Context, bodies []model.ApprovedBody, method, path string, body []byte, evidence outputEvidence) error {
 	planned := false
 	for _, approved := range bodies {
 		if approved.Method == method && model.SameID(approved.Target, path) {
@@ -366,13 +376,21 @@ func checkApprovedBody(bodies []model.ApprovedBody, method, path string, body []
 	if _, err := preflight.Canonical(body); err != nil {
 		return errors.New("the request body is not canonical JSON")
 	}
+	var slotErr error
 	for _, approved := range bodies {
 		if approved.Method != method || !model.SameID(approved.Target, path) {
 			continue
 		}
-		if digest, err := preflight.MaskedDigest(body, approved.SecurePaths); err == nil && digest == approved.Digest {
+		digest, err := preflight.MaskedSlotDigest(body, approved.SecurePaths, slotPaths(approved.Slots))
+		if err != nil || digest != approved.Digest {
+			continue
+		}
+		if slotErr = checkSlots(ctx, approved, body, evidence); slotErr == nil {
 			return nil
 		}
+	}
+	if slotErr != nil {
+		return slotErr
 	}
 	return errors.New("the request body differs from the body approved for its route")
 }
@@ -386,7 +404,7 @@ func stepDigest(bodies []model.ApprovedBody, method, path string, body []byte) (
 		if approved.Method != method || !model.SameID(approved.Target, path) {
 			continue
 		}
-		if digest, err := preflight.MaskedDigest(body, approved.SecurePaths); err == nil && digest == approved.Digest {
+		if digest, err := preflight.MaskedSlotDigest(body, approved.SecurePaths, slotPaths(approved.Slots)); err == nil && digest == approved.Digest {
 			return digest, nil
 		}
 	}
@@ -641,6 +659,10 @@ var kindMethods = map[string]string{
 }
 
 func (e *expansion) operations(ops []preflight.Operation) error {
+	level := make(map[string]preflight.Operation, len(ops))
+	for _, op := range ops {
+		level[op.OperationID] = op
+	}
 	for _, op := range ops {
 		method, ok := kindMethods[op.Kind]
 		if !ok {
@@ -688,7 +710,7 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 			return fmt.Errorf("preflight nested deployment %q is not a deployment", op.OperationID)
 		}
 		e.add(route)
-		if err := e.body(op, route); err != nil {
+		if err := e.body(op, route, level); err != nil {
 			return err
 		}
 		for _, ref := range op.References {
@@ -710,10 +732,9 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 }
 
 // body records the body op reports for route. A write or nested deployment
-// must report one, a read must not, and an action may. A body with runtime
-// slots is refused: UCP cannot check that a value the engine resolves while
-// it runs comes from an approved resource's outputs.
-func (e *expansion) body(op preflight.Operation, route Route) error {
+// must report one, a read must not, and an action may. level holds the
+// operations at op's level by operationId, for its runtime slots; see slots.
+func (e *expansion) body(op preflight.Operation, route Route, level map[string]preflight.Operation) error {
 	switch {
 	case op.Body == nil && (op.Kind == preflight.KindWrite || op.Kind == preflight.KindNestedDeployment || isAWSLookup(route)):
 		return ErrUnreportedBody
@@ -721,15 +742,17 @@ func (e *expansion) body(op preflight.Operation, route Route) error {
 		return nil
 	case op.Kind == preflight.KindRead && !isAWSLookup(route):
 		return fmt.Errorf("preflight read %q reports a request body", op.OperationID)
-	case len(op.Body.RuntimeSlots) > 0:
-		return ErrRuntimeSlot
 	}
 	if route.Method == http.MethodPut {
 		if err := e.environmentScope(route.Path, op.Body.Content); err != nil {
 			return err
 		}
 	}
-	body := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths}
+	slots, err := bodySlots(op, level)
+	if err != nil {
+		return err
+	}
+	body := model.ApprovedBody{Method: route.Method, Target: route.Path, Digest: op.Body.Digest, SecurePaths: op.Body.SecurePaths, Slots: slots}
 	if model.ContainsBody(e.bodies, body) {
 		return nil
 	}
@@ -738,6 +761,47 @@ func (e *expansion) body(op preflight.Operation, route Route) error {
 	}
 	e.bodies = append(e.bodies, body)
 	return nil
+}
+
+// bodySlots returns the approved slots of op's runtime values. Each slot's
+// source must be a write or nested deployment at op's level that op depends
+// on, with a concrete target on the Radius plane: UCP observes that write's
+// responses, and records digests of their outputs for the callback check.
+// Any other slot is ErrRuntimeSlot. Only a write or nested deployment body
+// may have slots.
+func bodySlots(op preflight.Operation, level map[string]preflight.Operation) ([]model.BodySlot, error) {
+	if len(op.Body.RuntimeSlots) == 0 {
+		return nil, nil
+	}
+	if op.Kind != preflight.KindWrite && op.Kind != preflight.KindNestedDeployment {
+		return nil, fmt.Errorf("%w: preflight action %q has runtime values", ErrRuntimeSlot, op.OperationID)
+	}
+	slots := make([]model.BodySlot, 0, len(op.Body.RuntimeSlots))
+	for _, slot := range op.Body.RuntimeSlots {
+		src, ok := level[slot.Source]
+		switch {
+		case !ok || slot.Source == op.OperationID || !slices.Contains(op.DependsOn, slot.Source):
+			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a dependency at its level", ErrRuntimeSlot, op.OperationID)
+		case src.Kind != preflight.KindWrite && src.Kind != preflight.KindNestedDeployment, src.ID == nil, src.Unknown != nil:
+			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not a concrete write", ErrRuntimeSlot, op.OperationID)
+		case !strings.HasPrefix(strings.ToLower(*src.ID), "/planes/radius/"):
+			return nil, fmt.Errorf("%w: preflight operation %q has a runtime value whose source is not on the Radius plane", ErrRuntimeSlot, op.OperationID)
+		}
+		slots = append(slots, model.BodySlot{Path: slot.Path, Source: *src.ID, Output: slot.Output})
+	}
+	if preflight.PathsOverlap(append(slices.Clone(op.Body.SecurePaths), slotPaths(slots)...)) {
+		return nil, fmt.Errorf("%w: preflight operation %q has overlapping masked values", ErrRuntimeSlot, op.OperationID)
+	}
+	return slots, nil
+}
+
+// slotPaths returns the paths of slots.
+func slotPaths(slots []model.BodySlot) []string {
+	paths := make([]string, len(slots))
+	for i, slot := range slots {
+		paths[i] = slot.Path
+	}
+	return paths
 }
 
 func (e *expansion) reference(ref preflight.Reference) error {

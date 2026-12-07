@@ -274,11 +274,18 @@ func TestDecodeResultBody(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"/properties/password"}, r.Deployment.Operations[0].Body.SecurePaths, "secure paths come from the sentinels")
 
-	slotted := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"url":""}}`)
-	slotted.Body.RuntimeSlots = []preflighttest.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+	slotted := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"url":{"$runtime":true},"host":{"$runtime":true}}}`)
+	slotted.Body.RuntimeSlots = []preflighttest.RuntimeSlot{
+		{Path: "/properties/url", Source: "db", Output: "/properties/url"},
+		{Path: "/properties/host", Source: "db", Output: "/properties/host"},
+	}
 	r, err = preflight.DecodeResult(marshal(t, result(t, slotted)))
 	require.NoError(t, err)
-	require.Equal(t, []preflight.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}, r.Deployment.Operations[0].Body.RuntimeSlots)
+	require.Equal(t, []preflight.RuntimeSlot{
+		{Path: "/properties/host", Source: "db", Output: "/properties/host"},
+		{Path: "/properties/url", Source: "db", Output: "/properties/url"},
+	}, r.Deployment.Operations[0].Body.RuntimeSlots, "slots are sorted by path")
+	require.Nil(t, r.Deployment.Operations[0].Body.SecurePaths, "a runtime value is not secure")
 
 	for name, change := range map[string]func(map[string]any){
 		"absent": func(op map[string]any) { delete(op, "body") },
@@ -303,16 +310,47 @@ func TestDecodeResultBody(t *testing.T) {
 		"null slots":    func(b map[string]any) { b["runtimeSlots"] = nil },
 		"extra field":   func(b map[string]any) { b["value"] = "x" },
 		"slot path": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "a..b", "source": "db", "output": "url"}}
+			withSlots(b, map[string]any{"path": "properties.url", "source": "db", "output": "/url"})
 		},
 		"slot source": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "", "output": "url"}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "", "output": "/url"})
 		},
 		"slot output": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": ""}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "url"})
+		},
+		"empty slot output": func(b map[string]any) {
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": ""})
 		},
 		"slot extra field": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": "url", "x": 1}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "/url", "x": 1})
+		},
+		"slot without runtime value": func(b map[string]any) {
+			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/image", "source": "db", "output": "/url"}}
+		},
+		"runtime value without slot": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true}}}
+		},
+		"duplicate slot": func(b map[string]any) {
+			slot := map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}
+			withSlots(b, slot, slot)
+		},
+		"slot at another path": func(b map[string]any) {
+			withSlots(b, map[string]any{"path": "/properties/URL", "source": "db", "output": "/url"})
+		},
+		"malformed runtime value": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true, "value": "x"}}}
+			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}}
+		},
+		"runtime value in another case": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$Runtime": true}}}
+			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}}
+		},
+		"false runtime value": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": false}}}
+		},
+		"runtime body": func(b map[string]any) {
+			b["content"] = map[string]any{"$runtime": true}
+			b["runtimeSlots"] = []any{map[string]any{"path": "/", "source": "db", "output": "/url"}}
 		},
 		"not an object":     func(b map[string]any) { b["content"] = 1 },
 		"slot not object":   func(b map[string]any) { b["runtimeSlots"] = []any{"properties.url"} },
@@ -323,6 +361,16 @@ func TestDecodeResultBody(t *testing.T) {
 		_, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
 		require.Error(t, err, name)
 	}
+}
+
+// withSlots gives a body one runtime value at /properties/url and slots.
+func withSlots(b map[string]any, slots ...map[string]any) {
+	b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true}}}
+	items := make([]any, len(slots))
+	for i, slot := range slots {
+		items[i] = slot
+	}
+	b["runtimeSlots"] = items
 }
 
 func TestDecodeResultRejects(t *testing.T) {
@@ -793,5 +841,104 @@ func TestParseInputWideBodies(t *testing.T) {
 		} else {
 			require.ErrorContains(t, err, "duplicate", name)
 		}
+	}
+}
+
+// deSlotVectors is deployment engine #746's
+// tests/DeploymentEngine.FunctionalTests/Datasets/ucp-runtime-slot-vectors.json
+// at 77e9c981, byte for byte: complete preflight reports whose consumer
+// takes values from a source write's or a child deployment's output.
+type deSlotVectors struct {
+	DeploymentID string `json:"deploymentId"`
+	Cases        []struct {
+		Name               string          `json:"name"`
+		Request            json.RawMessage `json:"request"`
+		Report             json.RawMessage `json:"report"`
+		ConsumerBodyDigest string          `json:"consumerBodyDigest"`
+	} `json:"cases"`
+}
+
+// The engine's runtime slot reports decode strictly: the slots are sorted by
+// their escaped JSON Pointers, each names the output exactly as the engine
+// reported its key case, and each source is the operation the consumer
+// depends on. The consumer's pin masks every slot to the engine's digest.
+func TestDeploymentEngineRuntimeSlotVectors(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/de_runtime_slot_vectors.json")
+	require.NoError(t, err)
+	require.Equal(t, "sha256:ef0c5a29cfaa9a6b03847ac9f65ec282bf8687cb02a22e94f064dc6ef2e27ce9", sha(string(data)), "the fixture is the engine's file unchanged")
+	var vectors deSlotVectors
+	require.NoError(t, json.Unmarshal(data, &vectors))
+
+	const (
+		source = "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source"
+		child  = "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child"
+	)
+	want := map[string]struct {
+		sourceKind string
+		sourceID   string
+		slots      []preflight.RuntimeSlot
+	}{
+		"resource-properties": {sourceKind: preflight.KindWrite, sourceID: source, slots: []preflight.RuntimeSlot{
+			{Path: "/properties/a~1b~0/0", Output: "/properties/Host"},
+			{Path: "/properties/url", Output: "/properties/host"},
+		}},
+		"module-output": {sourceKind: preflight.KindNestedDeployment, sourceID: child, slots: []preflight.RuntimeSlot{
+			{Path: "/properties/url", Output: "/properties/outputs/endpoint/value"},
+		}},
+	}
+	require.Len(t, vectors.Cases, len(want))
+	for _, v := range vectors.Cases {
+		t.Run(v.Name, func(t *testing.T) {
+			t.Parallel()
+			w, ok := want[v.Name]
+			require.True(t, ok)
+			input, err := preflight.ParseInput(v.Request)
+			require.NoError(t, err)
+			result, err := preflight.DecodeResult(v.Report)
+			require.NoError(t, err)
+			require.Equal(t, result.InputDigest, input.Digest)
+			require.True(t, result.Complete)
+			require.Equal(t, vectors.DeploymentID, result.Deployment.ID)
+
+			ops := map[string]preflight.Operation{}
+			for _, op := range result.Deployment.Operations {
+				ops[op.OperationID] = op
+			}
+			var consumer preflight.Operation
+			for _, op := range result.Deployment.Operations {
+				if op.Body != nil && len(op.Body.RuntimeSlots) > 0 {
+					consumer = op
+				}
+			}
+			require.NotNil(t, consumer.Body)
+			require.Len(t, consumer.DependsOn, 1)
+			src := ops[consumer.DependsOn[0]]
+			require.Equal(t, w.sourceKind, src.Kind)
+			require.NotNil(t, src.ID)
+			require.Equal(t, w.sourceID, *src.ID)
+			require.Empty(t, src.Body.RuntimeSlots)
+			require.Len(t, consumer.References, 1)
+			require.Equal(t, preflight.ReferenceDependency, consumer.References[0].Kind)
+			require.Equal(t, w.sourceID, *consumer.References[0].ID)
+
+			slots := make([]preflight.RuntimeSlot, len(w.slots))
+			for i, s := range w.slots {
+				slots[i] = preflight.RuntimeSlot{Path: s.Path, Source: src.OperationID, Output: s.Output}
+			}
+			require.Equal(t, slots, consumer.Body.RuntimeSlots)
+			require.Equal(t, v.ConsumerBodyDigest, consumer.Body.Digest)
+			require.Empty(t, consumer.Body.SecurePaths)
+
+			digest, secure, runtime, err := preflight.PinSlotBody(consumer.Body.Content)
+			require.NoError(t, err)
+			require.Equal(t, v.ConsumerBodyDigest, digest)
+			require.Empty(t, secure)
+			paths := make([]string, len(w.slots))
+			for i, s := range w.slots {
+				paths[i] = s.Path
+			}
+			require.Equal(t, paths, runtime)
+		})
 	}
 }
