@@ -310,7 +310,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if len(owner.Spec.ParameterReferences) != 0 && r.enforce() {
 		// No record can bind Secret values, so Enforce refuses before it
 		// impersonates the deployer or reads a Secret.
-		owner.Status.ObservedGeneration = owner.Generation
+		observeGeneration(owner)
 		return r.refuseRecord(ctx, owner, unbindableInputs(kubeauthz.ErrSecretParameterReferences))
 	}
 	parameters := convertToARMJSONParameters(owner.Spec.Parameters)
@@ -321,7 +321,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		err = inputparameters.Validate(owner.Spec.Template, owner.Spec.Parameters, nil)
 	}
 	if err != nil {
-		owner.Status.ObservedGeneration = owner.Generation
+		observeGeneration(owner)
 		return r.failCoordinator(ctx, owner, err)
 	}
 	stored := owner.Status.StatusHash
@@ -345,7 +345,7 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if owner.Status.Phrase != phrase || owner.Status.StatusHash != stored ||
 		owner.Status.ObservedGeneration != owner.Generation || staleMessage || cleanupChanged {
 		owner.Status.Phrase = phrase
-		owner.Status.ObservedGeneration = owner.Generation
+		observeGeneration(owner)
 		if staleMessage {
 			owner.Status.Coordinator.Message = ""
 		}
@@ -413,7 +413,7 @@ func (r *DeploymentTemplateReconciler) initializeCoordinator(ctx context.Context
 }
 
 func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, parameters map[string]map[string]string, inputRevision string) (ctrl.Result, error) {
-	owner.Status.ObservedGeneration = owner.Generation
+	observeGeneration(owner)
 	var template any
 	if err := json.Unmarshal([]byte(owner.Spec.Template), &template); err != nil {
 		return r.failCoordinator(ctx, owner, fmt.Errorf("invalid template: %w", err))
@@ -456,9 +456,6 @@ func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *r
 	}
 	state := owner.Status.Coordinator
 	state.Phase = coordinatorPutDispatching
-	if state.SubmittedHash != hash {
-		state.Attempts = 0
-	}
 	state.SubmittedHash = hash
 	state.RetryAfter = nil
 	state.ResourceID = resourceID
@@ -1235,6 +1232,15 @@ func (r *DeploymentTemplateReconciler) deleteRetryDelay() time.Duration {
 		return r.DeleteRetryInterval
 	}
 	return DeleteRetryDelay
+}
+
+// observeGeneration marks the current spec as observed. A new spec starts the retry delay over, before validation can
+// fail it.
+func observeGeneration(owner *radappiov1alpha3.DeploymentTemplate) {
+	if owner.Status.ObservedGeneration != owner.Generation {
+		owner.Status.Coordinator.Attempts = 0
+	}
+	owner.Status.ObservedGeneration = owner.Generation
 }
 
 func (r *DeploymentTemplateReconciler) retryDelay(attempts int32) time.Duration {
