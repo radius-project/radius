@@ -367,8 +367,14 @@ func Test_DeploymentTemplateReconciler_RetryBackoff(t *testing.T) {
 	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 4 * time.Minute} {
 		require.Equal(t, want, fail())
 	}
-	f.changeTemplate(`{"resources":[]}`)
-	require.Equal(t, 30*time.Second, fail(), "a spec change must reset the delay")
+	submitted := f.owner().Spec.Template
+	f.changeTemplate(`{"resources": `)
+	require.Equal(t, 30*time.Second, f.step().RequeueAfter, "a spec change must reset the delay before validation")
+	f.expireRetry()
+	require.Equal(t, time.Minute, f.step().RequeueAfter, "validation failures must count")
+	f.expireRetry()
+	f.changeTemplate(submitted)
+	require.Equal(t, 30*time.Second, fail(), "reverting to the submitted spec must reset the delay")
 	require.Equal(t, time.Minute, fail())
 	f.runningPut()
 	f.completePut()
@@ -397,6 +403,7 @@ func Test_DeploymentTemplateReconciler_InvalidUpdateThenRevert(t *testing.T) {
 	require.Nil(t, owner.Status.Operation, "reverting to the deployed spec must not deploy")
 	require.Equal(t, owner.Generation, owner.Status.ObservedGeneration)
 	require.Empty(t, owner.Status.Coordinator.Message)
+	require.Zero(t, owner.Status.Coordinator.Attempts, "reverting to the deployed spec must reset the delay")
 }
 
 func Test_DeploymentTemplateReconciler_SpecChangedDuringOperation(t *testing.T) {
