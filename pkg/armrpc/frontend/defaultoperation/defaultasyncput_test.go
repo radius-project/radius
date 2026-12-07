@@ -17,6 +17,7 @@ limitations under the License.
 package defaultoperation
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -29,6 +30,8 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	queueinmemory "github.com/radius-project/radius/pkg/components/queue/inmemory"
 	"github.com/radius-project/radius/test/testutil"
 
 	"github.com/stretchr/testify/require"
@@ -161,6 +164,56 @@ func TestDefaultAsyncPut_Create(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A client that gives up right after the resource is saved must not leave it in a non-terminal state.
+func TestDefaultAsyncPut_RequestCancelledAfterSave(t *testing.T) {
+	reqModel, _, _ := loadTestResurce()
+	req, err := rpctest.NewHTTPRequestFromJSON(t.Context(), http.MethodPut, resourceTestHeaderFile, reqModel)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(rpctest.NewARMRequestContext(req))
+	defer cancel()
+
+	db := &cancelAfterFirstSave{Client: inmemory.NewClient(), cancel: cancel}
+	ctl, err := NewDefaultAsyncPut(ctrl.Options{
+		DatabaseClient: db,
+		StatusManager:  statusmanager.New(db, queueinmemory.NewNamedQueue(t.Name()), "West US"),
+	}, ctrl.ResourceOptions[TestResourceDataModel]{
+		RequestConverter:  testResourceDataModelFromVersioned,
+		ResponseConverter: testResourceDataModelToVersioned,
+	})
+	require.NoError(t, err)
+
+	_, err = ctl.Run(ctx, httptest.NewRecorder(), req)
+	require.ErrorIs(t, err, context.Canceled)
+
+	obj, err := db.Get(t.Context(), v1.ARMRequestContextFromContext(ctx).ResourceID.String())
+	require.NoError(t, err)
+	stored := &TestResourceDataModel{}
+	require.NoError(t, obj.As(stored))
+	require.Equal(t, v1.ProvisioningStateFailed, stored.ProvisioningState())
+}
+
+// cancelAfterFirstSave cancels the request after the first save. Like the Kubernetes and PostgreSQL clients,
+// it fails a save whose context is done.
+type cancelAfterFirstSave struct {
+	database.Client
+	cancel context.CancelFunc
+	saved  bool
+}
+
+func (c *cancelAfterFirstSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.Client.Save(ctx, obj, options...); err != nil {
+		return err
+	}
+	if !c.saved {
+		c.saved = true
+		c.cancel()
+	}
+	return nil
 }
 
 func TestDefaultAsyncPut_Update(t *testing.T) {
