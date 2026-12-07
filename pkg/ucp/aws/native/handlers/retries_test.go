@@ -125,9 +125,10 @@ func Test_Replay_Throttles(t *testing.T) {
 
 // Test_Replay_ThrottledRemoval checks a Chime Voice credentials update whose delete of a username AWS throttles,
 // against Chime SDK Voice's responses, with the attempts RecordAttempts keeps. The SDK retries a 503 but not
-// ThrottledClientException, so after a 503 the throttle answers the second attempt: the first may have deleted the
-// username, so the outcome is unknown. A throttle on the only attempt deleted nothing. Either way the update failed
-// before it set any credential (native.Failure.BeforeAdd), so it sends no Put.
+// ThrottledClientException, so after a 503 the throttle answers the second attempt, and the message says the first
+// may have reached AWS. A throttle on the only attempt deleted nothing. Either way it is a throttle, not the request's
+// fault, the handler reports it as rejected, so the record keeps the usernames of the last deploy and claims none of
+// the update's, and it sends no Put.
 func Test_Replay_ThrottledRemoval(t *testing.T) {
 	if awsreplay.Recording() {
 		t.Skip("the cassette is written by hand from Chime SDK Voice's API reference; recording it needs AWS to throttle on purpose")
@@ -141,16 +142,16 @@ func Test_Replay_ThrottledRemoval(t *testing.T) {
 	}}
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
-	update := func() *native.Failure {
-		err := h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch})
-		var failure *native.Failure
-		require.ErrorAs(t, err, &failure)
-		require.True(t, failure.BeforeAdd, "the delete failed before the Put")
-		return failure
+	update := func() error {
+		return h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch})
 	}
 
-	requireThrottled(t, update(), native.OutcomeUnknown)
-	requireThrottled(t, update(), native.OutcomeRejected)
+	err = update()
+	requireThrottled(t, err, native.OutcomeRejected)
+	require.Contains(t, err.Error(), "an earlier attempt may have reached AWS")
+	err = update()
+	requireThrottled(t, err, native.OutcomeRejected)
+	require.NotContains(t, err.Error(), "earlier attempt")
 }
 
 // retrying returns the handlers from All, by type name, with clients that replay s and make up to 3 attempts at a

@@ -166,46 +166,15 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	return out, nil, nil
 }
 
-// keepPending treats the values of an interrupted operation as applied, as records.KeepPending does, keeping the
-// members of both deploys (see failedMembers).
+// keepPending treats the values of an interrupted operation as applied, as records.KeepPending does. For a native
+// handler whose resource is some members of a parent (native.ScopedReader), a member list keeps the members of both
+// the last deploy and the interrupted one: the operation may have stopped before it removed the old members, so Radius
+// still owns them until a later deploy removes them.
 func keepPending(r *request, rec *datamodel.AWSResource) {
-	failedMembers(r, rec, native.OutcomeUnknown, nil)
-	records.KeepPending(rec)
-}
-
-// failedMembers sets the member lists of the pending values of an update that failed with err, whose outcome is
-// outcome, for a native handler whose resource is some members of a parent (native.ScopedReader), before UCP keeps
-// them as possibly applied. When the handler reports that the update failed before any call that adds members
-// (native.Failure.BeforeAdd), and some of it may have applied, each list has the members of the last deploy only:
-// the update may not have removed them yet, and the members it lists that the last deploy didn't may be members
-// someone added outside Radius, which a later delete must not remove. Otherwise, when the outcome is unknown, such as
-// for an interrupted update, each list adds the members of the last deploy, because the update may have stopped
-// before it removed them, and may have added its own.
-func failedMembers(r *request, rec *datamodel.AWSResource, outcome native.Outcome, err error) {
-	if _, scoped := r.handler.(native.ScopedReader); !scoped {
-		return
-	}
-	var failure *native.Failure
-	switch {
-	case (outcome == native.OutcomeUnknown || outcome == native.OutcomePartial) && errors.As(err, &failure) && failure.BeforeAdd:
-		lastMembers(rec.Properties.PendingLastApplied, rec.Properties.LastApplied)
-	case outcome == native.OutcomeUnknown:
+	if _, scoped := r.handler.(native.ScopedReader); scoped {
 		addMembers(rec.Properties.PendingLastApplied, rec.Properties.LastApplied)
 	}
-}
-
-// lastMembers sets each list in properties to the same list in previous, or removes it when previous has none.
-func lastMembers(properties map[string]any, previous map[string]any) {
-	for name, value := range properties {
-		if _, ok := value.([]any); !ok {
-			continue
-		}
-		if earlier, ok := previous[name].([]any); ok {
-			properties[name] = slices.Clone(earlier)
-		} else {
-			delete(properties, name)
-		}
-	}
+	records.KeepPending(rec)
 }
 
 // addMembers adds to each list in properties the members of the same list in previous that it doesn't have.
@@ -754,9 +723,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 			// deploy that omits one clears it. That deploy sends the update token again, in case AWS has this update.
 			// A rejected resend keeps the token too: AWS rejected only this attempt, such as by throttling, and may
 			// have accepted an earlier one.
-			outcome := records.OutcomeOf(err)
-			failedMembers(r, rec, outcome, err)
-			records.StartFailed(rec, records.OperationUpdate, outcome, "", resend)
+			records.StartFailed(rec, records.OperationUpdate, records.OutcomeOf(err), "", resend)
 			rec.SetProvisioningState(prior)
 		})
 		return handleError(ctx, r.id, err)

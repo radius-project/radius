@@ -145,10 +145,9 @@ type Suite struct {
 	FailCall  func(handler native.Handler, call int, err error)
 
 	// RejectedCalls is how many of the first calls of MultiCall only remove members, for a handler whose resource is
-	// some members of a parent (native.ScopedReader). A failure in them leaves the record as the last deploy left it,
-	// so it keeps every member it may still have to remove and claims none of the update's: the handler reports a
-	// failure AWS applied none of as rejected, and one AWS may have applied, such as a lost response, as failing
-	// before any call that adds members (native.Failure.BeforeAdd).
+	// some members of a parent (native.ScopedReader). Such a handler reports a failure in them as rejected, even when
+	// the response is lost, so the record keeps every member it may still have to remove and claims none of the
+	// update's.
 	RejectedCalls int
 
 	// CloudControlCreate, when set, returns the identifier and properties the suite's Cloud Control gives a new
@@ -1999,9 +1998,6 @@ func (s Suite) multiCall(t *testing.T) {
 					require.Equal(t, before, applied, "AWS rejected the first call, so the pending values are dropped")
 				case call == s.Calls:
 					require.Equal(t, normalize(t, s.readable(s.MultiCall)), normalize(t, applied), "every call took effect, so the pending values are last-applied")
-				case s.RejectedCalls > 0 && failure.err != errLost && reflect.DeepEqual(normalize(t, before), normalize(t, applied)):
-					// The handler reported that the failed call added no members (native.Failure.BeforeAdd), so the
-					// record claims none of the update's.
 				default:
 					requireSubset(t, s.readable(s.MultiCall), applied)
 					for property := range before {
