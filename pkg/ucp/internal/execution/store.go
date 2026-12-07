@@ -68,22 +68,32 @@ func (e *OperationCommittedError) CommittedOperation() (string, string) {
 // It has no production fallback and starts no scheduler or enforcement consumer.
 type Store struct {
 	model.Reader
+	model.InventoryReader
 	db  database.Client
 	now func() time.Time
 }
 
 // NewStore uses the host's configured backend and clock.
 func NewStore(db database.Client, now func() time.Time) *Store {
-	return &Store{Reader: model.NewReader(db), db: db, now: now}
+	return &Store{Reader: model.NewReader(db), InventoryReader: model.NewInventoryReader(db), db: db, now: now}
 }
 
 // CreateRecord stores an already-authorized approval under a new ID. The caller
 // must resolve identity, immutable references and scope first. It creates root
-// records only; nested records go through CreateNestedRecord.
+// records only; nested records go through CreateNestedRecord and
+// source-bound records through CreateSourceRecord.
 func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
 	if approval.ParentRecordID != "" {
 		return nil, "", invalid("nested execution records require CreateNestedRecord")
 	}
+	if approval.Provenance != nil || approval.DeleteOnly {
+		return nil, "", invalid("source-bound execution records require CreateSourceRecord")
+	}
+	return s.createRoot(ctx, approval, expiresAt)
+}
+
+// createRoot validates and stores a root record under a new ID.
+func (s *Store) createRoot(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
 	if err := validateApproval(approval); err != nil {
 		return nil, "", err
 	}
@@ -192,7 +202,7 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 	// The create-only save found an operation at the derived ID, or the record
 	// changed. Revalidate the record first so a changed ETag is not mistaken
 	// for an existing child.
-	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+	if _, err := s.checkRecord(ctx, recordID, etag); err != nil {
 		return nil, err
 	}
 	read, err := s.GetOperation(ctx, recordID, id)
@@ -206,7 +216,7 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 	if existing.RecordID != recordID || existing.ParentOperationID != parentOperationID || existing.Approval != approval {
 		return nil, errChildConflict
 	}
-	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+	if _, err := s.checkRecord(ctx, recordID, etag); err != nil {
 		return nil, err
 	}
 	return existing, nil
@@ -235,18 +245,20 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 			return nil, "", err
 		}
 	}
-	record, current, err := s.GetRecord(ctx, recordID)
+	record, err := s.checkRecord(ctx, recordID, etag)
 	if err != nil {
 		return nil, "", err
 	}
-	if _, err := s.checkEffective(ctx, record); err != nil {
+	// Every new operation must be an exact stored pair of its record. A record
+	// without pairs predates them and approves no new work. A delete-only
+	// record also requires a current owned output of its source.
+	if len(record.Approval.Bounds) == 0 {
+		return nil, "", fmt.Errorf("%w: the record has no action and target pairs", model.ErrOutsideBounds)
+	}
+	if err := model.CheckWorkScope(ctx, s.InventoryReader, record.Approval, approval.Action, approval.ResourceID); err != nil {
 		return nil, "", err
 	}
-	if err := matchETag(etag, current); err != nil {
-		return nil, "", err
-	}
-	if !model.ContainsPair(record.Approval.Bounds, approval.Action, approval.ResourceID) ||
-		!model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
+	if !model.ContainsPair(record.Approval.Routes, approval.Action, approval.ResourceID) {
 		return nil, "", invalid("operation is outside the owning record's executable pairs")
 	}
 	op := &model.Operation{ID: id, RecordID: recordID, ParentOperationID: parentOperationID,
@@ -259,7 +271,7 @@ func (s *Store) insertOperation(ctx context.Context, recordID, etag, id string, 
 	if err != nil {
 		return nil, "", err
 	}
-	if err := s.checkRecord(ctx, recordID, etag); err != nil {
+	if _, err := s.checkRecord(ctx, recordID, etag); err != nil {
 		if errors.Is(err, ErrNotActive) {
 			cancelErr := s.cancelOperation(ctx, recordID, op.ID)
 			err = errors.Join(err, cancelErr)
@@ -309,18 +321,20 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 	return s.save(ctx, key, op, database.WithETag(etag))
 }
 
-func (s *Store) checkRecord(ctx context.Context, id, expected string) error {
+func (s *Store) checkRecord(ctx context.Context, id, expected string) (*model.Record, error) {
 	r, etag, err := s.GetRecord(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := s.checkEffective(ctx, r); err != nil {
-		return err
+		return nil, err
 	}
 	if expected != "" {
-		return matchETag(expected, etag)
+		if err := matchETag(expected, etag); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return r, nil
 }
 
 func (s *Store) save(ctx context.Context, key string, data any, option database.SaveOptions) (string, error) {
@@ -386,7 +400,12 @@ func validateApproval(a model.Approval) error {
 	if a.Recipe != nil && !nonempty(a.Recipe.Reference) {
 		return invalid("recipe reference must be supplied")
 	}
-	return nil
+	if a.Provenance != nil {
+		if err := a.Provenance.Validate(); err != nil {
+			return err
+		}
+	}
+	return model.ValidateDeleteOnly(a)
 }
 
 func validateQueueWaitLimit(limit *time.Duration) error {

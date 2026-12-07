@@ -80,6 +80,12 @@ type Approval struct {
 	Recipe         *RecipeReference `json:"recipe,omitempty"`
 	ParentRecordID string           `json:"parentRecordId,omitempty"`
 	QueueWaitLimit *time.Duration   `json:"queueWaitLimit,omitempty"`
+	// Provenance is set only on controller records, only by UCP at issuance,
+	// and copied unchanged to nested records.
+	Provenance *Provenance `json:"provenance,omitempty"`
+	// DeleteOnly marks a record UCP derived from a source's owned-output
+	// inventory. It approves only deletes of inventoried resources.
+	DeleteOnly bool `json:"deleteOnly,omitempty"`
 }
 
 // ContainsPair reports exact action/target membership under canonical ID casing.
@@ -196,6 +202,10 @@ type Operation struct {
 	Status            OperationStatus   `json:"status"`
 	Lease             *Lease            `json:"lease,omitempty"`
 	Result            json.RawMessage   `json:"result,omitempty"`
+	// FinishedDelete is durable evidence of the holder's successful conditional
+	// delete, saved before removing inventory. It permits completion replay,
+	// never another executable attempt, even if the resource ID is recreated.
+	FinishedDelete *PendingDelete `json:"finishedDelete,omitempty"`
 }
 
 // StoredOperation keeps result JSON opaque to database adapters that decode

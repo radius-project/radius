@@ -115,6 +115,44 @@ func TestReaderStoredResults(t *testing.T) {
 	}
 }
 
+func TestReaderBindsFinishedDeleteToOperation(t *testing.T) {
+	now := time.Now().UTC()
+	for name, mutate := range map[string]func(*Operation){
+		"valid":            func(*Operation) {},
+		"another record":   func(o *Operation) { o.FinishedDelete.Holder.RecordID = recordB },
+		"another op":       func(o *Operation) { o.FinishedDelete.Holder.OperationID = operation2 },
+		"another attempt":  func(o *Operation) { o.FinishedDelete.Holder.AttemptID = operation2 },
+		"stale generation": func(o *Operation) { o.FinishedDelete.Holder.Generation++ },
+		"no holder":        func(o *Operation) { o.FinishedDelete.Holder = nil },
+		"another holder":   func(o *Operation) { o.FinishedDelete.Holder.Component = otherComponent },
+		"no token":         func(o *Operation) { o.FinishedDelete.ID = "" },
+		"not a delete":     func(o *Operation) { o.Approval.Action = "Applications.Core/containers/write" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			op := Operation{ID: operation1, RecordID: recordA, AsyncOperationID: asyncID(operation1), Status: OperationRunning,
+				Approval: OperationApproval{AssignedComponent: rpComponent, Action: "Applications.Core/containers/delete"},
+				Lease:    &Lease{Holder: rpComponent, AttemptID: attempt1, Generation: 1, ExpiresAt: now.Add(time.Minute), ProofDigest: holder.ProofDigest()},
+				FinishedDelete: &PendingDelete{ID: operation2, PreparedAt: now,
+					Holder: &InventoryHolder{RecordID: recordA, OperationID: operation1, Component: rpComponent, AttemptID: attempt1, Generation: 1}}}
+			mutate(&op)
+			db := inmemory.NewClient()
+			recordKey, err := RecordKey(recordA)
+			require.NoError(t, err)
+			opKey, err := OperationKey(operation1)
+			require.NoError(t, err)
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
+				Data: Record{ID: recordA, Status: RecordActive, ExpiresAt: now.Add(time.Hour)}}))
+			require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: opKey}, Data: op}))
+			_, err = NewReader(db).GetOperation(t.Context(), recordA, operation1)
+			if name == "valid" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, &database.ErrInvalid{})
+			}
+		})
+	}
+}
+
 func TestReaderValidatesStoredLeaseAndAsyncOperationID(t *testing.T) {
 	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
 	valid := func() *Lease {

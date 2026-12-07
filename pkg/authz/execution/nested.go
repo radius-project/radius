@@ -65,7 +65,8 @@ type RecordGetter interface {
 
 // ValidateNarrowing reports whether child, expiring at expiresAt, is a narrowed
 // copy of parent. The child must name parent, keep the parent's subject,
-// submitter, application, environment, template digest and recipe, carry
+// submitter, application, environment, template digest, recipe, provenance
+// and delete-only restriction exactly, carry
 // exact parent bounds whose actions and targets are exactly its summaries,
 // expire no later than the parent, and wait no longer in the queue. It does not
 // check either record's status. Violations return database.ErrInvalid.
@@ -77,6 +78,9 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.Application != p.Application ||
 		child.Environment != p.Environment || child.TemplateDigest != p.TemplateDigest || !reflect.DeepEqual(child.Recipe, p.Recipe) {
 		return narrowing("nested record must keep its parent's subject, submitter, application, environment, template and recipe")
+	}
+	if !sameProvenance(child.Provenance, p.Provenance) || child.DeleteOnly != p.DeleteOnly {
+		return narrowing("nested record must keep its parent's provenance and delete-only restriction")
 	}
 	if len(child.Bounds) == 0 || len(p.Bounds) == 0 {
 		return narrowing("nested record and its parent require approved pairs")
