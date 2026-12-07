@@ -51,11 +51,15 @@ func RecordKey(id string) (string, error) { return key(RecordType, id) }
 func OperationKey(id string) (string, error) { return key(OperationType, id) }
 
 func key(kind, id string) (string, error) {
-	value, err := uuid.Parse(id)
-	if err != nil || value.String() != id {
+	if !canonicalUUID(id) {
 		return "", &database.ErrInvalid{Message: "execution identifier must be a canonical lowercase UUID"}
 	}
 	return RootScope + "/providers/" + kind + "/" + id, nil
+}
+
+func canonicalUUID(id string) bool {
+	value, err := uuid.Parse(id)
+	return err == nil && value.String() == id
 }
 
 func (r *reader) GetRecord(ctx context.Context, id string) (*Record, string, error) {
@@ -120,8 +124,11 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 	default:
 		return nil, &database.ErrInvalid{Message: "unknown execution operation status"}
 	}
-	// Read the owning record last. A concurrent revocation after this read
-	// still requires fencing at the resource-write boundary.
+	if err := validateOperationState(operation); err != nil {
+		return nil, err
+	}
+	// Read the owning record last. A revocation after this read applies at the
+	// caller's next request or step; admitted work may finish.
 	record, _, err := r.GetRecord(ctx, recordID)
 	if err != nil {
 		if errors.Is(err, &database.ErrNotFound{}) {
@@ -130,6 +137,29 @@ func (r *reader) GetOperation(ctx context.Context, recordID, operationID string)
 		return nil, err
 	}
 	return &OperationRead{Record: record, Operation: &operation, ETag: obj.ETag}, nil
+}
+
+// validateOperationState rejects stored operations whose async ID or lease
+// cannot have been written by UCP's store.
+func validateOperationState(op Operation) error {
+	if !canonicalUUID(op.AsyncOperationID) {
+		return &database.ErrInvalid{Message: "execution operation has no valid async operation ID"}
+	}
+	// A queued operation may keep the lease its last holder released, so the
+	// next claim's generation keeps increasing. Only a running operation's
+	// lease can be held.
+	switch {
+	case op.Status == OperationRunning && op.Lease == nil:
+		return &database.ErrInvalid{Message: "running execution operation has no lease"}
+	case op.Lease != nil && !validLease(*op.Lease, op.Approval.AssignedComponent):
+		return &database.ErrInvalid{Message: "execution operation has an invalid lease"}
+	}
+	return nil
+}
+
+func validLease(l Lease, assigned string) bool {
+	return ValidComponentName(l.Holder) && l.Holder == assigned && canonicalUUID(l.AttemptID) &&
+		l.Generation > 0 && !l.ExpiresAt.IsZero() && validProofEncoding(l.ProofDigest)
 }
 
 func decode(data, out any) error {

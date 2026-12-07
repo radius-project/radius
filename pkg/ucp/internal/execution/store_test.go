@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -153,8 +154,11 @@ func TestOperationLifecycleAndDuplicate(t *testing.T) {
 			require.NoError(t, err)
 			op, etag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 			require.NoError(t, err)
-			etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+			_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+			require.ErrorIs(t, err, &database.ErrInvalid{}, "running requires a claim")
+			c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 			require.NoError(t, err)
+			etag = c.ETag
 			result := json.RawMessage(`{"result":"retained"}`)
 			etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, status, result)
 			require.NoError(t, err)
@@ -411,12 +415,12 @@ func TestAPIServerBackendLifecycle(t *testing.T) {
 	s := NewStore(db, func() time.Time { return now })
 	r, recordETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 	require.NoError(t, err)
-	op, etag, err := s.CreateOperation(t.Context(), r.ID, recordETag, operation())
+	op, _, err := s.CreateOperation(t.Context(), r.ID, recordETag, operation())
 	require.NoError(t, err)
-	etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+	c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
 	result := json.RawMessage(`{"timestampNs":1700000000000000001,"d":0.1000000000000000055511151231257827,"nested":[null,{"id":18446744073709551615}]}`)
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationSucceeded, result)
+	_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), model.OperationSucceeded, result)
 	require.NoError(t, err)
 	for range 2 {
 		read, err := s.GetOperation(t.Context(), r.ID, op.ID)
@@ -493,13 +497,13 @@ func TestEmptyAndStaleETags(t *testing.T) {
 	op, opETag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 	require.NoError(t, err)
 	for _, bad := range []string{"", "stale"} {
-		_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, bad, model.OperationRunning, nil)
+		_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, bad, model.OperationCancelled, nil)
 		require.Error(t, err)
 	}
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationRunning, nil)
+	_, err = s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationRunning, nil)
-	require.ErrorIs(t, err, &database.ErrConcurrency{})
+	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationCancelled, nil)
+	require.ErrorIs(t, err, &database.ErrConcurrency{}, "a claim changes the ETag")
 }
 
 func TestLateExpiryDoesNotExtendRetention(t *testing.T) {
@@ -651,12 +655,15 @@ func TestTransitionRejectsInvalidUTF8(t *testing.T) {
 	s, _ := fixture(t)
 	r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 	require.NoError(t, err)
-	op, etag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 	require.NoError(t, err)
-	etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+	c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
+	etag = c.ETag
 	result := json.RawMessage{'"', 0xff, '"'}
 	require.True(t, json.Valid(result), "the regression must pass JSON syntax validation")
+	_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), model.OperationSucceeded, result)
+	require.ErrorIs(t, err, &database.ErrInvalid{})
 	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationSucceeded, result)
 	require.ErrorIs(t, err, &database.ErrInvalid{})
 	read, err := s.GetOperation(t.Context(), r.ID, op.ID)
@@ -664,6 +671,39 @@ func TestTransitionRejectsInvalidUTF8(t *testing.T) {
 	require.Equal(t, model.OperationRunning, read.Operation.Status)
 	require.Equal(t, etag, read.ETag)
 	require.Nil(t, read.Operation.Result)
+}
+
+func TestLateOperationInsertIsCancelled(t *testing.T) {
+	for _, failRecovery := range []bool{false, true} {
+		t.Run(fmt.Sprint(failRecovery), func(t *testing.T) {
+			db := &saveHookDB{Client: inmemory.NewClient()}
+			now := time.Now().UTC()
+			s := NewStore(db, func() time.Time { return now })
+			r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+			require.NoError(t, err)
+			db.beforeSave = func(*database.Object) {
+				_, err := s.EndRecord(t.Context(), r.ID, etag, model.RecordRevoked)
+				require.NoError(t, err)
+				if failRecovery {
+					db.beforeSave = func(*database.Object) { db.Client = &failOperationSaveDB{Client: db.Client} }
+				}
+			}
+			op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+			require.Nil(t, op)
+			require.ErrorIs(t, err, ErrNotActive)
+			var committed *OperationCommittedError
+			require.ErrorAs(t, err, &committed)
+			read, err := s.GetOperation(t.Context(), r.ID, committed.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, committed.ETag, read.ETag)
+			if failRecovery {
+				require.ErrorIs(t, committed, errUnavailable)
+				require.Equal(t, model.OperationQueued, read.Operation.Status)
+			} else {
+				require.Equal(t, model.OperationCancelled, read.Operation.Status)
+			}
+		})
+	}
 }
 
 func TestCleanupMalformedOperationDoesNotBlockRecords(t *testing.T) {

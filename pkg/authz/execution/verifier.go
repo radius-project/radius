@@ -57,10 +57,14 @@ type RoutedWork struct {
 
 // Each receiver mode below matches one hop in the design's check table. The mode
 // is fixed by the verifier type a receiver constructs, never inferred from the
-// work or the caller. Every mode is a check-time decision only: none claims the
-// operation, and a revocation after a check passes still requires fencing at the
-// resource-write boundary. Repeating the same envelope with equivalent input is
-// a retry and is accepted while the operation is open; altered input, or input
+// work or the caller. Every mode is an admission check: none claims the
+// operation. Work admitted by a passing check may finish; a revocation, record
+// close, operation cancel or lease reclaim takes effect at the next request or
+// step boundary, when the next check reads the new state. There is no
+// resource-write fencing. Repeating the same envelope with equivalent input is
+// a retry. UCP and queued checks admit completed work only so the receiver's
+// claim can return its stored result; the holder check still requires running
+// work. Altered input, or input
 // presented with another operation's envelope whose bound input differs, is
 // rejected. Two open operations that bind identical work both accept it;
 // duplicate-execution prevention belongs to worker claims. Only v1 hashes are
@@ -128,9 +132,10 @@ func (v *QueuedWorkVerifier) VerifyQueued(ctx context.Context, envelope Envelope
 	return v.check.verify(ctx, envelope, work, v.check.self)
 }
 
-// AssignedCallerVerifier is the check for a service the assigned component
-// calls directly, such as the credential broker. The verified caller must be
-// the operation's assigned component. Lease ownership is checked separately.
+// AssignedCallerVerifier is the holder check for a service the assigned
+// component calls directly, such as the credential broker or data-access
+// service. The verified caller must be the operation's assigned component and
+// the current holder of its lease for the presented attempt.
 type AssignedCallerVerifier struct {
 	check    inputCheck
 	identity ComponentIdentity
@@ -149,13 +154,27 @@ func NewAssignedCallerVerifier(reader Reader, identity ComponentIdentity, now fu
 }
 
 // VerifyAssignedCaller requires a verified caller equal to the operation's
-// assigned component and matching resource, action and input.
-func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envelope Envelope, work RoutedWork) (*OperationRead, error) {
+// assigned component, matching resource, action and input, a running operation,
+// and an unexpired lease whose attempt ID and generation equal attempt. The
+// record is read after the operation and must be active and unexpired. Any
+// lease mismatch, including a stale generation after a reclaim, is denied as
+// not assigned. There is no lease-free path: synchronous work also claims the
+// operation after VerifyFromUCP and before its first broker or data-access
+// call, so every later hop uses this one holder check.
+func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork) (*OperationRead, error) {
 	caller, err := verifiedCaller(ctx, v.identity, work)
 	if err != nil {
 		return nil, err
 	}
-	return v.check.verify(ctx, envelope, work, caller)
+	read, err := v.check.verify(ctx, envelope, work, caller)
+	if err != nil {
+		return nil, err
+	}
+	op := read.Operation
+	if op.Status != OperationRunning || op.Lease == nil || !op.Lease.HeldBy(caller, attempt, v.check.now()) {
+		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
+	}
+	return read, nil
 }
 
 type inputCheck struct {
@@ -223,7 +242,7 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	if record.Approval.ParentRecordID != "" {
 		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
 	}
-	if op.Final() || op.Approval.AssignedComponent != assignedTo {
+	if op.Status == OperationCancelled || op.Approval.AssignedComponent != assignedTo {
 		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
 	}
 	if !ValidInputHash(op.Approval.InputHash) {

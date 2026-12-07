@@ -110,8 +110,9 @@ type AuthorityOptions struct {
 	ComponentMode authz.Mode
 }
 
-// Authority implements check-time approval decisions only. It installs no
-// handlers, assigns no operations, and cannot fence a subsequent resource write.
+// Authority implements admission-time approval decisions only. It installs no
+// handlers and assigns no operations. Admitted work may finish; a later
+// revocation applies at the next request.
 type Authority struct{ options AuthorityOptions }
 
 // NewAuthority rejects incomplete dependencies. ComponentMode and the user
@@ -261,8 +262,8 @@ func (a *Authority) CheckCallback(ctx context.Context, recordID string, req *htt
 	}, checks, req.Method, req.URL.Path); err != nil {
 		return err
 	}
-	// Read last after potentially slow identity/policy resolution. This is
-	// still nontransactional: revocation after this check needs write fencing.
+	// Read last after potentially slow identity/policy resolution. A
+	// revocation after this check applies at the next request.
 	latest, _, err := a.options.Store.GetRecord(ctx, recordID)
 	if err != nil {
 		return denial(recordReadCode(err), req, err)
