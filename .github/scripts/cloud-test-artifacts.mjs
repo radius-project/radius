@@ -560,19 +560,22 @@ async function registryCommand(args, entry, phase, core, run, options = {}) {
       ),
       {
         responses,
-        exited: error.code === 1 && !error.killed && !error.signal
+        exited: error.code === 1 && !error.killed && !error.signal,
+        // execFile reports its own timeout kill as killed with no exit code.
+        timedOut: error.killed === true && error.code === null
       }
     );
   }
 }
 
-function missingManifest(error, path) {
+/** The manifest GET was answered 404 or not answered at all; reads are safe to retry. */
+function unreadManifest(error, path) {
   const last = error.responses?.at(-1);
   return (
-    error.exited &&
+    (error.exited || error.timedOut) &&
     last?.method === "GET" &&
     last.path === path &&
-    last.status === 404
+    (last.status === 404 || last.status === null)
   );
 }
 
@@ -650,7 +653,7 @@ export async function publish(
       } catch (error) {
         const put = error.responses?.at(-2);
         if (
-          !missingManifest(error, paths.digest) ||
+          !unreadManifest(error, paths.digest) ||
           put?.method !== "PUT" ||
           put.path !== paths.tag ||
           put.status !== 201
@@ -681,7 +684,7 @@ export async function publish(
                 { timeout: 10_000 }
               );
             } catch (error) {
-              if (missingManifest(error, path)) return undefined;
+              if (unreadManifest(error, path)) return undefined;
               throw error;
             }
             assert.equal(
