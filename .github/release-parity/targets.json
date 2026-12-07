@@ -48,7 +48,6 @@
       "category": "non-go",
       "name": "argocd-plugin",
       "radiusBuild": true,
-      "releasePatching": false,
       "requiredPlatforms": ["linux/amd64", "linux/arm64"]
     },
     {
