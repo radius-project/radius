@@ -32,26 +32,73 @@ export async function setup({ github, context, core }) {
   let deTag = "edge";
   const event = context.eventName;
   if (event === "pull_request_target") {
+    requireValue(
+      context.ref === "refs/heads/main",
+      "The PR workflow must run from protected main"
+    );
     const pr = context.payload.pull_request;
     requireValue(
+      Number.isSafeInteger(pr?.number) && pr.number > 0,
+      "Invalid PR number"
+    );
+    const stack = pr.stack;
+    const targetRef = stack == null ? pr.base?.ref : stack.base?.ref;
+    requireValue(
       pr?.base?.repo?.full_name === repository &&
-        /^(main|features\/.+|release\/.+)$/.test(pr.base.ref) &&
-        context.ref === `refs/heads/${pr.base.ref}`,
+        typeof targetRef === "string" &&
+        /^(main|features\/.+|release\/.+)$/.test(targetRef),
       "Unexpected PR base"
     );
+    if (stack != null) {
+      requireValue(
+        Number.isSafeInteger(stack.number) &&
+          stack.number > 0 &&
+          Number.isSafeInteger(stack.size) &&
+          stack.size > 0 &&
+          Number.isSafeInteger(stack.position) &&
+          stack.position > 0 &&
+          stack.position <= stack.size &&
+          typeof stack.base?.sha === "string" &&
+          shaPattern.test(stack.base?.sha) &&
+          pr.head?.repo?.full_name === repository &&
+          typeof pr.head.ref === "string" &&
+          pr.head.ref.length > 0 &&
+          typeof pr.base.ref === "string" &&
+          pr.base.ref.length > 0,
+        "Invalid native PR stack"
+      );
+      // Only verified native stack membership can substitute the ultimate target for the direct base.
+      // Verify the event snapshot; never replace the approved candidate with live head.
+      const { data: live } = await github.rest.pulls.get({
+        ...repo,
+        pull_number: pr.number
+      });
+      requireValue(
+        live?.number === pr.number &&
+          live.state === "open" &&
+          live.head?.repo?.full_name === pr.head.repo.full_name &&
+          live.head?.ref === pr.head.ref &&
+          live.head?.sha === pr.head.sha &&
+          live.base?.repo?.full_name === repository &&
+          live.base?.ref === pr.base.ref &&
+          live.base?.sha === pr.base.sha &&
+          live.stack?.number === stack.number &&
+          live.stack?.position === stack.position &&
+          live.stack?.size === stack.size &&
+          live.stack?.base?.ref === stack.base.ref &&
+          live.stack?.base?.sha === stack.base.sha,
+        "Native PR stack changed or does not match the event; start a fresh run"
+      );
+    }
     const { data: base } = await github.rest.repos.getBranch({
       ...repo,
-      branch: pr.base.ref
+      branch: targetRef
     });
-    requireValue(base.protected, "The PR controller branch must be protected");
+    requireValue(base.protected, "The PR target branch must be protected");
     sourceRepository = pr.head?.repo?.full_name;
     sourceSHA = pr.head?.sha;
     baseSHA = pr.base.sha;
     requireValue(shaPattern.test(baseSHA), "Invalid PR base SHA");
-    requireValue(
-      Number.isSafeInteger(pr.number) && pr.number > 0,
-      "Invalid PR number"
-    );
     prNumber = String(pr.number);
   } else if (event === "merge_group") {
     const group = context.payload.merge_group;
@@ -92,8 +139,7 @@ export async function setup({ github, context, core }) {
       deImage = context.payload.client_payload?.dest_image;
       deTag = context.payload.client_payload?.tag;
       requireValue(
-        typeof deImage === "string" &&
-          /^[a-z0-9.-]+\/[a-z0-9._/-]+$/.test(deImage) &&
+        deImage === "ghcr.io/radius-project/deployment-engine" &&
           typeof deTag === "string" &&
           /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(deTag),
         "Invalid deployment-engine reference"

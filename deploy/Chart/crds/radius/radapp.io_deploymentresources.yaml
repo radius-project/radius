@@ -68,6 +68,11 @@ spec:
                 description: Operation tracks the status of an in-progress provisioning
                   operation.
                 properties:
+                  deploymentId:
+                    description: |-
+                      DeploymentID tracks reference-bound PUTs through value-free resource GETs,
+                      including recovery when the submission acknowledgement could not be saved.
+                    type: string
                   operationKind:
                     description: OperationKind describes the type of operation being
                       performed.
@@ -80,6 +85,11 @@ spec:
               phrase:
                 description: Phrase indicates the current status of the Deployment
                   Resource.
+                type: string
+              provisionedResourceID:
+                description: |-
+                  ProvisionedResourceID records the output identity confirmed by the template controller.
+                  Only the status subresource may write this field; metadata and spec are not provenance.
                 type: string
             type: object
         type: object

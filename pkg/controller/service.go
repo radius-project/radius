@@ -19,9 +19,11 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
@@ -34,8 +36,11 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
@@ -67,6 +72,17 @@ func (*Service) Name() string {
 // Run implements the main functionality of the service.
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	metrics := s.Options.Config.MetricsProvider
+	proof, err := mtls.ProcessStartupProof(s.Options.Config.Authorization,
+		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
+			metrics.Prometheus.Port <= 65535)
+	if err != nil {
+		return err
+	}
+	var extraHandlers map[string]http.Handler
+	if proof != nil {
+		extraHandlers = map[string]http.Handler{mtls.StartupProofPath: proof}
+	}
 
 	metricsAddr := "0" // Setting the address to 0 will disable the metrics server.
 	if s.Options.Config.MetricsProvider.Enabled {
@@ -78,7 +94,8 @@ func (s *Service) Run(ctx context.Context) error {
 		Logger: logger,
 		Scheme: scheme,
 		Metrics: server.Options{
-			BindAddress: metricsAddr,
+			BindAddress:   metricsAddr,
+			ExtraHandlers: extraHandlers,
 		},
 		HealthProbeBindAddress: fmt.Sprintf(":%d", healthProbePort),
 		LeaderElection:         false,
@@ -86,6 +103,14 @@ func (s *Service) Run(ctx context.Context) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create controller manager: %w", err)
+	}
+
+	migrationClient, err := client.New(s.Options.K8sConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		return fmt.Errorf("failed to create CRD migration client: %w", err)
+	}
+	if err := ensureDeploymentResourceSchema(ctx, migrationClient); err != nil {
+		return fmt.Errorf("failed to migrate deployment status schemas: %w", err)
 	}
 
 	logger.Info("Registering controllers.")
@@ -97,24 +122,40 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create resource deployments client: %w", err)
 	}
+	secretInputs, err := reconciler.NewSecretInputResolver(s.Options.K8sConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create authorized Secret input reader: %w", err)
+	}
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(s.Options.K8sConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create Kubernetes discovery client: %w", err)
+	}
+	outputClient, err := dynamic.NewForConfig(s.Options.K8sConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create Kubernetes output client: %w", err)
+	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentTemplateReconciler{
+		Discovery:                 discoveryClient,
+		KubernetesClient:          outputClient,
+		APIReader:                 mgr.GetAPIReader(),
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		EventRecorder:             mgr.GetEventRecorderFor("deploymenttemplate-controller"),
 		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
 		ResourceDeploymentsClient: resourceDeploymentsClient,
+		SecretInputs:              secretInputs,
 	}).SetupWithManager(mgr)
 	if err != nil {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentTemplate", err)
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentResourceReconciler{
-		Client:                    mgr.GetClient(),
-		Scheme:                    mgr.GetScheme(),
-		EventRecorder:             mgr.GetEventRecorderFor("deploymentresource-controller"),
-		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
-		ResourceDeploymentsClient: resourceDeploymentsClient,
+		APIReader:     mgr.GetAPIReader(),
+		Discovery:     discoveryClient,
+		Client:        mgr.GetClient(),
+		Scheme:        mgr.GetScheme(),
+		EventRecorder: mgr.GetEventRecorderFor("deploymentresource-controller"),
 	}).SetupWithManager(mgr)
 	if err != nil {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentResource", err)

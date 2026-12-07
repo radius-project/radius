@@ -24,6 +24,8 @@ import (
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/authentication"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/kubeutil"
@@ -96,6 +98,12 @@ func (s *Service) Start(ctx context.Context, opt Options) error {
 	if err != nil {
 		return err
 	}
+	if s.Options.Config.Authorization.EffectiveMode() != authz.ModeOff {
+		server.Handler, err = s.Options.Config.UCP.WithRPIdentityHandler(server.Handler, s.Options.Config.Authorization, opt.ReceiverName, s.Options.UCPConnection)
+		if err != nil {
+			return err
+		}
+	}
 
 	// Handle shutdown based on the context
 	go func() {
@@ -105,7 +113,7 @@ func (s *Service) Start(ctx context.Context, opt Options) error {
 	}()
 
 	logger.Info(fmt.Sprintf("listening on: '%s'...", address))
-	err = server.ListenAndServe()
+	err = mtls.ListenAndServe(ctx, server, s.Options.Config.Authorization, mtls.Receiver{Name: opt.ReceiverName, AllowedCallers: opt.AllowedCallers})
 	if err == http.ErrServerClosed {
 		// We expect this, safe to ignore.
 		logger.Info("Server stopped...")

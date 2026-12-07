@@ -27,6 +27,8 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/defaultoperation"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
@@ -35,7 +37,6 @@ import (
 	resourcegroups_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/resourcegroups"
 	resourceproviders_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/resourceproviders"
 	"github.com/radius-project/radius/pkg/validator"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const (
@@ -52,10 +53,12 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		ResourceTypeGetter: validator.UCPResourceTypeGetter,
 	})
 
-	transport := otelhttp.NewTransport(http.DefaultTransport)
+	transport, err := ucp.NewDownstreamTransport(m.options.Config)
+	if err != nil {
+		return nil, err
+	}
 
 	// More convienent way to capture errors
-	var err error
 	capture := func(handler http.HandlerFunc, e error) http.HandlerFunc {
 		if e != nil {
 			err = errors.Join(err, e)
@@ -63,6 +66,8 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 
 		return handler
 	}
+
+	proxyOptions := executionProxyOptions(m.options)
 
 	databaseClient, err := m.options.DatabaseProvider.GetClient(ctx)
 	if err != nil {
@@ -143,7 +148,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 				// Proxy to plane-scoped ResourceProvider APIs
 				//
 				// NOTE: DO NOT validate schema for proxy routes.
-				r.Handle("/*", capture(planeScopedProxyHandler(ctx, ctrlOptions, transport, m.defaultDownstream)))
+				r.Handle("/*", capture(planeScopedProxyHandler(ctx, ctrlOptions, transport, m.defaultDownstream, proxyOptions...)))
 			})
 
 			r.Route("/resourcegroups", func(r chi.Router) {
@@ -160,7 +165,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 						// Proxy to resource-group-scoped ResourceProvider APIs
 						//
 						// NOTE: DO NOT validate schema for proxy routes.
-						r.Handle("/*", capture(resourceGroupScopedProxyHandler(ctx, ctrlOptions, transport, m.defaultDownstream)))
+						r.Handle("/*", capture(resourceGroupScopedProxyHandler(ctx, ctrlOptions, transport, m.defaultDownstream, proxyOptions...)))
 					})
 				})
 
@@ -376,15 +381,15 @@ func locationDeleteHandler(ctx context.Context, ctrlOptions controller.Options) 
 	})
 }
 
-func planeScopedProxyHandler(ctx context.Context, ctrlOptions controller.Options, transport http.RoundTripper, defaultDownstream string) (http.HandlerFunc, error) {
+func planeScopedProxyHandler(ctx context.Context, ctrlOptions controller.Options, transport http.RoundTripper, defaultDownstream string, options ...radius_ctrl.ProxyOption) (http.HandlerFunc, error) {
 	return server.CreateHandler(ctx, OperationTypeUCPRadiusProxy, v1.OperationProxy, ctrlOptions, func(o controller.Options) (controller.Controller, error) {
-		return radius_ctrl.NewProxyController(o, transport, defaultDownstream)
+		return radius_ctrl.NewProxyController(o, transport, defaultDownstream, options...)
 	})
 }
 
-func resourceGroupScopedProxyHandler(ctx context.Context, ctrlOptions controller.Options, transport http.RoundTripper, defaultDownstream string) (http.HandlerFunc, error) {
+func resourceGroupScopedProxyHandler(ctx context.Context, ctrlOptions controller.Options, transport http.RoundTripper, defaultDownstream string, options ...radius_ctrl.ProxyOption) (http.HandlerFunc, error) {
 	return server.CreateHandler(ctx, OperationTypeUCPRadiusProxy, v1.OperationProxy, ctrlOptions, func(o controller.Options) (controller.Controller, error) {
-		return radius_ctrl.NewProxyController(o, transport, defaultDownstream)
+		return radius_ctrl.NewProxyController(o, transport, defaultDownstream, options...)
 	})
 }
 
@@ -395,4 +400,16 @@ func operationStatusGetHandler(ctx context.Context, ctrlOptions controller.Optio
 func operationResultGetHandler(ctx context.Context, ctrlOptions controller.Options) (http.HandlerFunc, error) {
 	// NOTE: The resource type below is CORRECT. operation status and operation result use the same resource type in the database.
 	return server.CreateHandler(ctx, "System.Resources/operationstatuses", v1.OperationGet, ctrlOptions, defaultoperation.NewGetOperationResult)
+}
+
+// executionProxyOptions binds delegated operations to proxied requests when component
+// authorization is not off. Without a configured runtime, a runtime without adapters makes
+// every request that names an execution record fail closed.
+func executionProxyOptions(options *ucp.Options) []radius_ctrl.ProxyOption {
+	mode := options.Config.Authorization.EffectiveMode()
+	if mode == authz.ModeOff {
+		return nil
+	}
+	runtime := ucp.ExecutionRuntimeOrFallback(options)
+	return []radius_ctrl.ProxyOption{radius_ctrl.WithRequestBinder(runtime)}
 }

@@ -38,6 +38,15 @@ GOTEST_OPTS="$(yq -e -r '.jobs.tests.steps[] |
     "${WORKFLOW}")"
 export GOTEST_OPTS
 
+# Releases with the shared Terraform state fixture read these; older ones ignore them.
+for variable in TEST_TERRAFORM_STATE_RESOURCE_GROUP TEST_TERRAFORM_STATE_STORAGE_ACCOUNT; do
+    binding="$(yq -e -r ".jobs.tests.steps[] |
+        select(.name == \"Run functional tests\") | .env.${variable}" "${WORKFLOW}")" ||
+        fail "Run functional tests must forward ${variable}"
+    [[ "${binding}" == "\${{ vars.${variable} }}" ]] ||
+        fail "${variable} must come from the repository variable, got ${binding}"
+done
+
 # Exercise the workflow's quoting and Make's $$ expansion with Go's real -skip.
 mkdir -p "${WORK_DIR}/fixture"
 printf 'package fixture\nimport "testing"\n' \
@@ -45,12 +54,14 @@ printf 'package fixture\nimport "testing"\n' \
 excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
+    Test_AuthzMode_LoggedByEveryComponent
+    Test_TerraformCloudBackend_S3
+    Test_TerraformCloudBackend_AzureRM
+)
+included=(
     Test_RabbitMQ
     Test_RedisCache
     Test_Container_ManagedSecretConnection
-    Test_AuthzMode_LoggedByEveryComponent
-)
-included=(
     Test_AuthzMode_LoggedByEveryComponent_AdditionalCheck
     Test_Prefix_Test_AuthzMode_LoggedByEveryComponent
     Test_Boundary_UnauthenticatedCallToApplicationsRP
@@ -58,6 +69,8 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_TerraformCloudBackend_S3_RejectsStateEndpointOverride
+    Test_TerraformCloudBackend_AzureRM_RejectsConflictingStateAuth
 )
 for name in "${excluded[@]}"; do
     printf 'func %s(t *testing.T) { t.Fatal("must be excluded in LRT") }\n' \
@@ -195,15 +208,81 @@ if grep -Fq 'make test-functional-all-noncloud' "${MOCK_CALLS}"; then
 fi
 
 fresh_options="$(yq -r '.jobs[].steps[] |
-    select(.env.AUTHZ_EXPECTED_MODE != null) | .env.AUTHZ_EXPECTED_MODE' \
+    select(.id == "functional-tests") | .env.AUTHZ_EXPECTED_MODE' \
     "${FRESH_WORKFLOW}")"
 [[ "${fresh_options}" == \
     "\${{ matrix.name == 'authz-noncloud' && 'dryRun' || '' }}" ]] \
     || fail "fresh-install CI no longer requires dryRun mode"
+enforce_options="$(yq -r '.jobs[].steps[] |
+    select(.id == "authz-enforce-tests") | .env.AUTHZ_EXPECTED_MODE' \
+    "${FRESH_WORKFLOW}")"
+[[ "${enforce_options}" == "enforce" ]] \
+    || fail "fresh-install CI no longer runs the authz boundary tests in enforce mode"
 fresh_skip_options="$(yq -r '.jobs[].steps[] | select(.env.GOTEST_OPTS != null) |
     .env.GOTEST_OPTS' "${FRESH_WORKFLOW}")"
 if [[ "${fresh_skip_options}" == *Test_AuthzMode_LoggedByEveryComponent* ]]; then
     fail "fresh-install CI excludes the startup-log smoke test"
 fi
+
+yq -e -r '.jobs[].steps[] | select(.id == "authz-enforce-tests") | .run' \
+    "${FRESH_WORKFLOW}" >"${WORK_DIR}/enforce.sh"
+export RADIUS_CHART_LOCATION="${WORK_DIR}/chart with spaces"
+cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+expected=(install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}"
+    --set global.rbac.dryRun=false --set global.rbac.enabled=true)
+[[ "$#" == "${#expected[@]}" ]]
+for arg in "${expected[@]}"; do
+    [[ "$1" == "${arg}" ]]
+    shift
+done
+echo rad-enforce >>"${MOCK_CALLS}"
+exit "${MOCK_INSTALL_EXIT:-0}"
+MOCK
+cat >"${GITHUB_WORKSPACE}/bin/helm" <<'MOCK'
+#!/bin/bash
+echo "Use rad to retain the install's field manager" >&2
+exit 45
+MOCK
+chmod +x "${GITHUB_WORKSPACE}/bin/helm"
+: >"${MOCK_CALLS}"
+bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
+    cat "${WORK_DIR}/enforce.log" >&2
+    fail "enforce mode should reinstall with rad and run boundary and Applications.Core tests"
+}
+cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
+rad-enforce
+kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
+make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_ApplicationsCoreRegression)$$'
+EXPECTED
+diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
+
+for scenario in install rollout tests; do
+    : >"${MOCK_CALLS}"
+    result=0
+    case "${scenario}" in
+        install)
+            MOCK_INSTALL_EXIT=46 bash "${WORK_DIR}/enforce.sh" \
+                >"${WORK_DIR}/enforce.log" 2>&1 || result=$?
+            [[ "${result}" == 46 ]] || fail "reinstall failure was not propagated"
+            [[ "$(cat "${MOCK_CALLS}")" == rad-enforce ]] \
+                || fail "enforce checks ran after reinstall failed"
+            ;;
+        rollout)
+            MOCK_UNREADY=applications-rp bash "${WORK_DIR}/enforce.sh" \
+                >"${WORK_DIR}/enforce.log" 2>&1 || result=$?
+            [[ "${result}" == 42 ]] || fail "enforce rollout failure was not propagated"
+            if grep -q '^make ' "${MOCK_CALLS}"; then
+                fail "enforce tests ran before rollout completed"
+            fi
+            ;;
+        tests)
+            MOCK_FAILED_TARGET=test-functional-authz-noncloud bash "${WORK_DIR}/enforce.sh" \
+                >"${WORK_DIR}/enforce.log" 2>&1 || result=$?
+            [[ "${result}" == 43 ]] || fail "enforce test failure was not propagated"
+            ;;
+    esac
+done
 
 echo "Long-running Azure workflow tests passed"

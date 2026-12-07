@@ -50,6 +50,9 @@ type Options struct {
 
 	// UcpClient is the UCP client factory.
 	UcpClient *v20231001preview.ClientFactory
+
+	// Force reports a forced delete. A processor that deletes child resources forces their deletes too.
+	Force bool
 }
 
 // ValidationError represents a user-facing validation message reported by the processor.
@@ -73,6 +76,11 @@ type ResourceClient interface {
 
 	// GetProperties returns the properties of a UCP resource, such as an AWS resource, by id.
 	GetProperties(ctx context.Context, id string) (map[string]any, error)
+
+	// GetAWSPropertiesByIdentifier reads an AWS resource from AWS by the AWS identifier at the end of id, and returns
+	// its properties. Unlike GetProperties, it works for a resource UCP has no record of, such as one a recipe
+	// references with existing.
+	GetAWSPropertiesByIdentifier(ctx context.Context, id string) (map[string]any, error)
 }
 
 // ResourceError represents an error that occurred while processing a resource.

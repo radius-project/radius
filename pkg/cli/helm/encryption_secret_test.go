@@ -70,7 +70,7 @@ func TestEncryptionSecretUpgrade(t *testing.T) {
 				configuration := &helm.Configuration{}
 				require.NoError(t, configuration.Init(flags, namespace, helmDriverSecret))
 				radiusClient := NewHelmClient()
-				_, err := radiusClient.RunHelmInstall(configuration, chart, nil, "radius", namespace, false, time.Minute)
+				_, err := radiusClient.RunHelmInstall(configuration, chart, nil, "radius", namespace, false, time.Minute, nil)
 				require.NoError(t, err)
 
 				secrets := client.CoreV1().Secrets(namespace)
@@ -290,7 +290,8 @@ func TestEncryptionSecretRollback(t *testing.T) {
 				before, err := secrets.Get(t.Context(), encryption.DefaultEncryptionKeySecretName, metav1.GetOptions{})
 				require.NoError(t, err)
 
-				require.NoError(t, radiusClient.RunHelmRollback(configuration, "radius", revisionA.Version, false))
+				_, err = radiusClient.RunHelmRollback(configuration, "radius", revisionA.Version, false)
+				require.NoError(t, err)
 
 				after, err := secrets.Get(t.Context(), before.Name, metav1.GetOptions{})
 				require.NoError(t, err)

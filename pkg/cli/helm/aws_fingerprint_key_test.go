@@ -62,7 +62,7 @@ func TestAWSFingerprintKeySecretUpgrade(t *testing.T) {
 			configuration := &helm.Configuration{}
 			require.NoError(t, configuration.Init(flags, namespace, helmDriverSecret))
 			radiusClient := NewHelmClient()
-			_, err := radiusClient.RunHelmInstall(configuration, chart, nil, "radius", namespace, false, time.Minute)
+			_, err := radiusClient.RunHelmInstall(configuration, chart, nil, "radius", namespace, false, time.Minute, nil)
 			require.NoError(t, err)
 
 			secrets := client.CoreV1().Secrets(namespace)
@@ -98,7 +98,8 @@ func TestAWSFingerprintKeySecretUpgrade(t *testing.T) {
 			_, err = radiusClient.RunHelmUpgrade(configuration, chart, nil, "radius", namespace, false, true, time.Minute)
 			require.NoError(t, err)
 			requireKeptKey("Upgrade")
-			require.NoError(t, radiusClient.RunHelmRollback(configuration, "radius", 1, false))
+			_, err = radiusClient.RunHelmRollback(configuration, "radius", 1, false)
+			require.NoError(t, err)
 			requireKeptKey("Rollback")
 		})
 	}
@@ -159,7 +160,8 @@ func TestAWSFingerprintKeySecretRollbackAfterReplace(t *testing.T) {
 					output, err := command.CombinedOutput()
 					require.Error(t, err, "A standalone rollback to a revision with an earlier key must fail: %s", output)
 				} else {
-					require.NoError(t, radiusClient.RunHelmRollback(configuration, "radius", 1, false))
+					_, err = radiusClient.RunHelmRollback(configuration, "radius", 1, false)
+					require.NoError(t, err)
 				}
 
 				requireFingerprintKey(t, secrets, replaced.Data["key"], "Rollback must keep the replaced key.")

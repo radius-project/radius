@@ -22,7 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"uuid"
 
@@ -34,10 +37,13 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/aws/extraproperties"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
+	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/components/database"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/aws/servicecontext"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -67,6 +73,126 @@ type request struct {
 	id       resources.ID
 	typeName string
 	region   string
+
+	// route is the handler that serves the request. put, get, and delete set it.
+	route
+
+	// managed are the property sets the alias may have applied, which a native handler that reads only the members it
+	// manages gets (native.ScopedReader). put, get, and startDelete set them from the record. They are nil when UCP
+	// has no record.
+	managed []map[string]any
+
+	// recorded are the properties the record shows the resource has, which a native handler that can't read some
+	// properties in some states gets (native.RecordReader). put, get, and startDelete set them (see recordedValues).
+	recorded map[string]any
+
+	// unknown are the top-level properties the last read couldn't return (native.RecordReader), which are unknown
+	// rather than absent.
+	unknown []string
+}
+
+// recordedValues returns the record's last-applied properties when no operation left values unconfirmed, and nil
+// otherwise, or when UCP has no record of the last deploy.
+func recordedValues(rec *datamodel.AWSResource) map[string]any {
+	if rec.Properties.PendingLastApplied != nil || records.HasUnresolved(rec) {
+		return nil
+	}
+	return rec.Properties.LastApplied
+}
+
+// managedValues returns the property sets the alias may have applied: the record's last-applied and possibly applied
+// properties, and desired when it isn't nil.
+func managedValues(rec *datamodel.AWSResource, desired map[string]any) []map[string]any {
+	out := []map[string]any{}
+	for _, properties := range []map[string]any{rec.Properties.LastApplied, rec.Properties.PendingLastApplied, desired} {
+		if properties != nil {
+			out = append(out, properties)
+		}
+	}
+	return out
+}
+
+// ownManaged returns managedValues(rec, desired) without the members another alias's record may hold, for a native
+// handler that names its members (native.Members), so a read, an update, and a delete never treat them as this
+// alias's. A desired that lists such a member gets 409 naming that alias, before anything is reserved or sent to AWS.
+// identifier is the AWS identifier the request acts on, the record's or a take-over's name, which names the parent the
+// handler acts on. An alias's record holds the members of its last-applied and possibly applied properties, so a
+// member stays held until the deploy that removes it, or the delete, finishes. A record being deleted still holds its
+// members against a deploy, but not against another delete, so of two aliases that list a member, the one deleted
+// last removes it.
+//
+// The read and the reservation that follows are separate steps, so two aliases that add the same member at the same
+// moment can both hold it. Each then leaves it out of its delete while the other isn't being deleted, and a redeploy
+// of either that lists it gets 409 until the other removes it.
+func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any) ([]map[string]any, armrpc_rest.Response, error) {
+	managed := managedValues(rec, desired)
+	if r.handler == nil || r.native == nil || r.handler.Options().Members == nil {
+		return managed, nil, nil
+	}
+	m := r.handler.Options().Members
+	others, err := e.store.Others(ctx, r.id, r.native.Metadata.IdentityScope)
+	if err != nil {
+		return nil, nil, err
+	}
+	// held maps a parent to its members and the alias that holds each, and kept to those a delete must leave.
+	held := map[string]map[string]string{}
+	kept := map[string]map[string]bool{}
+	for _, other := range others {
+		deleting := records.IsRunning(other) && records.PendingOperation(other) == records.OperationDelete
+		for _, properties := range managedValues(other, nil) {
+			parent, members := m.Of(other.Properties.AWSIdentifier, properties)
+			if held[parent] == nil {
+				held[parent], kept[parent] = map[string]string{}, map[string]bool{}
+			}
+			for _, member := range members {
+				held[parent][member] = other.ID
+				kept[parent][member] = kept[parent][member] || !deleting
+			}
+		}
+	}
+	if desired != nil {
+		parent, members := m.Of(identifier, desired)
+		for _, member := range members {
+			if holder, ok := held[parent][member]; ok {
+				return nil, conflict("%q in %s of %q is already managed under the alias %q. Remove it from this template, or from the other alias first.", member, m.List, parent, records.AliasOf(holder)), nil
+			}
+		}
+	}
+	out := []map[string]any{}
+	for _, properties := range managed {
+		parent, _ := m.Of(identifier, properties)
+		out = append(out, m.Without(properties, kept[parent]))
+	}
+	return out, nil, nil
+}
+
+// keepPending treats the values of an interrupted operation as applied, as records.KeepPending does. For a native
+// handler whose resource is some members of a parent (native.ScopedReader), a member list keeps the members of both
+// the last deploy and the interrupted one: the operation may have stopped before it removed the old members, so Radius
+// still owns them until a later deploy removes them.
+func keepPending(r *request, rec *datamodel.AWSResource) {
+	if _, scoped := r.handler.(native.ScopedReader); scoped {
+		addMembers(rec.Properties.PendingLastApplied, rec.Properties.LastApplied)
+	}
+	records.KeepPending(rec)
+}
+
+// addMembers adds to each list in properties the members of the same list in previous that it doesn't have.
+func addMembers(properties map[string]any, previous map[string]any) {
+	for name, value := range properties {
+		list, ok := value.([]any)
+		earlier, wasList := previous[name].([]any)
+		if !ok || !wasList {
+			continue
+		}
+		list = slices.Clone(list)
+		for _, member := range earlier {
+			if !slices.ContainsFunc(list, func(v any) bool { return reflect.DeepEqual(v, member) }) {
+				list = append(list, member)
+			}
+		}
+		properties[name] = list
+	}
 }
 
 // begin reads the region and rejects legacy and deprecated types. A non-nil response ends the request.
@@ -125,12 +251,16 @@ func mustResume(rec *datamodel.AWSResource) bool {
 	return rec.Properties.RequestToken != ""
 }
 
-// checkRecord runs the checks every PUT and DELETE makes on an existing record: the owner, an operation in progress,
-// and an interrupted operation, which it resumes. It returns the record to continue with, or a response that ends
-// the request.
+// checkRecord runs the checks every PUT and DELETE makes on an existing record: the owner, an operation that waits to
+// send its first call, which it replaces, an operation in progress, and an interrupted operation, which it resumes. It
+// returns the record to continue with, which is nil when replacing a waiting first create removed it, or a response
+// that ends the request.
 func (e *engine) checkRecord(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, owner string, method v1.OperationMethod) (*datamodel.AWSResource, string, armrpc_rest.Response, error) {
 	if resp := checkOwner(rec, owner); resp != nil {
 		return nil, "", resp, nil
+	}
+	if records.IsWaiting(rec) {
+		return e.replaceWaiting(ctx, r, rec, etag, method)
 	}
 	if records.IsRunning(rec) && !records.IsStale(rec) {
 		return nil, "", conflict("Another operation on the AWS resource %q is still running. Retry when it finishes.", r.id.Name()), nil
@@ -166,7 +296,7 @@ func (e *engine) resume(ctx context.Context, r *request, rec *datamodel.AWSResou
 		case records.OperationCreate:
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
 		default:
-			records.KeepPending(rec)
+			keepPending(r, rec)
 			rec.SetProvisioningState(v1.ProvisioningStateFailed)
 		}
 		etag, err := e.store.Save(ctx, rec, etag)
@@ -214,6 +344,13 @@ func deleteStarted(resp armrpc_rest.Response) bool {
 func (e *engine) reserve(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, op string) (string, armrpc_rest.Response, error) {
 	rec.Properties.PendingOperation = op
 	rec.Properties.RequestToken = ""
+	rec.Properties.Handler = handlerName(r)
+	if op != records.OperationDelete {
+		rec.Properties.DeleteToken = ""
+	}
+	if op != records.OperationUpdate {
+		records.ClearUpdateToken(rec)
+	}
 	rec.SetProvisioningState(records.StateOf(op))
 	etag, err := e.store.Save(ctx, rec, etag)
 	if err != nil {
@@ -241,10 +378,11 @@ func saveError(id resources.ID, err error) (armrpc_rest.Response, error) {
 	return nil, fmt.Errorf("failed to save the record of %s: %w", id.String(), err)
 }
 
-// checkIdentifier returns a 409 when another alias's record has the AWS identifier, so two aliases never manage the
-// same AWS resource.
-func (e *engine) checkIdentifier(ctx context.Context, id resources.ID, identifier string) (armrpc_rest.Response, error) {
-	holder, err := e.store.FindByIdentifier(ctx, id, identifier)
+// checkIdentifier returns a 409 when another alias's record has the AWS identifier, in the type's identity scope, so
+// two aliases never manage the same AWS resource. For a type whose metadata sets identityScope to account, that
+// includes an alias in another region.
+func (e *engine) checkIdentifier(ctx context.Context, r *request, identifier string) (armrpc_rest.Response, error) {
+	holder, err := e.holderOf(ctx, r, identifier)
 	if err != nil {
 		return nil, err
 	}
@@ -254,40 +392,42 @@ func (e *engine) checkIdentifier(ctx context.Context, id resources.ID, identifie
 	return nil, nil
 }
 
-// checkUnmanaged returns a 409 when an alias's record manages the AWS identifier. id is the request's resource ID, and
-// gives the type and scope to search.
-//
-// TRANSITIONAL: POST /:put, POST /:delete, and a DELETE that finds no record act on an AWS identifier without a record.
-// This keeps them from changing or deleting a resource a record manages, which would skip that record's owner check.
-// Resources with no record behave as before records. Remove this with those paths.
-func checkUnmanaged(ctx context.Context, opts armrpc_controller.Options, id resources.ID, identifier string) (armrpc_rest.Response, error) {
-	return newEngine(opts, ucp_aws.Clients{}, nil).checkIdentifier(ctx, id, identifier)
-}
-
-// readResource reads a resource from AWS by its identifier. It returns nil when AWS has no such resource.
-func (e *engine) readResource(ctx context.Context, r *request, identifier string) (*cloudcontrol.GetResourceOutput, error) {
-	out, err := e.clients.CloudControl.GetResource(ctx, &cloudcontrol.GetResourceInput{
-		TypeName:   aws.String(r.typeName),
-		Identifier: aws.String(identifier),
-	}, CloudControlRegionOption(r.region))
-	if ucp_aws.IsAWSResourceNotFoundError(err) {
-		return nil, nil
+// holderOf returns the ID of another alias that holds the identifier in the type's identity scope, or "".
+func (e *engine) holderOf(ctx context.Context, r *request, identifier string) (string, error) {
+	scope := schemas.IdentityScopeRegion
+	if r.native != nil {
+		scope = r.native.Metadata.IdentityScope
 	}
-	return out, err
+	return e.store.FindByIdentifier(ctx, r.id, identifier, scope)
 }
 
-func (e *engine) describeType(ctx context.Context, r *request) (*cloudformation.DescribeTypeOutput, error) {
-	return e.clients.CloudFormation.DescribeType(ctx, &cloudformation.DescribeTypeInput{
-		Type:     cftypes.RegistryTypeResource,
-		TypeName: aws.String(r.typeName),
-	}, CloudFormationRegionOption(r.region))
+// readResource reads a resource from AWS by its identifier, through the handler that serves r, without its write-only
+// values. It returns nil when AWS has no such resource.
+func (e *engine) readResource(ctx context.Context, r *request, identifier string) (*cloudcontrol.GetResourceOutput, error) {
+	var out *cloudcontrol.GetResourceOutput
+	var err error
+	if r.handler != nil {
+		out, r.unknown, err = readNative(ctx, r.handler, r.region, identifier, r.managed, r.recorded)
+	} else {
+		out, err = e.clients.CloudControl.GetResource(ctx, &cloudcontrol.GetResourceInput{
+			TypeName:   aws.String(r.typeName),
+			Identifier: aws.String(identifier),
+		}, CloudControlRegionOption(r.region))
+		if ucp_aws.IsAWSResourceNotFoundError(err) {
+			return nil, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, removeWriteOnly(out, r.writeOnly)
 }
 
 // put creates or updates the AWS resource under the alias in the URL.
 //
 //  1. Read the record. A running operation gets 409, unless it is stale or was never queued, and then the request
 //     resumes it. A record that still has a client token has a first create that has not finished, so the request
-//     sends the create again with that token.
+//     sends the create again with that token (see recoverReplay when the template differs from the first create).
 //  2. With no AWS resource in the record, look for one by the top-level name, then by the identifier in the
 //     properties. If AWS has it, take it over. Otherwise save the record with a client token, and with the identifier
 //     when the properties give it, and create. Before taking over or creating a resource whose identifier is known,
@@ -297,6 +437,9 @@ func (e *engine) describeType(ctx context.Context, r *request) (*cloudformation.
 //     AWS.
 //  4. Save the new last-applied properties and fingerprints as pending values before calling AWS. Then save the
 //     operation on the record, queue it, and return 201. The worker waits for AWS and updates the record.
+//
+// Each AWS call goes to the handler routeType picks: Cloud Control, or a native handler. An operation that has not
+// finished continues with the handler that started it (see continueWith).
 //
 // The fingerprints of write-only values are made before step 1, so a request that needs the fingerprint key fails
 // without it before UCP saves anything or calls Cloud Control.
@@ -322,16 +465,31 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return resp, nil
 	}
 
-	typeInfo, err := e.describeType(ctx, r)
-	if err != nil {
-		return ucp_aws.HandleAWSError(ctx, err)
+	if err := e.route(ctx, r); err != nil {
+		return handleError(ctx, r.id, err)
 	}
-	if errResponse, err := putErrorResponse(r.typeName, typeInfo); err != nil {
-		return nil, err
-	} else if errResponse != nil {
-		return errResponse, nil
+	if name, err = resolveIdentifier(ctx, r.native, r.region, name); err != nil {
+		return handleError(ctx, r.id, err)
+	}
+	typeInfo := r.typeInfo
+	if typeInfo == nil {
+		typeInfo, err = describeType(ctx, e.clients, r.typeName, r.region)
+		if err != nil {
+			return handleError(ctx, r.id, err)
+		}
+		if errResponse, err := putErrorResponse(r.typeName, typeInfo); err != nil {
+			return nil, err
+		} else if errResponse != nil {
+			return errResponse, nil
+		}
 	}
 	schema := aws.ToString(typeInfo.Schema)
+	// UCP adds extra properties only to its read responses, so they are never sent to AWS or stored.
+	extras, err := extraPropertyNames(r.typeName, schema)
+	if err != nil {
+		return nil, err
+	}
+	body.Properties = extraproperties.Without(extras, body.Properties)
 	secrets, err := secretProperties(r.typeName, schema)
 	if err != nil {
 		return nil, err
@@ -340,6 +498,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err != nil {
 		return nil, err
 	}
+	r.writeOnly = awsoperations.PropertyPaths(parsed.WriteOnlyProperties)
 	fingerprints, resp, err := e.fingerprints(r, parsed, body.Properties)
 	if resp != nil || err != nil {
 		return resp, err
@@ -349,63 +508,79 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err != nil {
 		return nil, err
 	}
-	if rec != nil && records.IsDeleted(rec) {
-		// A tombstone starts the alias over. The new record replaces it with the tombstone's ETag, so two first deploys
-		// of the alias still never both create a resource.
-		rec = records.NewRecord(r.id, owner)
-	} else if rec != nil {
+	if rec != nil {
+		if err := continueWith(r, rec); err != nil {
+			return nil, err
+		}
 		rec, etag, resp, err = e.checkRecord(ctx, r, rec, etag, owner, v1.OperationPut)
 		if resp != nil || err != nil {
 			return resp, err
 		}
-		if name != "" && rec.Properties.AWSIdentifier != "" && name != rec.Properties.AWSIdentifier {
+		if rec != nil && name != "" && rec.Properties.AWSIdentifier != "" && name != rec.Properties.AWSIdentifier {
 			return conflict("The alias %q already refers to the AWS resource %q, so it cannot take over %q.", r.id.Name(), rec.Properties.AWSIdentifier, name), nil
 		}
-	} else {
+	}
+	if rec == nil {
 		rec = records.NewRecord(r.id, owner)
 	}
 
 	properties := body.Properties
+	// A lost create is found in the parent its properties name, whatever the name (see resumeNativeCreate).
+	target := rec.Properties.AWSIdentifier
+	if target == "" && !records.IsFirstCreate(rec) {
+		target = name
+	}
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, target, properties); resp != nil || err != nil {
+		return resp, err
+	}
+	r.recorded = recordedValues(rec)
 	identifier := rec.Properties.AWSIdentifier
 	var current *cloudcontrol.GetResourceOutput
+	applied := applied{properties: withoutSecrets(properties, secrets), fingerprints: fingerprints}
 	switch {
+	case records.IsFirstCreate(rec) && r.handler != nil:
+		return e.resumeNativeCreate(ctx, r, rec, etag, properties, applied, typeInfo, parsed, secrets)
 	case records.IsFirstCreate(rec):
 		// The first create has not finished and nothing is polling it: send it again with the same client token, so
 		// Cloud Control returns the first request if it reached AWS.
 	case identifier != "":
 		current, err = e.readResource(ctx, r, identifier)
 		if err != nil {
-			return ucp_aws.HandleAWSError(ctx, err)
+			return handleError(ctx, r.id, err)
 		}
 		if current == nil {
 			// Deleted outside Radius: create it again and update the record.
 			logger.Info("The AWS resource of an alias no longer exists; creating it again", "alias", r.id.Name(), "awsIdentifier", identifier)
 			rec.Properties.AWSIdentifier = ""
+		} else {
+			cleanup(ctx, r, rec, identifier)
 		}
 	default:
 		// No AWS resource under this alias yet. Take over one that already exists: first by name, then by the
 		// identifier in the properties.
 		lookup := name
 		if lookup == "" {
-			lookup, err = identifierFromProperties(properties, schema)
+			lookup, err = identifierFor(r.native, properties, schema)
 			if err != nil {
-				return nil, err
+				return identifierError(ctx, r, err)
+			}
+			if lookup, err = resolveIdentifier(ctx, r.native, r.region, lookup); err != nil {
+				return handleError(ctx, r.id, err)
 			}
 		}
 		if lookup != "" {
 			current, err = e.readResource(ctx, r, lookup)
 			if err != nil {
-				return ucp_aws.HandleAWSError(ctx, err)
+				return handleError(ctx, r.id, err)
 			}
 			identifier = lookup
 		}
 	}
 
-	applied := applied{properties: withoutSecrets(properties, secrets), fingerprints: fingerprints}
 	if current != nil {
 		return e.update(ctx, r, rec, etag, current, identifier, properties, applied, typeInfo, parsed, secrets)
 	}
-	return e.create(ctx, r, rec, etag, name, properties, applied, schema, secrets)
+	return e.create(ctx, r, rec, etag, name, properties, applied, typeInfo, parsed, secrets)
 }
 
 // applied is what a successful deploy records: the properties without write-only and secret values, and the
@@ -423,7 +598,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		identifier = found
 	}
 	if rec.Properties.AWSIdentifier == "" {
-		if resp, err := e.checkIdentifier(ctx, r.id, identifier); resp != nil || err != nil {
+		if resp, err := e.checkIdentifier(ctx, r, identifier); resp != nil || err != nil {
 			return resp, err
 		}
 		logger.Info("Taking over an existing AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier)
@@ -434,6 +609,11 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	currentProperties := map[string]any{}
 	if err := json.Unmarshal(currentState, &currentProperties); err != nil {
 		return nil, err
+	}
+
+	if dropped := droppedUnknown(r.unknown, properties, rec.Properties.LastApplied); len(dropped) > 0 {
+		names := strings.Join(dropped, ", ")
+		return conflict("AWS can't return %s of the AWS resource %q now, such as while the resource is busy, and the template no longer sets them, so UCP can't tell what to remove. UCP changed nothing. Deploy again when the resource is available.", names, r.id.Name()), nil
 	}
 
 	schema := []byte(aws.ToString(typeInfo.Schema))
@@ -453,8 +633,19 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if err != nil {
 		return nil, err
 	}
-	patch, err := awsoperations.GeneratePatchWithOptions(currentState, desiredState, schema, awsoperations.PatchOptions{Removed: removed})
-	if err != nil {
+	patch, err := awsoperations.GeneratePatchWithOptions(currentState, desiredState, schema, awsoperations.PatchOptions{
+		Removed:          removed,
+		Equivalent:       equivalentFor(r, rec.Properties.LastApplied != nil, properties),
+		LastApplied:      rec.Properties.LastApplied,
+		Unresolved:       rec.Properties.UnresolvedPaths,
+		LegacyUnresolved: rec.Properties.LegacyUnresolvedPaths,
+		FailUncertain:    r.native != nil && r.native.Handler.Options().DisruptiveUpdate,
+	})
+	var uncertain *awsoperations.UncertainError
+	if errors.As(err, &uncertain) {
+		paths := strings.Join(uncertain.Paths, ", ")
+		return conflict("UCP can't tell whether AWS added the values at %s of the AWS resource %q beyond the template's, or an earlier deploy set them, and an update can restart or interrupt a resource of type %s. UCP changed nothing. To keep AWS's values, set %s to the value AWS reports. After that deploy, UCP can tell what a later template removes.", paths, r.id.Name(), r.typeName, paths), nil
+	} else if err != nil {
 		return nil, err
 	}
 	// AWS never returns write-only values, so the patch sets every one the template sets. Leave out the ones the
@@ -470,17 +661,29 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		if errResponse := checkRecordPatch(r.typeName, typeInfo, patch); errResponse != nil {
 			return errResponse, nil
 		}
+		if errResponse := createOnlyChanged(r, parsed, patch); errResponse != nil {
+			return errResponse, nil
+		}
 	}
 
 	responseProperties := buildResponseProperties(currentProperties, properties, secrets)
 	responseBody := map[string]any{"id": r.id.String(), "name": r.id.Name(), "type": r.id.Type(), "properties": responseProperties}
 
 	if len(patch) == 0 {
+		// This response is the resource as AWS has it, so it carries the extra properties a GET returns. A failed read
+		// fails the PUT before it saves this deploy's properties. It doesn't undo a recovery checkRecord already saved.
+		if resp, err := e.addExtraProperties(ctx, r, typeInfo, responseProperties); resp != nil || err != nil {
+			return resp, err
+		}
+
 		// Nothing to change in AWS, but the record takes this deploy's properties: a property the template now sets
-		// and later removes is then cleared.
+		// and later removes is then cleared. Equivalent wasn't used at unresolved paths, so AWS has the template's
+		// values there, and they are resolved.
 		rec.Properties.LastApplied = applied.properties
+		records.ClearUnresolved(rec)
 		rec.Properties.Fingerprints = applied.fingerprints
 		records.ClearPending(rec)
+		records.ClearUpdateToken(rec)
 		rec.Properties.RequestToken = ""
 		rec.SetProvisioningState(v1.ProvisioningStateSucceeded)
 		if _, err := e.store.Save(ctx, rec, etag); err != nil {
@@ -493,6 +696,10 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	// Reserve the record with the values this deploy applies before calling AWS. The worker makes them last-applied
 	// when AWS succeeds.
 	prior := rec.ProvisioningState()
+	previousToken := rec.Properties.UpdateToken
+	if err := prepareUpdate(ctx, r, rec, identifier, updateIntent(applied)); err != nil {
+		return handleError(ctx, r.id, err)
+	}
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
@@ -500,34 +707,29 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		return resp, err
 	}
 
-	marshaled, err := json.Marshal(&patch)
-	if err != nil {
-		return nil, err
+	logger.Info("Updating AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
+	requestToken, err := e.startUpdate(ctx, r, rec, identifier, currentProperties, properties, patch)
+	resend := previousToken != "" && previousToken == rec.Properties.UpdateToken
+	if canWait(r, err, !resend && !patchTouchesSecret(patch, secrets)) {
+		rec.Properties.StartPatch = patchMaps(patch)
+		rec.Properties.StartCurrent = withoutSecrets(currentProperties, secrets)
+		requestToken, err = waitToStart(ctx, r, rec, err), nil
 	}
-	logger.Info("Updating AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier)
-	response, err := e.clients.CloudControl.UpdateResource(ctx, &cloudcontrol.UpdateResourceInput{
-		TypeName:      aws.String(r.typeName),
-		Identifier:    aws.String(identifier),
-		PatchDocument: aws.String(string(marshaled)),
-	}, CloudControlRegionOption(r.region))
 	if err != nil {
-		rejected := ucp_aws.IsClientFault(err)
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
-			if rejected {
-				// AWS rejected the update, so it changed nothing, and the previous last-applied properties stay.
-				records.ClearPending(rec)
-			} else {
-				// A transport or server error does not show that AWS changed nothing: AWS may have applied the update
-				// before the response was lost. Radius owns the pending properties, as when an interrupted update is
-				// recovered, so a later deploy that omits one clears it.
-				records.KeepPending(rec)
-			}
+			// When AWS rejected the update, it changed nothing, and the previous last-applied properties stay. A
+			// transport or server error, or a native update that failed partway, does not show that AWS changed
+			// nothing, so Radius owns the pending properties, as when an interrupted update is recovered, and a later
+			// deploy that omits one clears it. That deploy sends the update token again, in case AWS has this update.
+			// A rejected resend keeps the token too: AWS rejected only this attempt, such as by throttling, and may
+			// have accepted an earlier one.
+			records.StartFailed(rec, records.OperationUpdate, records.OutcomeOf(err), "", resend)
 			rec.SetProvisioningState(prior)
 		})
-		return ucp_aws.HandleAWSError(ctx, err)
+		return handleError(ctx, r.id, err)
 	}
 
-	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationUpdate, aws.ToString(response.ProgressEvent.RequestToken))
+	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationUpdate, requestToken)
 	if err != nil {
 		return nil, err
 	}
@@ -537,70 +739,108 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 
 // create creates the AWS resource. The record is saved with a client token before AWS is called, so a retry sends
 // the same token and Cloud Control does not create a second resource.
-func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, name string, properties map[string]any, applied applied, schema string, secrets []string) (armrpc_rest.Response, error) {
+func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, name string, properties map[string]any, applied applied, typeInfo *cloudformation.DescribeTypeOutput, parsed *typeSchema, secrets []string) (armrpc_rest.Response, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
-
-	// name takes over a resource that already exists. When AWS has none, create one only if the identifier properties
-	// give that same name; otherwise the template asked for a resource that is not there.
-	known, err := identifierFromProperties(properties, schema)
-	if err != nil {
-		return nil, err
-	}
-	if name != "" && known != name {
-		return badRequest(fmt.Sprintf("name %q does not match an AWS resource of type %s. Set name only to take over an existing resource, or remove it and set the identifier properties to create one.", name, r.typeName)), nil
-	}
-	if resp, err := e.checkIdentifier(ctx, r.id, known); resp != nil || err != nil {
-		return resp, err
-	}
+	schema := aws.ToString(typeInfo.Schema)
 
 	// A record that already has a client token resumes a create that AWS may have accepted, so this request is a replay.
+	// Otherwise this is a new create, with a new client token, which also seeds a generated name.
 	replay := records.IsFirstCreate(rec)
 	if !replay {
 		rec.Properties.ClientToken = uuid.New().String()
 	}
+	properties, err := withGeneratedName(r, rec, properties)
+	if err != nil {
+		return identifierError(ctx, r, err)
+	}
+
+	// name takes over a resource that already exists. When AWS has none, create one only if the identifier properties
+	// give that same name; otherwise the template asked for a resource that is not there.
+	known, err := identifierFor(r.native, properties, schema)
+	if err != nil {
+		return identifierError(ctx, r, err)
+	}
+	if known, err = resolveIdentifier(ctx, r.native, r.region, known); err != nil {
+		return handleError(ctx, r.id, err)
+	}
+	if name != "" && known != name {
+		return badRequest(fmt.Sprintf("name %q does not match an AWS resource of type %s. Set name only to take over an existing resource, or remove it and set the identifier properties to create one.", name, r.typeName)), nil
+	}
+	if known == "" && r.handler != nil && r.handler.Options().Recovery == native.RecoverByIdentifier {
+		return identifierRequired(r, schema)
+	}
+	if resp, err := e.checkIdentifier(ctx, r, known); resp != nil || err != nil {
+		return resp, err
+	}
+
 	// Save the identifier the properties give before the create, so the identifier check also finds a create that is
 	// still running. AWS assigns the others, and the worker saves them when the create finishes.
 	rec.Properties.AWSIdentifier = known
+	previous := pendingOf(rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
+	if replay {
+		// Until AWS answers, UCP cannot tell which attempt's write-only values AWS has, so the reservation saves no
+		// fingerprints. A request that finds the reservation stale, or after a failed save, then sends every value that
+		// can change. The fingerprints are set again once AWS shows which create it has.
+		rec.Properties.PendingFingerprints = nil
+	}
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
 	}
 
-	desiredState, err := json.Marshal(properties)
-	if err != nil {
-		return nil, err
+	logger.Info("Creating AWS resource", "alias", r.id.Name(), "handler", handlerName(r))
+	created, requestToken, err := e.startCreate(ctx, r, rec, properties)
+	if canWait(r, err, !replay && !setsSecret(properties, secrets)) {
+		requestToken, err = waitToStart(ctx, r, rec, err), nil
 	}
-	logger.Info("Creating AWS resource", "alias", r.id.Name())
-	response, err := e.clients.CloudControl.CreateResource(ctx, &cloudcontrol.CreateResourceInput{
-		TypeName:     aws.String(r.typeName),
-		DesiredState: aws.String(string(desiredState)),
-		ClientToken:  aws.String(rec.Properties.ClientToken),
-	}, CloudControlRegionOption(r.region))
 	if err != nil {
-		if !replay && ucp_aws.IsClientFault(err) {
-			// AWS rejected the first attempt, so nothing exists: leave a tombstone, so the next deploy starts over.
-			_, delErr := e.saveTombstone(ctx, rec, etag)
-			if delErr == nil {
-				return ucp_aws.HandleAWSError(ctx, err)
+		outcome := records.OutcomeOf(err)
+		if replay {
+			if token, ok := ucp_aws.ConflictingRequestToken(err, rec.Properties.ClientToken); ok {
+				return e.recoverReplay(ctx, r, rec, etag, token, previous, properties, applied, typeInfo, parsed, secrets)
 			}
-			logger.Error(delErr, "Failed to leave a tombstone after AWS rejected a create", "alias", r.id.Name())
+		}
+		if records.StartFailed(rec, records.OperationCreate, outcome, created, replay) {
+			// AWS rejected the first attempt, so nothing exists: remove the record, so the next deploy starts over.
+			delErr := e.store.DeleteIfUnchanged(ctx, r.id, etag)
+			if delErr == nil {
+				return handleError(ctx, r.id, err)
+			}
+			logger.Error(delErr, "Failed to remove the record after AWS rejected a create", "alias", r.id.Name())
 		}
 		// Otherwise AWS may have accepted the create. A client fault on a replay, such as throttling or a client token
-		// conflict, does not show that the original create failed. The record keeps its client token, so the next
-		// deploy sends the create again with it and Cloud Control returns the first request instead of creating a
-		// second resource.
+		// conflict UCP cannot read, does not show that the original create failed. A native create that failed partway,
+		// or after its last change, left a resource. The record keeps its client token, so the next deploy finds the
+		// resource (see resumeNativeCreate), or sends the create again with it and Cloud Control returns the first
+		// request instead of creating a second resource.
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			switch {
+			case outcome == native.OutcomeApplied && rec.Properties.AWSIdentifier != "":
+				// The native handler made every change, and UCP has the identifier, so StartFailed finished the
+				// create: its values and fingerprints are last-applied, and the next deploy updates the resource as
+				// usual.
+				rec.SetProvisioningState(v1.ProvisioningStateFailed)
+				return
+			case replay && outcome == native.OutcomeRejected:
+				// AWS did nothing with a replay it rejected, so the pending values still describe the create it may
+				// have.
+				restorePending(rec, previous)
+			}
+			// After any other error, AWS may have the create from this attempt or an earlier one, and the pending
+			// fingerprints stay unknown.
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
 		})
-		return ucp_aws.HandleAWSError(ctx, err)
+		return handleError(ctx, r.id, err)
 	}
-	if id := aws.ToString(response.ProgressEvent.Identifier); id != "" {
-		rec.Properties.AWSIdentifier = id
+	// AWS returned the request for this body, so its fingerprints describe the create AWS has.
+	rec.Properties.PendingFingerprints = applied.fingerprints
+	if created != "" {
+		rec.Properties.AWSIdentifier = created
 	}
 
-	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, aws.ToString(response.ProgressEvent.RequestToken))
+	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, requestToken)
 	if err != nil {
 		return nil, err
 	}
@@ -609,6 +849,69 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	responseProperties["provisioningState"] = v1.ProvisioningStateProvisioning
 	responseBody := map[string]any{"id": r.id.String(), "name": r.id.Name(), "type": r.id.Type(), "properties": responseProperties}
 	return e.asyncResponse(r.id, responseBody, 201, operationID), nil
+}
+
+// pendingOf returns the pending values of the record's operation in progress.
+func pendingOf(rec *datamodel.AWSResource) applied {
+	return applied{properties: rec.Properties.PendingLastApplied, fingerprints: rec.Properties.PendingFingerprints}
+}
+
+// restorePending sets the record's pending values back to p, the result of pendingOf.
+func restorePending(rec *datamodel.AWSResource, p applied) {
+	rec.Properties.PendingLastApplied = p.properties
+	rec.Properties.PendingFingerprints = p.fingerprints
+}
+
+// recoverReplay finishes a resumed first create that AWS answered with ClientTokenConflictException naming the request
+// token of the original create. The template differs from the original create's body, for example in write-only
+// values, so AWS did not return the original request. The record gets back previous, the pending values it had before
+// this request, which describe a create that may have reached AWS, and UCP reads the original request's status:
+//
+//   - succeeded: the pending values and fingerprints become last-applied, as when the worker finishes a create, the
+//     record gets the identifier, and the request continues as an update with the template. The update compares the
+//     template's write-only values with those fingerprints, as for any other update.
+//   - failed: nothing exists, so the record is removed, as when the worker finds a create failed, and the request
+//     returns the failure. The next deploy starts over.
+//   - still running: UCP tracks the create and returns 409, and the caller deploys again when it finishes.
+//   - reading the status fails: the record is kept, and the request returns the error.
+func (e *engine) recoverReplay(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, requestToken string, previous applied, properties map[string]any, deploy applied, typeInfo *cloudformation.DescribeTypeOutput, parsed *typeSchema, secrets []string) (armrpc_rest.Response, error) {
+	restorePending(rec, previous)
+	status, err := ucp_aws.GetRequestStatus(ctx, e.clients.CloudControl, r.region, requestToken)
+	if err != nil {
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+		})
+		return handleError(ctx, r.id, err)
+	}
+	switch {
+	case !status.Done:
+		if _, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, requestToken); err != nil {
+			return nil, err
+		}
+		return conflict("A create of the AWS resource %q is still running in AWS. Deploy again when it finishes.", r.id.Name()), nil
+	case !status.Succeeded:
+		if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+			return saveError(r.id, err)
+		}
+		return failureResponse(r.id, status), nil
+	}
+
+	rec.Properties.AWSIdentifier = status.Identifier
+	records.ApplyPending(rec)
+	etag, err = e.store.Save(ctx, rec, etag)
+	if err != nil {
+		return saveError(r.id, err)
+	}
+	current, err := e.readResource(ctx, r, status.Identifier)
+	if err != nil {
+		return handleError(ctx, r.id, err)
+	}
+	if current == nil {
+		// Deleted outside Radius since the create: create it again.
+		rec.Properties.AWSIdentifier = ""
+		return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
+	}
+	return e.update(ctx, r, rec, etag, current, status.Identifier, properties, deploy, typeInfo, parsed, secrets)
 }
 
 // track saves the operation AWS accepted on the record, still in progress, and queues it. The request token is saved
@@ -627,7 +930,7 @@ func (e *engine) track(ctx context.Context, r *request, rec *datamodel.AWSResour
 		return uuid.UUID{}, fmt.Errorf("AWS accepted the request for the alias %q, but UCP failed to save it. Deploy again to continue it: %w", r.id.Name(), err)
 	}
 
-	if err := e.queue(ctx, r.id, method, operationID); err != nil {
+	if err := e.queue(ctx, r, method, operationID, operationTimeout(r, rec, op)); err != nil {
 		// Nothing polls the operation, so it is not in progress: the next request polls the request token right away.
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
@@ -637,8 +940,9 @@ func (e *engine) track(ctx context.Context, r *request, rec *datamodel.AWSResour
 	return operationID, nil
 }
 
-// queue queues the operation on UCP's async backend. The Cloud Control request token is the operation ID.
-func (e *engine) queue(ctx context.Context, id resources.ID, method v1.OperationMethod, operationID uuid.UUID) error {
+// queue queues the operation on UCP's async backend, which runs it for at most timeout. The Cloud Control request
+// token, or the ID UCP made for a native operation, is the operation ID.
+func (e *engine) queue(ctx context.Context, r *request, method v1.OperationMethod, operationID uuid.UUID, timeout time.Duration) error {
 	if e.sm == nil {
 		return errors.New("async operations are not available: the status manager is not configured")
 	}
@@ -648,12 +952,12 @@ func (e *engine) queue(ctx context.Context, id resources.ID, method v1.Operation
 		copied := *armCtx
 		sCtx = &copied
 	}
-	sCtx.ResourceID = id
+	sCtx.ResourceID = r.id
 	sCtx.OperationID = operationID
-	sCtx.OperationType = v1.OperationType{Type: records.OperationType, Method: method}
+	sCtx.OperationType = v1.OperationType{Type: operationType(r), Method: method}
 
 	return e.sm.QueueAsyncOperation(ctx, sCtx, statusmanager.QueueOperationOptions{
-		OperationTimeout: ucp_aws.OperationTimeout,
+		OperationTimeout: timeout,
 		RetryAfter:       v1.DefaultRetryAfterDuration,
 	})
 }
@@ -663,10 +967,14 @@ func (e *engine) asyncResponse(id resources.ID, body any, code int, operationID 
 }
 
 // delete deletes the AWS resource under the alias in the URL. It checks the owner and deletes the resource in AWS by
-// the record's identifier (see startDelete). A URL with no record is deleted in AWS by its last segment (see
-// deleteWithoutRecord).
+// the record's identifier (see startDelete). An alias with no record returns 204 without calling AWS, so a retried
+// DELETE never deletes a different resource that happens to have the alias as its identifier.
 func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest.Response, error) {
 	r, resp := e.begin(ctx, httpReq)
+	if resp != nil {
+		return resp, nil
+	}
+	owner, resp := ownerFromRequest(httpReq)
 	if resp != nil {
 		return resp, nil
 	}
@@ -676,16 +984,13 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 		return nil, err
 	}
 	if rec == nil {
-		return e.deleteWithoutRecord(ctx, httpReq, r)
-	}
-	if records.IsDeleted(rec) {
-		// The alias's resource is already deleted. This never falls back to deleting by the URL, which could delete an
-		// unrelated resource whose AWS identifier matches the alias.
 		return armrpc_rest.NewNoContentResponse(), nil
 	}
-	owner, resp := ownerFromRequest(httpReq)
-	if resp != nil {
-		return resp, nil
+	if err := e.route(ctx, r); err != nil {
+		return handleError(ctx, r.id, err)
+	}
+	if err := continueWith(r, rec); err != nil {
+		return nil, err
 	}
 	rec, etag, resp, err = e.checkRecord(ctx, r, rec, etag, owner, v1.OperationDelete)
 	if resp != nil || err != nil {
@@ -694,54 +999,59 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 	return e.startDelete(ctx, r, rec, etag)
 }
 
-// deleteWithoutRecord deletes a URL that has no record in AWS, using the URL's last segment as the AWS identifier, as
-// UCP did before records. It returns 204 when AWS does not have the resource, and 409 when another alias's record
-// manages it. The owner header is optional, but a header that is sent must not be blank.
+// startDelete reserves the record and deletes its AWS resource, and the worker removes the record when AWS finishes.
+// A record with no identifier and no client token has nothing in AWS, so only the record is removed. One with a client
+// token has a create that may have reached AWS, which recoverCreate, or recoverNativeCreate for a native handler, finds
+// first. When AWS has no resource, or the identifier now names a resource of another product, only the record is
+// removed (see isGoneForDelete).
 //
-// TRANSITIONAL: Deployment Engine releases before azure-octo/deployment-engine#705 deploy AWS resources with
-// POST /:put, which saves no record, so the IDs of those resources end in the AWS identifier. Recipe deletes send
-// those IDs with the owner header, so the header cannot tell old IDs from aliases. Remove this once the Deployment
-// Engine deploys AWS resources by alias; a URL with no record then returns 204 without calling AWS, so a retried
-// DELETE never deletes a different resource whose AWS identifier matches the alias.
-func (e *engine) deleteWithoutRecord(ctx context.Context, httpReq *http.Request, r *request) (armrpc_rest.Response, error) {
-	if len(httpReq.Header.Values(sdkclients.AWSResourceOwnerHeader)) > 0 {
-		if _, resp := ownerFromRequest(httpReq); resp != nil {
-			return resp, nil
-		}
-	}
-
-	identifier := r.id.Name()
-	if resp, err := e.checkIdentifier(ctx, r.id, identifier); resp != nil || err != nil {
-		return resp, err
-	}
-	ucplog.FromContextOrDiscard(ctx).Info("Deleting AWS resource with no record", "awsIdentifier", identifier)
-	response, err := e.clients.CloudControl.DeleteResource(ctx, &cloudcontrol.DeleteResourceInput{
-		TypeName:   aws.String(r.typeName),
-		Identifier: aws.String(identifier),
-	}, CloudControlRegionOption(r.region))
-	if ucp_aws.IsAWSResourceNotFoundError(err) {
-		return armrpc_rest.NewNoContentResponse(), nil
-	} else if err != nil {
-		return ucp_aws.HandleAWSError(ctx, err)
-	}
-
-	// UCP saves no operation, so the operation routes read the status from Cloud Control by the request token.
-	operationID, err := uuid.Parse(aws.ToString(response.ProgressEvent.RequestToken))
-	if err != nil {
-		return nil, err
-	}
-	return e.asyncResponse(r.id, map[string]any{}, 202, operationID), nil
-}
-
-// startDelete reserves the record and deletes its AWS resource, and the worker leaves a tombstone when AWS finishes.
-// A record with no identifier and no client token has nothing in AWS, so it becomes a tombstone at once. One with a client
-// token has a create that may have reached AWS, which recoverCreate finds first.
+// The type's onDelete metadata can change that, for a record that holds a resource: nothing removes only the record,
+// leave keeps the record and returns 204, and reset has the native handler reset the resource instead of deleting it (see startDeleteCall). Neither
+// nothing nor leave calls AWS. reject returns 400 and changes nothing when AWS has the resource, and removes the record
+// when it doesn't: a record whose create may have reached AWS finds the resource first, as for any delete, except that
+// it never sends the create again, so a create only a resend could find removes only the record.
 func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (armrpc_rest.Response, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
+	if refused != nil || err != nil {
+		return refused, err
+	}
+	r.managed = managed
+	r.recorded = recordedValues(rec)
 	if rec.Properties.AWSIdentifier == "" && !records.IsFirstCreate(rec) {
-		return e.removeRecord(ctx, r, rec, etag)
+		// The record holds no resource, such as after a first create AWS never had, so there is nothing to leave.
+		return e.removeRecord(ctx, r, etag)
+	}
+	switch onDelete(r) {
+	case schemas.OnDeleteNothing:
+		logger.Info("Removing the record of an AWS resource without changing it in AWS", "alias", r.id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier)
+		return e.removeRecord(ctx, r, etag)
+	case schemas.OnDeleteLeave:
+		logger.Info("Leaving an AWS resource and its record as they are", "alias", r.id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier)
+		return armrpc_rest.NewNoContentResponse(), nil
+	}
+	// A native first create is found below, with the steps a PUT takes. Any other record with an identifier is read by it,
+	// including a Cloud Control first create, whose identifier the template gave.
+	if onDelete(r) == schemas.OnDeleteReject && rec.Properties.AWSIdentifier != "" && (r.handler == nil || !records.IsFirstCreate(rec)) {
+		current, err := e.readResource(ctx, r, rec.Properties.AWSIdentifier)
+		switch {
+		case isGoneForDelete(err), err == nil && current == nil:
+			return e.removeRecord(ctx, r, etag)
+		case err != nil:
+			return handleError(ctx, r.id, err)
+		}
+		return rejected(r), nil
+	}
+	if onDelete(r) == schemas.OnDeleteReject && rec.Properties.AWSIdentifier == "" && records.IsFirstCreate(rec) && findsCreateByResend(r) {
+		// The only way to find this create is to send it again, which creates the resource when AWS never had it, and a
+		// DELETE never creates one. Nothing Radius can show it made exists, so only the record is removed.
+		logger.Info("Removing the record of an interrupted create that only a resend could find", "alias", r.id.Name())
+		return e.removeRecord(ctx, r, etag)
 	}
 
+	// A delete whose earlier attempt may have reached AWS keeps its delete token, or its reservation, which a resumed
+	// delete finds. Sending it again never waits (see canWait).
+	resend := rec.Properties.DeleteToken != "" || rec.Properties.PendingOperation == records.OperationDelete
 	// A resumed delete finds the record still marked in progress; if AWS rejects the delete, it is released as Failed.
 	prior := rec.ProvisioningState()
 	if records.IsRunning(rec) {
@@ -751,30 +1061,60 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if resp != nil || err != nil {
 		return resp, err
 	}
-	if rec.Properties.AWSIdentifier == "" {
+	switch {
+	case records.IsFirstCreate(rec) && r.handler != nil:
+		etag, resp, err = e.recoverNativeCreate(ctx, r, rec, etag)
+		if resp != nil || err != nil {
+			return resp, err
+		}
+	case rec.Properties.AWSIdentifier == "":
 		etag, resp, err = e.recoverCreate(ctx, r, rec, etag)
 		if resp != nil || err != nil {
 			return resp, err
 		}
 	}
-
-	identifier := rec.Properties.AWSIdentifier
-	logger.Info("Deleting AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier)
-	response, err := e.clients.CloudControl.DeleteResource(ctx, &cloudcontrol.DeleteResourceInput{
-		TypeName:   aws.String(r.typeName),
-		Identifier: aws.String(identifier),
-	}, CloudControlRegionOption(r.region))
-	if ucp_aws.IsAWSResourceNotFoundError(err) {
-		return e.removeRecord(ctx, r, rec, etag)
-	} else if err != nil {
+	if onDelete(r) == schemas.OnDeleteReject {
+		// The create reached AWS, and the record now has its identifier. recoverNativeCreate already kept the create's
+		// values as possibly applied, so a later deploy that leaves one out clears it.
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			records.ClearPending(rec)
 			rec.SetProvisioningState(prior)
 		})
-		return ucp_aws.HandleAWSError(ctx, err)
+		return rejected(r), nil
 	}
 
-	operationID, err := e.track(ctx, r, rec, etag, v1.OperationDelete, records.OperationDelete, aws.ToString(response.ProgressEvent.RequestToken))
+	identifier := rec.Properties.AWSIdentifier
+	etag, err = e.prepareDelete(ctx, r, rec, etag, identifier)
+	if err != nil {
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			records.ClearPending(rec)
+			rec.SetProvisioningState(prior)
+		})
+		return handleError(ctx, r.id, err)
+	}
+	logger.Info("Deleting AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
+	requestToken, err := e.startDeleteCall(ctx, r, identifier, rec.Properties.DeleteToken)
+	if canWait(r, err, !resend) {
+		requestToken, err = waitToStart(ctx, r, rec, err), nil
+	}
+	if isGoneForDelete(err) {
+		return e.removeRecord(ctx, r, etag)
+	} else if err != nil {
+		if records.StartFailed(rec, records.OperationDelete, records.OutcomeOf(err), "", false) {
+			// The native handler made every change, so the delete or reset is done, as when the worker finds it so.
+			delErr := e.store.DeleteIfUnchanged(ctx, r.id, etag)
+			if delErr == nil {
+				return handleError(ctx, r.id, err)
+			}
+			logger.Error(delErr, "Failed to remove the record after AWS applied a delete", "alias", r.id.Name())
+		}
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			rec.SetProvisioningState(prior)
+		})
+		return handleError(ctx, r.id, err)
+	}
+
+	operationID, err := e.track(ctx, r, rec, etag, v1.OperationDelete, records.OperationDelete, requestToken)
 	if err != nil {
 		return nil, err
 	}
@@ -787,17 +1127,17 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 // request when AWS accepted it, and reads that request's status:
 //
 //   - succeeded: the record gets the identifier, and the delete continues.
-//   - failed: nothing exists, so the record becomes a tombstone.
+//   - failed: nothing exists, so only the record is removed.
 //   - AWS rejects the resend: the record is kept, and the DELETE returns the error, because a rejected replay does not
 //     show that the original create failed.
 //   - still running: UCP tracks the create and returns 409, and the caller deletes again when it finishes.
 //
+// The resend sends the pending properties, which have no write-only values. Cloud Control returns the original request
+// only when the body matches it exactly, so for a type with write-only properties it returns
+// ClientTokenConflictException instead, naming the original request. UCP reads that request's status the same way.
+//
 // When AWS never had the create, the resend creates the resource, and the delete then removes it. Cloud Control keeps a
 // client token for 36 hours, so after that a resend cannot find the original request and creates a second resource.
-// The resend sends the pending properties, which have no write-only values. Cloud Control returns the original request
-// only when the body matches it exactly, so for a type with write-only properties the resend gets
-// ClientTokenConflictException, and the DELETE fails with 400 until the client token expires. Deploying again recovers
-// it: a resumed PUT resends the full template, which matches, and saves the identifier, so the next DELETE works.
 // Because the resend may be what creates the resource, the pending fingerprints are dropped: they describe values this
 // create may not have set.
 func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, armrpc_rest.Response, error) {
@@ -816,25 +1156,29 @@ func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.A
 		DesiredState: aws.String(string(desiredState)),
 		ClientToken:  aws.String(rec.Properties.ClientToken),
 	}, CloudControlRegionOption(r.region))
-	if err != nil {
-		// The resend is a replay, so an error, even a client fault such as throttling or a client token conflict, does
-		// not show that the original create failed. Keep the record so the next DELETE tries again.
+	var requestToken string
+	if err == nil {
+		requestToken = aws.ToString(response.ProgressEvent.RequestToken)
+	} else if token, ok := ucp_aws.ConflictingRequestToken(err, rec.Properties.ClientToken); ok {
+		requestToken = token
+	} else {
+		// The resend is a replay, so an error, even a client fault such as throttling, does not show that the original
+		// create failed. Keep the record so the next DELETE tries again.
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.Properties.PendingOperation = records.OperationCreate
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
 		})
-		resp, err := ucp_aws.HandleAWSError(ctx, err)
+		resp, err := handleError(ctx, r.id, err)
 		return "", resp, err
 	}
 
-	requestToken := aws.ToString(response.ProgressEvent.RequestToken)
 	status, err := ucp_aws.GetRequestStatus(ctx, e.clients.CloudControl, r.region, requestToken)
 	if err != nil {
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.Properties.PendingOperation = records.OperationCreate
 			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
 		})
-		resp, err := ucp_aws.HandleAWSError(ctx, err)
+		resp, err := handleError(ctx, r.id, err)
 		return "", resp, err
 	}
 	switch {
@@ -844,12 +1188,12 @@ func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.A
 		}
 		return "", conflict("A create of the AWS resource %q is still running in AWS. Delete again when it finishes.", r.id.Name()), nil
 	case !status.Succeeded:
-		resp, err := e.removeRecord(ctx, r, rec, etag)
+		resp, err := e.removeRecord(ctx, r, etag)
 		return "", resp, err
 	}
 
 	rec.Properties.AWSIdentifier = status.Identifier
-	rec.Properties.ClientToken = ""
+	records.FinishCreate(rec)
 	etag, err = e.store.Save(ctx, rec, etag)
 	if err != nil {
 		resp, err := saveError(r.id, err)
@@ -858,28 +1202,21 @@ func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.A
 	return etag, nil, nil
 }
 
-// removeRecord replaces the record with a tombstone when AWS has nothing to delete. The save uses the ETag the record
-// was read with, so it never replaces a record another request saved meanwhile: that request gets the alias, and this
-// one gets 409. When the save fails otherwise, the request fails, and the caller deletes again.
-func (e *engine) removeRecord(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (armrpc_rest.Response, error) {
-	if _, err := e.saveTombstone(ctx, rec, etag); errors.Is(err, &database.ErrConcurrency{}) {
+// removeRecord removes the record when AWS has nothing to delete. It removes the record only if it is unchanged since
+// the request read it at etag, so it never removes a record another request saved meanwhile: that request keeps the
+// alias, and this one gets 409. When the removal fails otherwise, the request fails, and the caller deletes again.
+func (e *engine) removeRecord(ctx context.Context, r *request, etag string) (armrpc_rest.Response, error) {
+	if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); errors.Is(err, &database.ErrConcurrency{}) {
 		return saveError(r.id, err)
 	} else if err != nil {
-		return nil, fmt.Errorf("the AWS resource for the alias %q is deleted, but UCP failed to save its tombstone. Delete again: %w", r.id.Name(), err)
+		return nil, fmt.Errorf("the AWS resource for the alias %q is deleted, but UCP failed to remove its record. Delete again: %w", r.id.Name(), err)
 	}
 	return armrpc_rest.NewNoContentResponse(), nil
 }
 
-// saveTombstone saves a tombstone in place of the record, with the ETag the record was read with. rec is unchanged.
-func (e *engine) saveTombstone(ctx context.Context, rec *datamodel.AWSResource, etag string) (string, error) {
-	tombstone := *rec
-	records.Tombstone(&tombstone, nil)
-	return e.store.Save(ctx, &tombstone, etag)
-}
-
 // get reads the AWS resource under the alias in the URL: the record, then AWS by the identifier in the record. It
-// always reads AWS, so the result shows changes made outside Radius. A URL with no record is read from AWS by its last
-// segment for now (see below). It does not check the owner, because reading another owner's resource does not change it.
+// always reads AWS, so the result shows changes made outside Radius. It does not check the owner, because reading
+// another owner's resource does not change it.
 func (e *engine) get(ctx context.Context, httpReq *http.Request) (armrpc_rest.Response, error) {
 	r, resp := e.begin(ctx, httpReq)
 	if resp != nil {
@@ -890,23 +1227,23 @@ func (e *engine) get(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if err != nil {
 		return nil, err
 	}
-
-	// TRANSITIONAL: a URL with no record is read from AWS by its last segment, as UCP did before records. Resources the
-	// Deployment Engine created with POST /:put have no record, and their IDs end in the AWS identifier. The Bicep
-	// recipe driver reads each AWS output resource by that ID to find its ARN. Remove this with POST /:put; a URL with
-	// no record then returns 404.
-	identifier := r.id.Name()
-	if rec != nil {
-		// A tombstone has no identifier, so it returns 404 without the fallback.
-		identifier = rec.Properties.AWSIdentifier
+	if rec == nil {
+		return noRecordResponse(r.id), nil
 	}
-	if identifier == "" {
+	if rec.Properties.AWSIdentifier == "" {
 		return armrpc_rest.NewNotFoundResponse(r.id), nil
 	}
+	if err := e.route(ctx, r); err != nil {
+		return handleError(ctx, r.id, err)
+	}
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil); resp != nil || err != nil {
+		return resp, err
+	}
+	r.recorded = recordedValues(rec)
 
-	current, err := e.readResource(ctx, r, identifier)
+	current, err := e.readResource(ctx, r, rec.Properties.AWSIdentifier)
 	if err != nil {
-		return ucp_aws.HandleAWSError(ctx, err)
+		return handleError(ctx, r.id, err)
 	}
 	if current == nil {
 		return armrpc_rest.NewNotFoundResponse(r.id), nil
@@ -918,12 +1255,26 @@ func (e *engine) get(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 			return nil, err
 		}
 	}
+	if resp, err := e.addExtraProperties(ctx, r, r.typeInfo, properties); resp != nil || err != nil {
+		return resp, err
+	}
 	return armrpc_rest.NewOKResponse(map[string]any{
 		"id":         r.id.String(),
 		"name":       r.id.Name(),
 		"type":       r.id.Type(),
 		"properties": properties,
 	}), nil
+}
+
+// noRecordResponse returns the 404 for an AWS resource ID that has no record. Its code tells it apart from a record
+// whose AWS resource is gone, so a caller can read a resource Radius did not deploy with POST /:get instead, and never
+// does so for an alias, which could read an unrelated resource whose AWS identifier matches the alias.
+func noRecordResponse(id resources.ID) armrpc_rest.Response {
+	return &armrpc_rest.NotFoundResponse{Body: v1.ErrorResponse{Error: &v1.ErrorDetails{
+		Code:    sdkclients.AWSResourceNoRecordCode,
+		Message: fmt.Sprintf("UCP has no record of the AWS resource %q. Deploy it by alias, or reference it with existing and name or properties.", id.String()),
+		Target:  id.String(),
+	}}}
 }
 
 // identifierFromProperties returns the AWS identifier the properties give, or "" when they do not set every primary
@@ -939,7 +1290,7 @@ func identifierFromProperties(properties map[string]any, schema string) (string,
 // withoutSecrets returns a copy of properties without write-only and other secret values, which are never stored.
 func withoutSecrets(properties map[string]any, secrets []string) map[string]any {
 	out, _ := deepCopy(properties).(map[string]any)
-	removePaths(out, secrets)
+	awsoperations.RemovePaths(out, secrets)
 	return out
 }
 

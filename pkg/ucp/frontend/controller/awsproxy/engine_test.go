@@ -21,10 +21,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +52,7 @@ import (
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -98,8 +99,9 @@ const (
 )
 
 var harnessSchemas = map[string]string{
-	vpcType:    `{"primaryIdentifier": ["/properties/VpcId"], "readOnlyProperties": ["/properties/VpcId"], "createOnlyProperties": ["/properties/CidrBlock"]}`,
-	bucketType: `{"primaryIdentifier": ["/properties/BucketName"], "readOnlyProperties": ["/properties/Arn"], "createOnlyProperties": ["/properties/BucketName"]}`,
+	credentialType: `{"primaryIdentifier": ["/properties/CredentialId"], "readOnlyProperties": ["/properties/CredentialId"], "writeOnlyProperties": ["/properties/Password"]}`,
+	vpcType:        `{"primaryIdentifier": ["/properties/VpcId"], "readOnlyProperties": ["/properties/VpcId"], "createOnlyProperties": ["/properties/CidrBlock"]}`,
+	bucketType:     `{"primaryIdentifier": ["/properties/BucketName"], "readOnlyProperties": ["/properties/Arn"], "createOnlyProperties": ["/properties/BucketName"]}`,
 	dbType: `{
 		"primaryIdentifier": ["/properties/Name"],
 		"createOnlyProperties": ["/properties/Name"],
@@ -150,10 +152,18 @@ type harness struct {
 
 	// key returns the fingerprint key, like aws.Module.FingerprintKey. Tests replace it to change or remove the key.
 	key FingerprintKeyFunc
+
+	// native holds the native handlers, and provisioningTypes, when set, replaces harnessProvisioningTypes.
+	native            *native.Registry
+	provisioningTypes map[string]cftypes.ProvisioningType
+
+	// headers are added to every request.
+	headers map[string]string
 }
 
 func newHarness(t *testing.T) *harness {
 	cc := awsfake.NewCloudControl()
+	cc.WriteOnly[credentialType] = []string{"Password"}
 	cc.Identifiers[bucketType] = "BucketName"
 	cc.Identifiers[dbType] = "Name"
 	cc.WriteOnly[dbType] = []string{"Password", "Auth/Token", "Users/*/Secret"}
@@ -173,7 +183,11 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) clients() ucp_aws.Clients {
-	return ucp_aws.Clients{CloudControl: h.cc, CloudFormation: &awsfake.CloudFormation{Schemas: harnessSchemas, ProvisioningTypes: harnessProvisioningTypes}}
+	provisioningTypes := harnessProvisioningTypes
+	if h.provisioningTypes != nil {
+		provisioningTypes = h.provisioningTypes
+	}
+	return ucp_aws.Clients{CloudControl: h.cc, CloudFormation: &awsfake.CloudFormation{Schemas: harnessSchemas, ProvisioningTypes: provisioningTypes}, Native: h.native}
 }
 
 // putController creates the PUT controller with the harness's fingerprint key.
@@ -210,6 +224,9 @@ func (h *harness) do(factory controllerFactory, method string, path string, owne
 	req.Host, req.URL.Host, req.URL.Scheme = testHost, testHost, testScheme
 	if owner != "" {
 		req.Header.Set(sdkclients.AWSResourceOwnerHeader, owner)
+	}
+	for k, v := range h.headers {
+		req.Header.Set(k, v)
 	}
 	controller, err := factory(h.options(), h.clients())
 	require.NoError(h.t, err)
@@ -261,27 +278,33 @@ func (h *harness) finish() []ctrl.Result {
 		armCtx, err := req.ARMRequestContext()
 		require.NoError(h.t, err)
 
-		h.setState(req.ResourceID, v1.ProvisioningStateUpdating)
 		controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), armCtx.OperationType.Method)
 		require.NoError(h.t, err)
+		h.setState(controller, req, v1.ProvisioningStateUpdating)
 		result, err := controller.Run(h.t.Context(), req)
 		require.NoError(h.t, err)
-		h.setState(req.ResourceID, result.ProvisioningState())
+		h.setState(controller, req, result.ProvisioningState())
 		id, err := resources.ParseResource(req.ResourceID)
 		require.NoError(h.t, err)
-		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error))
+		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error, result.Properties))
 		require.NoError(h.t, h.queue.FinishMessage(h.t.Context(), msg))
 		results = append(results, result)
 	}
 }
 
-// setState sets the record's provisioning state the way the async worker does.
-func (h *harness) setState(id string, state v1.ProvisioningState) {
-	obj, err := h.db.Get(h.t.Context(), id)
+// setState sets the record's provisioning state the way the async worker does: only while the operation req still
+// owns the record.
+func (h *harness) setState(controller ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState) {
+	obj, err := h.db.Get(h.t.Context(), req.ResourceID)
 	if errors.Is(err, &database.ErrNotFound{}) {
 		return
 	}
 	require.NoError(h.t, err)
+	owns, err := controller.(ctrl.OwnershipChecker).OwnsResource(obj, req)
+	require.NoError(h.t, err)
+	if !owns {
+		return
+	}
 	obj.Data.(map[string]any)["provisioningState"] = string(state)
 	require.NoError(h.t, h.db.Save(h.t.Context(), obj, database.WithETag(obj.ETag)))
 }
@@ -293,14 +316,6 @@ func (h *harness) record(path string) *datamodel.AWSResource {
 	rec, _, err := records.NewStore(h.db).Get(h.t.Context(), id)
 	require.NoError(h.t, err)
 	return rec
-}
-
-// requireTombstone checks that the alias's record is a tombstone, which a DELETE or GET never falls back from.
-func (h *harness) requireTombstone(path string, msgAndArgs ...any) {
-	h.t.Helper()
-	rec := h.record(path)
-	require.NotNil(h.t, rec, msgAndArgs...)
-	require.True(h.t, records.IsDeleted(rec), msgAndArgs...)
 }
 
 func (h *harness) saveRecord(path string, change func(rec *datamodel.AWSResource)) {
@@ -325,6 +340,81 @@ func operations(calls []awsfake.Call) []string {
 		out = append(out, c.Operation)
 	}
 	return out
+}
+
+func Test_Put_MetricFilterByAlias_UsesCompositeIdentifier(t *testing.T) {
+	const (
+		typeName   = "AWS::Logs::MetricFilter"
+		alias      = "filter-alias"
+		path       = providers + "AWS.Logs/MetricFilter/" + alias
+		identifier = "application-logs|404-count"
+		schema     = `{"primaryIdentifier":["/properties/LogGroupName","/properties/FilterName"]}`
+	)
+	for _, tt := range []struct {
+		name   string
+		exists bool
+	}{{"create", false}, {"adopt", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := setupTest(t)
+			properties := map[string]any{
+				"LogGroupName": "application-logs",
+				"FilterName":   "404-count",
+			}
+			opts.AWSCloudFormationClient.EXPECT().DescribeType(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(&cloudformation.DescribeTypeOutput{Schema: aws.String(schema)}, nil)
+			var current *cloudcontrol.GetResourceOutput
+			var readErr error
+			status := http.StatusCreated
+			if tt.exists {
+				body, err := json.Marshal(properties)
+				require.NoError(t, err)
+				current = &cloudcontrol.GetResourceOutput{
+					ResourceDescription: &cctypes.ResourceDescription{
+						Identifier: aws.String(identifier),
+						Properties: aws.String(string(body)),
+					},
+				}
+				status = http.StatusOK
+			} else {
+				readErr = &cctypes.ResourceNotFoundException{}
+				opts.AWSCloudControlClient.EXPECT().CreateResource(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, input *cloudcontrol.CreateResourceInput, _ ...func(*cloudcontrol.Options)) (*cloudcontrol.CreateResourceOutput, error) {
+						require.Equal(t, typeName, aws.ToString(input.TypeName))
+						require.NotEmpty(t, aws.ToString(input.ClientToken))
+						var desired map[string]any
+						require.NoError(t, json.Unmarshal([]byte(aws.ToString(input.DesiredState)), &desired))
+						require.Equal(t, properties, desired)
+						return &cloudcontrol.CreateResourceOutput{ProgressEvent: &cctypes.ProgressEvent{
+							Identifier: aws.String(identifier), RequestToken: aws.String(testAWSRequestToken),
+						}}, nil
+					})
+			}
+			opts.AWSCloudControlClient.EXPECT().GetResource(gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, input *cloudcontrol.GetResourceInput, _ ...func(*cloudcontrol.Options)) (*cloudcontrol.GetResourceOutput, error) {
+					require.Equal(t, typeName, aws.ToString(input.TypeName))
+					require.Equal(t, identifier, aws.ToString(input.Identifier), "the URL alias is not an AWS identifier")
+					return current, readErr
+				})
+
+			reqBody, err := json.Marshal(map[string]any{"properties": properties})
+			require.NoError(t, err)
+			req := withOwner(httptest.NewRequest(http.MethodPut, path, bytes.NewReader(reqBody)))
+			controller, err := newTestPutController(opts.ControllerOptions(), opts.Clients())
+			require.NoError(t, err)
+			ctx := rpctest.NewARMRequestContext(req)
+			resp, err := controller.Run(ctx, nil, req)
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			require.NoError(t, resp.Apply(ctx, w, req))
+			require.Equal(t, status, w.Code, w.Body.String())
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			require.Equal(t, path, result["id"])
+			require.Equal(t, alias, result["name"])
+			h := &harness{t: t, db: opts.DatabaseClient}
+			require.Equal(t, identifier, h.record(path).Properties.AWSIdentifier)
+		})
+	}
 }
 
 func Test_Put_VPCByAlias_Idempotent(t *testing.T) {
@@ -529,16 +619,13 @@ func Test_Owner(t *testing.T) {
 	resp := h.putBody(vpcPath, "", map[string]any{"properties": map[string]any{}})
 	require.Equal(t, http.StatusBadRequest, resp.status)
 	require.Contains(t, resp.message(), sdkclients.AWSResourceOwnerHeader)
+	resp = h.delete(vpcPath, "")
+	require.Equal(t, http.StatusBadRequest, resp.status)
+	require.Empty(t, h.cc.Calls())
 
 	require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 	h.finish()
 	h.cc.Calls()
-
-	// A DELETE of a record requires the owner.
-	resp = h.delete(vpcPath, "")
-	require.Equal(t, http.StatusBadRequest, resp.status)
-	require.Contains(t, resp.message(), sdkclients.AWSResourceOwnerHeader)
-	require.Empty(t, h.cc.Calls())
 
 	// Another owner, such as the same app deployed to another environment, cannot change or delete it.
 	resp = h.putBody(vpcPath, otherOwner, map[string]any{"properties": map[string]any{"CidrBlock": "10.0.0.0/16"}})
@@ -683,8 +770,11 @@ func Test_Update_FailurePaths(t *testing.T) {
 
 		results := h.finish()
 		require.Equal(t, v1.CodeInvalid, results[0].Error.Code)
+		// Cloud Control doesn't roll back a failed update, so AWS may have applied part of it: its values are kept as
+		// possibly applied, and a later deploy that leaves one out clears it.
 		rec = h.record(bktPath)
-		require.Equal(t, previous, rec.Properties.LastApplied)
+		require.Equal(t, map[string]any{"BucketName": "assets", "A": "2"}, rec.Properties.LastApplied)
+		require.Equal(t, []string{"A"}, rec.Properties.UnresolvedPaths)
 		require.Nil(t, rec.Properties.PendingLastApplied)
 		require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
 
@@ -748,16 +838,19 @@ func (h *harness) withFailingQueue() { h.sm = failingQueue{h.sm} }
 
 func Test_Create_FailurePaths(t *testing.T) {
 	// A client fault on the first attempt, with a client token this request generated, means AWS did nothing.
-	for name, rejection := range map[string]error{
-		"invalid":   awsError(&smithy.GenericAPIError{Code: "ValidationException", Message: "bad", Fault: smithy.FaultClient}),
-		"throttled": throttled(),
+	for name, rejection := range map[string]struct {
+		err    error
+		status int
+	}{
+		"invalid":   {awsError(&smithy.GenericAPIError{Code: "ValidationException", Message: "bad", Fault: smithy.FaultClient}), http.StatusBadRequest},
+		"throttled": {throttled(), http.StatusTooManyRequests},
 	} {
 		t.Run("AWS rejects the first attempt: "+name, func(t *testing.T) {
 			h := newHarness(t)
-			h.cc.Errors["CreateResource"] = rejection
+			h.cc.Errors["CreateResource"] = rejection.err
 			resp := h.put(vpcPath, map[string]any{"CidrBlock": "bad"})
-			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
-			h.requireTombstone(vpcPath)
+			require.Equal(t, rejection.status, resp.status, resp.raw)
+			require.Nil(t, h.record(vpcPath))
 		})
 	}
 
@@ -773,7 +866,7 @@ func Test_Create_FailurePaths(t *testing.T) {
 		h.cc.Errors["CreateResource"] = throttled()
 		h.cc.Calls()
 		resp := h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"})
-		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "Rate exceeded")
 		calls := h.cc.Calls()
 		require.Equal(t, []string{"CreateResource"}, operations(calls))
@@ -797,7 +890,7 @@ func Test_Create_FailurePaths(t *testing.T) {
 		require.Equal(t, http.StatusCreated, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 		results := h.finish()
 		require.Equal(t, v1.CodeInternal, results[0].Error.Code)
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 	})
 
 	t.Run("the create call fails in a way AWS may have accepted it", func(t *testing.T) {
@@ -876,40 +969,10 @@ func Test_Create_FailurePaths(t *testing.T) {
 }
 
 func Test_Delete(t *testing.T) {
-	// TRANSITIONAL: a URL with no record is deleted in AWS by its last segment, with or without the owner header.
-	for _, owner := range []string{testOwner, ""} {
-		t.Run("no record deletes by the URL, owner "+strconv.Quote(owner), func(t *testing.T) {
-			h := newHarness(t)
-			h.cc.Put(vpcType, "app-vpc", map[string]any{"CidrBlock": "10.0.0.0/16"})
-			resp := h.delete(vpcPath, owner)
-			require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
-			calls := h.cc.Calls()
-			require.Equal(t, []string{"DeleteResource"}, operations(calls))
-			require.Equal(t, "app-vpc", calls[0].Identifier)
-			require.Zero(t, h.cc.Count(vpcType))
-			require.Nil(t, h.record(vpcPath))
-			require.Empty(t, h.finish(), "UCP tracks no operation for a delete with no record")
-		})
-
-		t.Run("no record and nothing in AWS, owner "+strconv.Quote(owner), func(t *testing.T) {
-			h := newHarness(t)
-			require.Equal(t, http.StatusNoContent, h.delete(vpcPath, owner).status)
-			require.Equal(t, []string{"DeleteResource"}, operations(h.cc.Calls()))
-		})
-	}
-
-	t.Run("no record and a blank owner header", func(t *testing.T) {
+	t.Run("no record", func(t *testing.T) {
 		h := newHarness(t)
-		resp := h.delete(vpcPath, " ")
-		require.Equal(t, http.StatusBadRequest, resp.status)
-		require.Contains(t, resp.message(), sdkclients.AWSResourceOwnerHeader)
+		require.Equal(t, http.StatusNoContent, h.delete(vpcPath, testOwner).status)
 		require.Empty(t, h.cc.Calls())
-	})
-
-	t.Run("no record and an AWS error", func(t *testing.T) {
-		h := newHarness(t)
-		h.cc.Errors["DeleteResource"] = awsError(&smithy.GenericAPIError{Code: "AccessDenied", Message: "no", Fault: smithy.FaultClient})
-		require.Equal(t, http.StatusBadRequest, h.delete(vpcPath, testOwner).status)
 	})
 
 	t.Run("record without an identifier", func(t *testing.T) {
@@ -917,14 +980,14 @@ func Test_Delete(t *testing.T) {
 		h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) {})
 		require.Equal(t, http.StatusNoContent, h.delete(vpcPath, testOwner).status)
 		require.Empty(t, h.cc.Calls())
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 	})
 
 	t.Run("resource AWS no longer has", func(t *testing.T) {
 		h := newHarness(t)
 		h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) { rec.Properties.AWSIdentifier = "vpc-gone" })
 		require.Equal(t, http.StatusNoContent, h.delete(vpcPath, testOwner).status)
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 	})
 
 	t.Run("deletes by the record's identifier", func(t *testing.T) {
@@ -941,8 +1004,50 @@ func Test_Delete(t *testing.T) {
 		require.Equal(t, v1.ProvisioningStateDeleting, h.record(vpcPath).ProvisioningState())
 
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
+	})
+
+	// The alias app-bucket manages the bucket assets, and an unrelated bucket is named app-bucket. Once the alias is
+	// deleted, it has no record: a repeated DELETE returns 204 and a GET 404, and neither reads or deletes app-bucket.
+	t.Run("after the alias is deleted", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.Put(bucketType, "app-bucket", map[string]any{"BucketName": "app-bucket"})
+		require.Equal(t, http.StatusCreated, h.put(bktPath, map[string]any{"BucketName": "assets"}).status)
+		h.finish()
+		require.Equal(t, http.StatusAccepted, h.delete(bktPath, testOwner).status)
+		h.finish()
+		require.Nil(t, h.record(bktPath))
+		require.Nil(t, h.cc.Resource(bucketType, "assets"))
+		h.cc.Calls()
+
+		for _, owner := range []string{testOwner, otherOwner} {
+			resp := h.delete(bktPath, owner)
+			require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+		}
+		require.Equal(t, http.StatusNotFound, h.get(bktPath).status)
+		require.Empty(t, h.cc.Calls())
+		require.NotNil(t, h.cc.Resource(bucketType, "app-bucket"), "the unrelated bucket is left alone")
+
+		// Another owner can deploy the alias again.
+		resp := h.putBody(bktPath, otherOwner, map[string]any{"properties": map[string]any{"BucketName": "assets"}})
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		h.finish()
+		rec := h.record(bktPath)
+		require.Equal(t, otherOwner, rec.Properties.Owner)
+		require.Equal(t, "assets", rec.Properties.AWSIdentifier)
+	})
+
+	// Removing the record uses the ETag the DELETE read it with, so it never removes a record another request saved
+	// meanwhile.
+	t.Run("removing the record loses a race", func(t *testing.T) {
+		h := newHarness(t)
+		h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) {})
+		h.failSavesAfter(0, &database.ErrConcurrency{})
+		resp := h.delete(vpcPath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "at the same time")
+		require.NotNil(t, h.record(vpcPath))
 	})
 
 	t.Run("AWS reports the delete failed", func(t *testing.T) {
@@ -967,29 +1072,33 @@ func Test_Delete(t *testing.T) {
 	})
 }
 
+func (r response) code() string {
+	e, _ := r.body["error"].(map[string]any)
+	c, _ := e["code"].(string)
+	return c
+}
+
+// Test_Get checks that a GET with no record returns 404 with the no-record code, and a GET of a record whose AWS
+// resource is not there returns 404 with NotFound, so a caller can tell them apart.
 func Test_Get(t *testing.T) {
 	h := newHarness(t)
-	// TRANSITIONAL: a URL with no record is read from AWS by its last segment.
-	require.Equal(t, http.StatusNotFound, h.get(vpcPath).status)
-	calls := h.cc.Calls()
-	require.Equal(t, []string{"GetResource"}, operations(calls))
-	require.Equal(t, "app-vpc", calls[0].Identifier)
-	h.cc.Put(vpcType, "app-vpc", map[string]any{"CidrBlock": "10.0.0.0/16"})
 	resp := h.get(vpcPath)
-	require.Equal(t, http.StatusOK, resp.status, resp.raw)
-	require.Equal(t, "10.0.0.0/16", resp.body["properties"].(map[string]any)["CidrBlock"])
-	require.Nil(t, h.record(vpcPath), "a GET never saves a record")
-
-	// A record with no identifier yet has a create that has not finished, so AWS is not read.
-	h.cc.Calls()
-	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) {})
-	require.Equal(t, http.StatusNotFound, h.get(vpcPath).status)
+	require.Equal(t, http.StatusNotFound, resp.status)
+	require.Equal(t, sdkclients.AWSResourceNoRecordCode, resp.code())
+	require.Contains(t, resp.message(), "UCP has no record of the AWS resource")
 	require.Empty(t, h.cc.Calls())
 
-	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) { rec.Properties.AWSIdentifier = "vpc-1" })
-	require.Equal(t, http.StatusNotFound, h.get(vpcPath).status)
+	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) {})
+	resp = h.get(vpcPath)
+	require.Equal(t, http.StatusNotFound, resp.status)
+	require.Equal(t, v1.CodeNotFound, resp.code())
 
-	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) { rec.Properties.AWSIdentifier = "vpc-1" })
+	resp = h.get(vpcPath)
+	require.Equal(t, http.StatusNotFound, resp.status)
+	require.Equal(t, v1.CodeNotFound, resp.code())
+
+	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 	require.Equal(t, http.StatusInternalServerError, h.get(vpcPath).status)
 }
 
@@ -1016,7 +1125,7 @@ func Test_ReadAndSaveErrors(t *testing.T) {
 
 	t.Run("reading AWS fails", func(t *testing.T) {
 		h := newHarness(t)
-		h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+		h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 		require.Equal(t, http.StatusInternalServerError, h.put(bktPath, map[string]any{"BucketName": "assets"}).status)
 		require.Nil(t, h.record(bktPath))
 	})
@@ -1204,7 +1313,7 @@ func Test_ResumeDelete(t *testing.T) {
 	require.Empty(t, h.cc.Calls(), "the delete AWS accepted is polled, not sent again")
 	records.Now = time.Now
 	h.finish()
-	h.requireTombstone(vpcPath)
+	require.Nil(t, h.record(vpcPath))
 }
 
 func Test_Put_NoStatusManager(t *testing.T) {
@@ -1234,7 +1343,7 @@ func Test_Put_RequestTokenNotUUID(t *testing.T) {
 func Test_Put_ReadingKnownResourceFails(t *testing.T) {
 	h := newHarness(t)
 	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) { rec.Properties.AWSIdentifier = "vpc-1" })
-	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 	require.Equal(t, http.StatusInternalServerError, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 	require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 }
@@ -1295,7 +1404,7 @@ func Test_Reservation_RejectsCompetingRequests(t *testing.T) {
 		require.Equal(t, http.StatusConflict, competing.status, competing.raw)
 
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
 	})
 
@@ -1358,7 +1467,7 @@ func Test_Reservation_Recovery(t *testing.T) {
 		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
 		records.Now = time.Now
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
 	})
 
@@ -1373,7 +1482,7 @@ func Test_Reservation_Recovery(t *testing.T) {
 		resp := h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"})
 		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "interrupted delete")
-		h.requireTombstone(vpcPath, "AWS no longer had it, so the record is a tombstone")
+		require.Nil(t, h.record(vpcPath), "AWS no longer had it, so the record is removed")
 	})
 
 	t.Run("delete: AWS fails, then the error is returned", func(t *testing.T) {
@@ -1383,7 +1492,7 @@ func Test_Reservation_Recovery(t *testing.T) {
 			rec.Properties.PendingOperation = records.OperationDelete
 			rec.SetProvisioningState(v1.ProvisioningStateDeleting)
 		})
-		h.cc.Errors["DeleteResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+		h.cc.Errors["DeleteResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 		stale(t)
 		require.Equal(t, http.StatusInternalServerError, h.put(vpcPath, map[string]any{}).status)
 		rec := h.record(vpcPath)
@@ -1438,7 +1547,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		require.Equal(t, "id-1", calls[1].Identifier)
 		records.Now = time.Now
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
 	})
 
@@ -1457,7 +1566,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		resp := h.delete(vpcPath, testOwner)
 		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
 	})
 
@@ -1481,7 +1590,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		h := uncertain(t)
 		h.cc.FailNext = cctypes.HandlerErrorCodeInvalidRequest
 		require.Equal(t, http.StatusNoContent, h.delete(vpcPath, testOwner).status)
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 	})
 
 	// A rejected replay does not show that the original create failed, so the record is kept and the error returned,
@@ -1491,7 +1600,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		token := h.record(vpcPath).Properties.ClientToken
 		h.cc.Errors["CreateResource"] = throttled()
 		resp := h.delete(vpcPath, testOwner)
-		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "Rate exceeded")
 		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
 		rec := h.record(vpcPath)
@@ -1503,7 +1612,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		delete(h.cc.Errors, "CreateResource")
 		require.Equal(t, http.StatusAccepted, h.delete(vpcPath, testOwner).status)
 		h.finish()
-		h.requireTombstone(vpcPath)
+		require.Nil(t, h.record(vpcPath))
 		require.Zero(t, h.cc.Count(vpcType))
 	})
 
@@ -1531,6 +1640,135 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		require.Equal(t, http.StatusNoContent, h.delete(vpcPath, testOwner).status)
 		require.Empty(t, h.cc.Calls())
 	})
+}
+
+const (
+	// credentialType has an identifier AWS assigns and a write-only property.
+	credentialType = "AWS::Test::Credential"
+	credentialPath = providers + "AWS.Test/Credential/app-credential"
+)
+
+// acceptCreate sends a first create of credentialType that AWS accepts, but whose request token UCP fails to save, and
+// makes the reservation stale.
+func acceptCreate(t *testing.T, h *harness, properties map[string]any) {
+	allow := 1
+	inner := h.db
+	h.db = saveFailingDB{Client: inner, allow: &allow, err: errors.New("database is down")}
+	require.Equal(t, http.StatusInternalServerError, h.put(credentialPath, properties).status)
+	h.db = inner
+	require.Empty(t, h.record(credentialPath).Properties.AWSIdentifier)
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	t.Cleanup(func() { records.Now = time.Now })
+	h.cc.Calls()
+}
+
+// acceptedCreate returns a harness with a first create from acceptCreate that succeeds in AWS.
+func acceptedCreate(t *testing.T, properties map[string]any) *harness {
+	h := newHarness(t)
+	acceptCreate(t, h, properties)
+	require.Equal(t, 1, h.cc.Count(credentialType))
+	return h
+}
+
+// Test_Delete_UncertainCreateWithWriteOnly covers a DELETE that recovers a create of a type with write-only properties.
+// The resend has no write-only values, so its body differs from the original create, and AWS returns
+// ClientTokenConflictException naming the original request instead of returning it.
+func Test_Delete_UncertainCreateWithWriteOnly(t *testing.T) {
+	accepted := func(t *testing.T) *harness {
+		return acceptedCreate(t, map[string]any{"Size": "small", "Password": password})
+	}
+	conflict := func(message string) error {
+		return &smithy.OperationError{ServiceID: "CloudControl", OperationName: "CreateResource", Err: &smithyhttp.ResponseError{Err: &cctypes.ClientTokenConflictException{Message: aws.String(message)}}}
+	}
+
+	t.Run("the conflict names the create: the resource is deleted", func(t *testing.T) {
+		h := accepted(t)
+		token := h.record(credentialPath).Properties.ClientToken
+		resp := h.delete(credentialPath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		calls := h.cc.Calls()
+		require.Equal(t, []string{"CreateResource", "DeleteResource"}, operations(calls))
+		require.Equal(t, token, calls[0].ClientToken)
+		require.NotContains(t, calls[0].Document, password)
+		require.Equal(t, "id-1", calls[1].Identifier)
+		records.Now = time.Now
+		h.finish()
+		require.Nil(t, h.record(credentialPath))
+		require.Zero(t, h.cc.Count(credentialType))
+	})
+
+	t.Run("the create is still running: 409 and the create is tracked", func(t *testing.T) {
+		h := accepted(t)
+		h.cc.PendingReads = 1
+		resp := h.delete(credentialPath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "still running in AWS")
+		records.Now = time.Now
+		h.finish()
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+
+		require.Equal(t, http.StatusAccepted, h.delete(credentialPath, testOwner).status)
+		h.finish()
+		require.Zero(t, h.cc.Count(credentialType))
+	})
+
+	t.Run("the create failed in AWS: only the record is removed", func(t *testing.T) {
+		h := newHarness(t)
+		h.cc.FailNext = cctypes.HandlerErrorCodeInvalidRequest
+		acceptCreate(t, h, map[string]any{"Size": "small", "Password": password})
+
+		require.Equal(t, http.StatusNoContent, h.delete(credentialPath, testOwner).status)
+		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+		require.Nil(t, h.record(credentialPath))
+	})
+
+	// Polling the request the conflict names fails, so UCP does not know the create's outcome and keeps the record.
+	t.Run("reading the create status fails: the record is kept", func(t *testing.T) {
+		h := accepted(t)
+		token := h.record(credentialPath).Properties.ClientToken
+		h.cc.Errors["GetResourceRequestStatus"] = errors.New("connection reset")
+		require.Equal(t, http.StatusInternalServerError, h.delete(credentialPath, testOwner).status)
+		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+		rec := h.record(credentialPath)
+		require.Equal(t, token, rec.Properties.ClientToken)
+		require.Empty(t, rec.Properties.AWSIdentifier)
+		require.False(t, records.IsRunning(rec))
+
+		// The next DELETE recovers the create and deletes the resource.
+		delete(h.cc.Errors, "GetResourceRequestStatus")
+		require.Equal(t, http.StatusAccepted, h.delete(credentialPath, testOwner).status)
+		records.Now = time.Now
+		h.finish()
+		require.Nil(t, h.record(credentialPath))
+		require.Zero(t, h.cc.Count(credentialType))
+	})
+
+	// A conflict whose message has no request token UCP can read fails the DELETE with 400 and keeps the record,
+	// because it does not show what happened to the original create.
+	for name, message := range map[string]string{
+		"no request token":              "ClientToken %s is already associated with an existing operation",
+		"a request token for elsewhere": "ClientToken 0d6f2a1e-9a43-4f6e-8a7e-6d7b3c2a1f00 is already associated with an existing operation with RequestToken 5cebd516-0f6b-44ca-aa7d-3b687f2bf7a3",
+	} {
+		t.Run("the conflict has "+name+": 400 and the record is kept", func(t *testing.T) {
+			h := accepted(t)
+			token := h.record(credentialPath).Properties.ClientToken
+			if strings.Contains(message, "%s") {
+				message = fmt.Sprintf(message, token)
+			}
+			h.cc.Errors["CreateResource"] = conflict(message)
+			resp := h.delete(credentialPath, testOwner)
+			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			require.Equal(t, message, resp.message())
+			require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+			rec := h.record(credentialPath)
+			require.Equal(t, token, rec.Properties.ClientToken)
+			require.Empty(t, rec.Properties.AWSIdentifier)
+			require.False(t, records.IsRunning(rec))
+			require.Equal(t, 1, h.cc.Count(credentialType))
+		})
+	}
 }
 
 // Test_EngineEdgeCases covers inputs and failures the main flows do not reach.
@@ -1623,5 +1861,287 @@ func Test_EngineEdgeCases(t *testing.T) {
 		w := httptest.NewRecorder()
 		require.NoError(t, resp.Apply(t.Context(), w, req))
 		require.Equal(t, http.StatusBadRequest, w.Code)
+	})
+}
+
+// Test_Put_UncertainCreateWithWriteOnly covers a PUT that resumes a first create of a type with write-only properties
+// when the template differs from the original create, so AWS returns ClientTokenConflictException naming the original
+// request instead of returning it.
+func Test_Put_UncertainCreateWithWriteOnly(t *testing.T) {
+	original := map[string]any{"Size": "small", "Tier": "gold", "Password": password}
+
+	// The resumed PUT continues as an update with the template. The original create's values count as applied, so
+	// Tier, which the template no longer sets, is cleared.
+	t.Run("the create succeeded: the request continues as an update", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		token := h.record(credentialPath).Properties.ClientToken
+		resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": "rotated"})
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		calls := h.cc.Calls()
+		require.Equal(t, []string{"CreateResource", "GetResource", "UpdateResource"}, operations(calls))
+		require.Equal(t, token, calls[0].ClientToken)
+		require.Equal(t, "id-1", calls[2].Identifier)
+		records.Now = time.Now
+		h.finish()
+
+		require.Equal(t, 1, h.cc.Count(credentialType))
+		require.Equal(t, map[string]any{"Size": "large", "Password": "rotated"}, h.cc.Resource(credentialType, "id-1"))
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.Equal(t, map[string]any{"Size": "large"}, rec.Properties.LastApplied)
+		require.Equal(t, v1.ProvisioningStateSucceeded, rec.ProvisioningState())
+	})
+
+	t.Run("the create succeeded and nothing changes: 200", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		resp := h.put(credentialPath, map[string]any{"Size": "small", "Tier": "gold"})
+		require.Equal(t, http.StatusOK, resp.status, resp.raw)
+		require.Equal(t, []string{"CreateResource", "GetResource"}, operations(h.cc.Calls()))
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.Equal(t, map[string]any{"Size": "small", "Tier": "gold"}, rec.Properties.LastApplied)
+		require.Nil(t, rec.Properties.PendingLastApplied)
+		require.False(t, records.IsRunning(rec))
+	})
+
+	t.Run("the create is still running: 409 and the create is tracked", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		h.cc.PendingReads = 1
+		resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "still running in AWS")
+		records.Now = time.Now
+		h.finish()
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.Equal(t, map[string]any{"Size": "small", "Tier": "gold"}, rec.Properties.LastApplied, "the original create's values are applied")
+
+		require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		h.finish()
+		require.Equal(t, map[string]any{"Size": "large", "Password": password}, h.cc.Resource(credentialType, "id-1"))
+	})
+
+	for name, tt := range map[string]struct {
+		code   cctypes.HandlerErrorCode
+		status int
+	}{
+		"a client error": {code: cctypes.HandlerErrorCodeInvalidRequest, status: http.StatusBadRequest},
+		"a server error": {code: cctypes.HandlerErrorCodeServiceInternalError, status: http.StatusInternalServerError},
+	} {
+		t.Run("the create failed with "+name+": the failure, and the record is removed", func(t *testing.T) {
+			h := newHarness(t)
+			h.cc.FailNext = tt.code
+			acceptCreate(t, h, original)
+			require.Zero(t, h.cc.Count(credentialType))
+
+			resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
+			require.Equal(t, tt.status, resp.status, resp.raw)
+			require.Contains(t, resp.message(), "the request failed")
+			require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+			require.Nil(t, h.record(credentialPath))
+
+			// The next deploy starts over with a new client token.
+			require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+			records.Now = time.Now
+			h.finish()
+			require.Equal(t, 1, h.cc.Count(credentialType))
+		})
+	}
+
+	t.Run("reading the create status fails: the record is kept", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		before := h.record(credentialPath)
+		h.cc.Errors["GetResourceRequestStatus"] = errors.New("connection reset")
+		require.Equal(t, http.StatusInternalServerError, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+		rec := h.record(credentialPath)
+		require.Equal(t, before.Properties.ClientToken, rec.Properties.ClientToken)
+		require.Equal(t, before.Properties.PendingLastApplied, rec.Properties.PendingLastApplied)
+		require.Empty(t, rec.Properties.AWSIdentifier)
+		require.False(t, records.IsRunning(rec))
+
+		delete(h.cc.Errors, "GetResourceRequestStatus")
+		require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		records.Now = time.Now
+		h.finish()
+		require.Equal(t, 1, h.cc.Count(credentialType))
+		require.Equal(t, "large", h.cc.Resource(credentialType, "id-1")["Size"])
+	})
+
+	t.Run("the conflict has no request token: 400 and the record is kept", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		token := h.record(credentialPath).Properties.ClientToken
+		message := "ClientToken " + token + " is already associated with an existing operation"
+		h.cc.Errors["CreateResource"] = &smithy.OperationError{ServiceID: "CloudControl", OperationName: "CreateResource", Err: &smithyhttp.ResponseError{Err: &cctypes.ClientTokenConflictException{Message: aws.String(message)}}}
+		resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, message, resp.message())
+		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
+		rec := h.record(credentialPath)
+		require.Equal(t, token, rec.Properties.ClientToken)
+		require.Empty(t, rec.Properties.AWSIdentifier)
+		require.False(t, records.IsRunning(rec))
+	})
+
+	// The record has the identifier, so the next deploy reads the resource and updates it.
+	t.Run("reading the created resource fails: the identifier is kept", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		h.cc.Errors["GetResource"] = errors.New("connection reset")
+		require.Equal(t, http.StatusInternalServerError, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-1", rec.Properties.AWSIdentifier)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.False(t, records.IsRunning(rec))
+
+		delete(h.cc.Errors, "GetResource")
+		require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		records.Now = time.Now
+		h.finish()
+		require.Equal(t, "large", h.cc.Resource(credentialType, "id-1")["Size"])
+	})
+
+	t.Run("the created resource was deleted outside Radius: it is created again", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		token := h.record(credentialPath).Properties.ClientToken
+		h.cc.Before["GetResource"] = func() { h.cc.Remove(credentialType, "id-1") }
+		resp := h.put(credentialPath, map[string]any{"Size": "large", "Password": password})
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		calls := h.cc.Calls()
+		require.Equal(t, []string{"CreateResource", "GetResource", "CreateResource"}, operations(calls))
+		require.NotEqual(t, token, calls[2].ClientToken)
+		records.Now = time.Now
+		h.finish()
+		rec := h.record(credentialPath)
+		require.Equal(t, "id-2", rec.Properties.AWSIdentifier)
+		require.Equal(t, map[string]any{"Size": "large", "Password": password}, h.cc.Resource(credentialType, "id-2"))
+	})
+
+	// The resume and the reservation save; the save after reading AWS fails. The failed request rotated the password,
+	// so its fingerprint must not count as applied: the next deploy with that password must send it.
+	for name, tt := range map[string]struct {
+		setup    func(h *harness)
+		recovers bool
+	}{
+		"saving the identifier":     {setup: func(h *harness) {}, recovers: true},
+		"saving the running create": {setup: func(h *harness) { h.cc.PendingReads = 1 }, recovers: true},
+		"removing the record":       {setup: func(h *harness) { h.cc.FailNext = cctypes.HandlerErrorCodeInvalidRequest }},
+	} {
+		t.Run(name+" fails: 500", func(t *testing.T) {
+			h := newHarness(t)
+			tt.setup(h)
+			acceptCreate(t, h, original)
+			template := map[string]any{"Size": "large", "Password": "rotated"}
+			inner := h.db
+			allow := 2
+			h.db = saveFailingDB{Client: inner, allow: &allow, err: errors.New("database is down")}
+			resp := h.put(credentialPath, template)
+			require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+			require.NotEmpty(t, h.record(credentialPath).Properties.ClientToken)
+			if !tt.recovers {
+				return
+			}
+
+			// The next deploy finds the failed request's reservation stale.
+			h.db = inner
+			now := records.LastModified(h.record(credentialPath)).Add(records.StaleAfter + time.Minute)
+			records.Now = func() time.Time { return now }
+			require.Equal(t, http.StatusCreated, h.put(credentialPath, template).status)
+			records.Now = time.Now
+			h.finish()
+			require.Equal(t, "rotated", h.cc.Resource(credentialType, "id-1")["Password"])
+		})
+	}
+}
+
+// Test_Put_UncertainCreateWithWriteOnly_Fingerprints checks that a PUT that recovers a first create after a client token
+// conflict compares the template's write-only values with the fingerprints of the create AWS has.
+func Test_Put_UncertainCreateWithWriteOnly_Fingerprints(t *testing.T) {
+	original := map[string]any{"Size": "small", "Password": password}
+
+	// updated recovers the create with the template, finishes the update, and returns the patch UCP sent.
+	updated := func(t *testing.T, h *harness, template map[string]any) string {
+		t.Helper()
+		resp := h.put(credentialPath, template)
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		calls := h.cc.Calls()
+		require.Equal(t, []string{"CreateResource", "GetResource", "UpdateResource"}, operations(calls))
+		records.Now = time.Now
+		h.finish()
+		return calls[2].Document
+	}
+
+	t.Run("an unchanged password is not sent", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		patch := updated(t, h, map[string]any{"Size": "large", "Password": password})
+		require.Contains(t, patch, "/Size")
+		require.NotContains(t, patch, "/Password")
+		require.Equal(t, password, h.cc.Resource(credentialType, "id-1")["Password"])
+	})
+
+	t.Run("a changed password is sent", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		patch := updated(t, h, map[string]any{"Size": "large", "Password": "rotated"})
+		require.Contains(t, patch, "/Password")
+		require.Equal(t, "rotated", h.cc.Resource(credentialType, "id-1")["Password"])
+	})
+
+	// AWS rejects a resend with a new password, so the record must keep the fingerprints of the create AWS has, or the
+	// next PUT with that password would not send it.
+	t.Run("a resend AWS rejected does not replace the fingerprints", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		template := map[string]any{"Size": "large", "Password": "rotated"}
+		h.cc.Errors["CreateResource"] = throttled()
+		require.Equal(t, http.StatusTooManyRequests, h.put(credentialPath, template).status)
+		delete(h.cc.Errors, "CreateResource")
+		h.cc.Calls()
+
+		patch := updated(t, h, template)
+		require.Contains(t, patch, "/Password")
+		require.Equal(t, "rotated", h.cc.Resource(credentialType, "id-1")["Password"])
+	})
+
+	t.Run("a resend AWS rejected keeps the fingerprints of the create", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		h.cc.Errors["CreateResource"] = throttled()
+		require.Equal(t, http.StatusTooManyRequests, h.put(credentialPath, map[string]any{"Size": "large", "Password": "rotated"}).status)
+		delete(h.cc.Errors, "CreateResource")
+		h.cc.Calls()
+
+		patch := updated(t, h, map[string]any{"Size": "large", "Password": password})
+		require.NotContains(t, patch, "/Password")
+	})
+
+	// A resend with the original body gets the original request, so its fingerprints are the create's.
+	t.Run("a resend AWS accepted records its fingerprints", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		require.Equal(t, http.StatusCreated, h.put(credentialPath, original).status)
+		records.Now = time.Now
+		h.finish()
+		require.NotNil(t, h.record(credentialPath).Properties.Fingerprints)
+		h.cc.Calls()
+
+		require.Equal(t, http.StatusCreated, h.put(credentialPath, map[string]any{"Size": "large", "Password": password}).status)
+		calls := h.cc.Calls()
+		require.Equal(t, []string{"GetResource", "UpdateResource"}, operations(calls))
+		require.NotContains(t, calls[1].Document, "/Password")
+	})
+
+	// A resend whose outcome is unknown may be the create AWS has, or not, so UCP no longer knows which password AWS
+	// has, and sends it.
+	t.Run("a resend with an unknown outcome drops the fingerprints", func(t *testing.T) {
+		h := acceptedCreate(t, original)
+		template := map[string]any{"Size": "large", "Password": "rotated"}
+		h.cc.Errors["CreateResource"] = errors.New("connection reset")
+		require.Equal(t, http.StatusInternalServerError, h.put(credentialPath, template).status)
+		require.Nil(t, h.record(credentialPath).Properties.PendingFingerprints)
+		delete(h.cc.Errors, "CreateResource")
+		h.cc.Calls()
+
+		patch := updated(t, h, template)
+		require.Contains(t, patch, "/Password")
+		require.Equal(t, "rotated", h.cc.Resource(credentialType, "id-1")["Password"])
 	})
 }

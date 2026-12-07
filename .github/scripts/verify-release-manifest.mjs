@@ -9,6 +9,10 @@ import {
   validatePublicationManifest
 } from "./publish-draft-release.mjs";
 import { verifySpdxDocument } from "./release-assets.mjs";
+import {
+  usesGhcrBicepExtensions,
+  verifyBicepExtensionOutputs
+} from "./release-bicep-extensions.mjs";
 
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const sorted = (values) => [...values].sort();
@@ -349,6 +353,19 @@ export function verifyReleaseManifest({
     sorted(targets.ociArtifacts.map((entry) => entry.name)),
     sorted((observed.downstream?.ociArtifacts ?? []).map((entry) => entry.name))
   );
+  try {
+    if (usesGhcrBicepExtensions(plan.expectedOutputs)) {
+      verifyBicepExtensionOutputs(
+        plan,
+        sourceSha,
+        observed.downstream?.bicepExtensionLock,
+        observed.downstream?.ociArtifacts
+      );
+      compare("external", "Bicep release contract", "verified", "verified");
+    }
+  } catch (error) {
+    compare("external", "Bicep release contract", "verified", error.message);
+  }
   for (const target of targets.ociArtifacts) {
     const artifact = observed.downstream?.ociArtifacts?.find(
       (entry) => entry.name === target.name
@@ -442,7 +459,11 @@ export function recheckPublication(report, approved) {
   validatePublicationManifest(report, report.tag, report.sourceSha);
 }
 
-async function main(directory, mode) {
+async function main(
+  directory,
+  mode,
+  planFile = path.join(directory, "plan.json")
+) {
   const load = async (name) =>
     JSON.parse(await readFile(path.join(directory, name), "utf8"));
   const observed = await load("observed.json");
@@ -454,7 +475,7 @@ async function main(directory, mode) {
   }
   const report = verifyReleaseManifest({
     ...(await load("context.json")),
-    plan: await load("plan.json"),
+    plan: JSON.parse(await readFile(planFile, "utf8")),
     versions: await load("versions.json"),
     targets: await load("targets.json"),
     observed,
@@ -488,5 +509,5 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  await main(process.argv[2], process.argv[3]);
+  await main(process.argv[2], process.argv[3], process.argv[4]);
 }

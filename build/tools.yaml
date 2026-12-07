@@ -10,7 +10,7 @@ platforms:
 tools:
   - name: yq
     makePrefix: YQ
-    version: v4.54.1
+    version: v4.54.3
     source:
       type: github-release
       repository: mikefarah/yq
@@ -19,16 +19,16 @@ tools:
     platforms:
       linux_amd64:
         asset: yq_linux_amd64
-        checksum: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
+        checksum: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
       linux_arm64:
         asset: yq_linux_arm64
-        checksum: 189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
+        checksum: 89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
       darwin_amd64:
         asset: yq_darwin_amd64
-        checksum: 3a812fce205a4d67014fb71b7fa297092210e580df3d8f52dddc2cf3a599c22b
+        checksum: 96d5105ffd693d6845c54fbd825b2d1bbdb8619e0a2ce6af95e5654e841e0984
       darwin_arm64:
         asset: yq_darwin_arm64
-        checksum: fee511a181bd8b3e6b7da98842b41973bfac8cd3bcd341ed29a584620b5b2844
+        checksum: a2aebb93b5bdcb61bb76f630e42a0ef6a3ee10842a6516cd7b9e4080786ec593
     checksumSource:
       type: github-release-file
       fileTemplate: checksums
@@ -94,7 +94,7 @@ tools:
 
   - name: kubectl
     makePrefix: KUBECTL
-    version: v1.37.1
+    version: v1.37.3
     source:
       type: stable-text
       repository: kubernetes/kubernetes
@@ -103,16 +103,16 @@ tools:
     platforms:
       linux_amd64:
         asset: kubectl
-        checksum: 65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8
+        checksum: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
       linux_arm64:
         asset: kubectl
-        checksum: ff749f4b78d9c4f1ec87307df9b50119ed819e2094aa9810cb9acffc3286c8c7
+        checksum: da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f
       darwin_amd64:
         asset: kubectl
-        checksum: 6851381c486ff6edd691623e3d65c87cb9a5b02887ff8fbbb38d8a031b748387
+        checksum: 82db1bc2b466e9f46ed36d609d8c10523a425664e6e648a666df252b9502fe9e
       darwin_arm64:
         asset: kubectl
-        checksum: fd65982c97ddad3106754b69ffa196d0e543aa591930ae52aed1adfb92f8c77f
+        checksum: 7ac1234e7731e902e5ab2153e2ed29bbe7abddd7b0be5ffd94afb7df47da8f27
     checksumSource:
       type: url-file
       urlTemplate: https://dl.k8s.io/release/{version}/bin/{os}/{arch}/kubectl.sha256
@@ -146,7 +146,7 @@ tools:
 
   - name: helm
     makePrefix: HELM
-    version: v4.3.1
+    version: v4.3.2
     source:
       type: github-release
       repository: helm/helm
@@ -155,16 +155,16 @@ tools:
     platforms:
       linux_amd64:
         asset: helm-{version}-linux-amd64.tar.gz
-        checksum: 0403a88ae20913d11b10a2467b50087721fea7581736da6b9d3992f5357fe54b
+        checksum: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
       linux_arm64:
         asset: helm-{version}-linux-arm64.tar.gz
-        checksum: 8cf8f66ecbc252ac8f7f06cca68aba88508ddfde3a6a34feb1678ad1694b4f88
+        checksum: df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
       darwin_amd64:
         asset: helm-{version}-darwin-amd64.tar.gz
-        checksum: 34bec4eba761ba5c16d1965ee6b8f5b0abe5993974a802274e2a4f0418893d89
+        checksum: 9e0068e9ae18c441d27388190ee7f53ae65eba44bfe910b40bdac44c4b51fa71
       darwin_arm64:
         asset: helm-{version}-darwin-arm64.tar.gz
-        checksum: 6b4e61c8cd27d99e5a801e63ff25dd5c70b36875c2cd659d3e9ce6b76fc23198
+        checksum: 6f3421de3a8cc2ac578c8cfb33b8edde290dde2871bc1bab12e24f2e5caeaa90
     checksumSource:
       type: url-file
       urlTemplate: https://get.helm.sh/{asset}.sha256sum
@@ -250,7 +250,7 @@ tools:
 
   - name: syft
     makePrefix: SYFT
-    version: v1.55.0
+    version: v1.57.2
     source:
       type: github-release
       repository: anchore/syft
@@ -259,19 +259,71 @@ tools:
     platforms:
       linux_amd64:
         asset: syft_{version_no_v}_linux_amd64.tar.gz
-        checksum: bb65249542db5fedeeb4d3f9b018b75e7264dbfbbb10486f044581a92f90490d
+        checksum: ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
       linux_arm64:
         asset: syft_{version_no_v}_linux_arm64.tar.gz
-        checksum: 929bd163db2d7cd2255d3bcb8967208079813d7b46b0c952f7b794d8e2c7d304
+        checksum: 8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
       darwin_amd64:
         asset: syft_{version_no_v}_darwin_amd64.tar.gz
-        checksum: e2e5831cbabaec9a36fe65c34755c1113982c842a685edce3ce0b54a0ded8003
+        checksum: 73c6100bc43fbcc1c99aed3428d859c6289c4076be7e296dde7e427324c15908
       darwin_arm64:
         asset: syft_{version_no_v}_darwin_arm64.tar.gz
-        checksum: 1217c258bd5eb91ef3189cf22a82e02f9cac07e4ce934350f428e93aff674625
+        checksum: 38afbcc03a9d9afac2d7572432fd2c435e051e03930582ea90f4710ffb515224
     checksumSource:
       type: github-release-file
       fileTemplate: syft_{version_no_v}_checksums.txt
+      format: standard
+
+  - name: copa
+    makePrefix: COPA
+    version: v0.15.0
+    source:
+      type: github-release
+      repository: project-copacetic/copacetic
+      latestURL: https://api.github.com/repos/project-copacetic/copacetic/releases/latest
+    downloadTemplate: https://github.com/{repository}/releases/download/{tag}/{asset}
+    platforms:
+      linux_amd64:
+        asset: copa_{version_no_v}_linux_amd64.tar.gz
+        checksum: cff3fe9320f3bd24bafcfd0ce877ef57e23acad0836da0ac6c253919f71c9cad
+      linux_arm64:
+        asset: copa_{version_no_v}_linux_arm64.tar.gz
+        checksum: 2444b6109c6164beef980641ec5f2813bc42b1703add6dd73591ace23051ca8f
+      darwin_amd64:
+        asset: copa_{version_no_v}_darwin_amd64.tar.gz
+        checksum: 47143388c7897e6dc1f73b28d32e6e260c5fa6a9f14e943f040490a373dd21bf
+      darwin_arm64:
+        asset: copa_{version_no_v}_darwin_arm64.tar.gz
+        checksum: b91309b46360c3294bd723399d06523163b387c46245e6c9f97e65e172f453b5
+    checksumSource:
+      type: github-release-file
+      fileTemplate: copacetic_checksums.txt
+      format: standard
+
+  - name: trivy
+    makePrefix: TRIVY
+    version: v0.76.2
+    source:
+      type: github-release
+      repository: aquasecurity/trivy
+      latestURL: https://api.github.com/repos/aquasecurity/trivy/releases/latest
+    downloadTemplate: https://github.com/{repository}/releases/download/{tag}/{asset}
+    platforms:
+      linux_amd64:
+        asset: trivy_{version_no_v}_Linux-64bit.tar.gz
+        checksum: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+      linux_arm64:
+        asset: trivy_{version_no_v}_Linux-ARM64.tar.gz
+        checksum: ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+      darwin_amd64:
+        asset: trivy_{version_no_v}_macOS-64bit.tar.gz
+        checksum: e08bb9ea449ecf66c6bfb03cbb8697c503ff33d35fc585c9747e3eaeb7ed4c7b
+      darwin_arm64:
+        asset: trivy_{version_no_v}_macOS-ARM64.tar.gz
+        checksum: ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8
+    checksumSource:
+      type: github-release-file
+      fileTemplate: trivy_{version_no_v}_checksums.txt
       format: standard
 
   - name: git-cliff
@@ -300,7 +352,7 @@ tools:
 
   - name: terraform
     makePrefix: TERRAFORM
-    version: 1.16.5
+    version: 1.17.2
     source:
       type: hashicorp-checkpoint
       repository: hashicorp/terraform
@@ -309,16 +361,16 @@ tools:
     platforms:
       linux_amd64:
         asset: terraform_{version}_linux_amd64.zip
-        checksum: 2bc2fcfff033265c9e02ca0351f01794eb122f62a9b2a49a3294b9e49eaab5e4
+        checksum: e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b
       linux_arm64:
         asset: terraform_{version}_linux_arm64.zip
-        checksum: 61a50b00485ee4810cf20581ef080fc54d34d666e175c58d9a10501c65c1ccde
+        checksum: 858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c
       darwin_amd64:
         asset: terraform_{version}_darwin_amd64.zip
-        checksum: 9809158e481cf2d3a8433e59179f397b8edb5172397711bd98f6bb32edcaf53b
+        checksum: 66b472dcc36cf770d83757ed4d002c476174842c05c68637b40a7e99519cf3e1
       darwin_arm64:
         asset: terraform_{version}_darwin_arm64.zip
-        checksum: ecdef65e24193d627f27c39baeda31295f08c938d8a3d4764f442fb916d4b7dc
+        checksum: da0c7ef278a911347862758e7573a5907365e66485c2637cf5c217c5e227992e
     checksumSource:
       type: url-file
       urlTemplate: https://releases.hashicorp.com/terraform/{version}/terraform_{version}_SHA256SUMS
@@ -363,7 +415,7 @@ tools:
 
   - name: oras
     makePrefix: ORAS
-    version: v1.3.6
+    version: v1.4.0
     source:
       type: github-release
       repository: oras-project/oras
@@ -372,16 +424,16 @@ tools:
     platforms:
       linux_amd64:
         asset: oras_{version_no_v}_linux_amd64.tar.gz
-        checksum: 66fb0ad7206f3f6fa77ed5b552049d364ccf4b50b1684554f731f76302b52ca0
+        checksum: d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1
       linux_arm64:
         asset: oras_{version_no_v}_linux_arm64.tar.gz
-        checksum: b84269e78dfc2d5329a4aab373da3200de95e6c138338cf6c66c10c0a3f248c1
+        checksum: 0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4
       darwin_amd64:
         asset: oras_{version_no_v}_darwin_amd64.tar.gz
-        checksum: 844e26430aa0afe2c40fdbddafc3b39ef968a6d41955b7380684bd02907fa397
+        checksum: 17d5c1b435023fe86c3a36bfbf048ac352c61484350c5250ce31131f104a2802
       darwin_arm64:
         asset: oras_{version_no_v}_darwin_arm64.tar.gz
-        checksum: e2b25a53234e2471c5fc81936f957fa612065ab559c21834c02d8bfbc2f62b30
+        checksum: 0a7f499bb28793a97bd0939de8654607e753ff6082fd72697a700868b9cdab53
     checksumSource:
       type: github-release-file
       fileTemplate: oras_{version_no_v}_checksums.txt

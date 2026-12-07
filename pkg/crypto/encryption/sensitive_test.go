@@ -17,6 +17,7 @@ limitations under the License.
 package encryption
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/schema"
@@ -27,6 +28,86 @@ const (
 	// testResourceID is a sample resource ID used for testing associated data
 	testResourceID = "/planes/radius/local/resourceGroups/test/providers/Test.Resource/testResources/myResource"
 )
+
+func TestSensitiveDataHandler_EncryptDecrypt_LiteralFieldPaths(t *testing.T) {
+	key, err := GenerateKey()
+	require.NoError(t, err)
+	handler, err := NewSensitiveDataHandlerFromKey(key)
+	require.NoError(t, err)
+
+	for _, container := range []string{"object", "array", "map"} {
+		t.Run(container, func(t *testing.T) {
+			fields := map[string]any{
+				"api.key":      "secret",
+				"items[*]":     "wildcard-secret",
+				"items[0]":     "index-secret",
+				`back\slash`:   "slash-secret",
+				`trailing\`:    "trailing-secret",
+				`mixed\.key[]`: "mixed-secret",
+				"typed.secret": map[string]any{"count": int64(7)},
+				"api":          map[string]any{"key": "public"},
+				"items":        []any{"public"},
+			}
+			properties := map[string]any{}
+			for name := range fields {
+				if name != "api" && name != "items" {
+					properties[name] = map[string]any{
+						"x-radius-sensitive": true,
+						"type":               "string",
+					}
+				}
+			}
+			properties["typed.secret"] = map[string]any{
+				"x-radius-sensitive": true,
+				"type":               "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer"},
+				},
+			}
+			fieldSchema := map[string]any{"type": "object", "properties": properties}
+			var value any = fields
+			switch container {
+			case "array":
+				value = []any{fields}
+				fieldSchema = map[string]any{"type": "array", "items": fieldSchema}
+			case "map":
+				value = map[string]any{"entry.with[syntax]": fields}
+				fieldSchema = map[string]any{"type": "object", "additionalProperties": fieldSchema}
+			}
+			resourceSchema := map[string]any{
+				"properties": map[string]any{"config.name": fieldSchema},
+			}
+			data := map[string]any{"config.name": value}
+			paths := schema.ExtractSensitiveFieldPaths(resourceSchema, "")
+			require.Len(t, paths, 7)
+			require.NoError(t, handler.EncryptSensitiveFields(data, paths, testResourceID))
+			for name := range properties {
+				encrypted, ok := fields[name].(map[string]any)
+				require.True(t, ok, "field %q must be encrypted", name)
+				require.NotEmpty(t, encrypted["encrypted"], name)
+				require.NotEmpty(t, encrypted["nonce"], name)
+			}
+			require.Equal(t, map[string]any{"key": "public"}, fields["api"])
+			require.Equal(t, []any{"public"}, fields["items"])
+
+			require.NoError(t, handler.DecryptSensitiveFieldsWithSchema(t.Context(), data, paths, testResourceID, resourceSchema))
+			require.Equal(t, "secret", fields["api.key"])
+			require.Equal(t, "wildcard-secret", fields["items[*]"])
+			require.Equal(t, "index-secret", fields["items[0]"])
+			require.Equal(t, "slash-secret", fields[`back\slash`])
+			require.Equal(t, "trailing-secret", fields[`trailing\`])
+			require.Equal(t, "mixed-secret", fields[`mixed\.key[]`])
+			require.Equal(t, map[string]any{"count": int64(7)}, fields["typed.secret"])
+
+			schema.RedactFields(data, paths)
+			for name := range properties {
+				require.Nil(t, fields[name], name)
+			}
+			require.Equal(t, map[string]any{"key": "public"}, fields["api"])
+			require.Equal(t, []any{"public"}, fields["items"])
+		})
+	}
+}
 
 func TestSensitiveDataHandler_EncryptDecrypt_SimpleField(t *testing.T) {
 	key, err := GenerateKey()
@@ -61,6 +142,160 @@ func TestSensitiveDataHandler_EncryptDecrypt_SimpleField(t *testing.T) {
 	// Verify password is decrypted
 	require.Equal(t, "super-secret-password", data["password"])
 	require.Equal(t, "admin", data["username"])
+}
+
+func TestSensitiveDataHandler_EncryptDecrypt_EmptyFieldNames(t *testing.T) {
+	key, err := GenerateKey()
+	require.NoError(t, err)
+	handler, err := NewSensitiveDataHandlerFromKey(key)
+	require.NoError(t, err)
+	for _, container := range []string{"object", "array", "map"} {
+		t.Run(container, func(t *testing.T) {
+			secret := map[string]any{"password": "secret"}
+			empty := map[string]any{"": secret, "password": "public"}
+			fieldSchema := map[string]any{"properties": map[string]any{
+				"": map[string]any{"properties": map[string]any{
+					"password": map[string]any{"type": "string", "x-radius-sensitive": true},
+				}},
+			}}
+			var value any = empty
+			switch container {
+			case "array":
+				value = []any{empty}
+				fieldSchema = map[string]any{"items": fieldSchema}
+			case "map":
+				value = map[string]any{"": empty}
+				fieldSchema = map[string]any{"additionalProperties": fieldSchema}
+			}
+			resourceSchema := map[string]any{"properties": map[string]any{
+				"":       map[string]any{"type": "string", "x-radius-sensitive": true},
+				"config": fieldSchema,
+			}}
+			data := map[string]any{"": "root-secret", "config": value}
+			paths := schema.ExtractSensitiveFieldPaths(resourceSchema, "")
+			require.Len(t, paths, 2)
+			require.NoError(t, handler.EncryptSensitiveFields(data, paths, testResourceID))
+			require.IsType(t, map[string]any{}, data[""])
+			require.IsType(t, map[string]any{}, secret["password"])
+			require.Equal(t, "public", empty["password"])
+			require.NoError(t, handler.DecryptSensitiveFieldsWithSchema(t.Context(), data, paths, testResourceID, resourceSchema))
+			require.Equal(t, "root-secret", data[""])
+			require.Equal(t, "secret", secret["password"])
+			schema.RedactFields(data, paths)
+			require.Nil(t, data[""])
+			require.Nil(t, secret["password"])
+			require.Equal(t, "public", empty["password"])
+		})
+	}
+}
+
+func TestSensitiveDataHandler_DecryptLegacyFieldPaths(t *testing.T) {
+	oldKey, err := GenerateKey()
+	require.NoError(t, err)
+	currentKey, err := GenerateKey()
+	require.NoError(t, err)
+	oldEncryptor, err := NewEncryptorWithVersion(oldKey, 1)
+	require.NoError(t, err)
+	oldHandler := NewSensitiveDataHandler(oldEncryptor)
+	provider, err := NewInMemoryKeyProviderWithVersions(map[int][]byte{1: oldKey, 2: currentKey}, 2)
+	require.NoError(t, err)
+	handler, err := NewSensitiveDataHandlerFromProvider(t.Context(), provider)
+	require.NoError(t, err)
+
+	for _, container := range []string{"object", "array", "map"} {
+		for _, withSchema := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/schema=%t", container, withSchema), func(t *testing.T) {
+				fields := map[string]any{}
+				properties := map[string]any{}
+				for _, name := range []string{`back\slash`, `trailing\`, "close]", `mixed\]`} {
+					oldPath := `config\name]`
+					if container != "object" {
+						oldPath += "[*]"
+					}
+					oldPath += "." + name
+					// Before path escaping, the raw property names formed the authenticated path.
+					fields[name], err = oldHandler.encryptValue("legacy-secret", []byte(testResourceID+":"+oldPath))
+					require.NoError(t, err)
+					properties[name] = map[string]any{"type": "string", "x-radius-sensitive": true}
+				}
+				fieldSchema := map[string]any{"type": "object", "properties": properties}
+				var value any = fields
+				switch container {
+				case "array":
+					value = []any{fields}
+					fieldSchema = map[string]any{"type": "array", "items": fieldSchema}
+				case "map":
+					value = map[string]any{"entry": fields}
+					fieldSchema = map[string]any{"type": "object", "additionalProperties": fieldSchema}
+				}
+				resourceSchema := map[string]any{"properties": map[string]any{`config\name]`: fieldSchema}}
+				data := map[string]any{`config\name]`: value}
+				paths := schema.ExtractSensitiveFieldPaths(resourceSchema, "")
+				if withSchema {
+					err = handler.DecryptSensitiveFieldsWithSchema(t.Context(), data, paths, testResourceID, resourceSchema)
+				} else {
+					err = handler.DecryptSensitiveFields(t.Context(), data, paths, testResourceID)
+				}
+				require.NoError(t, err)
+				for name := range properties {
+					require.Equal(t, "legacy-secret", fields[name], name)
+				}
+			})
+		}
+	}
+}
+
+func TestSensitiveDataHandler_DecryptLegacyFieldPaths_Binding(t *testing.T) {
+	key, err := GenerateKey()
+	require.NoError(t, err)
+	handler, err := NewSensitiveDataHandlerFromKey(key)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name        string
+		field       string
+		oldPath     string
+		resourceID  string
+		modernField string
+		tamper      bool
+	}{
+		{name: "other resource", field: `back\slash`, oldPath: `back\slash`, resourceID: testResourceID + "-other"},
+		{name: "other field", field: `back\slash`, oldPath: `other\field`, resourceID: testResourceID},
+		{name: "literal dot", field: "api.key", oldPath: "api.key", resourceID: testResourceID},
+		{name: "literal wildcard", field: "items[*]", oldPath: "items[*]", resourceID: testResourceID},
+		{name: "literal index", field: "items[0]", oldPath: "items[0]", resourceID: testResourceID},
+		{name: "empty name versus zero", field: "", oldPath: "0", resourceID: testResourceID},
+		{name: "empty name versus literal marker", field: "", modernField: `\0`},
+		{name: "mixed dot and backslash", field: `api.key\name`, oldPath: `api.key\name`, resourceID: testResourceID},
+		{name: "tampered ciphertext", field: `back\slash`, oldPath: `back\slash`, resourceID: testResourceID, tamper: true},
+		{name: "modern versus legacy backslash", field: `back\\slash`, modernField: `back\slash`},
+		{name: "modern versus legacy bracket", field: `close\]`, modernField: "close]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var encrypted any
+			if tc.modernField != "" {
+				source := map[string]any{tc.modernField: "secret"}
+				sourceSchema := map[string]any{"properties": map[string]any{
+					tc.modernField: map[string]any{"x-radius-sensitive": true},
+				}}
+				require.NoError(t, handler.EncryptSensitiveFields(source, schema.ExtractSensitiveFieldPaths(sourceSchema, ""), testResourceID))
+				encrypted = source[tc.modernField]
+			} else {
+				encrypted, err = handler.encryptValue("secret", []byte(tc.resourceID+":"+tc.oldPath))
+				require.NoError(t, err)
+			}
+			if tc.tamper {
+				encrypted.(map[string]any)["nonce"] = "AAAAAAAAAAAAAAAA"
+			}
+			resourceSchema := map[string]any{"properties": map[string]any{
+				tc.field: map[string]any{"x-radius-sensitive": true},
+			}}
+			data := map[string]any{tc.field: encrypted}
+			err := handler.DecryptSensitiveFields(t.Context(), data, schema.ExtractSensitiveFieldPaths(resourceSchema, ""), testResourceID)
+			require.ErrorIs(t, err, ErrFieldDecryptionFailed)
+			require.Equal(t, encrypted, data[tc.field])
+		})
+	}
 }
 
 func TestSensitiveDataHandler_EncryptDecrypt_NestedField(t *testing.T) {
@@ -766,64 +1001,83 @@ func TestGetSchemaForPath(t *testing.T) {
 	}
 }
 
-// Test versioned key rotation support
 func TestSensitiveDataHandler_VersionedKeyRotation(t *testing.T) {
 	ctx := t.Context()
 
-	// Generate two different keys
 	key1, err := GenerateKey()
 	require.NoError(t, err)
 	key2, err := GenerateKey()
 	require.NoError(t, err)
 
-	// Create a provider with both keys, version 1 is current
 	provider, err := NewInMemoryKeyProviderWithVersions(map[int][]byte{1: key1, 2: key2}, 1)
 	require.NoError(t, err)
 
-	// Create handler with version 1 as current
-	handler1, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	handler, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
 	require.NoError(t, err)
 
-	// Encrypt data with version 1
-	data := map[string]any{
-		"password": "secret-v1",
-	}
-	err = handler1.EncryptSensitiveFields(data, []string{"password"}, testResourceID)
+	pendingV1 := map[string]any{"password": "pending-secret-v1"}
+	err = handler.EncryptSensitiveFields(pendingV1, []string{"password"}, testResourceID)
 	require.NoError(t, err)
+	encryptedV1 := pendingV1["password"].(map[string]any)
+	require.Equal(t, float64(1), encryptedV1["version"])
 
-	// Verify it's encrypted
-	encData := data["password"].(map[string]any)
-	require.NotEmpty(t, encData["encrypted"])
-	require.Equal(t, float64(1), encData["version"]) // JSON unmarshals to float64
-
-	// Simulate key rotation: set version 2 as current
 	err = provider.SetCurrentVersion(2)
 	require.NoError(t, err)
 
-	// Create new handler (would happen on pod restart after rotation)
-	handler2, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	afterRotation := map[string]any{"password": "secret-v2"}
+	err = handler.EncryptSensitiveFieldsWithContext(ctx, afterRotation, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	encryptedV2 := afterRotation["password"].(map[string]any)
+	require.Equal(t, float64(2), encryptedV2["version"])
+
+	rotatedWorker, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
+	require.NoError(t, err)
+	retainedV1 := map[string]any{"password": pendingV1["password"]}
+	err = rotatedWorker.DecryptSensitiveFields(ctx, retainedV1, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	require.Equal(t, "pending-secret-v1", retainedV1["password"])
+
+	delete(provider.keys, 1)
+
+	afterPruning := map[string]any{"password": "secret-v2-after-pruning"}
+	err = handler.EncryptSensitiveFieldsWithContext(ctx, afterPruning, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	encryptedV2AfterPruning := afterPruning["password"].(map[string]any)
+	require.Equal(t, float64(2), encryptedV2AfterPruning["version"])
+
+	worker, err := NewSensitiveDataHandlerFromProvider(ctx, provider)
 	require.NoError(t, err)
 
-	// Handler2 should be able to decrypt data encrypted with version 1
-	// because it has access to all keys via the provider
-	err = handler2.DecryptSensitiveFields(ctx, data, []string{"password"}, testResourceID)
+	err = worker.DecryptSensitiveFields(ctx, afterRotation, []string{"password"}, testResourceID)
 	require.NoError(t, err)
-	require.Equal(t, "secret-v1", data["password"])
+	require.Equal(t, "secret-v2", afterRotation["password"])
 
-	// Now encrypt new data with handler2 (should use version 2)
-	data2 := map[string]any{
-		"password": "secret-v2",
-	}
-	err = handler2.EncryptSensitiveFields(data2, []string{"password"}, testResourceID)
+	err = worker.DecryptSensitiveFields(ctx, afterPruning, []string{"password"}, testResourceID)
+	require.NoError(t, err)
+	require.Equal(t, "secret-v2-after-pruning", afterPruning["password"])
+
+	err = worker.DecryptSensitiveFields(ctx, pendingV1, []string{"password"}, testResourceID)
+	require.ErrorIs(t, err, ErrFieldDecryptionFailed)
+	require.ErrorContains(t, err, "key version not found")
+}
+
+func TestSensitiveDataHandler_KeyRefreshFailureDoesNotUseStartupKey(t *testing.T) {
+	key, err := GenerateKey()
 	require.NoError(t, err)
 
-	encData2 := data2["password"].(map[string]any)
-	require.Equal(t, float64(2), encData2["version"]) // Should be version 2
-
-	// Decrypt the version 2 data
-	err = handler2.DecryptSensitiveFields(ctx, data2, []string{"password"}, testResourceID)
+	provider, err := NewInMemoryKeyProvider(key)
 	require.NoError(t, err)
-	require.Equal(t, "secret-v2", data2["password"])
+
+	handler, err := NewSensitiveDataHandlerFromProvider(t.Context(), provider)
+	require.NoError(t, err)
+
+	delete(provider.keys, 1)
+
+	data := map[string]any{"password": "secret"}
+	err = handler.EncryptSensitiveFields(data, []string{"password"}, testResourceID)
+	require.ErrorIs(t, err, ErrFieldEncryptionFailed)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	require.Equal(t, "secret", data["password"])
 }
 
 func TestSensitiveDataHandler_DecryptWithOldKeyVersion(t *testing.T) {

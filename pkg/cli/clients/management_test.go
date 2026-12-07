@@ -450,10 +450,10 @@ func Test_Resource(t *testing.T) {
 		resourceTypes, err := client.ListAllResourceTypesNames(t.Context(), "local")
 		require.NoError(t, err)
 		require.Equal(t, []string{
+			"Applications.Core/environments",
 			"Applications.Test1/resourceType1",
 			"Applications.Test2/resourceType2",
 			"Applications.Test3/resourceType3",
-			"Applications.Core/environments",
 		}, resourceTypes)
 
 		// Radius.Core/environments is excluded here on purpose: this is an inventory query. It must
@@ -710,6 +710,64 @@ func Test_Resource(t *testing.T) {
 		require.Empty(t, resources)
 	})
 
+	inventoryListTests := []struct {
+		name          string
+		list          func(context.Context, *UCPApplicationsManagementClient) ([]generated.GenericResource, error)
+		wantResources int
+		// wantTypeLists is the number of per-type list traversals; each type is listed once.
+		wantTypeLists int
+	}{
+		{
+			name: "ListResourcesInApplication",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInApplication(ctx, "test-application")
+			},
+			wantResources: inventoryResourceTypeCount,
+			wantTypeLists: inventoryResourceTypeCount,
+		},
+		{
+			name: "ListResourcesInEnvironment",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInEnvironment(ctx, "test-environment")
+			},
+			wantResources: 2 * inventoryResourceTypeCount,
+			wantTypeLists: inventoryResourceTypeCount,
+		},
+		{
+			name: "ListResourcesInEnvironmentOrApplications",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInEnvironmentOrApplications(ctx, "test-environment", []string{"test-application"})
+			},
+			wantResources: 2 * inventoryResourceTypeCount,
+			wantTypeLists: inventoryResourceTypeCount,
+		},
+	}
+	for _, tt := range inventoryListTests {
+		t.Run(tt.name+" lists each type without a provider summary request", func(t *testing.T) {
+			t.Parallel()
+
+			mockResourceClient := NewMockgenericResourceClient(gomock.NewController(t))
+			mockResourceProviderClient := NewMockresourceProviderClient(gomock.NewController(t))
+			client := createResourceAndResourceProviderClient(mockResourceClient, mockResourceProviderClient)
+
+			mockResourceProviderClient.EXPECT().
+				NewListProviderSummariesPager("local", gomock.Any()).
+				Return(pager(resourceProviderSummaryPages)).
+				Times(1)
+			mockResourceProviderClient.EXPECT().GetProviderSummary(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+			mockResourceClient.EXPECT().
+				NewListByRootScopePager(gomock.Any()).
+				DoAndReturn(func(*generated.GenericResourcesClientListByRootScopeOptions) *runtime.Pager[generated.GenericResourcesClientListByRootScopeResponse] {
+					return pager(listPages)
+				}).
+				Times(tt.wantTypeLists)
+
+			resources, err := tt.list(t.Context(), client)
+			require.NoError(t, err)
+			require.Len(t, resources, tt.wantResources)
+		})
+	}
+
 	t.Run("GetResource", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		mock := NewMockgenericResourceClient(ctrl)
@@ -809,7 +867,7 @@ func Test_Resource(t *testing.T) {
 
 		deleted, err := client.DeleteResource(t.Context(), testResourceType, testResourceID, false)
 		require.NoError(t, err)
-		require.True(t, deleted)
+		require.True(t, deleted.Deleted)
 	})
 
 	t.Run("Radius.Core resources use specific API version", func(t *testing.T) {
@@ -856,62 +914,6 @@ func Test_Resource(t *testing.T) {
 		// This indirectly tests that getGenericClient handles Radius.Core resources correctly
 		_, err := client.GetResource(t.Context(), "Radius.Core/environments", "test-env")
 		require.NoError(t, err)
-	})
-}
-
-func Test_ForceDeletePolicy(t *testing.T) {
-	t.Run("adds force=true query parameter to DELETE requests", func(t *testing.T) {
-		p := &forceDeletePolicy{}
-
-		// Create a minimal pipeline with a transport that captures the request URL.
-		var capturedURL string
-		pipeline := runtime.NewPipeline("test", "v1.0.0", runtime.PipelineOptions{
-			PerCall: []policy.Policy{p},
-		}, &policy.ClientOptions{
-			Transport: &mockTransport{
-				do: func(req *http.Request) (*http.Response, error) {
-					capturedURL = req.URL.String()
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       http.NoBody,
-					}, nil
-				},
-			},
-		})
-
-		req, err := runtime.NewRequest(t.Context(), http.MethodDelete, "http://localhost/test?api-version=2023-10-01-preview")
-		require.NoError(t, err)
-
-		_, err = pipeline.Do(req)
-		require.NoError(t, err)
-		require.Contains(t, capturedURL, "force=true")
-		require.Contains(t, capturedURL, "api-version=2023-10-01-preview")
-	})
-
-	t.Run("skips non-DELETE requests", func(t *testing.T) {
-		p := &forceDeletePolicy{}
-
-		var capturedURL string
-		pipeline := runtime.NewPipeline("test", "v1.0.0", runtime.PipelineOptions{
-			PerCall: []policy.Policy{p},
-		}, &policy.ClientOptions{
-			Transport: &mockTransport{
-				do: func(req *http.Request) (*http.Response, error) {
-					capturedURL = req.URL.String()
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       http.NoBody,
-					}, nil
-				},
-			},
-		})
-
-		req, err := runtime.NewRequest(t.Context(), http.MethodGet, "http://localhost/test?api-version=2023-10-01-preview")
-		require.NoError(t, err)
-
-		_, err = pipeline.Do(req)
-		require.NoError(t, err)
-		require.NotContains(t, capturedURL, "force=true")
 	})
 }
 
@@ -1084,6 +1086,114 @@ func Test_CreateOrUpdateResource_APIVersion(t *testing.T) {
 	}
 }
 
+func Test_ListResourcesInventory_APIVersion(t *testing.T) {
+	t.Parallel()
+
+	summaries := []ucp.ResourceProvidersClientListProviderSummariesResponse{
+		{
+			Value: []*ucp.ResourceProviderSummary{
+				{
+					Name: new("Applications.Test"),
+					ResourceTypes: map[string]*ucp.ResourceProviderSummaryResourceType{
+						"withDefault": {
+							APIVersions: map[string]*ucp.ResourceTypeSummaryResultAPIVersion{
+								"2023-05-01": {},
+								"2024-01-01": {},
+								"2025-01-01": {},
+							},
+							DefaultAPIVersion: new("2024-01-01"),
+						},
+						"withoutDefault": {
+							APIVersions: map[string]*ucp.ResourceTypeSummaryResultAPIVersion{
+								"2025-08-01-preview": {},
+								"2024-01-01":         {},
+								"2023-05-01":         {},
+							},
+						},
+						"withoutVersions": {},
+						"withoutSummary":  nil,
+					},
+				},
+			},
+			NextLink: new("0"),
+		},
+	}
+
+	// The generic client sends 2023-10-01-preview when no API version is resolved.
+	expected := map[string]string{
+		"Applications.Test/withDefault":     "2024-01-01",
+		"Applications.Test/withoutDefault":  "2023-05-01",
+		"Applications.Test/withoutVersions": "2023-10-01-preview",
+		"Applications.Test/withoutSummary":  "2023-10-01-preview",
+	}
+
+	tests := []struct {
+		name string
+		list func(context.Context, *UCPApplicationsManagementClient) ([]generated.GenericResource, error)
+	}{
+		{
+			name: "ListResourcesInApplication",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInApplication(ctx, "test-application")
+			},
+		},
+		{
+			name: "ListResourcesInEnvironment",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInEnvironment(ctx, "test-environment")
+			},
+		},
+		{
+			name: "ListResourcesInEnvironmentOrApplications",
+			list: func(ctx context.Context, client *UCPApplicationsManagementClient) ([]generated.GenericResource, error) {
+				return client.ListResourcesInEnvironmentOrApplications(ctx, "test-environment", []string{"test-application"})
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			listAPIVersions := map[string]string{}
+			transport := &mockTransport{
+				do: func(req *http.Request) (*http.Response, error) {
+					_, resourceType, _ := strings.Cut(req.URL.Path, "/providers/")
+					listAPIVersions[resourceType] = req.URL.Query().Get("api-version")
+					header := http.Header{}
+					header.Set("Content-Type", "application/json")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     header,
+						Body:       io.NopCloser(strings.NewReader(`{"value": []}`)),
+						Request:    req,
+					}, nil
+				},
+			}
+
+			ctrl := gomock.NewController(t)
+			rpClient := NewMockresourceProviderClient(ctrl)
+			rpClient.EXPECT().
+				NewListProviderSummariesPager(gomock.Any(), gomock.Any()).
+				Return(pager(summaries))
+
+			client := &UCPApplicationsManagementClient{
+				RootScope: testScope,
+				ClientOptions: &arm.ClientOptions{
+					Transport: transport,
+				},
+				resourceProviderClientFactory: func() (resourceProviderClient, error) {
+					return rpClient, nil
+				},
+			}
+
+			_, err := tt.list(t.Context(), client)
+			require.NoError(t, err)
+			require.Equal(t, expected, listAPIVersions)
+		})
+	}
+}
+
 func Test_DeleteResource_ForceQueryParameter(t *testing.T) {
 	t.Parallel()
 
@@ -1165,6 +1275,90 @@ func Test_DeleteResource_ForceQueryParameter(t *testing.T) {
 			} else {
 				require.False(t, foundForce, "did not expect force=true in request URL, got URLs: %v", capturedURLs)
 			}
+		})
+	}
+}
+
+func Test_DeleteResource_ReportsSkippedRecipeDeployments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		finalStatus string
+		deleted     bool
+		skipped     []string
+	}{
+		{
+			name:        "forced delete that skipped recipe deployments",
+			finalStatus: `{"status":"Succeeded","properties":{"skippedRecipeDeployments":["deployment-1","deployment-2"]}}`,
+			deleted:     true,
+			skipped:     []string{"deployment-1", "deployment-2"},
+		},
+		{
+			name:        "delete without skipped recipe deployments",
+			finalStatus: `{"status":"Succeeded"}`,
+			deleted:     true,
+		},
+		{
+			name:    "resource not found",
+			deleted: false,
+		},
+		{
+			name:        "synchronous delete without a body",
+			finalStatus: "sync",
+			deleted:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			transport := &mockTransport{
+				do: func(req *http.Request) (*http.Response, error) {
+					header := http.Header{}
+					header.Set("Content-Type", "application/json")
+					if req.Method == http.MethodDelete {
+						if !tt.deleted {
+							return &http.Response{StatusCode: http.StatusNoContent, Header: header, Body: http.NoBody, Request: req}, nil
+						}
+						if tt.finalStatus == "sync" {
+							return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody, Request: req}, nil
+						}
+						statusURL := *req.URL
+						statusURL.Path = "/operationStatuses/operation"
+						statusURL.RawQuery = ""
+						header.Set("Azure-AsyncOperation", statusURL.String())
+						return &http.Response{StatusCode: http.StatusAccepted, Header: header, Body: http.NoBody, Request: req}, nil
+					}
+					require.Equal(t, "/operationStatuses/operation", req.URL.Path)
+					return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(tt.finalStatus)), Request: req}, nil
+				},
+			}
+
+			ctrl := gomock.NewController(t)
+			rpClient := NewMockresourceProviderClient(ctrl)
+			rpClient.EXPECT().
+				GetProviderSummary(gomock.Any(), "local", "Applications.Test", gomock.Any()).
+				Return(ucp.ResourceProvidersClientGetProviderSummaryResponse{
+					Name: new("Applications.Test"),
+					ResourceTypes: map[string]*ucp.ResourceProviderSummaryResourceType{
+						"testResource": {APIVersions: map[string]*ucp.ResourceTypeSummaryResultAPIVersion{version: {}}},
+					},
+				}, nil)
+
+			client := &UCPApplicationsManagementClient{
+				RootScope:     testScope,
+				ClientOptions: &arm.ClientOptions{ClientOptions: policy.ClientOptions{Transport: transport}},
+				resourceProviderClientFactory: func() (resourceProviderClient, error) {
+					return rpClient, nil
+				},
+			}
+
+			result, err := client.DeleteResource(t.Context(), "Applications.Test/testResource", testScope+"/providers/Applications.Test/testResource/myresource", true)
+			require.NoError(t, err)
+			require.Equal(t, tt.deleted, result.Deleted)
+			require.Equal(t, tt.skipped, result.SkippedRecipeDeployments)
 		})
 	}
 }
