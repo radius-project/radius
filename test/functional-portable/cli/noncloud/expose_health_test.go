@@ -18,9 +18,12 @@ package resource_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 	"time"
 
@@ -125,3 +128,69 @@ func Test_ExposeAndCheckHealth_RetriesTakenPort(t *testing.T) {
 		})
 	}
 }
+
+func Test_ExposeAndCheckHealth_Fails(t *testing.T) {
+	t.Parallel()
+
+	const taken = "Error: failed to port-forward: unable to listen on any of the requested ports: [{1001 3000}]"
+	for _, tc := range []struct {
+		name string
+		// output is what rad prints before it exits on its own.
+		output  string
+		tried   []int
+		failure string
+	}{
+		{name: "the port is taken on every attempt", output: taken, tried: []int{1001, 1002, 1003}, failure: "port 1003 was taken on every attempt"},
+		{name: "rad fails for another reason", output: "Error: the application app was not found", tried: []int{1001}, failure: "health check failed on port 1001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var tried []int
+			getPort := func() (int, error) {
+				port := 1001 + len(tried)
+				tried = append(tried, port)
+				return port, nil
+			}
+			expose := func(ctx context.Context, port int) (string, error) {
+				return tc.output, errors.New("exit status 1")
+			}
+			checkHealth := func(ctx context.Context, port int) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+
+			recorder := &failureRecorder{}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				exposeAndCheckHealth(t.Context(), recorder, 3, getPort, expose, checkHealth)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				require.Fail(t, "exposeAndCheckHealth kept retrying")
+			}
+			require.Equal(t, tc.tried, tried)
+			require.Len(t, recorder.failures, 1)
+			require.Contains(t, recorder.failures[0], tc.failure)
+			require.Contains(t, recorder.failures[0], tc.output)
+		})
+	}
+}
+
+// failureRecorder records failures, and stops the goroutine that fails, as testing.T does.
+type failureRecorder struct {
+	failures []string
+}
+
+func (r *failureRecorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+}
+
+func (r *failureRecorder) FailNow() {
+	runtime.Goexit()
+}
+
+func (r *failureRecorder) Logf(format string, args ...any) {}

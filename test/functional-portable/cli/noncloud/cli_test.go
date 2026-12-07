@@ -153,12 +153,18 @@ func verifyCLIBasics(ctx context.Context, t *testing.T, test rp.RPTest) {
 	})
 }
 
+// exposeT is the part of *testing.T that exposeAndCheckHealth uses, so a test can record its failures.
+type exposeT interface {
+	require.TestingT
+	Logf(format string, args ...any)
+}
+
 // exposeAndCheckHealth runs expose on a free local port and checks the health endpoint through
 // it. Another process can take the port after getPort releases it. rad then exits because it
 // cannot listen, so the check stops and the next attempt uses a new port.
 func exposeAndCheckHealth(
 	ctx context.Context,
-	t *testing.T,
+	t exposeT,
 	attempts int,
 	getPort func() (int, error),
 	expose func(ctx context.Context, port int) (string, error),
