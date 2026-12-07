@@ -28,7 +28,7 @@ down  Delete only the cluster created by this kit; retain logs and credentials.
 Environment:
   RBAC_POC_CLUSTER  Dedicated name, radius-user-rbac-poc[-suffix].
   RBAC_POC_RUNTIME docker or podman (auto-detected).
-  RBAC_POC_SKIP_BUILD=true Reuse previously built and loaded POC images.
+  RBAC_POC_SKIP_BUILD=true Reuse previously built POC images and load them.
   RBAC_POC_IMAGE_TAG Local component tag (default: user-rbac-poc).
   RBAC_POC_ENGINE_IMAGE Deployment engine image (accepts a digest reference).
   RBAC_POC_ENGINE_TAG Deployment engine tag (default: latest).
@@ -108,22 +108,23 @@ up() {
         x86_64 | amd64) arch=amd64 ;;
         *) die "unsupported node architecture ${arch}" ;;
     esac
-    if [[ "${RBAC_POC_SKIP_BUILD:-false}" != true ]]; then
-        make -C "${ROOT}" build-rad copy-manifests
-        for image in ucpd applications-rp dynamic-rp controller pre-upgrade; do
+    local skip_build="${RBAC_POC_SKIP_BUILD:-false}"
+    [[ "${skip_build}" == true ]] || make -C "${ROOT}" build-rad copy-manifests
+    for image in ucpd applications-rp dynamic-rp controller pre-upgrade; do
+        if [[ "${skip_build}" != true ]]; then
             make -C "${ROOT}" "build-${image}-linux-${arch}"
             "${RUNTIME}" build --platform "linux/${arch}" \
                 --build-arg "TARGETARCH=${arch}" \
                 --tag "localhost/user-rbac-poc/${image}:${tag}" \
                 --file "${ROOT}/deploy/images/${image}/Dockerfile" \
                 "${ROOT}/dist"
-            archive="${STATE}/${image}.tar"
-            "${RUNTIME}" save --output "${archive}" \
-                "localhost/user-rbac-poc/${image}:${tag}"
-            kind load image-archive --name "${CLUSTER}" "${archive}"
-            rm "${archive}"
-        done
-    fi
+        fi
+        archive="${STATE}/${image}.tar"
+        "${RUNTIME}" save --output "${archive}" \
+            "localhost/user-rbac-poc/${image}:${tag}"
+        kind load image-archive --name "${CLUSTER}" "${archive}"
+        rm "${archive}"
+    done
     local internal_enabled=true internal_dry_run=false user_rbac=true user_mode=Enforce
     case "${RBAC_POC_INTERNAL_MODE:-enforce}" in
         enforce) ;;
