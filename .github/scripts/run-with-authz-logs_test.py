@@ -144,6 +144,15 @@ def pod(name, restarts=0, part_of="radius"):
     }
 
 
+
+def starting_pod(name):
+    # A starting pod declares its containers before it reports their statuses.
+    starting = pod(name, part_of="")
+    del starting["status"]
+    starting["spec"] = {"containers": [{"name": "ucp"}]}
+    return starting
+
+
 class CollectorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -213,6 +222,16 @@ class CollectorTests(unittest.TestCase):
         unlabeled = pod("ucp-unlabeled", part_of="")
         self.assert_unlabeled_radius_component_fails(
             f'wait_for("watch-started")\nevent("ADDED", {unlabeled!r})\n'
+            'time.sleep(.3)\n')
+
+    def test_starting_unlabeled_radius_component_in_inventory_fails(self):
+        self.inventory([starting_pod("ucp-starting")])
+        self.assert_unlabeled_radius_component_fails('time.sleep(.3)\n')
+
+    def test_starting_unlabeled_radius_component_from_watch_fails(self):
+        starting = starting_pod("ucp-starting")
+        self.assert_unlabeled_radius_component_fails(
+            f'wait_for("watch-started")\nevent("ADDED", {starting!r})\n'
             'time.sleep(.3)\n')
 
     def test_missing_previous_log_of_radius_pod_fails(self):
