@@ -99,10 +99,6 @@ func validateEndpoint(properties map[string]any) error {
 		(len(name) > maxEndpointName || !endpointName.MatchString(name) || strings.Contains(name, "--") || strings.HasSuffix(name, "-")) {
 		return invalid(endpointAccessType, "EndpointName", "1 to 30 lowercase letters, digits, and hyphens, starting with a letter, without two hyphens in a row or a hyphen at the end")
 	}
-	if awsapi.SetsEmpty(properties, "OwnerAccount") {
-		// Leaving "" out of the create would make the endpoint in the caller's account, not the one the template names.
-		return awsapi.Empty("OwnerAccount", "set a 12-digit account ID, or leave it out for the caller's account")
-	}
 	if owner := awsapi.String(properties, "OwnerAccount"); owner != "" && !ownerAccount.MatchString(owner) {
 		return invalid(endpointAccessType, "OwnerAccount", "a 12-digit account ID")
 	}
@@ -206,6 +202,11 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 	p := request.Properties
 	if err := validateEndpoint(p); err != nil {
 		return "", err
+	}
+	if awsapi.SetsEmpty(p, "OwnerAccount") {
+		// Leaving "" out of the create would make the endpoint in the caller's account, not one the template names.
+		// OwnerAccount is create-only and write-only, so only a create checks it: an update never sends it.
+		return "", awsapi.Empty("OwnerAccount", "set a 12-digit account ID, or leave it out for the caller's account")
 	}
 	subnets, _ := stringList(endpointAccessType, p, "SubnetIds")
 	groups, _ := stringList(endpointAccessType, p, "VpcSecurityGroupIds")

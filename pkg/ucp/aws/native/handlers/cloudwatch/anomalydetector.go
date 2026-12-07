@@ -627,8 +627,14 @@ func (h *AnomalyDetector) Delete(ctx context.Context, region string, identifier 
 	}
 	input := &cloudwatch.DeleteAnomalyDetectorInput{}
 	if id.isMath() {
+		// The identifier holds the queries as a create sent them, which may set an enum to "" from before Decode
+		// rejected it, so they are read as they are rather than checked as a template.
 		math := &types.MetricMathAnomalyDetector{}
-		if err := awsapi.Decode(map[string]any{"MetricDataQueries": id.MetricDataQueries}, math); err != nil {
+		b, err := json.Marshal(map[string]any{"MetricDataQueries": id.MetricDataQueries})
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, math); err != nil {
 			return err
 		}
 		input.MetricMathAnomalyDetector = math

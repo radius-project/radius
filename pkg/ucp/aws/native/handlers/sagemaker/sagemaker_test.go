@@ -113,7 +113,7 @@ func Test_Suite_TrialComponent(t *testing.T) {
 			return &fs.of(h).failer
 		}),
 		API:           trialComponentAPI,
-		EmptyRejected: []string{"DisplayName", "StartTime", "EndTime", "Status/PrimaryStatus"},
+		EmptyRejected: []string{"DisplayName", "Status/PrimaryStatus"},
 	})
 }
 
@@ -163,6 +163,18 @@ func Test_Create_InvalidTime(t *testing.T) {
 		require.Contains(t, failure.Message, name)
 		require.NotContains(t, failure.Message, "Jan 2 2026", "the message names the property, not its value")
 	}
+}
+
+// Test_Create_EmptyTime checks that a create leaves out a time set to "", which then reads as unset, so a redeploy
+// changes nothing.
+func Test_Create_EmptyTime(t *testing.T) {
+	h := NewTrialComponent(newFakeAPI(awsfake.NewCloudControl()))
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: with(trial, map[string]any{"StartTime": "", "EndTime": ""})})
+	require.NoError(t, err)
+	props, err := h.Read(t.Context(), region, "app-trial")
+	require.NoError(t, err)
+	require.NotContains(t, props, "StartTime")
+	require.NotContains(t, props, "EndTime")
 }
 
 func Test_Create_Fails(t *testing.T) {
@@ -220,6 +232,17 @@ func Test_Update(t *testing.T) {
 		var failure *native.Failure
 		require.ErrorAs(t, update(with(trial, map[string]any{"EndTime": "tomorrow"}), "EndTime"), &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	})
+
+	t.Run("a time changed to empty is rejected", func(t *testing.T) {
+		for _, name := range timeProperties {
+			before := api.store.Resource(trialComponentType, "app-trial")[name]
+			var failure *native.Failure
+			require.ErrorAs(t, update(with(trial, map[string]any{name: ""}), name), &failure, name)
+			require.Contains(t, failure.Message, name+" can't be empty")
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Equal(t, before, api.store.Resource(trialComponentType, "app-trial")[name], "AWS keeps its value")
+		}
 	})
 
 	t.Run("an invalid status is rejected", func(t *testing.T) {

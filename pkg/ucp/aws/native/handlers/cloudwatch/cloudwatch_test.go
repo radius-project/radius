@@ -309,6 +309,22 @@ func Test_MetricMath(t *testing.T) {
 	require.ErrorIs(t, h.Delete(t.Context(), region, identifier), native.ErrNotFound)
 }
 
+// Test_MetricMath_EmptyEnum checks that a metric math detector's Unit set to "" is rejected before any AWS call, while
+// a delete still reads an identifier a create made before that, which holds the "", and sends the delete.
+func Test_MetricMath_EmptyEnum(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := newHandler(api)
+	detector := mathDetector("m1")
+	detector["MetricDataQueries"].([]any)[0].(map[string]any)["MetricStat"].(map[string]any)["Unit"] = ""
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"MetricMathAnomalyDetector": detector}})
+	require.ErrorContains(t, err, "MetricMathAnomalyDetector/MetricDataQueries/*/MetricStat/Unit can't be empty")
+	require.Empty(t, api.store.List(anomalyDetectorType), "nothing reaches AWS")
+
+	identifier, err := json.Marshal(detector)
+	require.NoError(t, err)
+	require.ErrorIs(t, h.Delete(t.Context(), region, string(identifier)), native.ErrNotFound, "the delete reaches AWS")
+}
+
 func Test_ReadMatchesExactly(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	h := newHandler(api)

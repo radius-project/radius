@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -175,9 +174,10 @@ func timeOf(properties map[string]any, name string) (*time.Time, error) {
 	return &t, nil
 }
 
-// nonEmpty are the strings AWS can't take as "", with what to set instead: DisplayName needs a character, and StartTime
-// and EndTime a date and time. UpdateTrialComponent can't clear them, so a template that sets one to "" would leave
-// AWS's value and read as changed on every deploy.
+// nonEmpty are the strings an update can't set to "", with what to set instead: DisplayName needs a character, and
+// StartTime and EndTime a date and time. UpdateTrialComponent can't clear them, so treating "" as left out would leave
+// AWS's value and read as changed on every deploy. A create rejects only DisplayName, because it leaves out a time set
+// to "", which then reads as unset.
 var nonEmpty = map[string]string{
 	"DisplayName": "set a name, or leave it out",
 	"StartTime":   "set a date and time in RFC 3339 format, such as 2026-01-02T15:04:05Z, or leave it out",
@@ -197,7 +197,7 @@ func checkNonEmpty(p map[string]any, names []string) error {
 // Create creates the trial component.
 func (h *TrialComponent) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
-	if err := checkNonEmpty(p, slices.Collect(maps.Keys(nonEmpty))); err != nil {
+	if err := checkNonEmpty(p, []string{"DisplayName"}); err != nil {
 		return "", err
 	}
 	input := &sagemaker.CreateTrialComponentInput{}
