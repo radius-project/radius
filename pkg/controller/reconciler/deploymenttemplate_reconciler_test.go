@@ -348,6 +348,33 @@ func Test_DeploymentTemplateReconciler_FailureRecovery(t *testing.T) {
 	require.True(t, isUpToDate(f.ready()))
 }
 
+func Test_DeploymentTemplateReconciler_RetryBackoff(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	fail := func() time.Duration {
+		t.Helper()
+		f.deployments.CompleteOperation(f.runningPut().Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+			state.Err = errors.New("known terminal PUT failure")
+			response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
+			response.Properties.OutputResources = []*armdeployments.ResourceReference{}
+			state.Value = response
+		})
+		f.step()
+		delay := f.step().RequeueAfter
+		f.expireRetry()
+		return delay
+	}
+	for _, want := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 4 * time.Minute} {
+		require.Equal(t, want, fail())
+	}
+	f.changeTemplate(`{"resources":[]}`)
+	require.Equal(t, 30*time.Second, fail(), "a spec change must reset the delay")
+	require.Equal(t, time.Minute, fail())
+	f.runningPut()
+	f.completePut()
+	require.Zero(t, f.ready().Status.Coordinator.Attempts, "a success must reset the delay")
+}
+
 // Argo CD and other GitOps tools compare observedGeneration with generation, so an invalid update must be observed
 // when it fails validation, and reverting to the deployed spec must be observed without a deployment.
 func Test_DeploymentTemplateReconciler_InvalidUpdateThenRevert(t *testing.T) {

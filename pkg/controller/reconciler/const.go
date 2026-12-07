@@ -28,6 +28,9 @@ const (
 	// which climbs to ~16m and extends total drain time.
 	DeleteRetryDelay time.Duration = 30 * time.Second
 
+	// RetryBackoffLimit is how often consecutive failures double the retry delay, from 30s to at most 4m.
+	RetryBackoffLimit = 3
+
 	// EventDeploymentResourceDeleteSkipped is emitted when the controller skips deleting the
 	// resource referenced by a DeploymentResource because the object is not a controller-owned
 	// child of a DeploymentTemplate whose deployment scope covers Spec.Id.

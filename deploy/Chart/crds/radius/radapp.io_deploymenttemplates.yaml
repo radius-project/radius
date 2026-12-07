@@ -74,6 +74,11 @@ spec:
                 description: Coordinator persists dispatch intent and output inventory
                   independently of the operation resume token.
                 properties:
+                  attempts:
+                    description: Attempts counts the failures since the last success
+                      or spec change. Each one doubles the retry delay.
+                    format: int32
+                    type: integer
                   message:
                     description: Message explains a blocked or failed operation.
                     type: string
