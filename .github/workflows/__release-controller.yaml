@@ -207,6 +207,19 @@ jobs:
             const { default: script } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/verify-release-environment.mjs`)
             await script({context, github, core})
 
+      - name: Report release protection settings (advisory)
+        if: steps.plan.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RELEASE_BRANCH: ${{ steps.plan.outputs.release-branch }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        with:
+          script: |
+            const { reportProtections } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/report-release-protections.mjs`)
+            await reportProtections({github, core, repo: context.repo, branch: process.env.RELEASE_BRANCH, version: process.env.VERSION})
+
       - name: Validate durable Bicep contract selector
         id: bicep-contract
         run: |
@@ -743,7 +756,8 @@ jobs:
     name: Reconcile sibling repositories
     needs: [validate, reconcile-source, publish-deployment-engine]
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    # Allow for sibling pin reconciliation, publisher discovery/completion and evidence verification.
+    timeout-minutes: 90
     permissions:
       contents: read
     steps:

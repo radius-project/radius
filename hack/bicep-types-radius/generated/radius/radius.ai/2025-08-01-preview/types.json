@@ -55,6 +55,9 @@
     "$type": "StringType"
   },
   {
+    "$type": "StringType"
+  },
+  {
     "$type": "ObjectType",
     "name": "secrets",
     "properties": {
@@ -62,14 +65,14 @@
         "description": "(Read Only) The API key used to call the model inference endpoint. Mapped from the recipe module's `primaryKey` output; delivered via the managed secret.",
         "flags": 2,
         "type": {
-          "$ref": "#/9"
+          "$ref": "#/10"
         }
       },
       "name": {
         "description": "(Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.",
         "flags": 2,
         "type": {
-          "$ref": "#/10"
+          "$ref": "#/11"
         }
       }
     }
@@ -120,11 +123,18 @@
           "$ref": "#/8"
         }
       },
+      "modelVersion": {
+        "description": "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/9"
+        }
+      },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 0,
         "type": {
-          "$ref": "#/11"
+          "$ref": "#/12"
         }
       }
     }
@@ -154,7 +164,7 @@
         "description": "The API version.",
         "flags": 10,
         "type": {
-          "$ref": "#/15"
+          "$ref": "#/16"
         }
       },
       "application": {
@@ -196,14 +206,14 @@
         "description": "The resource id.",
         "flags": 2,
         "type": {
-          "$ref": "#/17"
+          "$ref": "#/18"
         }
       },
       "location": {
         "description": "The resource location.",
         "flags": 0,
         "type": {
-          "$ref": "#/14"
+          "$ref": "#/15"
         }
       },
       "model": {
@@ -213,32 +223,39 @@
           "$ref": "#/8"
         }
       },
+      "modelVersion": {
+        "description": "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/9"
+        }
+      },
       "name": {
         "description": "The resource name.",
         "flags": 17,
         "type": {
-          "$ref": "#/13"
+          "$ref": "#/14"
         }
       },
       "properties": {
         "description": "The resource properties.",
         "flags": 1,
         "type": {
-          "$ref": "#/12"
+          "$ref": "#/13"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 2,
         "type": {
-          "$ref": "#/11"
+          "$ref": "#/12"
         }
       },
       "type": {
         "description": "The resource type.",
         "flags": 10,
         "type": {
-          "$ref": "#/16"
+          "$ref": "#/17"
         }
       }
     }
@@ -246,7 +263,7 @@
   {
     "$type": "ResourceType",
     "body": {
-      "$ref": "#/18"
+      "$ref": "#/19"
     },
     "name": "Radius.AI/models@2025-08-01-preview",
     "readableScopes": 0,
@@ -276,7 +293,7 @@
         "description": "Resource ID of the source resource for this connection.",
         "flags": 1,
         "type": {
-          "$ref": "#/22"
+          "$ref": "#/23"
         }
       }
     }
@@ -284,7 +301,7 @@
   {
     "$type": "ObjectType",
     "additionalProperties": {
-      "$ref": "#/23"
+      "$ref": "#/24"
     },
     "name": "connections",
     "properties": {}
@@ -309,14 +326,14 @@
         "description": "The admin API key used to connect to the search service. Mapped from the recipe module's output; delivered via the managed secret.",
         "flags": 2,
         "type": {
-          "$ref": "#/27"
+          "$ref": "#/28"
         }
       },
       "name": {
         "description": "(Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.",
         "flags": 2,
         "type": {
-          "$ref": "#/28"
+          "$ref": "#/29"
         }
       }
     }
@@ -329,42 +346,42 @@
         "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
         "flags": 0,
         "type": {
-          "$ref": "#/20"
+          "$ref": "#/21"
         }
       },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 0,
         "type": {
-          "$ref": "#/21"
+          "$ref": "#/22"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 0,
         "type": {
-          "$ref": "#/24"
+          "$ref": "#/25"
         }
       },
       "endpoint": {
         "description": "The endpoint used to connect to the search service. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/25"
+          "$ref": "#/26"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 1,
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 0,
         "type": {
-          "$ref": "#/29"
+          "$ref": "#/30"
         }
       }
     }
@@ -394,84 +411,84 @@
         "description": "The API version.",
         "flags": 10,
         "type": {
-          "$ref": "#/33"
+          "$ref": "#/34"
         }
       },
       "application": {
         "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
         "flags": 2,
         "type": {
-          "$ref": "#/20"
+          "$ref": "#/21"
         }
       },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 2,
         "type": {
-          "$ref": "#/21"
+          "$ref": "#/22"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 2,
         "type": {
-          "$ref": "#/24"
+          "$ref": "#/25"
         }
       },
       "endpoint": {
         "description": "The endpoint used to connect to the search service. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/25"
+          "$ref": "#/26"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 2,
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/27"
         }
       },
       "id": {
         "description": "The resource id.",
         "flags": 2,
         "type": {
-          "$ref": "#/35"
+          "$ref": "#/36"
         }
       },
       "location": {
         "description": "The resource location.",
         "flags": 0,
         "type": {
-          "$ref": "#/32"
+          "$ref": "#/33"
         }
       },
       "name": {
         "description": "The resource name.",
         "flags": 17,
         "type": {
-          "$ref": "#/31"
+          "$ref": "#/32"
         }
       },
       "properties": {
         "description": "The resource properties.",
         "flags": 1,
         "type": {
-          "$ref": "#/30"
+          "$ref": "#/31"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 2,
         "type": {
-          "$ref": "#/29"
+          "$ref": "#/30"
         }
       },
       "type": {
         "description": "The resource type.",
         "flags": 10,
         "type": {
-          "$ref": "#/34"
+          "$ref": "#/35"
         }
       }
     }
@@ -479,7 +496,7 @@
   {
     "$type": "ResourceType",
     "body": {
-      "$ref": "#/36"
+      "$ref": "#/37"
     },
     "name": "Radius.AI/search@2025-08-01-preview",
     "readableScopes": 0,

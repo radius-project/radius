@@ -5,7 +5,7 @@
 
 import { setTimeout } from "node:timers/promises";
 
-/** @typedef {{core: any, sleep?: (milliseconds: number) => Promise<unknown>, cause?: unknown}} ReleaseReadOptions */
+/** @typedef {{core: any, sleep?: (milliseconds: number) => Promise<unknown>, cause?: unknown, failureError?: Error}} ReleaseReadOptions */
 
 /**
  * @template T
@@ -40,7 +40,7 @@ export async function waitForReleaseState(read, options) {
  */
 export async function waitForState(
   read,
-  { core, description, sleep = setTimeout, cause, failureMessage }
+  { core, description, sleep = setTimeout, cause, failureMessage, failureError }
 ) {
   const attempts = 5;
   for (let attempt = 1; attempt <= attempts; attempt++) {
@@ -54,10 +54,13 @@ export async function waitForState(
       await sleep(delay);
     }
   }
-  throw new Error(
-    failureMessage ??
-      `${description} was not visible after ${attempts} attempts`,
-    { cause }
+  throw (
+    failureError ??
+    new Error(
+      failureMessage ??
+        `${description} was not visible after ${attempts} attempts`,
+      { cause }
+    )
   );
 }
 

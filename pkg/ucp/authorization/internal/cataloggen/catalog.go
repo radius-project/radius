@@ -48,6 +48,7 @@ func OwnedPermissions() []string {
 		}
 	}
 	return append(result,
+		deploymentSecureOutputs,
 		"System.Resources/planes/read",
 		"System.Resources/resources/read",
 		"System.Resources/providers/read",

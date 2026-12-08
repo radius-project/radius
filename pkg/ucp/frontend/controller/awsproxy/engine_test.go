@@ -278,29 +278,33 @@ func (h *harness) finish() []ctrl.Result {
 		armCtx, err := req.ARMRequestContext()
 		require.NoError(h.t, err)
 
-		h.setState(req.ResourceID, v1.ProvisioningStateUpdating)
 		controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), armCtx.OperationType.Method)
 		require.NoError(h.t, err)
+		h.setState(controller, req, v1.ProvisioningStateUpdating)
 		result, err := controller.Run(h.t.Context(), req)
 		require.NoError(h.t, err)
-		if !result.KeepResourceState {
-			h.setState(req.ResourceID, result.ProvisioningState())
-		}
+		h.setState(controller, req, result.ProvisioningState())
 		id, err := resources.ParseResource(req.ResourceID)
 		require.NoError(h.t, err)
-		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error))
+		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error, result.Properties))
 		require.NoError(h.t, h.queue.FinishMessage(h.t.Context(), msg))
 		results = append(results, result)
 	}
 }
 
-// setState sets the record's provisioning state the way the async worker does.
-func (h *harness) setState(id string, state v1.ProvisioningState) {
-	obj, err := h.db.Get(h.t.Context(), id)
+// setState sets the record's provisioning state the way the async worker does: only while the operation req still
+// owns the record.
+func (h *harness) setState(controller ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState) {
+	obj, err := h.db.Get(h.t.Context(), req.ResourceID)
 	if errors.Is(err, &database.ErrNotFound{}) {
 		return
 	}
 	require.NoError(h.t, err)
+	owns, err := controller.(ctrl.OwnershipChecker).OwnsResource(obj, req)
+	require.NoError(h.t, err)
+	if !owns {
+		return
+	}
 	obj.Data.(map[string]any)["provisioningState"] = string(state)
 	require.NoError(h.t, h.db.Save(h.t.Context(), obj, database.WithETag(obj.ETag)))
 }

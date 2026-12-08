@@ -128,6 +128,8 @@ github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1 h1:CG+va9LHbJxYsGNTqsZWP
 github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1/go.mod h1:LR1FVB/KXUIOXCMOnqN2eWS5BlFEO2ZaeZNPpN+2YOE=
 github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1 h1:34tT5vYhN52fYu19cRENhPHQsKiKCC59YHzfgFm52lw=
 github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1/go.mod h1:oj3qiUvhmUbL/qekZhx+xasZzH+ej3buO8TUmE9fCBs=
+github.com/aws/aws-sdk-go-v2/service/connect v1.219.0 h1:XjUjXnb3HxNxeK+VwjCxCK8JhokOxOHxfY/BfCExMtk=
+github.com/aws/aws-sdk-go-v2/service/connect v1.219.0/go.mod h1:uSYeKm4F39dD3RUrhHT47zgCN84TH3/2Q6bacyIKMvg=
 github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10 h1:SqxnMDuqmmqBxMX96e6vBy4bi/5FWJnWBAKNrrQ7UQY=
 github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10/go.mod h1:sw4BDS0fdvZyda3h6N6Qb+/lzXiHmC9Tj1WhQwENiSY=
 github.com/aws/aws-sdk-go-v2/service/dax v1.38.16 h1:YOYAb33QwgnRySoQlR1FqObZtm5t8xy97iPLg4FMCc0=
@@ -146,6 +148,8 @@ github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1 h1:KXquJusHJT2Yaa5q1Du9Letqh3CL
 github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1/go.mod h1:PQ0nQedisXBAPobtqdbXe0wyhHwN63njrDZW/Ew/dGk=
 github.com/aws/aws-sdk-go-v2/service/glue v1.177.1 h1:FtAg6J2+1R9o3sEnoILlDyibFJ3+XxyRMviSJq43vw4=
 github.com/aws/aws-sdk-go-v2/service/glue v1.177.1/go.mod h1:GzoMAoN+KFRNXkwLUO+WGxXyEsweGRaeohDO83EgwWo=
+github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7 h1:mquMu2R/LIHlx4CYzBPg+YJLXUtcXOOWZYKd+JU0cQI=
+github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7/go.mod h1:Xj+RLeTbIq3YdkmIKw0BrFtGJxAbbIxkR56Olorl2CU=
 github.com/aws/aws-sdk-go-v2/service/iam v1.68.1 h1:P2k2OzQIlVmJbglZNE9dSwwBbpDCe3mb7jYCdMGM//s=
 github.com/aws/aws-sdk-go-v2/service/iam v1.68.1/go.mod h1:B/Bn/klo9NVzz8c0qSYE2A6kXvxXlDak1++qg98yYEQ=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.26 h1:PgkTkbD4VhN7KX1fQXiNMsSZqPnEfXmi+UuISMDEuy8=
@@ -174,8 +178,14 @@ github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1 h1:Qfp6tGHyjCZRdIQB7CTBf3Jr
 github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1/go.mod h1:t39cLDppnhev53+/17NNgjmVUbV7bWqGidguarBpmIc=
 github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2 h1:b6zhmpPsgweoJTXSiB2HI6Co6vWTSph8/oWE7uB5uPE=
 github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2/go.mod h1:kk/0pqKl5YZO8vteJURHP1cttS7knaiT3et2PKbejsA=
+github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2 h1:fm4FfmUjSDtBOYuVWN6ziKPlUZGjeqE6A3VlEXN+b5A=
+github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2/go.mod h1:NpZVYp+tQoRiOqNIMDr3PAL8ObV7Q8804brdF/oUZ9g=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.1 h1:o3LuFh707dQxZtovvzRrqcwAtwPLY0B90z81cr3cpgY=
 github.com/aws/aws-sdk-go-v2/service/rds v1.134.1/go.mod h1:jG8MJanS6J1UVAeiLsnJDQWB00+4Z6B9QrHpvZ6bFAc=
+github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0 h1:vtF/8ZZCV7LGIZYzGkj98wBRr/sVFeXCN3MwWCnYoHk=
+github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0/go.mod h1:b6ZAf/KxWo6e+5k3URL4bnjxi73Nil7WOIGQtW+olEM=
+github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6 h1:JF3DpE5yS8TM0uzXpfjPI6EqHxtLJAMxHHWmblVKfv4=
+github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6/go.mod h1:jEdPpyRCk/J7+nj1PyW5ARZLzhhXNjDUwRR/KaxoYUQ=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1 h1:qFQ1JjNGG8fdKBFNdQ641PXCaPdDulXlIpk3kntgqb0=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1/go.mod h1:VRFKxGYoQGYL9sQM49YVbB8TlgRnBkfqURzqesn06jA=
 github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2 h1:hSPWB5+gTjRZiUxiM/JrZOf+/klnz/ivSabuLLxRIGM=
@@ -192,6 +202,8 @@ github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.1 h1:zQ4DO8RU2fwhqH9DMeq9wWJlox
 github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.1/go.mod h1:krvyisa8IDPlIoDLrKIivS8zPN4L7J6QLb75UvCFnDc=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.1 h1:fHgVyc6g4vSYuPplgTrvCWaQQCb63y8tzUrM/6aAVzI=
 github.com/aws/aws-sdk-go-v2/service/signin v1.14.1/go.mod h1:TEJD9nnHHeraoOHbJyiQhHKnb1G6ViEqfcR3b9m8Vws=
+github.com/aws/aws-sdk-go-v2/service/sns v1.48.0 h1:Y19AwHx+iYmAeiWrqmm3vQ0UwLfBuV5DNuAis5mYZ0A=
+github.com/aws/aws-sdk-go-v2/service/sns v1.48.0/go.mod h1:+/n+Y7rTBcnpCXKo1IQoEvbxJsumASEQQfgj1RldXm8=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.6 h1:9MWBzvq9u5G2USGms+OXYD9sERXyK1zqP6LBrsysvXU=
 github.com/aws/aws-sdk-go-v2/service/sso v1.39.6/go.mod h1:nwq3fSE8NuXW0+jEzc0YFBzA1vlMq6o7t2UZJJky+EQ=
 github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.6 h1:BNTt0xfMtfLF3/YpcPCPioL2EvDzSnECxIAYuaBAKF0=

@@ -449,7 +449,8 @@ export default async function controller({ github, core, context }) {
       github,
       plan,
       planBlob,
-      core.getInput("LANDED_COMMIT", { required: true })
+      core.getInput("LANDED_COMMIT", { required: true }),
+      { core }
     );
     core.setOutput("commit", record.landedCommit);
   } else throw new Error(`Unknown AWS pin mode: ${mode}`);

@@ -34,6 +34,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/cloudformation v1.86.1
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/codebuild v1.79.1
+	github.com/aws/aws-sdk-go-v2/service/connect v1.219.0
 	github.com/aws/aws-sdk-go-v2/service/databasemigrationservice v1.75.10
 	github.com/aws/aws-sdk-go-v2/service/dax v1.38.16
 	github.com/aws/aws-sdk-go-v2/service/docdb v1.59.2
@@ -43,6 +44,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/emr v1.71.4
 	github.com/aws/aws-sdk-go-v2/service/fsx v1.76.1
 	github.com/aws/aws-sdk-go-v2/service/glue v1.177.1
+	github.com/aws/aws-sdk-go-v2/service/grafana v1.45.7
 	github.com/aws/aws-sdk-go-v2/service/iam v1.68.1
 	github.com/aws/aws-sdk-go-v2/service/iot v1.84.13
 	github.com/aws/aws-sdk-go-v2/service/kafka v1.66.1
@@ -53,7 +55,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/medialive v1.117.1
 	github.com/aws/aws-sdk-go-v2/service/neptune v1.55.1
 	github.com/aws/aws-sdk-go-v2/service/opensearch v1.88.2
+	github.com/aws/aws-sdk-go-v2/service/quicksight v1.139.2
 	github.com/aws/aws-sdk-go-v2/service/rds v1.134.1
+	github.com/aws/aws-sdk-go-v2/service/redshift v1.72.0
+	github.com/aws/aws-sdk-go-v2/service/redshiftserverless v1.46.6
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/aws/aws-sdk-go-v2/service/s3control v1.81.2
 	github.com/aws/aws-sdk-go-v2/service/s3tables v1.27.1
@@ -61,6 +66,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/servicecatalog v1.50.1
 	github.com/aws/aws-sdk-go-v2/service/ses v1.43.1
 	github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.1
+	github.com/aws/aws-sdk-go-v2/service/sns v1.48.0
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.1
 	github.com/aws/aws-sdk-go-v2/service/transfer v1.86.9
 	github.com/aws/smithy-go v1.28.10
