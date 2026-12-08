@@ -4,10 +4,13 @@
 package reconciler
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,7 +39,7 @@ func TestC3FluxEmptyDerivedGroup(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
 		r := &FluxController{Authorization: c3Authorization(t, mode)}
 		require.NotPanics(t, func() {
-			err := r.preflightFluxConfig(t.Context(), c3FluxRepository(), []ConfigEntry{{Name: ".bicep", Namespace: "team-a"}})
+			err := r.preflightFluxConfig(t.Context(), c3FluxRepository(), nil, "", "", []ConfigEntry{{Name: ".bicep", Namespace: "team-a"}})
 			require.ErrorContains(t, err, "resource group")
 		})
 	}
@@ -146,7 +149,7 @@ func TestC3FluxForeignPolicyDoesNotChangeTenantEvents(t *testing.T) {
 				r.Authorization.Policy, err = authz.NewNamespacePolicy(authz.NamespaceMappings{"team-b": {Revision: 1, ResourceGroups: []string{c3Group}}})
 				require.NoError(t, err)
 			}
-			require.NoError(t, r.preflightFluxConfig(t.Context(), repo, []ConfigEntry{{Name: "main.bicep", Namespace: "team-b", ResourceGroup: "rg-a"}}))
+			require.NoError(t, r.preflightFluxConfig(t.Context(), repo, nil, "", "", []ConfigEntry{{Name: "main.bicep", Namespace: "team-b", ResourceGroup: "rg-a"}}))
 			events := drainC3Events(recorder)
 			if !mapped {
 				expected = events
@@ -190,36 +193,21 @@ func TestC3FluxForeignNamesStayOutOfTenantEvents(t *testing.T) {
 	}
 }
 
-func TestC3FluxConfigPreflight(t *testing.T) {
+func TestC9FluxPreflightRequiresSourceGrant(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		for _, tc := range []struct {
-			name, namespace, group, code string
-		}{
-			{"same namespace mapped but no trusted provenance", "team-a", "rg-a", v1.CodeAuthorizationUnavailable},
-			{"same namespace forbidden group", "team-a", "rg-b", v1.CodeAuthorizationFailed},
-			{"cross namespace annotation is not permission", "team-b", "rg-a", v1.CodeAuthorizationFailed},
-			{"control plane namespace", "radius-system", "rg-a", v1.CodeAdmissionPolicyDenied},
-			{"missing policy", "team-a", "rg-a", v1.CodeAuthorizationUnavailable},
-			{"default namespace and group", "", "", v1.CodeAuthorizationFailed},
-		} {
-			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
-				repo := c3FluxRepository()
-				r := &FluxController{Authorization: c3Authorization(t, mode)}
-				if tc.name == "missing policy" {
-					r.Authorization.Policy = nil
-				}
-				// No Kubernetes writer, Bicep or archive fetcher: preflight must
-				// not call any of them even for an otherwise mapped target.
-				err := r.preflightFluxConfig(t.Context(), repo, []ConfigEntry{{Name: "main.bicep", Namespace: tc.namespace, ResourceGroup: tc.group}})
-				if mode == authz.ModeEnforce {
-					var denied *authz.DeniedError
-					require.ErrorAs(t, err, &denied)
-					require.Equal(t, tc.code, denied.Code)
-				} else {
-					require.NoError(t, err)
-				}
-			})
-		}
+		t.Run(string(mode), func(t *testing.T) {
+			// No Kubernetes client, Bicep or archive fetcher: preflight must not reach them
+			// without a source grant.
+			r := &FluxController{Authorization: c9Authorization(t, mode)}
+			err := r.preflightFluxConfig(t.Context(), c9Repo(), nil, c9NamespaceUID, "", []ConfigEntry{{Name: "main.bicep", Namespace: "team-a", ResourceGroup: "rg-a"}})
+			if mode == authz.ModeEnforce {
+				var denied *authz.DeniedError
+				require.ErrorAs(t, err, &denied)
+				require.Equal(t, v1.CodeAuthorizationUnavailable, denied.Code)
+				return
+			}
+			require.NoError(t, err)
+		})
 	}
 }
 
@@ -296,68 +284,380 @@ func TestC3FluxBindingAndPruneIdentity(t *testing.T) {
 	}
 	require.True(t, fluxTemplateInConfig(template, []ConfigEntry{{Name: "main.bicep", Namespace: "team-a"}}))
 	require.False(t, fluxTemplateInConfig(template, []ConfigEntry{{Name: "main.bicep", Namespace: "team-b"}}))
-	// Even perfectly matching editable metadata is not permission in Enforce.
-	r := &FluxController{Authorization: c3Authorization(t, authz.ModeEnforce)}
-	require.ErrorContains(t, r.preflightFluxConfig(t.Context(), repo, nil), "Trusted GitOps provenance")
 }
 
-func TestC7FluxReconcileUnsupportedInEnforce(t *testing.T) {
-	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		t.Run(string(mode), func(t *testing.T) {
-			// A Flux-bound template removed from config: Off/DryRun prune it.
-			stale := makeDeploymentTemplate(client.ObjectKey{Namespace: "team-a", Name: "stale.bicep"}, "old", "{}", nil)
-			stale.Spec.Repository = "repo"
-			bindFluxSource(stale, c3FluxRepository(), "namespace-uid")
-			r, repo := c3FluxFixture(t, mode, c3FluxConfig, stale)
-			c, writer, recorder := r.Client, &c3WriteCounter{Client: r.Client}, record.NewFakeRecorder(20)
-			r.Client, r.EventRecorder = writer, recorder
-			if mode == authz.ModeEnforce {
-				// Source verification fails, and fetch or build panics on a nil dependency.
-				r.SourceReader, r.ArchiveFetcher = c3UnavailableReader{}, nil
-			} else {
-				r.Bicep = c3BuildOK(t)
-			}
+const (
+	c9SourceNamespace = "flux-system"
+	c9SourceURL       = "https://github.com/example/platform"
+	c9NamespaceUID    = "22222222-2222-4222-8222-222222222222"
+	c9OtherUID        = "33333333-3333-4333-8333-333333333333"
+	c9Group           = "/planes/radius/local/resourceGroups/rg-c"
+)
 
-			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
-			require.NoError(t, err)
-			require.Equal(t, ctrl.Result{}, result)
-			staleErr := c.Get(t.Context(), client.ObjectKeyFromObject(stale), &radappiov1alpha3.DeploymentTemplate{})
-			if mode == authz.ModeEnforce {
-				require.Zero(t, writer.writes)
-				require.Len(t, recorder.Events, 1)
-				require.Equal(t, corev1.EventTypeWarning+" "+v1.CodeAuthorizationUnavailable+" "+fluxEnforceUnsupportedMessage, <-recorder.Events)
-				require.NoError(t, staleErr, "Enforce leaves existing Flux templates to the template reconciler")
-				return
-			}
-			require.Equal(t, 3, writer.writes, "namespace create, template create and stale prune")
-			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "main.bicep"}, &radappiov1alpha3.DeploymentTemplate{}))
-			require.True(t, apierrors.IsNotFound(staleErr), "stale template is pruned")
-		})
+// c9Authorization maps team-a and team-c and registers flux-system/platform for team-a and
+// team-b, so team-b is permitted for the source but unmapped and team-c is mapped but not
+// permitted for the source.
+func c9Authorization(t *testing.T, mode authz.Mode) ReconcileAuthorization {
+	t.Helper()
+	options := authz.Options{
+		Mode: mode,
+		NamespaceMappings: authz.NamespaceMappings{
+			"team-a": {Revision: 1, ResourceGroups: []string{c3Group}},
+			"team-c": {Revision: 1, ResourceGroups: []string{c9Group}},
+		},
+		GitOpsSources: authz.GitOpsSources{{
+			Namespace: c9SourceNamespace, Name: "platform", URL: c9SourceURL,
+			Revision: 7, Destinations: []string{"team-a", "team-b"},
+		}},
+	}
+	policy, err := options.NewNamespacePolicy()
+	require.NoError(t, err)
+	sources, err := options.NewGitOpsSourcePolicy()
+	require.NoError(t, err)
+	return ReconcileAuthorization{Options: options, Policy: policy, GitOpsSources: sources}
+}
+
+func c9Repo() *sourcev1.GitRepository {
+	return &sourcev1.GitRepository{
+		ObjectMeta: metav1.ObjectMeta{Name: "platform", Namespace: c9SourceNamespace, UID: c3UID, Generation: 1},
+		Spec:       sourcev1.GitRepositorySpec{URL: c9SourceURL},
+		Status: sourcev1.GitRepositoryStatus{
+			Artifact:   &fluxmeta.Artifact{URL: "https://artifact.example", Revision: "revision"},
+			Conditions: []metav1.Condition{{Type: fluxmeta.ReadyCondition, Status: metav1.ConditionTrue, ObservedGeneration: 1}},
+		},
 	}
 }
 
-func TestC3FluxMatchingForgedMetadataDoesNotAuthorizeUpdate(t *testing.T) {
+// c9References reports that a compile reads only file and the controller's ancestor bicepconfig.json.
+func c9References(_ context.Context, file string) ([]string, error) {
+	return []string{file, filepath.Join(filepath.Dir(filepath.Dir(file)), "bicepconfig.json")}, nil
+}
+
+// c9Template returns a template created from owner. An owner without a UID leaves it unbound.
+func c9Template(namespace, name string, owner *sourcev1.GitRepository) *radappiov1alpha3.DeploymentTemplate {
+	template := makeDeploymentTemplate(client.ObjectKey{Namespace: namespace, Name: name}, "old", "{}", nil)
+	template.Spec.Repository = owner.Name
+	bindFluxSource(template, owner, c9NamespaceUID)
+	return template
+}
+
+func c9Config(entries ...[3]string) string {
+	config := "config:\n"
+	for _, entry := range entries {
+		config += fmt.Sprintf("- name: %s\n  namespace: %s\n  resourceGroup: %s\n", entry[0], entry[1], entry[2])
+	}
+	return config
+}
+
+func TestC9FluxTrustedSources(t *testing.T) {
+	teamA := [3]string{"main.bicep", "team-a", "rg-a"}
+	stale := client.ObjectKey{Namespace: "team-a", Name: "stale.bicep"}
+	mainKey := client.ObjectKey{Namespace: "team-a", Name: "main.bicep"}
+	staleTemplate := func(repo *sourcev1.GitRepository) []client.Object {
+		return []client.Object{c9Template(stale.Namespace, stale.Name, repo)}
+	}
+	recreated := func(repo *sourcev1.GitRepository) {
+		repo.UID = c9OtherUID
+	}
+	revoked := func(t *testing.T, a *ReconcileAuthorization) {
+		options := a.Options
+		options.GitOpsSources = authz.GitOpsSources{{
+			Namespace: c9SourceNamespace, Name: "other", URL: c9SourceURL, Revision: 8, Destinations: []string{"team-a"},
+		}}
+		sources, err := options.NewGitOpsSourcePolicy()
+		require.NoError(t, err)
+		a.Options, a.GitOpsSources = options, sources
+	}
+	notTrusted, notReady := "not an administrator-trusted GitOps source", "not Ready for the current generation"
+	tests := []struct {
+		name    string
+		repo    func(*sourcev1.GitRepository)
+		auth    func(*testing.T, *ReconcileAuthorization)
+		reader  func(*testing.T, client.Client, *sourcev1.GitRepository) client.Reader
+		refs    func(context.Context, string) ([]string, error)
+		noRefs  bool
+		entries [][3]string // default: teamA; the first entry's template is checked
+		objects func(*sourcev1.GitRepository) []client.Object
+		// builds (default 1) and legacyWrites (default 2) apply to Off, DryRun and an allowed Enforce reconcile.
+		builds, legacyWrites int
+		// dryRunEvent (default enforceEvent) is a warning DryRun reports and continues past;
+		// dryRunEvents, when set, are all DryRun events.
+		dryRunEvent  string
+		dryRunEvents []string
+		// A non-empty enforceCode rejects the whole revision: no builds and enforceWrites writes.
+		enforceCode   string
+		enforceErr    bool
+		enforceEvent  string
+		enforceFetch  int
+		enforceWrites int
+		enforceKept   []client.ObjectKey
+	}{
+		{
+			name: "registered source never prunes in Enforce", objects: staleTemplate, legacyWrites: 3,
+			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey, stale},
+		},
+		{
+			name:         "normalized URL equivalent",
+			repo:         func(r *sourcev1.GitRepository) { r.Spec.URL = "HTTPS://GitHub.com:443/example/platform" },
+			enforceFetch: 1, enforceWrites: 2, enforceKept: []client.ObjectKey{mainKey},
+		},
+		{
+			name: "unregistered source", repo: func(r *sourcev1.GitRepository) { r.Name = "unregistered" },
+			objects: staleTemplate, legacyWrites: 3,
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: notTrusted, enforceKept: []client.ObjectKey{stale},
+		},
+		{
+			name:        "URL mismatch",
+			repo:        func(r *sourcev1.GitRepository) { r.Spec.URL = "https://user:sentinel@github.com/example/platform" },
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: "its URL differs from the registration",
+		},
+		{
+			name:        "artifact from an earlier generation",
+			repo:        func(r *sourcev1.GitRepository) { r.Generation = 2 },
+			enforceCode: v1.CodeAuthorizationUnavailable, enforceEvent: notReady,
+		},
+		{
+			name:        "artifact not Ready",
+			repo:        func(r *sourcev1.GitRepository) { r.Status.Conditions[0].Status = metav1.ConditionFalse },
+			enforceCode: v1.CodeAuthorizationUnavailable, enforceEvent: notReady,
+		},
+		{
+			name: "Bicep file reads outside the artifact",
+			refs: func(_ context.Context, file string) ([]string, error) {
+				return []string{filepath.Join(filepath.Dir(file), "..", "controller-secret")}, nil
+			},
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: "main.bicep reads a file outside the GitOps artifact", enforceFetch: 1,
+		},
+		{
+			name: "Bicep file references unavailable", noRefs: true,
+			enforceCode: v1.CodeAuthorizationUnavailable, enforceEvent: "No Bicep file reference checker is configured", enforceFetch: 1,
+		},
+		{
+			name:       "Bicep file reference checker fails",
+			refs:       func(context.Context, string) ([]string, error) { return nil, errors.New("bicep exited") },
+			enforceErr: true, enforceCode: v1.CodeAuthorizationUnavailable, enforceEvent: "Cannot list the files main.bicep reads: bicep exited", enforceFetch: 1,
+		},
+		{
+			name: "unregistered source writing an unmapped group", repo: func(r *sourcev1.GitRepository) { r.Name = "unregistered" },
+			entries: [][3]string{{"main.bicep", c9SourceNamespace, "rg-b"}},
+			dryRunEvents: []string{
+				"Warning AuthorizationFailed GitRepository flux-system/unregistered is not an administrator-trusted GitOps source: it is not in global.rbac.gitopsSources or its URL differs from the registration. Enforce would reject this revision; DryRun still builds and applies it.",
+				`Warning AuthorizationFailed Namespace "flux-system" is not mapped to resource group "rg-b".`,
+			},
+			enforceCode:  v1.CodeAuthorizationFailed,
+			enforceEvent: "Radius did not build this revision or create, update or delete any namespace or DeploymentTemplate.",
+		},
+		{
+			name: "revoked source keeps templates", auth: revoked, objects: staleTemplate, legacyWrites: 3,
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: notTrusted, enforceKept: []client.ObjectKey{stale},
+		},
+		{
+			name:        "registry unavailable",
+			auth:        func(_ *testing.T, a *ReconcileAuthorization) { a.GitOpsSources = nil },
+			enforceCode: v1.CodeAuthorizationUnavailable, enforceEvent: "registry is unavailable",
+		},
+		{
+			name: "included repositories",
+			repo: func(r *sourcev1.GitRepository) {
+				r.Spec.Include = []sourcev1.GitRepositoryInclude{{GitRepositoryRef: fluxmeta.LocalObjectReference{Name: "other"}}}
+			},
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: "includes other GitRepositories",
+		},
+		{
+			name: "live GitRepository replaced",
+			reader: func(t *testing.T, c client.Client, repo *sourcev1.GitRepository) client.Reader {
+				live := repo.DeepCopy()
+				live.UID = c9OtherUID
+				return c3Client(t, live, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: repo.Namespace, UID: c9NamespaceUID}})
+			},
+			objects: staleTemplate, legacyWrites: 3,
+			enforceErr: true, enforceCode: v1.CodeExecutionRecordNotActive, enforceEvent: "must not be rebound",
+			enforceKept: []client.ObjectKey{stale},
+		},
+		{
+			name: "recreated GitRepository does not adopt templates", repo: recreated,
+			objects: func(*sourcev1.GitRepository) []client.Object {
+				return []client.Object{c9Template(mainKey.Namespace, mainKey.Name, c9Repo())}
+			},
+			dryRunEvents: []string{}, // C3: DryRun must not disclose a foreign-namespace collision.
+			enforceCode:  v1.CodeAuthorizationFailed, enforceEvent: "team-a/main.bicep exists and is not bound to this GitOps source",
+			enforceFetch: 1, enforceKept: []client.ObjectKey{mainKey},
+		},
+		{
+			name: "forbidden destination", entries: [][3]string{{"main.bicep", "team-c", "rg-c"}},
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: `(registry revision 7) is not permitted to write namespace "team-c"`, enforceFetch: 1,
+		},
+		{
+			name: "control-plane destination", entries: [][3]string{{"main.bicep", "radius-system", "rg-a"}},
+			dryRunEvent: `not permitted to write namespace "radius-system"`,
+			enforceCode: v1.CodeAdmissionPolicyDenied, enforceEvent: "radius-system", enforceFetch: 1,
+		},
+		{
+			name: "unmapped destination", entries: [][3]string{{"main.bicep", "team-b", "rg-b"}},
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: `Namespace "team-b" is not mapped`, enforceFetch: 1,
+		},
+		{
+			name:    "mixed valid and invalid destinations reject the whole revision",
+			entries: [][3]string{teamA, {"second.bicep", "team-c", "rg-c"}}, objects: staleTemplate, builds: 2, legacyWrites: 5,
+			enforceCode: v1.CodeAuthorizationFailed, enforceEvent: `not permitted to write namespace "team-c"`,
+			enforceFetch: 1, enforceKept: []client.ObjectKey{stale},
+		},
+	}
+	for i := range tests {
+		tc := &tests[i]
+		if tc.entries == nil {
+			tc.entries = [][3]string{teamA}
+		}
+		tc.builds, tc.legacyWrites = cmp.Or(tc.builds, 1), cmp.Or(tc.legacyWrites, 2)
+		tc.dryRunEvent = cmp.Or(tc.dryRunEvent, tc.enforceEvent)
+	}
 	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		t.Run(string(mode), func(t *testing.T) {
-			repo := c3FluxRepository()
-			template := makeDeploymentTemplate(client.ObjectKey{Namespace: "team-a", Name: "main.bicep"}, "old", "{}", nil)
-			template.Spec.Repository = repo.Name
-			bindFluxSource(template, repo, "namespace-uid")
-			c := c3Client(t, template)
-			writer := &c3WriteCounter{Client: c}
-			r := &FluxController{Client: writer, Authorization: c3Authorization(t, mode)}
-			err := r.createOrUpdateDeploymentTemplate(t.Context(), template.Name, template.Namespace, "new", "{}", nil, nil, repo, "namespace-uid")
-			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(template), template))
-			if mode == authz.ModeEnforce {
-				require.Error(t, err)
-				require.Zero(t, writer.writes)
-				require.Equal(t, "old", template.Spec.Template)
-			} else {
+		for _, tc := range tests {
+			t.Run(string(mode)+"/"+tc.name, func(t *testing.T) {
+				repo := c9Repo()
+				if tc.repo != nil {
+					tc.repo(repo)
+				}
+				authorization := c9Authorization(t, mode)
+				if tc.auth != nil {
+					tc.auth(t, &authorization)
+				}
+				objects := []client.Object{repo, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: repo.Namespace, UID: c9NamespaceUID}}}
+				if tc.objects != nil {
+					objects = append(objects, tc.objects(repo)...)
+				}
+				c := c3FluxClient(t, objects...)
+				var reader client.Reader = c
+				if tc.reader != nil {
+					reader = tc.reader(t, c, repo)
+				}
+				enforce := mode == authz.ModeEnforce
+				denied := tc.enforceCode != ""
+				builds := tc.builds
+				if enforce && denied {
+					builds = 0
+				}
+				// The mock fails the test on any unexpected Bicep call.
+				compiler := bicep.NewMockInterface(gomock.NewController(t))
+				compiler.EXPECT().Call("build", gomock.Any(), "--outfile", gomock.Any()).Times(builds).
+					DoAndReturn(func(args ...string) ([]byte, error) {
+						return nil, os.WriteFile(args[3], []byte(`{"resources":[]}`), 0600)
+					})
+				writer := &c3WriteCounter{Client: c}
+				fetcher := &c7CountingArchive{c3Archive: c3Archive{config: c9Config(tc.entries...)}}
+				key := client.ObjectKey{Namespace: tc.entries[0][1], Name: tc.entries[0][0]}
+				recorder := record.NewFakeRecorder(50)
+				r := &FluxController{
+					Client: writer, SourceReader: reader, Authorization: authorization, EventRecorder: recorder,
+					FileSystem: filesystem.NewOSFS(), ArchiveFetcher: fetcher, Bicep: compiler, FileReferences: c9References,
+				}
+				if tc.refs != nil || tc.noRefs {
+					r.FileReferences = tc.refs
+				}
+
+				result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
+				require.Equal(t, ctrl.Result{}, result)
+				close(recorder.Events)
+				events := []string{}
+				for event := range recorder.Events {
+					require.NotContains(t, event, "sentinel", "events must not disclose source URLs")
+					events = append(events, event)
+				}
+
+				if !enforce {
+					require.NoError(t, err, "Off and DryRun warn and continue")
+					require.Equal(t, 1, fetcher.fetches)
+					require.Equal(t, tc.legacyWrites, writer.writes)
+					if mode == authz.ModeDryRun && tc.dryRunEvents != nil {
+						require.Equal(t, tc.dryRunEvents, events)
+					} else if mode == authz.ModeDryRun && tc.dryRunEvent != "" {
+						require.True(t, slices.ContainsFunc(events, func(e string) bool { return strings.Contains(e, tc.dryRunEvent) }), "events: %v", events)
+					}
+					for _, event := range events {
+						require.NotContains(t, event, "did not build", "only Enforce reports that nothing was written")
+					}
+					require.NoError(t, c.Get(t.Context(), key, &radappiov1alpha3.DeploymentTemplate{}), "%s applies the revision", mode)
+					if mode == authz.ModeOff {
+						for _, event := range events {
+							require.True(t, strings.Contains(event, "legacy compatibility") || strings.Contains(event, "must not be rebound"),
+								"Off reports only C3 continuity warnings, not source or mapping decisions: %s", event)
+						}
+					}
+					return
+				}
+				if tc.enforceErr {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err, "enforced denials do not requeue")
+				}
+				if !denied && tc.enforceFetch == 0 {
+					tc.enforceFetch = 1
+				}
+				require.Equal(t, tc.enforceFetch, fetcher.fetches)
+				require.Equal(t, tc.enforceWrites, writer.writes)
+				if tc.enforceEvent == "" {
+					require.Empty(t, events)
+				} else {
+					require.Len(t, events, 1)
+					require.True(t, strings.HasPrefix(events[0], corev1.EventTypeWarning+" "+tc.enforceCode+" "), events[0])
+					require.Contains(t, events[0], tc.enforceEvent)
+				}
+				for _, key := range tc.enforceKept {
+					require.NoError(t, c.Get(t.Context(), key, &radappiov1alpha3.DeploymentTemplate{}), key.String())
+				}
+				if !denied {
+					created := &radappiov1alpha3.DeploymentTemplate{}
+					require.NoError(t, c.Get(t.Context(), key, created))
+					require.Equal(t, `{"resources":[]}`, created.Spec.Template)
+					require.True(t, fluxSourceMatches(created, repo, c9NamespaceUID), "created templates are bound to the source")
+				} else if !slices.Contains(tc.enforceKept, key) {
+					require.True(t, apierrors.IsNotFound(c.Get(t.Context(), key, &radappiov1alpha3.DeploymentTemplate{})), "Enforce writes nothing")
+				}
+			})
+		}
+	}
+}
+
+type c7CountingArchive struct {
+	c3Archive
+	fetches int
+}
+
+func (a *c7CountingArchive) Fetch(url, digest, dir string) error {
+	a.fetches++
+	if err := a.c3Archive.Fetch(url, digest, dir); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "second.bicep"), []byte("// fixture"), 0600)
+}
+
+func TestC9FluxUpdateRequiresSourceBinding(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		for _, bound := range []bool{true, false} {
+			t.Run(string(mode)+"/bound="+boolName(bound), func(t *testing.T) {
+				repo := c9Repo()
+				owner := repo.DeepCopy()
+				if !bound {
+					owner.UID = c9OtherUID
+				}
+				template := c9Template("team-a", "main.bicep", owner)
+				c := c3Client(t, template)
+				writer := &c3WriteCounter{Client: c}
+				r := &FluxController{Client: writer, Authorization: c9Authorization(t, mode)}
+				err := r.createOrUpdateDeploymentTemplate(t.Context(), template.Name, template.Namespace, "new", "{}", nil, nil, repo, c9NamespaceUID)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(template), template))
+				if mode == authz.ModeEnforce && !bound {
+					require.Error(t, err)
+					require.Zero(t, writer.writes)
+					require.Equal(t, "old", template.Spec.Template)
+					return
+				}
 				require.NoError(t, err)
 				require.Equal(t, 1, writer.writes)
 				require.Equal(t, "new", template.Spec.Template)
-			}
-		})
+				require.True(t, fluxSourceMatches(template, repo, c9NamespaceUID))
+			})
+		}
 	}
 }
 
@@ -509,4 +809,61 @@ func (c *c3WriteCounter) Update(ctx context.Context, object client.Object, optio
 func (c *c3WriteCounter) Delete(ctx context.Context, object client.Object, options ...client.DeleteOption) error {
 	c.writes++
 	return c.Client.Delete(ctx, object, options...)
+}
+
+func (c *c3WriteCounter) Patch(ctx context.Context, object client.Object, patch client.Patch, options ...client.PatchOption) error {
+	c.writes++
+	return c.Client.Patch(ctx, object, patch, options...)
+}
+
+func (c *c3WriteCounter) DeleteAllOf(ctx context.Context, object client.Object, options ...client.DeleteAllOfOption) error {
+	c.writes++
+	return c.Client.DeleteAllOf(ctx, object, options...)
+}
+
+// TestC9FluxPreflightFailuresRequeue checks that a transient read or Bicep reference checker
+// failure is retried, not treated as a denial: once the failure clears, the same revision
+// applies without a source change or restart.
+func TestC9FluxPreflightFailuresRequeue(t *testing.T) {
+	for _, templateRead := range []bool{true, false} {
+		t.Run(fmt.Sprintf("templateRead=%t", templateRead), func(t *testing.T) {
+			repo := c9Repo()
+			c := c3FluxClient(t, repo, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: repo.Namespace, UID: c9NamespaceUID}})
+			failing := true
+			writer := &c3WriteCounter{Client: c9TemplateReadFailure{Client: c, failing: &failing, templates: templateRead}}
+			r := &FluxController{
+				Client: writer, SourceReader: c, Authorization: c9Authorization(t, authz.ModeEnforce),
+				FileSystem: filesystem.NewOSFS(), Bicep: c3BuildOK(t),
+				ArchiveFetcher: c3Archive{config: c9Config([3]string{"main.bicep", "team-a", "rg-a"})},
+				FileReferences: func(ctx context.Context, file string) ([]string, error) {
+					if failing && !templateRead {
+						return nil, errors.New("bicep jsonrpc timed out")
+					}
+					return c9References(ctx, file)
+				},
+			}
+			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)}
+			_, err := r.Reconcile(t.Context(), request)
+			require.ErrorContains(t, err, map[bool]string{true: "template read failed", false: "bicep jsonrpc timed out"}[templateRead])
+			require.Zero(t, writer.writes)
+
+			failing = false
+			_, err = r.Reconcile(t.Context(), request)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "main.bicep"}, &radappiov1alpha3.DeploymentTemplate{}))
+		})
+	}
+}
+
+type c9TemplateReadFailure struct {
+	client.Client
+	failing   *bool
+	templates bool
+}
+
+func (c c9TemplateReadFailure) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	if _, ok := object.(*radappiov1alpha3.DeploymentTemplate); ok && *c.failing && c.templates {
+		return errors.New("template read failed")
+	}
+	return c.Client.Get(ctx, key, object, options...)
 }

@@ -230,7 +230,7 @@ for pair in \
         IFS='|' read -r action target <<<"${pair}"
         case "${change}" in
             component) component=ucp ;;
-            code) code=ExecutionRecordNotActive ;;
+            code) code=AdmissionPolicyDenied ;;
             action)
                 if [[ "${action}" == controller/reconcile ]]; then
                     action=controller/gitops
@@ -304,6 +304,32 @@ for change in namespace nonhex uppercase short long suffix kind missing-kind act
         --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
     assert_status 1
     assert_output_contains "Found 1 authorization would-deny log line(s)"
+done
+
+echo "Test: C9 source exceptions admit only the exact fixture source denials"
+for repo in flux-basic-repo flux-complex-repo; do
+    for change in none untrusted service code action target rule; do
+        service=controller
+        code=ExecutionRecordNotActive
+        action=controller/gitops
+        target="flux-system/${repo}"
+        rule=
+        want=1
+        case "${change}" in
+            none) want=0 ;;
+            untrusted) code=AuthorizationFailed rule=gitops-source want=0 ;;
+            service) service=ucplogger ;;
+            code) code=AdmissionPolicyDenied ;;
+            action) action=controller/reconcile ;;
+            target) target="flux-system/${repo}-extra" ;;
+            rule) rule=gitops-source ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status "${want}"
+    done
 done
 
 echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"

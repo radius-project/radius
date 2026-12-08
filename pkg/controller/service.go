@@ -131,7 +131,11 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("configure controller namespace policy: %w", err)
 	}
-	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter}
+	gitopsSources, err := s.Options.Config.Authorization.NewGitOpsSourcePolicy()
+	if err != nil {
+		return fmt.Errorf("configure controller gitops sources: %w", err)
+	}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, GitOpsSources: gitopsSources, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
 		BaseURI:          connection.Endpoint(),
@@ -189,6 +193,7 @@ func (s *Service) Run(ctx context.Context) error {
 		Client:         mgr.GetClient(),
 		ArchiveFetcher: reconciler.NewArchiveFetcher(),
 		FileSystem:     filesystem.NewOSFS(),
+		FileReferences: reconciler.BicepFileReferences,
 		Bicep: &bicep.Impl{
 			FileSystem: filesystem.NewOSFS(),
 		},

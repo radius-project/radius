@@ -153,7 +153,7 @@ The interval applies only after a poll finds the queue empty or fails; a worker 
 
 `global.rbac.namespaceMappings` is the administrator-owned upper bound on controller (GitOps) execution. Each key is a source Kubernetes namespace, and each value has a required positive integer `revision` and lists the Radius resource-group IDs and exact environment IDs its `DeploymentTemplate`s may target. A namespace without an entry gets no controller authority, and controller authority never requires user-facing role assignments. Only administrators should be able to change these values or the rendered ConfigMaps.
 
-Enforce is deny-by-default: a namespace without an entry cannot deploy `DeploymentTemplate`s, and Flux GitOps is unsupported in Enforce. Prepare mappings in DryRun as described in [moving controller namespaces to Enforce](../../docs/architecture/controller.md#moving-controller-namespaces-to-enforce); the [mode-change](#changing-the-authorization-mode-or-upgrading-from-an-mtls-build) and [resuming Enforce](#resuming-enforce-after-off-or-dryrun) restrictions still apply.
+Enforce is deny-by-default: before switching from Off or DryRun, run DryRun, review its would-deny logs and add a mapping for every namespace that holds `DeploymentTemplate`s. Flux GitOps in Enforce also needs a [GitOps source](#controller-gitops-sources) registration. See [moving controller namespaces to Enforce](../../docs/architecture/controller.md#moving-controller-namespaces-to-enforce).
 
 ```yaml
 global:
@@ -171,6 +171,26 @@ global:
 Increment an entry's `revision` with every change to it; deleting the entry or lowering its revision makes the configuration stale. `rad upgrade kubernetes` merges new values into the stored release values by default, so an omitted list keeps its old targets. A plain `helm upgrade` does not reuse stored values: pass your complete values file, or add `--reuse-values`. A values file that holds only the withdrawal drops every other override, including `global.rbac.enabled` (rendering the mode off) and the other namespaces' entries (making the configuration stale). To withdraw a namespace's authority, raise its revision and clear both lists explicitly: `team-a: {revision: 2, resourceGroups: [], environments: []}` in a values file, or with `rad upgrade kubernetes`, `--set global.rbac.namespaceMappings.team-a.revision=2,global.rbac.namespaceMappings.team-a.resourceGroups=null,global.rbac.namespaceMappings.team-a.environments=null`. If a revision was already published with the old targets, publish the intended lists at a higher revision. The values schema rejects an entry without a positive integer `revision` or with unknown fields.
 
 When the authorization mode is not off, the chart renders the same mapping into the UCP and controller configs, adds a `checksum/namespace-mappings` pod annotation so a mapping-only upgrade restarts both, and grants UCP `get` on namespaces and `DeploymentTemplate`s; with the mode off, it renders none of these. A UCP whose mapping is older than, or conflicts with, the published one keeps controller authority unavailable and never republishes it. The first mapping publishes only into a store with no policy generation or execution work; an existing installation without published mapping state keeps controller authority unavailable until a trusted bootstrap exists ([#13674](https://github.com/radius-project/radius/issues/13674)). See the [UCP controller host](../../docs/architecture/controller.md#ucp-controller-host) for publication and current limits.
+
+### Controller GitOps sources
+
+`global.rbac.gitopsSources` lists the Flux `GitRepository` objects that the controller may process in Enforce. Each entry names the repository by namespace and name, pins its URL, requires a positive integer `revision` and lists the namespaces whose `DeploymentTemplate`s the repository's `radius-gitops-config.yaml` may create or update. Each destination also needs a `namespaceMappings` entry, and neither the source nor a destination may be the release namespace.
+
+```yaml
+global:
+  rbac:
+    enabled: true
+    gitopsSources:
+      - namespace: flux-system
+        name: platform
+        url: https://github.com/example/platform
+        revision: 1
+        destinations: [team-a, team-b]
+```
+
+In Enforce, the controller rejects an unregistered repository, a URL that differs from the registration (the path must match exactly, including any `.git`), a repository that uses `spec.include` and an artifact that is not `Ready` for the current generation before it fetches the artifact. It rejects a whole revision, with no partial apply, when any entry targets a namespace that is not a destination, is unmapped or is the release namespace, or when a Bicep file reads a file outside the artifact or names a module, import or extension path with an escape sequence or interpolation. Enforce never prunes: removing a template from the config, a source or a destination stops future Flux writes but never deletes existing templates or resources. Anyone who can push to a registered repository, or edit the `GitRepository`, is trusted for its destinations, so restrict those permissions to administrators and the Flux source-controller. Increment `revision` on every change to an entry.
+
+When the authorization mode is not off, the chart renders the sources into the controller config only and adds a `checksum/gitops-sources` pod annotation so a source-only upgrade restarts the controller. The values schema and the controller reject entries without destinations, without a positive integer `revision` or with unknown fields; the controller also rejects duplicates and invalid names or URLs at startup. Off ignores the list and DryRun logs what Enforce would deny. See [Flux GitOps sources](../../docs/architecture/controller.md#flux-gitops-sources).
 
 ### Resuming Enforce after Off or DryRun
 

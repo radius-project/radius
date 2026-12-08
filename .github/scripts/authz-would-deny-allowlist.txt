@@ -24,6 +24,12 @@ radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":
 radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns|dt-module-ns|dt-recipe-ns|flux-basic|flux-complex)/output-[0-9a-f]{56}"
 radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"flux-complex/output-[0-9a-f]{56}"
 
+# C9 re-reads these unregistered fixture sources after the Bicep build. When Flux
+# updates the GitRepository during that build, the live source no longer matches the
+# reconciled one; Enforce stops that reconcile and the next GitRepository event
+# retries. Remove with the C3 entries above when CI registers the fixture sources.
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)".*"authzRule":[[:space:]]*""
+
 # C6 moves controller mutations behind source-bound execution records. In
 # DryRun the controller only previews issuance, so UCP logs would-deny for
 # these exact unmapped portable fixtures: the header-less deployment PUT,

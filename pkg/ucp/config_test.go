@@ -73,6 +73,7 @@ func Test_LoadConfig_AuthorizationMode(t *testing.T) {
 		{name: "dryRun", input: "authorization:\n  mode: dryRun\n", want: authz.ModeDryRun},
 		{name: "enforce", input: "authorization:\n  mode: enforce\n", want: authz.ModeEnforce},
 		{name: "invalid", input: "authorization:\n  mode: audit\n", wantErr: true},
+		{name: "invalid gitops source", input: "authorization:\n  controlPlaneNamespace: custom-radius\n  gitopsSources:\n  - {namespace: flux-system, name: platform, url: 'https://github.com/example/platform', revision: 1, destinations: [custom-radius]}\n", wantErr: true},
 	}
 
 	for _, tt := range tests {

@@ -683,6 +683,39 @@ Renders the authorization config for UCP and the controller: the shared block pl
 {{- end -}}
 
 {{/*
+Renders the administrator-trusted global.rbac.gitopsSources for the controller only, when the
+authorization mode is not off. Each entry pins a Flux GitRepository by namespace, name and URL to
+the namespaces it may write. controlPlaneNamespace is rendered here only when the namespace
+mappings do not already render it. Fields are rendered explicitly for the integer revision.
+*/}}
+{{- define "radius.authz.gitopsSourcesConfig" -}}
+{{- $sources := (.Values.global.rbac | default dict).gitopsSources -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $sources }}
+{{- if not (include "radius.authz.namespaceMappingsConfig" . | trim) }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+{{- end }}
+gitopsSources:
+{{- range $source := $sources }}
+- namespace: {{ $source.namespace | quote }}
+  name: {{ $source.name | quote }}
+  url: {{ $source.url | quote }}
+  revision: {{ $source.revision | int64 }}
+  destinations: {{ toJson $source.destinations }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the controller authorization config: the UCP and controller block plus the GitOps sources.
+*/}}
+{{- define "radius.authz.fluxControllerServerConfig" -}}
+{{- include "radius.authz.controllerServerConfig" . }}
+{{- with include "radius.authz.gitopsSourcesConfig" . | trim }}
+{{ . | indent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Renders the ucp connection block for a component that calls UCP. When the authorization
 mode is not off, the component calls UCP's internal port directly instead of going
 through the Kubernetes API server.
