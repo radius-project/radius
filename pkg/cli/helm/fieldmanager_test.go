@@ -40,7 +40,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -155,10 +154,9 @@ func startTestAPIServer(t *testing.T) (string, kubernetes.Interface) {
 	require.NoError(t, os.WriteFile(unusedKubeconfig, []byte("invalid kubeconfig"), 0600))
 	t.Setenv("KUBECONFIG", unusedKubeconfig)
 	t.Setenv("USE_EXISTING_CLUSTER", "true")
-	useExistingCluster := false
-	environment := &envtest.Environment{UseExistingCluster: &useExistingCluster}
-	config, err := environment.Start()
-	require.NoError(t, err)
+	server := takeAPIServer()
+	require.NoError(t, server.err)
+	environment, config := server.environment, server.config
 	t.Cleanup(func() {
 		require.NoError(t, environment.Stop())
 	})
