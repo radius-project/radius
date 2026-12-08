@@ -253,6 +253,14 @@ The final snapshot or backup needs the permission to take it, such as `rds:Creat
 
 EMR and FSx tag a create with `radius-operation-id`, so they can find it if UCP loses the create, and remove the tag once the create is saved. FSx also keeps an OpenZFS template's `Options` in a `radius-delete-options` tag, because AWS doesn't return them and UCP never stores write-only values. Older versions also put a `radius-update-baseline` tag on FSx file systems, which the next deploy removes. A template that sets one of these tags gets `400` before any change. FSx and EMR allow 50 tags on a resource, so a template whose tags and Radius's are more than that gets `400` before any change, saying how many tags it can set.
 
+A Redshift Serverless usage limit can't be tagged, its create takes no token, and AWS accepts two limits with the same values, so UCP finds a lost create by the values it sent: `ResourceArn`, `UsageType`, `Amount`, `Period`, and `BreachAction`, with AWS's defaults (`monthly` and `log`) for the last two when the create left them out. UCP can't tell a limit it made from an identical one made elsewhere:
+
+- Limits another alias holds are left out, so a deploy never adopts one and a delete never deletes one.
+- If exactly one limit is left, the next deploy adopts it and the next delete deletes it, even if it was made outside Radius.
+- If more than one is left, the deploy or delete fails naming them and keeps the record, until all but one are removed.
+
+A usage limit delete finishes once the limit is gone, without waiting for the workgroup: `Progress` gets only the limit's ID, and AWS no longer returns the deleted limit, which names the workgroup. AWS keeps the workgroup `MODIFYING` for a few seconds after, so a change to the workgroup or another of its resources right after, such as deleting the workgroup the limit `dependsOn`, may be rejected as busy. Sending it again once the workgroup is free succeeds.
+
 #### Running state of EC2 and RDS instances
 
 `AWS::EC2::InstanceState` and `AWS::RDS::DBInstanceState` keep an instance that Radius doesn't create running or stopped. CloudFormation has no property for this: `AWS::EC2::Instance` reports `State`, and `AWS::RDS::DBInstance` reports `DBInstanceStatus`, both read-only.
