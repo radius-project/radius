@@ -49,6 +49,20 @@ func NewSourceVerifier(clusterID string, config *rest.Config) (*SourceVerifier, 
 	return &SourceVerifier{clusterID: clusterID, reader: c, mapper: c.RESTMapper()}, nil
 }
 
+// NamespaceKey reads a namespace's live identity. A missing namespace returns
+// an errors.IsNotFound error.
+func (v *SourceVerifier) NamespaceKey(ctx context.Context, name string) (model.NamespaceKey, error) {
+	namespace := &corev1.Namespace{}
+	if err := v.reader.Get(ctx, client.ObjectKey{Name: name}, namespace); err != nil {
+		return model.NamespaceKey{}, fmt.Errorf("read live namespace %q: %w", name, err)
+	}
+	key := model.NamespaceKey{Name: namespace.Name, UID: string(namespace.UID)}
+	if err := model.ValidateNamespace(v.clusterID, key); err != nil || key.Name != name {
+		return model.NamespaceKey{}, fmt.Errorf("live namespace %q has no valid identity: %w", name, err)
+	}
+	return key, nil
+}
+
 // CaptureSource captures exact namespace/source UIDs and the full live owner chain.
 // Object selection grants no authority; ambiguous, cyclic or unresolved chains deny.
 func (v *SourceVerifier) CaptureSource(ctx context.Context, source model.ObjectKey) (model.Provenance, error) {

@@ -38,6 +38,25 @@ rules:
       - get
       - list
       - update
+  {{- if ne (include "radius.authz.mode" .) "off" }}
+
+  # Controller execution authority reads sources live and uncached: the
+  # DeploymentTemplate, its owners and its namespace's UID. Get only; no list or
+  # watch. An owner UCP cannot read fails closed.
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - get
+
+  - apiGroups:
+      - radapp.io
+    resources:
+      - deploymenttemplates
+    verbs:
+      - get
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

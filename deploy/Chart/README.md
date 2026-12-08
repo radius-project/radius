@@ -79,7 +79,7 @@ Without the opt-in, the engine mounts no internal component credentials and call
 
 ### Namespace authority configuration
 
-Administrator-owned service configuration can define namespace authority under `authorization.namespaceMappings` (not a chart value in this layer). Each namespace entry requires a positive integer `revision` alongside its `resourceGroups` and `environments` allowlists. For example, `team-a: {revision: 1, resourceGroups: [/planes/radius/local/resourceGroups/team-a]}`. Increment that namespace's revision on every policy change; remove permissions with a higher-revision empty grant, such as `team-a: {revision: 2}`, rather than deleting the entry or resetting its revision. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
+Administrator-owned service configuration defines namespace authority under `authorization.namespaceMappings`, which the chart renders from [`global.rbac.namespaceMappings`](#controller-namespace-mappings); that section covers revisions and withdrawal. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
 
 ### Upgrading the controller rollout strategy
 
@@ -148,6 +148,27 @@ Do not lower the global `workerServer.maxOperationConcurrency` to control image-
 UCP, Applications RP and Dynamic RP poll their queue for async operations. With the default API server queue, each poll is a request to the Kubernetes API server, so an idle installation polls about five times per second per component. Set `ucp.workerServer.dequeueInterval`, `rp.workerServer.dequeueInterval` or `dynamicrp.workerServer.dequeueInterval` to a duration such as `2s` to poll an empty queue less often. An empty value or a non-positive duration keeps the 200ms default.
 
 The interval applies only after a poll finds the queue empty or fails; a worker polls again immediately after it dequeues an operation. A longer interval therefore delays the start of the first operation after an idle period by up to that interval, but does not slow down a burst of operations. The components read the setting at startup, so restart their Deployments after changing it on an existing installation.
+
+### Controller namespace mappings
+
+`global.rbac.namespaceMappings` is the administrator-owned upper bound on controller (GitOps) execution. Each key is a source Kubernetes namespace, and each value has a required positive integer `revision` and lists the Radius resource-group IDs and exact environment IDs its `DeploymentTemplate`s may target. A namespace without an entry gets no controller authority, and controller authority never requires user-facing role assignments. Only administrators should be able to change these values or the rendered ConfigMaps.
+
+```yaml
+global:
+  rbac:
+    enabled: true
+    namespaceMappings:
+      team-a:
+        revision: 1
+        resourceGroups:
+          - /planes/radius/local/resourceGroups/team-a
+        environments:
+          - /planes/radius/local/resourceGroups/team-a/providers/Applications.Core/environments/prod
+```
+
+Increment an entry's `revision` with every change to it; deleting the entry or lowering its revision makes the configuration stale. `rad upgrade kubernetes` merges new values into the stored release values by default, so an omitted list keeps its old targets. A plain `helm upgrade` does not reuse stored values: pass your complete values file, or add `--reuse-values`. A values file that holds only the withdrawal drops every other override, including `global.rbac.enabled` (rendering the mode off) and the other namespaces' entries (making the configuration stale). To withdraw a namespace's authority, raise its revision and clear both lists explicitly: `team-a: {revision: 2, resourceGroups: [], environments: []}` in a values file, or with `rad upgrade kubernetes`, `--set global.rbac.namespaceMappings.team-a.revision=2,global.rbac.namespaceMappings.team-a.resourceGroups=null,global.rbac.namespaceMappings.team-a.environments=null`. If a revision was already published with the old targets, publish the intended lists at a higher revision. The values schema rejects an entry without a positive integer `revision` or with unknown fields.
+
+When the authorization mode is not off, the chart renders the same mapping into the UCP and controller configs, adds a `checksum/namespace-mappings` pod annotation so a mapping-only upgrade restarts both, and grants UCP `get` on namespaces and `DeploymentTemplate`s; with the mode off, it renders none of these. A UCP whose mapping is older than, or conflicts with, the published one keeps controller authority unavailable and never republishes it. The first mapping publishes only into a store with no policy generation or execution work; an existing installation without published mapping state keeps controller authority unavailable until a trusted bootstrap exists ([#13674](https://github.com/radius-project/radius/issues/13674)). See the [UCP controller host](../../docs/architecture/controller.md#ucp-controller-host) for publication and current limits.
 
 ### Resuming Enforce after Off or DryRun
 
