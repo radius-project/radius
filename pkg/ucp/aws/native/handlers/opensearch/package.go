@@ -165,6 +165,10 @@ func sendable(properties map[string]any) (*opensearch.CreatePackageInput, error)
 func packageInput(properties map[string]any) (*opensearch.CreatePackageInput, error) {
 	in := &opensearch.CreatePackageInput{}
 	if err := awsapi.Decode(properties, in); err != nil {
+		if failure := (*native.Failure)(nil); errors.As(err, &failure) {
+			// An enum set to "", which Decode rejects with its own message.
+			return nil, err
+		}
 		return nil, invalid(packageType, "a property doesn't have the schema's type: %v", err)
 	}
 	name := aws.ToString(in.PackageName)
