@@ -19,6 +19,7 @@ package awsproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -495,6 +496,27 @@ func Test_Native_Wait_Replaced(t *testing.T) {
 		require.EqualValues(t, 2, h.requireDone(nativePath, v1.ProvisioningStateSucceeded).Properties.LastApplied["Size"])
 	})
 
+	// The PUT that replaces the waiting create fails with an unknown outcome, so the record keeps a pending create and
+	// no request token. The worker then picks up the replaced create, and must not leave the record Updating.
+	t.Run("a replaced create picked up after the replacing PUT failed", func(t *testing.T) {
+		h := newWaitHarness(t)
+		h.fake.SetBusy(1)
+		require.Equal(t, http.StatusCreated, h.put(nativePath, map[string]any{"Name": "app-native", "Size": 1}).status)
+		h.fake.Errors["Create"] = errors.New("connection reset by peer")
+		resp := h.put(nativePath, map[string]any{"Name": "app-native", "Size": 2})
+		require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+		before := h.record(nativePath)
+
+		results := h.finish()
+		require.Len(t, results, 1)
+		requireCanceled(t, results[0])
+		require.Equal(t, before, h.record(nativePath), "the worker leaves the record as the failed PUT left it")
+
+		delete(h.fake.Errors, "Create")
+		resp = h.put(nativePath, map[string]any{"Name": "app-native", "Size": 2})
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+	})
+
 	t.Run("PUT replaces a waiting update", func(t *testing.T) {
 		h := newWaitHarness(t)
 		h.deploy(nativePath, nativeProperties(1))
@@ -528,7 +550,13 @@ func Test_Native_Wait_Replaced(t *testing.T) {
 		require.NoError(t, json.Unmarshal(msg.Data, req))
 		result := h.rerun(req, v1.OperationPut)
 		requireCanceled(t, result)
-		require.True(t, result.KeepResourceState, "the record shows the newer update")
+		controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), v1.OperationPut)
+		require.NoError(t, err)
+		obj, err := h.db.Get(t.Context(), req.ResourceID)
+		require.NoError(t, err)
+		owns, err := controller.(ctrl.OwnershipChecker).OwnsResource(obj, req)
+		require.NoError(t, err)
+		require.False(t, owns, "the record shows the newer update")
 		require.Equal(t, v1.ProvisioningStateUpdating, h.record(nativePath).ProvisioningState())
 		resp := h.put(nativePath, nativeProperties(4))
 		require.Equal(t, http.StatusConflict, resp.status, "the newer update is still running")
@@ -570,8 +598,8 @@ func Test_Native_Wait_Replaced(t *testing.T) {
 		requireCanceled(t, results[0])
 		require.Empty(t, writes(h.fake.Calls()))
 		require.NotNil(t, h.cc.Resource(nativeType, "app-native"))
-		// The worker picked up the replaced delete after the PUT, and marked the record Updating as it did.
-		require.Empty(t, h.requireDone(nativePath, v1.ProvisioningStateCanceled).Properties.DeleteToken)
+		// The worker picked up the replaced delete after the PUT, and left the record as the PUT left it.
+		require.Empty(t, h.requireDone(nativePath, v1.ProvisioningStateSucceeded).Properties.DeleteToken)
 		require.Equal(t, http.StatusOK, h.put(nativePath, nativeProperties(1)).status, "the record isn't busy")
 	})
 

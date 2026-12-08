@@ -35,16 +35,16 @@
 #   patch-release-images.sh patch --version <x.y.z> --image <name>
 #       --targets <file> --source-digest <sha256:...> --work-dir <dir>
 #       [--builder <name>] [--go-patching true --source-commit <sha>]
-#   patch-release-images.sh layout-artifact --image <name> --jobs <file>
-#       --artifacts <file>
+#   patch-release-images.sh layout-artifact --image <name> --targets <file>
+#       --run-id <id>
 #   patch-release-images.sh push --version <x.y.z> --image <name>
 #       --targets <file> --layout <dir> --subjects-output <file>
 #   patch-release-images.sh subjects --version <x.y.z> --images <a,b>
 #       --targets <file> --subjects-dir <dir> --output <file>
 #       --summary-output <file> [--go-patching true]
 #
-# Requires jq. images also requires gh; patch requires oras, trivy and copa;
-# push requires oras; subjects requires docker buildx, oras, and gh. Go
+# Requires jq. images and layout-artifact also require gh; patch requires
+# oras, trivy and copa; push requires oras; subjects requires docker buildx, oras, and gh. Go
 # patching uses copa's experimental library patching.
 
 set -euo pipefail
@@ -58,6 +58,8 @@ readonly TAG_SUFFIX="-patched"
 readonly SIGNER_WORKFLOW_PATH=".github/workflows/patch-release-images.yaml"
 readonly COPA_TIMEOUT="${COPA_TIMEOUT:-90m}"
 readonly VERIFY_RETRY_SECONDS="${VERIFY_RETRY_SECONDS:-5}"
+readonly LAYOUT_TRIES="${LAYOUT_TRIES:-6}"
+readonly LAYOUT_RETRY_SECONDS="${LAYOUT_RETRY_SECONDS:-20}"
 
 MODE=""
 IMAGES=""
@@ -75,8 +77,7 @@ OUTPUT=""
 DIGESTS_OUTPUT=""
 SOURCE_DIGEST=""
 SOURCE_COMMIT=""
-JOBS_FILE=""
-ARTIFACTS_FILE=""
+RUN_ID=""
 
 fail() {
     echo "Error: $*" >&2
@@ -96,7 +97,7 @@ parse_args() {
         case "$1" in
             --images | --version | --image | --targets | --work-dir | --builder | \
                 --go-patching | --subjects-output | --layout | --subjects-dir | --output | \
-                --digests-output | --source-digest | --source-commit | --jobs | --artifacts | \
+                --digests-output | --source-digest | --source-commit | --run-id | \
                 --summary-output)
                 [[ $# -ge 2 ]] || fail "$1 requires a value"
                 case "$1" in
@@ -114,8 +115,7 @@ parse_args() {
                     --digests-output) DIGESTS_OUTPUT="$2" ;;
                     --source-digest) SOURCE_DIGEST="$2" ;;
                     --source-commit) SOURCE_COMMIT="$2" ;;
-                    --jobs) JOBS_FILE="$2" ;;
-                    --artifacts) ARTIFACTS_FILE="$2" ;;
+                    --run-id) RUN_ID="$2" ;;
                     --summary-output) SUMMARY_OUTPUT="$2" ;;
                 esac
                 shift 2
@@ -648,31 +648,60 @@ verify_layout() {
     printf '%s\n' "${digest}"
 }
 
-# Prints the ID of the layout artifact to publish. The jobs file holds the
-# latest attempt of every job in this run and the artifacts file every artifact
-# of the run, one JSON object per line. The image's patch job must have
-# succeeded in its latest attempt, and exactly one layout artifact must have
-# been created between the start of that job's upload step and the end of the
-# job. The jobs API can report a finished job before its last steps, so the
-# step's own end time and status aren't used; a successful job means every step
-# succeeded, and only post steps, which upload nothing, follow the upload. So a layout from an earlier
-# attempt is never published after a later attempt failed its scan. A job a
-# partial rerun didn't redo is copied into the new attempt with its original
-# step times, so its own upload still matches.
+# Prints the ID of the layout artifact to publish, from the latest attempt of
+# every job in this run and every artifact of the run, read from the GitHub
+# API. The image's patch job must have succeeded in its latest attempt, and
+# exactly one layout artifact must have been created between the start of that
+# job's upload step and the end of the job. The jobs API can report a finished
+# job before its last steps, so the step's own end time and status aren't
+# used; a successful job means every step succeeded, and only post steps,
+# which upload nothing, follow the upload. So a layout from an earlier attempt
+# is never published after a later attempt failed its scan. A job a partial
+# rerun didn't redo is copied into the new attempt with its original step
+# times, so its own upload still matches.
+#
+# Right after the patch job ends, the API can report it as successful while
+# its upload step has no start time yet, so the lists are read again a few
+# times before giving up.
 layout_artifact() {
+    local repository
+    local jobs
+    local artifacts
     local job
+    local started
     local artifact
+    local try
 
-    [[ -f "${JOBS_FILE}" ]] || fail "--jobs is required"
-    [[ -f "${ARTIFACTS_FILE}" ]] || fail "--artifacts is required"
-    job="$(jq -sc --arg name "Patch ${IMAGE}" '[.[] | select(.name == $name)]
-        | if length == 1 then .[0] else error("expected one job, found \(length)") end' \
-        "${JOBS_FILE}")" || fail "this run has no single latest patch job for ${IMAGE}"
-    jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
-        fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
+    [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ ]] || fail "--run-id must be this run's ID"
+    [[ "${LAYOUT_TRIES}" =~ ^[1-9][0-9]*$ && "${LAYOUT_RETRY_SECONDS}" =~ ^[0-9]+$ ]] ||
+        fail "LAYOUT_TRIES must be a positive number and LAYOUT_RETRY_SECONDS a number"
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    jobs="$(mktemp)"
+    artifacts="$(mktemp)"
+    for ((try = 1; try <= LAYOUT_TRIES; try++)); do
+        gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[]' > "${jobs}" || fail "could not list the jobs of run ${RUN_ID}"
+        gh api --paginate "repos/${repository}/actions/runs/${RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[]' > "${artifacts}" || fail "could not list the artifacts of run ${RUN_ID}"
+        job="$(jq -sc --arg name "Patch ${IMAGE}" '[.[] | select(.name == $name)]
+            | if length == 1 then .[0] else error("expected one job, found \(length)") end' \
+            "${jobs}")" || fail "this run has no single latest patch job for ${IMAGE}"
+        jq -e '.status == "completed" and .conclusion == "success"' <<< "${job}" > /dev/null ||
+            fail "the latest patch job for ${IMAGE} did not succeed ($(jq -r '.conclusion // .status' <<< "${job}")); nothing to publish"
+        started="$(jq '[.steps[]? | select(.name == "Upload patched layout" and .started_at != null)] | length' \
+            <<< "${job}")"
+        [[ "${started}" == "0" ]] || break
+        if [[ "${try}" -lt "${LAYOUT_TRIES}" ]]; then
+            echo "The jobs API doesn't show when the upload step of Patch ${IMAGE} started yet; checking again in ${LAYOUT_RETRY_SECONDS}s (try ${try} of ${LAYOUT_TRIES})." >&2
+            sleep "${LAYOUT_RETRY_SECONDS}"
+        fi
+    done
+    [[ "${started}" != "0" ]] ||
+        fail "after ${LAYOUT_TRIES} tries, the jobs API still doesn't show when the upload step of Patch ${IMAGE} started; rerun this failed job"
     artifact="$(jq -sr --argjson job "${job}" --arg prefix "patched-image-layout-${IMAGE}-" '
         ([$job.steps[]? | select(.name == "Upload patched layout" and .started_at != null)]
-            | if length == 1 then .[0] else error("no started upload step") end) as $step
+            | if length == 1 then .[0] else error("expected one started upload step") end) as $step
         | ($job.completed_at // error("the job has no end time")) as $end
         | [.[] | select((.name | startswith($prefix))
             and ((.name | ltrimstr($prefix)) | test("^[1-9][0-9]*$"))
@@ -680,8 +709,9 @@ layout_artifact() {
             and (.created_at | fromdateiso8601) >= ($step.started_at | fromdateiso8601)
             and (.created_at | fromdateiso8601) <= ($end | fromdateiso8601))]
         | if length == 1 then .[0].id else error("expected one layout, found \(length)") end' \
-        "${ARTIFACTS_FILE}")" ||
+        "${artifacts}")" ||
         fail "could not find the one layout the latest patch job for ${IMAGE} uploaded"
+    rm -f "${jobs}" "${artifacts}"
     [[ "${artifact}" =~ ^[1-9][0-9]*$ ]] || fail "invalid layout artifact ID: ${artifact}"
     printf '%s\n' "${artifact}"
 }

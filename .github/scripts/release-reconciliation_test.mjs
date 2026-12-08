@@ -83,6 +83,27 @@ test("bounds visibility reads and retains an uncertain write cause", async () =>
   assert.deepEqual(state.delays, [1000, 2000, 4000, 8000]);
 });
 
+test("throws a supplied failure error after visibility retries are exhausted", async () => {
+  const state = fixture();
+  const failure = Object.assign(new Error("Reference update failed"), {
+    status: 422
+  });
+  let reads = 0;
+  await assert.rejects(
+    () =>
+      waitForReleaseState(
+        async () => {
+          reads++;
+          return undefined;
+        },
+        { ...state, cause: failure, failureError: failure }
+      ),
+    (error) => error === failure
+  );
+  assert.equal(reads, 5);
+  assert.deepEqual(state.delays, [1000, 2000, 4000, 8000]);
+});
+
 for (const status of [400, 401, 403, 404, 409, 429, 499]) {
   test(`propagates HTTP ${status} write failures without reading or waiting`, async () => {
     const state = fixture();

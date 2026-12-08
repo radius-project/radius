@@ -291,8 +291,8 @@ LIMIT $6`
 		return nil, err
 	}
 
-	if rowsRead < config.MaxQueryItemCount && config.MaxQueryItemCount > 0 {
-		// No more rows, so no need for pagination.
+	if config.MaxQueryItemCount <= 0 || rowsRead < config.MaxQueryItemCount {
+		// Unlimited queries and short pages have no next page.
 		return &result, nil
 	}
 
