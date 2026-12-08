@@ -322,17 +322,14 @@ func (o Ownership) stoppedBetween(t *testing.T, call int) (*harness, []string, [
 	return h, owned, last
 }
 
-// stop makes UCP stop at the point hook runs fn: fn saves the record again, so every later save of the request fails
-// as when UCP stopped, and the record keeps what it had.
+// stop makes UCP stop at the point hook runs fn: fn changes the record's ETag (see takeOver), so every later save of
+// the request fails as when UCP stopped, and the record keeps what it had.
 func stop(t *testing.T, h *harness, hook func(fn func())) {
 	id, err := resources.ParseResource(h.path())
 	require.NoError(t, err)
-	store := records.NewStore(h.db)
+	db := h.db
 	hook(func() {
-		rec, etag, err := store.Get(t.Context(), id)
-		require.NoError(t, err)
-		_, err = store.Save(t.Context(), rec, etag)
-		require.NoError(t, err)
+		require.NoError(t, takeOver(t.Context(), db, id.String()))
 	})
 }
 

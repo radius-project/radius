@@ -18,6 +18,7 @@ package nativetest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -441,8 +442,8 @@ func (h *harness) stopAfterReserve() {
 	h.db = &stopAfterReserve{Client: h.db, id: id.String(), armed: armed}
 }
 
-// stopAfterReserve saves the record id again, with a new modified time, right after the first save that reserves it,
-// so the request that saved it holds a stale ETag, as when UCP stopped.
+// stopAfterReserve changes the ETag of the record id (see takeOver) right after the first save that reserves it, so
+// the request that saved it holds a stale ETag, as when UCP stopped.
 type stopAfterReserve struct {
 	database.Client
 	id    string
@@ -457,15 +458,28 @@ func (s *stopAfterReserve) Save(ctx context.Context, obj *database.Object, optio
 	if !strings.EqualFold(obj.ID, s.id) || properties["pendingOperation"] == nil || properties["pendingOperation"] == "" || !s.armed.CompareAndSwap(true, false) {
 		return nil
 	}
-	id, err := resources.ParseResource(obj.ID)
+	return takeOver(ctx, s.Client, obj.ID)
+}
+
+// takeOvers counts the saves of takeOver, so each writes a value no earlier one did.
+var takeOvers atomic.Int64
+
+// takeOver saves the record id again, as another request that took it over does, so a request holding its ETag gets a
+// concurrency failure on its next save. The ETag is a hash of the saved data, so it saves a value that no earlier save
+// had, rather than rely on the clock moving between two saves, which it may not on a coarse clock.
+func takeOver(ctx context.Context, db database.Client, id string) error {
+	obj, err := db.Get(ctx, id)
 	if err != nil {
 		return err
 	}
-	store := records.NewStore(s.Client)
-	rec, etag, err := store.Get(ctx, id)
+	raw, err := json.Marshal(obj.Data)
 	if err != nil {
 		return err
 	}
-	_, err = store.Save(ctx, rec, etag)
-	return err
+	data := map[string]any{}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	data["nativetestTakeOver"] = takeOvers.Add(1)
+	return db.Save(ctx, &database.Object{Metadata: database.Metadata{ID: obj.ID}, Data: data}, database.WithETag(obj.ETag))
 }

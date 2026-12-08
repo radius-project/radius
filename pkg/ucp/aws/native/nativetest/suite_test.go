@@ -464,6 +464,36 @@ func Test_Ownership_StopBeforeSend(t *testing.T) {
 	require.ElementsMatch(t, []any{"bo", "ana"}, h.cc.Resource(membershipType, "admins")["Users"], "the rollback removes di, added outside Radius")
 }
 
+// Test_Stop_FrozenClock stops UCP between the calls of an update, and right after it reserves the record, while UCP's
+// clock doesn't move, as on a clock too coarse to change between two saves. The stopped request must still fail to
+// save, and leave the update reserved.
+func Test_Stop_FrozenClock(t *testing.T) {
+	for name, arm := range map[string]func(t *testing.T, h *harness, fake *nativefake.Handler){
+		"between the calls of an update": func(t *testing.T, h *harness, fake *nativefake.Handler) {
+			stop(t, h, func(fn func()) { fake.AfterCall(0, fn) })
+		},
+		"right after the reservation": func(t *testing.T, h *harness, fake *nativefake.Handler) {
+			h.stopAfterReserve()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fake *nativefake.Handler
+			h := scopedSuiteOf(func(f *nativefake.Handler) native.Handler {
+				fake = f
+				return f.Scoped("Users")
+			}).newHarness(t)
+			now := time.Now()
+			t.Cleanup(func() { records.Now = time.Now })
+			records.Now = func() time.Time { return now }
+			h.deploy(group("ana", "bo"))
+			arm(t, h, fake)
+			resp := h.put(group("bo", "cy", "di"))
+			require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+			require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
+		})
+	}
+}
+
 func scopedSuiteOf(wrap func(h *nativefake.Handler) native.Handler) Suite {
 	const typeName = membershipType
 	return Suite{
