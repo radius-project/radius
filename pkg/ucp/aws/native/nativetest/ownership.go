@@ -70,6 +70,17 @@ type Ownership struct {
 	// holds against another alias.
 	Holds func(member string) map[string]any
 
+	// Replaces is true when Last and Next replace every member of the parent, such as Lake Formation data lake settings
+	// without APPEND, so a deploy removes members someone added outside Radius. Only the invariant cases run, and they
+	// check that a deploy leaves exactly the template's members instead of the outside ones.
+	Replaces bool
+
+	// Resend is a template without Outside, other than Last, that a deploy sends after a create of Last whose response
+	// was lost, for a type whose first deploy creates the resource. UCP sends the create again with it, and updates the
+	// members of the lost create to it in the same request. It is required when the handler recovers a lost create by
+	// sending it again (native.RecoverByResend).
+	Resend map[string]any
+
 	// KeepOnDelete is true when the type's metadata makes a delete leave the resource in AWS, so only a rollback
 	// removes members.
 	KeepOnDelete bool
@@ -110,8 +121,17 @@ var failures = []struct {
 	{"its response is lost after it took effect", errLost, true, false},
 }
 
-// RunOwnership runs every case of o.
+// RunOwnership runs every case of o: the cases that check which members the alias owns after an update from Last
+// fails at each AWS call or UCP stops in it, and the invariant cases (see invariantRun), which start from each state
+// an update can begin from.
 func RunOwnership(t *testing.T, o Ownership) {
+	if o.Resend == nil && o.Suite.NewHandler(awsfake.NewCloudControl()).Options().Recovery == native.RecoverByResend {
+		require.Fail(t, "set Ownership.Resend, because the handler sends a lost create again")
+	}
+	t.Run("invariants", o.runInvariants)
+	if o.Replaces {
+		return
+	}
 	for call := range o.Calls {
 		for _, f := range failures {
 			name := fmt.Sprintf("call %d of %d fails, %s", call+1, len(o.Calls), f.name)

@@ -88,6 +88,7 @@ func Test_Ownership_ListenerCertificate(t *testing.T) {
 		Last:    properties(listener, certA, certB),
 		Next:    properties(listener, certB, outsider, certC, certD),
 		Outside: outsider,
+		Resend:  properties(listener, certB, certC),
 		Calls:   []nativetest.MemberChange{{Removes: []string{certA}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
 		Holds:   func(arn string) map[string]any { return properties(listener, arn) },
 		Members: certificateArns,

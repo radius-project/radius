@@ -399,6 +399,7 @@ func Test_Ownership_Scoped(t *testing.T) {
 		Last:    group("ana", "bo"),
 		Next:    group("bo", "outsider", "cy", "di"),
 		Outside: "outsider",
+		Resend:  group("bo", "cy"),
 		Calls:   []MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
 		Members: func(properties map[string]any) []string {
 			out := []string{}

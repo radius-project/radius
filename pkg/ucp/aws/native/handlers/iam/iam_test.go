@@ -81,6 +81,7 @@ func Test_Ownership_UserToGroupAddition(t *testing.T) {
 		Last:    group("admins", "ana", "bo"),
 		Next:    group("admins", "bo", outsider, "cy", "di"),
 		Outside: outsider,
+		Resend:  group("admins", "bo", "cy"),
 		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
 		Holds:   func(user string) map[string]any { return group("admins", user) },
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },

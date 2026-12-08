@@ -135,6 +135,7 @@ func Test_Ownership_TerminationCredentials(t *testing.T) {
 		Last:    creds(testVC, "ana", "secret-ana", "bo", "secret-bo"),
 		Next:    creds(testVC, "bo", "secret-bo", outsider, "secret-outsider-2", "cy", "secret-cy", "di", "secret-di"),
 		Outside: outsider,
+		Resend:  creds(testVC, "bo", "secret-bo", "cy", "secret-cy"),
 		// AWS's API reference doesn't say a Put that fails applies none of its credentials.
 		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}, MayApplyWhenRejected: true}},
 		Members: func(properties map[string]any) []string { return usernamesOf(properties) },

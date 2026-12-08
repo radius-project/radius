@@ -133,32 +133,62 @@ func Test_Suite_DataLakeSettings_Append(t *testing.T) {
 	nativetest.Run(t, settingsSuite(t, mutationAppend))
 }
 
-// Test_Ownership_DataLakeSettings checks which admins the alias owns after an APPEND update fails or UCP stops in it.
-// One Put removes adminB and adds reader. outside is an admin from before the update, added outside Radius, which the
-// template also lists, so it never becomes the alias's. A delete leaves the settings as they are, so only a rollback
-// removes admins.
+// Test_Ownership_DataLakeSettings checks which admins the alias owns after an update fails or UCP stops in it, in each
+// mode a template can choose. With APPEND, one Put removes adminB and adds reader. outside is an admin from before the
+// update, added outside Radius, which the template also lists, so it never becomes the alias's. Without APPEND, the
+// template replaces every admin, so a deploy that succeeds removes outside, which the template doesn't list. A delete
+// leaves the settings as they are, so only a rollback removes admins.
 func Test_Ownership_DataLakeSettings(t *testing.T) {
 	appendAdmins := func(ids ...string) map[string]any {
 		return map[string]any{"MutationType": mutationAppend, "Admins": admins(ids...)}
 	}
-	nativetest.RunOwnership(t, nativetest.Ownership{
-		Suite:   settingsSuite(t, mutationAppend),
-		Last:    appendAdmins(adminA, adminB),
-		Next:    appendAdmins(adminA, outside, reader),
-		Outside: outside,
-		Calls:   []nativetest.MemberChange{{Removes: []string{adminB}, Adds: []string{reader}}},
-		Members: func(properties map[string]any) []string { return principalIDs(properties, "Admins") },
-		Add: func(store *awsfake.CloudControl, id string) {
-			current := store.Resource(settingsType, settingsIdentifier)
-			if current == nil {
-				current = map[string]any{"Admins": []any{}}
-			}
-			current["Admins"] = append(current["Admins"].([]any), map[string]any{"DataLakePrincipalIdentifier": id})
-			store.Put(settingsType, settingsIdentifier, current)
-		},
-		Fail:         nativetest.FailAt(settingsFailer),
-		After:        nativetest.AfterAt(settingsFailer),
-		KeepOnDelete: true,
+	replaceAdmins := func(ids ...string) map[string]any {
+		return map[string]any{"Admins": admins(ids...)}
+	}
+	add := func(store *awsfake.CloudControl, id string) {
+		current := store.Resource(settingsType, settingsIdentifier)
+		if current == nil {
+			current = map[string]any{"Admins": []any{}}
+		}
+		current["Admins"] = append(current["Admins"].([]any), map[string]any{"DataLakePrincipalIdentifier": id})
+		store.Put(settingsType, settingsIdentifier, current)
+	}
+	members := func(properties map[string]any) []string { return principalIDs(properties, "Admins") }
+	t.Run("REPLACE", func(t *testing.T) {
+		nativetest.RunOwnership(t, nativetest.Ownership{
+			Suite:        settingsSuite(t, ""),
+			Last:         replaceAdmins(adminA, adminB),
+			Next:         replaceAdmins(adminA, reader),
+			Outside:      outside,
+			Replaces:     true,
+			Calls:        []nativetest.MemberChange{{Removes: []string{adminB, outside}, Adds: []string{reader}}},
+			Members:      members,
+			Add:          add,
+			Fail:         nativetest.FailAt(settingsFailer),
+			After:        nativetest.AfterAt(settingsFailer),
+			KeepOnDelete: true,
+		})
+	})
+	t.Run(mutationAppend, func(t *testing.T) {
+		nativetest.RunOwnership(t, nativetest.Ownership{
+			Suite:   settingsSuite(t, mutationAppend),
+			Last:    appendAdmins(adminA, adminB),
+			Next:    appendAdmins(adminA, outside, reader),
+			Outside: outside,
+			Calls:   []nativetest.MemberChange{{Removes: []string{adminB}, Adds: []string{reader}}},
+			Members: func(properties map[string]any) []string { return principalIDs(properties, "Admins") },
+			Add: func(store *awsfake.CloudControl, id string) {
+				current := store.Resource(settingsType, settingsIdentifier)
+				if current == nil {
+					current = map[string]any{"Admins": []any{}}
+				}
+				current["Admins"] = append(current["Admins"].([]any), map[string]any{"DataLakePrincipalIdentifier": id})
+				store.Put(settingsType, settingsIdentifier, current)
+			},
+			Fail:         nativetest.FailAt(settingsFailer),
+			After:        nativetest.AfterAt(settingsFailer),
+			KeepOnDelete: true,
+		})
 	})
 }
 
@@ -231,8 +261,11 @@ func permissionsSuite(t *testing.T, resource map[string]any, other map[string]an
 // set of members the alias owns lists grant options without their permission under grantOptionsKey.
 func permissionUnits(properties map[string]any) []string {
 	out := []string{}
-	grants := union(awsapi.Strings(properties, "PermissionsWithGrantOption"), awsapi.Strings(properties, grantOptionsKey))
-	for _, unit := range units(awsapi.Strings(properties, "Permissions"), grants) {
+	// A permission with grant option is the permission too, as AWS grants and lists it. A grant option the alias owns
+	// without its permission (grantOptionsKey) isn't.
+	withGrant := awsapi.Strings(properties, "PermissionsWithGrantOption")
+	grants := union(withGrant, awsapi.Strings(properties, grantOptionsKey))
+	for _, unit := range units(union(awsapi.Strings(properties, "Permissions"), withGrant), grants) {
 		out = append(out, unit.(string))
 	}
 	return out

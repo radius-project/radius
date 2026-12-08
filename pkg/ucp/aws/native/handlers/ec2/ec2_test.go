@@ -290,6 +290,7 @@ func Test_Ownership_VPNGatewayRoutePropagation(t *testing.T) {
 		Last:    propagation("vgw-1", "rtb-1", "rtb-2"),
 		Next:    propagation("vgw-1", "rtb-2", "rtb-outside", "rtb-3", "rtb-4"),
 		Outside: "rtb-outside",
+		Resend:  propagation("vgw-1", "rtb-2", "rtb-3"),
 		Calls:   []nativetest.MemberChange{{Removes: []string{"rtb-1"}}, {Adds: []string{"rtb-3"}}, {Adds: []string{"rtb-4"}}},
 		Holds:   func(table string) map[string]any { return propagation("vgw-1", table) },
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "RouteTableIds") },
