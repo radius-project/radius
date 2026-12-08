@@ -55,8 +55,6 @@ excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
     Test_AuthzMode_LoggedByEveryComponent
-    Test_TerraformCloudBackend_S3
-    Test_TerraformCloudBackend_AzureRM
 )
 included=(
     Test_RabbitMQ
@@ -69,6 +67,8 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_TerraformCloudBackend_S3
+    Test_TerraformCloudBackend_AzureRM
     Test_TerraformCloudBackend_S3_RejectsStateEndpointOverride
     Test_TerraformCloudBackend_AzureRM_RejectsConflictingStateAuth
 )
@@ -249,12 +249,12 @@ chmod +x "${GITHUB_WORKSPACE}/bin/helm"
 : >"${MOCK_CALLS}"
 bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
     cat "${WORK_DIR}/enforce.log" >&2
-    fail "enforce mode should reinstall with rad and run boundary and Applications.Core tests"
+    fail "enforce mode should reinstall with rad and run boundary, admission, and Applications.Core tests"
 }
 cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
 rad-enforce
 kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_ApplicationsCoreRegression)$$'
+make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)$$'
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
 

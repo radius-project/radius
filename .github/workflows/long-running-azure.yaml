@@ -482,11 +482,7 @@ jobs:
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          # Test_TerraformCloudBackend_S3 and Test_TerraformCloudBackend_AzureRM run
-          # in parallel in the released code, and the AWS provider can miss
-          # Terraform's plugin start timeout (#13934). #13949 runs them one at a
-          # time. Remove them from this list once LRT runs v0.63.0 or later.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_AuthzMode_LoggedByEveryComponent|Test_TerraformCloudBackend_S3|Test_TerraformCloudBackend_AzureRM)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail

@@ -124,6 +124,39 @@ func Test_ClientVpnEndpoint_UpdatePolicyDefaults(t *testing.T) {
 	require.Equal(t, with(document, map[string]any{"ShadowMode": "disabled"}), props["AuthorizationPolicy"])
 }
 
+// Test_ClientVpnEndpoint_EmptyPolicyEnum checks that an authorization policy whose ShadowMode is "" is rejected before
+// any AWS write: on create, before the endpoint is created, and on an update that also changes the endpoint, before
+// ModifyClientVpnEndpoint. A corrected update then makes both changes.
+func Test_ClientVpnEndpoint_EmptyPolicyEnum(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewClientVpnEndpoint(api)
+	invalid := with(testPolicy, map[string]any{"ShadowMode": ""})
+	_, err := h.Create(t.Context(), createRequest(with(endpointProperties(), map[string]any{"AuthorizationPolicy": invalid})))
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "ShadowMode can't be empty: set one of disabled, enabled", failure.Message)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Empty(t, api.calls, "nothing reaches AWS")
+
+	id, err := h.Create(t.Context(), createRequest(endpointProperties()))
+	require.NoError(t, err)
+	current, err := h.Read(t.Context(), testRegion, id)
+	require.NoError(t, err)
+	api.calls = nil
+	changed := with(current, map[string]any{"Description": "app vpn, changed", "AuthorizationPolicy": invalid})
+	require.ErrorAs(t, h.Update(t.Context(), updateRequest(t, id, current, changed)), &failure)
+	require.Contains(t, failure.Message, "ShadowMode can't be empty")
+	require.Empty(t, api.calls, "the endpoint change isn't sent either")
+
+	corrected := with(changed, map[string]any{"AuthorizationPolicy": testPolicy})
+	require.NoError(t, h.Update(t.Context(), updateRequest(t, id, current, corrected)))
+	require.Equal(t, []string{"ModifyClientVpnEndpoint", "ModifyClientVpnEndpointAuthorizationPolicy"}, api.calls)
+	props, err := h.Read(t.Context(), testRegion, id)
+	require.NoError(t, err)
+	require.Equal(t, "app vpn, changed", props["Description"])
+	require.Equal(t, testPolicy, props["AuthorizationPolicy"])
+}
+
 // policyInputs is the fake EC2 API, recording the input of each policy call.
 type policyInputs struct {
 	*fakeAPI
