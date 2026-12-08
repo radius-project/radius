@@ -207,6 +207,7 @@ The final layer retains GHCR native digest, source, retry and public-access chec
 
 - The workflow you changed runs green on your pull request (open it as a draft first if you want to iterate).
 - Any Make target or script called by the workflow runs successfully from the repository root.
+- Run `make test-scripts` for changes to workflow, release, or build scripts. Add the test target for a new script as a `test-scripts` prerequisite in `build/test.mk` so CI runs it.
 - A fork run reaches all steps that do not require organization credentials and skips credential-dependent work with an explicit condition.
 - The [github-workflows.instructions.md](../../../../.github/instructions/github-workflows.instructions.md) checklist is satisfied — especially the fork-testability and `permissions:` items.
 - Run `bash .github/actions/go-mod-download/test.sh` for changes to the module download action. It checks retries, exponential backoff, failure propagation, directory handling, and input validation without network access. The unit-test workflow also exercises the action on Ubuntu and Windows.
