@@ -18,16 +18,13 @@ package quicksight
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"math"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/quicksight"
-	"github.com/aws/aws-sdk-go-v2/service/quicksight/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
@@ -311,7 +308,7 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	h.wait = sleep
-	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3, false)
+	err = h.confirm(ctx, region, aliasID{account: account, template: "report", alias: "live"}, 3)
 	require.ErrorAs(t, err, &failure)
 	require.Contains(t, failure.Message, context.Canceled.Error())
 }
@@ -354,9 +351,9 @@ func Test_TemplateAlias_NeverShown(t *testing.T) {
 }
 
 // Test_Deploy_TemplateAliasVersionlessReads checks, through UCP's controllers and worker, a deploy that changes the
-// alias's version when DescribeTemplateAlias leaves out the optional TemplateVersionNumber and UpdateTemplateAlias
-// returns it. The update's answer confirms the change, because a read without a version can't show a stale one: the
-// next deploy reads the version the record has, so it sends nothing.
+// alias's version when DescribeTemplateAlias leaves out the optional TemplateVersionNumber, even though
+// UpdateTemplateAlias returns it. No read shows the version, so the deploy fails with an unknown outcome and the next
+// deploy sends the update again: AWS's answer alone doesn't confirm it (see Test_TemplateAlias_VersionlessForOldWorker).
 func Test_Deploy_TemplateAliasVersionlessReads(t *testing.T) {
 	var api *fakeAPI
 	d := nativetest.NewDeployment(t, aliasSuite(t, func(f *fakeAPI) { api = f }))
@@ -365,13 +362,12 @@ func Test_Deploy_TemplateAliasVersionlessReads(t *testing.T) {
 
 	changed := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
 	status, _ := d.Put(changed)
-	require.Less(t, status, http.StatusBadRequest, "the update's answer shows version 3")
-	require.Equal(t, float64(3), api.store.Resource(templateAliasType, account+"|report|live")["TemplateVersionNumber"])
+	require.Equal(t, http.StatusInternalServerError, status, "no read shows version 3")
 
 	updates := api.calls["UpdateTemplateAlias"]
 	status, _ = d.Put(changed)
-	require.Less(t, status, http.StatusBadRequest)
-	require.Equal(t, updates, api.calls["UpdateTemplateAlias"], "a redeploy sends nothing")
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, updates+1, api.calls["UpdateTemplateAlias"], "the next deploy sends the update again")
 }
 
 // Test_Deploy_TemplateAliasOtherVersionFirst checks, through UCP's controllers and worker, a deploy that points the
@@ -389,8 +385,8 @@ func Test_Deploy_TemplateAliasOtherVersionFirst(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, status, "a read showed version 2")
 }
 
-// Test_TemplateAlias_OtherVersionAfterConfirm checks the other order: the update's answer and a read without a version
-// confirm the update, and the worker's next read shows version 2. UCP keeps the version the update points to
+// Test_TemplateAlias_OtherVersionAfterConfirm checks the other order: a read that shows version 3 confirms the update,
+// and the worker's next read shows version 2. UCP keeps the version the update points to
 // (native.UpdatePreparer), so the worker fails the update with an unknown outcome instead of finishing it.
 func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
 	h, api := newAliasHandler()
@@ -399,7 +395,7 @@ func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
 	state, err := h.UpdateState(t.Context(), region, id, desired)
 	require.NoError(t, err)
 	api.describeNoVersion = true
-	api.afterUpdate = []int64{0, 2}
+	api.afterUpdate = []int64{3, 2}
 
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state}))
 	p, err := h.UpdateProgress(t.Context(), region, id, state)
@@ -413,52 +409,31 @@ func Test_TemplateAlias_OtherVersionAfterConfirm(t *testing.T) {
 	require.Nil(t, p.Failure, "a read without a version doesn't fail the update")
 }
 
-// Test_TemplateAlias_AnswerConfirms checks which answers to an update confirm it when reads have no version: one that
-// names the alias, by its name or its ARN in the alias's region and account, and only for an update whose progress
-// checks the version (native.UpdatePreparer state). Anything else fails the update with an unknown outcome.
-func Test_TemplateAlias_AnswerConfirms(t *testing.T) {
-	arn := func(region string, account string) string {
-		return fmt.Sprintf("arn:aws:quicksight:%s:%s:template/report/alias/live", region, account)
-	}
+// Test_TemplateAlias_VersionlessForOldWorker checks an update a new frontend sends, with the version saved as its update
+// state, that AWS answers with version 3 while the first read has no version and later ones show version 2. The worker
+// that waits for it may predate UpdateProgress, as during a rolling upgrade, and its Progress only checks that the
+// alias exists. So Update itself must not confirm the update on the versionless read: it fails with an unknown outcome,
+// and that worker never records version 3.
+func Test_TemplateAlias_VersionlessForOldWorker(t *testing.T) {
+	h, api := newAliasHandler()
+	id := makeAlias(t, h, aliasTemplate())
 	desired := with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(3)})
-	for _, tc := range []struct {
-		name      string
-		edit      func(*types.TemplateAlias)
-		state     bool
-		confirmed bool
-	}{
-		{"the alias by name and ARN", func(*types.TemplateAlias) {}, true, true},
-		{"the alias by name only", func(a *types.TemplateAlias) { a.Arn = nil }, true, true},
-		{"the alias by ARN only", func(a *types.TemplateAlias) { a.AliasName = nil }, true, true},
-		{"another alias", func(a *types.TemplateAlias) { a.AliasName, a.Arn = aws.String("staging"), nil }, true, false},
-		{"no name or ARN", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, nil }, true, false},
-		{"an ARN in another region", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, aws.String(arn("eu-west-1", account)) }, true, false},
-		{"an ARN in another account", func(a *types.TemplateAlias) { a.AliasName, a.Arn = nil, aws.String(arn(region, "999999999999")) }, true, false},
-		{"an update reserved without state", func(*types.TemplateAlias) {}, false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, api := newAliasHandler()
-			id := makeAlias(t, h, aliasTemplate())
-			api.describeNoVersion, api.answerEdit = true, tc.edit
-			state := ""
-			if tc.state {
-				state = "3"
-			}
-			err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state})
-			if tc.confirmed {
-				require.NoError(t, err)
-				return
-			}
-			var failure *native.Failure
-			require.ErrorAs(t, err, &failure)
-			require.Equal(t, native.OutcomeUnknown, failure.Outcome)
-		})
-	}
+	state, err := h.UpdateState(t.Context(), region, id, desired)
+	require.NoError(t, err)
+	require.Equal(t, "3", state)
+	api.describeNoVersion = true
+	api.afterUpdate = []int64{0, 2}
+
+	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: desired, State: state})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure, "a versionless read doesn't confirm the update")
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.Contains(t, failure.Message, "A read showed another version")
 }
 
 // Test_TemplateAlias_CreateExistingVersionless checks a create that finds the alias already there and points it to the
-// template's version when reads have no version. A create's progress doesn't check the version, so AWS's answer to
-// the update doesn't confirm it, and the create fails with an unknown outcome that keeps the identifier.
+// template's version when reads have no version. No read shows the version, so the create fails with an unknown outcome
+// that keeps the identifier.
 func Test_TemplateAlias_CreateExistingVersionless(t *testing.T) {
 	h, api := newAliasHandler()
 	makeAlias(t, h, aliasTemplate())
