@@ -138,6 +138,9 @@ func TestControllerConnection(t *testing.T) {
 					if mode == authz.ModeOff {
 						require.NoError(t, err)
 						require.Same(t, legacy, connection)
+						issuer, err := sourceIssuer(options.Config.Authorization, connection)
+						require.NoError(t, err)
+						require.Nil(t, issuer, "Off never issues records")
 					} else if tc.wantError {
 						require.Error(t, err)
 						require.Nil(t, connection)
@@ -146,6 +149,11 @@ func TestControllerConnection(t *testing.T) {
 						require.NotSame(t, legacy, connection, "enabled controller never trusts an injected ambient-user connection")
 						require.Equal(t, tc.endpoint, connection.Endpoint())
 						require.NotNil(t, connection.Client().Transport)
+						issuer, err := sourceIssuer(options.Config.Authorization, connection)
+						require.NoError(t, err)
+						require.NotNil(t, issuer)
+						_, err = sourceIssuer(options.Config.Authorization, relativeConnection{connection})
+						require.Error(t, err)
 						if tc.provider == authz.TLSProviderExternal {
 							req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://unconfigured.invalid:9444/", nil)
 							require.NoError(t, err)
@@ -158,6 +166,11 @@ func TestControllerConnection(t *testing.T) {
 		})
 	}
 }
+
+// relativeConnection reports an endpoint the issuer must refuse.
+type relativeConnection struct{ sdk.Connection }
+
+func (relativeConnection) Endpoint() string { return "relative" }
 
 func TestControllerConnectionMissingConfiguration(t *testing.T) {
 	for _, config := range []*hostoptions.ProviderConfig{

@@ -185,10 +185,6 @@ func TestControllerHostUnavailableUntilPublished(t *testing.T) {
 	require.Equal(t, "ucp controller execution authority", h.Name())
 	requireUnavailable(t, h)
 	require.Zero(t, generation(t, store))
-	_, err := unavailableControllerWork{}.Expand(t.Context(), nil)
-	require.ErrorIs(t, err, errControllerWorkUnavailable)
-	_, _, err = unavailableControllerWork{}.Callback(t.Context(), CallbackWork{})
-	require.ErrorIs(t, err, errControllerWorkUnavailable, "controller work stays denied until its resolver is installed")
 
 	require.NoError(t, h.publishWith(t.Context(), store))
 	a, err := h.Authority()

@@ -57,6 +57,9 @@ type ProviderAuthorityOptions struct {
 	// Controller must match the Authority's. When nil, work under a record
 	// that carries provenance is denied.
 	Controller *ControllerSources
+	// Submitter is the deployment engine; see RuntimeOptions.Submitter. It
+	// executes but never submits a source record, and uses callbacks instead.
+	Submitter string
 }
 
 // ProviderAuthority checks requests a resource provider makes to UCP while it
@@ -133,7 +136,7 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, err
 	}
 	approval := held.Record.Approval
-	if held.Operation.Approval.AssignedComponent == approval.Submitter {
+	if executor := held.Operation.Approval.AssignedComponent; executor == approval.Submitter || executor == a.options.Submitter {
 		return nil, deny(v1.CodeAuthorizationFailed, method, target, nil)
 	}
 	if err := checkSource(ctx, a.options.Controller, approval, method, target); err != nil {
@@ -187,7 +190,7 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
 	component, err := a.options.Router.ComponentFor(ctx, id.Type())
-	if err != nil || !model.ValidComponentName(component) || component == approval.Submitter {
+	if err != nil || !model.ValidComponentName(component) || component == approval.Submitter || component == a.options.Submitter {
 		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	if err := a.recheckUser(ctx, approval, checks, method, target); err != nil {
@@ -212,6 +215,9 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, deny(model.AncestorDenialCode(err), method, target, err)
 	}
 	if err := checkSource(ctx, a.options.Controller, latest.Approval, method, target); err != nil {
+		return nil, err
+	}
+	if err := checkGeneration(ctx, a.options.Store, latest, method, target); err != nil {
 		return nil, err
 	}
 	if err := checkDeleteOnly(ctx, a.options.Store, latest.Approval, checks, method, target); err != nil {

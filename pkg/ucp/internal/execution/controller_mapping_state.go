@@ -203,6 +203,22 @@ func (s *Store) checkControllerMappingBootstrap(ctx context.Context, generation 
 	return nil
 }
 
+// checkSourcePublication requires C3's mapping publication to be complete at
+// a policy-bound source record's generation. C3 commits a mapping change
+// before B's generation advances; in between, source records must not act.
+func checkSourcePublication(ctx context.Context, store interface {
+	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
+}, r *model.Record) error {
+	if r.Approval.Provenance == nil || !model.PolicyBound(r.Approval) {
+		return nil
+	}
+	state, err := store.ReadPublishedControllerMappings(ctx)
+	if err == nil && state.TargetGeneration != r.PolicyGeneration {
+		err = fmt.Errorf("%w: mapping target %d, record %d", ErrMappingStateUnavailable, state.TargetGeneration, r.PolicyGeneration)
+	}
+	return err
+}
+
 // CheckControllerMappingRevision is read-only. C5 must call it when adopting a
 // trusted local configuration; it never advances or repairs publication state.
 func (s *Store) CheckControllerMappingRevision(ctx context.Context, mappings authz.NamespaceMappings) (ControllerMappingState, error) {
@@ -316,13 +332,7 @@ func (s *Store) RecoverControllerMappings(ctx context.Context, clusterID string,
 }
 
 func (a *ControllerAuthority) checkPublishedMapping(ctx context.Context, namespace string, snapshot NamespacePolicySnapshot) error {
-	reader, ok := a.authority.options.Store.(interface {
-		ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
-	})
-	if !ok {
-		return fmt.Errorf("%w: publication metadata reader unavailable", ErrMappingStateUnavailable)
-	}
-	state, err := reader.ReadPublishedControllerMappings(ctx)
+	state, err := a.authority.options.Store.ReadPublishedControllerMappings(ctx)
 	if err != nil {
 		return err
 	}

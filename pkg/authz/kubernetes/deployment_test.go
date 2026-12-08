@@ -287,6 +287,7 @@ func TestLoadDeploymentInputsRejectsTerminatingCreation(t *testing.T) {
 				require.ErrorIs(t, err, model.ErrSourceChanged)
 				require.Empty(t, input)
 				v.reader = c
+				require.ErrorIs(t, v.VerifyCreationSource(t.Context(), prov), model.ErrSourceChanged)
 				require.NoError(t, v.VerifySource(t.Context(), prov), "deletion must not invalidate inventory cleanup provenance")
 				_, err = v.CaptureSource(t.Context(), prov.Source)
 				require.NoError(t, err)

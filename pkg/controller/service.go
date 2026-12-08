@@ -23,6 +23,7 @@ import (
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/bicep"
@@ -73,6 +74,10 @@ func (*Service) Name() string {
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	connection, err := controllerConnection(s.Options)
+	var issuer reconciler.SourceIssuer
+	if err == nil {
+		issuer, err = sourceIssuer(s.Options.Config.Authorization, connection)
+	}
 	if err != nil {
 		return fmt.Errorf("configure controller UCP identity: %w", err)
 	}
@@ -122,7 +127,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("configure controller namespace policy: %w", err)
 	}
-	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader()}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader(), Issuer: issuer}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
 		BaseURI:          connection.Endpoint(),
@@ -207,4 +212,14 @@ func (s *Service) Run(ctx context.Context) error {
 
 	logger.Info("Running.")
 	return nil
+}
+
+// sourceIssuer returns the execution record issuer, or nil in Off. The
+// authenticated direct connection presents the controller's own identity; UCP
+// re-verifies it and the source before issuing records.
+func sourceIssuer(options authz.Options, connection sdk.Connection) (reconciler.SourceIssuer, error) {
+	if options.EffectiveMode() == authz.ModeOff {
+		return nil, nil
+	}
+	return reconciler.NewSourceIssuer(connection.Endpoint(), connection.Client())
 }

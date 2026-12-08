@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -36,7 +35,7 @@ const (
 // fail closed until it has.
 var ErrControllerAuthorityUnavailable = errors.New("controller execution authority is unavailable until the namespace mapping is published and stored work is revalidated")
 
-var errControllerWorkUnavailable = errors.New("controller work expansion is not installed")
+var errControllerWorkUnavailable = errors.New("controller work requires a captured controller source")
 
 // ControllerHostSources is the uncached control-plane cluster reader.
 // NamespaceKey returns the API server's NotFound status for a missing namespace;
@@ -56,19 +55,32 @@ type ControllerHostOptions struct {
 	ClusterID     string
 	Now           func() time.Time
 	Clock         clock.Clock
+	// Work is the deployment engine preflight resolver. The host binds it to
+	// the controller source; nil leaves controller work unavailable.
+	Work WorkResolver
+	// SlotKey and Environments are the execution runtime's slot key and
+	// environment scope reader. Controller records are planned and bound
+	// against the same values; without either, controller work is unavailable.
+	SlotKey      []byte
+	Environments EnvironmentScopes
+	// Policy is the live user-authorization overlay the execution runtime
+	// uses. Issuance evaluates it for the namespace principal before creating
+	// the source's group or writing a record; nil means no overlay.
+	Policy PolicyEvaluator
 }
 
 // ControllerHost owns the controller authority and its published namespace
 // policy. Run publishes the configured mapping, revalidates stored work and
 // retries in the background; Authority fails closed until that completes.
 type ControllerHost struct {
-	authority *ControllerAuthority
-	store     *Store
-	sources   ControllerHostSources
-	plan      *MappingRevocationPlan
-	clusterID string
-	mode      authz.Mode
-	clock     clock.Clock
+	authority  *ControllerAuthority
+	store      *Store
+	sources    ControllerHostSources
+	controller ControllerSources
+	plan       *MappingRevocationPlan
+	clusterID  string
+	mode       authz.Mode
+	clock      clock.Clock
 	// readTimeout bounds each live namespace read.
 	readTimeout time.Duration
 
@@ -97,24 +109,34 @@ func NewControllerHost(options ControllerHostOptions) (*ControllerHost, error) {
 	h := &ControllerHost{
 		store: options.Store, sources: options.Sources, plan: plan, clusterID: options.ClusterID,
 		mode: mode, clock: options.Clock, readTimeout: controllerHostReadTimeout,
+		controller: ControllerSources{
+			Component: authz.Identity{Component: "controller", Namespace: namespace}.String(),
+			ClusterID: options.ClusterID,
+			Verifier:  options.Sources,
+		},
 	}
 	if h.clock == nil {
 		h.clock = clock.RealClock{}
 	}
+	work := options.Work
+	if len(options.SlotKey) < MinSlotKeyBytes || options.Environments == nil {
+		work = nil
+	}
 	h.authority, err = NewControllerAuthority(AuthorityOptions{
-		Store: options.Store, Catalog: options.Catalog, Work: unavailableControllerWork{},
+		Store: options.Store, Catalog: options.Catalog, Work: controllerSourceWork{inner: work, sources: options.Sources},
 		Submitter:     authz.Identity{Component: "bicep-de", Namespace: namespace}.String(),
 		Now:           options.Now,
 		ComponentMode: mode,
-		Controller: &ControllerSources{
-			Component: authz.Identity{Component: "controller", Namespace: namespace}.String(),
-			ClusterID: options.ClusterID,
-		},
+		Controller:    &ControllerSources{Component: h.controller.Component, ClusterID: h.controller.ClusterID},
+		SlotKey:       options.SlotKey,
+		Environments:  options.Environments,
+		Policy:        options.Policy,
 	}, options.Sources, h.currentPolicy, options.Authorization)
 	if err != nil {
 		return nil, fmt.Errorf("create controller authority: %w", err)
 	}
 	h.authority.VerifyNamespace = h.verifyNamespace
+	h.authority.groups = controllerGroups{db: options.Store.db}
 	return h, nil
 }
 
@@ -129,6 +151,19 @@ func (h *ControllerHost) verifyNamespace(ctx context.Context, want model.Namespa
 		return fmt.Errorf("%w: namespace %s is now %s", model.ErrSourceChanged, want.Name, got.UID)
 	}
 	return err
+}
+
+// Sources returns the controller component, cluster and live verifier this
+// host issues source records under. The execution runtime must bind the
+// controller's deployment PUT with the same values, so a record issued here
+// is checked against the same source. A nil host returns nil, which leaves
+// controller source records disabled.
+func (h *ControllerHost) Sources() *ControllerSources {
+	if h == nil {
+		return nil
+	}
+	controller := h.controller
+	return &controller
 }
 
 // Name returns the service name.
@@ -291,16 +326,4 @@ func namespaceNotFound(err error, name string) bool {
 	got, want := status.Status(), apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, name).ErrStatus
 	return got.Reason == want.Reason && got.Code == want.Code && got.Message == want.Message && got.Details != nil &&
 		got.Details.Name == name && got.Details.Group == "" && got.Details.Kind == want.Details.Kind && len(got.Details.Causes) == 0
-}
-
-// unavailableControllerWork denies all controller work until the
-// source-bound work resolver is installed.
-type unavailableControllerWork struct{}
-
-func (unavailableControllerWork) Expand(context.Context, *http.Request) (DeploymentPlan, error) {
-	return DeploymentPlan{}, errControllerWorkUnavailable
-}
-
-func (unavailableControllerWork) Callback(context.Context, CallbackWork) (WorkBounds, []authorization.Check, error) {
-	return WorkBounds{}, nil, errControllerWorkUnavailable
 }

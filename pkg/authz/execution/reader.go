@@ -107,6 +107,9 @@ func (r *reader) GetRecord(ctx context.Context, id string) (*Record, string, err
 	if err := ValidateDeleteOnly(record.Approval); err != nil {
 		return nil, "", err
 	}
+	if err := ValidateRootInput(record.Approval); err != nil {
+		return nil, "", err
+	}
 	// A legacy policy-bound record without a generation stays readable so it
 	// can be revoked and cleaned up; CheckPolicyGeneration denies its use.
 	if record.PolicyGeneration > MaxPolicyGeneration ||
