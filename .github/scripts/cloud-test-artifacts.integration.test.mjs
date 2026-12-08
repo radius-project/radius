@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -14,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { createServer as createTLSServer } from "node:https";
 import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import {
@@ -113,6 +115,8 @@ test(
       attempts = new Map(),
       requests = [];
     let policy;
+    // Registry commands that are running, so a stall can end the one waiting on it.
+    const running = new Set();
     const server = createTLSServer(
       {
         key: await readFile(key),
@@ -132,7 +136,19 @@ test(
           if (policy.hangs?.[key]?.includes(attempt)) {
             // No response: GHCR either stalls past the timeout or drops the connection.
             requests.push({ method: request.method, path, status: null });
-            if (policy.hang === "drop") request.socket.destroy();
+            if (policy.hang === "drop") {
+              request.socket.destroy();
+            } else {
+              // Kill the command once the intended request is waiting, as its own timeout
+              // would, so slow process startup can't use up a shortened timeout first.
+              assert.equal(
+                running.size,
+                1,
+                "Registry commands run one at a time"
+              );
+              const [child] = running;
+              setTimeout(() => child.kill(), 100);
+            }
             return;
           }
         }
@@ -202,23 +218,41 @@ test(
       const prefix = command[1] === "cp" ? "--to-" : "--";
       if (policy?.hang === "stall" && command[2] === "fetch")
         assert.equal(options?.timeout, 10_000, "Readbacks must be bounded");
-      return tool(
-        [
-          ...command,
-          `${prefix}resolve`,
-          `${host}:443:127.0.0.1:${server.address().port}`,
-          `${prefix}ca-file`,
-          certificate,
-          `${prefix}registry-config`,
-          config
-        ],
-        {
-          ...options,
-          // Stall scenarios shorten every command's timeout so a kill happens quickly.
-          ...(policy?.hang === "stall" && { timeout: 2_000 }),
-          env: { ...process.env, NO_PROXY: "*", no_proxy: "*" }
-        }
-      );
+      const args = [
+        ...command,
+        `${prefix}resolve`,
+        `${host}:443:127.0.0.1:${server.address().port}`,
+        `${prefix}ca-file`,
+        certificate,
+        `${prefix}registry-config`,
+        config
+      ];
+      const settings = {
+        ...options,
+        env: { ...process.env, NO_PROXY: "*", no_proxy: "*" }
+      };
+      if (policy?.hang !== "stall") return tool(args, settings);
+      return runKillable(args, settings);
+    };
+    // tool() with access to the child, so a stall can kill it. A kill gives the same
+    // error as the execFile timeout: killed, with no exit code.
+    const runKillable = async (args, { onStderr, ...settings }) => {
+      const pending = promisify(execFile)(args[0], args.slice(1), {
+        timeout: 180_000,
+        maxBuffer: 1024 * 1024,
+        ...settings
+      });
+      running.add(pending.child);
+      try {
+        const result = await pending;
+        onStderr?.(result.stderr);
+        return result.stdout;
+      } catch (error) {
+        onStderr?.(error.stderr ?? "");
+        throw error;
+      } finally {
+        running.delete(pending.child);
+      }
     };
     const context = {
       repo: { owner: "radius-project", repo: "radius" },
