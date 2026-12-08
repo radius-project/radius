@@ -140,13 +140,48 @@ image_platforms() {
         fail "${name} is not a Radius-built image in ${TARGETS_FILE}"
 }
 
+# Prints the Radius-built images release v<version> declared, as a JSON array,
+# from the targets file committed at its tag. A release that predates that file
+# uses the frozen legacy inventory, as release parity does. Only a confirmed
+# HTTP 404 takes that fallback; any other lookup error fails the run.
+release_images() {
+    local repository
+    local targets
+    local error_file
+    local error
+
+    repository="$(jq -er '.repository' "${TARGETS_FILE}")" ||
+        fail "targets file has no repository"
+    error_file="$(mktemp)"
+    if targets="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+        "repos/${repository}/contents/.github/release-parity/targets.json?ref=v${VERSION}" \
+        2> "${error_file}")"; then
+        rm -f "${error_file}"
+    else
+        error="$(cat "${error_file}")"
+        rm -f "${error_file}"
+        grep -Eq '^gh: .* \(HTTP 404\)$' <<< "${error}" ||
+            fail "could not read the targets of release v${VERSION}: ${error}"
+        targets="$(cat "${SCRIPT_DIR}/../release-parity/legacy-targets.json")" ||
+            fail "could not read the legacy release targets"
+    fi
+    jq -ec '[.images[] | select(.radiusBuild == true) | .name] | unique' <<< "${targets}" ||
+        fail "could not read the Radius-built images of release v${VERSION}"
+}
+
 # Prints the validated image list as a compact JSON array for a job matrix.
+# With no list, that is every Radius-built image the requested release also
+# declared, so an image added after that release isn't expected to have a lock.
 list_images() {
     local -a names=()
     local name
+    local declared
 
     if [[ -z "${IMAGES//[[:space:]]/}" ]]; then
-        jq -c '[.images[] | select(.radiusBuild == true) | .name] | unique' "${TARGETS_FILE}" ||
+        declared="$(release_images)"
+        jq -c --argjson declared "${declared}" \
+            '[.images[] | select(.radiusBuild == true) | .name | select(IN($declared[]))] | unique' \
+            "${TARGETS_FILE}" ||
             fail "could not read the Radius-built images from ${TARGETS_FILE}"
         return
     fi
@@ -729,6 +764,26 @@ chart_key() {
     esac
 }
 
+# Prints how to roll a patched Argo CD plugin image into Argo CD, which the
+# Radius chart doesn't install.
+argocd_summary() {
+    local image="$1"
+
+    echo
+    echo "#### Argo CD plugin"
+    echo
+    echo "The Radius chart doesn't install the Argo CD plugin sidecar. Update the radius-bicep container in Argo CD's repo server to the patched image:"
+    echo
+    echo '```text'
+    echo "${image}"
+    echo '```'
+    echo
+    echo "- Helm installs: set the radius-bicep entry's image under repoServer.extraContainers in your own Argo CD values file, then run helm upgrade with that file. Don't use --set repoServer.extraContainers[0].image=..., because Helm replaces the whole list item and drops the rest of the sidecar's settings."
+    echo "- Manifest or Kustomize installs: run kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}, or set the image in your Kustomize patch."
+    echo
+    echo "The Argo CD install files attached to the release stay pinned to the original release image."
+}
+
 # Prints the round tag to publish a digest under, followed by "existing" or
 # "new". A round of this version that already holds the digest is reused, so
 # rerunning a publish job after a partial failure doesn't add another round.
@@ -931,6 +986,7 @@ summarize_published() {
     local rounds
     local readiness_note=""
     local unsigned_file
+    local argocd_image=""
     local -a unmapped=()
 
     : > "${SUMMARY_OUTPUT}"
@@ -958,7 +1014,10 @@ summarize_published() {
                 ucpd) ucpd_published=true ;;
             esac
             key="$(chart_key "${name}")"
-            if [[ -n "${key}" ]]; then
+            if [[ "${name}" == "argocd-plugin" ]]; then
+                argocd_image="$(jq -er '.imageRegistry' "${TARGETS_FILE}")/${name}:${tag}@${digest}" ||
+                    fail "targets file has no imageRegistry"
+            elif [[ -n "${key}" ]]; then
                 command+=" --set ${key}.tag=${tag}"
             else
                 unmapped+=("${name}")
@@ -1014,6 +1073,9 @@ summarize_published() {
         if [[ -n "${readiness_note}" ]]; then
             echo
             echo "${readiness_note}"
+        fi
+        if [[ -n "${argocd_image}" ]]; then
+            argocd_summary "${argocd_image}"
         fi
         if [[ ${#unmapped[@]} -gt 0 ]]; then
             echo

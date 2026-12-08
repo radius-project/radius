@@ -17,6 +17,9 @@ limitations under the License.
 package tools
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -43,6 +46,16 @@ var validPlatforms = map[string]string{
 	"linux-arm64":   "bicep-linux-arm64",
 	"darwin-amd64":  "bicep-osx-x64",
 	"darwin-arm64":  "bicep-osx-arm64",
+}
+
+// Generated from build/tools.yaml by make update-tools; do not edit these pins.
+var bicepChecksums = map[string]string{
+	"bicep-osx-x64":       "b7543d186a29bb0b3971a0b3fc2f6f805de316232fd56c3a880aa86dea9a9035",
+	"bicep-osx-arm64":     "7e1064cc780e1767822d7f112f25fdbe72c956e40f75c24254ce8530b41d649a",
+	"bicep-linux-x64":     "3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9",
+	"bicep-linux-arm64":   "9e1b4302ff15d6cb0f756c876d58e1dd19b63ba37929f9d004949d714b369348",
+	"bicep-win-x64.exe":   "441d3d6094513acaa8a9be0b96b754d174bc0c19064c7be04e35b87e67b66250",
+	"bicep-win-arm64.exe": "f5533ca613cd89b771a1ed2519cb2385f5fce434301659d87d66be64718454aa",
 }
 
 // GetLocalFilepath returns the local binary file path. It does not verify that the file
@@ -115,7 +128,7 @@ func GetValidPlatform(currentOS, currentArch string) (string, error) {
 	return platform, nil
 }
 
-// DownloadToFolder downloads Bicep, replacing the destination only after a successful download.
+// DownloadToFolder downloads Bicep, replacing the destination only after verifying its SHA-256 checksum.
 func DownloadToFolder(filepath string) error {
 	binary, err := GetValidPlatform(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -127,10 +140,18 @@ func DownloadToFolder(filepath string) error {
 		return err
 	}
 
-	return downloadToFolder(filepath, binaryRepo+binaryName)
+	return downloadToFolder(filepath, binaryRepo+binaryName, bicepChecksums[binaryName])
 }
 
-func downloadToFolder(filename, downloadURL string) error {
+func downloadToFolder(filename, downloadURL, expectedChecksum string) error {
+	if expectedChecksum == "" {
+		return fmt.Errorf("%w: no pinned SHA-256 checksum for bicep from %s", ErrChecksum, downloadURL)
+	}
+	expected, err := hex.DecodeString(expectedChecksum)
+	if err != nil || len(expected) != sha256.Size {
+		return fmt.Errorf("%w: invalid pinned SHA-256 checksum for bicep from %s", ErrChecksum, downloadURL)
+	}
+
 	resp, err := http.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
@@ -153,8 +174,12 @@ func downloadToFolder(filename, downloadURL string) error {
 	defer os.Remove(bicepBinary.Name())
 	defer bicepBinary.Close()
 
-	if _, err := io.Copy(bicepBinary, resp.Body); err != nil {
+	hash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(bicepBinary, hash), resp.Body); err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
+	}
+	if actualChecksum := hash.Sum(nil); !bytes.Equal(actualChecksum, expected) {
+		return fmt.Errorf("%w for bicep from %s: expected SHA-256 %s, got %x", ErrChecksum, downloadURL, expectedChecksum, actualChecksum)
 	}
 	if err := bicepBinary.Chmod(0o755); err != nil {
 		return fmt.Errorf("failed to change permissions for %s: %w", filename, err)

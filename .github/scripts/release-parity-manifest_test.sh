@@ -471,6 +471,37 @@ if SOURCE_TARGETS_ERROR='gh: Not Found (HTTP 404)' \
 fi
 rm "${FIXTURES}/plan.json"
 
+check_cli_assets() {
+    PATH="${FAKE_BIN}:${PATH}" bash -eu -c '
+        source "$1"
+        TEMP_DIR="$(mktemp -d)"
+        VERSION=0.60.0
+        TARGETS_FILE="$2"
+        collect_cli_assets "$3" "${SOURCE_COMMIT}" "${TEMP_DIR}/cli.json"
+    ' bash "${SCRIPT_DIR}/release-parity-manifest.sh" "$@"
+}
+
+readonly ARGOCD_ASSETS=(argocd-cm-patch.yaml argocd-repo-server-patch.yaml argocd-values.yaml)
+jq '.images += [{"category":"production","name":"argocd-plugin","radiusBuild":true,
+    "requiredPlatforms":["linux/amd64","linux/arm64"]}]' \
+    "${TARGETS}" >"${FIXTURES}/argocd-targets.json"
+jq --arg names "${ARGOCD_ASSETS[*]}" '.assets += [$names | splits(" ") | {name: .}]' \
+    "${FIXTURES}/release.json" >"${FIXTURES}/argocd-release.json"
+check_cli_assets "${FIXTURES}/argocd-targets.json" "${FIXTURES}/argocd-release.json" ||
+    fail "release with the Argo CD plugin and all install files was rejected"
+for missing in "${ARGOCD_ASSETS[@]}"; do
+    jq --arg name "${missing}" '.assets |= map(select(.name != $name))' \
+        "${FIXTURES}/argocd-release.json" >"${FIXTURES}/argocd-partial.json"
+    if check_cli_assets "${FIXTURES}/argocd-targets.json" \
+        "${FIXTURES}/argocd-partial.json" 2>"${TEST_ROOT}/argocd.err"; then
+        fail "release with the Argo CD plugin accepted a missing ${missing}"
+    fi
+    grep -q "GitHub release assets do not match the expected set" "${TEST_ROOT}/argocd.err" ||
+        fail "missing ${missing} failed for the wrong reason: $(cat "${TEST_ROOT}/argocd.err")"
+done
+check_cli_assets "${TARGETS}" "${FIXTURES}/release.json" ||
+    fail "legacy release without the Argo CD plugin required its install files"
+
 run_collector
 cp "${OUTPUT}" "${FIRST_OUTPUT}"
 printf '{"schemaVersion":2,"version":"v0.60.0","expectedOutputs":%s}\n' \

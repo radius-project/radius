@@ -60,7 +60,11 @@ test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart u
 	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 .PHONY: test-scripts
-test-scripts: test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs the workflow and tooling script tests (shell, Node.js, and Python)
+test-scripts: test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-render-argocd-install-files test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs the workflow and tooling script tests (shell, Node.js, and Python)
+
+.PHONY: test-authorization-full-size
+test-authorization-full-size: test-get-envtools ## Runs the RBAC policy store tests, including the full-size ones that skip under -race. Do not pass -race.
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/ucp/authorization/... $(GOTEST_OPTS)
 
 .PHONY: test-azure-oidc-login
 test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
@@ -211,6 +215,10 @@ test-bicep-types-native: ## Tests Bicep capture and preparation with pinned Bice
 .PHONY: test-capture-release-image-digests
 test-capture-release-image-digests: ## Tests production release image digest capture
 	@bash ./.github/scripts/capture-release-image-digests_test.sh
+
+.PHONY: test-render-argocd-install-files
+test-render-argocd-install-files: ## Tests rendering the Argo CD install files attached to releases (requires jq and yq)
+	@bash ./.github/scripts/render-argocd-install-files_test.sh
 
 .PHONY: test-patch-release-images
 test-patch-release-images: install-yq ## Tests patching, scanning, and pushing of release images with copa (requires jq; installs pinned yq)

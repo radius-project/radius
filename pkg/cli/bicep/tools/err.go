@@ -16,6 +16,11 @@ limitations under the License.
 
 package tools
 
+import "errors"
+
+// ErrChecksum identifies a missing, invalid, or mismatched checksum that must not be retried.
+var ErrChecksum = errors.New("bicep checksum verification failed")
+
 var _ error = (ErrToolNotFound)(ErrToolNotFound{})
 
 type ErrToolNotFound struct {

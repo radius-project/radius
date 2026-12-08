@@ -40,6 +40,8 @@ The Go test timeout is 30 minutes per package so Helm tests can start isolated A
 
 To compile these Go unit tests (`./pkg/...` and `./cmd/ucpd/...`) without running them, use `make test-compile`.
 
+CI runs `make test` with `-race`. The full-size RBAC policy store tests in `pkg/ucp/authorization` take minutes under `-race`, so they skip there, and CI runs them without `-race` with `make test-authorization-full-size`.
+
 Unit tests run on Linux in CI. To check that Go code and tests also compile and pass `go vet` on Windows, run `make lint-go-windows`. It runs `GOOS=windows go vet ./...` for amd64; set `WINDOWS_VET_ARCHS="amd64 arm64"` to add arm64. Files that cannot build on Windows, such as envtest-based tests, use `//go:build !windows`. This check catches compile errors only, not runtime bugs such as using `path` instead of `path/filepath` on OS paths.
 
 ### Integration tests
@@ -96,17 +98,17 @@ When you are iterating on control-plane images (for example the applications res
 Run fast policy checks with `go test -race ./pkg/ucp/authorization ./pkg/components/database/inmemory -short -count=1`. To check that a policy at the full 10,000-assignment/1,000-role limit fits the storage layout, run:
 
 ```bash
-go test -race ./pkg/ucp/authorization -run '^TestPolicyStoreManifestCapacity$' -count=1 -v
+go test ./pkg/ucp/authorization -run '^TestPolicyStoreManifestCapacity$' -count=1 -v
 ```
 
-That test only writes the full-size policy, because decoding it under `-race` takes minutes. `TestPolicyStoreRecordLimits` checks limit rejection with small limits, and `TestPolicyCacheRateLimitedRefresh` checks the refresh read path on a multi-page policy.
+That test only writes the full-size policy, because decoding it under `-race` takes minutes. The full-size tests skip under `-race`, so run them without it. `TestPolicyStoreRecordLimits` checks limit rejection with small limits, and `TestPolicyCacheRateLimitedRefresh` checks the refresh read path on a multi-page policy.
 
 Assignment metadata regressions cover description and principal display-label updates, clearing optional metadata, history and generation changes, identical-PUT idempotency, and preservation of identity and ownership. Only metadata is mutable; changing the assignment's role or principal identity still requires a different assignment.
 
 History regressions cover updating and deleting maximum-sized initialized assignments, metadata at its byte limit across generation digit changes, interrupted chunk preparation/publication, delayed recovery after deletion, and missing or corrupted audit chunks. Events up to 128 KiB retain the inline format; larger events use immutable 64 KiB binary chunks, encoded below the 128 KiB per-object limit, with ordered references, an exact byte count and a SHA-256 digest. Reassembly returns the same public access-change resource. Variable actor/request/target/provenance metadata has a separate 128 KiB bound; generated envelope fields have reserved space, so switching from `after` to `before` or adding generation digits cannot exhaust it. Each snapshot can hold the maximum packed policy plus a 128 KiB wrapper reserve, and the derived total bound reserves both snapshots and the envelope. Excessive request metadata fails explicitly before claiming a generation; audit contents are never truncated. Run the full snapshot-boundary and maximum Bootstrap batch checks with:
 
 ```bash
-go test -race ./pkg/ucp/authorization -run '^(TestPolicyStoreMaximumHistorySnapshots|TestPolicyStoreBootstrapHistoryCapacity)$' -count=1
+go test ./pkg/ucp/authorization -run '^(TestPolicyStoreMaximumHistorySnapshots|TestPolicyStoreBootstrapHistoryCapacity)$' -count=1
 ```
 
 The full-size manifest has 86 index pages and an anchor smaller than 1 KiB. Cold-cache and changed-generation refreshes each use one GET for the anchor, one for the root, and two per page, so the full-size policy needs 174 GETs. The fake-clock rate limiter checks the deterministic throttling cost (870 ms at full size) at 200 QPS/200 burst with the burst exhausted; it does not gate race-instrumented validation on wall-clock time. Separate fake-clock tests enforce the unchanged thirty-second freshness boundary. Immutable payload chunks split at 128 entries or 128 KiB; manifests validate their IDs, kinds, entry counts and generation. A root holds at most 128 chunks, so large entries can exhaust this bound before reaching the role/assignment count limits; oversized data fails explicitly with `PolicyCapacityExceeded`.
