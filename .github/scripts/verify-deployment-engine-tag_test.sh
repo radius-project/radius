@@ -88,8 +88,19 @@ case "$*" in
     *"/git/tags/"*) printf '%s\n' "${FAKE_TAG_OBJECT}" ;;
     *"/compare/"*)
         printf '%s\n' "$2" >>"${FAKE_COMPARISONS}"
+        status="${FAKE_COMPARE:-ahead}"
+        verified="${FAKE_VERIFIED:-true}"
+        if [[ "$2" == *"...release/"* ]]; then
+            # Rebase-merged backports carry no GitHub-verified signature.
+            verified="${FAKE_RELEASE_VERIFIED:-false}"
+            status="${FAKE_RELEASE_COMPARE:-missing}"
+            if [[ "${status}" == missing ]]; then
+                echo "gh: Not Found (HTTP 404)" >&2
+                exit 1
+            fi
+        fi
         printf '{"status":"%s","base_commit":{"commit":{"verification":{"verified":%s}}}}\n' \
-            "${FAKE_COMPARE:-ahead}" "${FAKE_VERIFIED:-true}"
+            "${status}" "${verified}"
         ;;
     *"/commits/"*)
         if [[ -z "${FAKE_BASE_COMMIT:-}" ]]; then
@@ -130,7 +141,7 @@ repository() {
     export FAKE_COMPARE="${3:-ahead}"
     export FAKE_BASE_COMMIT="${4:-}"
     export FAKE_COMPARISONS="${TEST_ROOT}/comparisons"
-    unset FAKE_REF_ERROR FAKE_VERIFIED
+    unset FAKE_REF_ERROR FAKE_VERIFIED FAKE_RELEASE_COMPARE FAKE_RELEASE_VERIFIED
     : >"${FAKE_COMPARISONS}"
     : >"${TEST_ROOT}/outputs"
 }
@@ -572,6 +583,115 @@ test_unreadable_repository_is_not_reported_as_missing_tag() {
     ((++PASS))
 }
 
+test_planned_commit_may_be_on_main() {
+    repository "" "" ahead "${COMMIT_B}"
+    run_script --planned-commit "${COMMIT_B}" v0.64.0-rc.1
+    expect_outputs "${COMMIT_B}" absent \
+        "a missing tag must plan the frozen commit on main" || return
+    if [[ "${OUTPUT}" != *"will create it at the planned commit ${COMMIT_B}"* ]]; then
+        fail_test "planned absent tag did not name the commit: ${OUTPUT}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_planned_main_commit_requires_verified_signature() {
+    repository "" "" ahead "${COMMIT_B}"
+    export FAKE_VERIFIED=false
+    run_script --planned-commit "${COMMIT_B}" v0.64.0-rc.1
+    expect_failure "is on main without a GitHub-verified signature" \
+        "a planned commit on main must keep the signature check" || return
+    [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "an unverified main commit was planned"; return; }
+
+    repository "${LIGHTWEIGHT_REF}" "" ahead "${COMMIT_A}"
+    export FAKE_VERIFIED=false
+    run_script --planned-commit "${COMMIT_A}" v0.64.0-rc.1
+    expect_failure "is on main without a GitHub-verified signature" \
+        "an existing unsigned tag on an unverified main commit must fail" || return
+
+    # A release branch that contains the commit does not waive main's check.
+    repository "" "" ahead "${COMMIT_B}"
+    export FAKE_VERIFIED=false FAKE_RELEASE_COMPARE=ahead
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "is on main without a GitHub-verified signature" \
+        "an unverified main commit must not pass through the release branch" || return
+    ((++PASS))
+}
+
+test_planned_commit_may_be_on_release_branch() {
+    repository "" "" diverged "${COMMIT_B}"
+    export FAKE_RELEASE_COMPARE=ahead FAKE_RELEASE_VERIFIED=false
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_outputs "${COMMIT_B}" absent \
+        "a missing tag must plan an unsigned backport on release/0.64" || return
+    if [[ "$(<"${FAKE_COMPARISONS}")" != *"${COMMIT_B}...release/0.64"* ]]; then
+        fail_test "the release/0.64 branch was not consulted"
+        return
+    fi
+    ((++PASS))
+}
+
+test_planned_commit_must_be_on_main_or_release_branch() {
+    repository "" "" diverged "${COMMIT_B}"
+    export FAKE_RELEASE_COMPARE=diverged
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "is on neither main nor release/0.64" \
+        "a planned commit off both branches must fail" || return
+    [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "an unreachable commit was planned"; return; }
+
+    repository "" "" diverged "${COMMIT_B}"
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "is on neither main nor release/0.64" \
+        "a missing release branch must not make a commit trusted" || return
+    ((++PASS))
+}
+
+test_planned_commit_does_not_follow_the_branch() {
+    # The commit the fake resolves for branches is irrelevant: the plan, not a
+    # moving ref, selects the commit.
+    repository "" "" ahead "${COMMIT_A}"
+    run_script --planned-commit "${COMMIT_B}" v0.64.0
+    expect_outputs "${COMMIT_B}" absent \
+        "the planned commit must not be replaced by a branch tip" || return
+    ((++PASS))
+}
+
+test_planned_commit_pins_an_existing_tag() {
+    repository "${LIGHTWEIGHT_REF}" "" diverged "${COMMIT_A}"
+    export FAKE_RELEASE_COMPARE=ahead
+    run_script --planned-commit "${COMMIT_A}" v0.64.0-rc.1
+    expect_outputs "${COMMIT_A}" unsigned \
+        "an existing tag at the planned commit" || return
+
+    run_script --planned-commit "${COMMIT_B}" v0.64.0-rc.1
+    expect_failure "is at ${COMMIT_A}, not the expected ${COMMIT_B}" \
+        "an existing tag must not move to a different planned commit" || return
+    ((++PASS))
+}
+
+test_planned_commit_rejects_conflicting_options() {
+    repository "" "" ahead "${COMMIT_B}"
+    run_script --allow-absent main --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "cannot be combined with --allow-absent" \
+        "--planned-commit and --allow-absent are exclusive" || return
+    run_script --planned-commit "${COMMIT_B}" v0.64.0 "${COMMIT_A}"
+    expect_failure "is not the planned commit ${COMMIT_B}" \
+        "an expected commit must equal the planned commit" || return
+    run_script --planned-commit abc v0.64.0
+    expect_failure "--planned-commit requires a full commit SHA" \
+        "a malformed planned commit must fail" || return
+    ((++PASS))
+}
+
+test_planned_commit_requires_active_tag_publisher() {
+    repository "" "" ahead "${COMMIT_B}"
+    run_script --require-publisher --planned-commit "${COMMIT_B}" v0.64.0
+    expect_failure "lacks the active direct GHCR tag publisher" \
+        "a planned commit without the tag publisher must not be tagged" || return
+    [[ ! -s "${TEST_ROOT}/outputs" ]] || { fail_test "a planned commit without a publisher emitted outputs"; return; }
+    ((++PASS))
+}
+
 main() {
     TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/de-tag-test-XXXXXX")"
 
@@ -600,6 +720,14 @@ main() {
     test_rejects_invalid_base_ref
     test_existing_tag_is_verified_even_when_absence_is_allowed
     test_unreadable_repository_is_not_reported_as_missing_tag
+    test_planned_commit_may_be_on_main
+    test_planned_main_commit_requires_verified_signature
+    test_planned_commit_may_be_on_release_branch
+    test_planned_commit_must_be_on_main_or_release_branch
+    test_planned_commit_does_not_follow_the_branch
+    test_planned_commit_pins_an_existing_tag
+    test_planned_commit_rejects_conflicting_options
+    test_planned_commit_requires_active_tag_publisher
 
     if ((FAIL > 0)); then
         echo "Deployment Engine tag tests failed: ${PASS} passed, ${FAIL} failed"

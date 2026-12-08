@@ -77,6 +77,16 @@ jobs:
       de-image-tag: ${{ steps.plan.outputs.de-image-tag }}
       de-source-commit: ${{ steps.de-tag.outputs.commit }}
       de-tag-state: ${{ steps.de-tag.outputs.state }}
+      # True for a plan that freezes the Deployment Engine commit and releases
+      # it through release/X.Y and the tag, like every other repository.
+      de-planned: ${{ steps.plan.outputs.de-planned }}
+      # The Deployment Engine branch and tag are written for a planned release
+      # even on a resume, and for a legacy release only to create an absent tag.
+      # A published release already has both.
+      de-reconcile: >-
+        ${{ steps.de-tag.outputs.state == 'absent' ||
+        (steps.plan.outputs.de-planned == 'true' &&
+        steps.build-contract.outputs.published != 'true') }}
       recipes-commit: ${{ steps.plan.outputs.recipes-commit }}
       dashboard-commit: ${{ steps.plan.outputs.dashboard-commit }}
       bicep-types-aws-commit: ${{ steps.plan.outputs.bicep-types-aws-commit }}
@@ -231,6 +241,18 @@ jobs:
           console.log(`ghcr=${usesGhcrBicepExtensions(plan.expectedOutputs)}`);
           NODE
 
+      - name: Create Deployment Engine read token
+        if: steps.plan.outputs.ready == 'true'
+        id: de-read-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
+          repositories: deployment-engine
+          permission-metadata: read
+          permission-contents: read
+
       - name: Checkout planned recipes source
         if: steps.plan.outputs.ready == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,6 +280,21 @@ jobs:
           repository: radius-project/bicep-types-aws
           ref: ${{ steps.plan.outputs.bicep-types-aws-commit }}
           path: controller-siblings/bicep-types-aws
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A plan that releases the Deployment Engine through a branch freezes
+      # its commit like every other repository's.
+      - name: Checkout planned Deployment Engine source
+        if: >-
+          steps.plan.outputs.ready == 'true' &&
+          steps.plan.outputs.de-planned == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: radius-project/deployment-engine
+          ref: ${{ steps.plan.outputs.deployment-engine-commit }}
+          token: ${{ steps.de-read-token.outputs.token }}
+          path: controller-siblings/deployment-engine
           fetch-depth: 0
           persist-credentials: false
 
@@ -305,6 +342,9 @@ jobs:
           DASHBOARD_COMMIT: ${{ steps.plan.outputs.dashboard-commit }}
           BICEP_TYPES_AWS_COMMIT: >-
             ${{ steps.inspect-aws.outputs.commit || steps.plan.outputs.bicep-types-aws-commit }}
+          DE_PLANNED: ${{ steps.plan.outputs.de-planned }}
+          DE_COMMIT: ${{ steps.plan.outputs.deployment-engine-commit }}
+          DE_READ_TOKEN: ${{ steps.de-read-token.outputs.token }}
           RELEASE_RECONCILE_CHECK_ONLY: "true"
         run: |
           script="${GITHUB_WORKSPACE}/.github/scripts/release-create-tag-and-branch.sh"
@@ -317,18 +357,18 @@ jobs:
           bash "${script}" controller-siblings/bicep-types-aws \
             "${VERSION}" "${RELEASE_BRANCH}" \
             "${BICEP_TYPES_AWS_COMMIT}"
-
-      - name: Create Deployment Engine read token
-        if: steps.plan.outputs.ready == 'true'
-        id: de-read-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
-          owner: radius-project
-          repositories: deployment-engine
-          permission-metadata: read
-          permission-contents: read
+          if [[ "${DE_PLANNED}" == "true" ]]; then
+            # The private repository is read with the read token, for this one
+            # invocation only.
+            header="$(printf 'x-access-token:%s' "${DE_READ_TOKEN}" |
+              base64 | tr -d '\n')"
+            GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0='http.https://github.com/radius-project/deployment-engine.extraheader' \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${header}" \
+              GIT_TERMINAL_PROMPT=0 \
+              bash "${script}" controller-siblings/deployment-engine \
+                "${VERSION}" "${RELEASE_BRANCH}" "${DE_COMMIT}"
+          fi
 
       # A final ships the Deployment Engine commit that its last RC locked. The
       # RC tag in the Deployment Engine repository can move; the GitHub-verified
@@ -350,8 +390,10 @@ jobs:
 
       # An existing tag is verified. An absent tag is planned at main for an
       # RC or patch, and for a final at the commit its last RC locked, which
-      # the RC tag must still name. The publication job creates it at this
-      # exact commit after approval.
+      # the RC tag must still name. A plan that freezes the Deployment Engine
+      # commit tags exactly that commit; a final's must equal the commit its
+      # last RC locked, so it can never follow a newer branch commit. The
+      # publication job creates the tag at this exact commit after approval.
       - name: Verify or plan Deployment Engine tag
         if: steps.plan.outputs.ready == 'true'
         id: de-tag
@@ -361,23 +403,51 @@ jobs:
           RELEASE_TYPE: ${{ steps.plan.outputs.release-type }}
           RELEASE_CANDIDATE: ${{ steps.plan.outputs.previous-version }}
           RC_DE_COMMIT: ${{ steps.rc-lock.outputs.de-source-commit }}
+          DE_PLANNED: ${{ steps.plan.outputs.de-planned }}
+          PLAN_DE_COMMIT: ${{ steps.plan.outputs.deployment-engine-commit }}
           PUBLISHED: ${{ steps.build-contract.outputs.published }}
           PUBLISHED_DE_COMMIT: ${{ steps.build-contract.outputs.de-source-commit }}
         run: |
-          args=(--allow-absent main "${VERSION}")
-          if [[ "${RELEASE_TYPE}" == "final" ]]; then
-            args=(--allow-absent "${RELEASE_CANDIDATE}" "${VERSION}"
-              "${RC_DE_COMMIT:?the release candidate lock has no commit}")
-          fi
-          if [[ "${PUBLISHED}" == "true" ]]; then
-            args=("${VERSION}" "${PUBLISHED_DE_COMMIT:?missing published Deployment Engine commit}")
-            if [[ "${RELEASE_TYPE}" == "final" ]]; then
-              [[ "${RC_DE_COMMIT}" == "${PUBLISHED_DE_COMMIT}" ]]
+          if [[ "${DE_PLANNED}" == "true" ]]; then
+            [[ "${PLAN_DE_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "::error::The release plan has no Deployment Engine commit." >&2
+              exit 1
+            }
+            if [[ "${RELEASE_TYPE}" == "final" &&
+              "${PLAN_DE_COMMIT}" != "${RC_DE_COMMIT:?the release candidate lock has no commit}" ]]; then
+              echo "::error::The plan's Deployment Engine commit ${PLAN_DE_COMMIT} is not the ${RC_DE_COMMIT} that ${RELEASE_CANDIDATE} locked. A final releases the commit its last release candidate tested." >&2
+              exit 1
+            fi
+            if [[ "${PUBLISHED}" == "true" ]]; then
+              [[ "${PLAN_DE_COMMIT}" == "${PUBLISHED_DE_COMMIT:?missing published Deployment Engine commit}" ]] || {
+                echo "::error::The plan's Deployment Engine commit ${PLAN_DE_COMMIT} differs from the published ${PUBLISHED_DE_COMMIT}." >&2
+                exit 1
+              }
+              args=(--planned-commit "${PLAN_DE_COMMIT}" "${VERSION}")
+            else
+              args=(--require-publisher --planned-commit "${PLAN_DE_COMMIT}" "${VERSION}")
             fi
           else
-            args=(--require-publisher "${args[@]}")
+            args=(--allow-absent main "${VERSION}")
+            if [[ "${RELEASE_TYPE}" == "final" ]]; then
+              args=(--allow-absent "${RELEASE_CANDIDATE}" "${VERSION}"
+                "${RC_DE_COMMIT:?the release candidate lock has no commit}")
+            fi
+            if [[ "${PUBLISHED}" == "true" ]]; then
+              args=("${VERSION}" "${PUBLISHED_DE_COMMIT:?missing published Deployment Engine commit}")
+              if [[ "${RELEASE_TYPE}" == "final" ]]; then
+                [[ "${RC_DE_COMMIT}" == "${PUBLISHED_DE_COMMIT}" ]]
+              fi
+            else
+              args=(--require-publisher "${args[@]}")
+            fi
           fi
           bash ./.github/scripts/verify-deployment-engine-tag.sh "${args[@]}"
+          if [[ "${DE_PLANNED}" == "true" && "${PUBLISHED}" == "true" ]] &&
+            grep -qx 'state=absent' "${GITHUB_OUTPUT}"; then
+            echo "::error::The release is published but Deployment Engine tag ${VERSION} is missing. Stop and investigate the missing ref." >&2
+            exit 1
+          fi
 
       # Approvers review these values before the approve job; later stages fail
       # instead of releasing a different source, sibling, or Deployment Engine
@@ -395,6 +465,7 @@ jobs:
           RELEASE_BRANCH: ${{ steps.plan.outputs.release-branch }}
           DE_COMMIT: ${{ steps.de-tag.outputs.commit }}
           DE_STATE: ${{ steps.de-tag.outputs.state }}
+          DE_PLANNED: ${{ steps.plan.outputs.de-planned }}
           DE_IMAGE_TAG: ${{ steps.plan.outputs.de-image-tag }}
           RECIPE_SOURCE_COMMIT: ${{ steps.plan.outputs.recipe-source-commit }}
           RECIPES_COMMIT: ${{ steps.plan.outputs.recipes-commit }}
@@ -418,7 +489,11 @@ jobs:
             if [[ "${READY}" == "true" ]]; then
               echo "- State: validated and ready to reconcile"
               echo "- Release branch: ${RELEASE_BRANCH}"
-              if [[ "${DE_STATE}" == "absent" ]]; then
+              if [[ "${DE_PLANNED}" == "true" ]]; then
+                echo "- Deployment Engine: ${VERSION} and ${RELEASE_BRANCH}" \
+                  "at the planned ${DE_COMMIT} (${DE_STATE} tag), reconciled" \
+                  "after approval, image tag ${DE_IMAGE_TAG}"
+              elif [[ "${DE_STATE}" == "absent" ]]; then
                 echo "- Deployment Engine: create ${VERSION} at ${DE_COMMIT}" \
                   "after approval, image tag ${DE_IMAGE_TAG}"
               else
@@ -581,12 +656,12 @@ jobs:
           permission-metadata: read
           permission-contents: read
 
-      # Validation planned this commit for an absent tag, and the approval
-      # above covers it. The pushed tag starts the Deployment Engine tag build,
-      # which stages the image that this job adopts and locks. Only the
-      # Radius Release App writes the approved tag.
+      # Validation planned this commit, and the approval above covers it. The
+      # pushed tag starts the Deployment Engine tag build, which stages the
+      # image that this job adopts and locks. Only the Radius Release App
+      # writes the approved branch and tag.
       - name: Create Deployment Engine tag token
-        if: needs.validate.outputs.de-tag-state == 'absent'
+        if: needs.validate.outputs.de-reconcile == 'true'
         id: de-write-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -598,7 +673,7 @@ jobs:
           permission-contents: write
 
       - name: Checkout approved Deployment Engine commit
-        if: needs.validate.outputs.de-tag-state == 'absent'
+        if: needs.validate.outputs.de-reconcile == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: radius-project/deployment-engine
@@ -609,42 +684,64 @@ jobs:
           persist-credentials: false
 
       - name: Configure Deployment Engine git authentication
-        if: needs.validate.outputs.de-tag-state == 'absent'
+        if: needs.validate.outputs.de-reconcile == 'true'
         env:
           GH_TOKEN: ${{ steps.de-write-token.outputs.token }}
         run: gh auth setup-git
 
-      # The tag points at an existing, GitHub-verified main commit; the
+      # The branch and tag point at an existing Deployment Engine commit; the
       # controller never creates commits in the Deployment Engine repository.
+      # A planned release creates release/X.Y at that commit when it is absent
+      # and requires it to contain the commit otherwise, like every other
+      # repository. A legacy release only tags.
       - name: Create approved Deployment Engine tag
-        if: needs.validate.outputs.de-tag-state == 'absent'
+        if: needs.validate.outputs.de-reconcile == 'true'
         env:
           GH_TOKEN: ${{ steps.de-write-token.outputs.token }}
           APP_SLUG: ${{ steps.de-write-token.outputs.app-slug }}
           VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
+          DE_PLANNED: ${{ needs.validate.outputs.de-planned }}
           APPROVED_DE_COMMIT: ${{ needs.validate.outputs.de-source-commit }}
-          RELEASE_RECONCILE_TAG_ONLY: "true"
         run: |
           [[ "${APP_SLUG}" == "radius-release" ]] || {
             echo "The Deployment Engine token belongs to ${APP_SLUG}, not radius-release." >&2
             exit 1
           }
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            deployment-engine "${VERSION}" "${APPROVED_DE_COMMIT}"
+          if [[ "${DE_PLANNED}" == "true" ]]; then
+            ./.github/scripts/release-create-tag-and-branch.sh \
+              deployment-engine "${VERSION}" "${RELEASE_BRANCH}" \
+              "${APPROVED_DE_COMMIT}"
+          else
+            RELEASE_RECONCILE_TAG_ONLY=true \
+              ./.github/scripts/release-create-tag-and-branch.sh \
+              deployment-engine "${VERSION}" "${APPROVED_DE_COMMIT}"
+          fi
 
       - name: Reverify approved Deployment Engine tag
         id: de-tag
         env:
           GH_TOKEN: ${{ steps.de-read-token.outputs.token }}
           VERSION: ${{ needs.validate.outputs.version }}
+          DE_PLANNED: ${{ needs.validate.outputs.de-planned }}
           APPROVED_DE_COMMIT: ${{ needs.validate.outputs.de-source-commit }}
         run: |
           [[ -n "${APPROVED_DE_COMMIT}" ]] || {
             echo "Validation did not record the Deployment Engine commit." >&2
             exit 1
           }
-          bash ./.github/scripts/verify-deployment-engine-tag.sh \
-            "${VERSION}" "${APPROVED_DE_COMMIT}"
+          if [[ "${DE_PLANNED}" == "true" ]]; then
+            bash ./.github/scripts/verify-deployment-engine-tag.sh \
+              --planned-commit "${APPROVED_DE_COMMIT}" "${VERSION}"
+            # The planned mode plans an absent tag; the tag must exist now.
+            if grep -qx 'state=absent' "${GITHUB_OUTPUT}"; then
+              echo "Deployment Engine tag ${VERSION} is still absent after creation." >&2
+              exit 1
+            fi
+          else
+            bash ./.github/scripts/verify-deployment-engine-tag.sh \
+              "${VERSION}" "${APPROVED_DE_COMMIT}"
+          fi
 
       - name: Read Deployment Engine release lock
         id: de-lock
@@ -881,37 +978,35 @@ jobs:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
         run: gh auth setup-git
 
-      - name: Reconcile radius-project/recipes
+      # One loop over the shared sibling list (release-siblings.json), each
+      # written by the shared branch-and-tag script. The Deployment Engine is
+      # reconciled earlier, by its own job, so the image lock can use it.
+      # The AWS tag is the verified landed pin, not the plan's base commit,
+      # and is not written once the release is published.
+      - name: Reconcile sibling release branches and tags
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
           VERSION: ${{ needs.validate.outputs.version }}
           RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ needs.validate.outputs.recipes-commit }}
+          CHANNEL: ${{ needs.validate.outputs.channel }}
+          PUBLISHED: ${{ needs.validate.outputs.published }}
+          RECIPES_COMMIT: ${{ needs.validate.outputs.recipes-commit }}
+          DASHBOARD_COMMIT: ${{ needs.validate.outputs.dashboard-commit }}
+          BICEP_TYPES_AWS_COMMIT: >-
+            ${{ steps.lock-aws.outputs.commit || needs.validate.outputs.aws-release-commit }}
         run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            recipes "${VERSION}" "${RELEASE_BRANCH}" "${SOURCE_COMMIT}"
-
-      - name: Reconcile radius-project/dashboard
-        env:
-          GH_TOKEN: ${{ steps.release-token.outputs.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ needs.validate.outputs.dashboard-commit }}
-        run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            dashboard "${VERSION}" "${RELEASE_BRANCH}" "${SOURCE_COMMIT}"
-
-      - name: Reconcile radius-project/bicep-types-aws
-        if: needs.validate.outputs.published != 'true'
-        env:
-          GH_TOKEN: ${{ steps.release-token.outputs.token }}
-          VERSION: ${{ needs.validate.outputs.version }}
-          RELEASE_BRANCH: ${{ needs.validate.outputs.release-branch }}
-          SOURCE_COMMIT: ${{ steps.lock-aws.outputs.commit || needs.validate.outputs.aws-release-commit }}
-        run: |
-          ./.github/scripts/release-create-tag-and-branch.sh \
-            bicep-types-aws "${VERSION}" "${RELEASE_BRANCH}" \
-            "${SOURCE_COMMIT:?missing verified AWS release commit}"
+          source ./.github/scripts/release-version.sh
+          while read -r name; do
+            if [[ "${name}" == deployment-engine ||
+              ("${name}" == bicep-types-aws && "${PUBLISHED}" == true) ]]; then
+              continue
+            fi
+            variable="${name^^}"
+            variable="${variable//-/_}_COMMIT"
+            commit="${!variable:?missing ${name} release commit}"
+            ./.github/scripts/release-create-tag-and-branch.sh \
+              "${name}" "${VERSION}" "${RELEASE_BRANCH}" "${commit}"
+          done < <(radius_release_sibling_names "${CHANNEL}" | jq -r '.[]')
 
       - name: Install Bicep evidence tools
         if: needs.validate.outputs.ghcr-bicep == 'true'

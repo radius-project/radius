@@ -341,6 +341,16 @@ export function verifyReleaseManifest({
     plan.version,
     controllerLock.deploymentEngine?.signedTag
   );
+  if (plan.releaseContractVersion === 2) {
+    compare(
+      "external",
+      "Deployment Engine planned commit",
+      plan.siblingRepositories?.find(
+        (entry) => entry.name === "deployment-engine"
+      )?.sourceCommit,
+      controllerLock.deploymentEngine?.sourceCommit
+    );
+  }
   compare(
     "external",
     "Deployment Engine locked digest",

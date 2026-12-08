@@ -293,6 +293,27 @@ test("RC, final and patch verify the same mandatory output set", () => {
   }
 });
 
+test("a unified plan must name the Deployment Engine commit that was locked", () => {
+  const input = fixture("final");
+  input.plan.releaseContractVersion = 2;
+  input.plan.siblingRepositories.push({
+    name: "deployment-engine",
+    repository: "radius-project/deployment-engine",
+    sourceRef: "release/0.61",
+    sourceCommit: deSha
+  });
+  assert.equal(verifyReleaseManifest(input).checks.external, "verified");
+  input.plan.siblingRepositories.at(-1).sourceCommit = sourceSha;
+  const report = verifyReleaseManifest(input);
+  assert.equal(report.checks.external, "failed");
+  assert.equal(
+    report.outputs.find(
+      (entry) => entry.name === "Deployment Engine planned commit"
+    ).status,
+    "failed"
+  );
+});
+
 test("the additive changelog policy preserves the schema-v2 publication contract", () => {
   const input = fixture("rc");
   const legacy = verifyReleaseManifest(input);

@@ -27,6 +27,9 @@ EXPECTED_COMMIT=""
 # Ref whose commit the release controller tags after approval when the tag
 # is absent.
 ABSENT_BASE=""
+# Commit that the release plan froze for this tag (release contract 2). Unlike
+# an absent base ref, it is fixed ahead of time and never follows a branch.
+PLANNED_COMMIT=""
 REQUIRE_PUBLISHER=false
 LOOKUP_ERROR=""
 
@@ -44,8 +47,8 @@ fail() {
 
 usage() {
     cat <<'EOF'
-Usage: verify-deployment-engine-tag.sh [--require-publisher] [--allow-absent <base-ref>] <tag> \
-    [expected-commit]
+Usage: verify-deployment-engine-tag.sh [--require-publisher] \
+    [--allow-absent <base-ref> | --planned-commit <sha>] <tag> [expected-commit]
 
 Writes the tag commit and its state (signed, unsigned, or absent) to
 GITHUB_OUTPUT. A signed tag needs a signature that GitHub verifies. An
@@ -55,7 +58,53 @@ reports missing (HTTP 404) reports the commit of <base-ref> (main or a
 release tag) that the controller will tag after approval instead of failing.
 With expected-commit, the tag, or <base-ref> for an absent tag, must resolve
 to that commit.
+
+With --planned-commit, the release plan froze the commit to release. The tag,
+if it exists, must resolve to <sha>, and a missing tag reports <sha> as the
+commit the controller will tag. An unsigned tag or a missing tag must name a
+commit that is reachable from main, where GitHub must verify its signature, or
+from the release/X.Y branch of <tag>, whose rebase-merged backports are
+protected by pull-request review instead.
 EOF
+}
+
+# The release plan freezes the commit, so it may be on main (the first
+# release candidate) or on the protected release branch (later candidates and
+# the final). A branch that does not exist yet is skipped. A commit on main
+# keeps the GitHub signature check of the legacy path. A commit that only the
+# release branch has is a rebase-merged backport that its pull-request review
+# and the branch ruleset protect, and the rebase drops the author's signature.
+require_planned_branch_commit() {
+    local commit="$1"
+    local version="${TAG#v}" major minor branch comparison status
+
+    major="${version%%.*}"
+    minor="${version#*.}"
+    minor="${major}.${minor%%.*}"
+    for branch in main "release/${minor}"; do
+        if ! comparison="$(
+            "${GH}" api "repos/${REPOSITORY}/compare/${commit}...${branch}?per_page=1" \
+                2>"${LOOKUP_ERROR}"
+        )"; then
+            if [[ "${branch}" != main ]] && grep -Fq '(HTTP 404)' "${LOOKUP_ERROR}"; then
+                continue
+            fi
+            cat "${LOOKUP_ERROR}" >&2
+            fail "could not compare ${commit} with Deployment Engine ${branch}"
+        fi
+        status="$(jq -r '.status' <<<"${comparison}")"
+        case "${status}" in
+            ahead | identical)
+                if [[ "${branch}" == main && "$(jq -r \
+                    '.base_commit.commit.verification.verified' \
+                    <<<"${comparison}")" != "true" ]]; then
+                    fail "Deployment Engine commit ${commit} is on main without a GitHub-verified signature; push a signed tag to release it"
+                fi
+                return
+                ;;
+        esac
+    done
+    fail "Deployment Engine commit ${commit} is on neither main nor release/${minor}; plan a reviewed commit from one of those branches, or push a signed tag to release another commit"
 }
 
 # An unsigned tag has no maintainer attestation, so it may only name a
@@ -179,6 +228,12 @@ plan_absent_tag() {
     local recovery="$1"
     local base base_commit
 
+    if [[ -n "${PLANNED_COMMIT}" ]]; then
+        require_planned_branch_commit "${PLANNED_COMMIT}"
+        write_outputs "${PLANNED_COMMIT}" absent
+        echo "Deployment Engine tag ${TAG} is absent; the release controller will create it at the planned commit ${PLANNED_COMMIT} after approval."
+        return
+    fi
     if [[ -z "${ABSENT_BASE}" ]]; then
         if [[ -n "${EXPECTED_COMMIT}" ]]; then
             fail "Missing ${REPOSITORY} ref refs/tags/${TAG}; expected commit ${EXPECTED_COMMIT}. Stop recovery and investigate the missing ref."
@@ -216,6 +271,12 @@ main() {
                     fail "--allow-absent requires a base ref"
                 shift 2
                 ;;
+            --planned-commit)
+                PLANNED_COMMIT="${2:-}"
+                [[ "${PLANNED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] ||
+                    fail "--planned-commit requires a full commit SHA"
+                shift 2
+                ;;
             -h | --help)
                 usage
                 exit 0
@@ -241,6 +302,13 @@ main() {
     if [[ -n "${EXPECTED_COMMIT}" &&
         ! "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
         fail "expected commit must be a full commit SHA"
+    fi
+    if [[ -n "${PLANNED_COMMIT}" ]]; then
+        [[ -z "${ABSENT_BASE}" ]] ||
+            fail "--planned-commit cannot be combined with --allow-absent"
+        [[ -z "${EXPECTED_COMMIT}" || "${EXPECTED_COMMIT}" == "${PLANNED_COMMIT}" ]] ||
+            fail "expected commit ${EXPECTED_COMMIT} is not the planned commit ${PLANNED_COMMIT}"
+        EXPECTED_COMMIT="${PLANNED_COMMIT}"
     fi
     # A final release tags its last RC's commit, which may use the historical
     # -rcN form.
@@ -312,7 +380,11 @@ main() {
         fail "Deployment Engine tag ${TAG} does not target a commit"
     fi
     if [[ "${state}" == "unsigned" ]]; then
-        require_trusted_main_commit "${target_sha}"
+        if [[ -n "${PLANNED_COMMIT}" ]]; then
+            require_planned_branch_commit "${target_sha}"
+        else
+            require_trusted_main_commit "${target_sha}"
+        fi
     fi
     if [[ -n "${EXPECTED_COMMIT}" && "${target_sha}" != "${EXPECTED_COMMIT}" ]]; then
         fail "Deployment Engine tag ${TAG} is at ${target_sha}, not the expected ${EXPECTED_COMMIT}"

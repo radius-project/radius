@@ -435,6 +435,8 @@ test_first_rc() {
     assert_yq_value "${REPO}/out/release-plan.yaml" \
         '.schemaVersion' '2' || return
     assert_yq_value "${REPO}/out/release-plan.yaml" \
+        'has("releaseContractVersion")' false || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
         '.changelogPolicy' 'stable-only' || return
     assert_yq_value "${REPO}/out/release-plan.yaml" \
         '.siblingRepositories[1].sourceCommit' \
@@ -1232,11 +1234,92 @@ JS
     ((++PASS))
 }
 
+add_deployment_engine_sibling() {
+    jq '. + [{"name": "deployment-engine",
+        "repository": "radius-project/deployment-engine",
+        "sourceRef": "main",
+        "sourceCommit": "4444444444444444444444444444444444444444"}]' \
+        "${REPO}/siblings.json" >"${REPO}/siblings-four.json"
+    mv "${REPO}/siblings-four.json" "${REPO}/siblings.json"
+}
+
+test_legacy_channel_rejects_deployment_engine_sibling() {
+    setup_repo "v0.60.0"
+    git -C "${REPO}" tag v0.60.0
+    add_deployment_engine_sibling
+    run_prepare rc 0.61
+    if ((LAST_STATUS == 0)) ||
+        [[ "${LAST_OUTPUT}" != *"sibling repository state is invalid"* ]]; then
+        fail_test "legacy channel must reject a Deployment Engine entry: ${LAST_OUTPUT}"
+        return
+    fi
+    ((++PASS))
+}
+
+test_contract_two_plan_covers_deployment_engine() {
+    local existing_plan="${TEST_ROOT}/existing-contract-two-plan.yaml"
+    local de_commit="4444444444444444444444444444444444444444"
+
+    setup_repo "v0.60.0"
+    yq -i '.supported[0] = {"channel": "0.63", "version": "v0.63.0"}' \
+        "${REPO}/versions.yaml"
+    commit "chore: ship v0.63.0"
+    git -C "${REPO}" tag v0.63.0
+
+    run_prepare rc 0.64
+    if ((LAST_STATUS == 0)) ||
+        [[ "${LAST_OUTPUT}" != *"sibling repository state is invalid"* ]]; then
+        fail_test "unified channel must require a Deployment Engine entry: ${LAST_OUTPUT}"
+        return
+    fi
+
+    add_deployment_engine_sibling
+    run_prepare rc 0.64
+    assert_version "v0.64.0-rc.1" || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.releaseContractVersion' '2' || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.schemaVersion' '2' || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '[.siblingRepositories[].name] | join(",")' \
+        'recipes,dashboard,bicep-types-aws,deployment-engine' || return
+    assert_yq_value "${REPO}/out/release-plan.yaml" \
+        '.siblingRepositories[3].sourceCommit' "${de_commit}" || return
+    if ! cmp -s "${REPO}/out/release-plan.yaml" \
+        "${REPO}/.github/release-plans/v0.64.0-rc.1.yaml"; then
+        fail_test "tracked unified release plan differs from generated output"
+        return
+    fi
+
+    cp "${REPO}/out/release-plan.yaml" "${existing_plan}"
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    rm -rf "${REPO}/out" "${REPO}/docs/release-notes/v0.64.0-rc.1.md"
+    PREPARATION_OPTIONS=(--existing-plan "${existing_plan}")
+    run_prepare rc 0.64
+    if ((LAST_STATUS != 0)) ||
+        ! cmp -s "${existing_plan}" "${REPO}/out/release-plan.yaml"; then
+        fail_test "unified frozen plan must be reproduced exactly: ${LAST_OUTPUT}"
+        return
+    fi
+
+    sed -i '/^releaseContractVersion: 2$/d' "${existing_plan}"
+    git -C "${REPO}" checkout -- versions.yaml CHANGELOG.md
+    run_prepare rc 0.64
+    if ((LAST_STATUS == 0)) ||
+        [[ "${LAST_OUTPUT}" != *"existing frozen plan differs"* ]]; then
+        fail_test "dropping the contract marker must be rejected: ${LAST_OUTPUT}"
+        return
+    fi
+    ((++PASS))
+}
+
 main() {
     local variant
     TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/prepare-release-test-XXXXXX")"
 
     test_first_rc
+    test_contract_two_plan_covers_deployment_engine
+    test_legacy_channel_rejects_deployment_engine_sibling
     test_first_rc_reviews_pin_without_writing_aws
     test_bicep_contract_is_frozen_in_plan
     test_first_rc_keeps_previous_stable_supported

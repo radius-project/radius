@@ -35,6 +35,7 @@ GHCR_ONLY=false
 REQUIRE_CURRENT_BICEP=false
 REQUIRE_CURRENT_ENGINE=false
 REQUIRE_CURRENT_COORDINATION=false
+REQUIRE_UNIFIED_RELEASE=false
 
 fail() {
     echo "Error: $*" >&2
@@ -511,6 +512,31 @@ verify_ghcr_only_entrypoints() {
     done
 }
 
+# A unified (contract 2) plan freezes a fourth sibling. The tag runs the tagged
+# readers of that plan, so reject a source that lacks them before any tag exists.
+verify_unified_release_readers() {
+    local entry path marker content
+    local -a readers=(
+        ".github/scripts/release-version.sh:radius_release_sibling_names"
+        ".github/scripts/validate-release-controller-plan.sh:radius_release_sibling_names"
+        ".github/scripts/validate-release-controller-plan.sh:releaseContractVersion"
+        ".github/scripts/publish-sibling-releases.mjs:release-siblings.json"
+        ".github/scripts/publish-sibling-releases.mjs:releaseContractVersion"
+        ".github/scripts/verify-release-manifest.mjs:releaseContractVersion"
+    )
+    for entry in "${readers[@]}"; do
+        path="${entry%%:*}"
+        marker="${entry#*:}"
+        content="$(git show "${COMMIT}:${path}" 2> /dev/null)" ||
+            reject "has no ${path}, which reads a unified (contract 2) release plan"
+        grep -Fq -- "${marker}" <<< "${content}" ||
+            reject "has a ${path} that cannot read a unified (contract 2) release plan"
+    done
+    git show "${COMMIT}:.github/scripts/release-siblings.json" 2> /dev/null |
+        jq -e 'type == "array" and index("deployment-engine") != null' > /dev/null ||
+        reject "has no release-siblings.json that lists the Deployment Engine"
+}
+
 verify_historical_bicep_resume_gate() {
     [[ "${GHCR_ONLY}" != true ]] || return 0
     local condition="github.repository == 'radius-project/radius' &&
@@ -546,7 +572,7 @@ verify_historical_bicep_resume_gate() {
 main() {
     local job name
 
-    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--frozen-first-rc] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine] [--require-current-coordination]"
+    [[ $# -ge 1 ]] || fail "usage: verify-release-build-contract.sh <commit> [--require-sibling-releases] [--frozen-first-rc] [--expected-targets <json>] [--require-current-bicep] [--require-current-engine] [--require-current-coordination] [--require-unified-release]"
     local revision="$1"
     shift
     EXPECTED_TARGETS=""
@@ -558,6 +584,7 @@ main() {
             --require-current-bicep) REQUIRE_CURRENT_BICEP=true; shift ;;
             --require-current-engine) REQUIRE_CURRENT_ENGINE=true; shift ;;
             --require-current-coordination) REQUIRE_CURRENT_COORDINATION=true; shift ;;
+            --require-unified-release) REQUIRE_UNIFIED_RELEASE=true; shift ;;
             --expected-targets)
                 [[ $# -ge 2 && -f "$2" ]] || fail "expected targets JSON is required"
                 EXPECTED_TARGETS="$2"; shift 2 ;;
@@ -590,6 +617,9 @@ main() {
     verify_publication_gate
     verify_historical_bicep_resume_gate
     verify_sibling_publication_gate
+    if [[ "${REQUIRE_UNIFIED_RELEASE}" == true ]]; then
+        verify_unified_release_readers
+    fi
     if [[ "${REQUIRE_CURRENT_ENGINE}" == true ]]; then
         # shellcheck disable=SC2016 # Match literal workflow expressions.
         git show "${COMMIT}:${BUILD_WORKFLOW}" |
