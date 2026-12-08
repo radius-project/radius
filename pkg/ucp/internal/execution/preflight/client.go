@@ -90,8 +90,10 @@ func NewClient(endpoint string, transport http.RoundTripper, timeout time.Durati
 // deployment at deployment, a UCP resource path such as
 // /planes/radius/local/resourcegroups/rg/providers/Microsoft.Resources/deployments/d.
 // The caller must have validated deployment. A response other than 200
-// returns *RejectedError; a 200 response must decode with DecodeResult.
-func (c *Client) Preflight(ctx context.Context, deployment string, body []byte) (*Result, error) {
+// returns *RejectedError, or *AzureMetadataRequiredError when the engine
+// needs Azure metadata it was not given; a 200 response must decode with
+// DecodeResult. Non-empty azure is sent as the one AzureMetadataHeader.
+func (c *Client) Preflight(ctx context.Context, deployment string, body []byte, azure []AzureTarget) (*Result, error) {
 	u := *c.endpoint
 	u.Path = strings.TrimSuffix(u.Path, "/") + deployment + "/preflight"
 	u.RawPath = ""
@@ -102,6 +104,13 @@ func (c *Client) Preflight(ctx context.Context, deployment string, body []byte) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if len(azure) > 0 {
+		value, err := EncodeAzureMetadata(azure...)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(AzureMetadataHeader, value)
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("deployment preflight failed: %w", err)
@@ -113,6 +122,11 @@ func (c *Client) Preflight(ctx context.Context, deployment string, body []byte) 
 	}
 	if len(data) > MaxResponseBytes {
 		return nil, errors.New("deployment preflight response is too large")
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		if required := azureMetadataRequired(data); required != nil {
+			return nil, required
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, &RejectedError{StatusCode: resp.StatusCode, Code: errorCode(data)}

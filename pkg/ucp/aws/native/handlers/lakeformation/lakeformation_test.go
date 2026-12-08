@@ -381,7 +381,8 @@ func resourceSuite(t *testing.T, dataArn string) {
 		FailCall: nativetest.FailCall(2, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: resourceAPI,
+		API:           resourceAPI,
+		EmptyRejected: []string{"RoleArn"},
 	})
 }
 

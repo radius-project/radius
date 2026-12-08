@@ -254,6 +254,7 @@ func (e *engine) replaceWaiting(ctx context.Context, r *request, rec *datamodel.
 		return nil, "", nil, e.route(ctx, r)
 	}
 	rec.Properties.RequestToken = ""
+	rec.Properties.Execution = nil
 	rec.SetProvisioningState(v1.ProvisioningStateCanceled)
 	etag, err := e.store.Save(ctx, rec, etag)
 	if err != nil {
@@ -683,7 +684,7 @@ func (e *engine) findCreate(ctx context.Context, r *request, rec *datamodel.AWSR
 		holder, err := e.holderOf(ctx, r, identifier)
 		return holder != "", err
 	}
-	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, Held: held})
+	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, Held: held})
 }
 
 // searches reports whether r's native handler finds a lost create with its Find.
@@ -733,7 +734,7 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 		var err error
 		pending := rec.Properties.PendingLastApplied
 		if r.handler.Options().Recovery == native.RecoverByResend {
-			identifier, err = e.resendCreate(ctx, r, rec, pending)
+			identifier, err = e.resendCreate(ctx, r, rec, pending, true)
 		} else {
 			identifier, err = e.findCreate(ctx, r, rec, pending)
 		}
@@ -797,11 +798,16 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 // create, such as the parent, gets 400 and nothing is saved or sent: sending the create again would add members to
 // another parent, and the record would lose the lost create's members.
 func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, properties map[string]any, deploy applied, parsed *typeSchema) (string, string, armrpc_rest.Response, error) {
+	previous := pendingOf(rec)
 	if resp, err := resendMembers(r, rec, deploy, parsed); resp != nil || err != nil {
 		return "", "", resp, err
 	}
 	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
-		return e.resendCreate(ctx, r, rec, properties)
+		return e.resendCreate(ctx, r, rec, properties, false)
+	}, func(rec *datamodel.AWSResource) {
+		// AWS did nothing with a resend it rejected, so the template's members were never added: the pending values go
+		// back to the lost create's, and a later DELETE sends only those again.
+		restorePending(rec, previous)
 	})
 }
 
@@ -814,7 +820,7 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 	}
 	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
 		return e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
-	})
+	}, nil)
 }
 
 // recoverReserved runs find, a call that finds the resource of the record's lost first create and can change AWS,
@@ -826,10 +832,11 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 // After find, the record gets the identifier and its state before the reservation, as a record whose identifier
 // UCP saved before the create, and the request continues by what AWS shows. When find finds nothing, the record
 // only gets its state back. When find fails, the record keeps an identifier it returned (see identifierToKeep), and
-// the request fails. When another alias manages the resource, the request gets 409 and the record keeps no
-// identifier. A failed save leaves the reservation, which goes stale, and the next request runs find again with the
+// the request fails, and when AWS applied none of it (native.OutcomeRejected) and returned no identifier, rejected, when
+// set, undoes what the reservation saved for find. When another alias manages the resource, the request gets 409 and
+// the record keeps no identifier. A failed save leaves the reservation, which goes stale, and the next request runs find again with the
 // same client token.
-func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func() (string, error)) (string, string, armrpc_rest.Response, error) {
+func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func() (string, error), rejected func(rec *datamodel.AWSResource)) (string, string, armrpc_rest.Response, error) {
 	prior := rec.ProvisioningState()
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
@@ -842,6 +849,9 @@ func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.Properties.AWSIdentifier = found
 			rec.SetProvisioningState(prior)
+			if rejected != nil && found == "" && records.OutcomeOf(err) == native.OutcomeRejected {
+				rejected(rec)
+			}
 		})
 		resp, err := identifierError(ctx, r, err)
 		return "", "", resp, err
@@ -911,13 +921,14 @@ func (e *engine) identifierToKeep(ctx context.Context, r *request, identifier st
 
 // resendCreate sends the record's first create again with its client token, for a handler whose Recovery is
 // RecoverByResend, and returns the identifier of the resource AWS has. That resource may have the values of the first
-// create, not properties, so the caller reads it and reconciles it as a found resource.
-func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any) (string, error) {
+// create, not properties, so the caller reads it and reconciles it as a found resource. fromRecord is true when
+// properties are the record's pending values rather than a template (see native.CreateRequest.FromRecord).
+func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any, fromRecord bool) (string, error) {
 	properties, err := withGeneratedName(r, rec, properties)
 	if err != nil {
 		return "", err
 	}
-	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord})
 	err = startError(err)
 	if err == nil && identifier == "" {
 		return "", fmt.Errorf("the native handler for %s sent the create of the AWS resource %q again, but returned no identifier", r.typeName, r.id.Name())
@@ -989,10 +1000,13 @@ func onDelete(r *request) schemas.OnDelete {
 	return r.native.Metadata.OnDelete
 }
 
-// findsCreateByResend reports whether the handler that serves r finds a lost create, whose identifier AWS assigns, by
-// sending the create again: Cloud Control (see recoverCreate), and a native handler whose Recovery is RecoverByResend.
-func findsCreateByResend(r *request) bool {
-	return r.handler == nil || r.handler.Options().Recovery == native.RecoverByResend
+// createRecoveryMayCreate reports whether finding a lost create can create a resource AWS never received.
+func createRecoveryMayCreate(r *request) bool {
+	if r.handler == nil {
+		return true
+	}
+	opts := r.handler.Options()
+	return opts.Recovery == native.RecoverByResend || opts.FindMayCreate
 }
 
 // rejected returns the 400 for a DELETE of a type whose onDelete metadata is reject.

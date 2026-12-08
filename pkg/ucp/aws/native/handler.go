@@ -134,10 +134,10 @@ type IdentifierEncoder interface {
 // Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP reads the
 // record, picks the handler that serves the PUT (the one that started a pending operation), and, when that handler
 // implements Validator, calls Validate with the template's properties before it recovers, reserves, or takes over
-// anything, so a template it rejects is never saved, such as with a lost create UCP sends again or a scoped resend's
-// members, for a later DELETE to send again, and never takes a resource over. UCP doesn't call it for an `existing`
-// lookup, an identifier, or a lost create's saved values. A value it can't use is a *Failure with ClientError set,
-// which the caller gets as 400 with its message.
+// anything, so a template it rejects is never saved for a later DELETE to send again, such as a lost create UCP sends
+// again (see CreateRequest.FromRecord) or a scoped resend's members, and never takes a resource over. UCP doesn't call
+// it for an `existing` lookup, an identifier, or a lost create's saved values. A value it can't use is a *Failure with
+// ClientError set, which the caller gets as 400 with its message.
 type Validator interface {
 	Validate(properties map[string]any) error
 }
@@ -255,7 +255,7 @@ type IdentifierResolver interface {
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when AWS has none. It finds
 	// the resource by the tag Create added with request.ClientToken, or by values AWS keeps unique. When it can't tell,
-	// it returns an error, never "".
+	// it returns an error, never "". Find must not create a resource unless Options().FindMayCreate is true.
 	Find(ctx context.Context, request CreateRequest) (string, error)
 }
 
@@ -274,6 +274,12 @@ type CreateRequest struct {
 	// idempotency token or tags the create with it. UCP may call Create more than once with the same ClientToken,
 	// including from concurrent requests, and each call must return the same resource without creating a second one.
 	ClientToken string
+
+	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template: UCP
+	// searches with them (Find), or a DELETE sends the create again. The create was accepted when it was first sent,
+	// so a handler reads them as it did then, and doesn't reject a value it has rejected since, such as an enum set to
+	// "" (see awsapi.DecodeUnchecked).
+	FromRecord bool
 
 	// Held, set only for Find, reports whether another alias holds the resource with the identifier. A handler whose
 	// search can match resources other aliases manage, because AWS accepts duplicates, leaves those out before it
@@ -446,6 +452,10 @@ type Options struct {
 
 	// Recovery is how UCP finds a create it lost after AWS accepted it.
 	Recovery Recovery
+
+	// FindMayCreate is true when Finder.Find may send a create if AWS never received the original call.
+	// Such recovery requires write approval, even when Recovery is RecoverBySearch.
+	FindMayCreate bool
 
 	// NameProperty is the top-level property that names the resource when AWS lets the caller choose the name, or ""
 	// when there is none. When the template leaves it out, UCP generates a name from CreateRequest.ClientToken that

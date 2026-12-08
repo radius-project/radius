@@ -83,6 +83,28 @@ func gatewayOf(identifier string, properties ...map[string]any) (string, error) 
 	return "", invalidIdentifier(vpnGatewayRoutePropagationType, identifier, "VpnGatewayId|name")
 }
 
+// checkRouteTables rejects a RouteTableIds item set to "", which names no route table. routeTables would leave it out,
+// so the template would read as changed on every deploy.
+func checkRouteTables(properties map[string]any) error {
+	if slices.Contains(awsapi.Strings(properties, "RouteTableIds"), "") {
+		return awsapi.Empty("RouteTableIds/*", "set the ID of a route table")
+	}
+	return nil
+}
+
+// Validate rejects a route table ID of "", or a template without a route table in RouteTableIds, before UCP saves the
+// template, so a lost create's record never holds the template's route tables for a DELETE to turn on and then off. A
+// PUT can name the gateway in its name instead of VpnGatewayId.
+func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
+	if err := checkRouteTables(properties); err != nil {
+		return err
+	}
+	if len(routeTables(properties)) == 0 {
+		return &native.Failure{Message: "set at least one route table in RouteTableIds", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return nil
+}
+
 // routeTables returns the RouteTableIds property, without repeats.
 func routeTables(properties map[string]any) []string {
 	out := []string{}
@@ -178,6 +200,11 @@ func (h *VPNGatewayRoutePropagation) disable(ctx context.Context, region string,
 // Create turns on propagation to each route table, one call each, and returns the identifier. A create that fails
 // after the first call returns the identifier with the failure, so UCP saves it.
 func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if !request.FromRecord {
+		if err := checkRouteTables(request.Properties); err != nil {
+			return "", err
+		}
+	}
 	gateway := awsapi.String(request.Properties, "VpnGatewayId")
 	tables := routeTables(request.Properties)
 	if gateway == "" || len(tables) == 0 {
@@ -198,15 +225,6 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 	return identifier, nil
 }
 
-// Validate rejects a template without a route table in RouteTableIds. A PUT can name the gateway in its name instead
-// of VpnGatewayId.
-func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
-	if len(routeTables(properties)) == 0 {
-		return &native.Failure{Message: "set at least one route table in RouteTableIds", ClientError: true, Outcome: native.OutcomeRejected}
-	}
-	return nil
-}
-
 // Update turns off propagation to the route tables Current has and Desired doesn't, then turns it on for the ones
 // Desired has and Current doesn't, one call each. When a call fails, the alias owns the route tables it owned, without
 // those a call before turned off, and with those a call before turned on, and the route table the failed call turns
@@ -214,6 +232,9 @@ func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
 func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.UpdateRequest) error {
 	gateway, err := gatewayOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
+		return err
+	}
+	if err := checkRouteTables(request.Desired); err != nil {
 		return err
 	}
 	current, desired := routeTables(request.Current), routeTables(request.Desired)

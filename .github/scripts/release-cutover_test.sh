@@ -60,6 +60,7 @@ test_release_job_graph() {
     expected_jobs='[
         "approve-publication",
         "attest-release",
+        "build-and-push-argocd-plugin-image",
         "build-and-push-bicep-types",
         "build-and-push-helm-chart",
         "build-and-push-remaining-images",
@@ -178,6 +179,7 @@ test_privileged_jobs_require_preflight() {
     for job in \
         goreleaser-release \
         build-and-push-remaining-images \
+        build-and-push-argocd-plugin-image \
         build-and-push-helm-chart \
         build-and-push-bicep-types \
         attest-release \
@@ -470,7 +472,7 @@ test_release_resume_contract() {
     published_guards="$(grep -Fc \
         "needs.release-preflight.outputs.release-state != 'published'" \
         "${RELEASE_WORKFLOW}")"
-    if [[ "${published_guards}" != "8" ]]; then
+    if [[ "${published_guards}" != "9" ]]; then
         fail_test "published releases can re-enter mutating jobs"
         return
     fi
@@ -483,13 +485,13 @@ test_release_resume_contract() {
         fail_test "same-run lock artifacts are not resumable"
         return
     fi
-    if [[ "$(grep -Fc 'assert-images-absent' "${RELEASE_WORKFLOW}")" != "2" ]]; then
+    if [[ "$(grep -Fc 'assert-images-absent' "${RELEASE_WORKFLOW}")" != "3" ]]; then
         fail_test "unlocked immutable images are not guarded before pushes"
         return
     fi
     restage_gates="$(grep -Fc "outputs.state == 'absent'" \
         "${RELEASE_WORKFLOW}")"
-    if [[ "${restage_gates}" != "2" ]]; then
+    if [[ "${restage_gates}" != "3" ]]; then
         fail_test "a partial image set cannot be re-staged"
         return
     fi

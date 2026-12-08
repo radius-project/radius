@@ -542,6 +542,8 @@ The metadata view will show the kind, clientID/tenantID/accessKeyID, and the bac
   - **Replacing or recovering the key needs a UCP restart.** UCP reads the key once at startup, so after the Secret is created, replaced, or restored, restart UCP: `kubectl rollout restart deployment/ucp -n radius-system`.
   - **`rad shutdown` does not save the key.** Its archive holds only the PostgreSQL databases and Terraform state Secrets, so a control plane restored with `rad startup` gets a new key. Fingerprints made with the old key can no longer be checked.
 
+- **`radius-execution-slot-key` secret:** *Not* used for UCP credentials. It is a per-install HMAC key for the evidence of runtime slots that read secret outputs, such as `listSecrets`, so UCP can check a value the deployment engine submits without storing it ([execution-slot-key.yaml](../../deploy/Chart/templates/ucp/execution-slot-key.yaml)). The chart generates, protects and mounts it like `radius-aws-fingerprint-key`, at `/var/secrets/execution-slot/key`. It is never written to the database. Replacing it denies the secret slots of deployments in flight, which must run again.
+
 ### "Why does WorkloadIdentity / IRSA still need a Secret?"
 
 The Secret holds the *selectors* (clientID + tenantID, or roleARN) plus a `Kind` discriminator so consumers can choose the right SDK code path. There is no long-lived credential material — the actual token is minted from the cluster-issued projected SA JWT.

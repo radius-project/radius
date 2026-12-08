@@ -172,7 +172,12 @@ func TestInternalServer_DeploymentEngineTokenIdentity(t *testing.T) {
 					body, err := io.ReadAll(response.Body)
 					require.NoError(t, response.Body.Close())
 					require.NoError(t, err)
-					require.Equal(t, path.status, response.StatusCode, "%s: %s", path.path, body)
+					status := path.status
+					if mode == authz.ModeEnforce && strings.HasPrefix(path.path, "/planes?") {
+						// Listing planes is outside the engine's standing permissions.
+						status = http.StatusForbidden
+					}
+					require.Equal(t, status, response.StatusCode, "%s: %s", path.path, body)
 					require.Equal(t, "bicep-de."+namespace+".svc", response.Header.Get("Test-Component"), path.path)
 					require.Equal(t, path.plane, response.Header.Get("Test-Plane"), path.path)
 				}

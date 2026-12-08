@@ -98,6 +98,31 @@ func listenerOf(identifier string, properties ...map[string]any) (string, error)
 	}
 }
 
+// checkCertificates rejects an item of the Certificates property whose CertificateArn is "", which names no
+// certificate. certificateArns would leave it out, so the template would read as changed on every deploy.
+func checkCertificates(properties map[string]any) error {
+	list, _ := properties["Certificates"].([]any)
+	for _, item := range list {
+		if m, _ := item.(map[string]any); awsapi.SetsEmpty(m, "CertificateArn") {
+			return awsapi.Empty("Certificates/*/CertificateArn", "set the ARN of a certificate")
+		}
+	}
+	return nil
+}
+
+// Validate rejects a certificate ARN of "", or a template without a certificate in Certificates, before UCP saves the
+// template, so a lost create's record never holds the template's certificates for a DELETE to add and then remove. A
+// PUT can name the listener in its name instead of ListenerArn.
+func (h *ListenerCertificate) Validate(properties map[string]any) error {
+	if err := checkCertificates(properties); err != nil {
+		return err
+	}
+	if len(certificateArns(properties)) == 0 {
+		return &native.Failure{Message: "set at least one certificate in Certificates", ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return nil
+}
+
 // certificateArns returns the CertificateArn of each item of the Certificates property.
 func certificateArns(properties map[string]any) []string {
 	list, _ := properties["Certificates"].([]any)
@@ -192,6 +217,11 @@ func (h *ListenerCertificate) remove(ctx context.Context, region string, listene
 // Create adds the certificates to the listener, one call each, and returns the identifier. A create that fails after
 // the first call returns the identifier with the failure, so UCP saves it.
 func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if !request.FromRecord {
+		if err := checkCertificates(request.Properties); err != nil {
+			return "", err
+		}
+	}
 	listener := awsapi.String(request.Properties, "ListenerArn")
 	arns := certificateArns(request.Properties)
 	if listener == "" || len(arns) == 0 {
@@ -212,15 +242,6 @@ func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateR
 	return identifier, nil
 }
 
-// Validate rejects a template without a certificate in Certificates. A PUT can name the listener in its name instead
-// of ListenerArn.
-func (h *ListenerCertificate) Validate(properties map[string]any) error {
-	if len(certificateArns(properties)) == 0 {
-		return &native.Failure{Message: "set at least one certificate in Certificates", ClientError: true, Outcome: native.OutcomeRejected}
-	}
-	return nil
-}
-
 // Update removes the certificates Current has and Desired doesn't, then adds the ones Desired has and Current
 // doesn't, one call each. When a call fails, the alias owns the certificates it owned, without those a call before
 // removed, and with those a call before added, and the certificate the failed call adds unless ELB rejected it (see
@@ -228,6 +249,9 @@ func (h *ListenerCertificate) Validate(properties map[string]any) error {
 func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateRequest) error {
 	listener, err := listenerOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
+		return err
+	}
+	if err := checkCertificates(request.Desired); err != nil {
 		return err
 	}
 	current, desired := certificateArns(request.Current), certificateArns(request.Desired)
