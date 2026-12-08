@@ -19,11 +19,15 @@ limitations under the License.
 package helm
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -46,8 +50,18 @@ type startedAPIServer struct {
 func startAPIServer() startedAPIServer {
 	useExistingCluster := false
 	environment := &envtest.Environment{UseExistingCluster: &useExistingCluster}
-	config, err := environment.Start()
+	config, err := startEnvironment(environment)
 	return startedAPIServer{environment: environment, config: config, err: err}
+}
+
+// startEnvironment starts environment, and stops it if the start fails. envtest returns some errors, such as a
+// default namespace that does not appear in time, after etcd and kube-apiserver are already running.
+func startEnvironment(environment *envtest.Environment) (*rest.Config, error) {
+	config, err := environment.Start()
+	if err != nil {
+		return nil, errors.Join(err, environment.Stop())
+	}
+	return config, nil
 }
 
 // takeAPIServer returns the server that was started in the background, or starts one, and then starts the next one.
@@ -91,4 +105,25 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 	os.Exit(code) //nolint:forbidigo // This is OK inside the TestMain function.
+}
+
+func TestStartEnvironmentStopsAfterFailedStart(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("Run make test or set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
+	}
+	useExistingCluster := false
+	// Installing CRDs from a missing path fails after etcd and kube-apiserver are running.
+	environment := &envtest.Environment{
+		UseExistingCluster:    &useExistingCluster,
+		CRDDirectoryPaths:     []string{filepath.Join(t.TempDir(), "missing")},
+		ErrorIfCRDPathMissing: true,
+	}
+	t.Cleanup(func() { _ = environment.Stop() })
+	_, err := startEnvironment(environment)
+	require.ErrorContains(t, err, "unable to install CRDs")
+
+	client, err := kubernetes.NewForConfig(environment.Config)
+	require.NoError(t, err)
+	_, err = client.Discovery().ServerVersion()
+	require.Error(t, err, "the API server must be stopped after a failed start")
 }
