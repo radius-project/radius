@@ -19,17 +19,20 @@ package helm
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +40,7 @@ import (
 	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/spf13/pflag"
 	helm "helm.sh/helm/v4/pkg/action"
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
@@ -171,6 +175,71 @@ func validateSigningCAAt(certPEM, keyPEM []byte, now *time.Time) (*x509.Certific
 		return nil, fmt.Errorf("CA key must be a supported unencrypted private key matching the first CA certificate")
 	}
 	return certs[0], nil
+}
+
+// chartContainsPrivateKey reports whether a file or value loaded with the chart or its dependencies holds key.
+// Helm stores loaded chart files and values in release history; matching the parsed key catches copies, symlinks
+// and re-encoded keys regardless of path.
+func chartContainsPrivateKey(selected *chart.Chart, key crypto.PrivateKey) bool {
+	for _, files := range [][]*common.File{selected.Raw, selected.Files, selected.Templates} {
+		if slices.ContainsFunc(files, func(file *common.File) bool { return dataContainsPrivateKey(file.Data, key) }) {
+			return true
+		}
+	}
+	return valueContainsPrivateKey(selected.Values, key) ||
+		slices.ContainsFunc(selected.Dependencies(), func(dependency *chart.Chart) bool { return chartContainsPrivateKey(dependency, key) })
+}
+
+// valueContainsPrivateKey reports whether a decoded chart value, or the base64 decoding of a string value, holds key.
+func valueContainsPrivateKey(value any, key crypto.PrivateKey) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for _, item := range v {
+			if valueContainsPrivateKey(item, key) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, func(item any) bool { return valueContainsPrivateKey(item, key) })
+	case string:
+		decoded, err := base64.StdEncoding.DecodeString(v)
+		return dataContainsPrivateKey([]byte(v), key) || err == nil && dataContainsPrivateKey(decoded, key)
+	}
+	return false
+}
+
+// dataContainsPrivateKey reports whether data is key as DER or holds it as PEM in any supported encoding, including
+// indented PEM such as a YAML block scalar.
+func dataContainsPrivateKey(data []byte, key crypto.PrivateKey) bool {
+	matches := func(der []byte) bool {
+		candidate, err := parsePrivateKeyDER(der)
+		equal, ok := candidate.(interface{ Equal(crypto.PrivateKey) bool })
+		return err == nil && ok && equal.Equal(key)
+	}
+	if matches(data) {
+		return true
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	for i := range lines {
+		lines[i] = bytes.TrimLeft(lines[i], " \t")
+	}
+	for block, rest := pem.Decode(bytes.Join(lines, []byte("\n"))); block != nil; block, rest = pem.Decode(rest) {
+		if matches(block.Bytes) {
+			return true
+		}
+	}
+	return false
+}
+
+// parsePrivateKeyDER parses the unencrypted private key encodings accepted for --ca-key: PKCS#8, PKCS#1 and SEC1.
+func parsePrivateKeyDER(der []byte) (crypto.PrivateKey, error) {
+	if key, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		return key, nil
+	}
+	if key, err := x509.ParsePKCS1PrivateKey(der); err == nil {
+		return key, nil
+	}
+	return x509.ParseECPrivateKey(der)
 }
 
 func validatePublicCA(certPEM []byte, now time.Time) (*x509.Certificate, error) {
@@ -423,6 +492,14 @@ func (i *Impl) prepareCertificateSelection(ctx context.Context, options ClusterO
 			signingCA, err = validateSigningCA(certPEM, keyPEM, time.Now())
 			if err != nil {
 				return nil, err
+			}
+			block, _ := pem.Decode(bytes.TrimSpace(keyPEM))
+			key, err := parsePrivateKeyDER(block.Bytes)
+			if err != nil {
+				return nil, fmt.Errorf("CA key must be a supported unencrypted private key matching the first CA certificate")
+			}
+			if chartContainsPrivateKey(selected, key) {
+				return nil, fmt.Errorf("selected Radius chart contains the --ca-key private key, which Helm would store in release history; move the key outside the chart directory or exclude it with .helmignore")
 			}
 			fingerprint := sha256.Sum256(signingCA.Raw)
 			secretName = fmt.Sprintf("radius-imported-ca-%x", fingerprint[:16])
