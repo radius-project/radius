@@ -107,6 +107,12 @@ func (r *reader) GetRecord(ctx context.Context, id string) (*Record, string, err
 	if err := ValidateDeleteOnly(record.Approval); err != nil {
 		return nil, "", err
 	}
+	// A legacy policy-bound record without a generation stays readable so it
+	// can be revoked and cleaned up; CheckPolicyGeneration denies its use.
+	if record.PolicyGeneration > MaxPolicyGeneration ||
+		(record.PolicyGeneration != 0 && !PolicyBound(record.Approval)) {
+		return nil, "", &database.ErrInvalid{Message: "invalid execution record policy generation"}
+	}
 	return &record, obj.ETag, nil
 }
 

@@ -61,6 +61,10 @@ KUBEBUILDER_ASSETS="$(go tool setup-envtest use -p path '1.30.*')" \
   go test ./pkg/cli/helm -run '^TestAWSFingerprintKey' -count=1
 ```
 
+### Execution slot key
+
+`execution_slot_key_test.yaml` covers the `radius-execution-slot-key` Secret the same way: a new install generates a 32-byte key, an upgrade keeps the existing key, an existing Secret with a missing or empty key fails rendering, the `resourceVersion` precondition is rendered only for an existing Secret, the Secret is immutable, and UCP mounts it read-only with mode `0444`. The mount is optional so UCP still starts without it; only runtime slots that read secret outputs are then denied.
+
 ## Test Structure
 
 The tests validate:
