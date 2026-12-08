@@ -6,17 +6,17 @@ This directory holds the Radius component threat models. Each model follows the 
 
 The current set describes Radius [v0.62.0](https://github.com/radius-project/radius/releases/tag/v0.62.0).
 
-| Model                                                                        | Scope                                                          |
-|------------------------------------------------------------------------------|----------------------------------------------------------------|
-| [Applications RP](2026-11-applications-rp-component-threat-model-v0.62.0.md) | Core and portable resource providers, workload targets         |
-| [Controller](2026-11-controller-component-threat-model-v0.62.0.md)           | DeploymentTemplate, DeploymentResource and Flux reconcilers    |
-| [Dashboard](2026-11-dashboard-component-threat-model-v0.62.0.md)             | Backstage-based Dashboard, guest access, Kubernetes authority  |
-| [UCP](2026-11-ucp-component-threat-model-v0.62.0.md)                         | API routing, storage, shared controls, owner of shared threats |
-| [Dynamic RP](2026-11-dynamic-rp-component-threat-model-v0.62.0.md)           | Resource-type schemas, sensitive fields, keys, secret outputs  |
-| [Recipe execution](2026-11-recipe-execution-threat-model-v0.62.0.md)         | Bicep and Terraform recipes, state, credentials, BuildKit      |
-| [CLI](2026-11-cli-component-threat-model-v0.62.0.md)                         | Workstation tools, install and upgrade, graphs, state archives |
+| Model                                                                        | Scope                                                                     |
+|------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| [Applications RP](2026-11-applications-rp-component-threat-model-v0.62.0.md) | Core and portable resource providers, workload targets                    |
+| [Controller](2026-11-controller-component-threat-model-v0.62.0.md)           | DeploymentTemplate, DeploymentResource and Flux reconcilers               |
+| [Dashboard](2026-11-dashboard-component-threat-model-v0.62.0.md)             | Backstage-based Dashboard, guest access, Kubernetes authority             |
+| [UCP](2026-11-ucp-component-threat-model-v0.62.0.md)                         | API routing, storage, shared controls, common-control matrix, UCP threats |
+| [Dynamic RP](2026-11-dynamic-rp-component-threat-model-v0.62.0.md)           | Resource-type schemas, sensitive fields, keys, secret outputs             |
+| [Recipe execution](2026-11-recipe-execution-threat-model-v0.62.0.md)         | Bicep and Terraform recipes, state, credentials, BuildKit                 |
+| [CLI](2026-11-cli-component-threat-model-v0.62.0.md)                         | Workstation tools, install and upgrade, graphs, state archives            |
 
-The UCP model owns the shared threats (for example direct-caller access, plain HTTP and audit trail). Other models link to it instead of repeating those threats.
+Each shared threat has one owning component model, and the other models link to it instead of repeating it. The UCP model owns the common-control matrix and the UCP threats (for example direct-caller access, plain HTTP and audit trail). Other components own their shared threats too: for example, Dynamic RP owns key lifetime and recipe execution owns live Terraform state. Follow the link in each model's Shared threats table to find the owner.
 
 ## Historical models
 

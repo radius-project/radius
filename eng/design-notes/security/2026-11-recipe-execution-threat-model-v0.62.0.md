@@ -69,6 +69,8 @@ RPs invoke the shared engine. Artifact registries, Terraform sources/providers, 
 
 `dynamicrp.buildkit.enabled=false` by default. When enabled, the [chart][deployment] starts rootless BuildKit listening on `tcp://127.0.0.1:1234` (Pod loopback, no TLS) and shares build tools/state as configured. There is no host Docker socket. Local build contexts can be mounted read-only from an operator-approved PVC.
 
+Two decisions are separate. The chart switch `dynamicrp.buildkit.enabled` only decides whether the bundled BuildKit daemon and build tools exist in the Pod. It does not decide whether the script runs. The Bicep driver runs the script when the resource type is `Radius.Compute/containerImages` and the compiled recipe declares an `imageBuild` output (`hasImageBuildProperty`, covered by `Test_HasImageBuildProperty`). With the switch off, an `imageBuild` recipe can still start the script, but no daemon is listening on `127.0.0.1:1234`, so the build is expected to fail. A Terraform image recipe does not use the Bicep hook; it can use the builder directly when the switch is on.
+
 The [Bicep image hook][imagehook] applies only to `Radius.Compute/containerImages`. It reads a static script from the compiled recipe, constructs command arguments, and runs that script in the Dynamic RP container. Registry and credential Secret settings come from recipe registration, not developer resource overrides. The script can still be malicious if the trusted recipe is malicious.
 
 The sidecar uses Unconfined seccomp/AppArmor profiles, `allowPrivilegeEscalation: true`, and `--oci-worker-no-process-sandbox`. It therefore needs admission settings that permit those choices. Rootless execution and loopback access are useful limits, not per-build tenant isolation.
@@ -128,12 +130,13 @@ flowchart LR
     Engine -->|"F5: Terraform inputs / environment"| TF
     TF -->|"F6: privileged API operations"| API
     TF -->|"F7: state read/write"| State
-    Engine -->|"F8: static recipe script + arguments"| Hook
-    Hook -->|"F9: Pod-loopback build requests"| BK
+    Engine -->|"F8: Bicep only: containerImages type + imageBuild output"| Hook
+    Hook -->|"F9: Pod-loopback build requests, only if buildkit.enabled"| BK
+    TF -.->|"F9b: Terraform image recipe, only if buildkit.enabled"| BK
     Hook -->|"F10: registry credentials / push orchestration"| Images
 ```
 
-F1-F3 select executable content and authority. F4 uses the external template-deployment path. F5-F7 run Terraform and persist results. F8-F10 exist only for the image hook; the script coordinates BuildKit and image pushes, and is not constrained by a trust guarantee merely because it uses arguments.
+F1-F3 select executable content and authority. F4 uses the external template-deployment path. F5-F7 run Terraform and persist results. F8-F10 exist only for the Bicep image hook (F8 is gated by resource type and `imageBuild` output, not by the chart switch; F9 needs `dynamicrp.buildkit.enabled`); F9b is the Terraform image recipe path, which skips the hook and also needs the switch; the script coordinates BuildKit and image pushes, and is not constrained by a trust guarantee merely because it uses arguments.
 
 ## Threats
 

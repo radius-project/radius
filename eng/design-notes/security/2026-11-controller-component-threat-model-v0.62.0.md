@@ -64,6 +64,8 @@ The controller uses Kubernetes client authentication and TLS for API-server call
 
 Flux artifact retrieval delegates digest verification to the archive fetcher. A matching digest confirms the bytes named in Flux status; it does not independently authenticate their author. Someone who can change both the artifact and its trusted digest can supply different content.
 
+The registered DeploymentTemplate reconciler still uses a hash: it stores a hash of the template spec in `status.statusHash` and compares it to decide whether to deploy again. It writes SHA-256 (`hashutil.Hex`) and also accepts the legacy SHA-1 value (`hashutil.LegacyHex`) so a v0.62 upgrade does not redeploy an unchanged spec. This is an active change-detection contract, not authentication, and is separate from the retired hashes in the next sentence. Proposed test: an unchanged spec with a legacy status hash should not submit a deployment.
+
 The old SHA-1 configuration and connection-Secret hashes belonged to the removed Recipe/Deployment reconcilers. Replacing those hashes is not an outstanding migration task for these registered reconcilers. The current model instead considers integrity of source status, downloaded artifacts, templates and API requests.
 
 #### Storage of secrets

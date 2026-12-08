@@ -175,10 +175,13 @@ The 2024 assumptions of HTTPS, configured per-user access and robust login are n
 
 ```mermaid
 flowchart LR
-    Browser["Browser / guest"]
+    subgraph BrowserSide["User browser"]
+        Browser["Browser / guest"]
+        SPA["Running Radius SPA"]
+    end
     Other["Reachable network client"]
     subgraph Dashboard["Dashboard Pod"]
-        SPA["Radius SPA"]
+        Assets["Backstage app: serves SPA assets"]
         Back["Backstage app / auth / Kubernetes backend"]
         Token[("Service-account credentials")]
     end
@@ -186,8 +189,9 @@ flowchart LR
     U["UCP"]
     RP["Resource providers"]
     Author["Resource author"]
-    Browser -->|"F1: HTTP assets / requests"| SPA
-    SPA -->|"F2: Kubernetes plugin proxy"| Back
+    Browser -->|"F1: request SPA assets"| Assets
+    Assets -->|"F1: asset response"| SPA
+    SPA -->|"F2: Kubernetes plugin API request"| Back
     Other -.->|"F3: backend requests if reachable"| Back
     Back -->|"F4: shared identity"| Token
     Back -->|"F5: API request, skipTLSVerify"| K
@@ -197,7 +201,7 @@ flowchart LR
     RP -->|"F9: metadata response via UCP/backend"| Browser
 ```
 
-F1-F3 reach a backend with a shared identity. F5-F7 retrieve data using that identity. F8-F9 carry author-controlled data toward another user's browser. The diagram does not imply the resource provider connects directly to the browser; the response follows the request path.
+The Pod serves the SPA assets (F1), but the browser runs the SPA, so the plugin request (F2) crosses the boundary from the browser to the backend in the opposite direction to the asset response. F1-F3 reach a backend with a shared identity. F5-F7 retrieve data using that identity. F8-F9 carry author-controlled data toward another user's browser. The diagram does not imply the resource provider connects directly to the browser; the response follows the request path.
 
 1. A user opens the Dashboard URL and loads the Radius SPA. The supplied setup signs in through the guest provider.
 2. The SPA requests resource, type, application or environment data through the Backstage Kubernetes plugin.
@@ -291,13 +295,19 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** M (Medium). The path needs a victim browser that can reach the backend, and it is unverified. Impact grows to High if a guest request can reach write operations (see DASH-02).
 
-**Description:** A hostile web page in a browser that can reach the Dashboard backend (for example through a forwarded port or `localhost`) sends requests to it. Guest sign-in needs no credentials, so cross-site requests can carry a valid guest identity. The source config sets CORS to origin `http://localhost:3000`, methods `GET, HEAD, PATCH, POST, PUT, DELETE`, and `credentials: true` ([config][dash-app-config], lines 26-29); the overlay does not change it. CORS limits which pages may read responses; it does not stop a browser from sending a request, so it is not a CSRF defense. Nothing reviewed adds Origin or Host validation, so DNS rebinding is also untested.
+**Description:** A hostile web page in a browser that can reach the Dashboard backend (for example through a forwarded port or `localhost`) sends requests to it. The three questions below are separate and each depends on a condition that was not tested.
+
+1. **Dispatch.** A browser can send a simple cross-origin request (for example a form POST) even when the page cannot read the response. A request that needs a preflight is stopped if the preflight is denied. Whether the actual request arrives depends on the method, headers and the backend preflight answer.
+2. **Credentials.** Guest sign-in needs no credential from the user, but this does not prove that the browser attaches a guest identity to a cross-origin request. That depends on how the backend binds the guest session (cookie, header or none) and on the `credentials: true` setting. If the backend identity is the shared service account, authority does not depend on the browser at all.
+3. **Response visibility.** CORS decides whether the hostile page can read the response. It does not decide whether the request was sent.
+
+DNS rebinding is a separate path: it makes the page same-origin with the backend, so CORS does not apply. The source config sets CORS to origin `http://localhost:3000`, methods `GET, HEAD, PATCH, POST, PUT, DELETE`, and `credentials: true` ([config][dash-app-config], lines 26-29); the overlay does not change it. CORS limits which pages may read responses; it does not stop a browser from sending a request, so it is not a CSRF defense. Nothing reviewed adds Origin or Host validation, so DNS rebinding is also untested.
 
 **Impact:** Read of topology and metadata by a hostile page; state-changing requests through the backend proxy if a guest can reach non-read methods.
 
 **Mitigation:** Restrict CORS origin, methods and credentials to what Dashboard needs. Add Origin/Host validation. Use a production auth provider that requires a user-held credential. Limit network reach with port-forward to a trusted workstation.
 
-**Status:** The CORS defaults above are source defaults. No cross-origin, CSRF or DNS-rebinding test was run. Investigation and fixes are tracked in [radius-project/dashboard#462](https://github.com/radius-project/dashboard/issues/462).
+**Status:** The CORS defaults above are source defaults. No cross-origin, CSRF or DNS-rebinding test was run. Proposed harmless test: call a benign endpoint from a page on another origin and record (a) whether the request arrived, (b) which identity the backend saw, and (c) whether the page could read the response. Investigation and fixes are tracked in [radius-project/dashboard#462](https://github.com/radius-project/dashboard/issues/462).
 
 ## Open Questions
 

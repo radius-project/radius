@@ -90,6 +90,8 @@ The exact output objects depend on the resource definition, environment and reci
 
 The [Terraform Kubernetes backend][backend] hashes the environment, application and resource identity to construct a state-Secret suffix. New suffixes use the Go SHA-256 helper, truncated to 40 hexadecimal characters. Existing SHA-1-named state Secrets are located for compatibility so an upgrade does not abandon their state. The hash identifies the backend; it does not encrypt the state or authorize a caller.
 
+The [container renderer][containerrender] also writes a deterministic digest of generated container secret data to the Deployment pod template annotation `radapp.io/secret-hash`, so a Secret change triggers a rollout. In v0.62.0 this digest is SHA-1 (`kubernetes.HashSecretData`), kept to avoid a rollout of every workload on upgrade. It is separate from the Terraform state-naming hash above. Principals that can read Deployments, but not Secrets, can see the annotation value; the digest is not a credential, but it changes when the secret data changes. A synthetic render test can check that `radapp.io/secret-hash` changes when the secret data changes.
+
 Kubernetes/cloud client transports use their configured credentials and trust stores. TLS certificates and private keys can be application assets. Internal UCP-to-RP traffic is not encrypted by the chart's HTTP endpoint.
 
 Applications RP also uses the shared queue, store and secret-provider libraries. Their cryptography and storage defaults are described in the [UCP model](2026-11-ucp-component-threat-model-v0.62.0.md#implementation-details).
@@ -108,7 +110,7 @@ Federated identity is supported for Azure and AWS. Operators should prefer it wh
 
 [Core secret stores][secretstore] use Kubernetes Secrets to hold application values such as TLS certificates and private keys. The handler validates types and encodings. When a reference omits the namespace, the handler resolves it from the application or environment.
 
-For `Applications.Core/secretStores`, `properties.resource` names a Kubernetes Secret as `namespace/name` or `name`. For example, an application-scoped store can refer to an existing Secret with `properties.resource: 'team-a/db-credentials'` and select its `password` key with `properties.data.password: {}`. The handler checks that the referenced Secret and selected key exist. It rejects `properties.data.<key>.valueFrom`; that field is reserved for other secret-store implementations.
+For `Applications.Core/secretStores`, `properties.resource` names a Kubernetes Secret as `namespace/name` or `name`. For example, an application-scoped store can refer to an existing Secret with `properties.resource: 'team-a/db-credentials'` and select its `password` key with `properties.data.password: { encoding: 'base64' }`. Set the encoding explicitly: an empty entry can default to `raw`. The `listSecrets` action base64-decodes the bytes it reads from the backing Secret only when the entry encoding is `raw`, so a `raw` entry needs a backing value that itself holds base64 text. An ordinary `stringData.password` value round-trips unchanged with `base64`. Test the example through PUT and `listSecrets` before relying on it. The handler checks that the referenced Secret and selected key exist. It rejects `properties.data.<key>.valueFrom`; that field is reserved for other secret-store implementations.
 
 ###### Managing secrets for datastores
 
@@ -265,7 +267,7 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 **Impact:** Application credential disclosure or use of cloud/registry permissions.
 
-**Mitigation:** For core secret stores, reference an existing Kubernetes Secret through `properties.resource` and select the needed entries in `properties.data`. Restrict access to that Secret, resource state and logs. Configure cluster storage encryption. Check each portable type's own secret contract before supplying credentials.
+**Mitigation:** For core secret stores, reference an existing Kubernetes Secret through `properties.resource` and select the needed entries in `properties.data`. An ordinary GET omits the value. The `listSecrets` action is a separate read path: `secretstores.ListSecrets.Run` loads the backing Secret with the RP client and returns the selected values to the caller. Restrict who can call `listSecrets` as well as who can read the Secret, resource state and logs. Deployment readers can see the `radapp.io/secret-hash` pod-template annotation (SHA-1 digest of generated container secret data). Test with a synthetic store that GET omits the value and that only intended callers can use the action. Configure cluster storage encryption. Check each portable type's own secret contract before supplying credentials.
 
 **Status:** The core secret-store handler checks references and removes supplied secret values before saving its metadata. That finding applies to this handler, not every portable field. The portable API and diagnostic paths listed in Open Questions still need review.
 
@@ -319,6 +321,7 @@ The shared recipe model covers OCI/Terraform execution. It replaces the old late
 [gateway]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/corerp/renderers/gateway/render.go
 [secretstore]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/corerp/frontend/controller/secretstores/kubernetes.go
 [backend]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/terraform/config/backends/kubernetes.go
+[containerrender]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/corerp/renderers/container/render.go
 [execute]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/terraform/execute.go
 [install]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/pkg/recipes/terraform/install.go
 [deployment]: https://github.com/radius-project/radius/blob/37a8cbd33e990886460f4fd1987d6a4fefd901c5/deploy/Chart/templates/rp/deployment.yaml

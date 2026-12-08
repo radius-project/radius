@@ -120,7 +120,7 @@ flowchart LR
     Store -->|"F12: read path redaction"| Reader
 ```
 
-F1 defines the protection rules for F2-F7. F8 is the handoff to executable infrastructure content. F9-F11 separate declared secret outputs from owner properties. F12 represents controller-mediated API/graph reads, not a direct reader connection to storage.
+F1 defines the protection rules for F2-F7. F8 is the handoff to executable infrastructure content. F9-F11 separate declared secret outputs from owner properties. F12 represents controller-mediated API/graph reads, not a direct reader connection to storage. F12 redacts only for records that are not `Succeeded`. For `Succeeded` records, GET and LIST skip schema lookup and return the stored properties, so protection depends on the worker removing sensitive inputs (F7) before success.
 
 ## Threats
 
@@ -203,7 +203,7 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Mitigation:** Keep schema-based API redaction, restrict API readers, and test each API version/type's read surfaces. Use CLI-04 for graph-consumer sanitization and artifact access.
 
-**Status:** GET/LIST use schema-based redaction. This does not establish equivalent protection for every API version or type. The scoped [graph helper][graph] is described under CLI-04 rather than counted as a second graph threat here.
+**Status:** GET/LIST apply schema-based redaction only to records whose provisioning state is not `Succeeded`. For `Succeeded` records, both controllers skip schema lookup and return the stored properties, and rely on the worker to remove sensitive inputs before success (`TestGetResourceWithRedaction_SucceededSkipsRedaction` expects a stored fixture value to come back unchanged). Worker-side protection and read-time redaction are separate controls. This does not establish equivalent protection for every API version or type. The scoped [graph helper][graph] is described under CLI-04 rather than counted as a second graph threat here.
 
 ## Open Questions
 
