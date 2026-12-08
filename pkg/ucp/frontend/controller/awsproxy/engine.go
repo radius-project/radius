@@ -503,7 +503,6 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 	if resp != nil || err != nil {
 		return resp, err
 	}
-
 	rec, etag, err := e.store.Get(ctx, r.id)
 	if err != nil {
 		return nil, err
@@ -512,6 +511,15 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		if err := continueWith(r, rec); err != nil {
 			return nil, err
 		}
+	}
+	// The handler that serves the PUT, which may be the one that started the record's operation rather than the
+	// region's, checks the template before UCP resumes, saves, or takes over anything for it.
+	if validator, ok := r.handler.(native.Validator); ok {
+		if err := validator.Validate(body.Properties); err != nil {
+			return handleError(ctx, r.id, err)
+		}
+	}
+	if rec != nil {
 		rec, etag, resp, err = e.checkRecord(ctx, r, rec, etag, owner, v1.OperationPut)
 		if resp != nil || err != nil {
 			return resp, err

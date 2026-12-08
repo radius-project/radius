@@ -166,6 +166,7 @@ func Test_Suite_Project(t *testing.T) {
 	s.FailCall = nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 		return &fs.of(h).failer
 	})
+	s.EmptyRejected = []string{"Visibility", "ResourceAccessRole", "Source/Type", "Artifacts/Type", "Environment/Type", "Environment/ComputeType"}
 	nativetest.Run(t, s)
 }
 
@@ -425,6 +426,68 @@ func Test_Update(t *testing.T) {
 		h := NewProject(newFakeAPI(awsfake.NewCloudControl()))
 		require.ErrorIs(t, update(t, h, base, with(base, map[string]any{"Description": "x"})), native.ErrNotFound)
 	})
+}
+
+// Test_EmptyVisibility checks that Visibility and ResourceAccessRole set to "" are rejected before any AWS call, on
+// create and on update, while leaving them out or setting a value deploys.
+func Test_EmptyVisibility(t *testing.T) {
+	base := map[string]any{"Name": "app-build", "Source": githubSource}
+	values := map[string]any{"Visibility": "PUBLIC_READ", "ResourceAccessRole": "arn:aws:iam::123456789012:role/logs"}
+	for _, name := range []string{"Visibility", "ResourceAccessRole"} {
+		t.Run(name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{name: ""})})
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Contains(t, failure.Message, name+" can't be empty")
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Empty(t, api.takeCalls(), "nothing reaches AWS")
+
+			// Leaving the property out deploys, and so does a value.
+			deployed(t, base)
+			h, api := deployed(t, with(base, map[string]any{name: values[name]}))
+			applied := with(base, values)
+			require.NoError(t, deploy(t, h, with(base, map[string]any{name: values[name]}), applied))
+			api.takeCalls()
+			err = deploy(t, h, applied, with(applied, map[string]any{name: ""}))
+			require.ErrorAs(t, err, &failure)
+			require.Contains(t, failure.Message, name+" can't be empty")
+			require.Equal(t, []string{"BatchGetProjects", "BatchGetProjects"}, api.takeCalls(), "the update only reads AWS")
+			require.Equal(t, values[name], api.store.Resource(projectType, "app-build")[name], "AWS keeps the value")
+		})
+	}
+}
+
+// Test_EmptyWebhookFilterType checks that a webhook filter whose Type is "", inside FilterGroups, a list of lists, is
+// rejected before any AWS write: on create, before CreateProject, and on an update that replaces the webhook for a new
+// scope, before DeleteWebhook.
+func Test_EmptyWebhookFilterType(t *testing.T) {
+	base := map[string]any{"Name": "app-build", "Source": githubSource}
+	emptyType := func(scope string) map[string]any {
+		return map[string]any{
+			"Webhook":            true,
+			"FilterGroups":       []any{[]any{map[string]any{"Type": "EVENT", "Pattern": "PUSH"}, map[string]any{"Type": "", "Pattern": "main"}}},
+			"ScopeConfiguration": map[string]any{"Name": scope, "Scope": "GITHUB_ORGANIZATION"},
+		}
+	}
+	message := "FilterGroups/*/*/Type can't be empty"
+
+	api := newFakeAPI(awsfake.NewCloudControl())
+	_, err := NewProject(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: with(base, map[string]any{"Triggers": emptyType("example")})})
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Contains(t, failure.Message, message)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Empty(t, api.takeCalls(), "nothing reaches AWS")
+	require.Nil(t, api.store.Resource(projectType, "app-build"))
+
+	scoped := with(base, map[string]any{"Triggers": with(triggers("PUSH"), map[string]any{"ScopeConfiguration": map[string]any{"Name": "example", "Scope": "GITHUB_ORGANIZATION"}})})
+	h, api := deployed(t, scoped)
+	err = deploy(t, h, scoped, with(base, map[string]any{"Triggers": emptyType("other")}))
+	require.ErrorAs(t, err, &failure)
+	require.Contains(t, failure.Message, message)
+	require.Equal(t, []string{"BatchGetProjects", "BatchGetProjects"}, api.takeCalls(), "the update only reads AWS")
+	require.Equal(t, "example", api.store.Resource(projectType, "app-build")["Triggers"].(map[string]any)["ScopeConfiguration"].(map[string]any)["Name"], "AWS keeps the webhook")
 }
 
 func Test_Delete(t *testing.T) {

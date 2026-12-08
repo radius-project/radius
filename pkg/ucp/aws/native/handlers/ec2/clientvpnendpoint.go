@@ -188,14 +188,20 @@ func authenticationOptions(options []types.ClientVpnAuthentication) []any {
 	return out
 }
 
-// setPolicy sets the endpoint's authorization policy to policy, the AuthorizationPolicy property. token is the call's
-// idempotency token, or nil for one the SDK makes.
-func (h *ClientVpnEndpoint) setPolicy(ctx context.Context, region string, identifier string, policy any, token *string) error {
+// policyInput returns the call that sets an endpoint's authorization policy to policy, the AuthorizationPolicy
+// property. A handler reads it before its first call, so a policy AWS can't take is rejected before anything changes.
+func policyInput(policy any, decode func(map[string]any, any) error) (*awsec2.ModifyClientVpnEndpointAuthorizationPolicyInput, error) {
 	input := &awsec2.ModifyClientVpnEndpointAuthorizationPolicyInput{}
 	values, _ := policy.(map[string]any)
-	if err := awsapi.Decode(values, input); err != nil {
-		return err
+	if err := decode(values, input); err != nil {
+		return nil, err
 	}
+	return input, nil
+}
+
+// setPolicy sets the authorization policy of the endpoint with the identifier, with input from policyInput. token is
+// the call's idempotency token, or nil for one the SDK makes.
+func (h *ClientVpnEndpoint) setPolicy(ctx context.Context, region string, identifier string, input *awsec2.ModifyClientVpnEndpointAuthorizationPolicyInput, token *string) error {
 	input.ClientVpnEndpointId = aws.String(identifier)
 	input.ClientToken = token
 	_, err := h.api.ModifyClientVpnEndpointAuthorizationPolicy(ctx, input, inRegion(region))
@@ -213,7 +219,8 @@ func policyToken(clientToken string) *string {
 // after the endpoint exists returns the endpoint ID with the failure, so UCP saves it.
 func (h *ClientVpnEndpoint) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	input := &awsec2.CreateClientVpnEndpointInput{}
-	if err := awsapi.Decode(awsapi.Without(request.Properties, "AuthorizationPolicy"), input); err != nil {
+	decode := awsapi.DecodeFor(request)
+	if err := decode(awsapi.Without(request.Properties, "AuthorizationPolicy"), input); err != nil {
 		return "", err
 	}
 	input.ClientToken = aws.String(request.ClientToken)
@@ -226,8 +233,12 @@ func (h *ClientVpnEndpoint) Create(ctx context.Context, request native.CreateReq
 		return err
 	}}
 	if policy, ok := request.Properties["AuthorizationPolicy"]; ok {
+		policyIn, err := policyInput(policy, decode)
+		if err != nil {
+			return "", err
+		}
 		calls = append(calls, func() error {
-			return h.setPolicy(ctx, request.Region, identifier, policy, policyToken(request.ClientToken))
+			return h.setPolicy(ctx, request.Region, identifier, policyIn, policyToken(request.ClientToken))
 		})
 	}
 	if err := awsapi.Calls(calls...); err != nil {
@@ -318,8 +329,12 @@ func (h *ClientVpnEndpoint) Update(ctx context.Context, request native.UpdateReq
 				}
 				policy = values
 			}
+			policyIn, err := policyInput(policy, awsapi.Decode)
+			if err != nil {
+				return err
+			}
 			calls = append(calls, func() error {
-				return h.setPolicy(ctx, request.Region, request.Identifier, policy, nil)
+				return h.setPolicy(ctx, request.Region, request.Identifier, policyIn, nil)
 			})
 		} else {
 			calls = append(calls, func() error {

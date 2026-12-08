@@ -65,10 +65,12 @@ setup() {
     mkdir -p "${RELEASE_ASSETS}"
     write_lock production-image-digests.json dynamic-rp pre-upgrade ucpd
     write_lock bicep-image-digests.json bicep
+    write_lock argocd-plugin-image-digests.json argocd-plugin
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS GH_VERIFY_ERROR GH_JOBS_LAGGING GH_JOBS_ERROR || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS GH_VERIFY_ERROR GH_JOBS_LAGGING GH_JOBS_ERROR \
+        RELEASE_TARGETS RELEASE_TARGETS_STATE || true
     export TEST_ROOT
     export RUN_ID=4242
     export LAYOUT_RETRY_SECONDS=0
@@ -87,6 +89,8 @@ setup() {
      "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
+    {"name": "argocd-plugin", "radiusBuild": true, "category": "non-go",
+     "requiredPlatforms": ["linux/amd64"]},
     {"name": "dashboard", "radiusBuild": false,
      "requiredPlatforms": ["linux/amd64"]}
   ]
@@ -298,6 +302,17 @@ if [[ "$1 $2" == "attestation verify" ]]; then
   fi
   [[ " ${SIGNED_REFS:-} " == *" ${ref} "* ]] || { echo "HTTP 404: Not Found" >&2; exit 1; }
   [[ "$*" == *"--signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml --source-ref refs/heads/main"* ]] || exit 2
+  exit 0
+fi
+# gh api -H <accept> repos/<repo>/contents/.github/release-parity/targets.json?ref=<tag>
+# serves the release's own targets: RELEASE_TARGETS, or the current targets.
+# RELEASE_TARGETS_STATE=absent|error fails the lookup.
+if [[ "$1 $2" == "api -H" && "$4" =~ ^repos/radius-project/radius/contents/\.github/release-parity/targets\.json\?ref=v ]]; then
+  case "${RELEASE_TARGETS_STATE:-present}" in
+    absent) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    error) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  esac
+  cat "${RELEASE_TARGETS:-${TEST_ROOT}/targets.json}"
   exit 0
 fi
 case "${GH_RELEASE:-published}" in
@@ -1139,6 +1154,32 @@ test_push_rejects_tampered_layouts() {
     run_push > /dev/null || fail_test "the untouched layout must still push"
 }
 
+test_subjects_summary_explains_the_argocd_plugin_rollout() {
+    setup
+    local digest
+    local image
+    digest="sha256:$(printf 'b%.0s' {1..64})"
+    image="ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1@${digest}"
+    set_tag argocd-plugin "${digest}"
+    set_tag bicep "${digest}"
+    write_subject argocd-plugin "${digest#sha256:}  ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1"
+    write_subject bicep "${digest#sha256:}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
+    run_subjects argocd-plugin,bicep > /dev/null
+    grep -qxF "${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the patched plugin image by tag and digest"
+    grep -qF "Don't use --set repoServer.extraContainers[0].image=..." "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must warn that --set replaces the sidecar list item"
+    grep -qF "kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the manifest install command"
+    grep -qF "stay pinned to the original release image" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must say the release install files stay pinned"
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set bicep.tag=0.62.0-patched.1" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the plugin must not get a chart --set"
+    if grep -q "No chart key is known" "${PUBLISHED_SUMMARY}"; then
+        fail_test "the plugin must not fall back to the generic unmapped message"
+    fi
+}
+
 test_push_replaces_a_prefilled_subject_file() {
     setup
     run_patch > /dev/null
@@ -1516,10 +1557,38 @@ test_images_defaults_to_every_radius_built_image() {
     local output
     output="$(bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "no image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
     output="$(bash "${SCRIPT}" images --version 0.62.0 --images " " --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "a blank image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    grep -q "gh api -H Accept: application/vnd.github.raw+json repos/radius-project/radius/contents/.github/release-parity/targets.json?ref=v0.62.0" "${CALLS}" ||
+        fail_test "the default list must come from the release's own targets"
+}
+
+test_images_defaults_skip_images_the_release_did_not_declare() {
+    setup
+    local output
+    jq 'del(.images[] | select(.name == "argocd-plugin"))' "${TEST_ROOT}/targets.json" > "${TEST_ROOT}/release-targets.json"
+    rm "${RELEASE_ASSETS}/argocd-plugin-image-digests.json"
+    output="$(RELEASE_TARGETS="${TEST_ROOT}/release-targets.json" bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "an image added after the release must not be patched by default"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
+
+    # A release that predates its targets file uses the legacy inventory, which has no Argo CD plugin.
+    output="$(RELEASE_TARGETS_STATE=absent bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "a release without targets must use the legacy inventory"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected legacy default images: ${output}"
+
+    if RELEASE_TARGETS_STATE=error bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "a failed targets lookup must not fall back to the legacy inventory"
+    fi
+    # The release declared the plugin, so its missing lock still fails the run.
+    if bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "a declared image without a lock must fail"
+    fi
 }
 
 test_patch_skips_an_image_with_nothing_to_fix() {
@@ -1561,8 +1630,8 @@ test_patch_skips_an_image_with_nothing_to_fix() {
     fi
 }
 
-# chart_key must cover every Radius-built image in the real targets file, with
-# a key the chart's values define.
+# chart_key must cover every Radius-built image the chart deploys in the real
+# targets file, with a key the chart's values define.
 test_every_radius_built_image_has_a_chart_key() {
     local root
     local name
@@ -1579,7 +1648,8 @@ test_every_radius_built_image_has_a_chart_key() {
         [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
             grep -c "^  image: ${name}$")" == "1" ]] ||
             fail_test "chart key ${key} does not deploy ${name}"
-    done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
+    done < <(jq -r '.helm.expectedImages as $chart | .images[]
+        | select(.radiusBuild == true and (.name | IN($chart[]))) | .name' \
         "${root}/.github/release-parity/targets.json")
     # The clear command must clear exactly the keys the install command sets.
     # shellcheck disable=SC2016
