@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -66,9 +67,19 @@ func (d *Deployment) Put(properties map[string]any) (int, string) {
 	return resp.status, rec.Properties.AWSIdentifier
 }
 
-// Delete sends a DELETE of the alias and finishes the operation it starts. It fails the test unless UCP removes the
-// record.
-func (d *Deployment) Delete() {
+// Delete sends a DELETE of the alias and finishes the operation it starts. It returns the DELETE's HTTP status.
+func (d *Deployment) Delete() int {
+	d.h.t.Helper()
+	resp := d.h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, d.h.path(), owner, nil)
+	if resp.status < http.StatusBadRequest {
+		d.h.finish()
+	}
+	return resp.status
+}
+
+// Remove deletes the alias, sending the DELETE again while another operation holds the record, and finishes the
+// operation it starts. It fails the test unless UCP removes the record.
+func (d *Deployment) Remove() {
 	d.h.t.Helper()
 	d.h.removeEventually()
 	require.Nil(d.h.t, d.h.record())
@@ -148,5 +159,5 @@ func (d *Deployment) DeleteStale() {
 	d.h.t.Helper()
 	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
 	defer func() { records.Now = time.Now }()
-	d.Delete()
+	d.Remove()
 }

@@ -39,7 +39,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/smithy-go"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
@@ -143,6 +145,11 @@ type Suite struct {
 	MultiCall map[string]any
 	Calls     int
 	FailCall  func(handler native.Handler, call int, err error)
+
+	// LastCallSentOnce is true when the handler sends the last call of MultiCall without SDK retries, such as a call
+	// whose retry after a lost response AWS would answer as if it rejected the call. A throttle can then never follow
+	// a lost response of that call, so the suite checks only the lost response after it.
+	LastCallSentOnce bool
 
 	// CloudControlCreate, when set, returns the identifier and properties the suite's Cloud Control gives a new
 	// resource, for a type whose identifier includes a value AWS assigns, such as a Client VPN association's
@@ -2252,9 +2259,12 @@ func (s Suite) interruptedScopedUpdate(t *testing.T) {
 }
 
 // multiCall fails an update that makes several AWS calls before each call and after the last one, with an error
-// AWS returns and with a lost response, and deploys again. The record keeps the pending values as possibly applied,
-// except when AWS rejected the first call, and makes them last-applied when every call took effect. The next deploy
-// ends fully applied.
+// AWS returns, with a throttle, and with a lost response, and deploys again. AWS answers a throttle before it acts on a
+// call, so after the last call, a throttle is the SDK's retry of the call whose response was lost (errLostThenThrottled),
+// unless the handler sends that call once (LastCallSentOnce).
+// The record keeps the pending values as possibly applied, except when AWS rejected or throttled the first call, and
+// makes them last-applied when every call took effect. A throttle is never the request's fault, so UCP answers it with
+// 429. The next deploy ends fully applied.
 func (s Suite) multiCall(t *testing.T) {
 	if s.MultiCall == nil {
 		t.Skip("every update makes one AWS call")
@@ -2264,6 +2274,7 @@ func (s Suite) multiCall(t *testing.T) {
 		err  error
 	}{
 		{"AWS rejects it", nativefake.ClientError("ValidationException", "the value is invalid")},
+		{"AWS throttles it", errThrottled},
 		{"its response is lost", errLost},
 	}
 	for call := 0; call <= s.Calls; call++ {
@@ -2272,14 +2283,24 @@ func (s Suite) multiCall(t *testing.T) {
 			if call == s.Calls {
 				name = "a call after the last change fails, " + failure.name
 			}
+			err := failure.err
+			if call == s.Calls && err == errThrottled {
+				if s.LastCallSentOnce {
+					continue
+				}
+				err = errLostThenThrottled
+			}
 			t.Run(name, func(t *testing.T) {
 				h := s.newHarness(t)
 				h.deploy(s.Properties)
 				before := h.record().Properties.LastApplied
-				s.FailCall(h.handler.Handler, call, failure.err)
+				s.FailCall(h.handler.Handler, call, err)
 
 				resp := h.put(s.MultiCall)
 				require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+				if failure.err == errThrottled {
+					require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
+				}
 				applied := h.record().Properties.LastApplied
 				switch {
 				case call == 0 && failure.err != errLost:
@@ -3058,6 +3079,19 @@ func (r *recorder) takeLoss(method string) (reached bool, ok bool) {
 }
 
 var errLost = nativefake.ServerError("InternalFailure", "the response was lost")
+
+// errThrottled is AWS limiting the rate of calls, which it answers before it acts on a call, as a modeled client fault.
+var errThrottled = nativefake.ClientError("Throttling", "Rate exceeded")
+
+// errLostThenThrottled is the error of a call that took effect, but whose response was lost, so the SDK sent it again,
+// and AWS throttled the retry until the SDK used up its attempts.
+var errLostThenThrottled = func() error {
+	var throttle *smithy.OperationError
+	if !errors.As(errThrottled, &throttle) {
+		panic("nativefake.ClientError returns an operation error")
+	}
+	return &smithy.OperationError{ServiceID: throttle.ServiceID, OperationName: throttle.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: throttle.Err}}
+}()
 
 // encoder and finder pass the optional methods of the handler under test through a recorder.
 type encoder struct {

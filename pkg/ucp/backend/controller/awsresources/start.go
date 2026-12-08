@@ -34,6 +34,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -241,6 +242,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			}
 			return nil, ctrl.Result{}, nil
 		default:
+			err = awsapi.StartError(err)
 			if result, changed := endClaim(ctx, store, id, request, op, mine, records.OutcomeOf(err), created, startError(err)); !changed {
 				return nil, result, nil
 			}
@@ -471,12 +473,17 @@ func endClaim(ctx context.Context, store *records.Store, id resources.ID, reques
 	return ctrl.NewFailedResult(failure), false
 }
 
-// startError returns the error details of a first call AWS refused: invalid for a client failure, such as an invalid
-// property value, as at the request, and internal otherwise.
+// startError returns the error details of a first call AWS refused: throttled when AWS limited the rate of calls, which
+// isn't the request's fault, invalid for a client failure, such as an invalid property value, as at the request, and
+// internal otherwise.
 func startError(err error) v1.ErrorDetails {
 	code := v1.CodeInternal
 	var failure *native.Failure
-	if (errors.As(err, &failure) && failure.ClientError) || ucp_aws.IsClientFault(err) {
+	isFailure := errors.As(err, &failure)
+	switch {
+	case isFailure && failure.Throttled, !isFailure && ucp_aws.IsThrottled(err):
+		code = v1.CodeThrottled
+	case isFailure && failure.ClientError, ucp_aws.IsClientFault(err):
 		code = v1.CodeInvalid
 	}
 	return v1.ErrorDetails{Code: code, Message: err.Error()}

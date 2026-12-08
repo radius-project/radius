@@ -108,6 +108,33 @@ func Unapplied(message string, err error) error {
 	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
 }
 
+// StartError returns err, from a native handler's start call (a create, update, or delete) or a resend of a create, as
+// UCP reports it. When the SDK retried a call that changes AWS and an earlier attempt may have reached AWS, it is
+// Rejected's failure, so a 4xx on the last attempt, such as an AlreadyExists for a create whose first response was lost,
+// isn't taken as AWS rejecting the operation. A throttled call that changes AWS goes through Rejected too, so it is a
+// throttled failure that applied nothing unless an earlier attempt may have reached AWS. An error of a read stays as it
+// is, because a read can check a change the start call made before it, and so can't show that AWS changed nothing. A
+// not found error, a handler's own failure, and any other error stay as they are too.
+func StartError(err error) error {
+	if err == nil || errors.Is(err, native.ErrNotFound) || ucp_aws.IsAWSResourceNotFoundError(err) || isRead(err) ||
+		!Retried(err) && !throttled(err) {
+		return err
+	}
+	return Rejected(err)
+}
+
+// isRead reports whether err is the error of an AWS call that only reads, by the operation's name, such as
+// DescribeDBClusters or CodeBuild's BatchGetProjects. AWS names its read operations this way across services.
+func isRead(err error) bool {
+	var op *smithy.OperationError
+	if !errors.As(err, &op) {
+		return false
+	}
+	return slices.ContainsFunc([]string{"Get", "BatchGet", "Describe", "List", "Head"}, func(prefix string) bool {
+		return strings.HasPrefix(op.Operation(), prefix)
+	})
+}
+
 // Retried reports whether the SDK sent the call that failed with err more than once, and AWS didn't answer every
 // attempt before the last with a 4xx status or a throttle, which AWS answers before it acts on a call, with a 4xx or,
 // such as EC2's RequestLimitExceeded and S3's SlowDown, a 5xx. An earlier attempt may then have applied the call, such as one whose

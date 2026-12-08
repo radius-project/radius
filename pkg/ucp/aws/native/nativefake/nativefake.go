@@ -417,15 +417,18 @@ func (h *Handler) Update(ctx context.Context, request native.UpdateRequest) erro
 	return h.lostResponse("Update")
 }
 
-// failedCall returns the error of an update whose call-th of total calls failed with err.
+// failedCall returns the error of an update whose call-th of total calls failed with err. A throttle is throttled, not
+// a client error, as awsapi.Calls reports it.
 func (h *Handler) failedCall(call int, total int, err error) error {
+	throttled := ucp_aws.IsThrottled(err)
+	client := ucp_aws.IsClientFault(err) && !throttled
 	switch {
 	case call == 0:
 		return err
 	case call < total:
-		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomePartial}
+		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: client, Throttled: throttled, Outcome: native.OutcomePartial}
 	default:
-		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeApplied}
+		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: client, Throttled: throttled, Outcome: native.OutcomeApplied}
 	}
 }
 

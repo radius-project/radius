@@ -297,18 +297,18 @@ func (h *TerminationCredentials) put(ctx context.Context, region string, vc stri
 // withoutPasswords returns err, from a Put of credentials, as a failure whose message has none of their passwords,
 // because AWS's message can repeat a value it was sent, and UCP shows and logs the message. AWS's API reference doesn't
 // say a Put that fails applies none of its credentials, so the outcome is unknown, and UCP keeps the record. The
-// exceptions are a Voice Connector AWS doesn't have, which can hold no credentials, and a call AWS didn't authorize or
-// throttled, unless an earlier attempt of it may have reached AWS. A throttled Put answers 429, as any throttle does.
+// exceptions are a Voice Connector AWS doesn't have, which can hold no credentials, a call AWS didn't authorize and
+// the SDK didn't retry, and a throttle, which AWS answers before it acts on the Put, so its outcome follows the
+// attempts (see awsapi.Rejected): rejected when AWS throttled every attempt, and unknown when an earlier attempt failed
+// with a 5xx and may have reached AWS. A throttled Put answers 429, as any throttle does.
 func withoutPasswords(err error, credentials []credential) error {
 	failure := &native.Failure{Message: redact(err.Error(), credentials), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeUnknown}
 	var answered *native.Failure
 	if errors.As(awsapi.Rejected(err), &answered) {
-		failure.ClientError, failure.Throttled = answered.ClientError, answered.Throttled
 		if answered.Throttled {
-			// AWS throttles a call before it acts on it, so the Put applied nothing unless an earlier attempt of it may
-			// have reached AWS.
-			failure.Outcome = answered.Outcome
+			return &native.Failure{Message: redact(answered.Message, credentials), Throttled: true, Outcome: answered.Outcome}
 		}
+		failure.ClientError = answered.ClientError
 	}
 	if awsapi.HasCode(err, notFoundCode) || denied(err) && !awsapi.Retried(err) {
 		failure.Outcome = native.OutcomeRejected

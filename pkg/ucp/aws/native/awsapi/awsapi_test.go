@@ -18,6 +18,7 @@ package awsapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -608,4 +609,39 @@ func Test_RejectedRead(t *testing.T) {
 	for _, kept := range []error{nil, unavailable, attempts(denied, unavailable), NotFound(attempts(unavailable, denied), "AccessDenied")} {
 		require.Equal(t, kept, RejectedRead(kept), "%v", kept)
 	}
+}
+
+func Test_StartError(t *testing.T) {
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+	exists := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "TenantDatabaseAlreadyExists", Fault: smithy.FaultClient})
+	throttle := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "RequestLimitExceeded"})
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "ValidationException"})
+	read := func(operation string, errs ...error) error {
+		return &smithy.OperationError{ServiceID: "Fake", OperationName: operation, Err: &attemptsError{err: errs[len(errs)-1], attempts: errs}}
+	}
+
+	var failure *native.Failure
+	require.ErrorAs(t, StartError(attempts(unavailable, exists)), &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first attempt of the create may have reached AWS")
+
+	require.ErrorAs(t, StartError(attempts(throttle)), &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS throttled the change, so it changed nothing")
+
+	require.ErrorAs(t, StartError(attempts(unavailable, throttle)), &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first attempt may have reached AWS")
+
+	kept := map[string]error{
+		"a read before any change applied nothing, however the SDK retried it": read("GetDataLakeSettings", unavailable, invalid),
+		"a batch read": read("BatchGetProjects", unavailable, invalid),
+		"a read may check a change the start call made, so it can't show AWS changed nothing": read("DescribeInstances", throttle),
+		"not found": fmt.Errorf("%w: %w", native.ErrNotFound, attempts(unavailable, exists)),
+		"without a retry, AWS's answer shows it changed nothing": invalid,
+		"a handler's own failure":                                &native.Failure{Message: "busy", Conflict: true},
+	}
+	for name, err := range kept {
+		require.Same(t, err, StartError(err), name)
+	}
+	require.NoError(t, StartError(nil))
 }

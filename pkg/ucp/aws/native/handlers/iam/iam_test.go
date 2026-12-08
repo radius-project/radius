@@ -144,7 +144,7 @@ func Test_Deploy_ResentCreateThenLostRemoval(t *testing.T) {
 	require.Equal(t, http.StatusInternalServerError, status)
 	require.Equal(t, []string{"bo"}, api.users("admins"), "the resent create added bo, and the update removed ana")
 
-	d.Delete()
+	d.Remove()
 	require.Empty(t, api.users("admins"), "the delete removes bo, which the resent create added")
 }
 

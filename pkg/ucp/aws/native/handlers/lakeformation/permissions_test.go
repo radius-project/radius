@@ -412,7 +412,7 @@ func Test_Deploy_LegacyGrantOptionsKey(t *testing.T) {
 	d.Edit(func(rec *datamodel.AWSResource) {
 		rec.Properties.LastApplied[grantOptionsKey] = list("DROP")
 	})
-	d.Delete()
+	d.Remove()
 	entry := store.Resource(outsideType, identifierOf(t, outside))
 	require.Equal(t, list("DROP"), entry["Permissions"])
 	require.Equal(t, list("DROP"), entry["PermissionsWithGrantOption"], "the delete leaves the grant option granted outside Radius")
