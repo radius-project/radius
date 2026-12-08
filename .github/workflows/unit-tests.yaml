@@ -117,6 +117,12 @@ jobs:
         # Version pinned in build/tools.yaml (HELM_VERSION).
         run: make install-helm
 
+      # Go tests that run the real Bicep compiler check it against the pinned checksum,
+      # so they need the pinned Bicep ahead of the runner's own copy on PATH.
+      - name: Install Bicep
+        # Version pinned in build/tools.yaml (BICEP_VERSION).
+        run: make install-bicep
+
       - name: Run make test (unit tests)
         env:
           GOTESTSUM_OPTS: --junitfile ./dist/unit_test/results.xml
