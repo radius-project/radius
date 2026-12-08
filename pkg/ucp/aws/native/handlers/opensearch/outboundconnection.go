@@ -160,6 +160,35 @@ func connectionString(object map[string]any, name string, what string) (string, 
 	return s, nil
 }
 
+// connectionDefaults are the values of a connection a create fills in when the template leaves them out, by path, with
+// what to set instead of "". AWS then reports the default, so treating "" as left out would make every later deploy
+// change a create-only property. Only Create checks them: Identifier and Find read "" as left out, as they did before,
+// because they also read the values of a lost create and `existing` lookups.
+var connectionDefaults = []struct {
+	path []string
+	want string
+}{
+	{[]string{"LocalDomainInfo", "AWSDomainInformation", "OwnerId"}, "set a 12-digit AWS account ID, or leave it out for the caller's account"},
+	{[]string{"LocalDomainInfo", "AWSDomainInformation", "Region"}, "set an AWS Region, such as us-west-2, or leave it out"},
+	{[]string{"RemoteDomainInfo", "AWSDomainInformation", "Region"}, "set an AWS Region, such as us-west-2, or leave it out"},
+	{[]string{"ConnectionMode"}, fmt.Sprintf("set one of %v, or leave it out", types.ConnectionMode("").Values())},
+	{[]string{"ConnectionProperties", "CrossClusterSearch", "SkipUnavailable"}, fmt.Sprintf("set one of %v, or leave it out", types.SkipUnavailableStatus("").Values())},
+}
+
+// checkConnectionDefaults rejects a template that sets a value of connectionDefaults to "".
+func checkConnectionDefaults(properties map[string]any) error {
+	for _, d := range connectionDefaults {
+		object := properties
+		for _, name := range d.path[:len(d.path)-1] {
+			object, _ = object[name].(map[string]any)
+		}
+		if awsapi.SetsEmpty(object, d.path[len(d.path)-1]) {
+			return awsapi.Empty(strings.Join(d.path, "."), d.want)
+		}
+	}
+	return nil
+}
+
 // parseConnectionDomain returns the domain a LocalDomainInfo or RemoteDomainInfo value names.
 func parseConnectionDomain(value any, what string) (connectionDomain, error) {
 	container, err := connectionObject(value, what, "AWSDomainInformation")
@@ -634,6 +663,9 @@ func connectionBusy(what string, cause error) error {
 func (h *OutboundConnection) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	t, err := parseConnectionRequest(request.Properties, request.Region)
 	if err != nil {
+		return "", err
+	}
+	if err := checkConnectionDefaults(request.Properties); err != nil {
 		return "", err
 	}
 	s, err := h.search(ctx, request.Region, t)

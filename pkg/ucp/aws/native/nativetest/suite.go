@@ -193,6 +193,12 @@ type Suite struct {
 	// deploy after a deploy of Properties gets 400 and leaves AWS and the record as they were.
 	InvalidUpdate []map[string]any
 
+	// EmptyRejected are the paths of string properties where AWS can't take "", such as an enum or an ARN, like
+	// LogLevel or Instances/CoreInstanceGroup/Market. "*" matches every item of a list, and the objects and lists on
+	// the way must be in Properties. The handler rejects "" there as a client failure that names the property, before
+	// any AWS call, on create and on update, and a template that leaves the property out isn't rejected for it.
+	EmptyRejected []string
+
 	// SameResource are other templates for the resource Properties gives, such as one that sets a value AWS defaults
 	// to, like the current account. Two aliases must not both own the resource, whichever deploys first.
 	SameResource []map[string]any
@@ -286,6 +292,7 @@ func Run(t *testing.T, s Suite) {
 	t.Run("removed field of an array item", func(t *testing.T) { s.removedItemField(t) })
 	t.Run("template the handler rejects", func(t *testing.T) { s.invalid(t) })
 	t.Run("update the handler rejects", func(t *testing.T) { s.invalidUpdate(t) })
+	t.Run("an empty string the handler rejects", s.emptyRejected)
 	t.Run("another template for a resource another alias holds", func(t *testing.T) { s.sameResource(t, false) })
 	t.Run("a template for a resource another alias holds in another form", func(t *testing.T) { s.sameResource(t, true) })
 	t.Run("a take-over by a name for a resource another alias holds", s.sameResourceNames)
@@ -336,6 +343,8 @@ func Run(t *testing.T, s Suite) {
 	t.Run("create-only change after a lost create", func(t *testing.T) { s.lostResendCreateOnly(t) })
 	t.Run("lost create that matches more than one resource", func(t *testing.T) { s.lostCreateDuplicates(t) })
 	t.Run("lost create that also matches a resource another alias holds", func(t *testing.T) { s.lostCreateHeldDuplicate(t) })
+	t.Run("delete a lost create that reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, true) })
+	t.Run("delete a lost create that never reached AWS while another alias holds an identical resource", func(t *testing.T) { s.lostCreateHeldDuplicateDelete(t, false) })
 	if s.NewHandler(awsfake.NewCloudControl()).Options().Recovery == native.RecoverByResend {
 		t.Run("deploy after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodPut, errPartway) })
 		t.Run("delete after the create sent again fails partway", func(t *testing.T) { s.resendFailsPartway(t, http.MethodDelete, errPartway) })
@@ -1198,6 +1207,39 @@ func (s Suite) lostCreateHeldDuplicate(t *testing.T) {
 	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
 }
 
+// lostCreateHeldDuplicateDelete deploys the template under another alias, then loses a create of the same template,
+// after it reached AWS or before, and deletes the alias with no deploy between. Find leaves out the resource the other
+// alias holds, so the delete finds only the lost create's resource, or nothing, and removes the record either way. The
+// other alias keeps its resource and its record.
+func (s Suite) lostCreateHeldDuplicateDelete(t *testing.T, reached bool) {
+	if !s.FindSkipsHeld {
+		t.Skip("the handler's Find doesn't leave out resources other aliases hold")
+	}
+	h := s.newHarness(t)
+	if od := h.onDelete(); od != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete it in AWS (onDelete %s)", od)
+	}
+	other := otherPath(h)
+	h.deployAt(other, s.Properties)
+	held := h.recordAt(other).Properties.AWSIdentifier
+
+	h.handler.lose("Create", reached)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	require.True(t, records.IsFirstCreate(h.record()))
+	if reached {
+		require.Equal(t, 2, h.cc.Count(s.TypeName))
+		h.removeEventually()
+	} else {
+		require.Equal(t, []string{held}, h.cc.List(s.TypeName))
+		resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+	}
+	require.Nil(t, h.record())
+	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")
+	require.Equal(t, held, h.recordAt(other).Properties.AWSIdentifier, "the other alias keeps its record")
+}
+
 // lostCreateFailedDelete loses a create that reached AWS, and deletes the alias. The delete finds the resource, and
 // its call to AWS fails, so the record keeps what the create may have applied. The next delete removes it all, including
 // the members of a handler whose resource is some members of a parent (native.ScopedDeleter).
@@ -1539,6 +1581,233 @@ func (s Suite) invalidUpdate(t *testing.T) {
 		require.Equal(t, before, h.stored(), "AWS has the deployed values")
 		require.Equal(t, applied, h.record().Properties.LastApplied)
 		require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+	}
+}
+
+// emptyRejected checks each path of EmptyRejected. A create that sets "" there gets 400 naming the property, and AWS
+// has no new resource. A create that leaves the property out isn't rejected for it. When Properties sets a value there
+// that a deploy can change, an update to "" gets 400 naming the property and leaves AWS and the record as they were.
+func (s Suite) emptyRejected(t *testing.T) {
+	if len(s.EmptyRejected) == 0 {
+		t.Skip("the type has no string the handler rejects as empty")
+	}
+	var schema struct {
+		CreateOnly []string `json:"createOnlyProperties"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(s.Schema), &schema))
+	for _, p := range s.EmptyRejected {
+		t.Run(p, func(t *testing.T) {
+			path := strings.Split(p, "/")
+			// The property's name, or a list's name and "/*" for an item of a list of strings.
+			name := path[len(path)-1]
+			if name == "*" && len(path) > 1 {
+				name = path[len(path)-2] + "/*"
+			}
+			requireRejected := func(resp response) {
+				t.Helper()
+				require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+				require.Contains(t, strings.ToLower(resp.raw), strings.ToLower(name)+" can't be empty", resp.raw)
+			}
+			empty := normalizeValue(s.Properties).(map[string]any)
+			setEvery(empty, path, "")
+			require.Contains(t, valuesAt(empty, path), "", "Properties has the objects on the way to %s", p)
+
+			h := s.newHarness(t)
+			count := h.cc.Count(s.TypeName)
+			requireRejected(h.put(empty))
+			require.Equal(t, count, h.cc.Count(s.TypeName), "AWS has no new resource")
+			require.Nil(t, h.record())
+
+			if path[len(path)-1] != "*" {
+				omitted := normalizeValue(s.Properties).(map[string]any)
+				removeAt(omitted, path)
+				h = s.newHarness(t)
+				require.NotContains(t, h.tryDeploy(omitted), "can't be empty", "a template without %s isn't rejected for it", p)
+			}
+
+			if path[len(path)-1] != "*" {
+				s.emptyLookup(t, path)
+			}
+			s.emptyRecovery(t, path)
+
+			values := valuesAt(normalizeValue(s.Properties), path)
+			createOnly := slices.ContainsFunc(schema.CreateOnly, func(fixed string) bool {
+				at := "/properties/" + strings.ReplaceAll(p, "/*", "")
+				return at == fixed || strings.HasPrefix(at, fixed+"/")
+			})
+			if len(values) == 0 || isEmpty(values[0]) || createOnly {
+				return
+			}
+			h = s.newHarness(t)
+			h.deploy(s.Properties)
+			before, applied := h.stored(), h.record().Properties.LastApplied
+			requireRejected(h.put(empty))
+			require.Equal(t, before, h.stored(), "AWS has the deployed values")
+			require.Equal(t, applied, h.record().Properties.LastApplied)
+			require.Equal(t, v1.ProvisioningStateSucceeded, h.record().ProvisioningState())
+		})
+	}
+}
+
+// emptyLookup checks that an `existing` lookup whose properties set path to "" finds the deployed resource, as one
+// without the value does: only a create or update rejects "". A path the identifier needs, so a lookup without it
+// finds nothing, is skipped.
+func (s Suite) emptyLookup(t *testing.T, path []string) {
+	h := s.newHarness(t)
+	h.deploy(s.Properties)
+	omitted := normalizeValue(s.Properties).(map[string]any)
+	removeAt(omitted, path)
+	empty := normalizeValue(s.Properties).(map[string]any)
+	setEvery(empty, path, "")
+	want := h.lookup(omitted)
+	if want.status != http.StatusOK {
+		return
+	}
+	got := h.lookup(empty)
+	require.Equal(t, http.StatusOK, got.status, "an existing lookup reads \"\" as a value left out: %s", got.raw)
+	require.Equal(t, want.body["id"], got.body["id"], "the lookup finds the deployed resource")
+	requireSubset(t, s.readable(s.Properties), got.properties())
+}
+
+// emptyRecovery checks that a DELETE after a lost create whose record saved "" at path, as a create could before UCP
+// rejected "", ends as one whose record left the value out, or, for an item of a list, as one whose list had only its
+// valid item: UCP finds or sends the lost create again with the
+// record's values, read as they were when the create was first sent (native.CreateRequest.FromRecord). It applies to a
+// handler that finds a lost create by search or by sending it again.
+func (s Suite) emptyRecovery(t *testing.T, path []string) {
+	if s.AlwaysPresent {
+		return
+	}
+	if r := s.NewHandler(awsfake.NewCloudControl()).Options().Recovery; r != native.RecoverBySearch && r != native.RecoverByResend {
+		return
+	}
+	pending := s.readable(s.Properties)
+	if len(valuesAt(normalizeValue(pending), path)) == 0 {
+		return
+	}
+	type outcome struct {
+		status  int
+		record  bool
+		created int
+	}
+	// deleteLost loses a create of properties that reached AWS, applies edit to the pending values the record saved,
+	// and deletes the alias.
+	deleteLost := func(properties map[string]any, edit func(pending map[string]any)) outcome {
+		h := s.newHarness(t)
+		if od := h.onDelete(); od == schemas.OnDeleteNothing || od == schemas.OnDeleteLeave || od == schemas.OnDeleteReject {
+			return outcome{}
+		}
+		h.handler.lose("Create", true)
+		resp := h.put(properties)
+		require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+		id, err := resources.ParseResource(h.path())
+		require.NoError(t, err)
+		store := records.NewStore(h.db)
+		rec, etag, err := store.Get(t.Context(), id)
+		require.NoError(t, err)
+		require.Empty(t, rec.Properties.AWSIdentifier, "the create was lost before UCP saved its identifier")
+		rec.Properties.PendingLastApplied = normalizeValue(rec.Properties.PendingLastApplied).(map[string]any)
+		edit(rec.Properties.PendingLastApplied)
+		_, err = store.Save(t.Context(), rec, etag)
+		require.NoError(t, err)
+		for range maxAttempts {
+			resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+			h.finish()
+			if resp.status != http.StatusConflict {
+				break
+			}
+		}
+		return outcome{status: resp.status, record: h.record() != nil, created: h.cc.Count(s.TypeName)}
+	}
+
+	// check deletes a lost create of properties whose record saved them with omit applied, then with empty applied,
+	// and requires the second DELETE to end as the first. It reports false, without checking, when the first DELETE
+	// doesn't delete cleanly and required is false, or when AWS would never have taken a create with empty applied.
+	check := func(properties map[string]any, omit func(map[string]any), empty func(map[string]any), required bool) bool {
+		// Only a create AWS took before UCP rejected "" leaves such a record: one AWS rejects, such as for a required
+		// value the SDK leaves out, never had a resource, and UCP removed its record. The handler's own "" rejection
+		// doesn't count: a create sent from the record skips it, and that is what's checked. A create with the valid
+		// values must succeed for the check to tell.
+		create := func(edit func(map[string]any)) error {
+			sent := normalizeValue(properties).(map[string]any)
+			edit(sent)
+			_, err := s.NewHandler(awsfake.NewCloudControl()).Create(t.Context(), native.CreateRequest{Region: region, Properties: sent, ClientToken: uuid.NewString(), FromRecord: true})
+			return err
+		}
+		if err := create(empty); create(omit) == nil && err != nil && !strings.Contains(err.Error(), "can't be empty") {
+			return true
+		}
+		want := deleteLost(properties, omit)
+		if want == (outcome{}) {
+			// The type doesn't delete a lost create.
+			return true
+		}
+		deleted := slices.Contains([]int{http.StatusAccepted, http.StatusNoContent}, want.status) && !want.record && want.created == 0
+		if !deleted {
+			require.False(t, required, "a DELETE of a lost create without the \"\" removes it: %+v", want)
+			return false
+		}
+		got := deleteLost(properties, empty)
+		require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, got.status, "a DELETE reads a lost create's saved \"\" as a value left out")
+		require.False(t, got.record, "the DELETE removes the record")
+		require.Zero(t, got.created, "AWS has no resource left")
+		return true
+	}
+
+	properties := normalizeValue(s.Properties).(map[string]any)
+	inPlace := func() bool {
+		return check(properties, func(p map[string]any) { removeAt(p, path) }, func(p map[string]any) { setEvery(p, path, "") }, false)
+	}
+	star := slices.Index(path, "*")
+	if star < 0 {
+		inPlace()
+		return
+	}
+	list, item := path[:star], path[star+1:]
+	if len(item) > 0 && inPlace() {
+		// A field of a list item, changed in place, so no item is copied with the identity of another.
+		return
+	}
+	// An item a handler leaves out when it is "", or whose field it can't do without: the lost create sent one valid
+	// item, and the record saved it with one that sets only "" there, as against only the valid item. The DELETE
+	// without the "" must succeed.
+	items, _ := valuesAt(properties, list)[0].([]any)
+	require.NotEmpty(t, items, "Properties sets %s", strings.Join(list, "/"))
+	valid := items[0]
+	var blank any = ""
+	for k := len(item) - 1; k >= 0; k-- {
+		if item[k] == "*" {
+			blank = []any{blank}
+		} else {
+			blank = map[string]any{item[k]: blank}
+		}
+	}
+	trimmed := normalizeValue(properties).(map[string]any)
+	setAt(trimmed, list, []any{valid})
+	check(trimmed, func(map[string]any) {}, func(p map[string]any) { setAt(p, list, []any{normalizeValue(valid), normalizeValue(blank)}) }, true)
+}
+
+// setEvery sets the value at the path segments of v, where "*" matches every array item. Objects and lists on the
+// way must exist.
+func setEvery(v any, segments []string, value any) {
+	switch t := v.(type) {
+	case map[string]any:
+		if len(segments) == 1 {
+			t[segments[0]] = value
+			return
+		}
+		setEvery(t[segments[0]], segments[1:], value)
+	case []any:
+		if segments[0] != "*" {
+			return
+		}
+		for i := range t {
+			if len(segments) == 1 {
+				t[i] = value
+			} else {
+				setEvery(t[i], segments[1:], value)
+			}
+		}
 	}
 }
 
@@ -2477,7 +2746,12 @@ func (h *harness) get() response {
 
 // existingResponse reads the resource as an `existing` block does, by the template's properties and the identifier.
 func (h *harness) existingResponse() response {
-	properties := maps.Clone(h.s.Properties)
+	return h.lookup(h.s.Properties)
+}
+
+// lookup reads the resource as an `existing` block does, by properties and the identifier.
+func (h *harness) lookup(properties map[string]any) response {
+	properties = maps.Clone(properties)
 	switch {
 	case h.s.IdentifierProperties != nil:
 		maps.Copy(properties, h.s.IdentifierProperties(h.identifier()))
@@ -2816,6 +3090,15 @@ func (r *recorder) wrap() native.Handler {
 		}{r, sc}
 	}
 	return r
+}
+
+// Validate calls the handler's Validate, when it has one. A handler without one checks nothing, which is what a
+// Validate that always returns nil does, so the recorder always has it.
+func (r *recorder) Validate(properties map[string]any) error {
+	if v, ok := r.Handler.(native.Validator); ok {
+		return v.Validate(properties)
+	}
+	return nil
 }
 
 func (r *recorder) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {

@@ -278,13 +278,12 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	inputRevision := ""
 	if len(owner.Spec.ParameterReferences) != 0 {
 		parameters, inputRevision, err = r.SecretInputs.Resolve(ctx, owner)
-		if err != nil {
-			return r.failCoordinator(ctx, owner, err)
-		}
 	} else {
-		if err := inputparameters.Validate(owner.Spec.Template, owner.Spec.Parameters, nil); err != nil {
-			return r.failCoordinator(ctx, owner, err)
-		}
+		err = inputparameters.Validate(owner.Spec.Template, owner.Spec.Parameters, nil)
+	}
+	if err != nil {
+		owner.Status.ObservedGeneration = owner.Generation
+		return r.failCoordinator(ctx, owner, err)
 	}
 	stored := owner.Status.StatusHash
 	if !isUpToDate(owner) || owner.Status.AppliedInputRevision != inputRevision {

@@ -133,7 +133,8 @@ func Test_Suite_ClusterEndpoint(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: clusterEndpointAPI,
+		API:           clusterEndpointAPI,
+		EmptyRejected: []string{"DBClusterIdentifier", "EndpointType"},
 	})
 }
 
