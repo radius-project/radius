@@ -194,9 +194,11 @@ func busy(what string, cause error) error {
 
 // startError returns the error of a call that starts a change: a conflict for AWS's ConflictException, which AWS
 // returns while it is changing the endpoint or its domain, and AWS's error otherwise, as a rejected client failure
-// when AWS answered with a 4xx status.
+// when AWS answered with a 4xx status. After an SDK retry of the create, an earlier attempt may have made the endpoint
+// that keeps the domain busy, so the conflict doesn't show AWS changed nothing, and awsapi.Rejected reports the
+// outcome as unknown.
 func startError(err error, what string) error {
-	if awsapi.HasCode(err, "ConflictException") {
+	if awsapi.HasCode(err, "ConflictException") && !awsapi.Retried(err) {
 		return busy(what, err)
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "ResourceNotFoundException"))

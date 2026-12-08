@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -240,6 +242,19 @@ func Test_Create(t *testing.T) {
 		require.Equal(t, native.OutcomeUnknown, failure.Outcome, "AWS may have applied it")
 		require.NotContains(t, failure.Message, "secret-ana")
 	})
+
+	t.Run("a throttle that repeats a password", func(t *testing.T) {
+		h := newTracked(awsfake.NewCloudControl())
+		h.api.errs["PutVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down for secret-ana")
+		got, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: creds(testVC, "ana", "secret-ana"), ClientToken: token})
+		require.Empty(t, got, "AWS throttled the Put, so it set no credentials")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled)
+		require.False(t, failure.ClientError)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.NotContains(t, failure.Message, "secret-ana")
+	})
 }
 
 func Test_ReadScoped(t *testing.T) {
@@ -340,9 +355,21 @@ func Test_Update(t *testing.T) {
 
 	t.Run("a failed delete is rejected", func(t *testing.T) {
 		h, identifier := setup(t)
-		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
+		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = badRequest("no")
 		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
 		requireFailure(t, err, native.OutcomeRejected, true)
+		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
+	})
+
+	t.Run("a throttled delete is rejected, and not the request's fault", func(t *testing.T) {
+		h, identifier := setup(t)
+		h.api.errs["DeleteVoiceConnectorTerminationCredentials"] = apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down")
+		err := h.Update(ctx, update(t, identifier, read(identifier, testVC, "ana", "bo"), creds(testVC, "bo", "secret-bo", "cy", "secret-cy"), "bo", "cy"))
+		requireFailure(t, err, native.OutcomeRejected, false)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled)
+		require.Contains(t, failure.Message, "AWS limited the rate of calls")
 		require.Equal(t, []string{"DeleteVoiceConnectorTerminationCredentials"}, puts(h))
 	})
 
@@ -584,4 +611,57 @@ func Test_Deploy_PutErrorKeepsTracking(t *testing.T) {
 
 	d.Deploy(creds(testVC, "ana", "secret-ana"))
 	require.Equal(t, "secret-ana", h.api.password(testVC, "ana"))
+}
+
+// Test_Deploy_FailedDeleteLeavesOutsideCredential checks that an update whose delete of a username AWS applied, but
+// whose call failed, such as with a lost response or a throttle on the SDK's retry, claims none of the usernames it
+// adds: cy was set outside Radius, so neither a delete of the alias nor a deploy that goes back to the last template
+// removes it.
+func Test_Deploy_FailedDeleteLeavesOutsideCredential(t *testing.T) {
+	var throttle *smithy.OperationError
+	require.ErrorAs(t, apiError(http.StatusTooManyRequests, "ThrottledClientException", "slow down"), &throttle)
+	failures := map[string]struct {
+		err    error
+		status int
+	}{
+		"a lost response":        {apiError(http.StatusInternalServerError, "ServiceFailureException", "lost"), http.StatusInternalServerError},
+		"a 503, then a throttle": {&smithy.OperationError{ServiceID: throttle.ServiceID, OperationName: throttle.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 2, Err: throttle.Err}}, http.StatusTooManyRequests},
+	}
+	last := creds(testVC, "ana", "secret-ana", "bo", "secret-bo")
+	next := map[string]func(t *testing.T, d *nativetest.Deployment){
+		"a delete of the alias": func(t *testing.T, d *nativetest.Deployment) {
+			require.Contains(t, []int{http.StatusAccepted, http.StatusNoContent}, d.Delete())
+		},
+		"a deploy of the last template": func(t *testing.T, d *nativetest.Deployment) { d.Deploy(last) },
+	}
+	for failureName, failure := range failures {
+		for nextName, then := range next {
+			t.Run(failureName+", then "+nextName, func(t *testing.T) {
+				var h *tracked
+				var store *awsfake.CloudControl
+				d := nativetest.NewDeployment(t, credentialsSuite(t, func(s *awsfake.CloudControl) native.Handler {
+					h, store = newTracked(s), s
+					return h
+				}))
+				d.Deploy(last)
+				outside := store.Resource(outsideType, testVC)
+				if outside == nil {
+					outside = creds(testVC)
+				}
+				outside[credentialsProperty] = append(outside[credentialsProperty].([]any), map[string]any{usernameField: "cy", passwordField: "secret-outside"})
+				store.Put(outsideType, testVC, outside)
+
+				// The delete of ana takes effect in AWS, and then its call fails.
+				h.api.failer.FailOn(0, failure.err, true)
+				status, _ := d.Put(creds(testVC, "bo", "secret-bo", "cy", "secret-cy"))
+				require.Equal(t, failure.status, status)
+				require.NotContains(t, h.api.usernames(testVC), "ana", "AWS applied the delete")
+				require.Equal(t, "secret-outside", h.api.password(testVC, "cy"), "the update never sent its Put")
+
+				then(t, d)
+				require.Contains(t, h.api.usernames(testVC), "cy", "Radius never claimed the credential set outside it")
+				require.Equal(t, "secret-outside", h.api.password(testVC, "cy"))
+			})
+		}
+	}
 }

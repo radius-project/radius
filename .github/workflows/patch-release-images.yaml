@@ -36,7 +36,7 @@ on:
         type: string
         required: true
       images:
-        description: Comma-separated Radius-built images to patch. Leave empty for every Radius-built image.
+        description: Comma-separated Radius-built images to patch. Leave empty for every Radius-built image the release declared.
         type: string
         default: ""
       go-patching:

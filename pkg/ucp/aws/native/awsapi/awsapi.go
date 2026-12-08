@@ -108,6 +108,33 @@ func Unapplied(message string, err error) error {
 	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
 }
 
+// StartError returns err, from a native handler's start call (a create, update, or delete) or a resend of a create, as
+// UCP reports it. When the SDK retried a call that changes AWS and an earlier attempt may have reached AWS, it is
+// Rejected's failure, so a 4xx on the last attempt, such as an AlreadyExists for a create whose first response was lost,
+// isn't taken as AWS rejecting the operation. A throttled call that changes AWS goes through Rejected too, so it is a
+// throttled failure that applied nothing unless an earlier attempt may have reached AWS. An error of a read stays as it
+// is, because a read can check a change the start call made before it, and so can't show that AWS changed nothing. A
+// not found error, a handler's own failure, and any other error stay as they are too.
+func StartError(err error) error {
+	if err == nil || errors.Is(err, native.ErrNotFound) || ucp_aws.IsAWSResourceNotFoundError(err) || isRead(err) ||
+		!Retried(err) && !throttled(err) {
+		return err
+	}
+	return Rejected(err)
+}
+
+// isRead reports whether err is the error of an AWS call that only reads, by the operation's name, such as
+// DescribeDBClusters or CodeBuild's BatchGetProjects. AWS names its read operations this way across services.
+func isRead(err error) bool {
+	var op *smithy.OperationError
+	if !errors.As(err, &op) {
+		return false
+	}
+	return slices.ContainsFunc([]string{"Get", "BatchGet", "Describe", "List", "Head"}, func(prefix string) bool {
+		return strings.HasPrefix(op.Operation(), prefix)
+	})
+}
+
 // Retried reports whether the SDK sent the call that failed with err more than once, and AWS didn't answer every
 // attempt before the last with a 4xx status or a throttle, which AWS answers before it acts on a call, with a 4xx or,
 // such as EC2's RequestLimitExceeded and S3's SlowDown, a 5xx. An earlier attempt may then have applied the call, such as one whose
@@ -181,8 +208,27 @@ func throttled(err error) bool {
 
 // Decode sets out, a pointer to an AWS SDK struct, from properties. Property names match the SDK's field names,
 // ignoring case, as CloudFormation's names match the API's parameter names. Properties the struct has no field for
-// are ignored.
+// are ignored. A property that sets an enum field to "" is a rejected client failure (see emptyEnum).
 func Decode(properties map[string]any, out any) error {
+	if err := CheckEnums(properties, out); err != nil {
+		return err
+	}
+	return DecodeUnchecked(properties, out)
+}
+
+// DecodeFor returns Decode for a create of a template, and DecodeUnchecked for one UCP sends again with the values of a
+// lost create (native.CreateRequest.FromRecord), which it reads as it did when it first sent them.
+func DecodeFor(request native.CreateRequest) func(map[string]any, any) error {
+	if request.FromRecord {
+		return DecodeUnchecked
+	}
+	return Decode
+}
+
+// DecodeUnchecked is Decode without the check for an enum set to "". A handler uses it for properties that aren't a
+// template to create or update with: an identifier, the properties of an `existing` lookup, and the values of a lost
+// create UCP saved (native.CreateRequest.FromRecord), which may set an enum to "" from before Decode rejected it.
+func DecodeUnchecked(properties map[string]any, out any) error {
 	b, err := json.Marshal(properties)
 	if err != nil {
 		return err
@@ -191,6 +237,16 @@ func Decode(properties map[string]any, out any) error {
 		return fmt.Errorf("failed to read the properties as %T: %w", out, err)
 	}
 	return nil
+}
+
+// Empty returns the rejected client failure for a template that sets the property at path, such as LogLevel or
+// Instances/CoreInstanceGroup/Market, to "", which AWS can't take there. want says what to set instead.
+func Empty(path string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s can't be empty: %s", path, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
 }
 
 // Encode returns the properties of v, an AWS SDK struct or a slice of them, by field name. Unset fields are left out,
@@ -271,6 +327,13 @@ func isEmpty(v any, inTags bool) bool {
 func String(properties map[string]any, name string) string {
 	s, _ := properties[name].(string)
 	return s
+}
+
+// SetsEmpty reports whether properties sets the property name to "", which a handler that treats a missing property
+// as unset must tell apart.
+func SetsEmpty(properties map[string]any, name string) bool {
+	s, ok := properties[name].(string)
+	return ok && s == ""
 }
 
 // Strings returns the list of strings property name of properties. Values that aren't strings are left out.

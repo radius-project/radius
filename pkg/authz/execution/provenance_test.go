@@ -152,6 +152,45 @@ func TestValidateDeleteOnly(t *testing.T) {
 	}
 	require.True(t, IsDeleteAction("Applications.Core/containers/delete"))
 	require.False(t, IsDeleteAction("Applications.Core/containers/deleteAll"))
+
+	// A cloud delete also bounds the plane-wide credential use it needs, and
+	// nothing else.
+	const (
+		bucket   = "/planes/aws/aws/accounts/1/regions/r/providers/aws.s3/bucket/b"
+		awsUse   = "System.AWS/credentials/use/action"
+		azureUse = "System.Azure/credentials/use/action"
+	)
+	cloud := func() Approval {
+		a := deleteOnly()
+		a.Actions = append(a.Actions, "aws.s3/bucket/delete", awsUse)
+		a.Bounds = append(a.Bounds, ActionTarget{Action: "aws.s3/bucket/delete", Target: bucket},
+			ActionTarget{Action: awsUse, Target: "/planes/aws/aws"})
+		return a
+	}
+	require.NoError(t, ValidateDeleteOnly(cloud()))
+	for name, change := range map[string]func(*Approval){
+		"use without a delete on its plane": func(a *Approval) {
+			a.Actions = append(a.Actions, azureUse)
+			a.Bounds = append(a.Bounds, ActionTarget{Action: azureUse, Target: "/planes/azure/azure"})
+		},
+		"use on another target": func(a *Approval) {
+			a.Bounds = append(a.Bounds, ActionTarget{Action: awsUse, Target: bucket})
+		},
+		"use on another plane": func(a *Approval) {
+			a.Bounds = append(a.Bounds, ActionTarget{Action: awsUse, Target: "/planes/azure/azure"})
+		},
+		"other credential action": func(a *Approval) {
+			a.Actions = append(a.Actions, "System.AWS/credentials/write")
+		},
+	} {
+		a := cloud()
+		change(&a)
+		require.ErrorIs(t, ValidateDeleteOnly(a), &database.ErrInvalid{}, name)
+	}
+	noDelete := deleteOnly()
+	noDelete.Actions = append(noDelete.Actions, awsUse)
+	noDelete.Bounds = append(noDelete.Bounds, ActionTarget{Action: awsUse, Target: "/planes/aws/aws"})
+	require.ErrorIs(t, ValidateDeleteOnly(noDelete), &database.ErrInvalid{}, "credential use needs a cloud delete")
 }
 
 func TestValidateNarrowingKeepsProvenance(t *testing.T) {

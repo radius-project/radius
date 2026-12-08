@@ -99,7 +99,8 @@ func Test_EndpointAccess_Update(t *testing.T) {
 	require.NoError(t, update(t, h, endpointFile, "reads", ownEndpoint, with(ownEndpoint, map[string]any{"VpcSecurityGroupIds": []any{"sg-3", "sg-1"}})))
 	require.Zero(t, api.calls["UpdateEndpointAccess"], "an unchanged template sends nothing")
 
-	changed := with(ownEndpoint, map[string]any{"VpcSecurityGroupIds": []any{"sg-3", "sg-2"}})
+	// An OwnerAccount of "" from a create before it was rejected is create-only and never sent, so an update ignores it.
+	changed := with(ownEndpoint, map[string]any{"VpcSecurityGroupIds": []any{"sg-3", "sg-2"}, "OwnerAccount": ""})
 	require.NoError(t, update(t, h, endpointFile, "reads", ownEndpoint, changed))
 	require.Equal(t, 1, api.calls["UpdateEndpointAccess"])
 	waitActive(t, h, native.OperationUpdate)

@@ -1143,3 +1143,38 @@ func Test_Native_CreateOnlyInsideChange(t *testing.T) {
 		require.Equal(t, []string{"Read"}, methods(h.fake.Calls()))
 	})
 }
+
+// Test_Native_DeleteUnknownThenAgain checks a DELETE whose call AWS applied before its response was lost. UCP can't
+// tell whether AWS has the delete, so it answers 500 and keeps the record. A DELETE sent again gets 202, and the record
+// stays while AWS reports the delete as running, until AWS reports it done.
+func Test_Native_DeleteUnknownThenAgain(t *testing.T) {
+	h := newNativeHarness(t)
+	h.deploy(nativePath, nativeProperties(1))
+
+	h.fake.LostResponses["Delete"] = nativefake.ServerError("InternalFailure", "the response was lost")
+	resp := h.delete(nativePath, testOwner)
+	require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+	h.finish()
+	rec := h.record(nativePath)
+	require.NotNil(t, rec, "UCP keeps the record of a delete AWS may not have")
+	require.Equal(t, "app-native", rec.Properties.AWSIdentifier)
+
+	h.fake.Waits = 1
+	polls := 0
+	h.fake.OnProgress = func() {
+		polls++
+		if polls == 2 {
+			require.NotNil(t, h.record(nativePath), "the record stays while AWS reports the delete as running")
+		}
+	}
+	resp = h.delete(nativePath, testOwner)
+	require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+	require.NotNil(t, h.record(nativePath))
+	for _, result := range h.finish() {
+		require.Nil(t, result.Error)
+	}
+	require.Equal(t, 2, polls, "one poll that finds the delete running, and one that finds it done")
+	require.Nil(t, h.record(nativePath), "the delete finished, so UCP removes the record")
+	_, ok := h.fake.Store.Read(nativeType, "app-native")
+	require.False(t, ok, "AWS has no resource left")
+}

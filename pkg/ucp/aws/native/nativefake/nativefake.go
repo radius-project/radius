@@ -33,6 +33,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 var _ native.Handler = (*Handler)(nil)
@@ -383,15 +384,18 @@ func (h *Handler) Update(ctx context.Context, request native.UpdateRequest) erro
 	return h.lostResponse("Update")
 }
 
-// failedCall returns the error of an update whose call-th of total calls failed with err.
+// failedCall returns the error of an update whose call-th of total calls failed with err. A throttle is throttled, not
+// a client error, as awsapi.Calls reports it.
 func (h *Handler) failedCall(call int, total int, err error) error {
+	throttled := ucp_aws.IsThrottled(err)
+	client := ucp_aws.IsClientFault(err) && !throttled
 	switch {
 	case call == 0:
 		return err
 	case call < total:
-		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomePartial}
+		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: client, Throttled: throttled, Outcome: native.OutcomePartial}
 	default:
-		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeApplied}
+		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: client, Throttled: throttled, Outcome: native.OutcomeApplied}
 	}
 }
 
@@ -666,7 +670,7 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 	s.failWith = nil
 	fail := func(call int) error {
 		if call < removals {
-			return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, len(changes), failWith), ClientError: ucp_aws.IsClientFault(failWith), Outcome: native.OutcomeRejected}
+			return awsapi.Unapplied(fmt.Sprintf("call %d of %d failed: %s", call+1, len(changes), failWith), failWith)
 		}
 		return s.failedCall(call, len(changes), failWith)
 	}

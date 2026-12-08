@@ -45,42 +45,6 @@ const packageType = "AWS::OpenSearchService::Package"
 // validate one, which for a plugin includes a security scan.
 const packageTimeout = time.Hour
 
-const (
-	// pkgConfirmReads is how many times a create's Progress, or Find, reads before it takes a package or association
-	// AWS doesn't list as not made, and pkgConfirmPause is how long it waits between reads. AWS may not list one it made
-	// moments ago, and a create whose response UCP lost never waited for that, so without them UCP would send the
-	// create again, or a DELETE would remove only the record and leave the resource in AWS.
-	pkgConfirmReads = 10
-	pkgConfirmPause = 2 * time.Second
-)
-
-// pkgPause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pkgPause func(ctx context.Context, d time.Duration)
-
-func pkgSleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
-// untilListed calls read up to pkgConfirmReads times, pkgConfirmPause apart, until it returns true or an error. It
-// returns false when no read listed what it looks for. It stops when ctx ends.
-func untilListed(ctx context.Context, wait pkgPause, read func() (bool, error)) (bool, error) {
-	for i := range pkgConfirmReads {
-		if i > 0 {
-			wait(ctx, pkgConfirmPause)
-		}
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if listed, err := read(); listed || err != nil {
-			return listed, err
-		}
-	}
-	return false, nil
-}
-
 var (
 	_ native.Handler           = (*Package)(nil)
 	_ native.Finder            = (*Package)(nil)
@@ -141,13 +105,13 @@ func sendOnce(o *opensearch.Options) {
 type Package struct {
 	api      PackageAPI
 	accounts PackageAccountAPI
-	wait     pkgPause
+	wait     pause
 }
 
 // NewPackage returns the handler for OpenSearch Service packages. It learns the current account with accounts, so a
 // lost create is never found in a package another owner has.
 func NewPackage(api PackageAPI, accounts PackageAccountAPI) *Package {
-	return &Package{api: api, accounts: accounts, wait: pkgSleep}
+	return &Package{api: api, accounts: accounts, wait: sleep}
 }
 
 // TypeName returns AWS::OpenSearchService::Package.
@@ -201,6 +165,10 @@ func sendable(properties map[string]any) (*opensearch.CreatePackageInput, error)
 func packageInput(properties map[string]any) (*opensearch.CreatePackageInput, error) {
 	in := &opensearch.CreatePackageInput{}
 	if err := awsapi.Decode(properties, in); err != nil {
+		if failure := (*native.Failure)(nil); errors.As(err, &failure) {
+			// An enum set to "", which Decode rejects with its own message.
+			return nil, err
+		}
 		return nil, invalid(packageType, "a property doesn't have the schema's type: %v", err)
 	}
 	name := aws.ToString(in.PackageName)
@@ -396,21 +364,31 @@ func (h *Package) Create(ctx context.Context, request native.CreateRequest) (str
 // create, and a DELETE that took "" as none would remove the record and leave the package. request.Properties have
 // no write-only values, so Find can't compare PackageVendingOptions or PackageConfiguration.
 //
-// AWS may not list a package it made moments ago, so Find searches up to pkgConfirmReads times before it reports none.
-// A DELETE that took "" as none would remove the record and leave the package. Find can't send the create to learn
-// whether AWS has the name, as it does for an outbound connection, because CreatePackage needs PackageSource, which is
-// write-only and so not in request.Properties for a DELETE.
+// AWS may not list a package it made moments ago, so Find searches again for a while before it reports none (see
+// createProgress). A DELETE that took "" as none would remove the record and leave the package. Find can't send the
+// create to learn whether AWS has the name, as it does for an outbound connection, because CreatePackage needs
+// PackageSource, which is write-only and so not in request.Properties for a DELETE.
 func (h *Package) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	name := awsapi.String(request.Properties, "PackageName")
 	if !packageNamePattern.MatchString(name) {
 		return "", invalid(packageType, "PackageName must be 3 to 256 lowercase letters, digits, and hyphens, starting with a letter")
 	}
+	// Only a search that finds nothing reads again. find's error is kept out of createProgress, so one that wraps
+	// ErrNotFound still stops Find and isn't taken as none.
 	var found string
-	_, err := untilListed(ctx, h.wait, func() (bool, error) {
-		var err error
-		found, err = h.find(ctx, request, name)
-		return found != "", err
+	var findErr error
+	_, err := createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
+		if found, findErr = h.find(ctx, request, name); findErr == nil && found == "" {
+			return native.Progress{}, native.ErrNotFound
+		}
+		return native.Progress{}, nil
 	})
+	if findErr != nil {
+		return "", findErr
+	}
+	if errors.Is(err, native.ErrNotFound) {
+		return "", nil
+	}
 	return found, err
 }
 
@@ -686,7 +664,7 @@ func versionOf(p *types.PackageDetails) packageVersion {
 // package AVAILABLE for a while after UpdatePackage returns, before it starts importing the new version, so
 // UpdateProgress waits for the version with the update's commit message. A package AWS is still importing or deleting
 // gets the error Update would return, so the saved version is never one that an earlier change is about to replace.
-func (h *Package) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *Package) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", beforeChange(err)
@@ -809,31 +787,24 @@ func (h *Package) List(ctx context.Context, region string) ([]native.Resource, e
 	return nil, nil
 }
 
-// Progress reads the package's status. A create waits for AVAILABLE and fails at COPY_FAILED or VALIDATION_FAILED,
-// which leave the package in AWS, so the record stays and a later delete removes it. AWS may not list a package it
-// made moments ago, so a create reads up to pkgConfirmReads times before it returns ErrNotFound. UCP waits for an
-// update with UpdateProgress. A delete waits for the package to be gone, and fails at DELETE_FAILED.
+// Progress reads the package's status. A create reads again for a while when AWS doesn't list the package yet (see
+// createProgress). A create waits for AVAILABLE and fails at COPY_FAILED or VALIDATION_FAILED, which leave the
+// package in AWS, so the record stays and a later delete removes it. UCP waits for an update with UpdateProgress. A
+// delete waits for the package to be gone, and fails at DELETE_FAILED.
 func (h *Package) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	var p *types.PackageDetails
-	read := func() (bool, error) {
-		var err error
-		p, err = h.describe(ctx, region, identifier)
-		if errors.Is(err, native.ErrNotFound) {
-			return false, nil
-		}
-		return err == nil, err
-	}
-	var err error
 	if op == native.OperationCreate {
-		_, err = untilListed(ctx, h.wait, read)
-	} else {
-		_, err = read()
+		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
+			return h.progress(ctx, region, identifier, op)
+		})
 	}
+	return h.progress(ctx, region, identifier, op)
+}
+
+// progress reads the package's status once, for Progress.
+func (h *Package) progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
+	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err
-	}
-	if p == nil {
-		return native.Progress{}, native.ErrNotFound
 	}
 	switch op {
 	case native.OperationCreate, native.OperationUpdate:

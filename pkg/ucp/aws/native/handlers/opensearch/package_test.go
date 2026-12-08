@@ -105,7 +105,8 @@ func Test_Suite_Package(t *testing.T) {
 				"ConfigurationRequirement": "NONE", "LicenseRequirement": "REQUIRED", "LicenseFilepath": "licenses/../key",
 			}}),
 		},
-		API: packageAPI,
+		API:           packageAPI,
+		EmptyRejected: []string{"PackageType"},
 	})
 }
 
@@ -194,7 +195,7 @@ func packageUpdate(t *testing.T, h *Package, id string, desired map[string]any) 
 // updatePackage updates the package as UCP does, saving its state first, and waits for the update to end.
 func updatePackage(t *testing.T, h *Package, request native.UpdateRequest) native.Progress {
 	t.Helper()
-	state, err := h.UpdateState(t.Context(), pkgRegion, request.Identifier)
+	state, err := h.UpdateState(t.Context(), pkgRegion, request.Identifier, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -298,7 +299,7 @@ func Test_Package_UpdateWaitsForNewVersion(t *testing.T) {
 	h, _ := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -477,7 +478,7 @@ func Test_Package_AWSErrors(t *testing.T) {
 	require.ErrorContains(t, err, "describe down")
 	requirePkgRejectedBefore(t, h.Update(t.Context(), request), "describe down")
 	requirePkgRejectedBefore(t, h.Delete(t.Context(), pkgRegion, id), "describe down")
-	_, err = h.UpdateState(t.Context(), pkgRegion, id)
+	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgRejectedBefore(t, err, "describe down")
 	require.Zero(t, api.calls["UpdatePackage"]+api.calls["DeletePackage"])
 	delete(api.errs, "DescribePackages")
@@ -599,7 +600,7 @@ func Test_Package_UpdateResent(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	request := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	state, err := h.UpdateState(t.Context(), pkgRegion, id)
+	state, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, err)
 	request.State = state
 	require.NoError(t, h.Update(t.Context(), request))
@@ -638,19 +639,19 @@ func Test_Package_NewUpdateWhileImporting(t *testing.T) {
 	h, api := newPackageHandler()
 	id := createPackage(t, h, dictionaryTemplate())
 	first := packageUpdate(t, h, id, withProps(dictionaryTemplate(), map[string]any{"PackageSource": source("synonyms-2.txt")}))
-	first.State, _ = h.UpdateState(t.Context(), pkgRegion, id)
+	first.State, _ = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	require.NoError(t, h.Update(t.Context(), first))
 	for range 2 {
 		_, err := h.Read(t.Context(), pkgRegion, id)
 		require.NoError(t, err)
 	}
 
-	_, err := h.UpdateState(t.Context(), pkgRegion, id)
+	_, err := h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgConflict(t, err, "still importing")
 	require.Equal(t, 1, api.calls["UpdatePackage"])
 
 	api.changes[id].status = types.PackageStatusDeleting
-	_, err = h.UpdateState(t.Context(), pkgRegion, id)
+	_, err = h.UpdateState(t.Context(), pkgRegion, id, nil)
 	requirePkgRejected(t, err)
 }
 
