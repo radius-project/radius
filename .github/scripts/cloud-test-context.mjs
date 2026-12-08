@@ -32,18 +32,21 @@ export async function setup({ github, context, core }) {
   let deTag = "edge";
   const event = context.eventName;
   if (event === "pull_request_target") {
+    requireValue(
+      context.ref === "refs/heads/main",
+      "The PR workflow must run from protected main"
+    );
     const pr = context.payload.pull_request;
     requireValue(
       Number.isSafeInteger(pr?.number) && pr.number > 0,
       "Invalid PR number"
     );
     const stack = pr.stack;
-    const controllerRef = stack == null ? pr.base?.ref : stack.base?.ref;
+    const targetRef = stack == null ? pr.base?.ref : stack.base?.ref;
     requireValue(
       pr?.base?.repo?.full_name === repository &&
-        typeof controllerRef === "string" &&
-        /^(main|features\/.+|release\/.+)$/.test(controllerRef) &&
-        context.ref === `refs/heads/${controllerRef}`,
+        typeof targetRef === "string" &&
+        /^(main|features\/.+|release\/.+)$/.test(targetRef),
       "Unexpected PR base"
     );
     if (stack != null) {
@@ -64,7 +67,7 @@ export async function setup({ github, context, core }) {
           pr.base.ref.length > 0,
         "Invalid native PR stack"
       );
-      // Only GitHub's native stack membership can substitute the controller base.
+      // Only verified native stack membership can substitute the ultimate target for the direct base.
       // Verify the event snapshot; never replace the approved candidate with live head.
       const { data: live } = await github.rest.pulls.get({
         ...repo,
@@ -89,9 +92,9 @@ export async function setup({ github, context, core }) {
     }
     const { data: base } = await github.rest.repos.getBranch({
       ...repo,
-      branch: controllerRef
+      branch: targetRef
     });
-    requireValue(base.protected, "The PR controller branch must be protected");
+    requireValue(base.protected, "The PR target branch must be protected");
     sourceRepository = pr.head?.repo?.full_name;
     sourceSHA = pr.head?.sha;
     baseSHA = pr.base.sha;
@@ -136,8 +139,7 @@ export async function setup({ github, context, core }) {
       deImage = context.payload.client_payload?.dest_image;
       deTag = context.payload.client_payload?.tag;
       requireValue(
-        typeof deImage === "string" &&
-          /^[a-z0-9.-]+\/[a-z0-9._/-]+$/.test(deImage) &&
+        deImage === "ghcr.io/radius-project/deployment-engine" &&
           typeof deTag === "string" &&
           /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(deTag),
         "Invalid deployment-engine reference"

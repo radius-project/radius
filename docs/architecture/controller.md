@@ -48,22 +48,119 @@ Some reconcilers call back into Radius APIs using SDK clients configured with
 the current UCP connection. That is the main architectural bridge between the
 controller and the rest of the control plane.
 
-The authoritative output inventory is `DeploymentTemplate.status.coordinator.outputs`, with full resource IDs and explicit `Current` or `PendingDelete` state. A completed PUT commits this inventory before creating any `DeploymentResource` projections. `status.outputResources` remains the latest successful PUT's output list, and `status.statusHash` is only a spec hash, not a lifecycle marker. New tracker names hash the full output identity, so resources sharing a name across kinds or namespaces do not collide. Identity matching and hashing fold Radius IDs to match storage semantics but preserve exact Kubernetes and AWS identities. Existing owned trackers are found by this identity rather than renamed. A tracker whose edited spec conflicts with its protected identity blocks cleanup instead of redirecting deletion to another output. Reads bypass informer lag, and existing trackers are checked before Create to avoid duplicate POSTs failing quota admission.
+### Secret-backed deployment inputs (draft)
 
-Before each PUT or DELETE request, the coordinator persists and verifies a dispatch intent containing its phase and target. SDK mutation calls disable automatic retries so a lost response cannot be hidden behind a later rejection; read and polling calls retain their normal retry policy. The submitted spec hash is captured before a PUT; a spec edit while the HTTP request is outstanding cannot change which spec its result acknowledges. Resume tokens remain in the template's existing `status.operation`. Responses are attached only to the same persisted intent, using optimistic concurrency; a spec-only edit does not discard the response or cause the request to be sent again.
+[Shared parameter translation](../../pkg/controller/parameters/parameters.go) converts compiled Bicep external inputs into `DeploymentTemplate.spec.parameterReferences`. Flux and `rad bicep generate-kubernetes-manifest` use this translation without reading Secrets. Argo CD can sync the same generated manifest without installing Flux; there is no separate Argo CD resolver. Existing literal parameters remain unchanged, including their existing visibility in the manifest.
+
+Keep `radius-gitops-config.yaml` selecting the linked parameter file through `params: app.bicepparam`. Use Bicep 0.37.4 or newer (the repository pins 0.46.1). Declare the template input as `@secure()` with no default, then bind it in the parameter file:
+
+```bicep
+using './app.bicep'
+
+param databasePassword = externalInput('radius.secretKeyRef', {
+  name: 'database-credentials'
+  key: 'password'
+})
+```
+
+For CLI generation, run `rad bicep generate-kubernetes-manifest app.bicep -g default -p @app.bicepparam -d app.yaml`, then sync/apply the manifest in the destination namespace. Only direct references to declared secure strings are supported; compositions, unsupported kinds, namespace fields, defaults, literal/reference conflicts, and unused or missing definitions fail explicitly. Provision Secrets separately using SOPS, an external operator, or another existing mechanism; Radius does not decrypt source artifacts.
+
+**Trust boundary:** repository authors and deployment templates must be trusted. Radius automatically processes watched `GitRepository` objects containing `radius-gitops-config.yaml`, so registering or modifying a source is deployment authority. A central source in `flux-system` may deploy to `my-app`; no source/destination namespace equality restriction is imposed. Destination reader RBAC is not source authorization and does not provide hostile multi-tenant isolation. Platform operators must control sources, destination namespaces, service accounts, and RBAC. Deployment authors in a namespace share all Secret access approved for its reader identity, and trusted templates can expose inputs through downstream resources.
+
+The [shared resolver](../../pkg/controller/reconciler/secret_inputs.go) verifies a platform-managed `radius-deployer` service account exists in the destination namespace, then performs uncached, impersonated Secret GETs as that account. The controller never falls back to its own Secret credentials. Each Secret is fetched once per resolution attempt; no Secret informer, list, or watch is used. Missing accounts, denied access, missing Secrets/keys, invalid UTF-8, and constraint failures set `Failed` and retry without changing previously deployed resources. Present empty keys are empty strings, not missing keys; whitespace is preserved.
+
+Operators provision the following namespace-local permissions, changing `radius-system` if the Radius controller is installed elsewhere. These are deliberately not blanket permissions in the Helm controller ClusterRole:
+
+```yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-deployer
+  namespace: my-app
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-secret-inputs
+  namespace: my-app
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["database-credentials"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-secret-inputs
+  namespace: my-app
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-secret-inputs
+subjects:
+  - kind: ServiceAccount
+    name: radius-deployer
+    namespace: my-app
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-reader-impersonation
+  namespace: my-app
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    resourceNames: ["radius-deployer"]
+    verbs: ["get", "impersonate"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-reader-impersonation
+  namespace: my-app
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-reader-impersonation
+subjects:
+  - kind: ServiceAccount
+    name: controller
+    namespace: radius-system
+```
+
+Ready deployments poll inputs on a 60-second baseline with up to 20% jitter. `InputPollInterval` is injectable on the reconciler; a user-facing configuration option is not yet wired. Controller concurrency remains bounded by controller-runtime's default single worker, and lookup errors use the coordinator's persisted retry deadline. Revisions hash the desired spec plus Secret UID/resourceVersion metadata, never resolved Secret bytes. Metadata-only changes can redeploy. `attemptedInputRevision` accompanies an operation; `appliedInputRevision` advances only after successful deployment and output tracking. Inputs changing during an operation are handled after that operation finishes.
+
+Reference-bound PUTs persist a value-free deployment ID in `status.coordinator.resourceID` with phase `PutDispatching` before submission, then track that deployment through GET rather than SDK resume tokens. A lost acknowledgement or status-write failure therefore resumes tracking the same deployment, not a second PUT. Existing draft objects with `pendingSubmission` are adopted into coordinator tracking. A deployment GET returning 404 fails the attempt, clears its operation, and permits a fresh attempt or deletion after the persisted retry backoff. This also recovers a crash between saving intent and sending the PUT. Other read failures retain the tracked operation and emit a safe warning while polling continues. The 404 recovery depends on the engine's durable GET contract; it does not independently prove a timed-out request cannot be accepted later. Failed terminal deployments retain partial output inventory through the coordinator before retrying fresh authorized inputs, even when the spec matches an earlier successful deployment. Deletion waits for tracked operations but does not resolve inputs or modify externally managed Secrets.
+
+Successful deployment GETs must also return an explicit `outputResources` list, including an explicit empty array when there are no outputs. An omitted or null list keeps the operation in `PutRunning` and preserves the previous inventory and applied revision while polling continues; it does not authorize output cleanup.
+
+**Draft limits and release gates:** at most 64 references, 64 KiB per resolved value, and 256 KiB total resolved inputs are accepted; these conservative proof-of-concept limits have not been scale-qualified. Upgrade CRDs and controller together before using references; do not run mixed controller versions or downgrade with reference-bound objects present. Before downgrade, migrate and converge those objects under the new controller, considering the disclosure risk of inline values. Rotate any credentials previously stored inline; this feature does not erase historical Git, manifests, status, backups, or engine records. Full deployment-engine persistence/diagnostic/provider redaction and memory erasure are not verified. Full SOPS/operator and Argo CD sync scenarios, multi-replica recovery, production load, and a user-facing recovery/configuration workflow remain release gates. This is not a complete security audit or production-readiness claim.
+
+### Flux Archive Limits
+
+The [Flux archive fetcher](../../pkg/controller/reconciler/archivefetcher.go) accepts compressed artifacts up to 100 MiB (104,857,600 bytes) and limits the sum of extracted tar entry sizes to 100 MiB. Both limits use Flux's `tar.DefaultMaxUntarSize`: its existing extraction default also provides a finite download budget instead of the HTTP fetcher's unlimited default. An artifact exactly at either limit is allowed. Larger artifacts return an error through Flux reconciliation; download overflow fails before digest verification or extraction, and extraction overflow fails before writing the entry that would exceed the total. Digest verification and the nine HTTP retries remain unchanged.
+
+These are per-artifact byte limits, not a complete resource budget. The Flux HTTP fetcher stores at most 100 MiB in its temporary archive file, but drains excess response bytes before returning a size error, so the limit does not bound total network traffic or transfer time. Extraction can leave earlier entries until the reconciler removes its temporary directory. These limits do not bound file count, Bicep compilation time, or every other source-processing cost. Repositories whose artifacts exceed either limit must reduce the artifact size.
+
+### Deployment Coordination
+
+The authoritative output inventory is `DeploymentTemplate.status.coordinator.outputs`, with full resource IDs and explicit `Current` or `PendingDelete` state. A completed PUT commits this inventory before creating any `DeploymentResource` projections. `status.outputResources` remains the latest successful PUT's output list, and `status.statusHash` is only a spec hash, not a lifecycle marker. `Radius.Core/*` infrastructure resources (`Radius.Core/applications`, `Radius.Core/environments`, `Radius.Core/recipePacks`) remain in `status.outputResources` and `status.coordinator.outputs`, but the controller omits child `DeploymentResource` tracker CRs for them so GitOps resource trees (Flux and Argo CD) only show application-scoped resources. Tracked `DeploymentResource` CRs carry display labels (`radapp.io/resource-type` with `/` replaced by `.`, and `radapp.io/phrase`) plus a transient `radapp.io/deploying-generation` annotation while their parent `DeploymentTemplate` has a PUT in flight (`Updating`), cleared once the PUT completes or fails. New tracker names hash the full output identity, so resources sharing a name across kinds or namespaces do not collide. Identity matching and hashing fold Radius IDs to match storage semantics but preserve exact Kubernetes and AWS identities. Existing owned trackers are found by this identity rather than renamed. A tracker whose edited spec conflicts with its protected identity blocks cleanup instead of redirecting deletion to another output. Reads bypass informer lag, and existing trackers are checked before Create to avoid duplicate POSTs failing quota admission.
+
+Before each PUT or DELETE request, the coordinator persists and verifies a dispatch intent containing its phase and target. SDK mutation calls disable automatic retries so a lost response cannot be hidden behind a later rejection; read and polling calls retain their normal retry policy. The submitted spec hash is captured before a PUT; a spec edit while the HTTP request is outstanding cannot change which spec its result acknowledges. Resume tokens remain in the template's existing `status.operation`, except reference-bound PUTs store only their deployment ID. Responses are attached only to the same persisted intent, using optimistic concurrency; a spec-only edit does not discard the response or cause the request to be sent again.
 
 | Coordinator phase     | Meaning and next action                                                                                                        |
 |-----------------------|--------------------------------------------------------------------------------------------------------------------------------|
 | `Idle`                | Plan cleanup, submit a changed deployment, or project current inventory into trackers.                                         |
-| `PutDispatching`      | PUT intent is durable; the response has not yet been saved. A later reconcile blocks rather than replaying the request.        |
-| `PutRunning`          | Poll the saved PUT token; commit returned inventory before projecting trackers.                                                |
+| `PutDispatching`      | PUT intent is durable; do not replay. Reference-bound attempts recover by deployment GET; other attempts block.                |
+| `PutRunning`          | Poll the saved PUT token or reference-bound deployment ID; commit returned inventory before projecting trackers.               |
 | `PutInventoryPending` | A PUT failed; read partial output inventory by its durable deployment ID before clearing recovery state or permitting cleanup. |
 | `DeleteDispatching`   | DELETE intent and target are durable; do not infer safety from a missing token.                                                |
 | `DeleteRunning`       | Poll the saved UCP token, or issue the next Kubernetes DELETE after its persisted poll deadline.                               |
 | `RetryWaiting`        | A request was definitively rejected or an operation ended in failure. Retain inventory and wait for `retryAfter`.              |
 | `Blocked`             | The request outcome or legacy state is uncertain. Report `Failed` with a message and warning event; dispatch nothing further.  |
 
-PUTs do not overlap an active DELETE. Cleanup processes leaf outputs before applications/environments using the complete inventory, including outputs with no tracker. A pending dependency DELETE that has not been dispatched may wait while a changed template removes its retained dependents. Reintroducing that dependency changes its inventory state back to `Current` without deleting it or repeatedly submitting PUTs. A tracker deletion request first becomes durable inventory state; the passive tracker can then be retired without losing cleanup responsibility. If the requested output remains desired, clearing the spec hash requires a repair PUT after cleanup.
+PUTs do not overlap an active DELETE. Both template updates that omit an output and full template deletions mark removed outputs `PendingDelete` (including untracked `Radius.Core/*` outputs) and clean them up in dependency priority order using the complete inventory: leaf outputs (`0`), tracked `Applications.Core/applications` and `Applications.Core/environments` (`1`), untracked `Radius.Core/applications` (`2`), `Radius.Core/environments` (`3`), `Radius.Core/recipePacks` (`4`), and any other `Radius.Core/*` resource (`5`). For `Radius/*` plane resources, DELETE resolves the resource type's supported API version dynamically via UCP provider metadata (`ResolveAPIVersion`). A pending dependency DELETE that has not been dispatched may wait while a changed template removes its retained dependents. Reintroducing that dependency changes its inventory state back to `Current` without deleting it or repeatedly submitting PUTs. A tracker deletion request first becomes durable inventory state; the passive tracker can then be retired without losing cleanup responsibility. If the requested output remains desired, clearing the spec hash requires a repair PUT after cleanup.
 
 Template deletion marks its inventory for cleanup and retains the template finalizer until that inventory drains. Namespace termination uses exactly the same path; no new child objects are needed to record or delete outputs in a terminating namespace. Local Kubernetes outputs use DELETE/discovery handling with background propagation, including cross-namespace and cluster-scoped outputs. The exception is an output Namespace containing the template: once confirmed terminating, it can leave inventory so namespace content deletion does not form a finalizer cycle. Removed APIs require fresh discovery; DELETE uses the discovered group/version/resource endpoint directly rather than resolving the kind through a stale mapper again. Unrelated partial discovery failures are tolerated, but target-group and global failures remain retryable. No arbitrary output GET permission is required.
 
@@ -91,6 +188,54 @@ Generic templates can provision arbitrary built-in or custom Kubernetes resource
   of the binary.
 
 ## Change This Safely
+
+### Upgrading Before Enabling Secret References
+
+Helm does not upgrade CRDs under `crds/`, and the startup migration adds coordinator/provenance fields only, not the Secret-reference fields. Do not enable references through a normal Helm upgrade alone: an older schema can prune `spec.parameterReferences` before the controller receives the object. Use the CRDs and controller image from the same implementation revision. The following commands run from that revision's repository root and require `kubectl` and `jq`; select the affected cluster explicitly.
+
+1. Pause Flux, Argo CD, and other writers of DeploymentTemplates. Save existing templates and trackers in restricted storage and establish the outcome of in-flight operations before upgrading. Stop every controller instance; for the standard chart:
+
+   ```bash
+   CONTEXT=your-cluster
+   CONTROL_NAMESPACE=radius-system
+   NAMESPACE=your-application-namespace
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" scale deployment/controller --replicas=0
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" rollout status deployment/controller
+   kubectl --context "$CONTEXT" -n "$CONTROL_NAMESPACE" wait --for=delete pod \
+     -l app.kubernetes.io/name=controller --timeout=120s
+   ```
+
+2. With the old controllers stopped, apply both generated CRDs. Do not delete/recreate the CRDs or clear existing status/finalizers. If server-side apply reports ownership conflicts, stop and have the platform administrator review the conflicting schema changes rather than forcing ownership.
+
+   ```bash
+   kubectl --context "$CONTEXT" apply --server-side --field-manager=radius-secret-input-upgrade \
+     -f deploy/Chart/crds/radius/radapp.io_deploymenttemplates.yaml \
+     -f deploy/Chart/crds/radius/radapp.io_deploymentresources.yaml
+   kubectl --context "$CONTEXT" wait --for=condition=Established --timeout=60s \
+     crd/deploymenttemplates.radapp.io crd/deploymentresources.radapp.io
+   ```
+
+3. Verify the served `v1alpha3` schemas before starting the new controller or applying reference-bound objects. The checks must exit successfully; `Established` alone does not establish that the new fields exist.
+
+   ```bash
+   kubectl --context "$CONTEXT" get crd deploymenttemplates.radapp.io -o json |
+     jq -e '.spec.versions[] | select(.name == "v1alpha3" and .served) |
+       .schema.openAPIV3Schema.properties as $p |
+       ($p.spec.properties.parameterReferences.additionalProperties.properties.secretKeyRef.properties as $r |
+         $r.name.type == "string" and $r.key.type == "string") and
+       $p.status.properties.attemptedInputRevision.type == "string" and
+       $p.status.properties.appliedInputRevision.type == "string" and
+       $p.status.properties.pendingSubmission.type == "string" and
+       $p.status.properties.coordinator.type == "object" and
+       $p.status.properties.operation.properties.deploymentId.type == "string"'
+   kubectl --context "$CONTEXT" get crd deploymentresources.radapp.io -o json |
+     jq -e '.spec.versions[] | select(.name == "v1alpha3" and .served) |
+       .schema.openAPIV3Schema.properties.status.properties as $p |
+       $p.operation.properties.deploymentId.type == "string" and
+       $p.provisionedResourceID.type == "string"'
+   ```
+
+4. Start only the matching new controller, with the standard single replica. Provision namespace-local Secrets, reader accounts, and RBAC before resuming writers. Apply a reference-bound manifest first with server-side dry run (`kubectl --context "$CONTEXT" -n "$NAMESPACE" apply --dry-run=server -f app.yaml -o yaml`) and confirm `spec.parameterReferences` survives unchanged. Reapply any manifests previously sent to an old schema; updating a CRD cannot restore pruned fields. Resume writers only after confirming the deployed template retains its references and the controller reports the expected input/deployment state. Do not put credential values into schema-verification commands.
 
 ### Recovering A Stalled Template
 
@@ -209,7 +354,7 @@ sequenceDiagram
   K8S->>Rec: reconcile DeploymentTemplate
   Rec->>Status: read coordinator inventory and phase
   alt operation in progress
-    Rec->>Deploy: continue poll with resume token
+    Rec->>Deploy: poll token or reference-bound deployment ID
     Deploy-->>Rec: done or still running
     Rec->>Status: update phase, outputs, operation state
     Rec->>Out: project committed inventory into passive trackers
@@ -217,7 +362,7 @@ sequenceDiagram
     Rec->>Status: persist PUT intent, target, submitted hash
     Rec->>Deploy: create deployment if desired state changed
     Deploy-->>Rec: poller + resume token
-    Rec->>Status: mark Updating and store token
+    Rec->>Status: store token, or pre-submit intent then deployment ID
   else delete path
     Rec->>Status: persist DELETE intent and output target
     Rec->>Deploy: delete scoped Radius output (Kubernetes outputs use Kubernetes API)

@@ -19,9 +19,11 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
@@ -70,6 +72,17 @@ func (*Service) Name() string {
 // Run implements the main functionality of the service.
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	metrics := s.Options.Config.MetricsProvider
+	proof, err := mtls.ProcessStartupProof(s.Options.Config.Authorization,
+		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
+			metrics.Prometheus.Port <= 65535)
+	if err != nil {
+		return err
+	}
+	var extraHandlers map[string]http.Handler
+	if proof != nil {
+		extraHandlers = map[string]http.Handler{mtls.StartupProofPath: proof}
+	}
 
 	metricsAddr := "0" // Setting the address to 0 will disable the metrics server.
 	if s.Options.Config.MetricsProvider.Enabled {
@@ -81,7 +94,8 @@ func (s *Service) Run(ctx context.Context) error {
 		Logger: logger,
 		Scheme: scheme,
 		Metrics: server.Options{
-			BindAddress: metricsAddr,
+			BindAddress:   metricsAddr,
+			ExtraHandlers: extraHandlers,
 		},
 		HealthProbeBindAddress: fmt.Sprintf(":%d", healthProbePort),
 		LeaderElection:         false,
@@ -108,6 +122,10 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to create resource deployments client: %w", err)
 	}
+	secretInputs, err := reconciler.NewSecretInputResolver(s.Options.K8sConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create authorized Secret input reader: %w", err)
+	}
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(s.Options.K8sConfig)
 	if err != nil {
 		return fmt.Errorf("failed to create Kubernetes discovery client: %w", err)
@@ -126,6 +144,7 @@ func (s *Service) Run(ctx context.Context) error {
 		EventRecorder:             mgr.GetEventRecorderFor("deploymenttemplate-controller"),
 		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
 		ResourceDeploymentsClient: resourceDeploymentsClient,
+		SecretInputs:              secretInputs,
 	}).SetupWithManager(mgr)
 	if err != nil {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentTemplate", err)

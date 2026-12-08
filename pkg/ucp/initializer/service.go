@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/cli/manifest"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/hosting"
@@ -137,6 +138,16 @@ func (w *Service) Run(ctx context.Context) error {
 		}
 	}
 
+	if w.options.Config.Routing.AuthenticateDeploymentEngine {
+		if rp, ok := merged[deploymentEngineNamespace]; ok {
+			endpoint, err := deploymentEngineEndpoint(w.options.Config)
+			if err != nil {
+				return err
+			}
+			rp.Location = map[string]string{v1.LocationGlobal: endpoint}
+		}
+	}
+
 	// Register each merged provider.
 	for _, rp := range merged {
 		logger.Info("Registering manifest", "namespace", rp.Namespace, "types", len(rp.Types))
@@ -151,6 +162,34 @@ func (w *Service) Run(ctx context.Context) error {
 
 	logger.Info("Successfully registered manifests", "directory", manifestDir)
 	return nil
+}
+
+const deploymentEngineNamespace = "Microsoft.Resources"
+
+// deploymentEngineEndpoint returns the engine endpoint configured on the local Radius plane. The
+// manifest keeps the address earlier releases registered, so only opted-in installs, whose engine
+// authenticates UCP, move to the release-namespace endpoint the downstream transport recognizes.
+func deploymentEngineEndpoint(config *ucp.Config) (string, error) {
+	var local *ucp.Plane
+	for i := range config.Initialization.Planes {
+		plane := &config.Initialization.Planes[i]
+		if model.SameID(plane.ID, "/planes/radius/local") {
+			if local != nil {
+				return "", fmt.Errorf("routing.authenticateDeploymentEngine declares /planes/radius/local more than once")
+			}
+			local = plane
+		}
+	}
+	if local != nil {
+		endpoint, ambiguous := ucp.EngineEndpoint(*local)
+		if ambiguous {
+			return "", fmt.Errorf("routing.authenticateDeploymentEngine: /planes/radius/local declares %s under more than one spelling", deploymentEngineNamespace)
+		}
+		if endpoint != "" {
+			return endpoint, nil
+		}
+	}
+	return "", fmt.Errorf("routing.authenticateDeploymentEngine requires a %s endpoint on /planes/radius/local", deploymentEngineNamespace)
 }
 
 // loadTypeIcon looks for <manifestDir>/<typeName>.svg and, when present,

@@ -17,6 +17,7 @@
 # yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
 ---
 name: Functional Tests (with Non-Cloud Resources)
+run-name: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.correlation_id || '' }}
 
 on:
   # Enable manual trigger
@@ -26,6 +27,10 @@ on:
         description: Branch to run the workflow on
         required: true
         default: main
+      control-plane-profiling:
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
+        type: boolean
+        default: false
       test-profile:
         description: Full coverage or path-gated PR selection (manual runs retain full coverage)
         type: choice
@@ -38,7 +43,7 @@ on:
   repository_dispatch:
     types: [deployment-engine.run-functional-tests]
     # Expected client_payload:
-    #   src_image: Source image in ACR (e.g. radiusdeploymentengine.azurecr.io/deployment-engine)
+    #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
   pull_request:
@@ -80,8 +85,8 @@ env:
   LOCAL_REGISTRY_SERVER: localhost
   # Local Docker registry port
   LOCAL_REGISTRY_PORT: "5000"
-  # bicep-types ACR url for pulling public AWS Bicep types
-  BICEP_TYPES_REGISTRY: biceptypes.azurecr.io
+  # Public production AWS extension.
+  BICEP_TYPES_REGISTRY: ghcr.io/radius-project
   # Git HTTP server URL
   GIT_HTTP_SERVER_URL: http://localhost:30080
   # Git username used for pushing commits during tests
@@ -128,6 +133,10 @@ jobs:
           DEST_IMAGE: ${{ github.event.client_payload.dest_image }}
           TAG: ${{ github.event.client_payload.tag }}
         run: |
+          [[ "${DEST_IMAGE}" == "${DE_IMAGE}" && "${TAG}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || {
+            echo "Invalid deployment-engine reference" >&2
+            exit 1
+          }
           {
             echo "DE_IMAGE=${DEST_IMAGE}"
             echo "DE_TAG=${TAG}"
@@ -154,15 +163,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Build artifacts from the same ref the tests job checks out so the
+          # Build artifacts from the same source the tests job checks out so the
           # compiled artifacts match the source under test. On workflow_dispatch
-          # that is the "branch" input; otherwise it is the triggering ref (which
-          # for schedule/repository_dispatch is the default branch).
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.ref }}
+          # that is the "branch" input; otherwise it is the triggering commit.
+          # Use the commit, not the ref: the merge queue deletes its temporary
+          # branch when it discards an entry, and main can move during a run.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.sha }}
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -292,11 +302,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Check out the same ref the build job built its artifacts from so the
+          # Check out the same source the build job built its artifacts from so the
           # source under test matches those artifacts. On workflow_dispatch that is
-          # the "branch" input; otherwise it is the triggering ref (which for
-          # schedule/repository_dispatch is the default branch).
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.ref }}
+          # the "branch" input; otherwise it is the triggering commit (see the
+          # build job's checkout for why it is not the ref).
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.sha }}
           persist-credentials: false
 
       - name: Checkout samples repo
@@ -309,7 +319,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -344,10 +354,11 @@ jobs:
         run: make install-bicep
 
       - name: Publish bicep types
+        # OCI publishing treats loopback names as HTTP; use the existing TLS alias.
         env:
           BICEP_TYPES_VERSION: ${{ env.REL_VERSION == 'edge' && 'latest' || env.REL_VERSION }}
         run: |
-          bicep publish-extension ./hack/bicep-types-radius/generated/index.json --target "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/radius:${BICEP_TYPES_VERSION}" --force
+          bicep publish-extension ./hack/bicep-types-radius/generated/index.json --target "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/radius:${BICEP_TYPES_VERSION}" --force
 
       - name: Generate test bicepconfig.json
         run: |
@@ -358,9 +369,10 @@ jobs:
           fi
           cat <<EOF > ./test/bicepconfig.json
           {
+            "experimentalFeaturesEnabled": {"ociEnabled": true},
             "extensions": {
-              "radius": "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/radius:$RADIUS_VERSION",
-              "aws": "br:${BICEP_TYPES_REGISTRY}/aws:latest"
+              "radius": "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/radius:$RADIUS_VERSION",
+              "aws": "br:${BICEP_TYPES_REGISTRY}/bicep-types-aws:edge"
             }
           }
           EOF
@@ -550,6 +562,9 @@ jobs:
 
           RAD_COMMAND="rad install kubernetes \
                  --chart ${RADIUS_CHART_LOCATION} \
+                 --set ucp.profilerEnabled=${PROFILING} \
+                 --set rp.profilerEnabled=${PROFILING} \
+                 --set dynamicrp.profilerEnabled=${PROFILING} \
                  --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
                  --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
                  --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
@@ -642,6 +657,7 @@ jobs:
           rad workspace show
 
         env:
+          PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
           USE_CERT_FILE: "true"
           TEMP_CERT_DIR: ${{ steps.create-local-registry.outputs.temp-cert-dir }}
 
@@ -678,7 +694,7 @@ jobs:
         env:
           BICEP_TYPES_VERSION: ${{ env.REL_VERSION == 'edge' && 'latest' || env.REL_VERSION }}
         run: |
-          bicep publish-extension ./hack/bicep-types-radius/generated/index.json --target "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/radius:${BICEP_TYPES_VERSION}" --force
+          bicep publish-extension ./hack/bicep-types-radius/generated/index.json --target "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/radius:${BICEP_TYPES_VERSION}" --force
 
       - name: Publish UDT types
         env:
@@ -686,7 +702,7 @@ jobs:
         run: |
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
           which rad || { echo "cannot find rad"; exit 1; }
-          rad bicep publish-extension -f ./test/functional-portable/dynamicrp/noncloud/resources/testdata/testresourcetypes.yaml --target "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/testresources:${BICEP_TYPES_VERSION}" --force
+          rad bicep publish-extension -f ./test/functional-portable/dynamicrp/noncloud/resources/testdata/testresourcetypes.yaml --target "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/testresources:${BICEP_TYPES_VERSION}" --force
 
       - name: Generate test bicepconfig.json
         run: |
@@ -697,10 +713,11 @@ jobs:
           fi
           cat <<EOF > ./test/bicepconfig.json
           {
+            "experimentalFeaturesEnabled": {"ociEnabled": true},
             "extensions": {
-              "radius": "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/radius:$RADIUS_VERSION",
-              "aws": "br:${BICEP_TYPES_REGISTRY}/aws:latest",
-              "testresources": "br:${LOCAL_REGISTRY_SERVER}:${LOCAL_REGISTRY_PORT}/testresources:$RADIUS_VERSION"
+              "radius": "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/radius:$RADIUS_VERSION",
+              "aws": "br:${BICEP_TYPES_REGISTRY}/bicep-types-aws:edge",
+              "testresources": "br:${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/testresources:$RADIUS_VERSION"
             }
           }
           EOF
@@ -714,7 +731,7 @@ jobs:
           which rad || { echo "cannot find rad"; exit 1; }
           make publish-test-bicep-recipes
         env:
-          BICEP_RECIPE_REGISTRY: ${{ env.LOCAL_REGISTRY_SERVER }}:${{ env.LOCAL_REGISTRY_PORT }}
+          BICEP_RECIPE_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           BICEP_RECIPE_TAG_VERSION: ${{ env.REL_VERSION }}
           TEMP_CERT_DIR: ${{ steps.create-local-registry.outputs.temp-cert-dir }}
           SSL_CERT_FILE: ${{ steps.create-local-registry.outputs.temp-cert-dir }}/certs/${{ env.LOCAL_REGISTRY_SERVER }}/client.crt
@@ -765,11 +782,10 @@ jobs:
           # local registry; ignored by other legs.
           RADIUS_REGISTRY_CERT_FILE: ${{ steps.create-local-registry.outputs.temp-cert-dir }}/certs/${{ env.LOCAL_REGISTRY_SERVER }}/client.crt
 
-      - name: Run authz mTLS boundary tests in enforce mode
+      - name: Run authz enforce-mode tests
         # The authz leg installs dryRun above. Switch the same installation to enforce and rerun
-        # only the tests that call applications-rp directly from rogue pods, so the enforce
-        # branches of the mTLS boundary tests run in CI. Other tests are not rerun because, until
-        # clients present certificates, enforce breaks UCP->RP calls.
+        # the internal authentication boundary tests, the admission policy rules, and the shared
+        # Applications.Core regression suite.
         id: authz-enforce-tests
         if: ${{ !cancelled() && matrix.name == 'authz-noncloud' && steps.functional-tests.outcome == 'success' }}
         run: |
@@ -779,7 +795,7 @@ jobs:
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true
           kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-          make test-functional-authz-noncloud GOTEST_OPTS="-run '^Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedPeerKey|DisallowedCaller)\$\$'"
+          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
         env:
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}

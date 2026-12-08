@@ -46,10 +46,10 @@
       "$ref": "applications/applications.messaging/2023-10-01-preview/types.json#/67"
     },
     "Radius.AI/models@2025-08-01-preview": {
-      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/19"
+      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/20"
     },
     "Radius.AI/search@2025-08-01-preview": {
-      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/37"
+      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/38"
     },
     "Radius.Compute/containerImages@2025-08-01-preview": {
       "$ref": "radius/radius.compute/2025-08-01-preview/types.json#/23"

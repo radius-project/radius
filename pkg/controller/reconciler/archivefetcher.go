@@ -12,8 +12,8 @@ import (
 func NewArchiveFetcher() ArchiveFetcher {
 	archiveFetcher := fetch.New(
 		fetch.WithRetries(GitRepositoryHttpRetryCount),
-		fetch.WithMaxDownloadSize(tar.UnlimitedUntarSize),
-		fetch.WithUntar(tar.WithMaxUntarSize(tar.UnlimitedUntarSize)),
+		fetch.WithMaxDownloadSize(tar.DefaultMaxUntarSize),
+		fetch.WithUntar(tar.WithMaxUntarSize(tar.DefaultMaxUntarSize)),
 		fetch.WithLogger(nil),
 	)
 

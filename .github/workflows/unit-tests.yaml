@@ -53,7 +53,7 @@ jobs:
         run: bash .github/actions/create-local-registry/test.sh
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -83,7 +83,7 @@ jobs:
   unit-tests:
     name: Run Unit Tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     needs: [changes]
     if: needs.changes.outputs.only_changed != 'true'
     permissions:
@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -126,7 +126,9 @@ jobs:
         run: make install-yq
 
       - name: Test Bicep publishing
-        run: node --test .github/scripts/bicep-types.test.mjs
+        run: >-
+          node --test .github/scripts/bicep-types.test.mjs
+          .github/scripts/publish-release-bicep.test.mjs
 
       # Helm is required because `make test` depends on the `test-helm` target,
       # which installs the helm-unittest plugin and runs the chart unit tests.
@@ -140,6 +142,10 @@ jobs:
 
       - name: Test native cloud helper TLS capture
         run: make test-cloud-test-helpers-native
+
+      - name: Test external PostgreSQL initializer
+        # Requires Docker; runs the Azure-mode setup against a local server.
+        run: make test-init-external-db
 
       - name: Test publishing credential isolation
         run: make test-publishing-isolation
@@ -157,6 +163,14 @@ jobs:
         run: |
           mkdir -p ./dist/unit_test
           make test
+
+      # make test runs with -race, which skips the full-size RBAC policy store tests because
+      # they take minutes under -race. This runs them without -race.
+      - name: Run full-size authorization tests
+        env:
+          GOTESTSUM_OPTS: --junitfile ./dist/unit_test/authz_full_size_results.xml
+          GOTEST_OPTS: -coverprofile ./dist/unit_test/authz_full_size_coverage.out
+        run: make test-authorization-full-size
 
       - name: Run make test-validate-cli (CLI integration tests)
         env:
@@ -177,7 +191,7 @@ jobs:
           # This secret is unavailable for fork PRs; Codecov falls back to tokenless upload.
           token: ${{ secrets.CODECOV_TOKEN }}
           codecov_yml_path: ./.codecov.yml
-          files: ./dist/unit_test/ut_coverage.out,./dist/unit_test/cli_coverage.out
+          files: ./dist/unit_test/ut_coverage.out,./dist/unit_test/cli_coverage.out,./dist/unit_test/authz_full_size_coverage.out
           fail_ci_if_error: false
           verbose: true
 
@@ -215,7 +229,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum

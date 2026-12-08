@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -79,7 +80,8 @@ func Test_Suite_ListenerCertificate(t *testing.T) {
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &h.(*tracked).api.failer
 		}),
-		API: listenerCertificateAPI,
+		API:           listenerCertificateAPI,
+		EmptyRejected: []string{"Certificates/*/CertificateArn"},
 		Outside: func(store *awsfake.CloudControl, props map[string]any) func() bool {
 			listenerArn := props["ListenerArn"].(string)
 			current := store.Resource(outsideType, listenerArn)
@@ -120,6 +122,19 @@ func Test_ListenerCertificate_CreateAndRead(t *testing.T) {
 	progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
+}
+
+// Test_ListenerCertificate_EmptyArn checks that a certificate ARN of "" is rejected before any call, while a create
+// UCP sends again from a lost create's record, which may hold one from before, leaves it out as it did then.
+func Test_ListenerCertificate_EmptyArn(t *testing.T) {
+	h := newTracked(awsfake.NewCloudControl())
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token})
+	require.ErrorContains(t, err, "Certificates/*/CertificateArn can't be empty")
+	require.Empty(t, h.api.calls)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token, FromRecord: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"AddListenerCertificates"}, h.api.calls)
 }
 
 func Test_ListenerCertificate_ReadScoped(t *testing.T) {
@@ -240,6 +255,16 @@ func Test_ListenerCertificate_Update(t *testing.T) {
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
 		require.False(t, failure.ClientError)
+	})
+
+	t.Run("a throttled removal is rejected and not the request's fault", func(t *testing.T) {
+		h.api.failer.FailOn(0, nativefake.ClientError("Throttling", "Rate exceeded"), false)
+		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: properties(listener, certB, certC), Desired: properties(listener, certC)})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.True(t, failure.Throttled)
 	})
 
 	t.Run("identifier with no listener", func(t *testing.T) {

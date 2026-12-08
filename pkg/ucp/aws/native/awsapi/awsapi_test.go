@@ -18,11 +18,16 @@ package awsapi
 
 import (
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
@@ -149,6 +154,22 @@ func Test_PropertyHelpers(t *testing.T) {
 	require.Equal(t, []string{"EngineVersion", "Config"}, Changed(request))
 }
 
+func Test_RunningState(t *testing.T) {
+	for _, state := range []string{StateRunning, StateStopped} {
+		got, err := RunningState(map[string]any{"State": state}, "AWS::EC2::InstanceState")
+		require.NoError(t, err)
+		require.Equal(t, state, got)
+	}
+	for _, properties := range []map[string]any{{}, {"State": nil}, {"State": "Running"}, {"State": "stopping"}, {"State": 1}} {
+		_, err := RunningState(properties, "AWS::EC2::InstanceState")
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure, "%v", properties)
+		require.True(t, failure.ClientError)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.Equal(t, `State of an AWS::EC2::InstanceState must be "running" or "stopped"`, failure.Message)
+	}
+}
+
 func Test_Tags(t *testing.T) {
 	properties := map[string]any{"Tags": []any{
 		map[string]any{"Key": "team", "Value": "a"},
@@ -203,9 +224,20 @@ func Test_Calls(t *testing.T) {
 	require.True(t, failure.ClientError)
 	require.Equal(t, []int{0, 1}, made)
 
-	err = Calls(call(0, nil), call(1, &smithy.GenericAPIError{Code: "InternalFailure", Fault: smithy.FaultServer}))
-	require.ErrorAs(t, err, &failure)
-	require.False(t, failure.ClientError)
+	for _, tt := range []struct {
+		err       error
+		throttled bool
+	}{
+		{&smithy.GenericAPIError{Code: "InternalFailure", Fault: smithy.FaultServer}, false},
+		{&smithy.GenericAPIError{Code: "ThrottlingException", Fault: smithy.FaultClient}, true},
+		{attempts(response(http.StatusServiceUnavailable, nil), response(http.StatusBadRequest, rejected)), false},
+		{attempts(response(http.StatusServiceUnavailable, nil), response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling"})), true},
+	} {
+		require.ErrorAs(t, Calls(call(0, nil), call(1, tt.err)), &failure)
+		require.False(t, failure.ClientError, "%v", tt.err)
+		require.Equal(t, tt.throttled, failure.Throttled, "%v", tt.err)
+		require.Equal(t, native.OutcomePartial, failure.Outcome)
+	}
 
 	own := &native.Failure{Message: "rejected", Outcome: native.OutcomeRejected}
 	require.Same(t, own, Calls(call(0, nil), call(1, own)), "a handler's own failure is kept")
@@ -258,4 +290,190 @@ func Test_SharedHelpers(t *testing.T) {
 	require.False(t, equivalent("Name", "App", "other"))
 	require.False(t, equivalent("Other", "App", "app"))
 	require.False(t, equivalent("Name", 1, "1"))
+}
+
+// response returns err as AWS's answer with status, as the SDK reports it.
+func response(status int, err error) error {
+	return &smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}}, Err: err}
+}
+
+// attempts returns the error of a call the SDK made once for each of errs, the last of which it returned, with the
+// attempts RecordAttempts keeps.
+func attempts(errs ...error) error {
+	return &smithy.OperationError{ServiceID: "RDS", OperationName: "CreateTenantDatabase", Err: &attemptsError{err: errs[len(errs)-1], attempts: errs}}
+}
+
+func Test_Rejected(t *testing.T) {
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "bad"})
+	exists := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "TenantDatabaseAlreadyExists", Fault: smithy.FaultClient})
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+	lost := errors.New("read tcp: connection reset by peer")
+
+	rejected := []error{
+		invalid,
+		attempts(invalid),
+		attempts(throttling, invalid),
+		attempts(response(http.StatusTooManyRequests, &smithy.GenericAPIError{Code: "TooManyRequestsException"}), exists),
+		response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "LimitExceededException", Message: "quota"}),
+	}
+	for _, err := range rejected {
+		var failure *native.Failure
+		require.ErrorAs(t, Rejected(err), &failure, "%v", err)
+		require.True(t, failure.ClientError, "%v", err)
+		require.False(t, failure.Throttled, "%v", err)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, "%v", err)
+		require.Equal(t, err.Error(), failure.Message)
+	}
+
+	throttles := map[string]error{
+		"throttled":                  throttling,
+		"throttled on every attempt": attempts(throttling, throttling, &retry.MaxAttemptsError{Attempt: 3, Err: throttling}),
+		"429":                        response(http.StatusTooManyRequests, &smithy.GenericAPIError{Code: "SlowDown"}),
+		"modeled as a client fault":  response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "ThrottlingException", Fault: smithy.FaultClient}),
+	}
+	for name, err := range throttles {
+		var failure *native.Failure
+		require.ErrorAs(t, Rejected(err), &failure, name)
+		require.False(t, failure.ClientError, "%s: throttling isn't the request's fault", name)
+		require.True(t, failure.Throttled, name)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, "%s: AWS answered every attempt, so none applied", name)
+		require.Contains(t, failure.Message, "AWS limited the rate of calls, so it changed nothing. Deploy again later", name)
+		require.Contains(t, failure.Message, err.Error(), name)
+	}
+
+	var failure *native.Failure
+	require.ErrorAs(t, Rejected(attempts(unavailable, throttling)), &failure)
+	require.True(t, failure.Throttled)
+	require.False(t, failure.ClientError)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the 5xx may have reached AWS")
+	require.Contains(t, failure.Message, "AWS limited the rate of calls, and an earlier attempt may have reached AWS")
+
+	unknown := map[string]error{
+		"after a 5xx":                attempts(unavailable, exists),
+		"after a lost response":      attempts(lost, exists),
+		"after a throttle and a 5xx": attempts(throttling, unavailable, exists),
+		"used up the SDK's attempts": &retry.MaxAttemptsError{Attempt: 2, Err: invalid},
+	}
+	for name, err := range unknown {
+		var failure *native.Failure
+		require.ErrorAs(t, Rejected(err), &failure, name)
+		require.False(t, failure.ClientError, name)
+		require.False(t, failure.Conflict, name)
+		require.False(t, failure.Throttled, "%s: an earlier attempt may have changed AWS", name)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome, name)
+		require.Contains(t, failure.Message, err.Error(), name)
+	}
+
+	for _, kept := range []error{
+		nil,
+		unavailable,
+		attempts(invalid, unavailable),
+		response(http.StatusFound, invalid),
+		&smithy.GenericAPIError{Code: "InvalidParameterValue"},
+		NotFound(attempts(unavailable, response(http.StatusNotFound, &smithy.GenericAPIError{Code: "DBInstanceNotFound"})), "DBInstanceNotFound"),
+		&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial},
+	} {
+		require.Equal(t, kept, Rejected(kept), "%v", kept)
+	}
+}
+
+func Test_Retried(t *testing.T) {
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidDBInstanceState"})
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+
+	require.True(t, Retried(attempts(unavailable, invalid)))
+	require.True(t, Retried(attempts(nil, invalid)), "an attempt without an error says nothing about what AWS did")
+	require.True(t, Retried(&retry.MaxAttemptsError{Attempt: 3, Err: invalid}), "without the attempts, using them up shows a retry")
+	require.False(t, Retried(attempts(invalid)))
+	require.False(t, Retried(attempts(invalid, invalid)), "AWS answered every attempt with a 4xx, so none applied")
+	require.False(t, Retried(&smithy.OperationError{Err: &attemptsError{err: invalid}}))
+	require.False(t, Retried(invalid))
+	require.False(t, Retried(nil))
+}
+
+func Test_RecordAttempts(t *testing.T) {
+	stack := middleware.NewStack("call", smithyhttp.NewStackRequest)
+	require.NoError(t, RecordAttempts(stack))
+	require.Empty(t, stack.Finalize.List(), "a client that never retries has no attempts to keep")
+}
+
+func Test_Unapplied(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		err       error
+		client    bool
+		throttled bool
+	}{
+		{"a client fault", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "bad", Fault: smithy.FaultClient}), true, false},
+		{"a throttle modeled as a client fault", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}), false, true},
+		{"a throttle the SDK doesn't model", response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"}), false, true},
+		{"a server error", response(http.StatusInternalServerError, &smithy.GenericAPIError{Code: "InternalFailure", Message: "failed", Fault: smithy.FaultServer}), false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var failure *native.Failure
+			require.ErrorAs(t, Unapplied("failed to remove a member: "+tt.err.Error(), tt.err), &failure)
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Equal(t, tt.client, failure.ClientError)
+			require.Equal(t, tt.throttled, failure.Throttled)
+			require.Contains(t, failure.Message, "failed to remove a member")
+			if tt.throttled {
+				require.True(t, strings.HasPrefix(failure.Message, "AWS limited the rate of calls, so it changed nothing. Deploy again later: "))
+			}
+		})
+	}
+}
+
+// Test_ThrottleWith5xx checks a throttle AWS answers with a 5xx, such as EC2's RequestLimitExceeded or S3's SlowDown
+// with 503: it applied nothing, as a throttle with a 4xx does.
+func Test_ThrottleWith5xx(t *testing.T) {
+	limit := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "RequestLimitExceeded", Message: "Request limit exceeded."})
+	slowDown := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."})
+	invalid := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidParameterValue", Message: "bad"})
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+
+	require.False(t, Retried(attempts(limit, limit, limit)), "a throttled attempt applied nothing")
+	for _, err := range []error{limit, slowDown, attempts(limit, limit, limit), attempts(slowDown, slowDown)} {
+		var failure *native.Failure
+		require.ErrorAs(t, Rejected(err), &failure, "%v", err)
+		require.True(t, failure.Throttled, "%v", err)
+		require.False(t, failure.ClientError, "%v", err)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome, "%v", err)
+	}
+
+	var failure *native.Failure
+	require.ErrorAs(t, Rejected(attempts(limit, invalid)), &failure)
+	require.True(t, failure.ClientError, "AWS throttled the first attempt, so the 400 shows what it does with the call")
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+
+	require.ErrorAs(t, Rejected(attempts(unavailable, limit)), &failure)
+	require.True(t, failure.Throttled)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first 503 may have reached AWS")
+}
+
+// Test_RejectedRead checks that the error of a call that only reads is sorted by AWS's last answer, however the SDK
+// retried it, because a read changes nothing.
+func Test_RejectedRead(t *testing.T) {
+	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"})
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+
+	var failure *native.Failure
+	require.ErrorAs(t, Rejected(attempts(unavailable, denied)), &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "a change may have reached AWS")
+
+	require.ErrorAs(t, RejectedRead(attempts(unavailable, denied)), &failure)
+	require.True(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.Equal(t, attempts(unavailable, denied).Error(), failure.Message)
+
+	require.ErrorAs(t, RejectedRead(attempts(unavailable, throttling)), &failure)
+	require.True(t, failure.Throttled)
+	require.False(t, failure.ClientError)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.NotContains(t, failure.Message, "earlier attempt")
+
+	for _, kept := range []error{nil, unavailable, attempts(denied, unavailable), NotFound(attempts(unavailable, denied), "AccessDenied")} {
+		require.Equal(t, kept, RejectedRead(kept), "%v", kept)
+	}
 }

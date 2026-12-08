@@ -23,31 +23,31 @@ creates a logger, builds the server, and hands execution to shared hosting.
 
 ## Quick Reference
 
-| Topic | Start Here |
-|------|------------|
-| Startup | `cmd/ucpd/cmd/root.go` |
-| HTTP/API wiring | `pkg/ucp/frontend/api/server.go` |
-| Top-level routes | `pkg/ucp/frontend/api/routes.go` |
+| Topic            | Start Here                                     |
+|------------------|------------------------------------------------|
+| Startup          | `cmd/ucpd/cmd/root.go`                         |
+| HTTP/API wiring  | `pkg/ucp/frontend/api/server.go`               |
+| Top-level routes | `pkg/ucp/frontend/api/routes.go`               |
 | Proxy/adaptation | `pkg/ucp/frontend/controller`, `pkg/ucp/proxy` |
-| Resource IDs | `pkg/ucp/resources` |
+| Resource IDs     | `pkg/ucp/resources`                            |
 
-| Test Focus | Packages |
-|-----------|----------|
+| Test Focus           | Packages                                        |
+|----------------------|-------------------------------------------------|
 | Unit and route tests | `./pkg/ucp/frontend/...`, `./pkg/ucp/proxy/...` |
-| Integration coverage | `./pkg/ucp/integrationtests/...` |
-| Broad safety check | `./pkg/ucp/...` |
+| Integration coverage | `./pkg/ucp/integrationtests/...`                |
+| Broad safety check   | `./pkg/ucp/...`                                 |
 
 ## Core Packages
 
-| Package | Responsibility |
-|--------|----------------|
-| `pkg/ucp/frontend` | HTTP handlers, route registration, API surface |
-| `pkg/ucp/proxy` | request forwarding and proxy helpers |
-| `pkg/ucp/aws` | AWS-specific adaptation logic |
-| `pkg/ucp/resources` | UCP resource ID parsing and construction |
-| `pkg/ucp/datamodel` | version-agnostic UCP storage model |
-| `pkg/ucp/server` | service startup and hosting integration |
-| `pkg/ucp/config` | runtime configuration types |
+| Package             | Responsibility                                 |
+|---------------------|------------------------------------------------|
+| `pkg/ucp/frontend`  | HTTP handlers, route registration, API surface |
+| `pkg/ucp/proxy`     | request forwarding and proxy helpers           |
+| `pkg/ucp/aws`       | AWS-specific adaptation logic                  |
+| `pkg/ucp/resources` | UCP resource ID parsing and construction       |
+| `pkg/ucp/datamodel` | version-agnostic UCP storage model             |
+| `pkg/ucp/server`    | service startup and hosting integration        |
+| `pkg/ucp/config`    | runtime configuration types                    |
 
 ## How It Works
 
@@ -70,16 +70,198 @@ GET `.../<alias>` reads UCP's record of the alias, then reads AWS by the identif
 
 UCP calls AWS through Cloud Control, except for types a native handler in `pkg/ucp/aws/native` serves: types with no CloudFormation type, and types Cloud Control can't create in the request's region. Both use the same record and worker. See [Native handlers](../ucp/aws.md#native-handlers).
 
-### Internal mTLS endpoint
+### Internal endpoint
 
-The Kubernetes APIService endpoint (Service port 443 to container port 9443,
-using the `ucp-cert` certificate) is unchanged by internal authorization. When
+The Kubernetes APIService endpoint (Service port 443 to container port 9443)
+uses the `ucp-cert` certificate. With authorization off, the chart generates it.
+Otherwise cert-manager issues it from the namespaced `radius-apiserver-issuer`
+as a 24-hour certificate renewed after 16 hours. cert-manager's cainjector
+copies `ca.crt` of the `radius-apiserver-ca` Secret, the self-signed CA
+certificate, into the APIService `caBundle` and follows each renewal of that CA
+without `rad` running; the API server never trusts the `ca.crt` of UCP's
+certificate Secret. `rad` writes the current `caBundle` itself, so it verifies
+only the current trust, not that cainjector can update the APIService when the
+CA renews. On upgrade or rollback from the Helm-generated `ucp-ca`,
+`rad` applies `radius-apiserver-ca` and its Issuers with Helm ownership metadata
+before the Helm call, waits for cert-manager to issue the CA, and trusts both
+CAs through the `radius-apiserver-trust` Secret before Helm reissues UCP's
+certificate. It keeps both trusted until every UCP pod serves
+a certificate from `radius-apiserver-ca`, and then points the APIService at
+`radius-apiserver-ca` and deletes `radius-apiserver-trust`. When authorization
+turns off, `rad` instead applies the `ucp-cert` Secret that the target release renders,
+trusts its CA alongside `radius-apiserver-ca`, and moves UCP onto it before the
+Helm call, so the `ucp-ca` `caBundle` Helm applies matches what UCP serves.
+After Helm, once UCP serves `ucp-cert`, `rad` removes its cert-manager inject
+annotation and sets the `caBundle` to the CA of `ucp-cert` in one patch guarded
+by the APIService's uid and resourceVersion, then deletes the
+`radius-apiserver-ca`, `ucp-apiserver-tls` and `radius-apiserver-trust` Secrets,
+so cainjector cannot add `radius-apiserver-ca` back. Before that, it deletes
+any `radius-apiserver-ca` chain left by an upgrade to authorization on that
+stopped before Helm, except objects the applied chart still declares.
+`rad` decides which certificate the release serves from the applied
+manifest, not from its values, so an older chart that ignores the
+authorization values is handled as authorization off. `rad uninstall
+kubernetes` deletes the same Secrets after Helm; when that cleanup fails, a
+later `rad uninstall kubernetes` finds no Radius release and resumes it. Each delete applies only
+when `rad` owns the object and it is unchanged since `rad` read it; otherwise
+`rad` leaves it and warns. In the
+`selfSigned` certificate mode, the only mode supported today, this CA is
+separate from the `radius-ca` that signs component server certificates, and no
+Radius component trusts it.
+UCP reloads it without a restart. When
 the authorization mode is `dryRun` or `enforce`, UCP also serves the same routes
 on a separate internal port, 9444 (Service port name `internal`, config
 `server.internalPort`), for traffic from other Radius components. That endpoint
-uses `mtls.ListenAndServe` with the mounted `ucp-mtls` certificate, accepts any
-Radius component identity, and reloads certificates without a restart. See
-[Shared Runtime And ARM-RPC](shared-runtime-and-armrpc.md#internal-component-authorization-mtls).
+uses `mtls.ListenAndServe` with UCP's `ucp-spiffe` server certificate, requires
+a ServiceAccount token with audience `ucp`, accepts any Radius component identity,
+and reloads certificates without a restart. See
+[Shared Runtime And ARM-RPC](shared-runtime-and-armrpc.md#internal-component-authorization).
+
+In `off` mode the aggregation server serves a static certificate and key. In `dryRun` and `enforce`, it reloads the `ucp-cert` certificate and key without reading `ca.crt`. Each handshake captures one generation and preserves the authenticator's request-header client policy. Requests on pooled connections require that their original serving generation is still valid. Replacing the pair retires the old generation: the next request on each pooled connection is still served while the old pair is unexpired, but the response closes the connection (HTTP/1.1) or starts a graceful GOAWAY (HTTP/2), so later requests handshake with the current pair. An expired old pair or an invalid projection fails the request with `503`; repairing the projection cannot revive the old generation. Serving-certificate renewal does not itself migrate the legacy CA or prove aggregator adoption.
+
+Steady-state selfSigned injection follows `radius-apiserver-ca/ca.crt`; BYO uses the public-only `radius-apiserver-trust` Secret. A journal-bound rotation selects its own public source. [Ordinary reconciliation](../../pkg/cli/helm/certificate_aggregation_trust.go) observes the exact selected DER set without deleting this source or racing a merging injector with unconditional patches. It then inventories the actual Service, EndpointSlices, Deployment, ServiceAccount and selected Pods before and after TLS-only serving measurements. This is observed convergence, not protection against future shared-controller writes.
+
+The [schema4 model](../../pkg/cli/helm/certificate_lifecycle.go) pins independent internal and aggregation anchors, issuers, public sources and observed identities. The [chart resolver](../../deploy/Chart/templates/_rotation.tpl) rejects active or legacy journals and accepts only compatible completed snapshots with matching UID, ownership, journal binding and exact bytes. Unrelated metadata updates do not invalidate a completed snapshot; active phases retain their exact observed revision. The executor renders staged issuers from the selected chart under recorded resource intent, then reconciles the original chart after retirement.
+
+The production rotation entrypoint performs read-only A9 target preparation and then fails before Lease, import, journal or source writes. Production authority-specific reporting and authorized acquisition are incomplete, including actual Kubernetes aggregator cache adoption. The wired exact-Pod serving observer cannot substitute for that evidence. The CLI must not mint or extract component tokens, impersonate UCP, forward API credentials to workloads or add an anonymous proof route. Explicit legacy proof configuration also fails UCP startup; the old metrics proof endpoint is not an available observation path.
+
+Fresh enabled CLI bootstrap uses Kubernetes/cert-manager public state to stage roots and permanent public trust before applying the full chart; it does not require workload observer credentials. Legacy rotation/bootstrap implementations are removed, and any legacy journal or namespace creation marker requires recovery with the matching pre-token release. The shared [operation guard](../../pkg/cli/helm/certificate_rotation_operation.go) protects supported writes with ownership, cancellation and conditional-write checks. A11 provider journals remain fail-closed without their full validator. Automatic issuer transitions and expired-anchor recovery remain unsupported. See [the chart's lifecycle limits](../../deploy/Chart/README.md#internal-service-certificate-modes); no local fixture establishes live issuance, compatible-image, HA, compromise-recovery or full incident-response acceptance.
+
+### Execution records and operations
+
+An execution record lets UCP delegate one approved piece of work to other Radius components without giving them standing authority. It pins the approval: the submitter, the initiating subject, the approved actions and targets, the application, the environment and the template digest. An operation is one step of a record, assigned to one component.
+
+Any component can read records through [`pkg/authz/execution`](../../pkg/authz/execution), but only UCP writes them, through [`pkg/ucp/internal/execution`](../../pkg/ucp/internal/execution). Changes to stored fields follow the [reader-before-writer release rule](../contributing/contributing-releases/README.md#prerequisites).
+
+Records expire and cannot be extended, and closing, revoking or expiring a record is terminal. UCP periodically deletes ended records and their operations. Record IDs are not credentials and do not replace backend write isolation between components.
+
+If operation creation commits but approval revalidation fails, `OperationCommittedError` carries the operation ID and ETag for recovery. If revalidation finds that the record ended, creation conditionally cancels the inserted operation, including when it missed the record-end scan; recovery failures remain in the returned error. The caller must reread and revalidate that operation instead of creating another; the error grants no permission to execute. Final results must be valid UTF-8 JSON to preserve their bytes on duplicate reads.
+
+Cleanup reports malformed rows by storage key and continues with unrelated rows and records; listing, storage and cancellation failures stop the pass. Both backends read the inventory in pages of 100. PostgreSQL pagination uses `(created_at, id)` to retain tied rows. The Kubernetes backend reads sweep pages (`database.WithSweepPaging`) of at most 100 objects with a list limit and continue token, so each list response is bounded. Each scan still keeps every due row, payload included, until it has read all pages, so cleanup memory grows with the number and size of overdue records and results. Its pages read one snapshot and return the copy reads return when an entry also has a legacy copy. If a continue token expires during a long pass, the pass continues in the latest snapshot. That snapshot can return a row again, for example one that migration moved to a later name; a row returned again with the same ETag is deleted once. An entry that changed in between is caught on the next pass.
+
+#### Approval checks
+
+The approval library issues a record from the fully expanded plan and stores exact permission and target pairs in `Bounds`. `Routes` contains only the executable pairs, not semantic prerequisites. Callback admission checks the authenticated submitter, active record, resolved deployment bounds, executable route and optional live user policy. Application and environment IDs use canonical lowercase comparison; template digests, recipe pins and recorded identities remain exact. Read permissions may be prerequisites. Only write routes create operations; deployment callbacks admit planned reads without one (see [Deployments](#deployments)).
+
+Operation creation separately requires the operation's action and resource to match a pair in both its owning record's `Routes` and `Bounds`; prerequisites alone cannot authorize executable work. Receivers verify both memberships again and compare the delivered input hash. Callback admission alone does not verify a body or operation input. These are library boundaries; production issuance and dispatch are not installed here.
+
+Input hashes use `input:v2:sha256:` and reject the previous format. They bind the method, literal path, API version, conditional headers, exact `Content-Type` and `X-Ms-Arm-Resource-System-Data` header values, canonical JSON body, immutable recipe pin and canonical resolved recipe parameters. Repeated bound headers are rejected. Numeric token spelling is preserved because provider decoders distinguish `1` from `1.0` and positive from negative zero. A trusted recipe adapter must supply the complete effective parameters, including environment overrides, in `Input.RecipeParameters` on both approval and verification; this layer does not resolve them or wire a recipe worker. Binding system metadata prevents substitution under the same approval, but does not assert its provenance.
+
+#### Work and leases
+
+A worker must claim an operation through UCP before running it, and only the assigned component can claim it. Claim admission checks that the operation's exact action/resource pair is in both the record's `Routes` and `Bounds` before either acquiring a lease or returning a completed result. A lease never outlives its record, and ending a record cancels its open operations in bounded pages on backends that support pagination. Malformed rows are reported by storage key without blocking other rows; storage failures stop the pass. The scan still traverses unrelated operations, and Kubernetes listing remains unbounded; record-scoped indexing and bounded Kubernetes enumeration are follow-up work. The lease holder may read the dependencies UCP extracts from its bound input and add child operations within the approval, and UCP assigns each child to the component that owns its resource type.
+
+Each successful acquisition returns a fresh 256-bit proof only through `Claim.Attempt()`. The lease stores its SHA-256 digest, never the proof. Later holder checks require the exact component, attempt ID, generation and proof; ordinary reads cannot reconstruct a usable attempt. Extension preserves the proof, while reclaim or release followed by a new claim rotates it. Completed replay returns no attempt. If a claim response is lost, the proof cannot be recovered by rereading: wait for reclaim. A claim whose lease expires during persistence returns `ErrLeaseExpired`, not an acquired claim. Workers must also discard responses whose lease expired in transit and recheck before each step. Proofs belong only in transient authenticated holder calls, not queues, results, persisted callback or inventory state, logs or errors.
+
+#### Nested records
+
+A submitter can issue a nested record for a sub-step, such as a nested deployment. The nested record must narrow its parent: a subset of the approval and no later expiry. Ending a record ends its descendants.
+
+#### Ownership and provenance
+
+`routing.componentOwners` maps resource types to the component that owns them, and only the owner receives child work for a type. Records submitted by the Radius controller carry provenance for their source object, so UCP can revoke them when the object changes or goes away. UCP records the outputs a record creates, delete-only records may remove only those outputs, and after a period in `off` or `dryRun` a mode fence blocks stale deletes until an operator [confirms the restart](../../deploy/Chart/README.md#resuming-enforce-after-off-or-dryrun). Cleanup authority follows the full source identity across a same-ID output replacement even when its recorded subject, application, or environment changes; those fields partition cleanup derivation and policy evaluation but are not live ownership predicates.
+
+#### Execution APIs
+
+When component authorization is not `off`, UCP serves these routes under `<pathBase>/internal/execution`:
+
+| Method | Path                                                                     | Purpose                   |
+|--------|--------------------------------------------------------------------------|---------------------------|
+| `GET`  | `/status`                                                                | Mode and missing adapters |
+| `POST` | `/records/{recordId}/nested`                                             | Issue a nested record     |
+| `POST` | `/operations/children`                                                   | Create a child operation  |
+| `POST` | `/leases/claim`, `/leases/extend`, `/leases/release`, `/leases/complete` | Worker leases             |
+
+The mutation APIs serve requests only in `enforce`, with their adapters present and a successful live `RuntimeOptions.IsolationReadiness` check. An absent or failing check returns `503 AuthorizationUnavailable` before any fence access, including reuse of an existing enforce epoch. Production supplies no check yet, so execution mutations remain unavailable until Stack D (#13680) supplies backend-access verification; confirming a latch token alone cannot enable them. `GET /status` remains observational and available. After the initial readiness gate, UCP validates the API version and bounded request input before rechecking isolation and activating the fence, so malformed requests cannot create an epoch. UCP passes an operation to its assigned component in the `X-Radius-Execution-Envelope` header, which it strips from inbound requests and attaches only for the approved input. Its destination matching reuses the mTLS service-host matcher, including case, trailing-dot and service cluster-domain aliases. No route creates a root record; deployment approval issues them. Only an acquired `/leases/claim` response includes `attempt`, with its holder proof; completed replay and losing claims do not. Extend, release, complete and child-operation requests must present that attempt with its canonical proof, or UCP rejects them as invalid requests before reading the lease.
+
+The Radius and Azure proxies reject unanchored mutations from the authenticated deployment-engine submitter in `enforce`, independently of user policy. The fallback runtime retains that submitter identity when adapters are absent. GET/HEAD and unanchored user or other-component requests remain unchanged; `dryRun` reports would-deny instead of rejecting. Named Azure callbacks also enter the binder and fail closed: this layer does not supply Azure work expansion or forwarding of approved Azure execution envelopes. AWS execution binding belongs to the later AWS-plane integration.
+
+Child-operation input bodies are limited to 4 MiB before admission; the larger execution API request limit accommodates both the parent and child input plus their metadata. Provider-write isolation and the non-enforce confirmation token are separate prerequisites: the staging gate does not implement credential revocation or infer isolation from the token.
+
+#### Deployments
+
+In `enforce`, UCP uses the deployment engine's side-effect-free preflight endpoint to expand a user's deployment `PUT`, pins its input and expansion digests in a root approval, and binds the forwarded request to the deployment engine's operation. Nested deployments are expanded through the same preflight and must narrow their parent.
+
+Route write permission alone does not authorize environment use, application attachment, or connections. For each property reference in a write, at root and nested issuance and again at each callback, the resolver adds the check the catalog requires of that reference, such as `use/action` on an environment, `write` on an application, or `connect/action` on a connection source. It rejects a reference that no catalog rule checks with `400`.
+
+In `enforce`, UCP approves each user's deployment `PUT`, writes the root record and an operation for the deployment engine, and forwards the request with its envelope; in `dryRun`, it logs the preview and forwards the request unchanged. A new approval revokes the same user's previous approval of that deployment. Approval passes the same isolation-readiness gate as the execution APIs and validates the route before activating the fence, so until production supplies a readiness check an `enforce` deployment `PUT` returns `503 AuthorizationUnavailable`. Until the deployment engine implements callbacks, the root operation stays queued until the record expires.
+
+The engine claims the root operation and sends each callback through UCP with its envelope and exactly one `X-Radius-Execution-Attempt: v=2;attemptId=<lowercase UUID>;generation=<n>;proof=<base64url>` header. The header must name the attempt and generation of the lease the engine currently holds on the root operation and carry the proof UCP returned only to that claim's winner; a missing, repeated, malformed, proofless (`v=1`), wrong-proof or stale header is denied with `OperationNotAssigned`. UCP keeps the proof in memory only and strips the header before forwarding, so a provider never receives the engine's proof. A callback body must match a digest pinned at preflight, so a changed non-secure value is denied. Deployments whose request bodies depend on another resource's runtime output are refused for now. Each callback step is identified by its route and approved body digest, and a route holds at most one open operation. A body that already succeeded on its route is not forwarded again (`409`), and an older body cannot follow newer work on that route, so a redelivered body can't overwrite a later write. A failed step can retry while it is still the route's latest. A callback `GET` is a read: it is admitted when the preflight planned it, or when it reads a resource the approval plans to write, and it is checked but creates no operation. A provider status or result poll whose body cannot be read in full, or is not a JSON object, leaves the operation open.
+
+### User Authorization Policy Lifecycle
+
+`userAuthorization.enabled: true` in the UCP YAML configuration opts into the policy runtime and request-target observations; omission or `false` leaves `Options.UserAuthorization` nil. This switch is separate from internal component `authorization.mode` and does not enable workload enforcement or change caller-authentication requirements. Reserved policy mutations are rejected independently of this switch.
+
+[NewOptions](../../pkg/ucp/options.go) constructs the existing `PolicyStore` and `PolicyCache` through [PolicyRuntime](../../pkg/ucp/authorization/runtime.go), using the configured `database.Client` (Postgres or API server store in production). The UCP host owns one blocking `PolicyRuntime.Run` call. Startup immediately loads policy and recovers pending intent through the existing store; checks repeat every five seconds. Every cache refresh, including explicit local refreshes and post-commit checks, waits at most five seconds for the refresh gate and is bounded by the thirty-second freshness limit overall, because a later result is unusable. A full load slower than one poll interval therefore completes rather than restarting at the anchor; an earlier caller deadline still applies, and a failed or partial load is never published. The mutation itself retains its caller's context rather than inheriting the refresh deadline. Cancellation stops in-flight reads and the refresh loop; the host joins the loop on shutdown. Local callers own their calls to `Refresh` or `Mutate`, which are also cancelled when the runtime stops.
+
+The policy anchor must already have been initialized through `PolicyInitializer` with a trusted initialization verifier. This layer supplies neither bootstrap principals nor a production initializer or initialization endpoint. A missing anchor, corrupt policy, or failed startup recovery leaves the runtime `Unavailable`, logs the refresh error, and retries; it never creates an anchor, substitutes empty policy, or assumes `Disabled`. Construction errors fail startup. The default UCP wiring uses the release permission catalog, without dynamic registration extensions: persisted unregistered permissions remain inert while known permissions still work; new or updated role definitions must contain only known permissions. The runtime supplies no settings-change guard, so settings changes remain unavailable rather than bypassing rollout prerequisites. Existing trusted bootstrap assignments can support additive changes and explicit same-tuple imperative promotion through the store's safety checks; the runtime does not create them.
+
+`Options.UserAuthorization.State()` is safe even on a nil runtime and returns typed `NotConfigured`, `Unavailable`, or `Fresh` status. `LastKnownMode` is distinct from availability: it is empty until a successful load and is diagnostic, potentially stale information while unavailable. `LastError` exposes the most recent refresh failure and clears after recovery. The attempt's context takes precedence over driver errors: cancellation preserves the previous diagnostic, and an expired deadline records only `context.DeadlineExceeded`. A failed check never renews freshness. At exactly thirty seconds since the start of the last successful check, `Ready` fails and `Evaluate` returns `ErrAuthorizationUnavailable` without decisions. Cancellation also makes the runtime unavailable immediately, even for a young cache.
+
+`Mutate` requires fresh policy independently of workload mode, delegates access and safety checks to the existing store, and immediately checks the committed generation after successful or idempotent writes. A post-commit refresh failure returns `ErrAuthorizationUnavailable` with explicit committed-change context, not success; callers must inspect policy/history before retrying. No HTTP policy-write path is added here. Future handlers must derive identity and actor metadata from trusted server context, protect writes in every mode, and translate authorization unavailability to HTTP 503 rather than using a snapshot directly.
+
+**Readiness scope differs from the design's global readiness proposal:** `Ready` describes authorization readiness only; it does not withdraw the pod from discovery or change the Helm readiness probe. Global withdrawal would also block ordinary `DryRun` workloads, contradicting their nonblocking error behavior. The request layer must choose ordinary workload error behavior explicitly while keeping policy writes protected and evaluator data unavailable; stale policy must never become an allowing decision.
+
+### User Authorization Request Observations
+
+[ObserveRequests](../../pkg/ucp/authorization/requests.go) runs after verified caller authentication and before ARM context construction, module routing, and cloud/Radius proxies. It removes the configured path base for mapping, without modifying request bodies, headers, query strings, or downstream responses. The release catalog maps the HTTP method and target to permission checks. Cloud plane paths follow router ownership and the router's literal segment spelling: Azure paths other than the exact local credential routes record `System.Azure/credentials/use/action` on the plane, and AWS paths under `accounts/{id}/regions/{region}/providers` record `System.AWS/credentials/use/action` on the plane. Paths the observer cannot map are recorded as `indeterminate`. The observer maps the escaped path that the router matches, so percent-escaped spellings are also recorded as `indeterminate`. `PolicyRuntime.EvaluateRequest` reads mode, generation, mapping, and target decisions from one fresh snapshot; unavailable policy returns neither a current mode nor decisions.
+
+Fresh `Disabled` skips workload checks. Fresh `DryRun` logs each target check as `allow` or `wouldDeny`, with `coverage: targetOnly`, permission, target, policy generation, and verified principal when present. These are target-check observations, not complete request authorization grants. Unknown types/actions, unidentified callers, mixed-resource lists, operation polling that needs original request context, and denied parent-list checks requiring per-item filtering produce `indeterminate`, not invented allow/deny decisions. Bodies, query strings, credentials, granting assignment IDs, and role IDs are excluded from these events. Observation and protected-rejection logs run before resource-ID logger enrichment; protected policy targets are redacted even for read decisions, while downstream handlers retain their ordinary resource-ID logging. UCP's logger exempts these observations from zap's production sampling, so a burst of `allow` events can't suppress a `wouldDeny`. Discovery has no resource-content check.
+
+**Unavailable configured policy is explicitly observation-only:** startup failure, missing initialization, stale data at the thirty-second boundary, and runtime cancellation log `AuthorizationUnavailable` and continue ordinary requests. The current mode is unknown, not `Disabled`; `LastKnownMode` is never used to decide. This preserves ordinary `DryRun` availability but is not an enforcement guarantee if a previously loaded mode was `Enforce`. Full enforcement rollout is unsupported: a fresh `Enforce` policy returns HTTP 503 `AuthorizationUnavailable` for workload requests instead of claiming partial enforcement. Discovery remains available.
+
+**No public policy writer is installed.** Mutating methods targeting `Radius.Core/roleDefinitions`, `roleAssignments`, `authorizationSettings`, `accessChanges`, or the private `System.Authorization` namespace are rejected before generic/proxy dispatch in every mode, even when the runtime is absent or unavailable. Missing verified identity returns HTTP 401 `InvalidAuthenticationInfo`; verified users, including administrators, receive HTTP 503 `AuthorizationUnavailable` because the safe writer is not available. Radius components verified on the internal listener have no user identity and receive HTTP 403 `AuthorizationFailed` with a redacted target. Unknown actions, extension scopes, and encoded namespace spelling cannot bypass this guard. This intentionally keeps management unavailable rather than exposing generic writes to the policy store. In particular there is no settings bootstrap implementation: a future writer must require the specific Kubernetes SubjectAccessReview `update` on `authorizationsettings/default` in `api.ucp.dev` in `Disabled`/`DryRun`, plus the existing store safety checks; broad provider access is not a substitute.
+
+The protected-target guard checks successive URL parses, matching the Azure proxy's interpretation of encoded separators and query/fragment delimiters rather than only unescaping percent sequences. It rejects protected targets at each step and fails closed if the target still changes after eight passes. A parse error ends inspection: an ordinary resource name containing a literal percent is not itself a policy mutation, and routing retains responsibility for rejecting invalid requests. The guard does not rewrite the forwarded URL.
+
+Ordinary deployments and their payloads continue unchanged. This layer does not implement deployment delegation, template preflight, reference extraction, PATCH effective-state checks, or response filtering, and does not scan templates or promise atomic rejection of mixed workload/policy deployments before workload side effects. Any attempted policy mutation that returns through UCP, including a deployment's subrequest, hits the same protected guard; there is no public writer or mutable generic resource record that commits policy. Direct access to a downstream component or database remains outside this user-facing boundary and requires the separate internal component authorization boundary.
+
+### User Authorization Inspection
+
+[Inspection](../../pkg/ucp/authorization/inspection_http.go) serves `GET /providers/Radius.Core/whoAmI` and `POST {scope}/providers/Radius.Core/checkAccess` with API version `2025-08-01-preview`, before generic resource/proxy routing. These operations require verified caller identity in every workload mode, including `Disabled`. Missing identity returns HTTP 401; absent, stale, starting, or stopped policy returns HTTP 503 `AuthorizationUnavailable`, never a fabricated `Disabled` response. The observer defers only these inspection operations to their explicit handlers, so they also work with fresh `Enforce` policy without enabling workload enforcement. The protected policy-mutation boundary remains unchanged.
+
+Both layers use the same mount-aware inspection matcher. A single trailing slash remains a local inspection request, including on cloud-plane paths; unsupported scopes fail locally rather than reaching a proxy. Off-mount requests do not receive the inspection exemption from workload observation.
+
+`WhoAmI` returns the stable principal, verified groups, issuer, mode, and whether an installation-wide built-in Radius Administrator assignment matches the caller or their groups. Its optional `warnings` field comes from the same fresh policy: disabled/observation-only/unsupported enforcement, bootstrap-only administrators, and unavailable recovery-grant management. Warnings disclose no assignments or other principals. This slice does not create recovery grants or provide recovery management.
+
+`CheckAccess` evaluates every requested permission and concrete target, preserving request order and returning one generation and mode for the complete batch. Both the authorization to inspect someone else and all returned results use the same immutable snapshot, captured under short read locks; evaluation never holds refresh locks. Before publishing any result, inspection rechecks the captured snapshot's freshness and runtime cancellation, not a newer cache timestamp. Decisions reflect real grants even in `Disabled` and `DryRun`. The scope must be a supported assignment scope, and every target must be within it. Invalid scopes, unknown permissions, malformed or oversized JSON, empty batches, and caller-supplied group memberships fail explicitly. Granting role and assignment identifiers are not returned.
+
+Access-check input is limited to 100 checks per request, 256 characters per principal issuer or permission, 512 per principal subject, 128 per display name, and 2048 per scope or target including its leading slash (2047 for the URL's scope parameter without that slash). Lengths count Unicode characters, matching the TypeSpec/OpenAPI constraints. Principal type is a closed enum (`user`, `group`, `workload`). The 128-character display-label bound follows the authorization resource-name convention; the larger subject bound accommodates Kubernetes service-account identities with a 63-character namespace and a 253-character account name. Issuer and permission bounds leave room for trust domains and catalog names; path bounds accommodate hierarchical IDs without permitting unbounded parsing. Batches and fields are validated before policy access in both the HTTP handler and runtime; violations return HTTP 400 `InvalidRequestContent` with the field and limit, including through the CLI. The 1 MiB JSON body cap remains a separate bound. Split larger batches into separate requests; each response has its own generation, not a cross-request consistency guarantee.
+
+Omitting `principal`, or supplying the exact verified principal tuple within the input limits, checks the caller with their current verified groups. Explicit `principal: null` is invalid input, not omission. The `AccessCheckPrincipal` input bounds do not constrain the verified `Principal` output: `WhoAmI` and omitted-principal self checks preserve full subjects, issuers, and groups without truncation. A different principal first requires `Radius.Core/checkAccess/action` at the inspection scope in every mode; denial is HTTP 403. Another group can be evaluated against its own assignments without enumerating members. Another user or workload returns HTTP 503 `AuthorizationIndeterminate`: the forwarded request cannot establish that other identity's memberships, and dropping unknown groups would produce misleading denials. There is no directory resolver or impersonation delegation in this slice.
+
+Request, principal and check properties require exact, unique JSON field names. Unknown keys, including case variants such as `Principal` or `DisplayName`, and duplicate member names return HTTP 400; neither can overwrite a canonical null field. An omitted display name is valid, but explicit `displayName: null` is not. Scope-length bounds apply to access-check inputs only, not existing policy scope properties, policy-change filters or management URL parameters. The inspection permission-length bound does not constrain existing role definitions, catalog entries or effective-access permission lists. Both `checkAccess` operations use `BoundedAccessCheckRequest`; the existing `AccessCheckRequest` used by installation and scoped `explainAccess` retains its original batch, principal and target contracts without these new bounds. This schema separation does not add an explain-access handler.
+
+The read-only [`rad auth` commands](../../pkg/cli/cmd/auth/auth.go) use the current workspace's normal Kubernetes connection and generated authorization clients. All support `--workspace` and `--output json|table`:
+
+```bash
+rad auth whoami --output json
+rad auth status
+rad auth access check --action Radius.Core/applications/read
+rad auth access check --scope / --action Radius.Core/applications/read --target /planes/radius/local --action Radius.Core/applications/write --target /planes/radius/local
+rad auth access check --scope / --principal group:developers --action Radius.Core/applications/read
+```
+
+`access check` defaults scope and target to the workspace resource group. The resolved scope is validated before connecting, including when it comes from workspace configuration; `/` selects installation scope, while query strings, fragments, and dot segments are invalid. Repeat `--action` for a batch; either omit all `--target` flags or supply one per action in the same order. `--principal` takes `user:<subject>`, `group:<subject>`, or `workload:<subject>`; `--issuer` defaults to the current caller's verified issuer. A denied policy check is a successful inspection with `allowed: false`, not a command failure or a workload-enforcement decision. Both output formats require a complete identity response or a complete, ordered result for every requested check. When `--principal` is supplied, the returned principal's type, issuer, and subject must exactly match the request; display names do not affect identity equality. Missing required fields, incomplete batches, or a mismatched explicit principal fail before formatting. Transport, authentication, authorization, unavailable-policy, and indeterminate-membership errors are command failures with no success-shaped output.
+
+Omit `--principal` to check the caller. An explicitly empty `--principal=` is an error before connection, not a self check.
+
+#### Kubernetes access to inspection
+
+The chart creates the unbound `ucp-inspection` ClusterRole for ordinary users of the aggregated API. It grants only `get` on `providers/whoAmI` (used by both `whoami` and `status`) and `create` on `providers/checkAccess`, with resource name `Radius.Core` in API group `api.ucp.dev`. Kubernetes classifies the read-only access-check POST as `create`, like its own access-review APIs; this does not grant policy or workload writes. The chart adds no binding, no `system:authenticated` grant, and no aggregation into Kubernetes' `view` role. A cluster administrator can opt in an existing Kubernetes user explicitly:
+
+```bash
+kubectl --context <cluster-context> create clusterrolebinding radius-inspection-alice \
+  --clusterrole=ucp-inspection --user=alice
+rad auth whoami --output json
+rad auth status --output json
+rad auth access check --scope / --action Radius.Core/applications/read \
+  --target /planes/radius/local/resourceGroups/team-a
+```
+
+Replace `<cluster-context>` with the intended cluster; use the matching Radius workspace for the `rad` commands. `--scope /` selects the installation endpoint covered by this role, while `--target` can still select a concrete resource group or descendant. The default workspace-scoped POST is **not** covered: Kubernetes interprets that URL as `create` on `planes/local` named `radius`, which cannot be restricted to the inspection suffix and would grant unrelated plane writes. Such a caller receives Kubernetes HTTP 403 before reaching UCP. Other provider names/subresources and all plane mutations remain forbidden by `ucp-inspection`; an unbound ordinary user receives Kubernetes 403 even for inspection.
+
+This Kubernetes role only permits transport to UCP. It does not configure trusted caller authentication, initialize user policy, assign Radius grants, or bypass the Radius permission required to inspect another principal. Those prerequisites remain separate; successful transport can still return the documented UCP 401/403/503 errors.
 
 ## Invariants And Constraints
 
@@ -104,6 +286,7 @@ Radius component identity, and reloads certificates without a restart. See
 
 ### Suggested Test Scope
 
+- Deterministic lifecycle and host-wiring checks: `go test -race ./pkg/ucp/authorization ./pkg/ucp ./pkg/ucp/server -short -count=1`. Lifecycle tests use `testing/synctest`, including startup failure/recovery, five-second polling, the exact thirty-second boundary, local refresh, and cancellation.
 - `go test ./pkg/ucp/...`
 - Pay particular attention to route, proxy, and integration-style tests under:
   `pkg/ucp/frontend/...`, `pkg/ucp/proxy/...`, and `pkg/ucp/integrationtests/...`

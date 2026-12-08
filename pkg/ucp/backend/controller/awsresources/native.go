@@ -34,8 +34,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
-// now returns the current time. Tests replace it.
-var now = time.Now
+// Now returns the current time. Tests replace it.
+var Now = time.Now
 
 // timedOut means the handler's timeout passed before the operation finished.
 type timedOut struct {
@@ -63,7 +63,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 	region := id.FindScope(resources_aws.ScopeRegions)
 	nativeOp := native.Operation(op)
 	timeout := t.Handler.Options().Timeout(nativeOp)
-	deadline := now().Add(timeout)
+	deadline := Now().Add(timeout)
 	interval := ucp_aws.MinPollInterval
 	for {
 		var progress native.Progress
@@ -92,7 +92,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 		if progress.Done {
 			return progress, nil
 		}
-		if !now().Before(deadline) {
+		if !Now().Before(deadline) {
 			return progress, &timedOut{timeout: timeout, progress: progress}
 		}
 

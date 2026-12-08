@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2/types"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -49,6 +48,7 @@ var (
 	_ native.Handler       = (*ListenerCertificate)(nil)
 	_ native.ScopedReader  = (*ListenerCertificate)(nil)
 	_ native.ScopedDeleter = (*ListenerCertificate)(nil)
+	_ native.Validator     = (*ListenerCertificate)(nil)
 )
 
 // ListenerCertificate serves AWS::ElasticLoadBalancingV2::ListenerCertificate: certificates a template adds to the
@@ -96,6 +96,24 @@ func listenerOf(identifier string, properties ...map[string]any) (string, error)
 		ClientError: true,
 		Outcome:     native.OutcomeRejected,
 	}
+}
+
+// checkCertificates rejects an item of the Certificates property whose CertificateArn is "", which names no
+// certificate. certificateArns would leave it out, so the template would read as changed on every deploy.
+func checkCertificates(properties map[string]any) error {
+	list, _ := properties["Certificates"].([]any)
+	for _, item := range list {
+		if m, _ := item.(map[string]any); awsapi.SetsEmpty(m, "CertificateArn") {
+			return awsapi.Empty("Certificates/*/CertificateArn", "set the ARN of a certificate")
+		}
+	}
+	return nil
+}
+
+// Validate rejects a certificate ARN of "" before UCP saves the template, so a lost create's record never holds the
+// template's certificates for a DELETE to add and then remove.
+func (h *ListenerCertificate) Validate(properties map[string]any) error {
+	return checkCertificates(properties)
 }
 
 // certificateArns returns the CertificateArn of each item of the Certificates property.
@@ -192,6 +210,11 @@ func (h *ListenerCertificate) remove(ctx context.Context, region string, listene
 // Create adds the certificates to the listener, one call each, and returns the identifier. A create that fails after
 // the first call returns the identifier with the failure, so UCP saves it.
 func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if !request.FromRecord {
+		if err := checkCertificates(request.Properties); err != nil {
+			return "", err
+		}
+	}
 	listener := awsapi.String(request.Properties, "ListenerArn")
 	arns := certificateArns(request.Properties)
 	if listener == "" || len(arns) == 0 {
@@ -220,6 +243,9 @@ func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateR
 	if err != nil {
 		return err
 	}
+	if err := checkCertificates(request.Desired); err != nil {
+		return err
+	}
 	current, desired := certificateArns(request.Current), certificateArns(request.Desired)
 	calls := []func() error{}
 	for _, arn := range current {
@@ -229,7 +255,7 @@ func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateR
 		remove := h.remove(ctx, request.Region, listener, arn)
 		calls = append(calls, func() error {
 			if err := remove(); err != nil {
-				return &native.Failure{Message: fmt.Sprintf("failed to remove a certificate from the listener: %s", err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+				return awsapi.Unapplied(fmt.Sprintf("failed to remove a certificate from the listener: %s", err), err)
 			}
 			return nil
 		})

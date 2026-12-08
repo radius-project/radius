@@ -29,7 +29,9 @@ import (
 	"github.com/radius-project/radius/pkg/components/trace/traceservice"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -51,8 +53,14 @@ type Config struct {
 	// the cluster at startup. It is mutually exclusive with CallerAuthentication.
 	KubernetesCallerAuthentication *authorization.KubernetesRequestHeaderOptions `yaml:"kubernetesCallerAuthentication,omitempty"`
 
+	// UserAuthorization enables the user-facing policy runtime, not enforcement.
+	UserAuthorization authorization.RuntimeOptions `yaml:"userAuthorization"`
+
 	// Database is the configuration for the database used for resource data.
 	Database databaseprovider.Options `yaml:"databaseProvider"`
+
+	// ExecutionModeFence confirms the end of a component-authorization non-enforce latch.
+	ExecutionModeFence ExecutionModeFenceConfig `yaml:"executionModeFence,omitempty"`
 
 	// Environment is the configuration for the hosting environment.
 	Environment hostoptions.EnvironmentOptions `yaml:"environment"`
@@ -83,6 +91,9 @@ type Config struct {
 
 	// Server is the configuration for the HTTP server.
 	Server hostoptions.ServerOptions `yaml:"server"`
+
+	// SHA256Migration is the configuration for the automatic migration of SHA-1-derived values.
+	SHA256Migration hashmigration.Config `yaml:"sha256Migration"`
 
 	// Tracing is the configuration for the tracing system.
 	Tracing traceservice.Options `yaml:"tracerProvider"`
@@ -116,11 +127,29 @@ type AWSConfig struct {
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
 }
 
+// ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.
+type ExecutionModeFenceConfig struct {
+	// ConfirmNonEnforceStopped is the token of the current non-enforce latch. Set it only after
+	// every UCP that served outside enforce mode has stopped and the work it forwarded has
+	// finished. Resource providers are fenced by credential revocation, which must complete
+	// before activation. Enforce mode then starts a new epoch on its first execution API request. A token from an earlier publication never matches, so a
+	// later non-enforce UCP latches again. Empty never ends a latch.
+	ConfirmNonEnforceStopped string `yaml:"confirmNonEnforceStopped,omitempty"`
+}
+
 // RoutingConfig provides configuration for UCP routing.
 type RoutingConfig struct {
+	// AuthenticateDeploymentEngine opts a compatible engine into receiver-token authentication.
+	AuthenticateDeploymentEngine bool `yaml:"authenticateDeploymentEngine,omitempty"`
+
 	// DefaultDownstreamEndpoint is the default destination when a resource provider does not provide a downstream endpoint.
 	// In practice, this points to the URL of dynamic-rp.
 	DefaultDownstreamEndpoint string `yaml:"defaultDownstreamEndpoint"`
+
+	// ComponentOwners maps resource types to the component that owns them for internal component
+	// authorization. It is read once at startup and is the only source of ownership: route URLs and
+	// resource type registrations never assign an owner. A type no entry covers is unowned.
+	ComponentOwners []execution.ComponentOwnership `yaml:"componentOwners,omitempty"`
 }
 
 // InitializeConfig defines the configuration for initializing the UCP server.

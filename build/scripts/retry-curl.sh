@@ -88,6 +88,11 @@ retry_curl() {
     local remaining
     local timeout
     local wait_time
+    local request_url
+    local github_release=false
+    if [[ "${url}" =~ ^https://github\.com/[^/?#]+/[^/?#]+/releases/download/[^/?#]+/[^?#]+ ]]; then
+        github_release=true
+    fi
 
     while true; do
         remaining=$((deadline - SECONDS))
@@ -106,6 +111,21 @@ retry_curl() {
         fi
         timeout="${remaining}"
 
+        request_url="${url}"
+        if [[ "${github_release}" == true ]]; then
+            # A cached GitHub redirect can contain an expired CDN token.
+            request_url="${url%%#*}"
+            if [[ "${request_url}" == *"?"* ]]; then
+                request_url+="&"
+            else
+                request_url+="?"
+            fi
+            request_url+="_radius_download=${temporary_directory##*/}-${attempt}"
+            if [[ "${url}" == *"#"* ]]; then
+                request_url+="#${url#*#}"
+            fi
+        fi
+
         : > "${headers}"
         status=0
         if ((${#curl_args[@]})); then
@@ -116,7 +136,7 @@ retry_curl() {
                     --speed-limit 1024 --speed-time 30 \
                     "${curl_args[@]}" --output "${output}" \
                     --dump-header "${headers}" \
-                    --write-out '%{http_code} %{url_effective}' "${url}"
+                    --write-out '%{http_code} %{url_effective}' "${request_url}"
             )" || status=$?
         else
             result="$(
@@ -125,7 +145,7 @@ retry_curl() {
                     --location --connect-timeout 15 --max-time "${timeout}" \
                     --speed-limit 1024 --speed-time 30 \
                     --output "${output}" --dump-header "${headers}" \
-                    --write-out '%{http_code} %{url_effective}' "${url}"
+                    --write-out '%{http_code} %{url_effective}' "${request_url}"
             )" || status=$?
         fi
         http_code="${result%% *}"
@@ -143,7 +163,9 @@ retry_curl() {
             return 0
         fi
 
-        if ! retry_curl_is_transient \
+        if ! [[ "${github_release}" == true &&
+            "${status}:${http_code}" == 22:618 ]] &&
+            ! retry_curl_is_transient \
             "${status}" "${http_code}" "${headers}"; then
             if [[ "${fail_flag}" == --fail-with-body &&
                 "${temporary_output}" == true && -f "${output}" ]]; then

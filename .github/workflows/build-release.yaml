@@ -20,6 +20,15 @@ name: build-release
 
 on:
   workflow_dispatch:
+    inputs:
+      generation-run-id:
+        description: Original Radius Bicep capture run for cross-run recovery; supply with its original attempt.
+        type: string
+        default: ""
+      generation-run-attempt:
+        description: Original successful Radius Bicep capture attempt.
+        type: string
+        default: ""
   push:
     tags:
       - v*
@@ -44,12 +53,19 @@ jobs:
     permissions:
       contents: write # GitHub only lists draft releases for push access
       packages: read # Required for immutable image and OCI verification
+      actions: read
+      pull-requests: read
     outputs:
       release-state: ${{ steps.release-state.outputs.result }}
+      ghcr-bicep: ${{ steps.bicep-state.outputs.ghcr }}
+      bicep-locked: ${{ steps.bicep-state.outputs.locked }}
+      generation-run-id: ${{ steps.bicep-state.outputs.generation_run_id }}
+      generation-run-attempt: ${{ steps.bicep-state.outputs.generation_run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Parse and validate release tag
@@ -96,6 +112,23 @@ jobs:
               return 'absent'
             }
             return matches[0].draft ? 'draft' : 'published'
+
+      - name: Install Bicep reconciliation tools
+        run: make install-jq install-yq install-oras
+
+      - name: Reconcile extension contract and retained generation
+        id: bicep-state
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OPERATION: preflight
+          INPUT_RELEASE_STATE: ${{ steps.release-state.outputs.result }}
+          INPUT_DIRECTORY: ${{ runner.temp }}/bicep-preflight
+          INPUT_GENERATION_RUN_ID: ${{ inputs.generation-run-id }}
+          INPUT_GENERATION_RUN_ATTEMPT: ${{ inputs.generation-run-attempt }}
+        with:
+          script: |
+            const {default: stage} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/stage-release-bicep.mjs`)
+            await stage({github, context, core})
 
       - name: Login to GitHub Container Registry
         if: steps.release-state.outputs.result == 'published'
@@ -200,7 +233,7 @@ jobs:
             --source-sha "${SOURCE_SHA}"
             --image-lock dist/preflight/release-image-digests.json
             --cli-lock dist/preflight/release-cli-oci.json
-            --categories production,non-go,downstream
+            --categories "production,non-go,downstream"
             --sboms
           )
           bash ./.github/scripts/release-oci-artifacts.sh "${args[@]}"
@@ -230,7 +263,7 @@ jobs:
           echo "SOURCE_SHA=$(git rev-parse HEAD)" >>"${GITHUB_ENV}"
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -769,6 +802,7 @@ jobs:
           DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
           DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
           BICEP_EXTENSION_TAG: ${{ env.REL_VERSION }}
+          BICEP_RELEASE_PLAN: .github/release-plans/${{ github.ref_name }}.yaml
 
       - name: Verify and lock retained images
         if: >-
@@ -826,26 +860,6 @@ jobs:
       packages: write # Required for uploading the package
       contents: read # Required for actions/checkout
 
-  build-and-push-bicep-types:
-    name: Publish Bicep types
-    needs:
-      - release-preflight
-      - goreleaser-release
-      - build-and-push-remaining-images
-      - build-and-push-helm-chart
-    if: >-
-      github.repository == 'radius-project/radius' &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.release-preflight.outputs.release-state != 'published'
-    uses: ./.github/workflows/__build-bicep-types.yaml
-    # The publisher bot credentials are read inside the called job, which is the
-    # only job that carries the publish-bicep environment. Environment secrets
-    # cannot be passed by name to a reusable workflow, so the whole secret set
-    # is inherited and the called job resolves them from its environment.
-    secrets: inherit
-    permissions:
-      contents: read # Required for actions/checkout
-
   attest-release:
     name: Attest release provenance
     needs:
@@ -853,10 +867,19 @@ jobs:
       - goreleaser-release
       - build-and-push-remaining-images
       - build-and-push-helm-chart
+      - build-and-push-argocd-plugin-image
+    # The plugin image job follows the Bicep extension jobs, which can skip on
+    # a rerun, so success() would skip attestation; check each result instead.
     if: >-
+      !cancelled() &&
       github.repository == 'radius-project/radius' &&
       startsWith(github.ref, 'refs/tags/v') &&
-      needs.release-preflight.outputs.release-state != 'published'
+      needs.release-preflight.result == 'success' &&
+      needs.release-preflight.outputs.release-state != 'published' &&
+      needs.goreleaser-release.result == 'success' &&
+      needs.build-and-push-remaining-images.result == 'success' &&
+      needs.build-and-push-helm-chart.result == 'success' &&
+      needs.build-and-push-argocd-plugin-image.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Signing runs in this job alone, after staging, so no build tool can
@@ -888,7 +911,8 @@ jobs:
             ["rad_darwin_amd64.sha256","rad_darwin_arm64.sha256",
             "rad_linux_amd64.sha256","rad_linux_arm.sha256","rad_linux_arm64.sha256",
             "rad_windows_amd64.exe.sha256","rad_windows_arm64.exe.sha256",
-            "production-image-digests.json","bicep-image-digests.json"]
+            "production-image-digests.json","bicep-image-digests.json",
+            "argocd-plugin-image-digests.json"]
           INPUT_OUTPUT_DIR: dist/attestation
         with:
           retries: 5
@@ -913,6 +937,324 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/attestation/subjects.txt
+
+  publish-radius-bicep-extension:
+    name: Stage full-version Radius Bicep extension
+    needs:
+      - release-preflight
+      - goreleaser-release
+      - build-and-push-remaining-images
+      - build-and-push-helm-chart
+    if: >-
+      github.repository == 'radius-project/radius' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.release-preflight.outputs.release-state != 'published' &&
+      needs.release-preflight.outputs.ghcr-bicep == 'true' &&
+      needs.release-preflight.outputs.bicep-locked != 'true'
+    uses: ./.github/workflows/__publish-release-bicep.yaml
+    with:
+      generation-run-id: ${{ needs.release-preflight.outputs.generation-run-id }}
+      generation-run-attempt: ${{ needs.release-preflight.outputs.generation-run-attempt }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      packages: write
+
+  build-and-push-bicep-types:
+    name: Reconcile paired Bicep extension lock
+    needs: [release-preflight, publish-radius-bicep-extension]
+    if: >-
+      !cancelled() && needs.release-preflight.result == 'success' &&
+      needs.release-preflight.outputs.release-state != 'published' &&
+      needs.release-preflight.outputs.ghcr-bicep == 'true' &&
+      (needs.publish-radius-bicep-extension.result == 'success' ||
+       (needs.release-preflight.outputs.bicep-locked == 'true' &&
+        needs.publish-radius-bicep-extension.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+      packages: read
+    steps:
+      - name: Record Bicep job deadline
+        run: echo "BICEP_JOB_DEADLINE=$(( ($(date +%s) + 1800) * 1000 ))" >>"${GITHUB_ENV}"
+
+      - name: Checkout approved release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install lock tools
+        if: needs.release-preflight.outputs.ghcr-bicep == 'true'
+        run: make install-jq install-yq install-oras
+
+      - name: Authenticate and retain immutable extension pair
+        if: needs.release-preflight.outputs.ghcr-bicep == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OPERATION: lock
+          INPUT_DIRECTORY: ${{ runner.temp }}/bicep-pair
+          INPUT_RADIUS_RECORD: ${{ needs.publish-radius-bicep-extension.outputs.record }}
+        with:
+          script: |
+            const {default: stage} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/stage-release-bicep.mjs`)
+            await stage({github, context, core})
+
+  # The plugin image pre-fetches the full-version Bicep extensions while it
+  # builds, so it waits for the reconciled extension pair rather than joining
+  # the retained-image matrix, which the extension publication itself needs.
+  build-and-push-argocd-plugin-image:
+    name: Publish retained argocd-plugin image
+    needs:
+      - release-preflight
+      - goreleaser-release
+      - build-and-push-bicep-types
+    # publish-radius-bicep-extension is skipped once its lock exists, so
+    # success() would skip this job on a rerun; check each result instead.
+    if: >-
+      !cancelled() &&
+      github.repository == 'radius-project/radius' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.release-preflight.result == 'success' &&
+      needs.release-preflight.outputs.release-state != 'published' &&
+      needs.goreleaser-release.result == 'success' &&
+      needs.build-and-push-bicep-types.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write # Required for the durable retained-image lock and install files
+      packages: write # Required for immutable image publication
+    env:
+      IMAGE_NAME: argocd-plugin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Parse release version and set environment variables
+        run: |
+          bash ./.github/scripts/release-version.sh >>"${GITHUB_ENV}"
+          echo "SOURCE_SHA=$(git rev-parse HEAD)" >>"${GITHUB_ENV}"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          platforms: linux/amd64,linux/arm64
+
+      - name: Install image verification tools
+        run: make install-jq install-yq
+
+      - name: Prepare retained image intent
+        run: |
+          mkdir -p dist
+          jq -n \
+            --arg version "${REL_VERSION}" \
+            --arg sourceSha "${SOURCE_SHA}" \
+            --arg image "${IMAGE_NAME}" '
+            {version: $version, sourceSha: $sourceSha, images: [$image]}
+          ' >"dist/${IMAGE_NAME}-image-intent.json"
+
+      - name: Persist retained image intent
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: upload
+          INPUT_FILE: dist/argocd-plugin-image-intent.json
+          INPUT_IMMUTABLE: "true"
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
+
+      - name: Download locked retained images
+        id: remaining-lock-download
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: download
+          INPUT_NAMES: '["argocd-plugin-image-digests.json"]'
+          INPUT_OUTPUT_DIR: dist
+          INPUT_OPTIONAL: "true"
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
+
+      - name: Reconcile locked retained images
+        id: remaining-lock
+        run: |
+          echo "locked=false" >>"${GITHUB_OUTPUT}"
+          if [[ "${REMAINING_LOCK_FOUND}" != "true" ]]; then
+            exit 0
+          fi
+          bash ./.github/scripts/release-oci-artifacts.sh verify \
+            --version "${REL_VERSION}" \
+            --source-sha "${SOURCE_SHA}" \
+            --names "${IMAGE_NAME}" \
+            --image-lock "dist/${IMAGE_NAME}-image-digests.json"
+          echo "locked=true" >>"${GITHUB_OUTPUT}"
+        env:
+          REMAINING_LOCK_FOUND: >-
+            ${{ steps.remaining-lock-download.outputs.all_found }}
+
+      - name: Reconcile uncheckpointed retained image
+        id: remaining-adoption
+        if: steps.remaining-lock.outputs.locked != 'true'
+        run: |
+          make capture-release-image-digests
+          echo "state=$(<"dist/${IMAGE_NAME}-image-state.txt")" \
+            >>"${GITHUB_OUTPUT}"
+        env:
+          DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
+          DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
+          GORELEASER_IMAGE_NAMES: argocd-plugin
+          GORELEASER_IMAGE_ALLOW_ABSENT: true
+          GORELEASER_IMAGE_STATE: dist/argocd-plugin-image-state.txt
+          GORELEASER_PRODUCTION_IMAGE_LOCK: dist/argocd-plugin-image-digests.json
+
+      - name: Verify retained image tag is unclaimed
+        if: >-
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state == 'absent'
+        run: |
+          bash ./.github/scripts/release-oci-artifacts.sh \
+            assert-images-absent \
+            --registry "${CONTAINER_REGISTRY}" \
+            --version "${REL_VERSION}" \
+            --source-sha "${SOURCE_SHA}" \
+            --names "${IMAGE_NAME}"
+
+      # The plugin image ships the staged release CLI, not a separate build;
+      # build-argocd-plugin-* reads it from the GoReleaser artifact manifest.
+      - name: Download staged CLI for the Argo CD plugin image
+        if: >-
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state != 'complete'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: download
+          INPUT_NAMES: >-
+            ["rad_linux_amd64","rad_linux_amd64.sha256",
+            "rad_linux_arm64","rad_linux_arm64.sha256"]
+          INPUT_OUTPUT_DIR: dist/release-cli
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
+
+      - name: Publish immutable Argo CD plugin image
+        if: >-
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state != 'complete'
+        run: |
+          for arch in amd64 arm64; do
+            cli="dist/release-cli/rad_linux_${arch}"
+            expected="$(awk 'NR == 1 { print $1 }' "${cli}.sha256")"
+            actual="$(sha256sum "${cli}" | awk '{ print $1 }')"
+            if [[ ! "${expected}" =~ ^[0-9a-f]{64}$ || "${actual}" != "${expected}" ]]; then
+              echo "::error::${cli} does not match its release checksum"
+              exit 1
+            fi
+          done
+          mkdir -p dist/goreleaser
+          jq -n '[("amd64", "arm64") | {
+            name: "rad_linux_\(.)", type: "Binary", extra: {ID: "rad"},
+            path: "dist/release-cli/rad_linux_\(.)"
+          }]' > dist/goreleaser/artifacts.json
+          make docker-publish-argocd-plugin
+        env:
+          DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
+          DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
+          BICEP_EXTENSION_TAG: ${{ env.REL_VERSION }}
+          BICEP_RELEASE_PLAN: .github/release-plans/${{ github.ref_name }}.yaml
+
+      - name: Verify and lock retained images
+        if: >-
+          steps.remaining-lock.outputs.locked != 'true' &&
+          steps.remaining-adoption.outputs.state != 'complete'
+        run: make capture-release-image-digests
+        env:
+          DOCKER_REGISTRY: ${{ env.CONTAINER_REGISTRY }}
+          DOCKER_TAG_VERSION: ${{ env.REL_VERSION }}
+          GORELEASER_IMAGE_NAMES: argocd-plugin
+          GORELEASER_PRODUCTION_IMAGE_LOCK: dist/argocd-plugin-image-digests.json
+
+      - name: Persist the retained image lock
+        if: steps.remaining-lock.outputs.locked != 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: upload
+          INPUT_FILE: dist/argocd-plugin-image-digests.json
+          INPUT_IMMUTABLE: "true"
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
+
+      - name: Render Argo CD install files
+        run: |
+          bash ./.github/scripts/render-argocd-install-files.sh \
+            --image-lock dist/argocd-plugin-image-digests.json \
+            --version "${REL_VERSION}" \
+            --source-dir deploy/argocd-plugin \
+            --output-dir dist/argocd-install
+
+      - name: Attach Argo CD install files
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          INPUT_OWNER: ${{ github.repository_owner }}
+          INPUT_REPO: radius
+          INPUT_TAG: ${{ github.ref_name }}
+          INPUT_MODE: upload
+          INPUT_FILES: >-
+            ["dist/argocd-install/argocd-values.yaml",
+            "dist/argocd-install/argocd-repo-server-patch.yaml",
+            "dist/argocd-install/argocd-cm-patch.yaml"]
+          INPUT_IMMUTABLE: "true"
+        with:
+          retries: 5
+          script: |
+            const { default: script } = await import(
+              `${process.env.GITHUB_WORKSPACE}/.github/scripts/release-assets.mjs`
+            )
+            await script({ github, core })
 
   verify-release:
     name: Verify release manifest and staged installation
@@ -947,7 +1289,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -958,16 +1300,20 @@ jobs:
       - name: Install verification tools
         run: make install-jq install-yq install-oras install-helm install-kind install-kubectl
 
-      - name: Read release plan
-        run: |
-          mkdir -p dist/verification
-          yq -o=json '.' ".github/release-plans/${GITHUB_REF_NAME}.yaml" >dist/verification/plan.json
+      - name: Resolve tag-owned AWS pin
+        id: aws-pin
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 5
+          script: |
+            const { default: materializeTagPlan } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/aws-pin-receipt.mjs`)
+            await materializeTagPlan({ github, context, core })
 
       - name: Verify RC prerequisites for finals
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           INPUT_MODE: check-rc
-          INPUT_PLAN_FILE: dist/verification/plan.json
+          INPUT_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
         with:
           retries: 5
           script: |
@@ -995,6 +1341,8 @@ jobs:
       - name: Verify required outputs and installation
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_SHA: ${{ github.sha }}
+          RELEASE_VERIFY_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
         run: make verify-release-publication
 
       - name: Retain verification evidence
@@ -1062,6 +1410,9 @@ jobs:
       deployments: read # Required to recheck the previous RC's coordination receipts
       attestations: read # Required to recheck the release provenance
     steps:
+      - name: Record Bicep job deadline
+        run: echo "BICEP_JOB_DEADLINE=$(( ($(date +%s) + 1800) * 1000 ))" >>"${GITHUB_ENV}"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1069,7 +1420,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -1098,9 +1449,20 @@ jobs:
           name: release-verification-${{ github.sha }}
           path: dist/approved
 
+      - name: Resolve tag-owned AWS pin
+        id: aws-pin
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 5
+          script: |
+            const { default: materializeTagPlan } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/aws-pin-receipt.mjs`)
+            await materializeTagPlan({ github, context, core })
+
       - name: Recheck outputs after approval
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_SHA: ${{ github.sha }}
+          RELEASE_VERIFY_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
           RELEASE_VERIFY_APPROVED_MANIFEST: dist/approved/release-manifest.json
         run: make recheck-release-publication
 
@@ -1108,7 +1470,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           INPUT_MODE: check-rc
-          INPUT_PLAN_FILE: dist/verification/plan.json
+          INPUT_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
         with:
           retries: 5
           script: |
@@ -1167,18 +1529,6 @@ jobs:
             )
             await script({ github, core })
 
-      - name: Get Bicep promotion token
-        id: promotion-token
-        if: env.UPDATE_RELEASE == 'true' && steps.alias-policy.outputs.promote_channel == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ secrets.RADIUS_PUBLISHER_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RADIUS_PUBLISHER_BOT_PRIVATE_KEY }}
-          owner: azure-octo
-          repositories: radius-publisher
-          permission-actions: read
-          permission-contents: write
-
       - name: Promote stable aliases
         if: env.UPDATE_RELEASE == 'true' && steps.alias-policy.outputs.promote_channel == 'true'
         env:
@@ -1188,18 +1538,32 @@ jobs:
             GORELEASER_CLI_LOCK=dist/verification/release-cli-oci.json \
             make promote-release-aliases
 
-      - name: Promote verified Bicep aliases
-        if: env.UPDATE_RELEASE == 'true' && steps.alias-policy.outputs.promote_channel == 'true'
+      - name: Promote locked Bicep extensions
+        if: needs.release-preflight.outputs.ghcr-bicep == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
-          github-token: ${{ steps.promotion-token.outputs.token }}
           script: |
-            const { default: promote } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote-bicep-types.mjs`)
-            await promote({ github, context, core })
+            const {default: finalize} = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote-release-bicep.mjs`)
+            await finalize({github, core, context})
         env:
+          INPUT_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
+          INPUT_LOCK_FILE: dist/verification/assets/bicep-extension-lock.json
           INPUT_MANIFEST_FILE: dist/verification/release-manifest.json
-          INPUT_TAG: ${{ github.ref_name }}
-          INPUT_SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          INPUT_PROMOTE_CHANNEL: ${{ steps.alias-policy.outputs.promote_channel }}
+          INPUT_PROMOTE_LATEST: ${{ steps.alias-policy.outputs.promote_latest }}
+          INPUT_DIRECTORY: ${{ runner.temp }}/bicep-finalization
+          INPUT_JOB_DEADLINE: ${{ env.BICEP_JOB_DEADLINE }}
+
+      - name: Retain partial Bicep promotion receipt
+        if: always() && needs.release-preflight.outputs.ghcr-bicep == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bicep-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/bicep-finalization/receipt.json
+            ${{ runner.temp }}/bicep-finalization/ghcr-receipt.json
+          if-no-files-found: warn
+          retention-days: 90
 
       - name: Publish and verify draft GitHub Release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -1260,8 +1624,14 @@ jobs:
       - name: Install plan reader
         run: make install-yq
 
-      - name: Read approved plan
-        run: yq -o=json '.' ".github/release-plans/${GITHUB_REF_NAME}.yaml" >"${RUNNER_TEMP}/plan.json"
+      - name: Resolve tag-owned AWS pin
+        id: aws-pin
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 5
+          script: |
+            const { default: materializeTagPlan } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/aws-pin-receipt.mjs`)
+            await materializeTagPlan({ github, context, core })
 
       - name: Download verification evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1271,7 +1641,7 @@ jobs:
 
       - name: Get sibling release token
         id: sibling-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -1282,11 +1652,11 @@ jobs:
 
       - name: Get Deployment Engine release token
         id: engine-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.RADIUS_PUBLISHER_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.RADIUS_PUBLISHER_BOT_PRIVATE_KEY }}
-          owner: azure-octo
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
           repositories: deployment-engine
           permission-contents: write
           permission-workflows: write
@@ -1295,7 +1665,7 @@ jobs:
         id: publish
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          INPUT_PLAN_FILE: ${{ runner.temp }}/plan.json
+          INPUT_PLAN_FILE: ${{ steps.aws-pin.outputs.plan-file }}
           INPUT_MANIFEST_FILE: dist/verification/release-manifest.json
           SIBLING_RELEASE_TOKEN: ${{ steps.sibling-token.outputs.token }}
           ENGINE_RELEASE_TOKEN: ${{ steps.engine-token.outputs.token }}
@@ -1318,7 +1688,7 @@ jobs:
           webhook: ${{ secrets.RELEASE_TEAMS_WEBHOOK }}
 
   coordinate-release:
-    name: Coordinate docs and samples
+    name: Coordinate docs, samples, and final Bicep recipes
     needs: [release-preflight, verify-release, finalize-release]
     if: >-
       !cancelled() && needs.verify-release.result == 'success' &&
@@ -1342,11 +1712,16 @@ jobs:
         run: make install-yq
 
       - name: Read approved plan
-        run: yq -o=json '.' ".github/release-plans/${GITHUB_REF_NAME}.yaml" >"${RUNNER_TEMP}/plan.json"
+        id: plan
+        run: |
+          plan="${RUNNER_TEMP}/plan.json"
+          yq -o=json '.' ".github/release-plans/${GITHUB_REF_NAME}.yaml" >"${plan}"
+          recipes="$(yq -r '.releaseType == "final" and has("recipeSourceCommit")' "${plan}")"
+          echo "recipes=${recipes}" >>"${GITHUB_OUTPUT}"
 
       - name: Get docs and samples dispatch token
         id: coordination-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
@@ -1354,7 +1729,17 @@ jobs:
           repositories: docs,samples
           permission-actions: write
           permission-contents: read
-          permission-pull-requests: read
+
+      - name: Get final Bicep recipe dispatch token
+        if: steps.plan.outputs.recipes == 'true'
+        id: recipe-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RADIUS_RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RADIUS_RELEASE_BOT_PRIVATE_KEY }}
+          owner: radius-project
+          repositories: resource-types-contrib
+          permission-actions: write
 
       - name: Reconcile downstream workflows
         id: coordinate
@@ -1363,13 +1748,15 @@ jobs:
           INPUT_PLAN_FILE: ${{ runner.temp }}/plan.json
           INPUT_SOURCE_SHA: ${{ github.sha }}
           COORDINATION_TOKEN: ${{ steps.coordination-token.outputs.token }}
+          RECIPE_TOKEN: ${{ steps.recipe-token.outputs.token }}
         with:
           retries: 5
           script: |
             // Use a separate client: the job client's auth hook overrides headers.
             const remote = getOctokit(process.env.COORDINATION_TOKEN).request
+            const recipeRemote = process.env.RECIPE_TOKEN && getOctokit(process.env.RECIPE_TOKEN).request
             const { default: coordinate } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/coordinate-release.mjs`)
-            await coordinate({ github, remote, context, core })
+            await coordinate({ github, remote, recipeRemote, context, core })
 
       - name: Report coordination state
         if: always()
@@ -1388,8 +1775,10 @@ jobs:
       - release-preflight
       - goreleaser-release
       - build-and-push-remaining-images
+      - build-and-push-argocd-plugin-image
       - build-and-push-helm-chart
       - build-and-push-bicep-types
+      - publish-radius-bicep-extension
       - attest-release
       - finalize-release
       - verify-release
@@ -1431,8 +1820,11 @@ jobs:
           PREFLIGHT_RESULT: ${{ needs.release-preflight.result }}
           REMAINING_IMAGES_RESULT: >-
             ${{ needs.build-and-push-remaining-images.result }}
+          ARGOCD_PLUGIN_RESULT: >-
+            ${{ needs.build-and-push-argocd-plugin-image.result }}
           HELM_RESULT: ${{ needs.build-and-push-helm-chart.result }}
           BICEP_RESULT: ${{ needs.build-and-push-bicep-types.result }}
+          RADIUS_BICEP_RESULT: ${{ needs.publish-radius-bicep-extension.result }}
           ATTESTATION_RESULT: ${{ needs.attest-release.result }}
           FINALIZE_RESULT: ${{ needs.finalize-release.result }}
           VERIFY_RESULT: ${{ needs.verify-release.result }}
@@ -1444,8 +1836,10 @@ jobs:
             "release-preflight:${PREFLIGHT_RESULT}" \
             "goreleaser-release:${GORELEASER_RESULT}" \
             "remaining-images:${REMAINING_IMAGES_RESULT}" \
+            "argocd-plugin-image:${ARGOCD_PLUGIN_RESULT}" \
             "build-and-push-helm-chart:${HELM_RESULT}" \
             "build-and-push-bicep-types:${BICEP_RESULT}" \
+            "publish-radius-bicep-extension:${RADIUS_BICEP_RESULT}" \
             "attest-release:${ATTESTATION_RESULT}" \
             "verify-release:${VERIFY_RESULT}" \
             "approve-publication:${APPROVAL_RESULT}" \

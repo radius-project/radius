@@ -1,0 +1,138 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_ENDPOINT_SERVICE_ARN": "arn:aws:ec2:us-west-2:123456789012:vpc-endpoint-service/vpce-svc-0a1b2c3d4e5f60718"
+  },
+  "interactions": [
+    {
+      "service": "CloudWatch",
+      "operation": "PutManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2hGYWlsdXJlc5///w==",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVnRU5BQkxFRP9sVGVtcGxhdGVOYW1leDBWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4J1ZwY0VuZHBvaW50U2VydmljZS1CeXRlc0J5RW5kcG9pbnRJZC12Mf+/a1Jlc291cmNlQVJOeFJhcm46YXdzOmVjMjp1cy13ZXN0LTI6MTIzNDU2Nzg5MDEyOnZwYy1lbmRwb2ludC1zZXJ2aWNlL3ZwY2Utc3ZjLTBhMWIyYzNkNGU1ZjYwNzE4aVJ1bGVTdGF0Zb//bFRlbXBsYXRlTmFtZXgsVnBjRW5kcG9pbnRTZXJ2aWNlLVJzdFBhY2tldHNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4M1ZwY0VuZHBvaW50U2VydmljZS1BY3RpdmVDb25uZWN0aW9uc0J5RW5kcG9pbnRJZC12Mf///w==",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVnRU5BQkxFRP9sVGVtcGxhdGVOYW1leDBWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4J1ZwY0VuZHBvaW50U2VydmljZS1CeXRlc0J5RW5kcG9pbnRJZC12Mf+/a1Jlc291cmNlQVJOeFJhcm46YXdzOmVjMjp1cy13ZXN0LTI6MTIzNDU2Nzg5MDEyOnZwYy1lbmRwb2ludC1zZXJ2aWNlL3ZwY2Utc3ZjLTBhMWIyYzNkNGU1ZjYwNzE4aVJ1bGVTdGF0Zb//bFRlbXBsYXRlTmFtZXgsVnBjRW5kcG9pbnRTZXJ2aWNlLVJzdFBhY2tldHNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4M1ZwY0VuZHBvaW50U2VydmljZS1BY3RpdmVDb25uZWN0aW9uc0J5RW5kcG9pbnRJZC12Mf///w==",
+      "binary": true
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity&Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<GetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\n  <GetCallerIdentityResult>\n    <Arn>arn:aws:sts::123456789012:assumed-role/radius-recording/radius-recording</Arn>\n    <UserId>AIDAREPLAY</UserId>\n    <Account>123456789012</Account>\n  </GetCallerIdentityResult>\n  <ResponseMetadata>\n    <RequestId>1549c873-cebb-4b8d-8276-989631ae2d3d</RequestId>\n  </ResponseMetadata>\n</GetCallerIdentityResponse>\n"
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVnRU5BQkxFRP9sVGVtcGxhdGVOYW1leDBWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4J1ZwY0VuZHBvaW50U2VydmljZS1CeXRlc0J5RW5kcG9pbnRJZC12Mf+/a1Jlc291cmNlQVJOeFJhcm46YXdzOmVjMjp1cy13ZXN0LTI6MTIzNDU2Nzg5MDEyOnZwYy1lbmRwb2ludC1zZXJ2aWNlL3ZwY2Utc3ZjLTBhMWIyYzNkNGU1ZjYwNzE4aVJ1bGVTdGF0Zb//bFRlbXBsYXRlTmFtZXgsVnBjRW5kcG9pbnRTZXJ2aWNlLVJzdFBhY2tldHNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4M1ZwY0VuZHBvaW50U2VydmljZS1BY3RpdmVDb25uZWN0aW9uc0J5RW5kcG9pbnRJZC12Mf///w==",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "DisableInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2hGYWlsdXJlc5///w==",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVoRElTQUJMRUT/bFRlbXBsYXRlTmFtZXgwVnBjRW5kcG9pbnRTZXJ2aWNlLU5ld0Nvbm5lY3Rpb25zQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leCdWcGNFbmRwb2ludFNlcnZpY2UtQnl0ZXNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4LFZwY0VuZHBvaW50U2VydmljZS1Sc3RQYWNrZXRzQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leDNWcGNFbmRwb2ludFNlcnZpY2UtQWN0aXZlQ29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH///8=",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVoRElTQUJMRUT/bFRlbXBsYXRlTmFtZXgwVnBjRW5kcG9pbnRTZXJ2aWNlLU5ld0Nvbm5lY3Rpb25zQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leCdWcGNFbmRwb2ludFNlcnZpY2UtQnl0ZXNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4LFZwY0VuZHBvaW50U2VydmljZS1Sc3RQYWNrZXRzQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leDNWcGNFbmRwb2ludFNlcnZpY2UtQWN0aXZlQ29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH///8=",
+      "binary": true
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity&Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<GetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\n  <GetCallerIdentityResult>\n    <Arn>arn:aws:sts::123456789012:assumed-role/radius-recording/radius-recording</Arn>\n    <UserId>AIDAREPLAY</UserId>\n    <Account>123456789012</Account>\n  </GetCallerIdentityResult>\n  <ResponseMetadata>\n    <RequestId>c68aa2b4-1ad1-4b04-9bfe-29dfe4c37d6b</RequestId>\n  </ResponseMetadata>\n</GetCallerIdentityResponse>\n"
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW/aFJ1bGVOYW1leEtWcGNFbmRwb2ludFNlcnZpY2UtTmV3Q29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MTgtdjFlU3RhdGVoRElTQUJMRUT/bFRlbXBsYXRlTmFtZXgwVnBjRW5kcG9pbnRTZXJ2aWNlLU5ld0Nvbm5lY3Rpb25zQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leCdWcGNFbmRwb2ludFNlcnZpY2UtQnl0ZXNCeUVuZHBvaW50SWQtdjH/v2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4LFZwY0VuZHBvaW50U2VydmljZS1Sc3RQYWNrZXRzQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leDNWcGNFbmRwb2ludFNlcnZpY2UtQWN0aXZlQ29ubmVjdGlvbnNCeUVuZHBvaW50SWQtdjH///8=",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "DeleteInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2hGYWlsdXJlc5///w==",
+      "binary": true
+    },
+    {
+      "service": "CloudWatch",
+      "operation": "ListManagedInsightRules",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/cbor",
+        "Smithy-Protocol": "rpc-v2-cbor"
+      },
+      "body": "v2xNYW5hZ2VkUnVsZXOfv2tSZXNvdXJjZUFSTnhSYXJuOmF3czplYzI6dXMtd2VzdC0yOjEyMzQ1Njc4OTAxMjp2cGMtZW5kcG9pbnQtc2VydmljZS92cGNlLXN2Yy0wYTFiMmMzZDRlNWY2MDcxOGlSdWxlU3RhdGW//2xUZW1wbGF0ZU5hbWV4MFZwY0VuZHBvaW50U2VydmljZS1OZXdDb25uZWN0aW9uc0J5RW5kcG9pbnRJZC12Mf+/a1Jlc291cmNlQVJOeFJhcm46YXdzOmVjMjp1cy13ZXN0LTI6MTIzNDU2Nzg5MDEyOnZwYy1lbmRwb2ludC1zZXJ2aWNlL3ZwY2Utc3ZjLTBhMWIyYzNkNGU1ZjYwNzE4aVJ1bGVTdGF0Zb//bFRlbXBsYXRlTmFtZXgnVnBjRW5kcG9pbnRTZXJ2aWNlLUJ5dGVzQnlFbmRwb2ludElkLXYx/79rUmVzb3VyY2VBUk54UmFybjphd3M6ZWMyOnVzLXdlc3QtMjoxMjM0NTY3ODkwMTI6dnBjLWVuZHBvaW50LXNlcnZpY2UvdnBjZS1zdmMtMGExYjJjM2Q0ZTVmNjA3MThpUnVsZVN0YXRlv/9sVGVtcGxhdGVOYW1leCxWcGNFbmRwb2ludFNlcnZpY2UtUnN0UGFja2V0c0J5RW5kcG9pbnRJZC12Mf+/a1Jlc291cmNlQVJOeFJhcm46YXdzOmVjMjp1cy13ZXN0LTI6MTIzNDU2Nzg5MDEyOnZwYy1lbmRwb2ludC1zZXJ2aWNlL3ZwY2Utc3ZjLTBhMWIyYzNkNGU1ZjYwNzE4aVJ1bGVTdGF0Zb//bFRlbXBsYXRlTmFtZXgzVnBjRW5kcG9pbnRTZXJ2aWNlLUFjdGl2ZUNvbm5lY3Rpb25zQnlFbmRwb2ludElkLXYx////",
+      "binary": true
+    }
+  ]
+}

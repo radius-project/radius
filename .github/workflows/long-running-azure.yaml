@@ -22,10 +22,10 @@
 # Kubernetes cluster (kind), while 'e2e-azure-test' is executed on an AKS cluster
 # focusing on performance and reliability.
 #
-# The test AKS cluster is pre-provisioned with various monitoring tools using the
-# Bicep template in /test/infra/azure. Additionally, this cluster has a
-# monitoring and alerting system in place, configured to notify the team of any
-# abnormalities during the test.
+# The test AKS cluster and its monitoring (Azure Monitor and Grafana) are
+# provisioned with OpenTofu in radius-project/wellknown, which is the source of
+# truth for the cluster configuration:
+# https://github.com/radius-project/wellknown/tree/main/modules/20-functional-tests/submodules/lrtest
 #
 # The workflow installs the Radius CLI from the official release and intelligently
 # manages the control plane installation:
@@ -55,8 +55,8 @@ env:
   BICEP_RECIPE_REGISTRY: ${{ vars.FUNCTIONAL_TEST_BICEP_RECIPE_REGISTRY || 'ghcr.io/radius-project/dev' }}
   # Container registry for the Magpie test image built from the release source
   TEST_IMAGE_REGISTRY: ${{ vars.FUNCTIONAL_TEST_CONTAINER_REGISTRY || 'ghcr.io/radius-project/dev' }}
-  # bicep-types ACR url for pulling latest Radius Bicep types (AWS)
-  BICEP_TYPES_REGISTRY: biceptypes.azurecr.io
+  # Public production Radius and AWS extensions.
+  BICEP_TYPES_REGISTRY: ghcr.io/radius-project
   # bicep-types ACR url for uploading test Radius Bicep types
   TEST_BICEP_TYPES_REGISTRY: ${{ vars.TEST_BICEP_TYPES_REGISTRY }}
   # The radius functional test timeout
@@ -118,7 +118,7 @@ jobs:
 
       - name: Get GitHub app token
         if: github.repository == vars.RADIUS_REPOSITORY
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: get_installation_token
         with:
           client-id: ${{ secrets.FUNCTIONAL_TEST_CLIENT_ID }}
@@ -169,7 +169,7 @@ jobs:
           ./.github/scripts/checkout-release-codebase.sh
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ${{ steps.checkout-release-codebase.outputs.release-dir }}/go.mod
           cache-dependency-path: ${{ steps.checkout-release-codebase.outputs.release-dir }}/go.sum
@@ -256,18 +256,37 @@ jobs:
         env:
           RELEASE_DIR: ${{ steps.checkout-release-codebase.outputs.release-dir }}
 
-      - name: Point dynamicrp testresources extension to test ACR
+      - name: Configure released Bicep extension consumers
         run: |
           set -euo pipefail
 
-          BICEP_CONFIG_FILE="./${RELEASE_DIR}/test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json"
-          TMP_FILE="$(mktemp)"
-          jq --arg radius "br:${BICEP_TYPES_REGISTRY}/radius:latest" \
-            --arg aws "br:${BICEP_TYPES_REGISTRY}/aws:latest" \
-            --arg testresources "br:${TEST_BICEP_TYPES_REGISTRY}/testresources:latest" \
-            '.extensions.radius = $radius | .extensions.aws = $aws | .extensions.testresources = $testresources | .cloud.credentialPrecedence = ["AzureCLI", "Environment"]' \
-            "${BICEP_CONFIG_FILE}" > "${TMP_FILE}"
-          mv "${TMP_FILE}" "${BICEP_CONFIG_FILE}"
+          DYNAMIC_CONFIG="./${RELEASE_DIR}/test/functional-portable/dynamicrp/noncloud/resources/bicepconfig.json"
+          for BICEP_CONFIG_FILE in "./${RELEASE_DIR}/bicepconfig.json" "${DYNAMIC_CONFIG}"; do
+            TMP_FILE="$(mktemp)"
+            jq --arg legacy "biceptypes.azurecr.io" \
+              --arg registry "${BICEP_TYPES_REGISTRY}" \
+              --arg config "${BICEP_CONFIG_FILE}" --arg dynamic "${DYNAMIC_CONFIG}" \
+              --arg testresources "br:${TEST_BICEP_TYPES_REGISTRY}/testresources:latest" '
+                def migrate($name):
+                  ("br:" + $legacy + "/" + $name) as $prefix |
+                  if type != "string" then .
+                  elif startswith($prefix + ":") then
+                    ltrimstr($prefix + ":") |
+                    "br:" + $registry + "/bicep-types-" + $name + ":" +
+                      (if . == "latest" then "edge" else . end)
+                  elif startswith($prefix + "@") then
+                    "br:" + $registry + "/bicep-types-" + $name + "@" + ltrimstr($prefix + "@")
+                  else . end;
+                .experimentalFeaturesEnabled.ociEnabled = true |
+                .extensions.radius |= migrate("radius") |
+                .extensions.aws |= migrate("aws") |
+                if $config == $dynamic then
+                  .extensions.testresources = $testresources |
+                  .cloud.credentialPrecedence = ["AzureCLI", "Environment"]
+                else . end
+              ' "${BICEP_CONFIG_FILE}" > "${TMP_FILE}"
+            mv "${TMP_FILE}" "${BICEP_CONFIG_FILE}"
+          done
         env:
           RELEASE_DIR: ${{ steps.checkout-release-codebase.outputs.release-dir }}
 
@@ -420,7 +439,7 @@ jobs:
         # federated OIDC to assume a role instead of static access keys; the
         # action exports short-lived AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
         # AWS_SESSION_TOKEN into the environment for the test step below.
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -450,19 +469,20 @@ jobs:
           GH_TOKEN: ${{ steps.get_installation_token.outputs.token }}
           GIT_HTTP_PASSWORD: ${{ env.GIT_HTTP_PASSWORD }}
           FUNCTEST_PREPROVISIONED_RESOURCE_JSON: ${{ secrets.FUNCTEST_PREPROVISIONED_RESOURCE_JSON }}
+          # Long-lived Terraform state account for Test_TerraformCloudBackend_AzureRM (#13545).
+          # Releases without the shared-account fixture ignore these.
+          TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
+          TEST_TERRAFORM_STATE_STORAGE_ACCOUNT: ${{ vars.TEST_TERRAFORM_STATE_STORAGE_ACCOUNT }}
           # The released test code predates fixes and compatibility updates on main:
           #   - Test_ACI: tracked in #12044 (cleanup timeout flake).
           #   - Test_RadiusCore_AzureMySql_PortalLink: v0.60 deletes the environment
           #     before its application, so recipe cleanup fails. Tracked in #12701.
-          #   - Test_RabbitMQ, Test_RedisCache, Test_Container_ManagedSecretConnection:
-          #     the v0.61.1 CLI deletes a managed secret in parallel with the resource
-          #     that owns it, so cleanup fails with 409 Conflict. Fixed in #13193.
           # Skip these exact tests until a release that includes the fixes is cut.
-          # See #12044, #12163, #12247, #12701, #13143, and #13193.
+          # See #12044, #12163, #12247, and #12701.
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_RabbitMQ|Test_RedisCache|Test_Container_ManagedSecretConnection|Test_AuthzMode_LoggedByEveryComponent)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail

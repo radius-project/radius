@@ -71,7 +71,7 @@ export CGO_ENABLED=0
 ##@ Build
 
 .PHONY: build
-build: build-packages build-binaries build-bicep ## Builds all packages and binaries.
+build: build-packages build-binaries build-bicep build-argocd-plugin ## Builds all packages and binaries.
 
 .PHONY: build-packages
 build-packages: ## Builds all go packages.
@@ -159,6 +159,7 @@ clean: ## Cleans output directory.
 build-bicep: build-bicep-$(GOOS)-$(GOARCH)
 
 BICEP_EXTENSION_TAG ?= $(REL_CHANNEL)
+BICEP_RELEASE_PLAN ?=
 
 # Generate a target for the bicep container
 # Params:
@@ -170,8 +171,37 @@ build-bicep-$(1)-$(2):
 	$(eval BINS_OUT_DIR_$(1)_$(2) := $(OUT_DIR)/$(1)_$(2)/$(BUILDTYPE_DIR))
 	@echo "$(ARROW) Building bicep container on $(1)/$(2) to $(BINS_OUT_DIR_$(1)_$(2))/bicep"
 	BICEP_VERSION="$$(BICEP_VERSION)" BICEP_CHECKSUM_LINUX_AMD64="$$(BICEP_CHECKSUM_LINUX_AMD64)" BICEP_CHECKSUM_LINUX_ARM64="$$(BICEP_CHECKSUM_LINUX_ARM64)" BICEP_OS=linux BICEP_ARCH=$(2) bash build/scripts/install-bicep.sh $(BINS_OUT_DIR_$(1)_$(2))/bicep
-	./build/scripts/generate-bicepconfig.sh $(BICEP_EXTENSION_TAG) $(BINS_OUT_DIR_$(1)_$(2))/bicep
+	./build/scripts/generate-bicepconfig.sh $(BICEP_EXTENSION_TAG) $(BINS_OUT_DIR_$(1)_$(2))/bicep $(if $(BICEP_RELEASE_PLAN),"$(BICEP_RELEASE_PLAN)")
 endef
 
 # Generate bicep build targets for each combination of OS and ARCH
 $(foreach ARCH,$(GOARCHES),$(foreach OS,$(GOOSES),$(eval $(call generateBicepBuildTarget,$(OS),$(ARCH)))))
+
+.PHONY: build-argocd-plugin
+build-argocd-plugin: build-argocd-plugin-$(GOOS)-$(GOARCH)
+
+# Generate a target for the argocd-plugin container
+# Params:
+# $(1): the OS
+# $(2): the ARCH
+define generateArgoCDPluginBuildTarget
+.PHONY: build-argocd-plugin-$(1)-$(2)
+build-argocd-plugin-$(1)-$(2): build-bicep-$(1)-$(2)
+	$(eval BINS_OUT_DIR_$(1)_$(2) := $(OUT_DIR)/$(1)_$(2)/$(BUILDTYPE_DIR))
+	@if [ -f "$(OUT_DIR)/goreleaser/artifacts.json" ]; then \
+		artifact="$$$$(jq -er --arg name "rad_$(1)_$(2)" '[.[] | select(.type == "Binary" and .extra.ID == "rad" and .name == $$$$name)] | if length == 1 then .[0].path else error("missing or ambiguous CLI artifact") end' "$(OUT_DIR)/goreleaser/artifacts.json")"; \
+		mkdir -p "$(BINS_OUT_DIR_$(1)_$(2))"; \
+		install -m 0755 "$$$$artifact" "$(BINS_OUT_DIR_$(1)_$(2))/rad"; \
+	else \
+		$(MAKE) build-rad-$(1)-$(2); \
+	fi
+	@echo "$(ARROW) Staging argocd-plugin container on $(1)/$(2) to $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin"
+	mkdir -p $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/prefetch
+	cp -v deploy/argocd-plugin/plugin.yaml $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/plugin.yaml
+	cp -v deploy/argocd-plugin/radius-generate.sh $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/radius-generate.sh
+	cp -v deploy/argocd-plugin/prefetch/main.bicep $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/prefetch/main.bicep
+	cp -v $(BINS_OUT_DIR_$(1)_$(2))/bicep/bicepconfig.json $(BINS_OUT_DIR_$(1)_$(2))/argocd-plugin/prefetch/bicepconfig.json
+endef
+
+# Generate argocd-plugin build targets for each combination of OS and ARCH
+$(foreach ARCH,$(GOARCHES),$(foreach OS,$(GOOSES),$(eval $(call generateArgoCDPluginBuildTarget,$(OS),$(ARCH)))))
