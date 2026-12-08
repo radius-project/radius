@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -55,6 +56,13 @@ type authorityFixture struct {
 	callbacksMu  sync.Mutex
 	callbacks    []CallbackWork
 	expanded     []*http.Request
+	// checkBodies makes Callback check the request body against the
+	// record's approved bodies, as PreflightResolver does.
+	checkBodies bool
+	// azure makes Expand run the Azure lookup gate before it reads metadata,
+	// as the resolver does.
+	azure        bool
+	azureLookups int
 }
 
 func newAuthorityFixture(t *testing.T) (*authorityFixture, *Authority) {
@@ -93,16 +101,32 @@ func (f *authorityFixture) Resolve(context.Context, api.Principal) (authorizatio
 	f.resolves++
 	return f.identity, f.resolveErr
 }
-func (f *authorityFixture) Expand(_ context.Context, req *http.Request) (DeploymentPlan, error) {
+func (f *authorityFixture) Expand(ctx context.Context, req *http.Request) (DeploymentPlan, error) {
 	f.callbacksMu.Lock()
 	f.expanded = append(f.expanded, req)
 	f.callbacksMu.Unlock()
+	if f.azure {
+		if err := checkAzureLookup(ctx); err != nil {
+			return DeploymentPlan{}, err
+		}
+		f.azureLookups++
+	}
 	return f.plan, f.workErr
 }
 func (f *authorityFixture) Callback(_ context.Context, work CallbackWork) (WorkBounds, []authorization.Check, error) {
 	f.callbacksMu.Lock()
 	f.callbacks = append(f.callbacks, work)
 	f.callbacksMu.Unlock()
+	if f.checkBodies {
+		body, err := readBody(work.Request)
+		if err != nil {
+			return WorkBounds{}, nil, err
+		}
+		req := work.Request
+		if err := checkApprovedBodyWith(req.Context(), work.Record.Approval.Bodies, req.Method, req.URL.Path, body, work.Outputs); err != nil {
+			return WorkBounds{}, nil, fmt.Errorf("%w: %w", ErrUnplannedBody, err)
+		}
+	}
 	return f.bounds, f.extra, f.workErr
 }
 

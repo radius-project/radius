@@ -47,7 +47,7 @@ func executionService(t *testing.T, mode authz.Mode, configured bool) (*Service,
 	if configured {
 		db, err := options.DatabaseProvider.GetClient(t.Context())
 		require.NoError(t, err)
-		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil)
+		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil)
 		require.NoError(t, err)
 		require.NotNil(t, options.Execution)
 	}
@@ -188,7 +188,7 @@ func TestExecutionRoutesUnavailableInUserEnforce(t *testing.T) {
 		options.Modules = []modules.Initializer{}
 		db, err := options.DatabaseProvider.GetClient(t.Context())
 		require.NoError(t, err)
-		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil)
+		options.Execution, err = ucp.NewExecutionRuntime(options.Config, db, nil, nil)
 		require.NoError(t, err)
 		if userEnforce {
 			_, options.UserAuthorization = frontendRequestPolicy(t, db, authapi.UserAuthorizationModeEnforce)

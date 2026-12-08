@@ -6,3 +6,10 @@ hack/bicep-types-radius/generated/*
 bicep-types/*
 
 swagger/*
+
+# Deployment-engine fixtures: factored requests, unchanged captured reports/values
+pkg/ucp/internal/execution/preflight/testdata/de_cloud_vectors.json
+pkg/ucp/internal/execution/preflight/testdata/de_rendered_slot_vectors.json
+
+# Byte-for-byte deployment-engine fixture
+pkg/ucp/internal/execution/preflight/testdata/de_runtime_slot_vectors.json

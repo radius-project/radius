@@ -95,6 +95,16 @@ type DeploymentPlan struct {
 	// and action that carries one, as the deployment engine reported it.
 	Bodies    []model.ApprovedBody
 	ExpiresAt time.Time
+	// EnvironmentScope is the cloud scope the expansion's own write of its
+	// environment declares, or nil when the expansion does not write its
+	// environment. It, or else the scope the existing environment declares,
+	// must declare the cloud of every cloud route.
+	EnvironmentScope *CloudScope
+	// AzureScope is the lowercased UCP ID of the Azure resource group the
+	// deployment's provider configuration names, or empty when it names none.
+	// The environment must declare Azure even when no route targets it,
+	// because the engine deploys into it.
+	AzureScope string
 }
 
 // WorkResolver is a trusted engine/route adapter, not an HTTP body decoder that
@@ -114,6 +124,9 @@ type CallbackWork struct {
 	Record  *model.Record
 	Anchor  *model.Operation
 	Request *http.Request
+	// Outputs is the output evidence of Record's callback operations, which
+	// a body's runtime slots are checked against. Nil admits no slot.
+	Outputs outputEvidence
 }
 
 // CallbackAnchor names the root operation a submitter's callback runs under
@@ -133,8 +146,9 @@ type recordStore interface {
 	GetOperation(context.Context, string, string) (*model.OperationRead, error)
 	CreateRecord(context.Context, model.Approval, time.Time) (*model.Record, string, error)
 	CreateNestedRecord(context.Context, string, string, model.Approval, time.Time) (*model.Record, string, error)
-	CreateSourceRecord(context.Context, model.Approval, time.Time, Admission) (*model.Record, string, error)
+	CreateSourceRecord(context.Context, model.Approval, uint64, time.Time, Admission) (*model.Record, string, error)
 	FindActiveRecord(context.Context, model.Approval) (*model.Record, string, error)
+	PolicyGeneration(context.Context) (uint64, error)
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
 }
@@ -154,9 +168,15 @@ type AuthorityOptions struct {
 	Submitter     string
 	Now           func() time.Time
 	ComponentMode authz.Mode
+	// SlotKey is the slot key; see RuntimeOptions.SlotKey.
+	SlotKey []byte
 	// Controller enables source-bound records. When nil, every record that
 	// carries provenance is denied.
 	Controller *ControllerSources
+	// Environments reads an existing environment's cloud scope. When nil, a
+	// plan with cloud routes whose expansion does not write its environment
+	// is denied as unavailable.
+	Environments EnvironmentScopes
 }
 
 // Authority implements admission-time approval decisions only. It installs no
@@ -254,7 +274,10 @@ func previewCode(err error) string {
 // and stores it unchanged. The initiator identity is the subject, as for
 // Issue. admit is the current namespace policy; it runs before and after the
 // write alongside a live source check (see Store.CreateSourceRecord).
-func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov model.Provenance, admit Admission) (*model.Record, error) {
+// generation is the persisted policy generation of the snapshot admit
+// evaluates (see Store.AdvancePolicyGeneration); a stale generation is denied
+// as ExecutionRecordNotActive, wrapping ErrStalePolicyGeneration.
+func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov model.Provenance, generation uint64, admit Admission) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
@@ -274,7 +297,7 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 		return nil, err
 	}
 	var sourceErr error
-	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, expiresAt, func(ctx context.Context, current model.Approval) error {
+	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, generation, expiresAt, func(ctx context.Context, current model.Approval) error {
 		if err := admit(ctx, current); err != nil {
 			return err
 		}
@@ -287,6 +310,8 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 		return record, nil
 	case errors.As(sourceErr, &sourceDenial):
 		return nil, denial(sourceDenial.Code, req, err)
+	case errors.Is(err, ErrStalePolicyGeneration):
+		return nil, denial(v1.CodeExecutionRecordNotActive, req, err)
 	case errors.Is(err, ErrNotAdmitted):
 		return nil, denial(v1.CodeAuthorizationFailed, req, err)
 	case errors.Is(err, &database.ErrInvalid{}):
@@ -315,7 +340,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if !verified || err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	plan, err := a.options.Work.Expand(ctx, req)
+	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, a.rootAzureGate(req, identity)), req)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, expandError(req, err)
 	}
@@ -326,19 +351,13 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if !plan.ExpiresAt.After(now) || plan.ExpiresAt.After(now.Add(DefaultLifetime)) {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	var routes []authorization.Check
-	for _, route := range plan.Requests {
-		mapped, err := mapRoute(a.options.Catalog, route)
-		if err != nil {
-			return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
-		}
-		routes = append(routes, mapped...)
-	}
-	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	routes, reads, checks, err := planChecks(a.options.Catalog, plan)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	checks := slices.Concat(plan.Checks, reads, routes)
+	if err := a.checkCloudScope(ctx, req, plan, checks); err != nil {
+		return model.Approval{}, time.Time{}, user, err
+	}
 	approval := model.Approval{
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, TemplateDigest: plan.Bounds.TemplateDigest,
@@ -370,7 +389,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	}
 	user, err = CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return identity, nil
-	}, checks, req.Method, req.URL.Path)
+	}, userChecks(checks), req.Method, req.URL.Path)
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, err
 	}
@@ -455,7 +474,10 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if err != nil {
 		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	plan, err := a.options.Work.Expand(ctx, req)
+	// The caller is the parent's engine, which UCP authorized when it issued
+	// the parent; the environment's credential limits the pairs it reads.
+	gate := func(context.Context) error { return nil }
+	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, gate), req)
 	if err != nil {
 		return nil, expandError(req, err)
 	}
@@ -463,19 +485,12 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
-	var routes []authorization.Check
-	for _, route := range plan.Requests {
-		mapped, err := mapRoute(a.options.Catalog, route)
-		if err != nil {
-			return nil, denial(v1.CodeGrantScopeExceeded, req, err)
-		}
-		routes = append(routes, mapped...)
-	}
-	reads, err := mapReads(a.options.Catalog, plan.Reads)
+	// Every cloud pair must be an exact parent pair, whose cloud the parent's
+	// issuance already required the environment to declare.
+	routes, reads, checks, err := planChecks(a.options.Catalog, plan)
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	checks := slices.Concat(plan.Checks, reads, routes)
 	approval := model.Approval{
 		Subject: p.Subject, Submitter: p.Submitter, Application: p.Application, Environment: p.Environment,
 		TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
@@ -532,7 +547,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	}
 	if _, err := CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
 		return resolveSubject(ctx, a.options.Subjects, principal, p.Subject, req.Method, req.URL.Path)
-	}, checks, req.Method, req.URL.Path); err != nil {
+	}, userChecks(checks), req.Method, req.URL.Path); err != nil {
 		return nil, err
 	}
 	if err := checkSource(ctx, a.options.Controller, p, req.Method, req.URL.Path); err != nil {
@@ -613,7 +628,8 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	if err := checkApprovedBody(held.Record.Approval.Bodies, req.Method, req.URL.Path, body); err != nil {
+	evidence := evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, held.Record.ID)
+	if err := checkApprovedBodyWith(ctx, held.Record.Approval.Bodies, req.Method, req.URL.Path, body, evidence); err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("%w: %w", ErrUnplannedBody, err))
 	}
 	preflight, err := nestedPreflightRequest(req)
@@ -862,7 +878,8 @@ func foldedMembers(raw json.RawMessage) (map[string]json.RawMessage, error) {
 // Denials: an unverified component is InvalidAuthenticationInfo; a component
 // other than the submitter, or a policy denial, is AuthorizationFailed; a
 // missing, malformed, unheld or non-root anchor is OperationNotAssigned; an
-// inactive record or ancestor is ExecutionRecordNotActive; an unplanned route,
+// inactive record or ancestor, or a source record issued under an older
+// controller policy generation, is ExecutionRecordNotActive; an unplanned route,
 // check or body is GrantScopeExceeded; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) CheckCallback(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
@@ -892,6 +909,9 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if _, err := model.CheckAncestors(ctx, a.options.Store, record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
 	}
+	if err := checkGeneration(ctx, a.options.Store, record, req.Method, req.URL.Path); err != nil {
+		return err
+	}
 	if err := checkSource(ctx, a.options.Controller, approval, req.Method, req.URL.Path); err != nil {
 		return err
 	}
@@ -899,7 +919,8 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if err != nil {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req})
+	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: record, Anchor: held.Operation, Request: req,
+		Outputs: evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, record.ID)})
 	if errors.Is(err, ErrUnplannedBody) {
 		return denial(v1.CodeGrantScopeExceeded, req, err)
 	}
@@ -953,6 +974,9 @@ func (a *Authority) checkCallback(ctx context.Context, anchor CallbackAnchor, re
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
 	}
+	if err := checkGeneration(ctx, a.options.Store, latest.Record, req.Method, req.URL.Path); err != nil {
+		return err
+	}
 	if err := checkSource(ctx, a.options.Controller, latest.Record.Approval, req.Method, req.URL.Path); err != nil {
 		return err
 	}
@@ -972,8 +996,9 @@ func impliedByWrite(catalog *authorization.Catalog, approval model.Approval, che
 
 // checkPoll checks a submitter's status read of op, a callback operation UCP
 // created under anchor's record that recorded the read's path from its
-// provider's response. The anchor must be held and the record and its
-// ancestors active; the read adds no approval, so no user check applies.
+// provider's response. The anchor must be held, the record and its ancestors
+// active and a source record issued under the current controller policy
+// generation; the read adds no approval, so no user check applies.
 func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *http.Request, op *model.Operation) error {
 	if err := a.enabled(); err != nil {
 		return err
@@ -991,6 +1016,9 @@ func (a *Authority) checkPoll(ctx context.Context, anchor CallbackAnchor, req *h
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, held.Record, a.options.Now()); err != nil {
 		return denial(model.AncestorDenialCode(err), req, err)
+	}
+	if err := checkGeneration(ctx, a.options.Store, held.Record, req.Method, req.URL.Path); err != nil {
+		return err
 	}
 	return checkSource(ctx, a.options.Controller, held.Record.Approval, req.Method, req.URL.Path)
 }
@@ -1032,6 +1060,23 @@ func (a *Authority) anchor(ctx context.Context, component string, anchor Callbac
 		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
 	}
 	return read, nil
+}
+
+// checkGeneration denies a policy-bound record not issued under the current
+// policy generation as ExecutionRecordNotActive, and a failed generation read
+// as AuthorizationUnavailable.
+func checkGeneration(ctx context.Context, store recordStore, record *model.Record, method, target string) error {
+	if !model.PolicyBound(record.Approval) {
+		return nil
+	}
+	current, err := store.PolicyGeneration(ctx)
+	if err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, method, target, err)
+	}
+	if err := model.CheckPolicyGeneration(record, current); err != nil {
+		return deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	return nil
 }
 
 // recordReadCode maps a record read failure to a denial code.
@@ -1116,6 +1161,9 @@ func mapRequest(catalog *authorization.Catalog, route Route) ([]authorization.Ch
 }
 
 func validCheck(catalog *authorization.Catalog, check authorization.Check) error {
+	if isCloudPair(check) {
+		return validCloudCheck(check)
+	}
 	if err := catalog.ValidatePermissions([]string{check.Permission}); err != nil {
 		return err
 	}
@@ -1148,8 +1196,12 @@ func matchPair(catalog *authorization.Catalog, approval model.Approval, pairs []
 		}
 		// Exact pairs only. Scope ancestry validates canonical paths but does
 		// not turn an expanded concrete target into blanket descendant access.
-		within, err := authorization.ScopeContains(bound.Target, check.Target)
-		if err == nil && within && model.SameID(bound.Target, check.Target) &&
+		within := isCloudPair(check) && isCloudPair(authorization.Check{Permission: bound.Action, Target: bound.Target})
+		if !within {
+			contained, err := authorization.ScopeContains(bound.Target, check.Target)
+			within = err == nil && contained
+		}
+		if within && model.SameID(bound.Target, check.Target) &&
 			slices.Contains(approval.Actions, bound.Action) && slices.Contains(approval.Targets, bound.Target) {
 			return bound, true
 		}
@@ -1247,9 +1299,6 @@ func expandError(req *http.Request, err error) error {
 	if errors.Is(err, ErrPlanScope) {
 		return badRequest(ErrPlanScope)
 	}
-	if errors.Is(err, ErrUnboundCredentialWrite) {
-		return badRequest(ErrUnboundCredentialWrite)
-	}
 	if errors.Is(err, ErrUnboundPropertyWrite) {
 		return badRequest(ErrUnboundPropertyWrite)
 	}
@@ -1273,7 +1322,27 @@ func expandError(req *http.Request, err error) error {
 	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
 		return &UnusablePlaneError{Plane: unusable.Plane}
 	}
+	if gate, ok := errors.AsType[*azureGateError](err); ok {
+		return gate.err
+	}
 	return denial(v1.CodeAuthorizationUnavailable, req, err)
+}
+
+// rootAzureGate returns the gate for a root deployment's Azure metadata
+// lookup. The caller must hold the deployment write under user policy, as for
+// any other deployment request, before UCP reads anything. The environment's
+// credential, not its declared scope, limits the pairs UCP reads.
+func (a *Authority) rootAzureGate(req *http.Request, identity authorization.Identity) azureLookupGate {
+	return func(ctx context.Context) error {
+		checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
+		if err != nil || len(checks) != 1 {
+			return denial(v1.CodeGrantScopeExceeded, req, err)
+		}
+		_, err = CheckUser(ctx, a.options.Policy, func() (authorization.Identity, error) {
+			return identity, nil
+		}, checks, req.Method, req.URL.Path)
+		return err
+	}
 }
 
 func denial(code string, req *http.Request, cause error) error {

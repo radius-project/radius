@@ -217,6 +217,30 @@ func TestStoreValidatesBodies(t *testing.T) {
 	a.Bodies = []model.ApprovedBody{body, {Method: http.MethodPost, Target: "/resource/listSecrets", Digest: pinned}}
 	_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
 	require.NoError(t, err)
+	slot := model.BodySlot{Path: "/url", Source: "/RESOURCE", Output: "/properties/url"}
+	slotted := func(secure []string, slots ...model.BodySlot) []model.ApprovedBody {
+		return []model.ApprovedBody{body, {Method: http.MethodPut, Target: "/web", Digest: pinned, SecurePaths: secure, Slots: slots}}
+	}
+	a = approval()
+	a.Bodies = slotted([]string{"/password"}, slot, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"})
+	_, _, err = s.CreateRecord(t.Context(), a, time.Time{})
+	require.NoError(t, err)
+	withSource := func(source string) model.BodySlot { s := slot; s.Source = source; return s }
+	for name, bodies := range map[string][]model.ApprovedBody{
+		"empty slots":       {body, {Method: http.MethodPut, Target: "/web", Digest: pinned, Slots: []model.BodySlot{}}},
+		"unsorted slots":    slotted(nil, model.BodySlot{Path: "/v", Source: "/resource", Output: "/"}, slot),
+		"duplicate slots":   slotted(nil, slot, slot),
+		"slot path":         slotted(nil, model.BodySlot{Path: "url", Source: "/resource", Output: "/"}),
+		"slot output":       slotted(nil, model.BodySlot{Path: "/url", Source: "/resource", Output: "url"}),
+		"unapproved source": slotted(nil, withSource("/other")),
+		"POST source":       slotted(nil, withSource("/resource/listSecrets")),
+		"secure slot":       slotted([]string{"/url"}, slot),
+	} {
+		a := approval()
+		a.Bodies = bodies
+		_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.ErrorIs(t, err, &database.ErrInvalid{}, name)
+	}
 	for name, bodies := range map[string][]model.ApprovedBody{
 		"empty":        {},
 		"method":       {{Method: http.MethodDelete, Target: "/resource", Digest: pinned}},
@@ -256,6 +280,11 @@ func TestCloneApprovalBodies(t *testing.T) {
 	clone.Bodies[0].SecurePaths[0] = "/q"
 	require.Equal(t, "sha256:a", a.Bodies[0].Digest)
 	require.Equal(t, []string{"/p"}, a.Bodies[0].SecurePaths)
+
+	a.Bodies[0].Slots = []model.BodySlot{{Path: "/u", Source: "/resource", Output: "/o"}}
+	clone = cloneApproval(a)
+	clone.Bodies[0].Slots[0].Output = "/x"
+	require.Equal(t, "/o", a.Bodies[0].Slots[0].Output)
 }
 
 // approvedBody pins body, as the engine reports it with secure values masked,
@@ -754,7 +783,7 @@ func TestPropertyChecksKeepCatalogSemantics(t *testing.T) {
 	refs := []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.source", Target: volume}}
 	connect := []authorization.Check{{Permission: "Applications.Core/volumes/connect/action", Target: strings.ToLower(volume)}}
 
-	checks, err := propertyChecks(catalog, refs)
+	checks, _, err := propertyChecks(catalog, refs)
 	require.NoError(t, err)
 	require.Equal(t, connect, checks, "issuance")
 
@@ -764,10 +793,10 @@ func TestPropertyChecksKeepCatalogSemantics(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, connect, extra, "callback")
 
-	_, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.other", Target: volume}})
+	_, _, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.container.volumes.data.other", Target: volume}})
 	require.ErrorIs(t, err, ErrUnboundPropertyWrite, "a volume property the catalog does not check")
 
-	_, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.environment", Target: pfContainer}})
+	_, _, err = propertyChecks(catalog, []model.PropertyReference{{Source: pfContainer, Path: "properties.environment", Target: pfContainer}})
 	require.Error(t, err, "an environment reference to a container is not an environment")
 }
 
@@ -789,7 +818,7 @@ func TestCredentialPropertyChecks(t *testing.T) {
 			source := pfScope + "/providers/" + tc.source
 			ref := model.PropertyReference{Source: source, Path: tc.path, Target: tc.target}
 			want := []authorization.Check{{Permission: tc.permission, Target: strings.ToLower(tc.target)}}
-			got, err := propertyChecks(catalog, []model.PropertyReference{ref})
+			got, _, err := propertyChecks(catalog, []model.PropertyReference{ref})
 			require.NoError(t, err)
 			require.Equal(t, want, got)
 			body, err := pathBody(tc.path, tc.target)
@@ -801,13 +830,15 @@ func TestCredentialPropertyChecks(t *testing.T) {
 			require.Len(t, scanned, 1)
 			ref.Path = scanned[0].Path
 			r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
-			_, _, err = r.Callback(t.Context(), callbackWork(http.MethodPut, source, string(data), []model.PropertyReference{ref}))
-			require.ErrorIs(t, err, ErrUnplannedBody, "credential writes stay closed even with canonical approved references")
+			_, extra, err := r.Callback(t.Context(), callbackWork(http.MethodPut, source, string(data), []model.PropertyReference{ref}))
+			require.NoError(t, err, "a credential write with its approved reference")
+			require.Equal(t, want, extra)
 			for _, approved := range []bool{false, true} {
 				f, a := newAuthorityFixture(t)
 				f.bounds.PropertyReferences = []model.PropertyReference{ref}
 				f.plan.Bounds = f.bounds
 				f.plan.Requests = []Route{{Method: http.MethodPut, Path: source}}
+				f.plan.Bodies = pinnedRecord(http.MethodPut, source, string(data)).Approval.Bodies
 				f.plan.Checks = want
 				if !approved {
 					f.plan.Checks = []authorization.Check{{Permission: strings.TrimSuffix(tc.permission, "/connect/action") + "/read", Target: strings.ToLower(tc.target)}}
@@ -820,6 +851,11 @@ func TestCredentialPropertyChecks(t *testing.T) {
 					return httptest.NewRequest(http.MethodPut, source, strings.NewReader(string(data)))
 				}
 				before := f.evaluations
+				if approved {
+					require.NoError(t, a.CheckCallback(t.Context(), anchor, request()))
+					require.Greater(t, f.evaluations, before, "the user's policy checks the credential")
+					continue
+				}
 				requireAuthorityCode(t, a.CheckCallback(t.Context(), anchor, request()), v1.CodeGrantScopeExceeded)
 				require.Equal(t, before, f.evaluations)
 			}
@@ -829,7 +865,7 @@ func TestCredentialPropertyChecks(t *testing.T) {
 					continue
 				}
 				ref.Target = wrong
-				_, err := propertyChecks(catalog, []model.PropertyReference{ref})
+				_, _, err := propertyChecks(catalog, []model.PropertyReference{ref})
 				require.ErrorIs(t, err, ErrInvalidPropertyReference, wrong)
 			}
 		})
@@ -860,6 +896,10 @@ func TestCredentialCallbackWriteSpellings(t *testing.T) {
 				for _, method := range []string{http.MethodPut, http.MethodPatch} {
 					for _, spelling := range []string{source, strings.ToUpper(source)} {
 						_, _, err := r.Callback(t.Context(), callbackWork(method, pfScope+"/providers/"+spelling, string(data), nil))
+						if value == "" {
+							require.NoError(t, err, "%s %s: a write naming no credential", method, spelling)
+							continue
+						}
 						require.ErrorIs(t, err, ErrUnplannedBody, "%s %s %q", method, spelling, value)
 					}
 				}
