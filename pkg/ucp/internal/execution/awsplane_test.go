@@ -125,6 +125,22 @@ func requireNoAttempt(t *testing.T, h http.Header) {
 	}
 }
 
+func TestCheckRecordID(t *testing.T) {
+	const canonical = "12345678-9abc-4def-8123-456789abcdef"
+	require.NoError(t, checkRecordID(canonical, http.MethodPut, awsBucket))
+	for _, id := range []string{
+		"urn:uuid:" + canonical,
+		"{" + canonical + "}",
+		strings.ReplaceAll(canonical, "-", ""),
+		strings.ToUpper(canonical),
+		canonical + "\n",
+	} {
+		t.Run(id, func(t *testing.T) {
+			requireWorkDenied(t, checkRecordID(id, http.MethodPut, awsBucket), v1.CodeExecutionRecordNotActive)
+		})
+	}
+}
+
 func TestBindAWSPlaneRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

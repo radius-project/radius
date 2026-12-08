@@ -22,10 +22,9 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/google/uuid"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
@@ -304,9 +303,11 @@ func (r *Runtime) awsPlaneReady(ctx context.Context) error {
 	return r.activate(ctx)
 }
 
+var recordIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // checkRecordID requires recordID to be a canonical lowercase UUID.
 func checkRecordID(recordID, method, target string) error {
-	if _, err := uuid.Parse(recordID); err != nil || strings.ToLower(recordID) != recordID {
+	if !recordIDPattern.MatchString(recordID) {
 		return deny(v1.CodeExecutionRecordNotActive, method, target, errors.New("the record ID is not a canonical UUID"))
 	}
 	return nil
