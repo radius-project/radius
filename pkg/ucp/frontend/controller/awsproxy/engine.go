@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -83,6 +84,11 @@ type request struct {
 	// has no record.
 	managed []map[string]any
 
+	// owned are the property sets of the members the alias owned before the request, as managed without the template's
+	// values, which an update of a native handler whose resource is some members of a parent starts from
+	// (native.UpdateRequest.Owned). ownManaged sets them.
+	owned []map[string]any
+
 	// recorded are the properties the record shows the resource has, which a native handler that can't read some
 	// properties in some states gets (native.RecordReader). put, get, and startDelete set them (see recordedValues).
 	recorded map[string]any
@@ -101,23 +107,48 @@ func recordedValues(rec *datamodel.AWSResource) map[string]any {
 	return rec.Properties.LastApplied
 }
 
-// managedValues returns the property sets the alias may have applied: the record's last-applied and possibly applied
-// properties, and desired when it isn't nil.
-func managedValues(rec *datamodel.AWSResource, desired map[string]any) []map[string]any {
-	out := []map[string]any{}
-	for _, properties := range []map[string]any{rec.Properties.LastApplied, rec.Properties.PendingLastApplied, desired} {
+// managedValues returns the property sets the alias may have applied: the record's last-applied properties, or the
+// members it owns after an update that failed (OwnedMembers) when it has them, its possibly applied properties, and
+// desired when it isn't nil. Every set but OwnedMembers comes from a template, so it leaves out ownedKeys, the
+// properties only owned members hold (native.Options.OwnedKeys).
+func managedValues(rec *datamodel.AWSResource, desired map[string]any, ownedKeys []string) []map[string]any {
+	out := slices.Clone(rec.Properties.OwnedMembers)
+	if rec.Properties.OwnedMembers == nil && rec.Properties.LastApplied != nil {
+		out = append(out, withoutKeys(rec.Properties.LastApplied, ownedKeys))
+	}
+	for _, properties := range []map[string]any{rec.Properties.PendingLastApplied, desired} {
 		if properties != nil {
-			out = append(out, properties)
+			out = append(out, withoutKeys(properties, ownedKeys))
 		}
 	}
 	return out
+}
+
+// withoutKeys returns properties without the top-level keys, or properties itself when it has none of them.
+func withoutKeys(properties map[string]any, keys []string) map[string]any {
+	if !slices.ContainsFunc(keys, func(k string) bool { _, ok := properties[k]; return ok }) {
+		return properties
+	}
+	out := maps.Clone(properties)
+	for _, k := range keys {
+		delete(out, k)
+	}
+	return out
+}
+
+// ownedKeysOf returns the properties only the members the alias owns hold, for the native handler that serves r.
+func ownedKeysOf(r *request) []string {
+	if r.handler == nil {
+		return nil
+	}
+	return r.handler.Options().OwnedKeys
 }
 
 // ownManaged returns managedValues(rec, desired) without the members another alias's record may hold, for a native
 // handler that names its members (native.Members), so a read, an update, and a delete never treat them as this
 // alias's. A desired that lists such a member gets 409 naming that alias, before anything is reserved or sent to AWS.
 // identifier is the AWS identifier the request acts on, the record's or a take-over's name, which names the parent the
-// handler acts on. An alias's record holds the members of its last-applied and possibly applied properties, so a
+// handler acts on. An alias's record holds the members of the property sets it may have applied (managedValues), so a
 // member stays held until the deploy that removes it, or the delete, finishes. A record being deleted still holds its
 // members against a deploy, but not against another delete, so of two aliases that list a member, the one deleted
 // last removes it.
@@ -126,7 +157,9 @@ func managedValues(rec *datamodel.AWSResource, desired map[string]any) []map[str
 // moment can both hold it. Each then leaves it out of its delete while the other isn't being deleted, and a redeploy
 // of either that lists it gets 409 until the other removes it.
 func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any) ([]map[string]any, armrpc_rest.Response, error) {
-	managed := managedValues(rec, desired)
+	keys := ownedKeysOf(r)
+	managed := managedValues(rec, desired, keys)
+	r.owned = managedValues(rec, nil, keys)
 	if r.handler == nil || r.native == nil || r.handler.Options().Members == nil {
 		return managed, nil, nil
 	}
@@ -135,18 +168,18 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	if err != nil {
 		return nil, nil, err
 	}
-	// held maps a parent to its members and the alias that holds each, and kept to those a delete must leave.
-	held := map[string]map[string]string{}
+	// held maps a parent to its members and the record that holds each, and kept to those a delete must leave.
+	held := map[string]map[string]*datamodel.AWSResource{}
 	kept := map[string]map[string]bool{}
 	for _, other := range others {
 		deleting := records.IsRunning(other) && records.PendingOperation(other) == records.OperationDelete
-		for _, properties := range managedValues(other, nil) {
+		for _, properties := range heldValues(other, keys) {
 			parent, members := m.Of(other.Properties.AWSIdentifier, properties)
 			if held[parent] == nil {
-				held[parent], kept[parent] = map[string]string{}, map[string]bool{}
+				held[parent], kept[parent] = map[string]*datamodel.AWSResource{}, map[string]bool{}
 			}
 			for _, member := range members {
-				held[parent][member] = other.ID
+				held[parent][member] = other
 				kept[parent][member] = kept[parent][member] || !deleting
 			}
 		}
@@ -154,23 +187,49 @@ func (e *engine) ownManaged(ctx context.Context, r *request, rec *datamodel.AWSR
 	if desired != nil {
 		parent, members := m.Of(identifier, desired)
 		for _, member := range members {
-			if holder, ok := held[parent][member]; ok {
-				return nil, conflict("%q in %s of %q is already managed under the alias %q. Remove it from this template, or from the other alias first.", member, m.List, parent, records.AliasOf(holder)), nil
+			holder, ok := held[parent][member]
+			switch {
+			case !ok:
+			case records.IsRunning(holder):
+				alias := records.AliasOf(holder.ID)
+				return nil, conflict("%q in %s of %q is held by the alias %q, whose last operation is still running or was interrupted. Remove it from this template, or wait for that operation to finish, or redeploy or delete the alias %q, then retry.", member, m.List, parent, alias, alias), nil
+			default:
+				return nil, conflict("%q in %s of %q is already managed under the alias %q. Remove it from this template, or from the other alias first.", member, m.List, parent, records.AliasOf(holder.ID)), nil
 			}
 		}
 	}
-	out := []map[string]any{}
-	for _, properties := range managed {
-		parent, _ := m.Of(identifier, properties)
-		out = append(out, m.Without(properties, kept[parent]))
+	without := func(sets []map[string]any) []map[string]any {
+		out := []map[string]any{}
+		for _, properties := range sets {
+			parent, _ := m.Of(identifier, properties)
+			out = append(out, m.Without(properties, kept[parent]))
+		}
+		return out
 	}
+	r.owned = without(r.owned)
+	out := without(managed)
 	return out, nil, nil
+}
+
+// heldValues returns the property sets whose members another alias's record holds against this one: those it may
+// have applied (managedValues). An update that UCP reserved but never tracked, and that went stale, stopped: it owns
+// the members its last checkpoint saved (OwnedMembers), and will never send the rest of its template, because the
+// request that resumes it keeps only those (see keepPending). So it holds only OwnedMembers, and a member its template
+// lists that it never sent doesn't block another alias.
+func heldValues(rec *datamodel.AWSResource, ownedKeys []string) []map[string]any {
+	stopped := records.IsRunning(rec) && records.IsStale(rec) && rec.Properties.RequestToken == "" &&
+		records.PendingOperation(rec) == records.OperationUpdate
+	if stopped && rec.Properties.OwnedMembers != nil {
+		return rec.Properties.OwnedMembers
+	}
+	return managedValues(rec, nil, ownedKeys)
 }
 
 // keepPending treats the values of an interrupted operation as applied, as records.KeepPending does. For a native
 // handler whose resource is some members of a parent (native.ScopedReader), a member list keeps the members of both
 // the last deploy and the interrupted one: the operation may have stopped before it removed the old members, so Radius
-// still owns them until a later deploy removes them.
+// still owns them until a later deploy removes them. An update that saved the members it may own before its first call
+// (OwnedMembers) owns those instead, which leave out members the parent had before the update.
 func keepPending(r *request, rec *datamodel.AWSResource) {
 	if _, scoped := r.handler.(native.ScopedReader); scoped {
 		addMembers(rec.Properties.PendingLastApplied, rec.Properties.LastApplied)
@@ -178,8 +237,85 @@ func keepPending(r *request, rec *datamodel.AWSResource) {
 	records.KeepPending(rec)
 }
 
-// addMembers adds to each list in properties the members of the same list in previous that it doesn't have.
+// claimMembers, for a native handler whose resource is some members of a parent (native.ScopedReader), sets the
+// record's OwnedMembers to the members the alias owned before the update, so the reservation saves them, and returns
+// them for the update request. The update then saves the members it may add before each call that adds them
+// (memberCheckpoint). It returns nil for any other handler.
+func claimMembers(r *request, rec *datamodel.AWSResource) []map[string]any {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
+		return nil
+	}
+	owned := copySets(r.owned)
+	if owned == nil {
+		// The alias owns nothing yet, such as when it takes a resource over. An empty list, unlike nil, keeps a later
+		// request from treating the template, which a stale update makes last-applied, as the alias's.
+		owned = []map[string]any{}
+	}
+	rec.Properties.OwnedMembers = copySets(owned)
+	return owned
+}
+
+// memberCheckpoint returns native.UpdateRequest.Checkpoint for an update of a native handler whose resource is some
+// members of a parent (native.ScopedReader), which saves the members the alias owns on the reserved record, and keeps
+// *etag the record's ETag, or nil for any other handler. A save that fails, such as because another request took the
+// reservation over, stops the update before its next call.
+func (e *engine) memberCheckpoint(ctx context.Context, r *request, rec *datamodel.AWSResource, etag *string) func(owned []map[string]any) error {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
+		return nil
+	}
+	return func(owned []map[string]any) error {
+		rec.Properties.OwnedMembers = copySets(owned)
+		next, err := e.store.Save(ctx, rec, *etag)
+		if err != nil {
+			return err
+		}
+		*etag = next
+		return nil
+	}
+}
+
+// settleMembers sets the members the alias owns after the start call of an update of a native handler whose resource
+// is some members of a parent (native.ScopedReader) failed with err. An update AWS rejected changed nothing, so the
+// alias owns what it did before, previous. An update AWS fully applied owns its template's members, as
+// records.StartFailed already set. Otherwise the alias owns the members the handler's failure names
+// (native.Failure.Owned), or, when it names none, the members the last checkpoint saved.
+func settleMembers(r *request, rec *datamodel.AWSResource, previous []map[string]any, err error) {
+	if _, scoped := r.handler.(native.ScopedReader); !scoped {
+		return
+	}
+	var failure *native.Failure
+	switch outcome := records.OutcomeOf(err); {
+	case outcome == native.OutcomeRejected:
+		rec.Properties.OwnedMembers = previous
+	case outcome == native.OutcomeApplied:
+	case errors.As(err, &failure) && failure.Owned != nil:
+		rec.Properties.OwnedMembers = copySets(failure.Owned)
+	}
+}
+
+// copySets returns a deep copy of property sets, or nil for nil, so a change to the record's other values, such as
+// records.KeepPending makes to LastApplied, never changes the members the alias owns.
+func copySets(sets []map[string]any) []map[string]any {
+	if sets == nil {
+		return nil
+	}
+	out := []map[string]any{}
+	for _, properties := range sets {
+		out = append(out, deepCopy(properties).(map[string]any))
+	}
+	return out
+}
+
+// addMembers adds to each list in properties the members of the same list in previous that it doesn't have. A list
+// previous has that properties leaves out, which a template that clears every member can, is added as it is.
 func addMembers(properties map[string]any, previous map[string]any) {
+	for name, value := range previous {
+		if _, ok := properties[name]; !ok {
+			if earlier, isList := value.([]any); isList {
+				properties[name] = slices.Clone(earlier)
+			}
+		}
+	}
 	for name, value := range properties {
 		list, ok := value.([]any)
 		earlier, wasList := previous[name].([]any)
@@ -704,6 +840,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 		rec.Properties.LastApplied = applied.properties
 		records.ClearUnresolved(rec)
 		rec.Properties.Fingerprints = applied.fingerprints
+		rec.Properties.OwnedMembers = nil
 		records.ClearPending(rec)
 		records.ClearUpdateToken(rec)
 		rec.Properties.RequestToken = ""
@@ -722,6 +859,8 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	if err := prepareUpdate(ctx, r, rec, identifier, applied.properties, updateIntent(applied)); err != nil {
 		return handleError(ctx, r.id, err)
 	}
+	previousOwned := rec.Properties.OwnedMembers
+	owned := claimMembers(r, rec)
 	rec.Properties.PendingLastApplied = applied.properties
 	rec.Properties.PendingFingerprints = applied.fingerprints
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationUpdate)
@@ -730,7 +869,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	}
 
 	logger.Info("Updating AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
-	requestToken, err := e.startUpdate(ctx, r, rec, identifier, currentProperties, properties, patch)
+	requestToken, err := e.startUpdate(ctx, r, rec, identifier, currentProperties, properties, patch, owned, e.memberCheckpoint(ctx, r, rec, &etag))
 	resend := previousToken != "" && previousToken == rec.Properties.UpdateToken
 	if canWait(r, err, !resend && !patchTouchesSecret(patch, secrets)) {
 		rec.Properties.StartPatch = patchMaps(patch)
@@ -744,8 +883,10 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 			// nothing, so Radius owns the pending properties, as when an interrupted update is recovered, and a later
 			// deploy that omits one clears it. That deploy sends the update token again, in case AWS has this update.
 			// A rejected resend keeps the token too: AWS rejected only this attempt, such as by throttling, and may
-			// have accepted an earlier one.
+			// have accepted an earlier one. For a handler whose resource is some members of a parent, the members
+			// the alias owns are set by settleMembers.
 			records.StartFailed(rec, records.OperationUpdate, records.OutcomeOf(err), "", resend)
+			settleMembers(r, rec, previousOwned, err)
 			rec.SetProvisioningState(prior)
 		})
 		return handleError(ctx, r.id, err)

@@ -30,10 +30,13 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/stretchr/testify/require"
+
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const identityResponse = `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
@@ -78,6 +81,63 @@ func Test_Replay(t *testing.T) {
 
 	_, err = client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
 	require.ErrorContains(t, err, "was called after the last call")
+}
+
+// Test_LoseResponse loses the response of a call STS answered, and STS denies the SDK's retry. The call takes its
+// recorded response, so the next call takes the one after it, and the error shows a retry after an attempt that may
+// have reached AWS. A server error the cassette holds isn't retried.
+func Test_LoseResponse(t *testing.T) {
+	t.Setenv(RecordEnv, "")
+	file := writeCassette(t, Cassette{
+		Source: SourceAPIReference,
+		Interactions: []Interaction{
+			{Service: "STS", Operation: "GetCallerIdentity", Status: 200, Headers: map[string]string{"Content-Type": "text/xml"}, Body: identityResponse},
+			{Service: "STS", Operation: "GetCallerIdentity", Status: 500, Headers: map[string]string{"Content-Type": "text/xml"}, Body: "<ErrorResponse><Error><Type>Receiver</Type><Code>InternalFailure</Code></Error></ErrorResponse>"},
+		},
+	})
+	s := New(t, file)
+	client := sts.NewFromConfig(s.Config(t.Context()))
+	s.LoseResponse("GetCallerIdentity")
+	_, err := client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.ErrorContains(t, err, "AccessDenied")
+	require.True(t, awsapi.Retried(err), "the retry follows an attempt that may have reached AWS")
+	require.Equal(t, 1, s.next, "the denied retry takes no recorded response")
+
+	_, err = client.GetCallerIdentity(t.Context(), &sts.GetCallerIdentityInput{})
+	require.ErrorContains(t, err, "InternalFailure")
+	require.False(t, awsapi.Retried(err), "a recorded failure isn't retried")
+}
+
+// Test_LoseResponse_Protocols checks the errors LoseResponse answers with in each protocol, as the SDK reads them.
+func Test_LoseResponse_Protocols(t *testing.T) {
+	for _, tt := range []struct {
+		service     string
+		contentType string
+		code        string
+	}{
+		{"EC2", "application/x-www-form-urlencoded", "UnauthorizedOperation"},
+		{"IAM", "application/x-www-form-urlencoded; charset=utf-8", "AccessDenied"},
+		{"LakeFormation", "application/json", "AccessDeniedException"},
+		{"Chime SDK Voice", "", "AccessDeniedException"},
+	} {
+		req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
+		require.NoError(t, err)
+		req = req.WithContext(awsmiddleware.SetServiceID(req.Context(), tt.service))
+		if tt.contentType != "" {
+			req.Header.Set("Content-Type", tt.contentType)
+		}
+		resp, err := failed(req, http.StatusForbidden)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+		require.Contains(t, string(body), tt.code, tt.service)
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://example.com", nil)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/cbor")
+	_, err = failed(req, http.StatusForbidden)
+	require.ErrorContains(t, err, "doesn't support the protocol")
 }
 
 func Test_Replay_WrongOperation(t *testing.T) {

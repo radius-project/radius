@@ -111,9 +111,18 @@ type Handler struct {
 	calls   []Call
 	running map[string]*operation
 
-	// failOn is the call of the next Update that fails, and failWith the error it fails with.
-	failOn   int
-	failWith error
+	// failOn is the call of the next Update that fails, and failWith the error it fails with. failAfter, for a
+	// handler Scoped returns, makes the call take effect first. afterCall, for a handler Scoped returns, runs once the
+	// afterCallAt-th call of the next Update took effect.
+	failOn      int
+	failWith    error
+	failAfter   bool
+	afterCallAt int
+	afterCall   func()
+	// beforeCall, for a handler Scoped returns, runs when the beforeCallAt-th call of the next Update starts, after
+	// UCP saved the members the alias owns for it.
+	beforeCallAt int
+	beforeCall   func()
 
 	// tags maps a client token to the resource the create sent with it made.
 	tags map[string]string
@@ -238,7 +247,31 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 func (h *Handler) FailOn(call int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.failOn, h.failWith = call, err
+	h.failOn, h.failWith, h.failAfter = call, err, false
+}
+
+// AfterCall runs fn once the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns took
+// effect, such as to stop UCP between calls.
+func (h *Handler) AfterCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.afterCallAt, h.afterCall = call, fn
+}
+
+// BeforeCall runs fn when the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns starts,
+// after UCP saved the members the alias owns for it, such as to stop UCP before it sends the call.
+func (h *Handler) BeforeCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeCallAt, h.beforeCall = call, fn
+}
+
+// FailAfter makes the next Update of a handler Scoped returns fail with err at its call-th AWS call, counting from 0,
+// after the call took effect, as when its response is lost.
+func (h *Handler) FailAfter(call int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failOn, h.failWith, h.failAfter = call, err, true
 }
 
 // otherProduct returns a native.OtherProductError when the stored resource belongs to another product.
@@ -576,6 +609,11 @@ type scoped struct {
 	member string
 }
 
+// membersOf names the members of the parent, whose identifier property is the parent.
+func (s scoped) membersOf() *native.Members {
+	return &native.Members{Parent: s.Store.Identifiers[s.Name], List: s.member}
+}
+
 func (s scoped) members(properties map[string]any) []string {
 	out := []string{}
 	list, _ := properties[s.member].([]any)
@@ -660,42 +698,61 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 			changes = append(changes, change{m, false})
 		}
 	}
-	removals := len(changes)
 	for _, m := range desired {
 		if !slices.Contains(current, m) {
 			changes = append(changes, change{m, true})
 		}
 	}
-	failOn, failWith := s.failOn, s.failWith
-	s.failWith = nil
-	fail := func(call int) error {
-		if call < removals {
-			return awsapi.Unapplied(fmt.Sprintf("call %d of %d failed: %s", call+1, len(changes), failWith), failWith)
-		}
-		return s.failedCall(call, len(changes), failWith)
-	}
+	failOn, failWith, failAfter := s.failOn, s.failWith, s.failAfter
+	afterCallAt, afterCall := s.afterCallAt, s.afterCall
+	beforeCallAt, beforeCall := s.beforeCallAt, s.beforeCall
+	s.failWith, s.afterCall, s.beforeCall = nil, nil, nil
+	// Each change is one AWS call, which the handler makes and reports as a real one does (see awsapi.ChangeMembers).
+	calls := []awsapi.MemberCall{}
 	for i, c := range changes {
-		if failWith != nil && i == failOn {
-			return fail(i)
-		}
-		props := s.Store.Resource(s.Name, request.Identifier)
-		if props == nil {
-			return native.ErrNotFound
-		}
-		list := []any{}
-		for _, m := range s.members(props) {
-			if m != c.member {
-				list = append(list, m)
+		call := awsapi.MemberCall{Call: func() error {
+			if beforeCall != nil && i == beforeCallAt {
+				beforeCall()
 			}
-		}
+			if failWith != nil && i == failOn && !failAfter {
+				return failWith
+			}
+			props := s.Store.Resource(s.Name, request.Identifier)
+			if props == nil {
+				return native.ErrNotFound
+			}
+			list := []any{}
+			for _, m := range s.members(props) {
+				if m != c.member {
+					list = append(list, m)
+				}
+			}
+			if c.add {
+				list = append(list, c.member)
+			}
+			props[s.member] = list
+			s.Store.Put(s.Name, request.Identifier, props)
+			if afterCall != nil && i == afterCallAt {
+				afterCall()
+			}
+			if failWith != nil && i == failOn && failAfter {
+				return failWith
+			}
+			return nil
+		}}
 		if c.add {
-			list = append(list, c.member)
+			call.Adds = []any{c.member}
+		} else {
+			call.Removes = []any{c.member}
 		}
-		props[s.member] = list
-		s.Store.Put(s.Name, request.Identifier, props)
+		calls = append(calls, call)
+	}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request, request.Desired[members.Parent], calls...); err != nil {
+		return err
 	}
 	if failWith != nil {
-		return fail(failOn)
+		return s.failedCall(failOn, len(changes), failWith)
 	}
 	return s.lostResponse("Update")
 }

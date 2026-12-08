@@ -138,9 +138,9 @@ func Test_Replay_Throttles(t *testing.T) {
 // Test_Replay_ThrottledRemoval checks a Chime Voice credentials update whose delete of a username AWS throttles,
 // against Chime SDK Voice's responses, with the attempts RecordAttempts keeps. The SDK retries a 503 but not
 // ThrottledClientException, so after a 503 the throttle answers the second attempt, and the message says the first
-// may have reached AWS. A throttle on the only attempt deleted nothing. Either way it is a throttle, not the request's
-// fault, the handler reports it as rejected, so the record keeps the usernames of the last deploy and claims none of
-// the update's, and it sends no Put.
+// may have reached AWS, so the outcome is unknown. A throttle on the only attempt deleted nothing, so it is rejected.
+// Either way it is a throttle, not the request's fault, the alias still owns the usernames of the last deploy, because
+// AWS confirmed no delete, and claims none of the update's, and the handler sends no Put.
 func Test_Replay_ThrottledRemoval(t *testing.T) {
 	if awsreplay.Recording() {
 		t.Skip("the cassette is written by hand from Chime SDK Voice's API reference; recording it needs AWS to throttle on purpose")
@@ -155,15 +155,22 @@ func Test_Replay_ThrottledRemoval(t *testing.T) {
 	patch, err := jsondiff.Compare(current, desired)
 	require.NoError(t, err)
 	update := func() error {
-		return h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch})
+		return h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: vc + "|radius-5af6bf50e9a1", Current: current, Desired: desired, Patch: patch, Owned: []map[string]any{current}})
+	}
+	owned := func(err error) []map[string]any {
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		return failure.Owned
 	}
 
 	err = update()
-	requireThrottled(t, err, native.OutcomeRejected)
+	requireThrottled(t, err, native.OutcomeUnknown)
 	require.Contains(t, err.Error(), "an earlier attempt may have reached AWS")
+	require.Equal(t, []map[string]any{current}, owned(err), "the delete may have applied, so the alias still owns ana, and not cy")
 	err = update()
 	requireThrottled(t, err, native.OutcomeRejected)
 	require.NotContains(t, err.Error(), "earlier attempt")
+	require.Equal(t, []map[string]any{current}, owned(err))
 }
 
 // retrying returns the handlers from All, by type name, with clients that replay s and make up to 3 attempts at a

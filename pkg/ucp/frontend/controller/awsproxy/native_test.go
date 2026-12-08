@@ -172,6 +172,38 @@ func Test_Native_Routing(t *testing.T) {
 	})
 }
 
+// rejectsSize2 is a handler whose Validate rejects a template with Size 2.
+type rejectsSize2 struct {
+	*nativefake.Handler
+}
+
+func (h rejectsSize2) Validate(properties map[string]any) error {
+	if size, _ := properties["Size"].(float64); size == 2 {
+		return &native.Failure{Message: "Size can't be 2.", ClientError: true}
+	}
+	return nil
+}
+
+// Test_Native_ValidateWithStartingHandler loses a native create, moves the region to Cloud Control, and deploys a
+// template the native handler's Validate rejects. The native handler, which serves the PUT because it started the
+// create, checks the template before UCP resumes the create or saves the template.
+func Test_Native_ValidateWithStartingHandler(t *testing.T) {
+	h := newNativeHarness(t)
+	h.loseCreate(h.fake, nativePath, nativeProperties(1))
+	registry, err := native.NewRegistry(schemas.Catalog{Native: map[string]string{nativeType: nativeSchemas[nativeType]}}, rejectsSize2{h.fake})
+	require.NoError(t, err)
+	h.native = registry
+	h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
+	before := h.record(nativePath)
+
+	resp := h.put(nativePath, nativeProperties(2))
+	require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+	require.Equal(t, "Size can't be 2.", resp.message())
+	require.Empty(t, h.fake.Calls())
+	require.Empty(t, h.cc.Calls())
+	require.Equal(t, before, h.record(nativePath), "UCP saves nothing for the rejected template")
+}
+
 // Test_Native_ContinueWithStartingHandler checks that a create a native handler started, and UCP lost, finishes with
 // the native handler after the region gains Cloud Control support for the type.
 func Test_Native_ContinueWithStartingHandler(t *testing.T) {

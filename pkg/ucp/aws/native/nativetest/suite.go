@@ -151,12 +151,6 @@ type Suite struct {
 	// a lost response of that call, so the suite checks only the lost response after it.
 	LastCallSentOnce bool
 
-	// RejectedCalls is how many of the first calls of MultiCall only remove members, for a handler whose resource is
-	// some members of a parent (native.ScopedReader). Such a handler reports a failure in them as rejected, even when
-	// the response is lost, so the record keeps every member it may still have to remove and claims none of the
-	// update's.
-	RejectedCalls int
-
 	// CloudControlCreate, when set, returns the identifier and properties the suite's Cloud Control gives a new
 	// resource, for a type whose identifier includes a value AWS assigns, such as a Client VPN association's
 	// AssociationId. When it is nil, the suite's Cloud Control names a resource with the handler's identifier
@@ -176,6 +170,12 @@ type Suite struct {
 	// whose resource is some members of a parent (native.ScopedReader). It returns whether the member is still there.
 	// It is nil for other handlers.
 	Outside func(store *awsfake.CloudControl, properties map[string]any) func() bool
+
+	// RejectedResend, for a handler whose resource is some members of a parent, are templates for the parent
+	// Properties names that the handler rejects from their values alone (native.Validator), such as one that leaves
+	// out a password, each listing the member Outside adds when it lists members. After a lost create, a deploy of
+	// each gets 400 before UCP saves anything or calls AWS, so a delete removes only the lost create's members.
+	RejectedResend []map[string]any
 
 	// Duplicates is true when AWS lets more than one resource have the values the handler's Find searches by, for a
 	// handler whose Recovery is native.RecoverBySearch.
@@ -348,6 +348,7 @@ func Run(t *testing.T, s Suite) {
 		t.Run("deploy again "+suffix, func(t *testing.T) { s.lostUpdate(t, reached) })
 	}
 	t.Run("deploy a changed write-only value after a lost create", func(t *testing.T) { s.lostCreateChangedWriteOnly(t) })
+	t.Run("a rejected template after a lost create", s.rejectedResend)
 	t.Run("delete fails after it finds a lost create", func(t *testing.T) { s.lostCreateFailedDelete(t) })
 	t.Run("delete after the create sent again is lost", func(t *testing.T) { s.lostResend(t) })
 	t.Run("create-only change after a lost create", func(t *testing.T) { s.lostResendCreateOnly(t) })
@@ -1060,6 +1061,35 @@ func (s Suite) lostUpdate(t *testing.T, reached bool) {
 	resp = h.put(s.Properties)
 	require.Equal(t, http.StatusOK, resp.status, resp.raw)
 	require.Equal(t, []string{"Read"}, h.handler.reset(), "the update is fully applied")
+}
+
+// rejectedResend loses a create that reached AWS, adds a member outside Radius, and deploys each of RejectedResend.
+// Each gets 400 before UCP saves anything of it or calls AWS, so a delete removes only the lost create's members, and
+// the member added outside Radius stays, even when the rejected template lists it.
+func (s Suite) rejectedResend(t *testing.T) {
+	if len(s.RejectedResend) == 0 {
+		t.Skip("the handler rejects no template of members from its values alone")
+	}
+	for i, template := range s.RejectedResend {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			h := s.newHarness(t)
+			h.handler.lose("Create", true)
+			resp := h.put(s.Properties)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			before := h.record().Properties
+			there := s.Outside(h.cc, s.Properties)
+			h.handler.reset()
+
+			resp = h.put(template)
+			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			require.Empty(t, h.handler.reset(), "UCP rejects the template before it calls AWS")
+			require.Equal(t, before.PendingLastApplied, h.record().Properties.PendingLastApplied, "UCP saves nothing of the template")
+
+			h.removeEventually()
+			require.Nil(t, h.record())
+			require.True(t, there(), "the delete leaves the member added outside Radius")
+		})
+	}
 }
 
 // lostCreateChangedWriteOnly loses a create that reached AWS, and deploys again with a changed write-only value. UCP
@@ -2201,11 +2231,12 @@ func (s Suite) otherProduct(t *testing.T) {
 }
 
 // interruptedScopedUpdate stops UCP after it reserves the update to MultiCall and before the first call, for a
-// handler whose resource is some members of a parent (native.ScopedReader), and deploys MultiCall again. The record
-// still owns the members only the last deploy had, so the redeploy removes them.
+// handler whose resource is some members of a parent (native.ScopedReader), and deploys MultiCall again. The record is
+// one an older UCP reserved, without the members the update may own (OwnedMembers), so it still owns the members only
+// the last deploy had, and the redeploy removes them.
 func (s Suite) interruptedScopedUpdate(t *testing.T) {
-	if s.RejectedCalls == 0 {
-		t.Skip("the handler's resource is not some members of a parent, or its update removes none")
+	if _, scoped := s.NewHandler(awsfake.NewCloudControl()).(native.ScopedReader); !scoped || s.MultiCall == nil {
+		t.Skip("the handler's resource is not some members of a parent, or every update makes one call")
 	}
 	h := s.newHarness(t)
 	h.deploy(s.Properties)
@@ -2272,8 +2303,6 @@ func (s Suite) multiCall(t *testing.T) {
 				}
 				applied := h.record().Properties.LastApplied
 				switch {
-				case call < s.RejectedCalls:
-					require.Equal(t, before, applied, "the call only removed members, so the record keeps every member it may still have to remove, and claims none of the update's")
 				case call == 0 && failure.err != errLost:
 					require.Equal(t, before, applied, "AWS rejected the first call, so the pending values are dropped")
 				case call == s.Calls:
@@ -3003,6 +3032,9 @@ type recorder struct {
 	// the delete tokens the handler got.
 	onDelete func(token string)
 	tokens   []string
+
+	// afterUpdate, when set, runs once, after the next Update call returns.
+	afterUpdate func()
 }
 
 func (r *recorder) note(method string) {
@@ -3200,7 +3232,15 @@ func (r *recorder) Create(ctx context.Context, request native.CreateRequest) (st
 
 func (r *recorder) Update(ctx context.Context, request native.UpdateRequest) error {
 	r.note("Update")
-	return r.lostCall("Update", func() error { return r.Handler.Update(ctx, request) })
+	err := r.lostCall("Update", func() error { return r.Handler.Update(ctx, request) })
+	r.mu.Lock()
+	after := r.afterUpdate
+	r.afterUpdate = nil
+	r.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return err
 }
 
 func (r *recorder) Delete(ctx context.Context, region string, identifier string) error {
