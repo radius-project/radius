@@ -65,10 +65,15 @@ setup() {
     mkdir -p "${RELEASE_ASSETS}"
     write_lock production-image-digests.json dynamic-rp pre-upgrade ucpd
     write_lock bicep-image-digests.json bicep
+    write_lock argocd-plugin-image-digests.json argocd-plugin
     : > "${CALLS}"
     unset TRIVY_FAIL_PLATFORM ORAS_WRONG_DIGEST COPA_PLATFORMS GH_RELEASE COPA_BREAK_BLOBS COPA_ANNOTATED_ARCH TEST_VERSION \
         TRIVY_FINDINGS TRIVY_ERROR_PLATFORM \
-        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS GH_VERIFY_ERROR || true
+        TRIVY_SOURCE_FINDINGS ORAS_TAGS ORAS_TAGS_ERROR TRIVY_BAD_REPORT SIGNED_REFS TRIVY_NO_RESULTS GH_VERIFY_ERROR GH_JOBS_LAGGING GH_JOBS_ERROR \
+        RELEASE_TARGETS RELEASE_TARGETS_STATE || true
+    export TEST_ROOT
+    export RUN_ID=4242
+    export LAYOUT_RETRY_SECONDS=0
     export VERIFY_RETRY_SECONDS=0
     cat > "${TEST_ROOT}/targets.json" << 'EOF'
 {
@@ -84,6 +89,8 @@ setup() {
      "requiredPlatforms": ["linux/amd64"]},
     {"name": "dynamic-rp", "radiusBuild": true, "category": "production",
      "requiredPlatforms": ["linux/amd64", "linux/arm/v7", "linux/arm64"]},
+    {"name": "argocd-plugin", "radiusBuild": true, "category": "non-go",
+     "requiredPlatforms": ["linux/amd64"]},
     {"name": "dashboard", "radiusBuild": false,
      "requiredPlatforms": ["linux/amd64"]}
   ]
@@ -256,6 +263,29 @@ if [[ "$1 $2" == "release download" ]]; then
   cp "${RELEASE_ASSETS}/$7" "$9"
   exit 0
 fi
+# gh api --paginate repos/radius-project/radius/actions/runs/<id>/{jobs,artifacts}
+# serves jobs.json and artifacts.json, one object per line. The first
+# GH_JOBS_LAGGING reads of the jobs show the upload step not started yet, as
+# the jobs API can right after a job ends.
+if [[ "$1 $2" == "api --paginate" && "$3" =~ ^repos/radius-project/radius/actions/runs/([0-9]+)/(jobs|artifacts)\? ]]; then
+  [[ "${BASH_REMATCH[1]}" == "${RUN_ID:-}" ]] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+  if [[ "${BASH_REMATCH[2]}" == artifacts ]]; then
+    [[ "$3" == *"/artifacts?per_page=100" && "$*" == *"--jq .artifacts[]" ]] || exit 2
+    cat "${TEST_ROOT}/artifacts.json"
+    exit 0
+  fi
+  [[ "$3" == *"/jobs?filter=latest&per_page=100" && "$*" == *"--jq .jobs[]" ]] || exit 2
+  [[ -z "${GH_JOBS_ERROR:-}" ]] || { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+  echo x >> "${CALLS}.jobs-reads"
+  if [[ "$(wc -l < "${CALLS}.jobs-reads")" -le "${GH_JOBS_LAGGING:-0}" ]]; then
+    jq -c '.steps |= map(if .name == "Upload patched layout"
+      then .status = "pending" | .started_at = null | .completed_at = null | .conclusion = null else . end)' \
+      "${TEST_ROOT}/jobs.json"
+  else
+    cat "${TEST_ROOT}/jobs.json"
+  fi
+  exit 0
+fi
 # gh attestation verify oci://<ref> ... succeeds only for refs in SIGNED_REFS.
 # GH_VERIFY_ERROR="<ref>|<times>|<message>" fails that ref with the message
 # the first <times> calls, or every call with "always".
@@ -272,6 +302,17 @@ if [[ "$1 $2" == "attestation verify" ]]; then
   fi
   [[ " ${SIGNED_REFS:-} " == *" ${ref} "* ]] || { echo "HTTP 404: Not Found" >&2; exit 1; }
   [[ "$*" == *"--signer-workflow radius-project/radius/.github/workflows/patch-release-images.yaml --source-ref refs/heads/main"* ]] || exit 2
+  exit 0
+fi
+# gh api -H <accept> repos/<repo>/contents/.github/release-parity/targets.json?ref=<tag>
+# serves the release's own targets: RELEASE_TARGETS, or the current targets.
+# RELEASE_TARGETS_STATE=absent|error fails the lookup.
+if [[ "$1 $2" == "api -H" && "$4" =~ ^repos/radius-project/radius/contents/\.github/release-parity/targets\.json\?ref=v ]]; then
+  case "${RELEASE_TARGETS_STATE:-present}" in
+    absent) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    error) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  esac
+  cat "${RELEASE_TARGETS:-${TEST_ROOT}/targets.json}"
   exit 0
 fi
 case "${GH_RELEASE:-published}" in
@@ -467,8 +508,9 @@ write_artifact() {
 }
 
 run_layout_artifact() {
+    rm -f "${CALLS}.jobs-reads"
     bash "${SCRIPT}" layout-artifact --image dynamic-rp --targets "${TEST_ROOT}/targets.json" \
-        --jobs "${TEST_ROOT}/jobs.json" --artifacts "${TEST_ROOT}/artifacts.json"
+        --run-id "${RUN_ID}"
 }
 
 # Seeds attempt 1 and attempt 2 layouts of dynamic-rp, a bicep layout in the
@@ -539,6 +581,55 @@ test_publish_uses_only_the_latest_patch_upload() {
     fi
 }
 
+# Right after a patch job ends, the jobs API can report it successful while its
+# upload step has no start time yet, as in a real run where publish read the
+# jobs 12 seconds after the slowest patch job ended. Publish reads the API
+# again instead of failing at once.
+test_publish_waits_for_the_upload_step_start_time() {
+    setup
+    local output
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    output="$(GH_JOBS_LAGGING=2 run_layout_artifact 2> "${TEST_ROOT}/err")" ||
+        fail_test "an upload step that gets its start time on a later read must publish: $(cat "${TEST_ROOT}/err")"
+    [[ "${output}" == "12" ]] || fail_test "unexpected layout after waiting: ${output}"
+    [[ "$(wc -l < "${CALLS}.jobs-reads" | tr -d ' ')" == "3" ]] || fail_test "the jobs must be read until the step has a start time"
+    [[ "$(grep -c "checking again in 0s" "${TEST_ROOT}/err")" == "2" ]] || fail_test "each wait must be logged: $(cat "${TEST_ROOT}/err")"
+
+    # Every try still lagging fails with a message that says what to do.
+    if output="$(GH_JOBS_LAGGING=99 LAYOUT_TRIES=4 run_layout_artifact 2>&1)"; then
+        fail_test "publish must fail when the step never gets a start time"
+    fi
+    [[ "$(wc -l < "${CALLS}.jobs-reads" | tr -d ' ')" == "4" ]] || fail_test "publish must read the jobs LAYOUT_TRIES times"
+    grep -q "after 4 tries, the jobs API still doesn't show when the upload step of Patch dynamic-rp started; rerun this failed job" <<< "${output}" ||
+        fail_test "the lasting lag must be explained: ${output}"
+    [[ "$(grep -c "checking again" <<< "${output}")" == "3" ]] || fail_test "there is no wait after the last try: ${output}"
+
+    # A failed patch job is final; publish doesn't wait for it.
+    seed_layouts
+    write_job "Patch dynamic-rp" failure 10:05 10:05
+    if output="$(GH_JOBS_LAGGING=99 run_layout_artifact 2>&1)"; then
+        fail_test "publish must refuse a failed patch job"
+    fi
+    [[ "$(wc -l < "${CALLS}.jobs-reads" | tr -d ' ')" == "1" ]] || fail_test "a failed patch job must not be waited for"
+    grep -q "did not succeed (failure)" <<< "${output}" || fail_test "unexpected error: ${output}"
+
+    # A jobs API error fails at once rather than being read as a lag.
+    seed_layouts
+    write_job "Patch dynamic-rp" success 10:05 10:05
+    if output="$(GH_JOBS_ERROR=true run_layout_artifact 2>&1)"; then
+        fail_test "a jobs API error must fail publish"
+    fi
+    grep -q "could not list the jobs of run 4242" <<< "${output}" || fail_test "unexpected error: ${output}"
+    if bash "${SCRIPT}" layout-artifact --image dynamic-rp --targets "${TEST_ROOT}/targets.json" \
+        --run-id "1;x" > /dev/null 2>&1; then
+        fail_test "an invalid run ID must be rejected"
+    fi
+    if LAYOUT_TRIES=0 run_layout_artifact > /dev/null 2>&1; then
+        fail_test "zero tries must be rejected"
+    fi
+}
+
 # The publish job must download the artifact the patch job of the attempt it
 # found uploaded.
 test_workflow_layout_artifact_names_match() {
@@ -556,6 +647,12 @@ test_workflow_layout_artifact_names_match() {
         fail_test "unexpected download IDs: ${download}"
     [[ "$(yq '.jobs."patch-image".steps[] | select(.name == "Upload patched layout") | has("name")' "${workflow}")" == "true" ]] ||
         fail_test "the upload step must keep the name layout-artifact looks for"
+    # shellcheck disable=SC2016
+    yq '.jobs."publish-image".steps[] | select(.name == "Find the patched layout") | .run' "${workflow}" |
+        grep -qF -- '--run-id "${RUN_ID}"' || fail_test "the publish job must pass its run ID"
+    # shellcheck disable=SC2016
+    [[ "$(yq '.jobs."publish-image".steps[] | select(.name == "Find the patched layout") | .env.RUN_ID' "${workflow}")" == '${{ github.run_id }}' ]] ||
+        fail_test "the run ID must be this run's"
     [[ "$(yq '.jobs."publish-image".permissions.actions' "${workflow}")" == "read" ]] ||
         fail_test "the publish job must be able to list this run's jobs"
 }
@@ -1057,6 +1154,32 @@ test_push_rejects_tampered_layouts() {
     run_push > /dev/null || fail_test "the untouched layout must still push"
 }
 
+test_subjects_summary_explains_the_argocd_plugin_rollout() {
+    setup
+    local digest
+    local image
+    digest="sha256:$(printf 'b%.0s' {1..64})"
+    image="ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1@${digest}"
+    set_tag argocd-plugin "${digest}"
+    set_tag bicep "${digest}"
+    write_subject argocd-plugin "${digest#sha256:}  ghcr.io/radius-project/argocd-plugin:0.62.0-patched.1"
+    write_subject bicep "${digest#sha256:}  ghcr.io/radius-project/bicep:0.62.0-patched.1"
+    run_subjects argocd-plugin,bicep > /dev/null
+    grep -qxF "${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the patched plugin image by tag and digest"
+    grep -qF "Don't use --set repoServer.extraContainers[0].image=..." "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must warn that --set replaces the sidecar list item"
+    grep -qF "kubectl -n argocd set image deployment/argocd-repo-server radius-bicep=${image}" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must give the manifest install command"
+    grep -qF "stay pinned to the original release image" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the summary must say the release install files stay pinned"
+    grep -qxF "rad install kubernetes --reinstall --chart radius-0.62.0.tgz --set bicep.tag=0.62.0-patched.1" "${PUBLISHED_SUMMARY}" ||
+        fail_test "the plugin must not get a chart --set"
+    if grep -q "No chart key is known" "${PUBLISHED_SUMMARY}"; then
+        fail_test "the plugin must not fall back to the generic unmapped message"
+    fi
+}
+
 test_push_replaces_a_prefilled_subject_file() {
     setup
     run_patch > /dev/null
@@ -1434,10 +1557,38 @@ test_images_defaults_to_every_radius_built_image() {
     local output
     output="$(bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "no image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
     output="$(bash "${SCRIPT}" images --version 0.62.0 --images " " --targets "${TEST_ROOT}/targets.json")" ||
         fail_test "a blank image list must mean every Radius-built image"
-    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    [[ "${output}" == '["argocd-plugin","bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "a blank list must mean every image: ${output}"
+    grep -q "gh api -H Accept: application/vnd.github.raw+json repos/radius-project/radius/contents/.github/release-parity/targets.json?ref=v0.62.0" "${CALLS}" ||
+        fail_test "the default list must come from the release's own targets"
+}
+
+test_images_defaults_skip_images_the_release_did_not_declare() {
+    setup
+    local output
+    jq 'del(.images[] | select(.name == "argocd-plugin"))' "${TEST_ROOT}/targets.json" > "${TEST_ROOT}/release-targets.json"
+    rm "${RELEASE_ASSETS}/argocd-plugin-image-digests.json"
+    output="$(RELEASE_TARGETS="${TEST_ROOT}/release-targets.json" bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "an image added after the release must not be patched by default"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected default images: ${output}"
+
+    # A release that predates its targets file uses the legacy inventory, which has no Argo CD plugin.
+    output="$(RELEASE_TARGETS_STATE=absent bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json")" ||
+        fail_test "a release without targets must use the legacy inventory"
+    [[ "${output}" == '["bicep","dynamic-rp","pre-upgrade","ucpd"]' ]] || fail_test "unexpected legacy default images: ${output}"
+
+    if RELEASE_TARGETS_STATE=error bash "${SCRIPT}" images --version 0.62.0 \
+        --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "a failed targets lookup must not fall back to the legacy inventory"
+    fi
+    # The release declared the plugin, so its missing lock still fails the run.
+    if bash "${SCRIPT}" images --version 0.62.0 --targets "${TEST_ROOT}/targets.json" > /dev/null 2>&1; then
+        fail_test "a declared image without a lock must fail"
+    fi
 }
 
 test_patch_skips_an_image_with_nothing_to_fix() {
@@ -1479,8 +1630,8 @@ test_patch_skips_an_image_with_nothing_to_fix() {
     fi
 }
 
-# chart_key must cover every Radius-built image in the real targets file, with
-# a key the chart's values define.
+# chart_key must cover every Radius-built image the chart deploys in the real
+# targets file, with a key the chart's values define.
 test_every_radius_built_image_has_a_chart_key() {
     local root
     local name
@@ -1497,7 +1648,8 @@ test_every_radius_built_image_has_a_chart_key() {
         [[ "$(sed -n "/^${key}:/,/^[a-z]/p" "${root}/deploy/Chart/values.yaml" |
             grep -c "^  image: ${name}$")" == "1" ]] ||
             fail_test "chart key ${key} does not deploy ${name}"
-    done < <(jq -r '.images[] | select(.radiusBuild == true) | .name' \
+    done < <(jq -r '.helm.expectedImages as $chart | .images[]
+        | select(.radiusBuild == true and (.name | IN($chart[]))) | .name' \
         "${root}/.github/release-parity/targets.json")
     # The clear command must clear exactly the keys the install command sets.
     # shellcheck disable=SC2016

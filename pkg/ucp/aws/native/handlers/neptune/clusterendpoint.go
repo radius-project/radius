@@ -23,6 +23,7 @@ package neptune
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -274,6 +275,23 @@ func validate(properties map[string]any) error {
 	return nil
 }
 
+// nonEmpty are the properties AWS needs, so "" can't mean left out, with what to set instead. Only Create and Update
+// check them: Identifier reads "" as before, because it also reads `existing` lookups.
+var nonEmpty = map[string]string{
+	"DBClusterIdentifier": "set the identifier of a Neptune cluster",
+	"EndpointType":        "set READER, WRITER, or ANY",
+}
+
+// checkNonEmpty rejects the first of names, in order, that is in nonEmpty and that properties set to "".
+func checkNonEmpty(properties map[string]any, names []string) error {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if want, ok := nonEmpty[name]; ok && awsapi.SetsEmpty(properties, name) {
+			return awsapi.Empty(name, want)
+		}
+	}
+	return nil
+}
+
 // bothMembers is the failure for a template that sets StaticMembers and ExcludedMembers, which Neptune doesn't allow.
 var bothMembers = &native.Failure{
 	Message:     "an AWS::Neptune::DBClusterEndpoint can set StaticMembers or ExcludedMembers, not both",
@@ -329,6 +347,9 @@ func memberLists(properties map[string]any) ([]string, []string, error) {
 // make an endpoint of an Aurora or DocumentDB cluster.
 func (h *ClusterEndpoint) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if err := validate(request.Properties); err != nil {
+		return "", err
+	}
+	if err := checkNonEmpty(request.Properties, slices.Collect(maps.Keys(nonEmpty))); err != nil {
 		return "", err
 	}
 	static, excluded, err := memberLists(request.Properties)
@@ -388,6 +409,9 @@ func nameTaken(err error) error {
 // member list, so a template that removes it is rejected.
 func (h *ClusterEndpoint) Update(ctx context.Context, request native.UpdateRequest) error {
 	if err := validate(request.Desired); err != nil {
+		return err
+	}
+	if err := checkNonEmpty(request.Desired, awsapi.Changed(request)); err != nil {
 		return err
 	}
 	static, excluded, err := memberLists(request.Desired)

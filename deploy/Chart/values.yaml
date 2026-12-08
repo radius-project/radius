@@ -155,8 +155,9 @@ global:
     admission:
       # Usernames whose requests the admission policy checks. Empty defaults to
       # ["system:serviceaccount:<release namespace>:applications-rp"], which renders
-      # Applications.Core containers; only objects with the radapp.io/resource-type label match.
-      # TODO(D7): default to the application-template identity once the broker issues it.
+      # Applications.Core containers and runs Terraform recipes. Every Pod and Deployment these
+      # identities create or update is checked, whatever its labels.
+      # TODO: default to the application-template identity once the broker issues it.
       applicationIdentities: []
     # CAs and issuers for Radius server certificates. Rendered only when the authorization mode
     # is not off, and require cert-manager >=1.20.0.
@@ -253,6 +254,12 @@ ucp:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
     dequeueInterval: ""
+  executionModeFence:
+    # The latch token logged by an Off or DryRun UCP. Set it only after every Off or DryRun
+    # UCP has stopped and its forwarded work has finished; resource providers are fenced by
+    # credential revocation, not by this token. Enforce UCP refuses execution requests that
+    # reach activation until it matches the current latch. See the chart README.
+    confirmNonEnforceStopped: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

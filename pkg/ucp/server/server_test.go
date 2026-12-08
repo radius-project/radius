@@ -163,7 +163,7 @@ func TestNewServerExecutionCleanup(t *testing.T) {
 					}
 				}
 				if mode == "" || mode == authz.ModeOff {
-					require.Zero(t, count, "Off must retain the existing service set")
+					require.Zero(t, count, "Off runs no cleanup")
 					require.Len(t, host.Services, expectedServices)
 				} else {
 					require.Equal(t, 1, count)

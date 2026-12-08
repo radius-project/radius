@@ -110,6 +110,9 @@ func (h *NetworkInterfacePermission) Read(ctx context.Context, region string, id
 // Create grants the permission and returns its ID.
 func (h *NetworkInterfacePermission) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
+	if err := awsapi.CheckEnums(p, &awsec2.CreateNetworkInterfacePermissionInput{}); err != nil {
+		return "", err
+	}
 	out, err := h.api.CreateNetworkInterfacePermission(ctx, &awsec2.CreateNetworkInterfacePermissionInput{
 		NetworkInterfaceId: aws.String(awsapi.String(p, "NetworkInterfaceId")),
 		AwsAccountId:       aws.String(awsapi.String(p, "AwsAccountId")),

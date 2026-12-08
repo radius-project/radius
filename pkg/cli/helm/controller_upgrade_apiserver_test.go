@@ -31,6 +31,7 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/kube"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -207,4 +208,42 @@ spec:
 			require.Equal(t, tt.want, deployment.Spec.Strategy.Type)
 		})
 	}
+}
+
+// A standalone helm upgrade, as release verification runs, must not conflict with the fields rad installed.
+func TestControllerStrategyStandaloneHelmUpgrade(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("Run make test or set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
+	}
+	runtimelog.SetLogger(logr.Discard())
+	kubeconfig, client := startTestAPIServer(t)
+	shipping, err := loader.Load("../../../deploy/Chart")
+	require.NoError(t, err)
+	_, desired := shippingTemplatesChart(t, "_helpers.tpl", "controller/deployment.yaml")
+	desired.Values, desired.Metadata = shipping.Values, shipping.Metadata
+
+	namespace := "controller-standalone-upgrade"
+	flags := genericclioptions.NewConfigFlags(false)
+	flags.KubeConfig, flags.Namespace = &kubeconfig, &namespace
+	configuration := &helm.Configuration{}
+	require.NoError(t, configuration.Init(flags, namespace, helmDriverSecret))
+	manager := kube.ManagedFieldsManager
+	t.Cleanup(func() { kube.ManagedFieldsManager = manager })
+
+	kube.ManagedFieldsManager = "rad"
+	_, err = NewHelmClient().RunHelmInstall(configuration, cloneChart(desired), nil, "radius", namespace, false, time.Minute, nil)
+	require.NoError(t, err)
+
+	kube.ManagedFieldsManager = "helm"
+	upgrade := helm.NewUpgrade(configuration)
+	upgrade.Namespace = namespace
+	upgrade.ReuseValues = true
+	upgrade.WaitStrategy = kube.HookOnlyStrategy
+	_, err = upgrade.Run("radius", cloneChart(desired), map[string]any{})
+	require.NoError(t, err)
+
+	deployment, err := client.AppsV1().Deployments(namespace).Get(t.Context(), "controller", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, appsv1.RecreateDeploymentStrategyType, deployment.Spec.Strategy.Type)
+	require.Nil(t, deployment.Spec.Strategy.RollingUpdate)
 }

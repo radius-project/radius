@@ -45,8 +45,10 @@ tests:
           value: Fail
         documentIndex: 0
       - equal:
-          path: spec.matchConditions[0].expression
-          value: 'request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp"]'
+          path: spec.matchConditions
+          value:
+            - name: application-identity
+              expression: 'request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp"]'
         documentIndex: 0
       - isKind:
           of: ValidatingAdmissionPolicyBinding

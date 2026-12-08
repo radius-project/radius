@@ -131,6 +131,16 @@ type IdentifierEncoder interface {
 	Identifier(properties map[string]any) (string, error)
 }
 
+// Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP reads the
+// record, picks the handler that serves the PUT (the one that started a pending operation), and, when that handler
+// implements Validator, calls Validate with the template's properties before it recovers, reserves, or takes over
+// anything, so a template it rejects is never saved for a later DELETE to send again (see CreateRequest.FromRecord),
+// and never takes a resource over. UCP doesn't call it for an `existing` lookup, an identifier, or a lost create's saved values.
+// A value it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message.
+type Validator interface {
+	Validate(properties map[string]any) error
+}
+
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset, such as an account setting. On
 // DELETE, UCP calls Reset instead of Delete, then waits with Progress for OperationDelete, which reports Done when the
 // setting is back to AWS's default, or ErrNotFound when the setting then reads as absent. UCP removes the record.
@@ -254,6 +264,12 @@ type CreateRequest struct {
 	// idempotency token or tags the create with it. UCP may call Create more than once with the same ClientToken,
 	// including from concurrent requests, and each call must return the same resource without creating a second one.
 	ClientToken string
+
+	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template: UCP
+	// searches with them (Find), or a DELETE sends the create again. The create was accepted when it was first sent,
+	// so a handler reads them as it did then, and doesn't reject a value it has rejected since, such as an enum set to
+	// "" (see awsapi.DecodeUnchecked).
+	FromRecord bool
 
 	// Held, set only for Find, reports whether another alias holds the resource with the identifier. A handler whose
 	// search can match resources other aliases manage, because AWS accepts duplicates, leaves those out before it

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
@@ -41,18 +42,85 @@ func approval() model.Approval {
 	return model.Approval{
 		Subject: "user", Submitter: "deployment-engine.radius-system.svc",
 		Application: "/app", Environment: "/env", Actions: []string{"write"}, Targets: []string{"/resource"},
+		Bounds:         []model.ActionTarget{{Action: "write", Target: "/resource"}},
+		Routes:         []model.ActionTarget{{Action: "write", Target: "/resource"}},
 		TemplateDigest: "sha256:approved", Recipe: &model.RecipeReference{Reference: "registry/recipe@sha256:pinned"},
 	}
 }
 
 func operation() model.OperationApproval {
-	return model.OperationApproval{ResourceID: "/resource", Action: "write", AssignedComponent: "dynamic-rp.radius-system.svc", InputHash: "canonical-input-contract-pending"}
+	input := model.Input{Method: "PUT", Path: "/resource", APIVersion: "2023-10-01-preview", Body: []byte(`{"properties":{}}`)}
+	approval, err := model.BindInput("/resource", "write", "dynamic-rp.radius-system.svc", input)
+	if err != nil {
+		panic(err)
+	}
+	return approval
+}
+
+func TestCreateOperationRequiresCanonicalBinding(t *testing.T) {
+	s, _ := fixture(t)
+	r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+	require.NoError(t, err)
+	for name, mutate := range map[string]func(*model.OperationApproval){
+		"legacy opaque hash":     func(a *model.OperationApproval) { a.InputHash = "canonical-input-contract-pending" },
+		"empty hash":             func(a *model.OperationApproval) { a.InputHash = "" },
+		"noncanonical component": func(a *model.OperationApproval) { a.AssignedComponent = "dynamic-rp" },
+		"ambiguous resource":     func(a *model.OperationApproval) { a.ResourceID = "/planes/../resource" },
+		"empty action":           func(a *model.OperationApproval) { a.Action = " " },
+	} {
+		bound := operation()
+		mutate(&bound)
+		_, _, err := s.CreateOperation(t.Context(), r.ID, etag, bound)
+		require.ErrorIs(t, err, &database.ErrInvalid{}, name)
+	}
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+	require.NoError(t, err)
+	require.Equal(t, model.Envelope{RecordID: r.ID, OperationID: op.ID}, op.Envelope())
+}
+
+func TestCreateOperationRequiresApprovedPair(t *testing.T) {
+	for _, pairs := range [][]model.ActionTarget{
+		nil,
+		{{Action: "write", Target: "/other"}},
+		{{Action: "delete", Target: "/resource"}},
+		{{Action: "write", Target: "/other"}, {Action: "delete", Target: "/resource"}},
+	} {
+		s, _ := fixture(t)
+		a := approval()
+		a.Actions = append(a.Actions, "delete")
+		a.Targets = append(a.Targets, "/other")
+		a.Bounds = pairs
+		a.Routes = nil
+		r, etag, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.NoError(t, err)
+		op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+		require.Nil(t, op)
+		require.ErrorIs(t, err, model.ErrOutsideBounds)
+	}
+}
+
+func TestCreateRecordRequiresRoutesInBounds(t *testing.T) {
+	for _, pairs := range [][]model.ActionTarget{
+		nil,
+		{{Action: "write", Target: "/other"}},
+	} {
+		s, _ := fixture(t)
+		a := approval()
+		a.Targets = append(a.Targets, "/other")
+		a.Bounds = pairs
+		a.Routes = []model.ActionTarget{{Action: "write", Target: "/resource"}}
+		_, _, err := s.CreateRecord(t.Context(), a, time.Time{})
+		require.ErrorIs(t, err, &database.ErrInvalid{})
+	}
 }
 
 func fixture(t *testing.T) (*Store, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
-	return NewStore(inmemory.NewClient(), func() time.Time { return now }), &now
+	db := inmemory.NewClient()
+	_, err := model.ActivateEnforce(t.Context(), db, "")
+	require.NoError(t, err)
+	return NewStore(db, func() time.Time { return now }), &now
 }
 
 func TestRecordLifecycle(t *testing.T) {
@@ -89,8 +157,11 @@ func TestOperationLifecycleAndDuplicate(t *testing.T) {
 			require.NoError(t, err)
 			op, etag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 			require.NoError(t, err)
-			etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+			_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+			require.ErrorIs(t, err, &database.ErrInvalid{}, "running requires a claim")
+			c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 			require.NoError(t, err)
+			etag = c.ETag
 			result := json.RawMessage(`{"result":"retained"}`)
 			etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, status, result)
 			require.NoError(t, err)
@@ -191,6 +262,21 @@ func TestInvalidCreation(t *testing.T) {
 		func(a *model.Approval) { a.Actions = nil },
 		func(a *model.Approval) { a.Targets = []string{""} },
 		func(a *model.Approval) { a.TemplateDigest = "" },
+		func(a *model.Approval) { a.ExpansionDigest = "sha256:ABC" },
+		func(a *model.Approval) { a.PropertyReferences = []model.PropertyReference{} },
+		func(a *model.Approval) {
+			a.PropertyReferences = []model.PropertyReference{{Source: "/a", Target: "/b"}}
+		},
+		func(a *model.Approval) {
+			ref := model.PropertyReference{Source: "/a", Path: "properties.b", Target: "/b"}
+			a.PropertyReferences = []model.PropertyReference{ref, ref}
+		},
+		func(a *model.Approval) {
+			a.PropertyReferences = make([]model.PropertyReference, model.MaxPropertyReferences+1)
+			for i := range a.PropertyReferences {
+				a.PropertyReferences[i] = model.PropertyReference{Source: "/a", Path: fmt.Sprintf("properties[%d]", i), Target: "/b"}
+			}
+		},
 		func(a *model.Approval) { a.ParentRecordID = "../escape" },
 	} {
 		a := approval()
@@ -347,17 +433,18 @@ func TestAPIServerBackendLifecycle(t *testing.T) {
 	s := NewStore(db, func() time.Time { return now })
 	r, recordETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 	require.NoError(t, err)
-	op, etag, err := s.CreateOperation(t.Context(), r.ID, recordETag, operation())
+	op, _, err := s.CreateOperation(t.Context(), r.ID, recordETag, operation())
 	require.NoError(t, err)
-	etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+	c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
 	result := json.RawMessage(`{"timestampNs":1700000000000000001,"d":0.1000000000000000055511151231257827,"nested":[null,{"id":18446744073709551615}]}`)
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationSucceeded, result)
+	_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), model.OperationSucceeded, result)
 	require.NoError(t, err)
 	for range 2 {
 		read, err := s.GetOperation(t.Context(), r.ID, op.ID)
 		require.NoError(t, err)
 		require.Equal(t, string(result), string(read.Operation.Result), "duplicate reads must preserve JSON numbers exactly")
+		require.Equal(t, model.OriginFor(r.Approval), read.Operation.Origin)
 	}
 	_, err = s.EndRecord(t.Context(), r.ID, recordETag, model.RecordClosed)
 	require.NoError(t, err)
@@ -379,7 +466,7 @@ type pagedDB struct {
 func (d *pagedDB) Query(ctx context.Context, q database.Query, opts ...database.QueryOptions) (*database.ObjectQueryResult, error) {
 	d.queries++
 	cfg := database.NewQueryConfig(opts...)
-	if cfg.PaginationToken == "" {
+	if cfg.MaxQueryItemCount > 0 && cfg.PaginationToken == "" {
 		return &database.ObjectQueryResult{PaginationToken: "page2"}, nil
 	}
 	return d.Client.Query(ctx, q, opts...)
@@ -406,7 +493,9 @@ func TestCleanupPaginationAndLateOrphan(t *testing.T) {
 	pageDB := &pagedDB{Client: db}
 	s = NewStore(pageDB, func() time.Time { return now })
 	require.NoError(t, s.Cleanup(t.Context()))
-	require.Equal(t, 4, pageDB.queries)
+	// Two bounded pages each for recovery records and operations, then for
+	// deletion operations, deployment approvals, callback status paths and records.
+	require.Equal(t, 12, pageDB.queries)
 	_, err = s.GetOperation(t.Context(), r.ID, op.ID)
 	require.ErrorIs(t, err, &database.ErrNotFound{}) // An orphan is not authority.
 	_, err = db.Get(t.Context(), key)
@@ -414,6 +503,186 @@ func TestCleanupPaginationAndLateOrphan(t *testing.T) {
 	require.NoError(t, s.Cleanup(t.Context()))
 	_, err = db.Get(t.Context(), key)
 	require.ErrorIs(t, err, &database.ErrNotFound{})
+}
+
+// TestCleanupDeletesTiedPageBoundary checks that retention does not skip a due
+// row whose PostgreSQL created_at ties the last row of a 100-item page.
+func TestCleanupDeletesTiedPageBoundary(t *testing.T) {
+	db := &timestampPageDB{Client: inmemory.NewClient(), timestamps: map[string]int{}}
+	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	s := NewStore(db, func() time.Time { return now })
+	longLived := now.Add(30 * 24 * time.Hour)
+	var kept []string
+	keptETag := ""
+	for range 100 {
+		r, etag, err := s.CreateRecord(t.Context(), approval(), longLived)
+		require.NoError(t, err)
+		if kept == nil {
+			keptETag = etag
+		}
+		kept = append(kept, r.ID)
+	}
+	var keptOps []string
+	for range 100 {
+		op, _, err := s.CreateOperation(t.Context(), kept[0], keptETag, operation())
+		require.NoError(t, err)
+		keptOps = append(keptOps, op.ID)
+	}
+	due, dueETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+	require.NoError(t, err)
+	dueOp, _, err := s.CreateOperation(t.Context(), due.ID, dueETag, operation())
+	require.NoError(t, err)
+	_, err = s.EndRecord(t.Context(), due.ID, dueETag, model.RecordClosed)
+	require.NoError(t, err)
+
+	tie := func(last, prior string) {
+		db.timestamps[last] = db.timestamps[prior]
+	}
+	dueKey, err := model.RecordKey(due.ID)
+	require.NoError(t, err)
+	priorKey, err := model.RecordKey(kept[99])
+	require.NoError(t, err)
+	tie(dueKey, priorKey)
+	dueOpKey, err := model.OperationKey(dueOp.ID)
+	require.NoError(t, err)
+	priorOpKey, err := model.OperationKey(keptOps[99])
+	require.NoError(t, err)
+	tie(dueOpKey, priorOpKey)
+
+	now = now.Add(Retention)
+	require.NoError(t, s.Cleanup(t.Context()))
+	_, err = db.Get(t.Context(), dueOpKey)
+	require.ErrorIs(t, err, &database.ErrNotFound{}, "a due operation tied at a page boundary must be deleted")
+	_, err = db.Get(t.Context(), dueKey)
+	require.ErrorIs(t, err, &database.ErrNotFound{}, "a due record tied at a page boundary must be deleted")
+	_, err = db.Get(t.Context(), priorKey)
+	require.NoError(t, err)
+	_, err = db.Get(t.Context(), priorOpKey)
+	require.NoError(t, err)
+}
+
+// TestCleanupThroughPostgresQuery checks that every cleanup scan uses the
+// real PostgreSQL adapter without a timestamp cursor or LIMIT.
+func TestCleanupThroughPostgresQuery(t *testing.T) {
+	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
+	db := &postgresQueryDB{Client: inmemory.NewClient(), t: t}
+	s := NewStore(db, func() time.Time { return now })
+	env, etag := queuedOperation(t, s, approval())
+	_, err := s.EndRecord(t.Context(), env.RecordID, etag, model.RecordClosed)
+	require.NoError(t, err)
+	db.queries = 0
+	now = now.Add(Retention)
+	require.NoError(t, s.Cleanup(t.Context()))
+	require.Equal(t, 6, db.queries, "two recovery and four retention scans")
+	_, _, err = s.GetRecord(t.Context(), env.RecordID)
+	require.ErrorIs(t, err, &database.ErrNotFound{})
+	key, err := model.OperationKey(env.OperationID)
+	require.NoError(t, err)
+	_, err = db.Client.Get(t.Context(), key)
+	require.ErrorIs(t, err, &database.ErrNotFound{})
+}
+
+// baseFormatOperation rewrites a stored operation into the shape the base
+// store wrote before operations carried an origin: the same document without
+// the origin key.
+func baseFormatOperation(t *testing.T, s *Store, operationID string) {
+	t.Helper()
+	key, err := model.OperationKey(operationID)
+	require.NoError(t, err)
+	obj, err := s.db.Get(t.Context(), key)
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, obj.As(&doc))
+	require.Contains(t, doc, "origin")
+	delete(doc, "origin")
+	require.NoError(t, s.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: doc}, database.WithETag(obj.ETag)))
+}
+
+// TestCleanupCollectsBaseFormatOperation checks that a queued operation the
+// base store wrote without an origin stays unexecutable, yet neither blocks
+// the record-end cascade nor stops cleanup of it and unrelated due records.
+func TestCleanupCollectsBaseFormatOperation(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoke=%v", revoke), func(t *testing.T) {
+			s, now := fixture(t)
+			env, etag := queuedOperation(t, s, approval())
+			baseFormatOperation(t, s, env.OperationID)
+			unrelated, unrelatedETag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+			require.NoError(t, err)
+			_, err = s.EndRecord(t.Context(), unrelated.ID, unrelatedETag, model.RecordClosed)
+			require.NoError(t, err)
+
+			denied := func(msg string) {
+				t.Helper()
+				_, err := s.GetOperation(t.Context(), env.RecordID, env.OperationID)
+				require.ErrorIs(t, err, &database.ErrInvalid{}, msg)
+				_, err = s.ClaimOperation(t.Context(), env, worker, routedWork(), DefaultLeaseDuration)
+				require.Error(t, err, msg)
+			}
+			present := func(id string) bool {
+				t.Helper()
+				_, err := s.db.Get(t.Context(), id)
+				if errors.Is(err, &database.ErrNotFound{}) {
+					return false
+				}
+				require.NoError(t, err)
+				return true
+			}
+			opKey, err := model.OperationKey(env.OperationID)
+			require.NoError(t, err)
+			recordKey, err := model.RecordKey(env.RecordID)
+			require.NoError(t, err)
+			unrelatedKey, err := model.RecordKey(unrelated.ID)
+			require.NoError(t, err)
+
+			denied("before expiry")
+			if revoke {
+				_, err = s.EndRecord(t.Context(), env.RecordID, etag, model.RecordRevoked)
+				require.NoError(t, err, "the cascade skips the unexecutable operation")
+				require.NoError(t, s.CancelOpenOperations(t.Context(), env.RecordID))
+				denied("after revocation")
+			}
+
+			*now = now.Add(DefaultLifetime)
+			require.NoError(t, s.Cleanup(t.Context()), "expiry pass")
+			denied("after the expiry pass")
+			require.True(t, present(opKey))
+			require.True(t, present(unrelatedKey))
+
+			*now = now.Add(Retention)
+			require.NoError(t, s.Cleanup(t.Context()), "retention pass")
+			require.False(t, present(opKey))
+			require.False(t, present(recordKey))
+			require.False(t, present(unrelatedKey))
+			require.NoError(t, s.Cleanup(t.Context()), "second retention pass")
+		})
+	}
+}
+
+// TestCascadeRejectsInvalidOrigin checks that only an absent origin is
+// treated as base-format: a stored origin that is invalid or differs from the
+// record's still fails cancellation instead of being skipped.
+func TestCascadeRejectsInvalidOrigin(t *testing.T) {
+	for name, origin := range map[string]any{
+		"zero":     map[string]any{},
+		"null":     nil,
+		"mismatch": map[string]any{"kind": "recipe", "recipe": map[string]any{"reference": "other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := fixture(t)
+			env, etag := queuedOperation(t, s, approval())
+			key, err := model.OperationKey(env.OperationID)
+			require.NoError(t, err)
+			obj, err := s.db.Get(t.Context(), key)
+			require.NoError(t, err)
+			var doc map[string]any
+			require.NoError(t, obj.As(&doc))
+			doc["origin"] = origin
+			require.NoError(t, s.db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: key}, Data: doc}, database.WithETag(obj.ETag)))
+			_, err = s.EndRecord(t.Context(), env.RecordID, etag, model.RecordRevoked)
+			require.ErrorIs(t, err, &database.ErrInvalid{})
+		})
+	}
 }
 
 func TestEmptyAndStaleETags(t *testing.T) {
@@ -429,13 +698,13 @@ func TestEmptyAndStaleETags(t *testing.T) {
 	op, opETag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 	require.NoError(t, err)
 	for _, bad := range []string{"", "stale"} {
-		_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, bad, model.OperationRunning, nil)
+		_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, bad, model.OperationCancelled, nil)
 		require.Error(t, err)
 	}
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationRunning, nil)
+	_, err = s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
-	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationRunning, nil)
-	require.ErrorIs(t, err, &database.ErrConcurrency{})
+	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, opETag, model.OperationCancelled, nil)
+	require.ErrorIs(t, err, &database.ErrConcurrency{}, "a claim changes the ETag")
 }
 
 func TestLateExpiryDoesNotExtendRetention(t *testing.T) {
@@ -587,12 +856,15 @@ func TestTransitionRejectsInvalidUTF8(t *testing.T) {
 	s, _ := fixture(t)
 	r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
 	require.NoError(t, err)
-	op, etag, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+	op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
 	require.NoError(t, err)
-	etag, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationRunning, nil)
+	c, err := s.ClaimOperation(t.Context(), op.Envelope(), worker, routedWork(), DefaultLeaseDuration)
 	require.NoError(t, err)
+	etag = c.ETag
 	result := json.RawMessage{'"', 0xff, '"'}
 	require.True(t, json.Valid(result), "the regression must pass JSON syntax validation")
+	_, err = s.CompleteOperation(t.Context(), op.Envelope(), worker, c.Attempt(), model.OperationSucceeded, result)
+	require.ErrorIs(t, err, &database.ErrInvalid{})
 	_, err = s.TransitionOperation(t.Context(), r.ID, op.ID, etag, model.OperationSucceeded, result)
 	require.ErrorIs(t, err, &database.ErrInvalid{})
 	read, err := s.GetOperation(t.Context(), r.ID, op.ID)
@@ -600,6 +872,39 @@ func TestTransitionRejectsInvalidUTF8(t *testing.T) {
 	require.Equal(t, model.OperationRunning, read.Operation.Status)
 	require.Equal(t, etag, read.ETag)
 	require.Nil(t, read.Operation.Result)
+}
+
+func TestLateOperationInsertIsCancelled(t *testing.T) {
+	for _, failRecovery := range []bool{false, true} {
+		t.Run(fmt.Sprint(failRecovery), func(t *testing.T) {
+			db := &saveHookDB{Client: inmemory.NewClient()}
+			now := time.Now().UTC()
+			s := NewStore(db, func() time.Time { return now })
+			r, etag, err := s.CreateRecord(t.Context(), approval(), time.Time{})
+			require.NoError(t, err)
+			db.beforeSave = func(*database.Object) {
+				_, err := s.EndRecord(t.Context(), r.ID, etag, model.RecordRevoked)
+				require.NoError(t, err)
+				if failRecovery {
+					db.beforeSave = func(*database.Object) { db.Client = &failOperationSaveDB{Client: db.Client} }
+				}
+			}
+			op, _, err := s.CreateOperation(t.Context(), r.ID, etag, operation())
+			require.Nil(t, op)
+			require.ErrorIs(t, err, ErrNotActive)
+			var committed *OperationCommittedError
+			require.ErrorAs(t, err, &committed)
+			read, err := s.GetOperation(t.Context(), r.ID, committed.OperationID)
+			require.NoError(t, err)
+			require.Equal(t, committed.ETag, read.ETag)
+			if failRecovery {
+				require.ErrorIs(t, committed, errUnavailable)
+				require.Equal(t, model.OperationQueued, read.Operation.Status)
+			} else {
+				require.Equal(t, model.OperationCancelled, read.Operation.Status)
+			}
+		})
+	}
 }
 
 func TestCleanupMalformedOperationDoesNotBlockRecords(t *testing.T) {
