@@ -17,12 +17,16 @@ limitations under the License.
 package nativetest
 
 import (
+	"context"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -97,4 +101,52 @@ func (d *Deployment) DeployStale(properties map[string]any) {
 	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
 	defer func() { records.Now = time.Now }()
 	d.h.deployEventually(properties)
+}
+
+// StopAfterReserve makes UCP stop right after the next request reserves the alias's record for an update, before the
+// update saves anything more: every later save of that request fails, and the record keeps what the reservation saved.
+func (d *Deployment) StopAfterReserve() {
+	d.h.t.Helper()
+	id, err := resources.ParseResource(d.h.path())
+	require.NoError(d.h.t, err)
+	d.h.db = &stopAfterReserve{Client: d.h.db, id: id.String(), armed: &atomic.Bool{}}
+	d.h.db.(*stopAfterReserve).armed.Store(true)
+}
+
+// stopAfterReserve saves the record id again, with a new modified time, right after the first save that reserves it
+// for an update, so the request that saved it holds a stale ETag, as when UCP stopped.
+type stopAfterReserve struct {
+	database.Client
+	id    string
+	armed *atomic.Bool
+}
+
+func (s *stopAfterReserve) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	if err := s.Client.Save(ctx, obj, options...); err != nil {
+		return err
+	}
+	properties, _ := obj.Data.(map[string]any)["properties"].(map[string]any)
+	if !strings.EqualFold(obj.ID, s.id) || properties["pendingOperation"] != records.OperationUpdate || !s.armed.CompareAndSwap(true, false) {
+		return nil
+	}
+	id, err := resources.ParseResource(obj.ID)
+	if err != nil {
+		return err
+	}
+	store := records.NewStore(s.Client)
+	rec, etag, err := store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = store.Save(ctx, rec, etag)
+	return err
+}
+
+// DeleteStale deletes the alias once the operation UCP stopped in has gone stale, as a request after UCP restarts
+// does, and fails the test unless UCP removes the record.
+func (d *Deployment) DeleteStale() {
+	d.h.t.Helper()
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	defer func() { records.Now = time.Now }()
+	d.Delete()
 }

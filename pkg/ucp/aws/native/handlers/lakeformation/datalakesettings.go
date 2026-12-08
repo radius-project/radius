@@ -329,13 +329,15 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
 	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
 	return awsapi.ChangeOwned(request, func(removedAdmins []any, addedAdmins []any) []map[string]any {
-		return ownedAdmins(request.Owned, removedAdmins, addedAdmins)
+		return ownedAdmins(appends(request.Desired), request.Owned, removedAdmins, addedAdmins)
 	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put})
 }
 
-// ownedAdmins returns the admins owned lists, without the admin IDs in removed and with those in added, as one set
-// with APPEND, so ReadScoped reads only them.
-func ownedAdmins(owned []map[string]any, removed []any, added []any) []map[string]any {
+// ownedAdmins returns the admins owned lists, without the admin IDs in removed and with those in added, as one set.
+// With APPEND (appendMode), the set has APPEND, so ReadScoped reads only them. Without it, the template replaces the
+// admins, so the set doesn't have APPEND, and ReadScoped reads every admin, so a retry still sees one the template
+// doesn't list.
+func ownedAdmins(appendMode bool, owned []map[string]any, removed []any, added []any) []map[string]any {
 	ids := ownedAdminIDs(owned)
 	for _, id := range removed {
 		ids = minus(ids, []string{id.(string)})
@@ -346,6 +348,9 @@ func ownedAdmins(owned []map[string]any, removed []any, added []any) []map[strin
 	list := []any{}
 	for _, id := range ids {
 		list = append(list, map[string]any{"DataLakePrincipalIdentifier": id})
+	}
+	if !appendMode {
+		return []map[string]any{{"Admins": list}}
 	}
 	return []map[string]any{{"MutationType": mutationAppend, "Admins": list}}
 }

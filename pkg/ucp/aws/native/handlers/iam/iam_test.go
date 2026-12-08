@@ -18,6 +18,7 @@ package iam
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -117,6 +119,33 @@ func userToGroupSuite(t *testing.T) nativetest.Suite {
 			}
 		},
 	}
+}
+
+// Test_Deploy_ResentCreateThenLostRemoval loses a create that adds ana to the group, then deploys a template with bo.
+// UCP sends the create again, which adds bo, and the update after it removes ana, but that removal's response is lost.
+// The alias owns bo, which the resent create added, so a DELETE removes it.
+func Test_Deploy_ResentCreateThenLostRemoval(t *testing.T) {
+	var api *fakeAPI
+	s := userToGroupSuite(t)
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		h := newTracked(store)
+		api = h.api
+		return h
+	}
+	d := nativetest.NewDeployment(t, s)
+	lost := nativefake.ServerError("ServiceFailure", "failed")
+	api.failer.FailOn(0, lost, true)
+	status, _ := d.Put(group("admins", "ana"))
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{"ana"}, api.users("admins"), "the lost create added ana")
+
+	api.failer.FailOn(1, lost, true)
+	status, _ = d.Put(group("admins", "bo"))
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{"bo"}, api.users("admins"), "the resent create added bo, and the update removed ana")
+
+	d.Delete()
+	require.Empty(t, api.users("admins"), "the delete removes bo, which the resent create added")
 }
 
 func Test_InRegion(t *testing.T) {

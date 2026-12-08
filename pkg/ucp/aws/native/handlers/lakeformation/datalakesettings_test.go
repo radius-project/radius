@@ -284,6 +284,33 @@ func Test_Deploy_ReplaceThenRollback(t *testing.T) {
 	}
 }
 
+// Test_Deploy_ReplaceRetryAfterFailedPut deploys admin adminA, without APPEND, so the template replaces the admins.
+// Someone adds outside as an admin, and a redeploy's Put, which would remove it, fails before it reaches AWS. A retry
+// of the same template must still see outside, which the template doesn't list, and remove it.
+func Test_Deploy_ReplaceRetryAfterFailedPut(t *testing.T) {
+	var api *fakeAPI
+	s := settingsSuite(t, "")
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		api = newFakeAPI(store)
+		return NewDataLakeSettings(api)
+	}
+	d := nativetest.NewDeployment(t, s)
+	replaceA := map[string]any{"Admins": admins(adminA)}
+	d.Deploy(replaceA)
+	store := api.store
+	current := store.Resource(settingsType, settingsIdentifier)
+	current["Admins"] = admins(adminA, outside)
+	store.Put(settingsType, settingsIdentifier, current)
+
+	api.failer.FailOn(0, nativefake.ServerError("InternalServiceException", "failed"), false)
+	status, _ := d.Put(replaceA)
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{adminA, outside}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put never reached AWS")
+
+	d.Deploy(replaceA)
+	require.Equal(t, []string{adminA}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the retry removes outside")
+}
+
 // Test_DataLakeSettings_RemoveOwnedFromPutSnapshot updates APPEND admins from adminA and reader to adminA. UCP's read
 // didn't show reader, but the read the Put is built from does. The alias owns reader, so the Put removes it.
 func Test_DataLakeSettings_RemoveOwnedFromPutSnapshot(t *testing.T) {

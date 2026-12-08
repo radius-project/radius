@@ -246,6 +246,11 @@ func claimMembers(r *request, rec *datamodel.AWSResource) []map[string]any {
 		return nil
 	}
 	owned := copySets(r.owned)
+	if owned == nil {
+		// The alias owns nothing yet, such as when it takes a resource over. An empty list, unlike nil, keeps a later
+		// request from treating the template, which a stale update makes last-applied, as the alias's.
+		owned = []map[string]any{}
+	}
 	rec.Properties.OwnedMembers = copySets(owned)
 	return owned
 }

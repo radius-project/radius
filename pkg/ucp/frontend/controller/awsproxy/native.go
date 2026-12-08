@@ -656,6 +656,12 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		records.KeepPending(rec)
 	}
 	records.FinishCreate(rec)
+	// The create's values, which a resend may have added to (see resendMembers), are now the alias's, so the members it
+	// reads and owns are worked out again from the recovered record.
+	var resp armrpc_rest.Response
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, identifier, properties); resp != nil || err != nil {
+		return resp, err
+	}
 	current, err := e.readResource(ctx, r, identifier)
 	if err != nil {
 		return handleError(ctx, r.id, err)

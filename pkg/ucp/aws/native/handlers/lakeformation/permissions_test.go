@@ -18,6 +18,7 @@ package lakeformation
 
 import (
 	"math"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -415,6 +416,31 @@ func Test_Deploy_LegacyGrantOptionsKey(t *testing.T) {
 	entry := store.Resource(outsideType, identifierOf(t, outside))
 	require.Equal(t, list("DROP"), entry["Permissions"])
 	require.Equal(t, list("DROP"), entry["PermissionsWithGrantOption"], "the delete leaves the grant option granted outside Radius")
+}
+
+// Test_Deploy_StopAfterTakeOverReserve takes over permissions the principal has from outside Radius, DESCRIBE, with a
+// template that also grants ALTER, but UCP stops right after it reserves the record, before it sends anything. The
+// alias owns nothing yet, so a DELETE once the update is stale revokes nothing, and leaves DESCRIBE.
+func Test_Deploy_StopAfterTakeOverReserve(t *testing.T) {
+	var store *awsfake.CloudControl
+	s := permissionsSuite(t, salesDatabase, map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}},
+		list("DESCRIBE"), nil, list("DESCRIBE"), list("DESCRIBE"), nil, "DROP")
+	newHandler := s.NewHandler
+	s.NewHandler = func(st *awsfake.CloudControl) native.Handler {
+		store = st
+		return newHandler(st)
+	}
+	d := nativetest.NewDeployment(t, s)
+	outside := permissionsOf(salesDatabase, list("DESCRIBE"), nil)
+	store.Put(outsideType, identifierOf(t, outside), outside)
+
+	d.StopAfterReserve()
+	status, _ := d.Put(permissionsOf(salesDatabase, list("DESCRIBE", "ALTER"), nil))
+	require.GreaterOrEqual(t, status, http.StatusBadRequest)
+	require.Equal(t, list("DESCRIBE"), store.Resource(outsideType, identifierOf(t, outside))["Permissions"], "nothing was sent")
+
+	d.DeleteStale()
+	require.Equal(t, list("DESCRIBE"), store.Resource(outsideType, identifierOf(t, outside))["Permissions"], "the delete leaves DESCRIBE, granted outside Radius")
 }
 
 func Test_Matches(t *testing.T) {
