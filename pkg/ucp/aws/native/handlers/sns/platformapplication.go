@@ -344,7 +344,8 @@ func (h *PlatformApplication) Update(ctx context.Context, request native.UpdateR
 
 // withoutSecrets returns err, from a call that sent attributes, with none of the secrets it sent in its message,
 // because AWS's message can repeat a value it was sent, and UCP shows and logs the message. A not found error stays
-// ErrNotFound, and a failure AWS answered with a 4xx status, or as a client fault, applied none of the call.
+// ErrNotFound, and a failure AWS answered with a 4xx status, or as a client fault, applied none of the call. A throttle
+// is a throttled failure, whose outcome follows the attempts (see awsapi.Rejected).
 func withoutSecrets(err error, sent map[string]string) error {
 	message := redact(err.Error(), sent[credentialAttribute], sent[principalAttribute])
 	if awsapi.HasCode(err, notFoundCode) {
@@ -353,6 +354,9 @@ func withoutSecrets(err error, sent map[string]string) error {
 	failure := &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeUnknown}
 	var answered *native.Failure
 	if errors.As(awsapi.Rejected(err), &answered) {
+		if answered.Throttled {
+			return &native.Failure{Message: redact(answered.Message, sent[credentialAttribute], sent[principalAttribute]), Throttled: true, Outcome: answered.Outcome}
+		}
 		failure.ClientError = answered.ClientError
 	}
 	if failure.ClientError {
