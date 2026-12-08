@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -14,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { createServer as createTLSServer } from "node:https";
 import { tmpdir } from "node:os";
+import { promisify } from "node:util";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import {
@@ -27,7 +29,7 @@ import {
 
 test(
   "native publisher bounds manifest visibility reads without repeating uploads",
-  { timeout: 30_000 },
+  { timeout: 90_000 },
   async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "cloud-publish-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
@@ -110,8 +112,11 @@ test(
     await writeFile(config, JSON.stringify({ auths: {} }));
     const stored = new Map(),
       reads = new Map(),
+      attempts = new Map(),
       requests = [];
     let policy;
+    // Registry commands that are running, so a stall can end the one waiting on it.
+    const running = new Set();
     const server = createTLSServer(
       {
         key: await readFile(key),
@@ -124,6 +129,29 @@ test(
           body = "";
         response.setHeader("X-Github-Request-Id", "ABCD:1234:5678:9ABC");
         response.setHeader("X-Trace-Secret", "private-fixture-value");
+        if (match) {
+          const key = `${request.method} ${path}`;
+          const attempt = (attempts.get(key) ?? 0) + 1;
+          attempts.set(key, attempt);
+          if (policy.hangs?.[key]?.includes(attempt)) {
+            // No response: GHCR either stalls past the timeout or drops the connection.
+            requests.push({ method: request.method, path, status: null });
+            if (policy.hang === "drop") {
+              request.socket.destroy();
+            } else {
+              // Kill the command once the intended request is waiting, as its own timeout
+              // would, so slow process startup can't use up a shortened timeout first.
+              assert.equal(
+                running.size,
+                1,
+                "Registry commands run one at a time"
+              );
+              const [child] = running;
+              setTimeout(() => child.kill(), 100);
+            }
+            return;
+          }
+        }
         if (
           request.method === "HEAD" &&
           path.endsWith(`/blobs/${blob.digest}`)
@@ -175,7 +203,10 @@ test(
         response.end(body);
       }
     );
-    t.after(() => new Promise((resolve) => server.close(resolve)));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const run = (command, options) => {
@@ -185,21 +216,43 @@ test(
         "Only fixture hosts may be resolved"
       );
       const prefix = command[1] === "cp" ? "--to-" : "--";
-      return tool(
-        [
-          ...command,
-          `${prefix}resolve`,
-          `${host}:443:127.0.0.1:${server.address().port}`,
-          `${prefix}ca-file`,
-          certificate,
-          `${prefix}registry-config`,
-          config
-        ],
-        {
-          ...options,
-          env: { ...process.env, NO_PROXY: "*", no_proxy: "*" }
-        }
-      );
+      if (policy?.hang === "stall" && command[2] === "fetch")
+        assert.equal(options?.timeout, 10_000, "Readbacks must be bounded");
+      const args = [
+        ...command,
+        `${prefix}resolve`,
+        `${host}:443:127.0.0.1:${server.address().port}`,
+        `${prefix}ca-file`,
+        certificate,
+        `${prefix}registry-config`,
+        config
+      ];
+      const settings = {
+        ...options,
+        env: { ...process.env, NO_PROXY: "*", no_proxy: "*" }
+      };
+      if (policy?.hang !== "stall") return tool(args, settings);
+      return runKillable(args, settings);
+    };
+    // tool() with access to the child, so a stall can kill it. A kill gives the same
+    // error as the execFile timeout: killed, with no exit code.
+    const runKillable = async (args, { onStderr, ...settings }) => {
+      const pending = promisify(execFile)(args[0], args.slice(1), {
+        timeout: 180_000,
+        maxBuffer: 1024 * 1024,
+        ...settings
+      });
+      running.add(pending.child);
+      try {
+        const result = await pending;
+        onStderr?.(result.stderr);
+        return result.stdout;
+      } catch (error) {
+        onStderr?.(error.stderr ?? "");
+        throw error;
+      } finally {
+        running.delete(pending.child);
+      }
     };
     const context = {
       repo: { owner: "radius-project", repo: "radius" },
@@ -228,6 +281,7 @@ test(
         };
         stored.clear();
         reads.clear();
+        attempts.clear();
         requests.length = 0;
         const copy = run([
           "oras",
@@ -324,6 +378,46 @@ test(
         putStatus: 400,
         error: /Registry copy failed/
       },
+      {
+        name: "stall post-copy read",
+        digestMisses: 0,
+        tagMisses: 0,
+        hang: "stall",
+        hangs: { [`GET ${digestPath}`]: [1] }
+      },
+      // No drop case for the post-copy read: Go retries a GET dropped on a reused connection.
+      ...["stall", "drop"].flatMap((hang) => [
+        {
+          name: `${hang} digest readback`,
+          digestMisses: 0,
+          tagMisses: 0,
+          hang,
+          hangs: { [`GET ${digestPath}`]: [2] }
+        },
+        {
+          name: `${hang} tag readback`,
+          digestMisses: 0,
+          tagMisses: 0,
+          hang,
+          hangs: { [`GET ${tagPath}`]: [1] }
+        },
+        {
+          name: `${hang} manifest PUT`,
+          hang,
+          hangs: { [`PUT ${tagPath}`]: [1] },
+          digestReads: 0,
+          error: /Registry copy failed/
+        }
+      ]),
+      {
+        name: "permanent digest readback stall",
+        digestMisses: 0,
+        tagMisses: 0,
+        hang: "stall",
+        hangs: { [`GET ${digestPath}`]: [2, 3, 4, 5, 6] },
+        digestReads: 1,
+        error: /digest-readback.*not visible after 5 attempts/
+      },
       ...[401, 403].flatMap((status) =>
         ["putStatus", "postCopyStatus", "digestStatus", "tagStatus"].map(
           (phase) => ({
@@ -340,6 +434,7 @@ test(
         policy = scenario;
         stored.clear();
         reads.clear();
+        attempts.clear();
         requests.length = 0;
         const receipt = {
           source: sourceIdentity(context, env),
@@ -383,28 +478,36 @@ test(
         const puts = requests.filter(({ method }) => method === "PUT");
         assert.equal(puts.length, scenario.error ? 1 : expected.length);
         assert.equal(new Set(puts.map(({ path }) => path)).size, puts.length);
-        if (
-          scenario.digestMisses === Infinity ||
-          scenario.tagMisses === Infinity
-        )
-          assert.deepEqual(delays, [1000, 2000, 4000, 8000]);
+        const manifest = (entry, reference) =>
+          `/v2/${entry.reference.slice(entry.reference.indexOf("/") + 1, entry.reference.lastIndexOf(":"))}/manifests/${reference}`;
+        const hung = (path) => scenario.hangs?.[`GET ${path}`] ?? [];
+        // A hung post-copy read is recovered by readback, not retried.
+        const digestRetries = (path) =>
+          Math.max(0, scenario.digestMisses - 1) +
+          hung(path).filter((attempt) => attempt > 1).length;
+        const backoff = (retries) => [1000, 2000, 4000, 8000].slice(0, retries);
+        if (scenario.error?.source.includes("not visible"))
+          assert.deepEqual(delays, backoff(4));
         else if (scenario.error) assert.deepEqual(delays, []);
         else
           assert.deepEqual(
             delays,
-            Array.from({ length: expected.length }, () =>
-              scenario.digestMisses === 2 ? [1000, 1000]
-              : scenario.tagMisses === 2 ? [1000, 2000]
-              : []
-            ).flat()
+            expected.flatMap((entry) => {
+              const tag = manifest(entry, env.REL_VERSION);
+              return [
+                ...backoff(digestRetries(manifest(entry, entry.digest))),
+                ...backoff(scenario.tagMisses + hung(tag).length)
+              ];
+            })
           );
         if (scenario.error) {
           assert.equal(
             reads.get(digestPath) ?? 0,
-            scenario.putStatus ? 0
-            : scenario.postCopyStatus ? 1
-            : scenario.digestMisses === Infinity ? 6
-            : 2
+            scenario.digestReads ??
+              (scenario.putStatus ? 0
+              : scenario.postCopyStatus ? 1
+              : scenario.digestMisses === Infinity ? 6
+              : 2)
           );
           assert.equal(
             reads.get(tagPath) ?? 0,
@@ -414,21 +517,22 @@ test(
           );
         } else {
           for (const entry of expected) {
-            const repository = entry.reference.slice(
-              entry.reference.indexOf("/") + 1,
-              entry.reference.lastIndexOf(":")
-            );
-            const prefix = `/v2/${repository}/manifests`;
+            const digest = manifest(entry, entry.digest),
+              tag = manifest(entry, env.REL_VERSION);
             assert.equal(
-              reads.get(`${prefix}/${entry.digest}`),
-              2 + Math.max(0, scenario.digestMisses - 1)
+              attempts.get(`GET ${digest}`),
+              2 + digestRetries(digest)
             );
             assert.equal(
-              reads.get(`${prefix}/${env.REL_VERSION}`),
-              1 + scenario.tagMisses
+              attempts.get(`GET ${tag}`),
+              1 + scenario.tagMisses + hung(tag).length
             );
           }
         }
+        if (scenario.hangs)
+          assert.ok(
+            messages.some((message) => message.includes('"status":null'))
+          );
         assert.doesNotMatch(
           messages.join("\n"),
           /private-fixture-value|Response headers|Request URL/
@@ -438,7 +542,7 @@ test(
             message.includes('"x-github-request-id":"ABCD:1234:5678:9ABC"')
           )
         );
-        if (scenario.digestMisses > 0)
+        if (scenario.digestMisses > 0 || hung(digestPath).includes(1))
           assert.ok(
             messages.some((message) =>
               message.startsWith("ORAS post-copy destination read failed")
