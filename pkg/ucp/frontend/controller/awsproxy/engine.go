@@ -306,8 +306,16 @@ func copySets(sets []map[string]any) []map[string]any {
 	return out
 }
 
-// addMembers adds to each list in properties the members of the same list in previous that it doesn't have.
+// addMembers adds to each list in properties the members of the same list in previous that it doesn't have. A list
+// previous has that properties leaves out, which a template that clears every member can, is added as it is.
 func addMembers(properties map[string]any, previous map[string]any) {
+	for name, value := range previous {
+		if _, ok := properties[name]; !ok {
+			if earlier, isList := value.([]any); isList {
+				properties[name] = slices.Clone(earlier)
+			}
+		}
+	}
 	for name, value := range properties {
 		list, ok := value.([]any)
 		earlier, wasList := previous[name].([]any)

@@ -400,10 +400,12 @@ func Test_Ownership_Scoped(t *testing.T) {
 		Next:    group("bo", "outsider", "cy", "di"),
 		Outside: "outsider",
 		Resend:  group("bo", "cy"),
+		Emptied: []map[string]any{group(), {"Group": "admins"}},
 		Calls:   []MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
 		Members: func(properties map[string]any) []string {
 			out := []string{}
-			for _, u := range properties["Users"].([]any) {
+			users, _ := properties["Users"].([]any)
+			for _, u := range users {
 				out = append(out, u.(string))
 			}
 			return out

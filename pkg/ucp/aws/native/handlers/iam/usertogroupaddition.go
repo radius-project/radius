@@ -46,7 +46,6 @@ var (
 	_ native.Handler       = (*UserToGroupAddition)(nil)
 	_ native.ScopedReader  = (*UserToGroupAddition)(nil)
 	_ native.ScopedDeleter = (*UserToGroupAddition)(nil)
-	_ native.Validator     = (*UserToGroupAddition)(nil)
 )
 
 // UserToGroupAddition serves AWS::IAM::UserToGroupAddition: the users in Users, as members of the group GroupName.
@@ -228,14 +227,6 @@ func (h *UserToGroupAddition) Create(ctx context.Context, request native.CreateR
 		return "", err
 	}
 	return identifier, nil
-}
-
-// Validate rejects a template without a user in Users. A PUT can name the group in its name instead of GroupName.
-func (h *UserToGroupAddition) Validate(properties map[string]any) error {
-	if len(without(properties, nil)) == 0 {
-		return &native.Failure{Message: "set at least one user in Users", ClientError: true, Outcome: native.OutcomeRejected}
-	}
-	return nil
 }
 
 // Update removes the users the template no longer lists, then adds the new ones, one call each. When a call fails,

@@ -82,6 +82,7 @@ func Test_Ownership_UserToGroupAddition(t *testing.T) {
 		Next:    group("admins", "bo", outsider, "cy", "di"),
 		Outside: outsider,
 		Resend:  group("admins", "bo", "cy"),
+		Emptied: []map[string]any{group("admins"), {"GroupName": "admins"}},
 		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
 		Holds:   func(user string) map[string]any { return group("admins", user) },
 		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
@@ -108,10 +109,8 @@ func userToGroupSuite(t *testing.T) nativetest.Suite {
 		OtherForm:        map[string]any{"Users": []any{"bo", "ana"}},
 		MultiCall:        group("admins", "bo", "cy", "di"),
 		Calls:            3,
-		// IAM can't take a group with no users, and every other value of a template that lists users is AWS's to check.
-		RejectedResend: []map[string]any{group("admins"), {"GroupName": "admins"}},
-		FailCall:       nativetest.FailCall(3, failer),
-		API:            userToGroupAdditionAPI,
+		FailCall:         nativetest.FailCall(3, failer),
+		API:              userToGroupAdditionAPI,
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			name := properties["GroupName"].(string)
 			addOutside(store, name, outsider)

@@ -238,6 +238,13 @@ func (o Ownership) endings() []invariantEnding {
 			}
 		}})
 	}
+	for i, emptied := range o.Emptied {
+		out = append(out, invariantEnding{fmt.Sprintf("an update to template %d with no members", i+1), func(r *invariantRun) {
+			before := r.present()
+			r.h.deployEventually(emptied)
+			r.settled(emptied, before)
+		}})
+	}
 	return append(out, invariantEnding{"a retry of Next", func(r *invariantRun) {
 		before := r.present()
 		r.h.deployEventually(r.o.Next)

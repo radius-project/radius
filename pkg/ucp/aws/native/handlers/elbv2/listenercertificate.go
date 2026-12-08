@@ -110,17 +110,10 @@ func checkCertificates(properties map[string]any) error {
 	return nil
 }
 
-// Validate rejects a certificate ARN of "", or a template without a certificate in Certificates, before UCP saves the
-// template, so a lost create's record never holds the template's certificates for a DELETE to add and then remove. A
-// PUT can name the listener in its name instead of ListenerArn.
+// Validate rejects a certificate ARN of "" before UCP saves the template, so a lost create's record never holds the
+// template's certificates for a DELETE to add and then remove.
 func (h *ListenerCertificate) Validate(properties map[string]any) error {
-	if err := checkCertificates(properties); err != nil {
-		return err
-	}
-	if len(certificateArns(properties)) == 0 {
-		return &native.Failure{Message: "set at least one certificate in Certificates", ClientError: true, Outcome: native.OutcomeRejected}
-	}
-	return nil
+	return checkCertificates(properties)
 }
 
 // certificateArns returns the CertificateArn of each item of the Certificates property.

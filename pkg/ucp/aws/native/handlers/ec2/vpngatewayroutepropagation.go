@@ -92,17 +92,10 @@ func checkRouteTables(properties map[string]any) error {
 	return nil
 }
 
-// Validate rejects a route table ID of "", or a template without a route table in RouteTableIds, before UCP saves the
-// template, so a lost create's record never holds the template's route tables for a DELETE to turn on and then off. A
-// PUT can name the gateway in its name instead of VpnGatewayId.
+// Validate rejects a route table ID of "" before UCP saves the template, so a lost create's record never holds the
+// template's route tables for a DELETE to turn on and then off.
 func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
-	if err := checkRouteTables(properties); err != nil {
-		return err
-	}
-	if len(routeTables(properties)) == 0 {
-		return &native.Failure{Message: "set at least one route table in RouteTableIds", ClientError: true, Outcome: native.OutcomeRejected}
-	}
-	return nil
+	return checkRouteTables(properties)
 }
 
 // routeTables returns the RouteTableIds property, without repeats.

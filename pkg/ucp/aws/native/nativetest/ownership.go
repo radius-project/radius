@@ -81,6 +81,12 @@ type Ownership struct {
 	// sending it again (native.RecoverByResend).
 	Resend map[string]any
 
+	// Emptied are templates for the parent Last names that list no members, such as one whose list is empty and one that
+	// leaves it out, for a type whose update takes them. An update to one removes every member Radius added and leaves
+	// Outside. A create of one, and a lost create of Last that UCP sends again with one, never leave a member Radius
+	// added once the alias is deleted, even when UCP stops right after the resend reserves the record.
+	Emptied []map[string]any
+
 	// KeepOnDelete is true when the type's metadata makes a delete leave the resource in AWS, so only a rollback
 	// removes members.
 	KeepOnDelete bool
@@ -129,6 +135,9 @@ func RunOwnership(t *testing.T, o Ownership) {
 		require.Fail(t, "set Ownership.Resend, because the handler sends a lost create again")
 	}
 	t.Run("invariants", o.runInvariants)
+	for i, emptied := range o.Emptied {
+		o.runEmptied(t, fmt.Sprintf("template %d with no members", i+1), emptied)
+	}
 	if o.Replaces {
 		return
 	}
@@ -397,4 +406,70 @@ func unionMembers(a []string, b []string) []string {
 // withoutMembers returns the members of a that b doesn't have.
 func withoutMembers(a []string, b []string) []string {
 	return slices.DeleteFunc(slices.Clone(a), func(m string) bool { return slices.Contains(b, m) })
+}
+
+// runEmptied runs the cases of a template that lists no members (see Ownership.Emptied).
+func (o Ownership) runEmptied(t *testing.T, name string, emptied map[string]any) {
+	t.Run("an update to "+name+" removes every member Radius added", func(t *testing.T) {
+		h, _ := o.deployLast(t)
+		h.deployEventually(emptied)
+		require.ElementsMatch(t, []string{o.Outside}, o.present(h), "the update leaves only the member added outside Radius")
+	})
+	t.Run("a create of "+name+" adds nothing", func(t *testing.T) {
+		h := o.Suite.newHarness(t)
+		o.Add(h.cc, o.Outside)
+		resp := h.put(emptied)
+		if resp.status < http.StatusBadRequest {
+			h.finish()
+		}
+		require.ElementsMatch(t, []string{o.Outside}, o.present(h))
+	})
+	if o.Resend == nil {
+		return
+	}
+	for _, stopped := range []bool{false, true} {
+		title := "a lost create sent again with " + name + ", then a delete, removes the lost create's members"
+		if stopped {
+			title = "a lost create sent again with " + name + ", which UCP stops in right after it reserves the record, then a delete, removes the lost create's members"
+		}
+		t.Run(title, func(t *testing.T) {
+			h := o.Suite.newHarness(t)
+			o.Add(h.cc, o.Outside)
+			h.handler.lose("Create", true)
+			resp := h.put(o.Last)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			if stopped {
+				h.stopAfterReserve()
+			}
+			resp = h.put(emptied)
+			if resp.status < http.StatusBadRequest {
+				h.finish()
+			}
+			if stopped {
+				t.Cleanup(func() { records.Now = time.Now })
+				records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+			}
+			if !o.KeepOnDelete {
+				h.removeEventually()
+				require.Nil(t, h.record())
+				require.ElementsMatch(t, []string{o.Outside}, o.present(h), "the delete removes the lost create's members, and leaves the member added outside Radius")
+			}
+		})
+	}
+}
+
+// present returns the members of Last and Next the parent has, read by the parent the templates name, so it works
+// without the identifier of a resource UCP never recorded.
+func (o Ownership) present(h *harness) []string {
+	h.t.Helper()
+	id := h.identifier()
+	if rec := h.record(); rec != nil && rec.Properties.AWSIdentifier != "" {
+		id = rec.Properties.AWSIdentifier
+	}
+	props, err := h.handler.Handler.(native.ScopedReader).ReadScoped(h.t.Context(), region, id, []map[string]any{o.Last, o.Next})
+	if errors.Is(err, native.ErrNotFound) {
+		return []string{}
+	}
+	require.NoError(h.t, err)
+	return o.Members(props)
 }
