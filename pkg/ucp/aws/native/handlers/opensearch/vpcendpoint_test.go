@@ -19,6 +19,7 @@ package opensearch
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -591,4 +592,29 @@ func Test_SendOnce(t *testing.T) {
 		require.Equal(t, 1, api.options[method].RetryMaxAttempts, method)
 		require.Equal(t, region, api.options[method].Region, method)
 	}
+}
+
+// Test_VpcEndpoint_ConflictAfterRetry checks, through the real SDK client, that a ConflictException the SDK got only
+// after an earlier attempt that may have reached AWS leaves the create's outcome unknown, so UCP keeps the record and
+// finds the endpoint by sending the create again with its client token: the first attempt may have made the endpoint
+// that keeps the domain busy. A conflict AWS answered at once is still busy.
+func Test_VpcEndpoint_ConflictAfterRetry(t *testing.T) {
+	failed := pkgAnswer{status: http.StatusInternalServerError, errorType: "InternalException", body: `{"message":"internal error"}`}
+	conflict := pkgAnswer{status: http.StatusConflict, errorType: "ConflictException", body: `{"message":"the domain is being modified"}`}
+	request := native.CreateRequest{Region: region, Properties: endpointTemplate(list("subnet-a"), nil), ClientToken: "token-1"}
+
+	client, c := sdkRetryingPackageAPI(failed, conflict)
+	_, err := NewVpcEndpoint(client, nil).Create(t.Context(), request)
+	require.Equal(t, 2, c.calls, "the first attempt and the retry")
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.False(t, failure.Conflict, "%v", err)
+	require.False(t, failure.ClientError, "%v", err)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "%v", err)
+	require.Contains(t, failure.Message, "an earlier attempt may have reached AWS")
+
+	client, c = sdkRetryingPackageAPI(conflict)
+	_, err = NewVpcEndpoint(client, nil).Create(t.Context(), request)
+	require.Equal(t, 1, c.calls)
+	requireConflict(t, err)
 }

@@ -534,7 +534,7 @@ func presentTags(tags []types.Tag, keys []string) []string {
 // UpdateState returns the request time of the file system's latest administrative action, other than optimizations,
 // when that action failed, and "" otherwise. UCP keeps it on the record for the update, so UpdateProgress doesn't take
 // that failure as the update's when the update makes no action of its own, such as a tag change.
-func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", err

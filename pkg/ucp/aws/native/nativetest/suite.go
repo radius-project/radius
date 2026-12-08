@@ -3349,9 +3349,9 @@ func (r *recorder) progress(read func() (native.Progress, error)) (native.Progre
 // handler under test has. For a handler without them, UpdateState returns "", UpdateProgress calls Progress, and
 // Cleanup does nothing.
 
-func (r *recorder) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (r *recorder) UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error) {
 	if preparer, ok := r.Handler.(native.UpdatePreparer); ok {
-		return preparer.UpdateState(ctx, region, identifier)
+		return preparer.UpdateState(ctx, region, identifier, desired)
 	}
 	return "", nil
 }

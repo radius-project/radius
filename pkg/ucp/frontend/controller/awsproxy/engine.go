@@ -848,7 +848,7 @@ func (e *engine) update(ctx context.Context, r *request, rec *datamodel.AWSResou
 	// when AWS succeeds.
 	prior := rec.ProvisioningState()
 	previousToken := rec.Properties.UpdateToken
-	if err := prepareUpdate(ctx, r, rec, identifier, updateIntent(applied)); err != nil {
+	if err := prepareUpdate(ctx, r, rec, identifier, applied.properties, updateIntent(applied)); err != nil {
 		return handleError(ctx, r.id, err)
 	}
 	previousOwned := rec.Properties.OwnedMembers

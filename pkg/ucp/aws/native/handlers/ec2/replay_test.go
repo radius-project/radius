@@ -213,7 +213,7 @@ func Test_Replay_InstanceState(t *testing.T) {
 	h := NewInstanceState(awsec2.NewFromConfig(s.Config(t.Context())))
 	for _, state := range []string{"stopped", "running"} {
 		properties := map[string]any{"InstanceId": id, "State": state}
-		before, err := h.UpdateState(t.Context(), awsreplay.Region, id)
+		before, err := h.UpdateState(t.Context(), awsreplay.Region, id, nil)
 		require.NoError(t, err)
 		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: properties, State: before}))
 		for polls := 0; ; polls++ {
