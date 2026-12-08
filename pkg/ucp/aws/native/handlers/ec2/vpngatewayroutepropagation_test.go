@@ -59,6 +59,21 @@ func Test_VPNGatewayRoutePropagation_Create(t *testing.T) {
 	require.NotEmpty(t, id, "UCP saves the identifier of a create that changed AWS")
 }
 
+// Test_VPNGatewayRoutePropagation_EmptyRouteTable checks that a route table ID of "" is rejected before any call, while
+// a create UCP sends again from a lost create's record, which may hold one from before, leaves it out as it did then.
+func Test_VPNGatewayRoutePropagation_EmptyRouteTable(t *testing.T) {
+	h, api := newPropagationTest()
+	_, err := h.Create(t.Context(), createRequest(propagation("vgw-1", "rtb-1", "")))
+	require.ErrorContains(t, err, "RouteTableIds/* can't be empty")
+	require.Empty(t, api.calls)
+
+	request := createRequest(propagation("vgw-1", "rtb-1", ""))
+	request.FromRecord = true
+	_, err = h.Create(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, []string{"EnableVgwRoutePropagation"}, api.calls)
+}
+
 func Test_VPNGatewayRoutePropagation_Read(t *testing.T) {
 	h, api := newPropagationTest()
 	id, err := h.Create(t.Context(), createRequest(propagation("vgw-1", "rtb-2", "rtb-1")))
