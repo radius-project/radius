@@ -84,7 +84,7 @@ on:
 jobs:
   scheduled-task:
     if: github.repository_owner == 'radius-project'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: Run scheduled task
         run: make workflow-scheduled-task
@@ -174,7 +174,7 @@ on:
 permissions: {}
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -198,7 +198,7 @@ The script should validate the suite against its supported values. A caller in t
 - **Action pinning:** pin every third-party action to a full commit SHA with a trailing version comment, for example `uses: actions/checkout@<sha> # vX.Y.Z`. Dependabot keeps these pins current. Reusable workflow callers to `radius-project/.github` are the only `@main` references.
 - **Trusted actions:** prefer actions from `actions/*`, `github/*` and verified publishers. Review community actions before adopting them, and prefer the `gh` CLI when it can do the job.
 - **Checkout:** use `persist-credentials: false` unless a later step pushes with the checkout credentials, and keep the default shallow clone unless the job needs history.
-- **Runners:** follow the repository's existing runner convention, including `ubuntu-latest` where its tests require that. For a new repository without a convention, default to a versioned image such as `ubuntu-24.04` so image upgrades are deliberate.
+- **Runners:** follow the repository's existing runner convention, including `ubuntu-latest` where its tests require that. For a new repository without a convention, default to a versioned image such as `ubuntu-26.04` so image upgrades are deliberate.
 - **Timeouts:** set `timeout-minutes` on every job.
 - **Concurrency:** use a `concurrency` group for workflows that should not run in parallel for the same ref, with `cancel-in-progress: true` where superseded runs can be dropped.
 - **Step names:** give every step a descriptive `name:` for readable logs.
@@ -233,7 +233,7 @@ deploy:
   environment:
     name: production
     url: ${{ vars.PRODUCTION_URL }}
-  runs-on: ubuntu-24.04
+  runs-on: ubuntu-26.04
   timeout-minutes: 20
   permissions:
     contents: read
@@ -300,7 +300,7 @@ test:
   strategy:
     fail-fast: false
     matrix:
-      os: [ubuntu-24.04, windows-2025, macos-15]
+      os: [ubuntu-26.04, windows-2025, macos-15]
       node: ["22", "24"]
   steps:
     - name: Checkout
@@ -364,7 +364,7 @@ Use disposable service dependencies, deterministic fixtures and health checks ra
 
 ```yaml
 integration-tests:
-  runs-on: ubuntu-24.04
+  runs-on: ubuntu-26.04
   timeout-minutes: 15
   permissions:
     contents: read
