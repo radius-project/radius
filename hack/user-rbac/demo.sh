@@ -16,10 +16,10 @@ LOG="${DEMO}/demo.log"
 export GOMAXPROCS="${GOMAXPROCS:-4}"
 
 PLANE=/planes/radius/local
-PLATFORM="${PLANE}/resourceGroups/rbac-demo-platform"
-TEAM="${PLANE}/resourceGroups/rbac-demo-team"
-STAGING="${PLATFORM}/providers/Radius.Core/environments/staging"
-PRODUCTION="${PLATFORM}/providers/Radius.Core/environments/production"
+GROUP_NAME=rbac-demo
+GROUP="${PLANE}/resourceGroups/${GROUP_NAME}"
+STAGING="${GROUP}/providers/Radius.Core/environments/staging"
+PRODUCTION="${GROUP}/providers/Radius.Core/environments/production"
 PASSED=0
 FAILED=0
 
@@ -194,13 +194,12 @@ prepare_cli() {
                 {name: "bob", user: certificate($bobCert; $bobKey)}] |
             ."current-context" = "demo-bob"' >"${DEMO}/home/.kube/config"
     chmod 600 "${DEMO}/home/.kube/config"
-    jq -n --arg platform "${PLATFORM}" --arg team "${TEAM}" \
-        --arg staging "${STAGING}" '
-        def workspace($name; $scope): {connection: {kind: "kubernetes", context: "demo-\($name)"}, scope: $scope};
+    jq -n --arg group "${GROUP}" --arg staging "${STAGING}" '
+        def workspace($name): {connection: {kind: "kubernetes", context: "demo-\($name)"}, scope: $group};
         {workspaces: {default: "bob", items: {
-            "radius-admin": workspace("radius-admin"; $platform),
-            alice: workspace("alice"; $platform),
-            bob: (workspace("bob"; $team) + {environment: $staging})}}}' >"${DEMO}/rad.json"
+            "radius-admin": workspace("radius-admin"),
+            alice: workspace("alice"),
+            bob: (workspace("bob") + {environment: $staging})}}}' >"${DEMO}/rad.json"
 }
 
 publish_recipe() {
@@ -258,16 +257,14 @@ main() {
         record FAIL "User authorization is not enforced"
     fi
 
-    step "2. The administrator creates resource groups, roles, and assignments with Bicep"
-    for group in rbac-demo-platform rbac-demo-team; do
-        expect_success "Administrator creates resource group ${group}" \
-            radius-admin group create "${group}"
-    done
+    step "2. The administrator creates the team's resource group, roles, and assignments with Bicep"
+    expect_success "Administrator creates resource group ${GROUP_NAME}" \
+        radius-admin group create "${GROUP_NAME}"
     expect_success "Administrator deploys platform-access.bicep (alice, and bob in staging)" \
-        radius-admin deploy "${DEMO}/platform-access.bicep" --group rbac-demo-platform --yes \
+        radius-admin deploy "${DEMO}/platform-access.bicep" --yes \
         --parameters "identityIssuer=${issuer}" --parameters "stagingEnvironment=${STAGING}"
     expect_success "Administrator deploys developer-access.bicep (bob)" \
-        radius-admin deploy "${DEMO}/developer-access.bicep" --group rbac-demo-team --yes \
+        radius-admin deploy "${DEMO}/developer-access.bicep" --yes \
         --parameters "identityIssuer=${issuer}"
     # rad deploy lists resource providers. Bicep assignments must be scoped
     # inside the deployment's resource group, so this plane grant uses rad.
@@ -278,10 +275,8 @@ main() {
         auth assignment create signed-in-discovery --scope "${PLANE}" \
         --role "${PLANE}/providers/Radius.Core/roleDefinitions/resource-type-discovery" \
         --principal group:system:authenticated --issuer "${issuer}" --yes
-    expect_success "Administrator lists the platform roles and assignments" \
-        radius-admin auth assignment list --scope "${PLATFORM}"
-    expect_success "Administrator lists the team roles and assignments" \
-        radius-admin auth assignment list --scope "${TEAM}"
+    expect_success "Administrator lists the team's role assignments" \
+        radius-admin auth assignment list --scope "${GROUP}"
 
     step "3. The platform engineer deploys environments that use her recipe pack"
     expect_success "Alice checks the identity Radius sees" alice auth whoami
@@ -303,7 +298,7 @@ main() {
     expect_success "Bob checks the identity Radius sees" bob auth whoami
     expect_denied "Bob deploys his own environment" Radius.Core/environments/write \
         bob deploy "${DEMO}/developer-environment.bicep" \
-        --parameters "recipePack=${PLATFORM}/providers/Radius.Core/recipePacks/redis-pack"
+        --parameters "recipePack=${GROUP}/providers/Radius.Core/recipePacks/redis-pack"
     expect_denied "Bob publishes his own recipe pack" Radius.Core/recipePacks/write \
         bob deploy "${DEMO}/developer-recipe-pack.bicep" --parameters "recipeSource=${source}"
 
@@ -327,7 +322,7 @@ main() {
     expect_denied "Bob deploys storefront to production" Radius.Core/environments/read \
         bob deploy "${DEMO}/storefront.bicep" --environment "${PRODUCTION}" \
         --parameters applicationName=storefront-prod
-    if run_as radius-admin app show storefront-prod --group rbac-demo-team; then
+    if run_as radius-admin app show storefront-prod --group "${GROUP_NAME}"; then
         record FAIL "The denied production application exists"
     elif grep -q "was not found" <<<"${OUTPUT}"; then
         record PASS "The denied production application was not created"
@@ -341,16 +336,16 @@ main() {
     step "8. Only the administrator can create roles or grant access"
     expect_denied "Alice deploys a role and grants it to herself" Radius.Core/roleDefinitions/write \
         alice deploy "${DEMO}/platform-self-grant.bicep" --yes \
-        --parameters "identityIssuer=${issuer}" --parameters "assignmentScope=${PLATFORM}"
+        --parameters "identityIssuer=${issuer}" --parameters "assignmentScope=${GROUP}"
     expect_denied "Alice creates a role with rad" Radius.Core/roleDefinitions/write \
-        alice auth role create alice-viewer --scope "${PLATFORM}" \
+        alice auth role create alice-viewer --scope "${GROUP}" \
         --permission Radius.Core/environments/read --yes
     expect_denied "Alice assigns her role to bob" Radius.Core/roleAssignments/write \
-        alice auth assignment create bob-platform --scope "${PLATFORM}" \
-        --role "${PLATFORM}/providers/Radius.Core/roleDefinitions/platform-engineer" \
+        alice auth assignment create bob-platform --scope "${GROUP}" \
+        --role "${GROUP}/providers/Radius.Core/roleDefinitions/platform-engineer" \
         --principal user:bob --issuer "${issuer}" --yes
     expect_success "Administrator creates the same role" radius-admin auth role create \
-        environment-viewer --scope "${PLATFORM}" --permission Radius.Core/environments/read --yes
+        environment-viewer --scope "${GROUP}" --permission Radius.Core/environments/read --yes
 
     log ""
     log "Demo finished: ${PASSED} passed, ${FAILED} failed. Log: ${LOG}"

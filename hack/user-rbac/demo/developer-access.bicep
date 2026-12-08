@@ -1,5 +1,5 @@
 // The Radius administrator defines the developer's role and assigns it.
-// Deploy into the team resource group where developers deploy applications.
+// Deploy into the team resource group, alongside platform-access.bicep.
 extension radius
 
 @description('Trusted issuer of the people being assigned, from rad auth whoami.')

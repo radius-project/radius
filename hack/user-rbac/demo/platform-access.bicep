@@ -1,5 +1,5 @@
 // The Radius administrator defines the platform engineer's role and assigns it.
-// Deploy into the platform resource group: Bicep assignments must be scoped
+// Deploy into the team resource group. Bicep assignments must be scoped
 // inside the deployment's resource group.
 extension radius
 
@@ -25,7 +25,7 @@ resource platformEngineerRole 'Radius.Core/roleDefinitions@2025-08-01-preview' =
   name: 'platform-engineer'
   properties: {
     displayName: 'Platform Engineer'
-    description: 'Manage environments and recipe packs in the platform resource group.'
+    description: 'Manage environments and recipe packs in the team resource group.'
     permissions: [
       'Radius.Core/environments/read'
       'Radius.Core/environments/write'

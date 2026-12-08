@@ -4,17 +4,19 @@
 
 Show user-facing Radius RBAC with three people on one team:
 
-| Person         | Kubernetes identity                        | Radius access                                                                                                                        |
-|----------------|--------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------|
-| `radius-admin` | cluster administrator `kubernetes-admin`   | Radius administrator for the installation                                                                                            |
-| `alice`        | user `alice`, group `platform-engineers`   | Custom `platform-engineer` role on the platform resource group                                                                       |
-| `bob`          | user `bob`, group `app-developers`         | Custom `app-developer` role on the team resource group, and the built-in `environment-deployer` role on the staging environment only |
+| Person         | Kubernetes identity                      | Radius access                                                                                                                               |
+|----------------|------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
+| `radius-admin` | cluster administrator `kubernetes-admin` | Radius administrator for the installation                                                                                                   |
+| `alice`        | user `alice`, group `platform-engineers` | Custom `platform-engineer` role on the `rbac-demo` resource group                                                                           |
+| `bob`          | user `bob`, group `app-developers`       | Custom `app-developer` role on the `rbac-demo` resource group, and the built-in `environment-deployer` role on the staging environment only |
 
 Everyone is already signed in to Kubernetes, and Radius uses the identity the API server authenticated. The administrator is the cluster administrator who installed Radius: `rad install kubernetes` reads the installing user with a SelfSubjectReview and makes them the first Radius administrator, and user authorization is enforced from install. Setup issues alice and bob their own client certificates through the Kubernetes certificates API, as a cluster's identity provider would.
 
+Everyone works in one resource group, `rbac-demo`. Alice and bob get different access there because they have different roles, not different resource groups.
+
 The demo covers these scenarios:
 
-1. The administrator creates the `platform-engineer` and `app-developer` roles and assigns them with Bicep: [platform-access.bicep](platform-access.bicep) in the platform resource group (alice's role, and bob's `environment-deployer` assignment on staging) and [developer-access.bicep](developer-access.bicep) in the team resource group (bob's role).
+1. The administrator creates the `platform-engineer` and `app-developer` roles and assigns them with Bicep. Both templates deploy into `rbac-demo`: [platform-access.bicep](platform-access.bicep) defines alice's role and assigns it, plus bob's `environment-deployer` assignment on staging, and [developer-access.bicep](developer-access.bicep) defines bob's role and assigns it.
 2. Alice deploys the `staging` and `production` environments and the `redis-pack` recipe pack ([platform.bicep](platform.bicep)), then edits the recipe by redeploying with a new `maxMemory`.
 3. Bob cannot create an environment ([developer-environment.bicep](developer-environment.bicep)) or a recipe pack ([developer-recipe-pack.bicep](developer-recipe-pack.bicep)).
 4. Bob deploys an application with a Redis cache ([storefront.bicep](storefront.bicep)) to staging. Alice's recipe ([redis-recipe.bicep](redis-recipe.bicep)) runs Redis with her edited setting.
@@ -41,18 +43,18 @@ Set `DEMO_PAUSE=true` to stop before each step during a presentation, and `DEMO_
 
 The script runs these steps:
 
-| Step | Who          | Action                                                        | Expected result                                                           |
-|------|--------------|---------------------------------------------------------------|---------------------------------------------------------------------------|
-| 0    | alice        | Publish `redis-recipe.bicep` to the in-cluster registry       | Published                                                                 |
-| 1    | radius-admin | Show the identity Radius sees and the enforcement mode        | `kubernetes-admin`; `Enforce`                                             |
-| 2    | radius-admin | Create resource groups, deploy both access templates          | Two roles and three assignments exist; discovery role granted with `rad`  |
-| 3    | alice        | Deploy `platform.bicep`                                       | `redis-pack`, `staging`, and `production` exist                           |
-| 4    | alice        | Redeploy with `maxMemory=128mb`                               | `rad recipe-pack show redis-pack` shows `128mb`                           |
-| 5    | bob          | Deploy an environment, then a recipe pack                     | Denied: `Radius.Core/environments/write`, `Radius.Core/recipePacks/write` |
-| 6    | bob          | Deploy `storefront.bicep` to staging                          | Application and Redis cache exist; Redis runs with `--maxmemory 128mb`    |
-| 7    | bob          | Deploy `storefront.bicep` to production                       | Denied: `Radius.Core/environments/read`; nothing created                  |
-| 8    | alice        | Create a role and assignment with Bicep and with `rad auth`   | Denied: `roleDefinitions/write` and `roleAssignments/write`               |
-| 8    | radius-admin | Create a role with `rad auth role create`                     | Created                                                                   |
+| Step | Who          | Action                                                      | Expected result                                                           |
+|------|--------------|-------------------------------------------------------------|---------------------------------------------------------------------------|
+| 0    | alice        | Publish `redis-recipe.bicep` to the in-cluster registry     | Published                                                                 |
+| 1    | radius-admin | Show the identity Radius sees and the enforcement mode      | `kubernetes-admin`; `Enforce`                                             |
+| 2    | radius-admin | Create `rbac-demo`, deploy both access templates            | Two roles and three assignments exist; discovery role granted with `rad`  |
+| 3    | alice        | Deploy `platform.bicep`                                     | `redis-pack`, `staging`, and `production` exist                           |
+| 4    | alice        | Redeploy with `maxMemory=128mb`                             | `rad recipe-pack show redis-pack` shows `128mb`                           |
+| 5    | bob          | Deploy an environment, then a recipe pack                   | Denied: `Radius.Core/environments/write`, `Radius.Core/recipePacks/write` |
+| 6    | bob          | Deploy `storefront.bicep` to staging                        | Application and Redis cache exist; Redis runs with `--maxmemory 128mb`    |
+| 7    | bob          | Deploy `storefront.bicep` to production                     | Denied: `Radius.Core/environments/read`; nothing created                  |
+| 8    | alice        | Create a role and assignment with Bicep and with `rad auth` | Denied: `roleDefinitions/write` and `roleAssignments/write`               |
+| 8    | radius-admin | Create a role with `rad auth role create`                   | Created                                                                   |
 
 To run your own commands as a person after the script, use the same isolated configuration:
 
@@ -63,7 +65,7 @@ RAD="$PWD/dist/$(go env GOOS)_$(go env GOARCH)/release/rad"
     "${RAD}" auth whoami --config rad.json --workspace bob)
 ```
 
-Replace `bob` with `alice` or `radius-admin`. Bob's workspace defaults to the team resource group and the staging environment. Alice's defaults to the platform resource group. The administrator's defaults to the access resource group, which holds the custom roles.
+Replace `bob` with `alice` or `radius-admin`. Every workspace defaults to the `rbac-demo` resource group, and bob's also defaults to the staging environment.
 
 ## Verification
 
