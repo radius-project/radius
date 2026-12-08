@@ -67,6 +67,8 @@ const (
 // DeploymentTemplateReconciler owns all deployment and output deletion requests.
 // DeploymentResource objects are inventory projections, not independent workers.
 type DeploymentTemplateReconciler struct {
+	// Authorization gates the sole dispatcher, not passive inventory trackers.
+	Authorization             ReconcileAuthorization
 	Discovery                 discovery.DiscoveryInterface
 	KubernetesClient          dynamic.Interface
 	APIReader                 client.Reader
@@ -86,6 +88,9 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	owner := &radappiov1alpha3.DeploymentTemplate{}
 	if err := r.reader().Get(ctx, req.NamespacedName, owner); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if err := authorizeReconcile(ctx, r.Client, r.Authorization, owner); err != nil {
+		return ctrl.Result{}, err
 	}
 	if owner.DeletionTimestamp != nil && !controllerutil.ContainsFinalizer(owner, DeploymentTemplateFinalizer) {
 		return ctrl.Result{}, nil

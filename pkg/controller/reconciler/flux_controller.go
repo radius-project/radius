@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 
 	"github.com/go-logr/logr"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 	inputparameters "github.com/radius-project/radius/pkg/controller/parameters"
@@ -21,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,6 +47,12 @@ const (
 // on the cluster.
 type FluxController struct {
 	client.Client
+	// Authorization is administrator-owned reconcile policy.
+	Authorization ReconcileAuthorization
+	// SourceReader must bypass the manager cache.
+	SourceReader client.Reader
+	// EventRecorder reports GitOps authorization failures on the source.
+	EventRecorder  record.EventRecorder
 	Bicep          bicep.Interface
 	FileSystem     filesystem.FileSystem
 	ArchiveFetcher ArchiveFetcher
@@ -162,6 +171,10 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.Get(ctx, req.NamespacedName, &repository); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	namespaceUID, err := r.verifyFluxSource(ctx, &repository)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Check if the Artifact field is set
 	artifact := repository.Status.Artifact
@@ -212,6 +225,9 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	radiusConfig, err := r.parseAndValidateRadiusGitOpsConfigFromFile(tmpDir, radiusConfigFileName)
 	if err != nil {
 		logger.Error(err, "failed to parse radius-gitops-config.yaml")
+		return ctrl.Result{}, err
+	}
+	if err := r.preflightFluxConfig(ctx, &repository, radiusConfig.Config); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -284,7 +300,11 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 				return ctrl.Result{}, err
 			}
 		}
-		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, references, repository.Name)
+		verifiedUID, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, references, &repository, verifiedUID)
 		if err != nil {
 			logger.Error(err, "failed to create or update deployment template")
 			return ctrl.Result{}, err
@@ -306,7 +326,25 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// For all of the DeploymentTemplates on the cluster, check if the bicep file
 	// that it was created from is still present in config. If not, delete the DeploymentTemplate.
 	for _, deploymentTemplate := range deploymentTemplates.Items {
-		if !isSpecifiedInConfig(deploymentTemplate.Name, radiusConfig.Config) {
+		specified := isSpecifiedInConfig(deploymentTemplate.Name, radiusConfig.Config)
+		if specified && !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) {
+			logger.Info("Config destination no longer matches template", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+			if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationFailed,
+				"Config destination does not match a template; Off/DryRun preserve filename-only prune membership in compatibility mode."); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if !specified {
+			if !fluxSourceMatches(&deploymentTemplate, &repository, namespaceUID) {
+				logger.Info("Cannot verify ownership for template prune", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+				if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationFailed,
+					"Cannot verify template prune ownership; Off/DryRun retain legacy compatibility."); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if _, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID); err != nil {
+				return ctrl.Result{}, err
+			}
 			// The DeploymentTemplate is not specified in the config, so we should delete it
 			logger.Info("Deleting DeploymentTemplate", "name", deploymentTemplate.Name)
 			if err := r.Client.Delete(ctx, &deploymentTemplate); err != nil {
@@ -371,47 +409,47 @@ func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, file
 
 // createOrUpdateDeploymentTemplate creates or updates a DeploymentTemplate object in the cluster
 // with the given spec.
-func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, fileName, namespace, template, providerConfig string, parameters map[string]string, references map[string]radappiov1alpha3.ParameterReference, repository string) error {
+func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, fileName, namespace, template, providerConfig string, parameters map[string]string, references map[string]radappiov1alpha3.ParameterReference, repository *sourcev1.GitRepository, namespaceUID string) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	if r.Authorization.Options.EffectiveMode() == authz.ModeEnforce {
+		return r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable, "A matching repository binding is continuity metadata, not trusted permission to create or update a template.")
+	}
 
 	// Try to get the DeploymentTemplate object from the cluster
 	deploymentTemplate := radappiov1alpha3.DeploymentTemplate{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: fileName}, &deploymentTemplate)
-	if err != nil {
-		if client.IgnoreNotFound(err) != nil {
-			// Error getting the DeploymentTemplate object that is not a NotFound error
-			logger.Error(err, "unable to get deployment template")
-			return err
-		}
-
-		// If the DeploymentTemplate doesn't exist, create it
-		deploymentTemplate := &radappiov1alpha3.DeploymentTemplate{
-			Name:      fileName,
-			Namespace: namespace,
-			Spec: radappiov1alpha3.DeploymentTemplateSpec{
-				Template:            template,
-				Parameters:          parameters,
-				ParameterReferences: references,
-				ProviderConfig:      providerConfig,
-				Repository:          repository,
-			},
-		}
-		if err := r.Client.Create(ctx, deploymentTemplate); err != nil {
-			logger.Error(err, "unable to create deployment template")
-			return err
-		}
-
-		logger.Info("Created Deployment Template", "name", deploymentTemplate.Name)
-		return nil
+	if client.IgnoreNotFound(err) != nil {
+		logger.Error(err, "unable to get deployment template")
+		return err
 	}
-
-	// If the DeploymentTemplate already exists, update it
+	creating := err != nil
+	matches := fluxSourceMatches(&deploymentTemplate, repository, namespaceUID)
+	if !creating && !matches {
+		logger.Info("Cannot verify template update ownership", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+	}
+	if creating {
+		deploymentTemplate.Name, deploymentTemplate.Namespace = fileName, namespace
+	} else if namespace == repository.Namespace && !matches {
+		if err := r.fluxDecision(ctx, repository, v1.CodeAuthorizationFailed,
+			"Cannot verify template update ownership; Off/DryRun retain legacy compatibility."); err != nil {
+			return err
+		}
+	}
 	deploymentTemplate.Spec = radappiov1alpha3.DeploymentTemplateSpec{
 		Template:            template,
 		Parameters:          parameters,
 		ParameterReferences: references,
 		ProviderConfig:      providerConfig,
-		Repository:          repository,
+		Repository:          repository.Name,
+	}
+	bindFluxSource(&deploymentTemplate, repository, namespaceUID)
+	if creating {
+		if err := r.Client.Create(ctx, &deploymentTemplate); err != nil {
+			logger.Error(err, "unable to create deployment template")
+			return err
+		}
+		logger.Info("Created Deployment Template", "name", deploymentTemplate.Name)
+		return nil
 	}
 	if err := r.Client.Update(ctx, &deploymentTemplate); err != nil {
 		logger.Error(err, "unable to update deployment template")

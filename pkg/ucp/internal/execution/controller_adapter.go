@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
@@ -43,11 +44,18 @@ type NamespacePolicySource func(context.Context) (NamespacePolicySnapshot, error
 // ControllerAuthority adapts controller identity and namespace mapping to B's
 // execution authority. It installs no HTTP route or work expansion implementation.
 type ControllerAuthority struct {
-	authority       *Authority
-	sources         ControllerSourceReader
-	mappings        NamespacePolicySource
-	component       string
-	sourceAdmission authz.Options
+	// VerifyNamespace must use a live authoritative read. Configure it before
+	// serving work; replacement cleanup fails closed without it.
+	VerifyNamespace       func(context.Context, model.NamespaceKey) error
+	mappingFence          sync.RWMutex
+	publishedMappings     authz.NamespaceMappings
+	publishedPolicy       *authz.NamespacePolicy
+	mappingPublicationErr error
+	authority             *Authority
+	sources               ControllerSourceReader
+	mappings              NamespacePolicySource
+	component             string
+	sourceAdmission       authz.Options
 }
 
 // NewControllerAuthority requires trusted source-bound work and UCP sourceOptions.
@@ -85,8 +93,13 @@ func NewControllerAuthority(options AuthorityOptions, sources ControllerSourceRe
 // IssueSource requires a verified controller and live source. Off and DryRun
 // never mint records; complete trusted expansion remains a host prerequisite.
 func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request, source model.ObjectKey) (*model.Record, error) {
+	a.mappingFence.RLock()
+	defer a.mappingFence.RUnlock()
 	if err := a.authority.enabled(); err != nil {
 		return nil, err
+	}
+	if a.mappingPublicationErr != nil {
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, a.mappingPublicationErr)
 	}
 	if _, ok := (controllerIdentities{component: a.component}).Component(ctx); !ok {
 		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, nil)
@@ -111,9 +124,16 @@ func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request
 	if err != nil {
 		return nil, err
 	}
+	if err := a.checkPublishedMapping(ctx, prov.Namespace.Name, snapshot); err != nil {
+		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
 	ctx = context.WithValue(ctx, controllerSourceKey{}, prov)
 	var admissionErr error
 	record, err := a.authority.IssueSource(ctx, req, prov, snapshot.PolicyGeneration, func(ctx context.Context, approval model.Approval) error {
+		if err := a.checkPublishedMapping(ctx, prov.Namespace.Name, snapshot); err != nil {
+			admissionErr = deny(v1.CodeAuthorizationUnavailable, "controller/reconcile", prov.Source.Name, err)
+			return admissionErr
+		}
 		admissionErr = a.checkNamespace(ctx, approval, &snapshot)
 		return admissionErr
 	})
@@ -134,8 +154,13 @@ func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request
 // CheckCallback rechecks source, current policy, mapping and the held root lease.
 // C3 must still revoke records to stop already queued/claimed work.
 func (a *ControllerAuthority) CheckCallback(ctx context.Context, anchor CallbackAnchor, req *http.Request) error {
+	a.mappingFence.RLock()
+	defer a.mappingFence.RUnlock()
 	if err := a.authority.enabled(); err != nil {
 		return err
+	}
+	if a.mappingPublicationErr != nil {
+		return denial(v1.CodeAuthorizationUnavailable, req, a.mappingPublicationErr)
 	}
 	if _, ok := (controllerIdentities{component: a.component}).Component(ctx); !ok {
 		return denial(v1.CodeInvalidAuthenticationInfo, req, nil)
@@ -179,13 +204,43 @@ func (a *ControllerAuthority) checkRecordNamespace(ctx context.Context, record *
 	if snapshot.PolicyGeneration != record.PolicyGeneration {
 		return denial(v1.CodeExecutionRecordNotActive, req, ErrStalePolicyGeneration)
 	}
-	return a.checkNamespace(ctx, record.Approval, &snapshot)
+	err = a.checkNamespace(ctx, record.Approval, &snapshot)
+	if generationErr := checkGeneration(ctx, a.authority.options.Store, record, req.Method, req.URL.Path); generationErr != nil {
+		return generationErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := a.checkPublishedMapping(ctx, record.Approval.Provenance.Namespace.Name, snapshot); err != nil {
+		return denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+	return nil
 }
 
 // CheckNamespace checks creation approvals against the current mapping.
 // Delete-only inventory admission remains separate.
 func (a *ControllerAuthority) CheckNamespace(ctx context.Context, approval model.Approval) error {
-	return a.checkNamespace(ctx, approval, nil)
+	a.mappingFence.RLock()
+	defer a.mappingFence.RUnlock()
+	return a.checkCurrentNamespace(ctx, approval)
+}
+
+func (a *ControllerAuthority) checkCurrentNamespace(ctx context.Context, approval model.Approval) error {
+	if a.mappingPublicationErr != nil {
+		return deny(v1.CodeAuthorizationUnavailable, "controller/reconcile", "", a.mappingPublicationErr)
+	}
+	snapshot, err := a.mappings(ctx)
+	if err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, "controller/reconcile", approval.Application, err)
+	}
+	if err := a.checkNamespace(ctx, approval, &snapshot); err != nil {
+		return err
+	}
+	err = a.checkPublishedMapping(ctx, approval.Provenance.Namespace.Name, snapshot)
+	if err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, "controller/reconcile", approval.Provenance.Source.Name, err)
+	}
+	return nil
 }
 
 func (a *ControllerAuthority) checkNamespace(ctx context.Context, approval model.Approval, snapshot *NamespacePolicySnapshot) error {
