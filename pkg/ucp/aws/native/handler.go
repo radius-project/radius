@@ -172,9 +172,9 @@ type DeletePreparer interface {
 // calls UpdateProgress instead of Progress while it waits for it. UCP stores the value as it is, so it must never
 // hold a secret.
 type UpdatePreparer interface {
-	// UpdateState returns the state to keep for an update of the resource with the identifier. UCP calls it once per
-	// update, before any update call.
-	UpdateState(ctx context.Context, region string, identifier string) (string, error)
+	// UpdateState returns the state to keep for an update of the resource with the identifier to desired, the
+	// properties the update applies. UCP calls it once per update, before any update call.
+	UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error)
 
 	// UpdateProgress reads how far the update of the resource has got, as Progress does for OperationUpdate, given
 	// the state UpdateState returned for it.

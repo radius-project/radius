@@ -787,8 +787,10 @@ func (h *OutboundConnection) Delete(ctx context.Context, region string, identifi
 	}
 	_, err = h.api.DeleteOutboundConnection(ctx, &opensearch.DeleteOutboundConnectionInput{ConnectionId: aws.String(identifier)}, inRegion(region))
 	// The connection may have moved to a status AWS can't delete it in since the read. A live run got
-	// ValidationException for a VALIDATING connection, and another AWS client says UnknownError.
-	if awsapi.HasCode(err, "ConflictException", "UnknownError") || connectionStateRefused(err) {
+	// ValidationException for a VALIDATING connection, and another AWS client says UnknownError. After an SDK retry,
+	// the first attempt may have started the delete, so the refusal doesn't show AWS changed nothing, and
+	// awsapi.Rejected reports the outcome as unknown.
+	if (awsapi.HasCode(err, "ConflictException", "UnknownError") || connectionStateRefused(err)) && !awsapi.Retried(err) {
 		return connectionBusy(fmt.Sprintf("the outbound connection %q or its domain", identifier), err)
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "ResourceNotFoundException"))

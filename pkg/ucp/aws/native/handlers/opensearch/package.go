@@ -664,7 +664,7 @@ func versionOf(p *types.PackageDetails) packageVersion {
 // package AVAILABLE for a while after UpdatePackage returns, before it starts importing the new version, so
 // UpdateProgress waits for the version with the update's commit message. A package AWS is still importing or deleting
 // gets the error Update would return, so the saved version is never one that an earlier change is about to replace.
-func (h *Package) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *Package) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	p, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", beforeChange(err)

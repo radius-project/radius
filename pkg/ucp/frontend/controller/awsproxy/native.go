@@ -439,7 +439,7 @@ func cleanup(ctx context.Context, r *request, rec *datamodel.AWSResource, identi
 // has an update that may have reached AWS. When this deploy applies the same values, intent, it is the same update,
 // so its token and state are kept, and the update is sent again with them. Otherwise it is a new update, with a new
 // token and state, so a token never covers two different updates.
-func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, intent string) error {
+func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any, intent string) error {
 	if r.handler == nil {
 		// Cloud Control serves this update, so a native update's token no longer names the latest update.
 		records.ClearUpdateToken(rec)
@@ -451,7 +451,7 @@ func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, 
 	state := ""
 	if preparer, ok := r.handler.(native.UpdatePreparer); ok {
 		var err error
-		if state, err = preparer.UpdateState(ctx, r.region, identifier); err != nil {
+		if state, err = preparer.UpdateState(ctx, r.region, identifier, desired); err != nil {
 			return err
 		}
 	}
