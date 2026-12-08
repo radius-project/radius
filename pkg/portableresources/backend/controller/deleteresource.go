@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/resourceutil"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
 // SkippedRecipeDeploymentsProperty is the operation status property that lists the recipe deployments a forced
@@ -134,7 +135,7 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 	}
 
 	// Load details about the runtime for the processor to access.
-	runtimeConfiguration, err := c.loadRuntimeConfiguration(ctx, data.ResourceMetadata().EnvironmentID(), data.ResourceMetadata().ApplicationID(), data.GetBaseResource().ID)
+	runtimeConfiguration, err := c.loadRuntimeConfiguration(ctx, data.ResourceMetadata().EnvironmentID(), runtimeApplicationID(ctx, data.ResourceMetadata().ApplicationID()), data.GetBaseResource().ID)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -157,6 +158,22 @@ func (c *DeleteResource[P, T]) Run(ctx context.Context, request *ctrl.Request) (
 		return ctrl.Result{Properties: map[string]any{SkippedRecipeDeploymentsProperty: unresolved}}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// runtimeApplicationID returns applicationID, or "" when it isn't a resource ID. Loading configuration either ignores
+// such an ID or fails on it. When it fails, the create or update that stored the ID failed at the same step, before the
+// processor ran, and built-in types can't change application, so the processor has nothing in the application's
+// namespace to delete. The recipe engine still gets the stored ID, because a Terraform recipe's state is keyed by the
+// application name.
+func runtimeApplicationID(ctx context.Context, applicationID string) string {
+	if applicationID == "" {
+		return ""
+	}
+	if _, err := resources.ParseResource(applicationID); err != nil {
+		ucplog.FromContextOrDiscard(ctx).Info("Ignoring an application ID that isn't a resource ID while deleting the resource", "applicationID", applicationID, "reason", err.Error())
+		return ""
+	}
+	return applicationID
 }
 
 func (c *DeleteResource[P, T]) loadRuntimeConfiguration(ctx context.Context, environmentID string, applicationID string, resourceID string) (*recipes.RuntimeConfiguration, error) {
