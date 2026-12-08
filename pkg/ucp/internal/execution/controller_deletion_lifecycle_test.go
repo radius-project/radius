@@ -351,11 +351,11 @@ func TestC4DeletionLifecycleRejectsUnknownCleanup(t *testing.T) {
 			case "incomplete finalizer":
 				b.state.Phase = SourceDeletionFinalizerReady
 			case "source unavailable":
-				source.err, code = errUnavailable, v1.CodeAuthorizationUnavailable
+				source.deletingErr, code = errUnavailable, v1.CodeAuthorizationUnavailable
 			case "no backend":
 				lifecycle, code = nil, v1.CodeAuthorizationUnavailable
 			case "no backend after owner loss":
-				source.err, lifecycle, code = errOwnerDeleted, nil, v1.CodeExecutionRecordNotActive
+				source.err, lifecycle, code = errOwnerDeleted, nil, v1.CodeAuthorizationUnavailable
 			case "unsettled":
 				b.state.Settlement = SourceInventoryUnsettled
 			case "unknown settlement":
@@ -484,18 +484,8 @@ func TestC4DeletionLifecycleResumesMarkerAfterOwnerDeletion(t *testing.T) {
 			require.GreaterOrEqual(t, source.deletingCalls, steps, "every initial step checks live termination")
 			source.deletingCalls = 0
 			source.err = errOwnerDeleted
-			if steps == 1 {
-				released, err := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, &c4DeletionLifecycle{backend: b})
-				require.False(t, released)
-				requireAuthorityCode(t, err, v1.CodeExecutionRecordNotActive)
-				require.Empty(t, b.state.Completed)
-				require.Empty(t, b.deleteCount)
-				require.True(t, b.finalizer)
-				require.Zero(t, b.releases)
-			} else {
-				c4FinishDeletion(t, a, source, ctx, b)
-				require.Equal(t, 1, b.releases)
-			}
+			c4FinishDeletion(t, a, source, ctx, b)
+			require.Equal(t, 1, b.releases)
 			require.Positive(t, source.deletingCalls)
 			for _, count := range b.deleteCount {
 				require.Equal(t, 1, count)
@@ -504,31 +494,49 @@ func TestC4DeletionLifecycleResumesMarkerAfterOwnerDeletion(t *testing.T) {
 	}
 }
 
-func TestC4DeletionLifecycleOwnerDeletionRequiresTrustedMarker(t *testing.T) {
-	for _, change := range []string{"no marker", "no reader", "chain unavailable", "source recreated", "reader unavailable", "namespace recreated", "invalid reader", "reader another source", "reader another cluster", "load fails", "unauthenticated"} {
+// Begin reads only the terminating source and namespace through the trusted
+// reader. Owner bindings come from provenance B verified at issuance, so an
+// owner that was deleted or cannot be read does not hold the finalizer.
+func TestC8DeletionBeginsWithoutOwnerChain(t *testing.T) {
+	for _, change := range []string{"owner deleted", "owner unreadable", "owner deleted after marker"} {
+		t.Run(change, func(t *testing.T) {
+			a, source, ctx, b := c4DeletionLifecycleFixture(t)
+			if change == "owner deleted after marker" {
+				_, err := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, &c4DeletionLifecycle{backend: b})
+				require.NoError(t, err)
+			}
+			source.err = errOwnerDeleted
+			if change == "owner unreadable" {
+				source.err = errUnavailable
+			}
+			c4FinishDeletion(t, a, source, ctx, b)
+			require.Positive(t, source.deletingCalls)
+			require.Equal(t, 1, b.releases)
+		})
+	}
+}
+
+func TestC8DeletionBeginRequiresTrustedTerminatingSource(t *testing.T) {
+	for _, change := range []string{"no reader", "source recreated", "reader unavailable", "namespace recreated", "invalid reader", "reader another source", "reader another cluster", "begin fails", "unauthenticated"} {
 		t.Run(change, func(t *testing.T) {
 			a, source, ctx, b := c4DeletionLifecycleFixture(t)
 			lifecycle := &c4DeletionLifecycle{backend: b}
-			if change != "no marker" {
-				for range 3 {
-					_, err := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, lifecycle)
-					require.NoError(t, err)
-				}
-				require.Equal(t, SourceDeletionFinalizerReady, b.state.Phase)
+			for range 3 {
+				_, err := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, lifecycle)
+				require.NoError(t, err)
 			}
+			require.Equal(t, SourceDeletionFinalizerReady, b.state.Phase)
 			source.err = errOwnerDeleted
 			code := v1.CodeExecutionRecordNotActive
 			switch change {
 			case "no reader":
-				a.sources = struct{ ControllerSourceReader }{source}
-			case "chain unavailable":
-				source.err, code = errUnavailable, v1.CodeAuthorizationUnavailable
+				a.sources, code = struct{ ControllerSourceReader }{source}, v1.CodeAuthorizationUnavailable
 			case "source recreated":
 				source.deletingErr = fmt.Errorf("%w: object identity differs", model.ErrSourceChanged)
 			case "reader unavailable":
 				source.deletingErr, code = errUnavailable, v1.CodeAuthorizationUnavailable
 			case "namespace recreated":
-				source.prov.Namespace.UID = "77777777-7777-4777-8777-777777777777"
+				source.prov.Namespace.UID, code = "77777777-7777-4777-8777-777777777777", v1.CodeGrantScopeExceeded
 			case "invalid reader":
 				ref := source.prov.Ref()
 				ref.Namespace.UID, code = "not-a-uid", v1.CodeGrantScopeExceeded
@@ -541,8 +549,8 @@ func TestC4DeletionLifecycleOwnerDeletionRequiresTrustedMarker(t *testing.T) {
 				ref := source.prov.Ref()
 				ref.ClusterID, code = "other-cluster", v1.CodeGrantScopeExceeded
 				source.deletingRef = &ref
-			case "load fails":
-				lifecycle.fault, code = "load", v1.CodeAuthorizationUnavailable
+			case "begin fails":
+				lifecycle.fault, code = "begin", v1.CodeAuthorizationUnavailable
 			case "unauthenticated":
 				ctx, code = t.Context(), v1.CodeInvalidAuthenticationInfo
 			}
@@ -553,7 +561,7 @@ func TestC4DeletionLifecycleOwnerDeletionRequiresTrustedMarker(t *testing.T) {
 			requireAuthorityCode(t, err, code)
 			require.True(t, b.finalizer)
 			require.Zero(t, b.releases)
-			require.Equal(t, phase, b.state.Phase, "owner-deletion recovery never creates or advances a marker")
+			require.Equal(t, phase, b.state.Phase)
 			if change == "unauthenticated" {
 				require.Zero(t, source.deletingCalls, "authentication precedes marker recovery")
 			}

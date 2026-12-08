@@ -63,8 +63,8 @@ func issueReason(err error) string {
 	switch {
 	case !ok:
 		return v1.CodeAuthorizationUnavailable
-	case refusal.Code == v1.CodeExecutionRecordNotActive:
-		return v1.CodeExecutionRecordNotActive
+	case refusal.Code == v1.CodeExecutionRecordNotActive, refusal.Code == v1.CodeSourceDeleting:
+		return refusal.Code
 	case refusal.Status == http.StatusForbidden || refusal.Status == http.StatusUnauthorized || refusal.Status == http.StatusBadRequest:
 		return v1.CodeAuthorizationFailed
 	default:
@@ -75,18 +75,15 @@ func issueReason(err error) string {
 // NewSourceIssuer returns an issuer for UCP at endpoint, UCP's base URL
 // including its path base. The client must authenticate as the controller.
 func NewSourceIssuer(endpoint string, client *http.Client) (SourceIssuer, error) {
-	base, err := url.Parse(strings.TrimSuffix(endpoint, "/"))
-	if err != nil || base.Scheme == "" || base.Host == "" || base.RawQuery != "" || base.Fragment != "" {
-		return nil, fmt.Errorf("source issuer requires an absolute UCP endpoint")
+	base, err := ucpEndpoint(endpoint, client)
+	if err != nil {
+		return nil, fmt.Errorf("source issuer %w", err)
 	}
-	if client == nil {
-		return nil, fmt.Errorf("source issuer requires an HTTP client")
-	}
-	return &httpSourceIssuer{url: base.String() + kubeauthz.SourceIssuePath + "?api-version=" + kubeauthz.SourceIssueAPIVersion, client: client, timeout: sourceIssueTimeout}, nil
+	return &httpSourceIssuer{url: base + kubeauthz.SourceIssuePath + "?api-version=" + kubeauthz.SourceIssueAPIVersion, client: client, timeout: sourceIssueTimeout}, nil
 }
 
-// sourceIssueTimeout bounds one issuance request so a stalled UCP cannot hold
-// a reconcile; DryRun previews then continue on the compatibility path.
+// sourceIssueTimeout bounds one issuance or deletion request so a stalled UCP
+// cannot hold a reconcile; DryRun previews then continue on the compatibility path.
 const sourceIssueTimeout = 30 * time.Second
 
 type httpSourceIssuer struct {
@@ -99,26 +96,84 @@ type httpSourceIssuer struct {
 // response may have issued a record, and the reconciler issues a new one on
 // its next attempt instead of reusing an unknown outcome.
 func (i *httpSourceIssuer) IssueSource(ctx context.Context, request kubeauthz.SourceIssueRequest) (kubeauthz.SourceIssueResponse, error) {
-	body, err := json.Marshal(request)
-	if err != nil {
-		return kubeauthz.SourceIssueResponse{}, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, i.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.url, bytes.NewReader(body))
-	if err != nil {
+	var issued kubeauthz.SourceIssueResponse
+	if err := postUCP(ctx, i.client, i.url, "execution record", request, &issued); err != nil {
 		return kubeauthz.SourceIssueResponse{}, err
+	}
+	return issued, nil
+}
+
+// SourceDeleter asks UCP to advance the deletion of one terminating
+// DeploymentTemplate. UCP reads the live source, revokes its work and
+// deletes only outputs it recorded for that exact source; the request names
+// the source and never lists outputs.
+type SourceDeleter interface {
+	DeleteSource(ctx context.Context, request kubeauthz.SourceDeleteRequest) (kubeauthz.SourceDeleteResponse, error)
+}
+
+// NewSourceDeleter returns a deleter for UCP at endpoint, UCP's base URL
+// including its path base. The client must authenticate as the controller.
+func NewSourceDeleter(endpoint string, client *http.Client) (SourceDeleter, error) {
+	base, err := ucpEndpoint(endpoint, client)
+	if err != nil {
+		return nil, fmt.Errorf("source deleter %w", err)
+	}
+	return &httpSourceDeleter{url: base + kubeauthz.SourceDeletePath + "?api-version=" + kubeauthz.SourceIssueAPIVersion, client: client, timeout: sourceIssueTimeout}, nil
+}
+
+type httpSourceDeleter struct {
+	url     string
+	client  *http.Client
+	timeout time.Duration
+}
+
+// DeleteSource advances the lifecycle one step. Only a 200 response that
+// reports Released lets the controller remove its finalizer; every error,
+// including 404 and a timeout, keeps it.
+func (d *httpSourceDeleter) DeleteSource(ctx context.Context, request kubeauthz.SourceDeleteRequest) (kubeauthz.SourceDeleteResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	var out kubeauthz.SourceDeleteResponse
+	if err := postUCP(ctx, d.client, d.url, "source deletion", request, &out); err != nil {
+		return kubeauthz.SourceDeleteResponse{}, err
+	}
+	return out, nil
+}
+
+func ucpEndpoint(endpoint string, client *http.Client) (string, error) {
+	base, err := url.Parse(strings.TrimSuffix(endpoint, "/"))
+	if err != nil || base.Scheme == "" || base.Host == "" || base.RawQuery != "" || base.Fragment != "" {
+		return "", fmt.Errorf("requires an absolute UCP endpoint")
+	}
+	if client == nil {
+		return "", fmt.Errorf("requires an HTTP client")
+	}
+	return base.String(), nil
+}
+
+// postUCP sends one JSON request for subject to a controller route. A non-200
+// response is a *SourceIssueError carrying UCP's error code.
+func postUCP(ctx context.Context, client *http.Client, target, subject string, request, response any) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := i.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return kubeauthz.SourceIssueResponse{}, fmt.Errorf("request execution record: %w", err)
+		return fmt.Errorf("request %s: %w", subject, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxIssueResponseBytes+1))
 	if err != nil || len(data) > maxIssueResponseBytes {
-		return kubeauthz.SourceIssueResponse{}, fmt.Errorf("read execution record response: unreadable or too large")
+		return fmt.Errorf("read %s response: unreadable or too large", subject)
 	}
 	if resp.StatusCode != http.StatusOK {
 		refusal := &SourceIssueError{Status: resp.StatusCode, Code: v1.CodeAuthorizationUnavailable, Message: http.StatusText(resp.StatusCode)}
@@ -131,13 +186,12 @@ func (i *httpSourceIssuer) IssueSource(ctx context.Context, request kubeauthz.So
 				refusal.Message = envelope.Error.Message
 			}
 		}
-		return kubeauthz.SourceIssueResponse{}, refusal
+		return refusal
 	}
-	var issued kubeauthz.SourceIssueResponse
-	if err := json.Unmarshal(data, &issued); err != nil {
-		return kubeauthz.SourceIssueResponse{}, fmt.Errorf("decode execution record response: %w", err)
+	if err := json.Unmarshal(data, response); err != nil {
+		return fmt.Errorf("decode %s response: %w", subject, err)
 	}
-	return issued, nil
+	return nil
 }
 
 // rawDeploymentClient sends an approved deployment PUT byte for byte.

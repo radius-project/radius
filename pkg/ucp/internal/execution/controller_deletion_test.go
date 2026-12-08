@@ -26,30 +26,49 @@ type c4SourceFixture struct {
 	deletingErr   error
 	deletingRef   *model.SourceRef
 	deletingCalls int
+	// vanished makes the trusted reader report the requested template gone.
+	vanished    bool
+	vanishedErr error
+	// onDeleting runs before each trusted terminating read.
+	onDeleting func()
 }
 
 func (s *c4SourceFixture) CaptureDeletingSource(_ context.Context, key model.ObjectKey) (model.SourceRef, error) {
 	s.deletingCalls++
+	if s.onDeleting != nil {
+		s.onDeleting()
+	}
 	if s.deletingErr != nil {
 		return model.SourceRef{}, s.deletingErr
-	}
-	if !s.terminating || key != s.prov.Source {
-		return model.SourceRef{}, fmt.Errorf("%w: source is not terminating or identity changed", model.ErrSourceChanged)
 	}
 	if s.deletingRef != nil {
 		return *s.deletingRef, nil
 	}
+	if s.vanished || !s.terminating || key != s.prov.Source {
+		return model.SourceRef{}, fmt.Errorf("%w: source is not terminating or identity changed", model.ErrSourceChanged)
+	}
 	return s.prov.Ref(), nil
+}
+
+func (s *c4SourceFixture) CaptureVanishedSource(_ context.Context, key model.ObjectKey) (model.SourceRef, error) {
+	if s.vanishedErr != nil {
+		return model.SourceRef{}, s.vanishedErr
+	}
+	if !s.vanished {
+		return model.SourceRef{}, fmt.Errorf("%w: source still exists", model.ErrSourceChanged)
+	}
+	ref := s.prov.Ref()
+	ref.Source = key
+	return ref, nil
 }
 
 func c4Authority(t *testing.T) (*authorityFixture, *ControllerAuthority, *c4SourceFixture, context.Context) {
 	t.Helper()
 	f, _ := newAuthorityFixture(t)
 	source := &c4SourceFixture{controllerSourceFixture: &controllerSourceFixture{prov: sourceProvenance()}, terminating: true}
-	a, _ := newControllerAdapter(t, f, source.controllerSourceFixture, func(context.Context) (NamespacePolicySnapshot, error) {
+	a, _ := newControllerAdapter(t, f, source, func(context.Context) (NamespacePolicySnapshot, error) {
 		return NamespacePolicySnapshot{}, errors.New("mapping removed or unavailable")
 	}, authz.Options{})
-	a.sources = source
 	ctx := authz.WithIdentity(t.Context(), authz.Identity{Component: "controller", Namespace: "radius-system"})
 	return f, a, source, ctx
 }
@@ -61,7 +80,7 @@ func c4Owned(t *testing.T, f *authorityFixture, source *c4SourceFixture) *model.
 	require.NoError(t, err)
 	approval.Subject, approval.Application, approval.Environment = subject, f.bounds.Application, f.bounds.Environment
 	approval.Submitter = adapterControllerComponent
-	return recordOutput(t, f.store, approval, ownedResource)
+	return c8Owned(t, f.store, approval)
 }
 
 func c4DeleteRequest() *http.Request {
@@ -112,7 +131,7 @@ func TestC4DeletionCallbackBindsCoordinatorSource(t *testing.T) {
 					if suite.name == "record" {
 						source.fail(errUnavailable)
 					} else {
-						source.err = errUnavailable
+						source.deletingErr = errUnavailable
 					}
 					code = v1.CodeAuthorizationUnavailable
 				case "PUT":
@@ -131,7 +150,7 @@ func TestC4DeletionCallbackBindsCoordinatorSource(t *testing.T) {
 				case "policy denied":
 					f.denied, code = true, v1.CodeAuthorizationFailed
 				case "revoked record":
-					_, err := a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+					_, err := f.store.RevokeObject(ctx, source.prov.ClusterID, source.prov.Namespace, source.prov.Source.UID)
 					require.NoError(t, err)
 					code = v1.CodeExecutionRecordNotActive
 				case "unavailable expansion":
@@ -194,7 +213,7 @@ func TestC4DeletionCallbackBindsCoordinatorSource(t *testing.T) {
 func TestC4InventoryDeletionAndRetry(t *testing.T) {
 	f, a, source, ctx := c4Authority(t)
 	out := c4Owned(t, f, source)
-	ended, err := a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+	ended, err := f.store.RevokeObject(ctx, source.prov.ClusterID, source.prov.Namespace, source.prov.Source.UID)
 	require.NoError(t, err)
 	require.Equal(t, []string{out.Evidence.RecordID}, ended)
 
@@ -221,6 +240,15 @@ func TestC4InventoryDeletionAndRetry(t *testing.T) {
 	requireAuthorityCode(t, a.checkDeletionCallback(ctx, anchor, httptest.NewRequest(http.MethodDelete, nestedOther, nil)), v1.CodeGrantScopeExceeded)
 }
 
+// readDeletionSource refuses other types itself, not only via its caller.
+func TestC8ReadDeletionSourceRejectsOtherTypes(t *testing.T) {
+	_, a, source, ctx := c4Authority(t)
+	other := source.prov.Source
+	other.Kind = "Secret"
+	_, err := a.readDeletionSource(ctx, c4DeleteRequest(), other)
+	requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+}
+
 func TestC4EditableSourceSnapshotCannotChooseDeletionTargets(t *testing.T) {
 	for _, kind := range []string{"DeploymentTemplate", "DeploymentResource"} {
 		t.Run(kind, func(t *testing.T) {
@@ -236,7 +264,8 @@ func TestC4EditableSourceSnapshotCannotChooseDeletionTargets(t *testing.T) {
 				`{"spec":{"id":"/forged/spec"},"status":{"id":"/forged/status","outputResources":["/forged/output"]}}`))
 			record, err := c4DeriveSingle(t, a, ctx, req, source.prov.Source)
 			require.NoError(t, err)
-			require.Equal(t, source.prov.Snapshot, record.Approval.Provenance.Snapshot)
+			require.Nil(t, record.Approval.Provenance.Snapshot, "delete-only records carry stored provenance, never a live snapshot")
+			require.Equal(t, source.prov.Owners, record.Approval.Provenance.Owners)
 			require.Equal(t, []string{ownedResource}, record.Approval.Targets)
 			require.Equal(t, []model.ActionTarget{{Action: ownedDelete, Target: ownedResource}}, record.Approval.Bounds)
 		})
@@ -307,7 +336,7 @@ func TestC4RevocationDoesNotTransferDescendantInventory(t *testing.T) {
 	approval.Subject, approval.Application, approval.Environment = parent.Subject, parent.Application, parent.Environment
 	approval.Submitter = adapterControllerComponent
 	childOutput := recordOutput(t, f.store, approval, strings.ToLower(nestedOther))
-	ended, err := a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+	ended, err := f.store.RevokeObject(ctx, source.prov.ClusterID, source.prov.Namespace, source.prov.Source.UID)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{parent.Evidence.RecordID, childOutput.Evidence.RecordID}, ended)
 	record, err := c4DeriveSingle(t, a, ctx, c4DeleteRequest(), source.prov.Source)
@@ -316,8 +345,13 @@ func TestC4RevocationDoesNotTransferDescendantInventory(t *testing.T) {
 }
 
 func TestC4InitialDeletionRequiresTerminatingSource(t *testing.T) {
-	for _, path := range []string{"derive", "revoke", "callback", "begin"} {
-		for _, change := range []string{"live", "unavailable", "no reader", "another source", "another namespace", "another cluster"} {
+	for _, path := range []string{"derive", "callback", "begin"} {
+		for _, change := range []string{"live", "unavailable", "no reader", "another source", "another namespace", "another cluster", "malformed read", "unsupported type"} {
+			if path == "begin" && change == "another namespace" {
+				// Begin trusts the reader's live namespace UID; the store
+				// rejects records from another incarnation (TestC8DeletionStoreRejectsOtherNamespaceIncarnation).
+				continue
+			}
 			t.Run(path+"/"+change, func(t *testing.T) {
 				f, a, source, ctx := c4Authority(t)
 				c4Owned(t, f, source)
@@ -327,7 +361,7 @@ func TestC4InitialDeletionRequiresTerminatingSource(t *testing.T) {
 				anchor := rootAnchor(t, f.store, record.ID)
 				before := activeRecords(t, f.store)
 				b := &c4DeletionBackend{store: f.store, finalizer: true}
-				code := v1.CodeExecutionRecordNotActive
+				code, requested := v1.CodeExecutionRecordNotActive, source.prov.Source
 				switch change {
 				case "live":
 					source.terminating = false
@@ -336,9 +370,13 @@ func TestC4InitialDeletionRequiresTerminatingSource(t *testing.T) {
 				case "no reader":
 					a.sources = struct{ ControllerSourceReader }{source}
 					code = v1.CodeAuthorizationUnavailable
-				case "another source", "another namespace", "another cluster":
+				case "unsupported type":
+					requested.Kind, code = "DeploymentTarget", v1.CodeGrantScopeExceeded
+				case "another source", "another namespace", "another cluster", "malformed read":
 					ref := source.prov.Ref()
 					switch change {
+					case "malformed read":
+						ref.Source.UID = ""
 					case "another source":
 						ref.Source.UID = "77777777-7777-4777-8777-777777777777"
 					case "another namespace":
@@ -350,13 +388,11 @@ func TestC4InitialDeletionRequiresTerminatingSource(t *testing.T) {
 				}
 				switch path {
 				case "derive":
-					_, err = a.DeriveSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source)
-				case "revoke":
-					_, err = a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+					_, err = a.DeriveSourceDeletion(ctx, c4DeleteRequest(), requested)
 				case "callback":
-					err = a.CheckSourceDeletionCallback(ctx, source.prov.Source, anchor, c4DeleteRequest())
+					err = a.CheckSourceDeletionCallback(ctx, requested, anchor, c4DeleteRequest())
 				case "begin":
-					_, err = a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, &c4DeletionLifecycle{backend: b})
+					_, err = a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), requested, &c4DeletionLifecycle{backend: b})
 				}
 				requireAuthorityCode(t, err, code)
 				require.ElementsMatch(t, before, activeRecords(t, f.store))
@@ -389,7 +425,9 @@ func TestC4DeletionIdentityAndInventoryFailures(t *testing.T) {
 			case "wrong cluster":
 				source.prov.ClusterID = "another-cluster"
 			case "wrong captured source":
-				source.prov.Source.Name = "another"
+				ref := source.prov.Ref()
+				ref.Source.Name = "another"
+				source.deletingRef = &ref
 			case "source changed", "owner missing":
 				source.fail(model.ErrSourceChanged)
 				code = v1.CodeExecutionRecordNotActive
@@ -397,7 +435,7 @@ func TestC4DeletionIdentityAndInventoryFailures(t *testing.T) {
 				source.fail(errors.New("kubernetes unavailable"))
 				code = v1.CodeAuthorizationUnavailable
 			case "capture unavailable":
-				source.err = errors.New("kubernetes unavailable")
+				source.deletingErr = errors.New("kubernetes unavailable")
 				code = v1.CodeAuthorizationUnavailable
 			case "pending create", "ambiguous create":
 				entry := entryOf(t, f.store, ownedResource)
@@ -461,9 +499,10 @@ func TestC4DeletionRequiresAuthenticatedEnforcement(t *testing.T) {
 				authz.WithIdentity(t.Context(), authz.Identity{Component: "controller", Namespace: "other"}),
 			} {
 				_, deriveErr := c4DeriveSingle(t, a, ctx, c4DeleteRequest(), source.prov.Source)
-				_, revokeErr := a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+				_, beginErr := a.ReconcileSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source, &c4DeletionLifecycle{backend: &c4DeletionBackend{store: f.store, finalizer: true}})
 				callbackErr := a.checkDeletionCallback(ctx, CallbackAnchor{}, c4DeleteRequest())
-				for _, err := range []error{deriveErr, revokeErr, callbackErr} {
+				sourceCallbackErr := a.CheckSourceDeletionCallback(ctx, source.prov.Source, CallbackAnchor{}, c4DeleteRequest())
+				for _, err := range []error{deriveErr, beginErr, callbackErr, sourceCallbackErr} {
 					if mode != authz.ModeEnforce {
 						require.ErrorIs(t, err, ErrEnforcementDisabled)
 					} else {
@@ -476,62 +515,36 @@ func TestC4DeletionRequiresAuthenticatedEnforcement(t *testing.T) {
 	}
 }
 
-func TestC4RevocationResumesFailures(t *testing.T) {
-	for _, failure := range []string{"source cascade", "source record", "namespace cascade"} {
-		t.Run(failure, func(t *testing.T) {
-			f, a, source, ctx := c4Authority(t)
-			if failure == "namespace cascade" {
-				c4Owned(t, f, source)
-			}
-			w := claimWrite(t, f.store, sourceApproval(source.prov), ownedWrite, ownedResource)
-			db := f.store.db
-			fault := &revocationFailureDB{Client: db, operations: []string{w.envelope.OperationID}}
-			status := model.RecordRevoked
-			if failure == "source record" {
-				fault.operations, fault.record, status = nil, w.record.ID, model.RecordActive
-			}
-			revoke := func() ([]string, error) {
-				if failure == "namespace cascade" {
-					return f.store.RevokeNamespace(ctx, source.prov.ClusterID, source.prov.Namespace, func(model.Approval) bool { return false })
-				}
-				return a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
-			}
-			// A repeated failure after reopening the store must remain retryable.
-			for attempt := range 2 {
-				f.store = NewStore(fault, f.store.now)
-				a.authority.options.Store = f.store
-				ended, err := revoke()
-				require.ErrorIs(t, err, errUnavailable)
-				if status == model.RecordRevoked && attempt == 0 {
-					require.Contains(t, ended, w.record.ID)
-				} else {
-					require.Empty(t, ended)
-				}
-				require.Equal(t, status, recordStatus(t, f.store, w.record.ID))
-				require.Equal(t, model.OperationRunning, stored(t, f.store, w.envelope).Operation.Status)
-			}
-			f.store.db = db
-			ended, err := revoke()
-			require.NoError(t, err)
-			if status == model.RecordActive {
-				require.Equal(t, []string{w.record.ID}, ended)
-			} else {
-				require.Empty(t, ended)
-			}
-			require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, w.record.ID))
-			require.Equal(t, model.OperationCancelled, stored(t, f.store, w.envelope).Operation.Status)
-			if failure == "namespace cascade" {
-				deletion, err := c4DeriveSingle(t, a, ctx, c4DeleteRequest(), source.prov.Source)
-				require.NoError(t, err)
-				defer func() { require.Equal(t, model.RecordActive, recordStatus(t, f.store, deletion.ID)) }()
-			}
-			for range 2 {
-				ended, err = revoke()
-				require.NoError(t, err)
-				require.Empty(t, ended)
-				require.Equal(t, model.OperationCancelled, stored(t, f.store, w.envelope).Operation.Status)
-			}
-		})
+func TestC4NamespaceRevocationResumesInterruptedCascade(t *testing.T) {
+	f, a, source, ctx := c4Authority(t)
+	c4Owned(t, f, source)
+	approval := sourceApproval(source.prov)
+	approval.Submitter = adapterControllerComponent
+	w := claimWrite(t, f.store, approval, ownedWrite, ownedResource)
+	db := f.store.db
+	f.store.db = &revocationFailureDB{Client: db, operations: []string{w.envelope.OperationID}}
+	deny := func(model.Approval) bool { return false }
+	ended, err := f.store.RevokeNamespace(ctx, source.prov.ClusterID, source.prov.Namespace, deny)
+	require.ErrorIs(t, err, errUnavailable)
+	require.Contains(t, ended, w.record.ID)
+	require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, w.record.ID))
+	require.Equal(t, model.OperationRunning, stored(t, f.store, w.envelope).Operation.Status)
+
+	restarted := NewStore(db, f.store.now)
+	ended, err = restarted.RevokeNamespace(ctx, source.prov.ClusterID, source.prov.Namespace, deny)
+	require.NoError(t, err)
+	require.Empty(t, ended)
+	require.Equal(t, model.OperationCancelled, stored(t, restarted, w.envelope).Operation.Status)
+
+	a.authority.options.Store = restarted
+	deletion, err := c4DeriveSingle(t, a, ctx, c4DeleteRequest(), source.prov.Source)
+	require.NoError(t, err)
+	for range 2 {
+		ended, err = restarted.RevokeNamespace(ctx, source.prov.ClusterID, source.prov.Namespace, deny)
+		require.NoError(t, err)
+		require.Empty(t, ended)
+		require.Equal(t, model.RecordActive, recordStatus(t, restarted, deletion.ID),
+			"mapping revocation retries must preserve newly derived cleanup authority")
 	}
 }
 
@@ -541,19 +554,12 @@ func (s c4UnavailableStore) ListOwnedOutputs(context.Context, model.SourceRef) (
 	return nil, errors.New("inventory store unavailable")
 }
 
-func (s c4UnavailableStore) RevokeObject(context.Context, string, model.NamespaceKey, string) ([]string, error) {
-	return nil, errors.New("revocation store unavailable")
-}
-
 func TestC4UnavailableStoreFailsClosed(t *testing.T) {
 	f, a, source, ctx := c4Authority(t)
 	out := c4Owned(t, f, source)
 	a.authority.options.Store = c4UnavailableStore{authorityReadFailure{recordStore: f.store, err: errUnavailable}}
 	record, err := c4DeriveSingle(t, a, ctx, c4DeleteRequest(), source.prov.Source)
 	require.Nil(t, record)
-	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
-	ended, err := a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
-	require.Empty(t, ended)
 	requireAuthorityCode(t, err, v1.CodeAuthorizationUnavailable)
 	requireAuthorityCode(t, a.checkDeletionCallback(ctx, CallbackAnchor{}, c4DeleteRequest()), v1.CodeAuthorizationUnavailable)
 	require.Equal(t, model.RecordActive, recordStatus(t, f.store, out.Evidence.RecordID))
@@ -563,33 +569,6 @@ func TestC4EmptyHeldOperationFailsClosed(t *testing.T) {
 	f, a, _, ctx := c4Authority(t)
 	a.authority.options.Store = authorityReadFailure{recordStore: f.store}
 	requireAuthorityCode(t, a.checkDeletionCallback(ctx, CallbackAnchor{}, c4DeleteRequest()), v1.CodeAuthorizationUnavailable)
-}
-
-func TestC4RevocationChecksExactLiveSource(t *testing.T) {
-	for _, name := range []string{"changed source", "missing owner", "another source", "another cluster", "unsupported kind", "no revoker"} {
-		t.Run(name, func(t *testing.T) {
-			f, a, source, ctx := c4Authority(t)
-			out := c4Owned(t, f, source)
-			requested, code := source.prov.Source, v1.CodeGrantScopeExceeded
-			switch name {
-			case "changed source", "missing owner":
-				source.fail(model.ErrSourceChanged)
-				code = v1.CodeExecutionRecordNotActive
-			case "another source":
-				source.prov.Source.UID = ownerUID
-			case "another cluster":
-				source.prov.ClusterID = "another-cluster"
-			case "unsupported kind":
-				requested.Kind = "Pod"
-			case "no revoker":
-				a.authority.options.Store = struct{ recordStore }{f.store}
-				code = v1.CodeAuthorizationUnavailable
-			}
-			_, err := a.RevokeSource(ctx, c4DeleteRequest(), requested)
-			requireAuthorityCode(t, err, code)
-			require.Equal(t, model.RecordActive, recordStatus(t, f.store, out.Evidence.RecordID))
-		})
-	}
 }
 
 func TestC4DeletionNamespaceBindingIsNotUserOverlay(t *testing.T) {
@@ -700,7 +679,7 @@ func TestC4DeletionCallbackRechecksAfterLastInventoryRead(t *testing.T) {
 
 func TestC4ReservedNamespaceCannotBeginDeletion(t *testing.T) {
 	for _, namespace := range []string{"radius-system", "custom-control-plane"} {
-		for _, path := range []string{"derive", "revoke", "callback", "begin"} {
+		for _, path := range []string{"derive", "vanished", "callback", "begin"} {
 			t.Run(namespace+"/"+path, func(t *testing.T) {
 				f, a, source, ctx := c4Authority(t)
 				source.prov.Namespace.Name, source.prov.Source.Namespace = namespace, namespace
@@ -716,8 +695,8 @@ func TestC4ReservedNamespaceCannotBeginDeletion(t *testing.T) {
 				switch path {
 				case "derive":
 					_, err = a.DeriveSourceDeletion(ctx, c4DeleteRequest(), source.prov.Source)
-				case "revoke":
-					_, err = a.RevokeSource(ctx, c4DeleteRequest(), source.prov.Source)
+				case "vanished":
+					err = a.ConfirmVanishedSource(ctx, c4DeleteRequest(), source.prov.Source, nil)
 				case "callback":
 					err = a.CheckSourceDeletionCallback(ctx, source.prov.Source, CallbackAnchor{}, c4DeleteRequest())
 				case "begin":

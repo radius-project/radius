@@ -32,7 +32,7 @@ const (
 	routeExecutionStatus              // execution API status
 	routeExecutionNested              // execution API nested record issuance
 	routeExecutionWork                // execution API child operations and worker leases
-	routeExecutionSource              // execution API controller source issuance
+	routeExecutionSource              // execution API controller source issuance and deletion
 	routeRadiusDeployment             // exact radius group-scoped Microsoft.Resources deployment; defaults to routeRadiusResource
 )
 
@@ -211,7 +211,7 @@ func classifyExecutionRoute(rest []string) routeFamily {
 		return routeExecutionNested
 	case len(rest) == 2 && rest[0] == "operations" && rest[1] == "children":
 		return routeExecutionWork
-	case len(rest) == 2 && rest[0] == "sources" && rest[1] == "issue":
+	case len(rest) == 2 && rest[0] == "sources" && (rest[1] == "issue" || rest[1] == "delete"):
 		return routeExecutionSource
 	case len(rest) == 2 && rest[0] == "leases" && slices.Contains([]string{"claim", "extend", "release", "complete"}, rest[1]):
 		return routeExecutionWork

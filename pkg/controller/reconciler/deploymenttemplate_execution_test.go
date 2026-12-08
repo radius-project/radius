@@ -309,6 +309,7 @@ func TestC6EnforceRefusalStopsBeforeMutation(t *testing.T) {
 	}{
 		{name: "denied", err: &SourceIssueError{Status: http.StatusForbidden, Code: v1.CodeAuthorizationFailed, Message: "namespace not mapped"}, reason: v1.CodeAuthorizationFailed},
 		{name: "recreated or changed source", err: &SourceIssueError{Status: http.StatusConflict, Code: v1.CodeExecutionRecordNotActive, Message: "source changed"}, reason: v1.CodeExecutionRecordNotActive},
+		{name: "source deleting", err: &SourceIssueError{Status: http.StatusConflict, Code: v1.CodeSourceDeleting, Message: "deletion in progress"}, reason: v1.CodeSourceDeleting},
 		{name: "host unavailable", err: &SourceIssueError{Status: http.StatusServiceUnavailable, Code: v1.CodeAuthorizationUnavailable, Message: "not ready"}, reason: v1.CodeAuthorizationUnavailable},
 		{name: "transport failure", err: errors.New("connection refused"), reason: v1.CodeAuthorizationUnavailable},
 		{name: "no record", resp: kubeauthz.SourceIssueResponse{}, reason: v1.CodeAuthorizationUnavailable},
@@ -801,8 +802,9 @@ func TestC6EnforceVerifiesDeploymentBeforeAdoptingOutputs(t *testing.T) {
 	}
 }
 
-// TestC6EnforceDefersOutputDeletes holds outputs that a new deployment no
-// longer produced until inventory-derived delete authorization exists.
+// TestC6EnforceDefersOutputDeletes retains outputs that a live template's new
+// deployment no longer produced: UCP deletes recorded outputs only when the
+// template itself is deleted.
 func TestC6EnforceDefersOutputDeletes(t *testing.T) {
 	output := c3Group + "/providers/Applications.Core/containers/old"
 	r, template, _ := c6Fixture(t, authz.ModeEnforce, c3Group, &c6Issuer{respond: issued("record")}, &c6Deployments{})

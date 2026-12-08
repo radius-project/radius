@@ -34,6 +34,10 @@ const (
 	// SourceIssuePath is the issuance route below UCP's path base.
 	SourceIssuePath = "/internal/execution/sources/issue"
 
+	// SourceDeletePath is the source deletion lifecycle route below UCP's
+	// path base.
+	SourceDeletePath = "/internal/execution/sources/delete"
+
 	// SourceIssueAPIVersion is the execution API version the route accepts.
 	SourceIssueAPIVersion = "2025-08-01-preview"
 
@@ -145,4 +149,31 @@ type SourceIssueResponse struct {
 // LoadDeploymentInputs, it also refuses a terminating source or namespace.
 func (v *SourceVerifier) VerifyCreationSource(ctx context.Context, prov model.Provenance) error {
 	return v.verifySource(ctx, prov, true)
+}
+
+// SourceDeleteRequest names a terminating DeploymentTemplate. It carries no
+// output IDs, provenance or authority: UCP reads the live source and its own
+// inventory and decides every step.
+//
+// Vanished instead names a template that no longer exists, taken from an
+// orphaned inventory tracker's controller owner reference. UCP reads that
+// absence itself and reports Released only after its trusted stored state for
+// that exact source is settled with no recorded outputs; it may advance that
+// source's existing deletion to get there.
+//
+// Preview asks for DryRun's read-only checks whatever UCP's own mode is; UCP
+// then changes nothing and reports DryRun.
+type SourceDeleteRequest struct {
+	Source   SourceIssueSource `json:"source"`
+	Vanished bool              `json:"vanished,omitempty"`
+	Preview  bool              `json:"preview,omitempty"`
+}
+
+// SourceDeleteResponse reports one UCP deletion step. Released is true only
+// when UCP's durable lifecycle reached FinalizerReady for the exact source
+// UID; the controller may then remove only that object's finalizer. DryRun
+// reports a preview that changed nothing.
+type SourceDeleteResponse struct {
+	Released bool `json:"released,omitempty"`
+	DryRun   bool `json:"dryRun,omitempty"`
 }

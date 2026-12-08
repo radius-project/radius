@@ -54,6 +54,7 @@ type ControllerAuthority struct {
 	mappingPublicationErr error
 	authority             *Authority
 	sources               ControllerSourceReader
+	deletions             *ControllerSourceDeletions
 	mappings              NamespacePolicySource
 	component             string
 	sourceAdmission       authz.Options
@@ -79,7 +80,13 @@ func NewControllerAuthority(options AuthorityOptions, sources ControllerSourceRe
 		sourceOptions.Namespace != "" && sourceOptions.Namespace != namespace {
 		return nil, fmt.Errorf("source authorization namespace must match the controller identity")
 	}
+	// A fenced store carries the deletion markers that let B accept a
+	// deleting source's stored provenance (deletionVerifier).
 	controller.Verifier = sources
+	fenced, ok := options.Store.(fencedStore)
+	if ok {
+		controller.Verifier = deletionVerifier{sources: sources, deletions: fenced.deletions, component: controller.Component}
+	}
 	options.Controller = &controller
 	options.Identities = controllerIdentities{component: controller.Component}
 	options.Subjects = namespaceSubjects{}
@@ -88,7 +95,7 @@ func NewControllerAuthority(options AuthorityOptions, sources ControllerSourceRe
 		return nil, err
 	}
 	return &ControllerAuthority{
-		authority: a, sources: sources, mappings: mappings, component: controller.Component,
+		authority: a, sources: sources, deletions: fenced.deletions, mappings: mappings, component: controller.Component,
 		// Target-cluster exceptions cannot exempt control-plane sources.
 		sourceAdmission: authz.Options{Namespace: namespace},
 	}, nil
@@ -152,7 +159,11 @@ func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request
 		ensured = true
 		return nil
 	})
-	// Preserve specific admission errors across the core's AuthorizationFailed wrapper.
+	// Preserve specific admission errors, including the deletion fence's,
+	// across the core's AuthorizationFailed wrapper.
+	if errors.Is(err, ErrSourceDeleting) {
+		return nil, denial(v1.CodeSourceDeleting, req, err)
+	}
 	if errors.Is(err, ErrNotAdmitted) {
 		var invalid *invalidRequestError
 		if errors.As(admissionErr, &invalid) {
