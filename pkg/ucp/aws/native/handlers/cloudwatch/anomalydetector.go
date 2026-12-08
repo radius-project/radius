@@ -263,10 +263,16 @@ type template struct {
 	Stat       *string
 }
 
-// parseTemplate reads the properties. single is the detector of one metric they give, in either form, or nil.
-func parseTemplate(properties map[string]any) (t *template, single *types.SingleMetricAnomalyDetector, err error) {
+// parseTemplate reads the properties. single is the detector of one metric they give, in either form, or nil. A
+// template to create or update with is checked: an enum set to "" is rejected (see awsapi.Decode). Properties that
+// only name a detector, such as an `existing` lookup or an identifier, aren't, so they read as they did before.
+func parseTemplate(properties map[string]any, checked bool) (t *template, single *types.SingleMetricAnomalyDetector, err error) {
 	t = &template{}
-	if err := awsapi.Decode(awsapi.Without(properties, "Id", "Configuration"), t); err != nil {
+	decode := awsapi.DecodeUnchecked
+	if checked {
+		decode = awsapi.Decode
+	}
+	if err := decode(awsapi.Without(properties, "Id", "Configuration"), t); err != nil {
 		return nil, nil, err
 	}
 	single = t.SingleMetricAnomalyDetector
@@ -282,7 +288,7 @@ func (t *template) hasTopLevel() bool {
 
 // identityOf returns the identity the properties give.
 func identityOf(properties map[string]any) (identity, error) {
-	t, single, err := parseTemplate(properties)
+	t, single, err := parseTemplate(properties, false)
 	if err != nil {
 		return identity{}, err
 	}
@@ -534,7 +540,7 @@ func equivalent(path string, template any, aws any) bool {
 // put creates or updates the detector the properties give. A detector of one metric is always sent as
 // SingleMetricAnomalyDetector, because the API's top-level form is deprecated.
 func (h *AnomalyDetector) put(ctx context.Context, region string, properties map[string]any) error {
-	t, single, err := parseTemplate(properties)
+	t, single, err := parseTemplate(properties, true)
 	if err != nil {
 		return err
 	}
@@ -627,8 +633,9 @@ func (h *AnomalyDetector) Delete(ctx context.Context, region string, identifier 
 	}
 	input := &cloudwatch.DeleteAnomalyDetectorInput{}
 	if id.isMath() {
+		// The identifier may set an enum to "" from before Decode rejected it, so it isn't checked as a template.
 		math := &types.MetricMathAnomalyDetector{}
-		if err := awsapi.Decode(map[string]any{"MetricDataQueries": id.MetricDataQueries}, math); err != nil {
+		if err := awsapi.DecodeUnchecked(map[string]any{"MetricDataQueries": id.MetricDataQueries}, math); err != nil {
 			return err
 		}
 		input.MetricMathAnomalyDetector = math

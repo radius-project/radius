@@ -27,6 +27,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 )
 
 const (
@@ -943,7 +944,7 @@ func TestExecutionLeaseAPIErrorCodes(t *testing.T) {
 		t.Run("delete-only scope lost: "+name, func(t *testing.T) {
 			s, _ := fixture(t)
 			ownedByA(t, s)
-			record, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), time.Time{}, admitAll)
+			record, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), 0, time.Time{}, admitAll)
 			require.NoError(t, err)
 			work := model.RoutedWork{ResourceID: ownedResource, Action: ownedDelete, Input: writeInput(ownedResource)}
 			binding, err := model.BindInput(ownedResource, ownedDelete, worker, work.Input)
@@ -1051,4 +1052,17 @@ func TestExecutionAPIsRejectMalformedEnvelope(t *testing.T) {
 		requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
 		require.Contains(t, w.Body.String(), "envelope", name)
 	}
+}
+
+func TestStripInboundHeaders(t *testing.T) {
+	t.Parallel()
+	var seen http.Header
+	handler := StripInboundHeaders(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) { seen = req.Header.Clone() }))
+	req := httptest.NewRequest(http.MethodPut, "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d", nil)
+	req.Header.Set("X-Radius-Azure-Metadata", "forged")
+	req.Header["x-radius-azure-metadata"] = []string{"forged"}
+	req.Header.Set("X-Other", "kept")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	require.Empty(t, headerValues(seen, preflight.AzureMetadataHeader))
+	require.Equal(t, "kept", seen.Get("X-Other"))
 }
