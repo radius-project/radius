@@ -33,6 +33,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/components/database"
 	ucpv1alpha1 "github.com/radius-project/radius/pkg/components/database/apiserverstore/api/ucp.dev/v1alpha1"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 func Test_Get_RetriesTransientErrors(t *testing.T) {
@@ -163,4 +164,42 @@ func Test_Query_RetriesTransientList(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, result.Items)
 	require.Equal(t, 2, calls)
+}
+
+func Test_Query_SweepPagingContinuesAfterExpiredToken(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, ucpv1alpha1.AddToScheme(scheme))
+	id := migrateTarget
+	stored := fallbackTestResource(t, "radius-test", resourceName(id), "current", []resources.ID{id})
+
+	tokens := []string{}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(stored).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c runtimeclient.WithWatch, list runtimeclient.ObjectList, opts ...runtimeclient.ListOption) error {
+			token := (&runtimeclient.ListOptions{}).ApplyOptions(opts).Continue
+			tokens = append(tokens, token)
+			switch token {
+			case "stale":
+				expired := apierrors.NewResourceExpired("the provided continue parameter is too old")
+				expired.ErrStatus.ListMeta.Continue = "fresh"
+				return expired
+			case "compacted":
+				return apierrors.NewResourceExpired("the provided continue parameter is too old")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
+	client := NewAPIServerClient(fakeClient, "radius-test")
+	query := database.Query{RootScope: "/planes/radius/local", ScopeRecursive: true, ResourceType: id.Type()}
+
+	// An expired page token is replaced by the token the API server returns to continue at the latest version.
+	result, err := client.Query(t.Context(), query, database.WithSweepPaging(), database.WithMaxQueryItemCount(1), database.WithPaginationToken("stale"))
+	require.NoError(t, err)
+	require.Len(t, result.Items, 1)
+	require.Equal(t, "current-etag", result.Items[0].ETag)
+	require.Equal(t, []string{"stale", "fresh"}, tokens)
+
+	tokens = nil
+	_, err = client.Query(t.Context(), query, database.WithSweepPaging(), database.WithMaxQueryItemCount(1), database.WithPaginationToken("compacted"))
+	require.True(t, apierrors.IsResourceExpired(err))
+	require.Equal(t, []string{"compacted"}, tokens)
 }
