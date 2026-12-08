@@ -32,6 +32,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const invalidDNS1123LabelMessage = "a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')"
+
 func TestConvertVersionedToDataModel(t *testing.T) {
 	conversionTests := []struct {
 		filename string
@@ -301,11 +303,15 @@ func TestConvertVersionedToDataModel(t *testing.T) {
 		},
 		{
 			filename: "environmentresource-invalid-missing-namespace.json",
-			err:      &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "63 characters or less"},
+			err:      &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "a valid Kubernetes namespace name: " + invalidDNS1123LabelMessage},
 		},
 		{
 			filename: "environmentresource-invalid-namespace.json",
-			err:      &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "63 characters or less"},
+			err:      &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "a valid Kubernetes namespace name: must be no more than 63 characters"},
+		},
+		{
+			filename: "environmentresource-invalid-uppercase-namespace.json",
+			err:      &v1.ErrModelConversion{PropertyName: "$.properties.compute.namespace", ValidValue: "a valid Kubernetes namespace name: " + invalidDNS1123LabelMessage},
 		},
 		{
 			filename: "environmentresource-invalid-resourcetype.json",

@@ -58,6 +58,12 @@ tools:
       darwin_arm64:
         asset: bicep-osx-arm64
         checksum: 7e1064cc780e1767822d7f112f25fdbe72c956e40f75c24254ce8530b41d649a
+      windows_amd64:
+        asset: bicep-win-x64.exe
+        checksum: 441d3d6094513acaa8a9be0b96b754d174bc0c19064c7be04e35b87e67b66250
+      windows_arm64:
+        asset: bicep-win-arm64.exe
+        checksum: f5533ca613cd89b771a1ed2519cb2385f5fce434301659d87d66be64718454aa
     checksumSource:
       type: download
     versionFiles:
@@ -65,6 +71,10 @@ tools:
         format: replace
         prefix: 'bicepVersion = "'
         suffix: '"'
+      - path: pkg/cli/bicep/tools/download_tools.go
+        format: go-checksums
+        prefix: "var bicepChecksums = map[string]string{"
+        suffix: "\n}"
 
   - name: kind
     makePrefix: KIND
