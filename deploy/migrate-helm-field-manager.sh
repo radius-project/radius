@@ -2,7 +2,7 @@
 # Hand off one legacy Radius chart object's apply ownership to standalone Helm.
 set -euo pipefail
 
-if [[ $# != 4 || $4 != ?*/?* || $4 == -* ]]; then
+if [[ $# != 4 || -z $1 || $4 != ?*/?* || $4 == -* ]]; then
     echo "Usage: $0 CONTEXT RELEASE_NAMESPACE RELEASE RESOURCE/NAME" >&2
     exit 2
 fi
@@ -18,6 +18,8 @@ patch=$(kubectl "${kubectl_args[@]}" get "$4" --show-managed-fields -o json |
       def entries($manager): [$m.managedFields | to_entries[] |
         select(.value.manager == $manager and .value.operation == "Apply" and
                (.value.subresource // "") == "")];
+      # FieldsV1 encodes membership as a leaf or as "." alongside child fields.
+      def owned_paths: [paths(. == {}) | if last == "." then .[:-1] else . end];
       entries("rad") as $old | entries("helm") as $new |
       if ($old | length) == 0 then []
       elif ($old | length) != 1 or $old[0].value.fieldsType != "FieldsV1"
@@ -31,9 +33,9 @@ patch=$(kubectl "${kubectl_args[@]}" get "$4" --show-managed-fields -o json |
          elif ($new | length) == 1 and
               $new[0].value.apiVersion == $old[0].value.apiVersion and
               $new[0].value.fieldsType == "FieldsV1" and
-              $new[0].value.fieldsV1 == $old[0].value.fieldsV1 then
+              (($old[0].value.fieldsV1 | owned_paths) - ($new[0].value.fieldsV1 | owned_paths) == []) then
            [{op:"remove", path:("/metadata/managedFields/"+$i)}]
-         else error("helm and rad own different field sets; leaving object unchanged")
+         else error("cannot confirm helm owns every rad apply field; leaving object unchanged")
          end)
       end')
 

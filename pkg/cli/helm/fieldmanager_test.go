@@ -116,6 +116,19 @@ func TestUpgradeTakesOverFields(t *testing.T) {
 	}
 }
 
+func TestMigrateHelmFieldManagerRejectsEmptyContext(t *testing.T) {
+	dir := t.TempDir()
+	called := filepath.Join(dir, "called")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kubectl"), []byte("#!/bin/sh\n: > \"$CALLED\"\nexit 1\n"), 0700))
+	t.Setenv("CALLED", called)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd := exec.CommandContext(t.Context(), "bash", "../../../deploy/migrate-helm-field-manager.sh", "", "radius-system", "radius", "configmap/test")
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.Contains(t, string(output), "Usage:")
+	require.NoFileExists(t, called)
+}
+
 func TestStandaloneHelmChangedValue(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("Run make test or set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
@@ -125,7 +138,7 @@ func TestStandaloneHelmChangedValue(t *testing.T) {
 	require.NoError(t, err)
 	_, chart := shippingTemplatesChart(t, "_helpers.tpl", "rp/configmaps.yaml")
 	chart.Values, chart.Metadata = shipping.Values, shipping.Metadata
-	for _, ns := range []string{"fresh", "legacy", "legacy-shared"} {
+	for _, ns := range []string{"fresh", "legacy", "legacy-shared", "legacy-forced"} {
 		t.Run(ns, func(t *testing.T) {
 			flags := genericclioptions.NewConfigFlags(false)
 			flags.KubeConfig, flags.Namespace = &kubeconfig, &ns
@@ -153,25 +166,42 @@ func TestStandaloneHelmChangedValue(t *testing.T) {
 			const key = "radius-self-host.yaml"
 			configMaps := client.CoreV1().ConfigMaps(ns)
 			if ns != "fresh" {
-				if ns == "legacy-shared" {
-					require.NoError(t, upgrade(""))
-				}
-				require.ErrorContains(t, upgrade("2s"), `conflict with "rad": .data.radius-self-host.yaml`)
-				cm, err := configMaps.Get(t.Context(), name, metav1.GetOptions{})
-				require.NoError(t, err)
-				other := metav1.ApplyOptions{FieldManager: "operator"}
-				_, err = configMaps.Apply(t.Context(), corev1ac.ConfigMap(name, ns).WithData(map[string]string{key: cm.Data[key]}), other)
-				require.NoError(t, err)
 				t.Setenv("KUBECONFIG", kubeconfig)
 				t.Setenv("PATH", os.Getenv("KUBEBUILDER_ASSETS")+string(os.PathListSeparator)+os.Getenv("PATH"))
 				migrate := func(release string) ([]byte, error) {
 					return exec.CommandContext(t.Context(), "bash", "../../../deploy/migrate-helm-field-manager.sh", "test", ns, release, "configmap/"+name).CombinedOutput()
 				}
+				if ns == "legacy-shared" {
+					_, err := configMaps.Apply(t.Context(), corev1ac.ConfigMap(name, ns).WithLabels(map[string]string{"app.kubernetes.io/part-of": "radius"}),
+						metav1.ApplyOptions{FieldManager: "helm"})
+					require.NoError(t, err)
+					output, err := migrate("radius")
+					require.Error(t, err)
+					require.Contains(t, string(output), "cannot confirm helm owns every rad apply field")
+					require.NoError(t, upgrade(""))
+				}
+				if ns == "legacy-forced" {
+					vals := map[string]any{"rp": map[string]any{"workerServer": map[string]any{"dequeueInterval": "1s"}}}
+					_, err := NewHelmClient().RunHelmUpgrade(cfg, cloneChart(chart), vals, "radius", ns, false, true, time.Minute)
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, upgrade("2s"), `conflict with "rad": .data.radius-self-host.yaml`)
+				}
+				cm, err := configMaps.Get(t.Context(), name, metav1.GetOptions{})
+				require.NoError(t, err)
+				other := metav1.ApplyOptions{FieldManager: "operator"}
+				_, err = configMaps.Apply(t.Context(), corev1ac.ConfigMap(name, ns).WithData(map[string]string{key: cm.Data[key]}), other)
+				require.NoError(t, err)
 				output, err := migrate("unrelated")
 				require.Error(t, err)
 				require.Contains(t, string(output), "not owned by the specified Helm release")
 				output, err = migrate("radius")
 				require.NoError(t, err, "%s", output)
+				cm, err = configMaps.Get(t.Context(), name, metav1.GetOptions{})
+				require.NoError(t, err)
+				for _, entry := range cm.ManagedFields {
+					require.False(t, entry.Operation == metav1.ManagedFieldsOperationApply && entry.Manager == "rad")
+				}
 				require.ErrorContains(t, upgrade("2s"), `conflict with "operator": .data.radius-self-host.yaml`)
 				_, err = configMaps.Apply(t.Context(), corev1ac.ConfigMap(name, ns), other)
 				require.NoError(t, err)
