@@ -286,8 +286,9 @@ func TestBindAWSPlaneWorkUnavailable(t *testing.T) {
 	require.False(t, ok)
 
 	unavailable := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Store: NewStore(failingDB{Client: f.store.db, fail: "get"}, f.store.now),
-		Catalog: r.options.Catalog, Now: r.options.Now})
+		Catalog: r.options.Catalog, Now: r.options.Now, IsolationReadiness: isolationReady})
 	_, err = unavailable.BindAWSPlaneWork(t.Context(), work)
+	require.ErrorIs(t, err, errUnavailable)
 	details, retry := AWSPlaneFailure(t.Context(), err, work)
 	require.True(t, retry, "a store outage is retried: %+v", details)
 
