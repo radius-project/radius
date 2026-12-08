@@ -298,7 +298,8 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return ctrl.Result{}, nil
 	}
-	cleanupChanged := r.recordDeferredDeletes(owner, deferred)
+	pruning := deferred && r.Authorization.Pruner != nil
+	cleanupChanged := !pruning && r.recordDeferredDeletes(owner, deferred)
 	for _, output := range owner.Status.Coordinator.Outputs {
 		if output.State == outputCurrent && isTrackedOutputResource(output.ID) {
 			if err := r.ensureTracker(ctx, owner, output.ID, children); err != nil {
@@ -326,6 +327,9 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	stored := owner.Status.StatusHash
 	if !isUpToDate(owner) || owner.Status.AppliedInputRevision != inputRevision {
 		return r.dispatchPut(ctx, owner, parameters, inputRevision)
+	}
+	if pruning {
+		return r.pruneOutputs(ctx, owner)
 	}
 	phrase := radappiov1alpha3.DeploymentTemplatePhraseReady
 	for _, output := range owner.Status.Coordinator.Outputs {

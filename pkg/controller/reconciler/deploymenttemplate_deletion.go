@@ -40,6 +40,7 @@ const (
 	reasonDeletionInProgress = "CleanupInProgress"
 	reasonDeletionPreview    = "DryRunDeletable"
 	reasonOutputsRetained    = "OutputsRetained"
+	reasonOutputShared       = "OutputShared"
 
 	// previewTimeout bounds DryRun's advisory UCP call so a stalled peer
 	// cannot hold the reconcile worker before the compatibility path runs.
@@ -180,7 +181,7 @@ func (r *DeploymentTemplateReconciler) previewSourceDeletion(ctx context.Context
 
 func setDeletionAuthorized(owner *radappiov1alpha3.DeploymentTemplate, status metav1.ConditionStatus, reason, message string) {
 	meta.SetStatusCondition(&owner.Status.Conditions, metav1.Condition{
-		Type: deletionAuthorizedCondition, Status: status, Reason: reason, Message: message, ObservedGeneration: owner.Generation,
+		Type: deletionAuthorizedCondition, Status: status, Reason: reason, Message: boundConditionMessage(message), ObservedGeneration: owner.Generation,
 	})
 }
 

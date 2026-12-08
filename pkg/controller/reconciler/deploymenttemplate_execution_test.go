@@ -803,8 +803,7 @@ func TestC6EnforceVerifiesDeploymentBeforeAdoptingOutputs(t *testing.T) {
 }
 
 // TestC6EnforceDefersOutputDeletes retains outputs that a live template's new
-// deployment no longer produced: UCP deletes recorded outputs only when the
-// template itself is deleted.
+// deployment no longer produced when no UCP pruner is configured.
 func TestC6EnforceDefersOutputDeletes(t *testing.T) {
 	output := c3Group + "/providers/Applications.Core/containers/old"
 	r, template, _ := c6Fixture(t, authz.ModeEnforce, c3Group, &c6Issuer{respond: issued("record")}, &c6Deployments{})

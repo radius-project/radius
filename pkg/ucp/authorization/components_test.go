@@ -67,6 +67,8 @@ func Test_classifyComponentRoute(t *testing.T) {
 		{"/internal/execution/sources/issue/x", routeUnknown},
 		{"/internal/execution/sources/delete", routeExecutionSource},
 		{"/internal/execution/sources/delete/x", routeUnknown},
+		{"/internal/execution/sources/prune", routeExecutionSource},
+		{"/internal/execution/sources/prune/x", routeUnknown},
 		{"/internal/execution/sources/revoke", routeUnknown},
 	}
 	for _, tt := range tests {
@@ -144,6 +146,10 @@ func Test_ComponentAllowList(t *testing.T) {
 		{"applications-rp", http.MethodPost, "/internal/execution/sources/delete", false},
 		{"dynamic-rp", http.MethodPost, "/internal/execution/sources/delete", false},
 		{"bicep-de", http.MethodPost, "/internal/execution/sources/delete", false},
+		{"controller", http.MethodPost, "/internal/execution/sources/prune", true},
+		{"controller", http.MethodGet, "/internal/execution/sources/prune", false},
+		{"applications-rp", http.MethodPost, "/internal/execution/sources/prune", false},
+		{"dynamic-rp", http.MethodPost, "/internal/execution/sources/prune", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.component+" "+tt.method+" "+tt.path, func(t *testing.T) {

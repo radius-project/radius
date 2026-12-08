@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -29,6 +31,7 @@ import (
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -179,9 +182,9 @@ func (r *DeploymentTemplateReconciler) checkDeployment(ctx context.Context, owne
 }
 
 // deleteUnavailable stops a per-output delete in Enforce. UCP deletes outputs
-// only through the source deletion lifecycle once the template itself is
-// deleted, so an output a live template no longer declares is retained and
-// the request retries with backoff.
+// only through the source deletion lifecycle; its output prune route
+// (pruneOutputs) only reports them. The controller sends no DELETE of its own
+// and the request retries with backoff.
 func (r *DeploymentTemplateReconciler) deleteUnavailable(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
 	if r.recordDeferredDeletes(owner, true) {
 		if err := r.saveCoordinator(ctx, owner); err != nil {
@@ -193,6 +196,117 @@ func (r *DeploymentTemplateReconciler) deleteUnavailable(ctx context.Context, ow
 	})
 }
 
+// pruneOutputs asks UCP which recorded outputs this live, up-to-date template
+// no longer declares. UCP derives them from its own inventory and the
+// template's latest successful deployment; status only reports. UCP deletes
+// none of them yet, so outputs stay PendingDelete, and the template
+// ReadyPendingCleanup, until UCP reports none left. Outputs UCP reports as
+// shared stay listed, because another source still claims them; if UCP lists
+// only some shared outputs, every output stays listed. An output the latest
+// deployment still declares, such as one whose tracker was deleted, also stays
+// listed: UCP does not report it, and Enforce keeps the spec hash, so no
+// redeploy settles it. Condition messages
+// count the outputs and name at most maxConditionOutputs of them.
+func (r *DeploymentTemplateReconciler) pruneOutputs(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
+	out, err := r.Authorization.Pruner.PruneSource(ctx, kubeauthz.SourcePruneRequest{Source: sourceOf(owner)})
+	if err == nil && out.DryRun {
+		err = &SourceIssueError{Code: v1.CodeAuthorizationUnavailable, Message: "UCP previewed the prune instead of running it"}
+	}
+	before := owner.Status.DeepCopy()
+	owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseReadyPendingCleanup
+	owner.Status.ObservedGeneration = owner.Generation
+	result, decision := ctrl.Result{RequeueAfter: r.deleteRetryDelay()}, error(nil)
+	switch {
+	case err != nil:
+		reason := issueReason(err)
+		setDeletionAuthorized(owner, metav1.ConditionFalse, reason,
+			"Enforce retains outputs this template no longer declares: "+sanitizeFailureMessage(err))
+		result, decision = ctrl.Result{}, authz.Apply(ctx, authz.ModeEnforce, authz.Decision{
+			Code: reason, Action: "controller/delete", Target: client.ObjectKeyFromObject(owner).String(),
+		})
+	case out.Blocked != "":
+		setDeletionAuthorized(owner, metav1.ConditionFalse, out.Blocked,
+			"Enforce retains outputs this template no longer declares until UCP holds a completed, successful deployment of the template to prune against.")
+	case !out.Pruned:
+		pending := len(out.Pending) + out.PendingOmitted
+		message := fmt.Sprintf("Enforce retains %d output(s) this template no longer declares: UCP reports them but does not yet delete the outputs of a live template.",
+			len(out.Deferred)+out.DeferredOmitted+pending)
+		if pending != 0 {
+			message += fmt.Sprintf(" UCP has create or delete work in flight for %d of them.", pending)
+		}
+		setDeletionAuthorized(owner, metav1.ConditionFalse, v1.CodeAuthorizationUnavailable, message)
+	default:
+		shared := map[string]bool{}
+		for _, id := range out.Shared {
+			shared[outputIdentity(id)] = true
+		}
+		var dropped []string
+		held, undeclared := 0, false
+		owner.Status.Coordinator.Outputs = slices.DeleteFunc(owner.Status.Coordinator.Outputs, func(output radappiov1alpha3.DeploymentOutputStatus) bool {
+			if output.State != outputPendingDelete {
+				return false
+			}
+			// UCP reports only outputs the latest deployment no longer
+			// declares, so its silence about a declared one, such as an
+			// output whose tracker was deleted, releases nothing.
+			if slices.ContainsFunc(owner.Status.OutputResources, func(id string) bool { return sameOutput(id, output.ID) }) {
+				held++
+				return false
+			}
+			if out.SharedOmitted != 0 || shared[outputIdentity(output.ID)] {
+				undeclared = true
+				return false
+			}
+			dropped = append(dropped, output.ID)
+			return true
+		})
+		if len(dropped) != 0 {
+			message := fmt.Sprintf("UCP records no output for this template that its latest deployment no longer declares. Status listed %d such output(s); any UCP did not record, such as outputs deployed before Enforce, are retained: %s",
+				len(dropped), strings.Join(dropped, ", "))
+			ucplog.FromContextOrDiscard(ctx).Info(message, authz.LogFieldMode, authz.ModeEnforce)
+			if r.EventRecorder != nil {
+				r.EventRecorder.Event(owner, corev1.EventTypeNormal, reasonOutputsRetained, message)
+			}
+		}
+		switch {
+		case undeclared:
+			message := fmt.Sprintf("Enforce retains outputs this template no longer declares while another source still claims %d of them: %s.",
+				len(out.Shared)+out.SharedOmitted, outputSample(out.Shared, out.SharedOmitted))
+			if out.SharedOmitted != 0 {
+				message += " UCP listed only some of the shared outputs, so status keeps every output this template no longer declares."
+			}
+			setDeletionAuthorized(owner, metav1.ConditionFalse, reasonOutputShared, message)
+		case held != 0:
+			setDeletionAuthorized(owner, metav1.ConditionFalse, v1.CodeAuthorizationUnavailable, fmt.Sprintf(
+				"Enforce retains %d output(s) this template still declares but whose trackers were deleted: UCP deletes an output of a live template only after the template stops declaring it.", held))
+		default:
+			owner.Status.Phrase = radappiov1alpha3.DeploymentTemplatePhraseReady
+			meta.RemoveStatusCondition(&owner.Status.Conditions, deletionAuthorizedCondition)
+			result = r.again()
+		}
+	}
+	if !reflect.DeepEqual(before, &owner.Status) {
+		if err := r.saveCoordinator(ctx, owner); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	return result, decision
+}
+
+// maxConditionOutputs caps the output IDs one condition message names.
+const maxConditionOutputs = 10
+
+// outputSample names at most maxConditionOutputs of ids and counts the rest,
+// including the omitted IDs UCP did not list.
+func outputSample(ids []string, omitted int) string {
+	listed := ids[:min(len(ids), maxConditionOutputs)]
+	sample := strings.Join(listed, ", ")
+	if rest := len(ids) - len(listed) + omitted; rest != 0 {
+		sample += fmt.Sprintf(" and %d more", rest)
+	}
+	return sample
+}
+
 // recordDeferredDeletes reports whether Enforce is holding output deletions
 // and returns true if the condition changed.
 func (r *DeploymentTemplateReconciler) recordDeferredDeletes(owner *radappiov1alpha3.DeploymentTemplate, deferred bool) bool {
@@ -201,7 +315,7 @@ func (r *DeploymentTemplateReconciler) recordDeferredDeletes(owner *radappiov1al
 	}
 	return meta.SetStatusCondition(&owner.Status.Conditions, metav1.Condition{
 		Type: deletionAuthorizedCondition, Status: metav1.ConditionFalse, Reason: v1.CodeAuthorizationUnavailable,
-		Message:            "Enforce retains outputs this template no longer declares: UCP deletes recorded outputs only when the template itself is deleted.",
+		Message:            "Enforce retains outputs this template no longer declares: the controller sends no DELETE of its own, and UCP output pruning is not configured or has not run.",
 		ObservedGeneration: owner.Generation,
 	})
 }
