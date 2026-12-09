@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -32,9 +33,13 @@ import (
 
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+	helm "helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/common"
+	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
+	"helm.sh/helm/v4/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -43,6 +48,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
 )
 
 func reissueTestCA(t *testing.T, ca testCA, notAfter time.Time) testCA {
@@ -159,8 +165,8 @@ func TestSelfSignedAggregationRenewalGuards(t *testing.T) {
 					return "", false, nil
 				}
 				require.ErrorContains(t, impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace,
-					"radius", deployedMode(authz.ModeDryRun), authz.ModeDryRun, render), tt.want)
-				require.ErrorContains(t, impl.reconcileUCPAPIServerTrust(t.Context(), "test", RadiusSystemNamespace, false), tt.want)
+					"radius", authz.ModeDryRun, authz.ModeDryRun, render), tt.want)
+				require.ErrorContains(t, impl.reconcileUCPAPIServerTrust(t.Context(), "test", RadiusSystemNamespace), tt.want)
 				got, err := dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
 				require.NoError(t, err)
 				require.Equal(t, api, got, "failed continuity checks must not alter APIService trust")
@@ -286,17 +292,92 @@ func TestSelfSignedAggregationStructuralGuards(t *testing.T) {
 	}
 }
 
-func TestReconcileRetainsA8AggregationCopy(t *testing.T) {
+func TestSelfSignedInternalProjectionRenewsWithoutHelm(t *testing.T) {
+	old := reissueTestCA(t, newTestCA(t, "radius-ca"), time.Now().Add(time.Minute))
+	renewed := reissueTestCA(t, old, time.Now().Add(2*time.Hour))
+	f := newCertificateChartFixture(t)
+	rbac := f.values["global"].(map[string]any)["rbac"].(map[string]any)
+	rbac["certificates"] = map[string]any{"mode": "selfSigned"}
+	rbac["tls"] = map[string]any{"provider": "radius"}
+	signer := apiServerCASecret(old)
+	signer.Name = "radius-ca"
+	signer.Annotations[certificateNameAnnotation] = signer.Name
+	data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(signer)
+	require.NoError(t, err)
+	data["apiVersion"], data["kind"] = "v1", "Secret"
+	f.objects = append(f.objects, &unstructured.Unstructured{Object: data},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"name": "radius-mtls-ca", "namespace": RadiusSystemNamespace},
+			"data":     map[string]any{caCertificateKey: string(old.pem)},
+		}})
+	manifests, err := f.renderChart(t)
+	require.NoError(t, err)
+	var projection *corev1.SecretVolumeSource
+	for _, object := range chartObjects(t, manifests) {
+		if object.GetKind() != "Deployment" || object.GetName() != "ucp" {
+			continue
+		}
+		spec, found, err := unstructured.NestedMap(object.Object, "spec", "template", "spec")
+		require.NoError(t, err)
+		require.True(t, found)
+		var pod corev1.PodSpec
+		require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(spec, &pod))
+		for _, volume := range pod.Volumes {
+			if volume.Name == "radius-ca" {
+				projection = volume.Secret
+			}
+		}
+	}
+	require.NotNil(t, projection)
+	require.Equal(t, "radius-ca", projection.SecretName)
+	require.Equal(t, []corev1.KeyToPath{{Key: caCertificateKey, Path: caCertificateKey}}, projection.Items)
+
+	client := kubefake.NewSimpleClientset(signer)
+	live, err := client.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), signer.Name, metav1.GetOptions{})
+	require.NoError(t, err)
+	live.Data[corev1.TLSCertKey], live.Data[caCertificateKey] = renewed.pem, renewed.pem
+	_, err = client.CoreV1().Secrets(RadiusSystemNamespace).Update(t.Context(), live, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	// Emulate the already-rendered kubelet projection, not a second Helm render.
+	live, err = client.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), projection.SecretName, metav1.GetOptions{})
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, item := range projection.Items {
+		files[item.Path] = live.Data[item.Key]
+	}
+	require.Len(t, files, 1)
+	require.NotContains(t, string(files[caCertificateKey]), "PRIVATE KEY")
+	leaf := mustParseCertificate(t, issueUCPCertificate(t, renewed))
+	verify := x509.VerifyOptions{CurrentTime: old.cert.NotAfter.Add(time.Second),
+		DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	verify.Roots = x509.NewCertPool()
+	require.True(t, verify.Roots.AppendCertsFromPEM(files[caCertificateKey]))
+	_, err = leaf.Verify(verify)
+	require.NoError(t, err)
+	verify.Roots = x509.NewCertPool()
+	verify.Roots.AddCert(old.cert)
+	_, err = leaf.Verify(verify)
+	var expired x509.CertificateInvalidError
+	require.ErrorAs(t, err, &expired)
+	require.Equal(t, x509.Expired, expired.Reason)
+}
+
+func TestSettleRetainsA8AggregationCopy(t *testing.T) {
 	shortenUCPAPIServiceWait(t)
 	old := newTestCA(t, ucpAPIServerCASecretName)
 	renewed := reissueTestCA(t, old, time.Now().Add(2*time.Hour))
 	pin := retainedAggregationTrust(old)
 	signer := apiServerCASecret(renewed)
-	signer.UID = "signer"
+	signer.UID, signer.ResourceVersion = "signer", "1"
 	client := kubefake.NewSimpleClientset(signer, pin)
-	api := ucpAPIService(base64.StdEncoding.EncodeToString(old.pem), "True", "Passed")
+	api := permanentTrustAPIService(append(append([]byte{}, old.pem...), renewed.pem...))
+	annotations := api.GetAnnotations()
+	annotations[injectCAFromSecretAnnotation] = RadiusSystemNamespace + "/" + ucpAPIServerCASecretName
+	api.SetAnnotations(annotations)
 	dynamic := ucpAPIServiceDynamicClient(api)
-	require.NoError(t, trustImpl(client, dynamic).reconcileUCPAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace, false))
+	_, settleErr := settleUCPAPIServerCA(t.Context(), "test-context", client, dynamic, RadiusSystemNamespace, "")
+	require.NoError(t, settleErr)
 	kept, err := client.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), pin.Name, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.Equal(t, pin, kept)
@@ -353,46 +434,56 @@ func TestRetainedSelfSignedTrustReinstallAfterUninstall(t *testing.T) {
 			case "deleted-foreign-namespace":
 				pin.Annotations[helmReleaseNamespaceAnnotation] = "another-namespace"
 			case "kept":
-				objects = append(objects, apiServerCASecret(original))
+				signer := apiServerCASecret(original)
+				signer.Annotations[releaseNameAnnotation] = release
+				objects = append(objects, signer)
 			case "expired-same-key":
-				objects = append(objects, chartSignerSecret(t, reissueTestCA(t, original, time.Now().Add(-time.Hour))))
+				signer := chartSignerSecret(t, reissueTestCA(t, original, time.Now().Add(-time.Hour)))
+				signer.Annotations[releaseNameAnnotation] = release
+				objects = append(objects, signer)
 			case "expired-different-key":
-				objects = append(objects, chartSignerSecret(t, reissueTestCA(t, newTestCA(t, ucpAPIServerCASecretName), time.Now().Add(-time.Hour))))
+				signer := chartSignerSecret(t, reissueTestCA(t, newTestCA(t, ucpAPIServerCASecretName), time.Now().Add(-time.Hour)))
+				signer.Annotations[releaseNameAnnotation] = release
+				objects = append(objects, signer)
 			case "expired-missing-key", "expired-mismatched-key":
 				signer := chartSignerSecret(t, reissueTestCA(t, original, time.Now().Add(-time.Hour)))
+				signer.Annotations[releaseNameAnnotation] = release
 				delete(signer.Data, corev1.TLSPrivateKeyKey)
 				if signerState == "expired-mismatched-key" {
 					signer.Data[corev1.TLSPrivateKeyKey] = chartSignerSecret(t, newTestCA(t, "other")).Data[corev1.TLSPrivateKeyKey]
 				}
 				objects = append(objects, signer)
 			case "changed":
-				objects = append(objects, apiServerCASecret(newTestCA(t, ucpAPIServerCASecretName)))
+				signer := apiServerCASecret(newTestCA(t, ucpAPIServerCASecretName))
+				signer.Annotations[releaseNameAnnotation] = release
+				objects = append(objects, signer)
 			}
 			client := kubefake.NewSimpleClientset(objects...)
 			impl := trustImpl(client, ucpAPIServiceDynamicClient())
 			impl.logger = func(string, ...any) {}
 			require.NoError(t, impl.deleteUCPAPIServerTrust(t.Context(), "test-context", RadiusSystemNamespace))
-			err := impl.stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, release, deployedMode(authz.ModeOff), authz.ModeEnforce, func(context.Context) (string, bool, error) {
+			err := impl.stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, release, authz.ModeOff, authz.ModeEnforce, func(context.Context) (string, bool, error) {
 				t.Fatal("no prior APIService remains; staging must not issue or replace a signer")
 				return "", false, nil
 			})
+			require.ErrorIs(t, err, errCertificateObserverUnavailable)
+			_, _, _, err = readUCPAPIServerCA(t.Context(), client, RadiusSystemNamespace, release)
 			switch signerState {
-			case "kept", "expired-same-key":
-				require.NoError(t, err, "the default kept signer must allow reinstall with its original key")
-				if signerState == "expired-same-key" {
-					ca, _, problem, err := readUCPAPIServerCA(t.Context(), client, RadiusSystemNamespace, release)
-					require.NoError(t, err)
-					require.Nil(t, ca, "an intact expired signer must not enter live trust")
-					require.Contains(t, problem, "expired")
-				}
+			case "kept":
+				require.NoError(t, err, "the kept signer still matches its historical identity")
+			case "expired-same-key":
+				require.ErrorContains(t, err, "expired", "an intact expired signer must not enter live trust")
+				identity, _, problem, err := readUCPAPIServerSigner(t.Context(), client, RadiusSystemNamespace, release)
+				require.NoError(t, err)
+				require.Empty(t, problem)
+				require.NotNil(t, identity, "an intact expired signer keeps its historical identity for renewal")
+				require.Equal(t, original.cert.RawSubjectPublicKeyInfo, identity.RawSubjectPublicKeyInfo)
 			case "expired-missing-key":
 				require.ErrorContains(t, err, "invalid profile")
 			case "expired-mismatched-key":
 				require.ErrorContains(t, err, "not a matching signing pair")
 			case "deleted":
-				require.ErrorContains(t, err, "exists without a usable radius-apiserver-ca signer")
-				require.ErrorContains(t, err, `kubectl --context "test-context" -n radius-system apply -f radius-apiserver-ca-backup.yaml`)
-				require.ErrorContains(t, err, `kubectl --context "test-context" -n radius-system delete secret radius-apiserver-trust`)
+				require.ErrorContains(t, err, "not found")
 			case "deleted-foreign-release", "deleted-foreign-namespace":
 				require.ErrorContains(t, err, "preserve it")
 				require.NotContains(t, err.Error(), "delete secret")
@@ -439,9 +530,12 @@ func TestExpiredSignerRecoveryWithSurvivingAPIService(t *testing.T) {
 				rendered := false
 				stage := func() error {
 					return c.impl(nil).stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, radiusReleaseName,
-						deployedMode(authz.ModeEnforce), authz.ModeEnforce, func(context.Context) (string, bool, error) {
+						authz.ModeEnforce, authz.ModeEnforce, func(ctx context.Context) (string, bool, error) {
 							rendered = true
-							return manifest, true, nil
+							// A connected render projects the signer's current public CA into the APIService.
+							live, err := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Get(ctx, ucpAPIServerCASecretName, metav1.GetOptions{})
+							require.NoError(t, err)
+							return withRenderedAPIServiceCABundle(t, manifest, live.Data[caCertificateKey]), true, nil
 						})
 				}
 				err := stage()
@@ -449,10 +543,9 @@ func TestExpiredSignerRecoveryWithSurvivingAPIService(t *testing.T) {
 				case "intact":
 					require.True(t, rendered)
 					require.ErrorContains(t, err, "expired or not yet valid", "the first attempt must stage renewal, then wait for a valid CA")
-					cert, _, problem, err := readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
-					require.NoError(t, err)
+					cert, _, _, err := readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
+					require.ErrorContains(t, err, "expired", "an expired CA is never returned as current")
 					require.Nil(t, cert)
-					require.Contains(t, problem, "expired")
 					renewed := reissueTestCA(t, original, time.Now().Add(time.Hour))
 					c.dynamic.PrependReactor("update", "certificates", func(action k8stesting.Action) (bool, runtime.Object, error) {
 						if action.(k8stesting.UpdateAction).GetObject().(*unstructured.Unstructured).GetName() == ucpAPIServerCASecretName {
@@ -462,7 +555,7 @@ func TestExpiredSignerRecoveryWithSurvivingAPIService(t *testing.T) {
 						return false, nil, nil
 					})
 					require.NoError(t, stage(), "retry must renew the original key rather than remain blocked")
-					cert, _, problem, err = readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
+					cert, _, problem, err := readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
 					require.NoError(t, err)
 					require.Empty(t, problem)
 					require.Equal(t, renewed.cert.Raw, cert.Raw)
@@ -490,6 +583,26 @@ func TestExpiredSignerRecoveryWithSurvivingAPIService(t *testing.T) {
 			})
 		}
 	}
+}
+
+// withRenderedAPIServiceCABundle sets the rendered APIService caBundle as a
+// connected render of the selfSigned public source does.
+func withRenderedAPIServiceCABundle(t *testing.T, manifest string, bundle []byte) string {
+	t.Helper()
+	documents := strings.Split(manifest, "\n---\n")
+	for index, document := range documents {
+		var object map[string]any
+		require.NoError(t, yaml.Unmarshal([]byte(document), &object))
+		api := &unstructured.Unstructured{Object: object}
+		if api.GetKind() != "APIService" || api.GetName() != ucpAPIServiceName {
+			continue
+		}
+		require.NoError(t, unstructured.SetNestedField(api.Object, base64.StdEncoding.EncodeToString(bundle), "spec", "caBundle"))
+		data, err := yaml.Marshal(api.Object)
+		require.NoError(t, err)
+		documents[index] = string(data)
+	}
+	return strings.Join(documents, "\n---\n")
 }
 
 func TestBYOPublicTrustUninstallAndChartReinstall(t *testing.T) {
@@ -525,8 +638,13 @@ func TestBYOPublicTrustUninstallAndChartReinstall(t *testing.T) {
 			rbac["tls"] = map[string]any{"provider": "external"}
 			_, err = f.renderChart(t)
 			require.ErrorContains(t, err, "radius-apiserver-trust belongs to another certificate mode")
-			err = impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", deployedMode(authz.ModeEnforce), authz.ModeEnforce, nil)
+			err = impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", authz.ModeEnforce, authz.ModeEnforce, nil)
 			require.ErrorContains(t, err, "use the certificate lifecycle before switching to selfSigned")
+			err = impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", authz.ModeEnforce, authz.ModeEnforce, func(context.Context) (string, bool, error) {
+				_, err := f.renderChart(t)
+				return "", false, err
+			})
+			require.ErrorContains(t, err, "radius-apiserver-trust belongs to another certificate mode")
 			for _, action := range client.Actions() {
 				require.Equal(t, "get", action.GetVerb())
 			}
@@ -581,15 +699,15 @@ func TestSelfSignedSwitchOnOverlapRender(t *testing.T) {
 		t.Run(provider, func(t *testing.T) {
 			c := newStageCluster(t, nil, true)
 			c.addOffAPIService(t, "off")
-			impl := c.impl(nil)
 			f := newCertificateChartFixture(t)
 			rbac := f.values["global"].(map[string]any)["rbac"].(map[string]any)
 			rbac["certificates"] = map[string]any{"mode": "selfSigned"}
 			rbac["tls"] = map[string]any{"provider": provider}
-			require.NoError(t, impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace,
-				"radius", deployedMode(authz.ModeOff), authz.ModeEnforce, func(context.Context) (string, bool, error) {
-					return renderStageTestManifest(t, f.values), true, nil
-				}))
+			// Seed overlap as a rendering fixture. A10 does not authorize the
+			// observer-blocked switch-on entry point.
+			c.issueAPIServerCA(t)
+			_, err := writeUCPAPIServerTrust(t.Context(), c.kube, RadiusSystemNamespace, []*x509.Certificate{c.ucpCA.cert, c.apiServerCA.cert})
+			require.NoError(t, err)
 			api, err := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
 			require.NoError(t, err)
 			f.objects = append(f.objects, api)
@@ -688,7 +806,7 @@ func TestRollbackCertificateModeBeforeStaging(t *testing.T) {
 			}
 			history := []*releasev1.Release{
 				{Version: 1, Chart: target, Config: map[string]any{"global": map[string]any{"rbac": rbac}}},
-				{Version: 2, Chart: loadStageTestChart(t)},
+				{Version: 2, Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: "deployed"}},
 			}
 			called := false
 			impl := newStageCluster(t, nil, false).impl(nil)
@@ -698,8 +816,8 @@ func TestRollbackCertificateModeBeforeStaging(t *testing.T) {
 			}
 			err := impl.stageRolledBackUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, nil, history, 1)
 			if tt.refusedMode == "" {
-				require.True(t, called)
-				require.ErrorContains(t, err, "stage attempted trust client")
+				require.ErrorIs(t, err, errCertificateObserverUnavailable)
+				require.False(t, called)
 				return
 			}
 			require.ErrorContains(t, err, "mode="+tt.refusedMode+" requires the certificate lifecycle")
@@ -726,11 +844,11 @@ func TestMissingSignerAPIServicePin(t *testing.T) {
 		client := kubefake.NewSimpleClientset()
 		impl := trustImpl(client, ucpAPIServiceDynamicClient(api))
 		rendered := false
-		err := impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", deployedMode(authz.ModeOff), authz.ModeDryRun,
+		err := impl.stageUCPAPIServerCA(t.Context(), "test", RadiusSystemNamespace, "radius", authz.ModeOff, authz.ModeDryRun,
 			func(context.Context) (string, bool, error) { rendered = true; return "", false, nil })
 		if name == "ucp-ca" {
-			require.NoError(t, err)
-			require.True(t, rendered)
+			require.ErrorIs(t, err, errCertificateObserverUnavailable)
+			require.False(t, rendered)
 		} else {
 			require.ErrorContains(t, err, "restore the original signer")
 			require.False(t, rendered)
@@ -779,4 +897,183 @@ func TestSelfSignedChartReinstallWithPin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestExpiredSignerRecoveryThroughCommands runs the commands an operator uses after
+// the signer expired with its key, pin and APIService intact. Each must renew the
+// original key and accept the fresh render in one run; every other state must
+// still refuse before cert-manager or Helm changes anything.
+func TestExpiredSignerRecoveryThroughCommands(t *testing.T) {
+	errHelm := errors.New("helm reached")
+	for _, command := range []string{"upgrade", "install --reinstall", "rollback"} {
+		for _, state := range []string{"intact", "different-key", "missing-key", "mismatched-key", "rotation journal", "bootstrap journal"} {
+			t.Run(command+"/"+state, func(t *testing.T) {
+				shortenUCPAPIServiceWait(t)
+				original := newTestCA(t, ucpAPIServerCASecretName)
+				expired := reissueTestCA(t, original, time.Now().Add(-time.Hour))
+				renewed := reissueTestCA(t, original, time.Now().Add(time.Hour))
+				api := ucpAPIService(base64.StdEncoding.EncodeToString(expired.pem), "False", "FailedDiscoveryCheck")
+				c := newStageCluster(t, api, false)
+				signer := apiServerCASecret(expired)
+				switch state {
+				case "missing-key":
+					delete(signer.Data, corev1.TLSPrivateKeyKey)
+				case "mismatched-key":
+					signer.Data[corev1.TLSPrivateKeyKey] = apiServerCASecret(newTestCA(t, "other")).Data[corev1.TLSPrivateKeyKey]
+				case "different-key":
+					signer = apiServerCASecret(reissueTestCA(t, newTestCA(t, ucpAPIServerCASecretName), time.Now().Add(-time.Hour)))
+				case "rotation journal", "bootstrap journal":
+					name := rotationJournalName
+					if state == "bootstrap journal" {
+						name = initialCertificateJournal
+					}
+					require.NoError(t, c.kube.Tracker().Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: RadiusSystemNamespace}}))
+				}
+				require.NoError(t, c.kube.Tracker().Add(signer))
+				pin := retainedAggregationTrust(original)
+				require.NoError(t, c.kube.Tracker().Add(pin))
+
+				// A connected render projects the signer's public CA into the APIService. The
+				// fixture models that lookup by changing the selected chart when cert-manager renews.
+				base := renderStageTestManifest(t, authzOnValues)
+				selected := manifestTestChart(t, withRenderedAPIServiceCABundle(t, base, expired.pem))
+				certificateWrites := 0
+				c.dynamic.PrependReactor("*", "certificates", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if action.GetVerb() == "get" || action.GetVerb() == "list" || action.GetVerb() == "watch" {
+						return false, nil, nil
+					}
+					certificateWrites++
+					if action.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured).GetName() == ucpAPIServerCASecretName {
+						require.NoError(t, c.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("secrets"),
+							apiServerCASecret(renewed), RadiusSystemNamespace))
+						selected.Templates[0].Data = []byte(withRenderedAPIServiceCABundle(t, base, renewed.pem))
+					}
+					return false, nil, nil
+				})
+
+				helmCalls := 0
+				beforeHelm := func() error {
+					helmCalls++
+					cert, _, _, err := readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
+					require.NoError(t, err)
+					require.Equal(t, renewed.cert.Raw, cert.Raw, "Helm must apply only after the signer is valid")
+					return errHelm
+				}
+				client := NewMockHelmClient(gomock.NewController(t))
+				client.EXPECT().RunHelmGet(gomock.Any(), certManagerReleaseName).AnyTimes().Return(nil, driver.ErrReleaseNotFound)
+				var err error
+				if command == "rollback" {
+					history := []*releasev1.Release{
+						{Name: radiusReleaseName, Namespace: RadiusSystemNamespace, Version: 1, Config: authzOnValues, Manifest: base, Chart: selected,
+							Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
+						{Name: radiusReleaseName, Namespace: RadiusSystemNamespace, Version: 2, Config: authzOnValues, Manifest: base,
+							Chart: manifestTestChart(t, base), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
+					}
+					client.EXPECT().RunHelmHistory(gomock.Any(), radiusReleaseName).AnyTimes().Return(history, nil)
+					client.EXPECT().RunHelmRollback(gomock.Any(), radiusReleaseName, 1, true).MaxTimes(1).
+						DoAndReturn(func(*helm.Configuration, string, int, bool) (*releasev1.Release, error) {
+							if err := beforeHelm(); err != nil {
+								return nil, err
+							}
+							applied := *history[0]
+							applied.Version = 3
+							return &applied, nil
+						})
+					err = c.impl(client).RollbackRadiusToRevision(t.Context(), "test-context", 1)
+				} else {
+					options := NewDefaultClusterOptions()
+					options.Contour.Disabled = true
+					options.Radius.ChartPath = "chart"
+					options.Radius.SetArgs = []string{"global.rbac.enabled=true"}
+					options.Radius.Reinstall = command == "install --reinstall"
+					options.RadiusInstalled = true
+					options.RadiusReleaseValues = authzOnValues
+					options.RadiusReleaseChart = selected
+					client.EXPECT().LoadChart("chart").AnyTimes().Return(selected, nil)
+					if !strings.Contains(state, "journal") {
+						// A pending journal is refused before the command reads release history.
+						expectRadiusBaseline(t, client, options)
+					}
+					client.EXPECT().RunHelmGet(gomock.Any(), radiusReleaseName).AnyTimes().Return(&releasev1.Release{
+						Name: radiusReleaseName, Namespace: RadiusSystemNamespace, Version: 1, Chart: selected, Config: authzOnValues,
+						Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}, nil)
+					client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), radiusReleaseName, RadiusSystemNamespace, gomock.Any()).AnyTimes().Return(nil)
+					client.EXPECT().RunHelmUpgrade(gomock.Any(), gomock.Any(), gomock.Any(), radiusReleaseName, RadiusSystemNamespace, gomock.Any(), gomock.Any(), gomock.Any()).MaxTimes(1).
+						DoAndReturn(func(*helm.Configuration, *chart.Chart, map[string]any, string, string, bool, bool, time.Duration) (*releasev1.Release, error) {
+							return nil, beforeHelm()
+						})
+					if command == "upgrade" {
+						err = c.impl(client).UpgradeRadius(t.Context(), options, "test-context")
+					} else {
+						err = c.impl(client).InstallRadius(t.Context(), options, "test-context")
+					}
+				}
+
+				switch state {
+				case "intact":
+					require.ErrorIs(t, err, errHelm, "one command must renew the original key and reach Helm")
+					require.Equal(t, 1, helmCalls)
+					require.Equal(t, 1, certificateWrites, "staging writes only the radius-apiserver-ca Certificate")
+				default:
+					switch state {
+					case "different-key":
+						require.ErrorContains(t, err, "key or subject changed")
+					case "missing-key":
+						require.ErrorContains(t, err, "invalid profile")
+					case "mismatched-key":
+						require.ErrorContains(t, err, "not a matching signing pair")
+					case "rotation journal":
+						// The command's journal guard refuses before staging could renew.
+						require.ErrorContains(t, err, "CA lifecycle journal has foreign or incomplete ownership")
+					case "bootstrap journal":
+						require.ErrorContains(t, err, "initial certificate journal has foreign ownership or incomplete identity")
+					}
+					require.Zero(t, helmCalls)
+					require.Zero(t, certificateWrites, "an ineligible signer must not reach renewal")
+				}
+				after, getErr := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
+				require.NoError(t, getErr)
+				require.Equal(t, api.Object, after.Object, "recovery must not change existing live trust")
+				kept, getErr := c.kube.CoreV1().Secrets(RadiusSystemNamespace).Get(t.Context(), pin.Name, metav1.GetOptions{})
+				require.NoError(t, getErr)
+				require.Equal(t, pin, kept, "the permanent continuity pin must remain unchanged")
+			})
+		}
+	}
+}
+
+func TestExpiredSignerPreflightOnlyReads(t *testing.T) {
+	original := newTestCA(t, ucpAPIServerCASecretName)
+	expired := reissueTestCA(t, original, time.Now().Add(-time.Hour))
+	c := newStageCluster(t, ucpAPIService(base64.StdEncoding.EncodeToString(expired.pem), "False", "FailedDiscoveryCheck"), false)
+	require.NoError(t, c.kube.Tracker().Add(apiServerCASecret(expired)))
+	require.NoError(t, c.kube.Tracker().Add(retainedAggregationTrust(original)))
+	history := []*releasev1.Release{{Version: 1, Config: authzOnValues, Chart: &chart.Chart{Metadata: &chart.Metadata{Version: "0.46.0"}},
+		Info: &releasev1.Info{Status: releasecommon.StatusDeployed}}}
+	impl := c.impl(nil)
+	c.kube.ClearActions()
+	c.dynamic.ClearActions()
+	require.NoError(t, impl.checkBeforeCertificateDependencies(t.Context(), NewDefaultClusterOptions(), "test-context", history,
+		&certificateTarget{Mode: "selfSigned", mode: authz.ModeEnforce}), "an eligible expired signer defers to staging")
+	for _, action := range append(c.kube.Actions(), c.dynamic.Actions()...) {
+		require.Contains(t, []string{"get", "list"}, action.GetVerb(), "the preflight must not write")
+	}
+	_, _, _, err := readUCPAPIServerCA(t.Context(), c.kube, RadiusSystemNamespace, radiusReleaseName)
+	require.ErrorContains(t, err, "expired", "eligibility is not valid trust")
+
+	for _, journal := range []string{rotationJournalName, initialCertificateJournal} {
+		t.Run(journal, func(t *testing.T) {
+			require.NoError(t, c.kube.Tracker().Add(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: journal, Namespace: RadiusSystemNamespace}}))
+			defer func() {
+				require.NoError(t, c.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("configmaps"), RadiusSystemNamespace, journal))
+			}()
+			renewal, err := expiredUCPAPIServerSignerRenewal(t.Context(), "test-context", c.kube, c.dynamic, RadiusSystemNamespace, radiusReleaseName)
+			require.NoError(t, err)
+			require.Nil(t, renewal, "renewal runs only without a rotation or bootstrap journal")
+		})
+	}
+
+	history[0].Config = map[string]any{}
+	require.ErrorIs(t, impl.checkBeforeCertificateDependencies(t.Context(), NewDefaultClusterOptions(), "test-context", history,
+		&certificateTarget{Mode: "selfSigned", mode: authz.ModeEnforce}), errCertificateObserverUnavailable, "the Off to On veto still comes first")
 }

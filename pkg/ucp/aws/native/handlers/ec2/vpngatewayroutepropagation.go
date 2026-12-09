@@ -37,6 +37,7 @@ var (
 	_ native.Handler       = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedReader  = (*VPNGatewayRoutePropagation)(nil)
 	_ native.ScopedDeleter = (*VPNGatewayRoutePropagation)(nil)
+	_ native.Validator     = (*VPNGatewayRoutePropagation)(nil)
 )
 
 // VPNGatewayRoutePropagation serves AWS::EC2::VPNGatewayRoutePropagation: route tables a template has a virtual
@@ -80,6 +81,21 @@ func gatewayOf(identifier string, properties ...map[string]any) (string, error) 
 		}
 	}
 	return "", invalidIdentifier(vpnGatewayRoutePropagationType, identifier, "VpnGatewayId|name")
+}
+
+// checkRouteTables rejects a RouteTableIds item set to "", which names no route table. routeTables would leave it out,
+// so the template would read as changed on every deploy.
+func checkRouteTables(properties map[string]any) error {
+	if slices.Contains(awsapi.Strings(properties, "RouteTableIds"), "") {
+		return awsapi.Empty("RouteTableIds/*", "set the ID of a route table")
+	}
+	return nil
+}
+
+// Validate rejects a route table ID of "" before UCP saves the template, so a lost create's record never holds the
+// template's route tables for a DELETE to turn on and then off.
+func (h *VPNGatewayRoutePropagation) Validate(properties map[string]any) error {
+	return checkRouteTables(properties)
 }
 
 // routeTables returns the RouteTableIds property, without repeats.
@@ -177,6 +193,11 @@ func (h *VPNGatewayRoutePropagation) disable(ctx context.Context, region string,
 // Create turns on propagation to each route table, one call each, and returns the identifier. A create that fails
 // after the first call returns the identifier with the failure, so UCP saves it.
 func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if !request.FromRecord {
+		if err := checkRouteTables(request.Properties); err != nil {
+			return "", err
+		}
+	}
 	gateway := awsapi.String(request.Properties, "VpnGatewayId")
 	tables := routeTables(request.Properties)
 	if gateway == "" || len(tables) == 0 {
@@ -198,33 +219,30 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 }
 
 // Update turns off propagation to the route tables Current has and Desired doesn't, then turns it on for the ones
-// Desired has and Current doesn't, one call each. A failure while turning propagation off is reported as rejected,
-// even when its response is lost, so the record keeps every route table it may still have to turn off.
+// Desired has and Current doesn't, one call each. When a call fails, the alias owns the route tables it owned, without
+// those a call before turned off, and with those a call before turned on, and the route table the failed call turns
+// on unless EC2 rejected it (see awsapi.ChangeMembers).
 func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.UpdateRequest) error {
 	gateway, err := gatewayOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
 		return err
 	}
+	if err := checkRouteTables(request.Desired); err != nil {
+		return err
+	}
 	current, desired := routeTables(request.Current), routeTables(request.Desired)
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	for _, table := range current {
-		if slices.Contains(desired, table) {
-			continue
+		if !slices.Contains(desired, table) {
+			calls = append(calls, awsapi.MemberCall{Removes: []any{table}, Call: h.disable(ctx, request.Region, gateway, table)})
 		}
-		disable := h.disable(ctx, request.Region, gateway, table)
-		calls = append(calls, func() error {
-			if err := disable(); err != nil {
-				return awsapi.Unapplied(fmt.Sprintf("failed to turn off route propagation to a route table: %s", err), err)
-			}
-			return nil
-		})
 	}
 	for _, table := range desired {
 		if !slices.Contains(current, table) {
-			calls = append(calls, h.enable(ctx, request.Region, gateway, table))
+			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
 		}
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["VpnGatewayId"], calls...)
 }
 
 // Delete is not used: UCP deletes with DeleteScoped, so propagation Radius doesn't manage stays on.

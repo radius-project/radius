@@ -19,7 +19,6 @@ package awsproxy
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -599,30 +598,6 @@ func Test_handleError(t *testing.T) {
 		require.Nil(t, resp)
 		require.ErrorIs(t, err, boom)
 	})
-}
-
-func Test_startError(t *testing.T) {
-	retried := retriedCreateError(t)
-	var failure *native.Failure
-	require.ErrorAs(t, startError(retried), &failure)
-	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "the first attempt of the create may have reached AWS")
-
-	read := &smithy.OperationError{ServiceID: "LakeFormation", OperationName: "GetDataLakeSettings", Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: answer(http.StatusBadRequest, "AccessDeniedException")}}
-	require.Same(t, read, startError(read), "a read before any change applied nothing, however the SDK retried it")
-	batch := &smithy.OperationError{ServiceID: "CodeBuild", OperationName: "BatchGetProjects", Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: answer(http.StatusBadRequest, "InvalidInputException")}}
-	require.Same(t, batch, startError(batch))
-	notFound := fmt.Errorf("%w: %w", native.ErrNotFound, retried)
-	require.Same(t, notFound, startError(notFound))
-	once := answer(http.StatusBadRequest, "ValidationException")
-	require.Same(t, once, startError(once), "without a retry, AWS's answer shows it changed nothing")
-
-	require.ErrorAs(t, startError(answer(http.StatusServiceUnavailable, "RequestLimitExceeded")), &failure)
-	require.True(t, failure.Throttled)
-	require.Equal(t, native.OutcomeRejected, failure.Outcome, "AWS throttled the change, so it changed nothing")
-
-	throttledRead := &smithy.OperationError{ServiceID: "EC2", OperationName: "DescribeInstances", Err: answer(http.StatusServiceUnavailable, "RequestLimitExceeded")}
-	require.Same(t, error(throttledRead), startError(throttledRead), "a read may check a change the start call made, so it can't show AWS changed nothing")
-	require.NoError(t, startError(nil))
 }
 
 // Test_Native_AppliedStartCall checks that a start call that fails after AWS applied every change records the

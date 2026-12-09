@@ -48,6 +48,7 @@ var (
 	_ native.Handler       = (*ListenerCertificate)(nil)
 	_ native.ScopedReader  = (*ListenerCertificate)(nil)
 	_ native.ScopedDeleter = (*ListenerCertificate)(nil)
+	_ native.Validator     = (*ListenerCertificate)(nil)
 )
 
 // ListenerCertificate serves AWS::ElasticLoadBalancingV2::ListenerCertificate: certificates a template adds to the
@@ -95,6 +96,24 @@ func listenerOf(identifier string, properties ...map[string]any) (string, error)
 		ClientError: true,
 		Outcome:     native.OutcomeRejected,
 	}
+}
+
+// checkCertificates rejects an item of the Certificates property whose CertificateArn is "", which names no
+// certificate. certificateArns would leave it out, so the template would read as changed on every deploy.
+func checkCertificates(properties map[string]any) error {
+	list, _ := properties["Certificates"].([]any)
+	for _, item := range list {
+		if m, _ := item.(map[string]any); awsapi.SetsEmpty(m, "CertificateArn") {
+			return awsapi.Empty("Certificates/*/CertificateArn", "set the ARN of a certificate")
+		}
+	}
+	return nil
+}
+
+// Validate rejects a certificate ARN of "" before UCP saves the template, so a lost create's record never holds the
+// template's certificates for a DELETE to add and then remove.
+func (h *ListenerCertificate) Validate(properties map[string]any) error {
+	return checkCertificates(properties)
 }
 
 // certificateArns returns the CertificateArn of each item of the Certificates property.
@@ -191,6 +210,11 @@ func (h *ListenerCertificate) remove(ctx context.Context, region string, listene
 // Create adds the certificates to the listener, one call each, and returns the identifier. A create that fails after
 // the first call returns the identifier with the failure, so UCP saves it.
 func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if !request.FromRecord {
+		if err := checkCertificates(request.Properties); err != nil {
+			return "", err
+		}
+	}
 	listener := awsapi.String(request.Properties, "ListenerArn")
 	arns := certificateArns(request.Properties)
 	if listener == "" || len(arns) == 0 {
@@ -212,33 +236,35 @@ func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateR
 }
 
 // Update removes the certificates Current has and Desired doesn't, then adds the ones Desired has and Current
-// doesn't, one call each. A failed removal is reported as rejected, even when its response is lost, so the record
-// keeps every certificate it may still have to remove.
+// doesn't, one call each. When a call fails, the alias owns the certificates it owned, without those a call before
+// removed, and with those a call before added, and the certificate the failed call adds unless ELB rejected it (see
+// awsapi.ChangeMembers).
 func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateRequest) error {
 	listener, err := listenerOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
 		return err
 	}
+	if err := checkCertificates(request.Desired); err != nil {
+		return err
+	}
 	current, desired := certificateArns(request.Current), certificateArns(request.Desired)
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	for _, arn := range current {
-		if slices.Contains(desired, arn) {
-			continue
+		if !slices.Contains(desired, arn) {
+			calls = append(calls, awsapi.MemberCall{Removes: []any{certificateItem(arn)}, Call: h.remove(ctx, request.Region, listener, arn)})
 		}
-		remove := h.remove(ctx, request.Region, listener, arn)
-		calls = append(calls, func() error {
-			if err := remove(); err != nil {
-				return awsapi.Unapplied(fmt.Sprintf("failed to remove a certificate from the listener: %s", err), err)
-			}
-			return nil
-		})
 	}
 	for _, arn := range desired {
 		if !slices.Contains(current, arn) {
-			calls = append(calls, h.add(ctx, request.Region, listener, arn))
+			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
 		}
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["ListenerArn"], calls...)
+}
+
+// certificateItem returns the item of the Certificates property for the certificate with the ARN.
+func certificateItem(arn string) map[string]any {
+	return map[string]any{"CertificateArn": arn}
 }
 
 // Delete is not used: UCP deletes listener certificates with DeleteScoped, so certificates Radius doesn't manage

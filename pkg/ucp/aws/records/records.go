@@ -400,11 +400,13 @@ func ApplyPending(rec *datamodel.AWSResource) {
 }
 
 // applyPendingValues makes the pending last-applied properties and fingerprints the last-applied ones, and drops the
-// pending values. AWS applied all of them, so no path is unresolved any more.
+// pending values. AWS applied all of them, so no path is unresolved any more, and the alias owns the members they list
+// (OwnedMembers is cleared).
 func applyPendingValues(rec *datamodel.AWSResource) {
 	if rec.Properties.PendingLastApplied != nil {
 		rec.Properties.LastApplied = rec.Properties.PendingLastApplied
 		rec.Properties.Fingerprints = rec.Properties.PendingFingerprints
+		rec.Properties.OwnedMembers = nil
 		ClearUnresolved(rec)
 	}
 	ClearPending(rec)

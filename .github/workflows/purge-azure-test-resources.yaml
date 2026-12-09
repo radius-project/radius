@@ -63,6 +63,8 @@ jobs:
       - name: Find old test resource groups
         env:
           AZURE_SUBSCRIPTIONID_TESTS: ${{ secrets.AZURE_SUBSCRIPTIONID_TESTS }}
+          # Never delete the long-lived Terraform state group, whatever its name.
+          TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
         run: |
           echo "## Test resource group list" >> $GITHUB_STEP_SUMMARY
 
@@ -76,6 +78,12 @@ jobs:
           hours_ago=$((current_time - VALID_RESOURCE_WINDOW))
           while IFS=$'\t' read -r name creation_time; do
             if [[ ! "$name" =~ ^"samplestest-" ]] && [[ ! "$name" =~ ^"radtest-" ]] && [[ ! "$name" =~ ^"tfrg" ]]; then
+              continue
+            fi
+
+            # Azure resource group names are case-insensitive.
+            if [[ -n "${TEST_TERRAFORM_STATE_RESOURCE_GROUP:-}" && "${name,,}" == "${TEST_TERRAFORM_STATE_RESOURCE_GROUP,,}" ]]; then
+              echo " * :lock: $name - shared Terraform state" >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
 

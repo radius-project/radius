@@ -397,6 +397,14 @@ test("discovery waits for active matches before choosing an unambiguous publishe
         conclusion: active ? null : conclusion
       }
     ];
+    f.github.rest.actions.getWorkflowRunAttempt = async ({
+      run_id,
+      attempt_number
+    }) => {
+      assert.equal(run_id, 12);
+      assert.equal(attempt_number, 1);
+      return { data: (await f.github.rest.actions.listWorkflowRuns())[1] };
+    };
     const promise = selectAwsPublication(f.github, plan, sourceSha, {
       sleep: async () => {
         active = false;
@@ -805,6 +813,138 @@ function dispatcher() {
     }
   };
 }
+
+test("one dispatch survives a long approval and schema refresh and verifies the same receipt", async () => {
+  const f = fixture();
+  const client = dispatcher();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let time = 0;
+  let scans = 0;
+  const messages = [];
+  const observed = () => ({
+    ...publisher,
+    status:
+      time < 5 * 60_000 ? "waiting"
+      : time < 21 * 60_000 ? "in_progress"
+      : "completed"
+  });
+  actions.listWorkflowRuns = async () => {
+    scans++;
+    return client.calls.length ? [observed()] : [];
+  };
+  actions.getWorkflowRunAttempt = async ({ run_id, attempt_number }) => {
+    assert.equal(run_id, publisher.id);
+    assert.equal(attempt_number, publisher.run_attempt);
+    return { data: observed() };
+  };
+  const result = await selectAwsPublication(f.github, plan, sourceSha, {
+    dispatch: () => requestAwsPublication(f.github, client, plan, sourceSha),
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    },
+    log: (message) => messages.push(message)
+  });
+  assert.equal(client.calls.length, 1);
+  assert.equal(scans, 3);
+  assert.ok(
+    messages.some((m) =>
+      m.includes(
+        "/runs/11/attempts/2: waiting; check pending environment approvals"
+      )
+    )
+  );
+  assert.deepEqual(result, f.evidence.publishing);
+});
+
+test("a publisher timeout retains its request for discovery-only recovery", async () => {
+  const f = fixture();
+  const client = dispatcher();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let status = "waiting";
+  let time = 0;
+  actions.listWorkflowRuns = async () =>
+    client.calls.length ? [{ ...publisher, status }] : [];
+  actions.getWorkflowRunAttempt = async () => ({
+    data: { ...publisher, status }
+  });
+  const options = {
+    dispatch: () => requestAwsPublication(f.github, client, plan, sourceSha),
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    }
+  };
+  await assert.rejects(
+    selectAwsPublication(f.github, plan, sourceSha, options),
+    /Timed out.*runs\/11\/attempts\/2 \(waiting\)/
+  );
+  assert.equal(time, 10_000 + 35 * 60_000);
+  status = "completed";
+  assert.deepEqual(
+    await selectAwsPublication(f.github, plan, sourceSha, options),
+    f.evidence.publishing
+  );
+  assert.equal(client.calls.length, 1);
+  assert.equal(f.state.refWrites, 1);
+});
+
+test("incomplete confirmation history retries without accepting a partial result or redispatching", async () => {
+  for (const reappears of [true, false]) {
+    const f = fixture();
+    const actions = f.github.rest.actions;
+    const [publisher] = await actions.listWorkflowRuns();
+    const other = { ...publisher, id: 12, conclusion: "failure" };
+    let time = 0;
+    let scans = 0;
+    actions.listWorkflowRuns = async () => {
+      scans++;
+      if (scans === 1) return [{ ...publisher, status: "in_progress" }, other];
+      if (scans === 2) return [];
+      return reappears && scans >= 4 ? [publisher, other] : [publisher];
+    };
+    actions.getWorkflowRunAttempt = async () => ({ data: publisher });
+    const receipt = selectAwsPublication(f.github, plan, sourceSha, {
+      dispatch: async () => assert.fail("must not redispatch"),
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      }
+    });
+    if (reappears) {
+      assert.deepEqual(await receipt, f.evidence.publishing);
+      assert.equal(scans, 4);
+    } else {
+      await assert.rejects(
+        receipt,
+        /Timed out confirming AWS publishing attempts/
+      );
+      assert.equal(time, 35 * 60_000);
+    }
+  }
+});
+
+test("a different successful attempt cannot replace the publisher after waiting", async () => {
+  const f = fixture();
+  const actions = f.github.rest.actions;
+  const [publisher] = await actions.listWorkflowRuns();
+  let done = false;
+  actions.listWorkflowRuns = async () => [
+    done ?
+      { ...publisher, run_attempt: 3 }
+    : { ...publisher, status: "in_progress" }
+  ];
+  actions.getWorkflowRunAttempt = async () => {
+    done = true;
+    return { data: publisher };
+  };
+  await assert.rejects(
+    selectAwsPublication(f.github, plan, sourceSha, { sleep: async () => {} }),
+    /runs changed/
+  );
+});
 
 test("request winner dispatches once; existing and concurrent markers only discover", async () => {
   const f = fixture();

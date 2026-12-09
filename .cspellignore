@@ -85,6 +85,7 @@ ContainerService
 ContainerVolumes
 Contoso
 ControlPlaneHealthCheck
+Copa
 CoreRP
 CreateOrUpdate
 createorupdateazurecredential
@@ -137,7 +138,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -381,6 +381,7 @@ SLSA
 SMIL
 SNI
 SNS
+SPDY
 SQLServer
 SQS
 SRE
@@ -599,6 +600,7 @@ codespace
 compilable
 componentName
 computeRecipePack
+copa
 confi
 config
 configmap
@@ -828,6 +830,7 @@ jsonResponse
 jsondiff
 judgement
 jwt
+katex
 keyid
 keyspace
 keyvault
@@ -1165,6 +1168,7 @@ serviceaccount
 servicebus
 servicecontext
 setenv
+sethvargo
 severities
 sha
 shellcheck
@@ -1276,6 +1280,7 @@ untagged
 untrusted
 untyped
 unvalidated
+unwired
 upc
 upgradeable
 upmerge

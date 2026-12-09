@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -143,13 +144,19 @@ func TestInternalServer_RejectsForwardedIdentity(t *testing.T) {
 					}
 					response := httptest.NewRecorder()
 					internal.Handler.ServeHTTP(response, request)
-					require.Equal(t, tt.status, response.Code, response.Body.String())
+					status := tt.status
+					if mode == authz.ModeEnforce && status == http.StatusNoContent {
+						// The test plane is outside the ucp component's standing permissions.
+						status = http.StatusForbidden
+					}
+					require.Equal(t, status, response.Code, response.Body.String())
 					if tt.status == http.StatusUnauthorized {
 						require.Contains(t, response.Body.String(), "InvalidAuthenticationInfo")
 					}
 					if tt.headers {
+						// The aggregation port never carries a component identity.
 						response = httptest.NewRecorder()
-						aggregation.Handler.ServeHTTP(response, request)
+						aggregation.Handler.ServeHTTP(response, request.WithContext(authz.WithoutIdentity(request.Context())))
 						require.Equal(t, http.StatusOK, response.Code, "aggregation must still accept its verified proxy")
 					}
 				})
@@ -196,4 +203,21 @@ func TestInternalServer_DoesNotInheritAggregationTLSPolicy(t *testing.T) {
 	internal.Handler.ServeHTTP(response, request.WithContext(internal.BaseContext(nil)))
 	require.True(t, called)
 	require.Equal(t, http.StatusNoContent, response.Code)
+}
+
+func TestAggregationPodIdentityHeader(t *testing.T) {
+	t.Parallel()
+	const podUID = "9a27ad76-9b01-4646-a83a-817053216718"
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/planes/radius/local", nil)
+		request.Header.Set(mtls.AggregationPodUIDHeader, "caller-controlled")
+		handler := withAggregationPodUID(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}), podUID)
+		handler.ServeHTTP(response, request)
+		require.Equal(t, status, response.Code)
+		require.Equal(t, podUID, response.Header().Get(mtls.AggregationPodUIDHeader))
+		require.Equal(t, "no-store", response.Header().Get("Cache-Control"))
+	}
 }

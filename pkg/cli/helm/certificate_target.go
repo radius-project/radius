@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -188,13 +189,12 @@ func (t *certificateTarget) checkProviderRender(ctx context.Context, render rend
 	if t.Provider != "external" || t.mode == authz.ModeOff {
 		return nil
 	}
-	ctx, hooks := withRenderedHooks(ctx)
 	manifest, applied, err := render(ctx)
 	if err != nil || !applied {
 		return err
 	}
-	// Helm runs the action's hooks apart from the release manifest, and a hook Job can wait on internal material too.
-	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest+"\n---\n"+hooks.manifest), 4096)
+	// The rendered manifest includes the action's hooks, and a hook Job can wait on internal material too.
+	decode := yaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
 		var obj unstructured.Unstructured
 		if err := decode.Decode(&obj.Object); err != nil {
@@ -310,7 +310,7 @@ func (i *Impl) prepareSelectedCertificates(ctx context.Context, options ClusterO
 	}
 	if deployed != nil {
 		if err := unchangedCertificateSelection(deployed, target.Values); err != nil {
-			return nil, nil, fmt.Errorf("the installed chart selects different certificate settings; changing issuers requires coordinated CA migration: %w", err)
+			return nil, nil, fmt.Errorf("%w: the installed chart selects different certificate settings; changing issuers requires coordinated CA migration: %w", errCertificateObserverUnavailable, err)
 		}
 		if plan != nil && plan.secret != nil {
 			return nil, nil, fmt.Errorf("an installed signing Secret is missing; recover it or use coordinated CA migration")
@@ -326,6 +326,9 @@ func (i *Impl) prepareCertificateTarget(ctx context.Context, options ClusterOpti
 }
 
 func (i *Impl) prepareCertificateTargetForBaseline(ctx context.Context, options ClusterOptions, selected *chart.Chart, current map[string]any, kubeContext string, deployed map[string]any) (*certificateTarget, *certificatePlan, error) {
+	if (options.Certificates.RotateCA || options.Certificates.RotationPhase != "") && options.TLS.Provider != "" {
+		return nil, nil, errors.New("CA rotation cannot be combined with a TLS provider selection")
+	}
 	plan, err := i.prepareCertificateSelection(ctx, options, selected, current, kubeContext, deployed)
 	if err != nil {
 		return nil, nil, err
@@ -401,12 +404,8 @@ func certificateProfilePlan(selected *chart.Chart, effective map[string]any, nam
 "internalSource": {{ include "radius.authz.certificates.publicSource" (dict "root" . "plane" "internal") }},{{ end }}
 "aggregationSource": {{ include "radius.authz.certificates.publicSource" (dict "root" . "plane" "aggregation") }}
 }`)})
-	values, err := valuesutil.CoalesceValues(c, effective)
-	if err != nil {
-		return nil, fmt.Errorf("coalesce certificate target: %w", err)
-	}
 	rendered, err := engine.Render(c, common.Values{
-		"Values": values, "Capabilities": common.DefaultCapabilities,
+		"Values": target.Values, "Capabilities": common.DefaultCapabilities,
 		"Release": map[string]any{"Name": "radius", "Namespace": namespace, "Service": "Helm"},
 	})
 	if err != nil {

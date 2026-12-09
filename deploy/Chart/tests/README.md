@@ -43,6 +43,13 @@ KUBEBUILDER_ASSETS="$(go tool setup-envtest use -p path '1.30.*')" \
 
 The test starts its own API server and etcd, uses a temporary kubeconfig, and installs the shipping encryption Secret template without control-plane workloads. It installs through the Radius Helm client, which always applies as the `rad` field manager, then upgrades with either the standalone Helm binary or an ordinary `rad` upgrade. Fresh, previously rotated, and legacy Secrets must keep their UID, key-data SHA-256 digest, and rotation annotation presence/value. `TestEncryptionSecretUpgradeRotationRace` rotates a key after the template reads the Secret and before Helm applies it, for both server-side and client-side apply releases. The upgrade must fail and keep the rotated key, even though Radius upgrades force conflicts; a rollback in the same race must fail the same way. `TestEncryptionSecretRollback` rolls back to a revision whose upgrade wrote the Secret, with and without a key rotation after that revision. The rollback must succeed and keep the live key store. The tests never log key data or use an existing cluster. `make test` also runs these regressions; direct `go test` skips them when `KUBEBUILDER_ASSETS` is unset. This focused regression does not replace full installation or previous-supported-release upgrade verification.
 
+`TestEncryptionKeyRotationJob` installs the shipping Secret and key rotation CronJob templates with the default `encryption` values, then runs the CronJob's script on the host with the envtest `kubectl`. Each rotation must add a 32-byte current key, keep keys that have not expired, update the `radius.dev/last-rotation` annotation, and leave data encrypted before the rotation readable through the Radius key provider. A second case seeds only expired keys and checks that rotation removes them all except the previous key. The script needs `bash`, `jq`, `openssl`, and GNU `date` and `base64`, so the test skips on hosts without them, such as macOS:
+
+```bash
+KUBEBUILDER_ASSETS="$(go tool setup-envtest use -p path '1.30.*')" \
+  go test ./pkg/cli/helm -run '^TestEncryptionKeyRotationJob' -count=1
+```
+
 ### AWS fingerprint key
 
 `aws_fingerprint_key_test.yaml` covers the `radius-aws-fingerprint-key` Secret: a new install generates a 32-byte key, an upgrade keeps the existing key, an existing Secret with a missing or empty key fails rendering instead of being replaced, the `resourceVersion` precondition is rendered only for an existing Secret, the Secret is immutable, and UCP mounts the Secret read-only. The mount uses mode `0444` because UCP runs as a non-root user and Secret files are owned by root, and it is optional so UCP still starts when the Secret is missing.
@@ -53,6 +60,10 @@ The test starts its own API server and etcd, uses a temporary kubeconfig, and in
 KUBEBUILDER_ASSETS="$(go tool setup-envtest use -p path '1.30.*')" \
   go test ./pkg/cli/helm -run '^TestAWSFingerprintKey' -count=1
 ```
+
+### Execution slot key
+
+`execution_slot_key_test.yaml` covers the `radius-execution-slot-key` Secret the same way: a new install generates a 32-byte key, an upgrade keeps the existing key, an existing Secret with a missing or empty key fails rendering, the `resourceVersion` precondition is rendered only for an existing Secret, the Secret is immutable, and UCP mounts it read-only with mode `0444`. The mount is optional so UCP still starts without it; only runtime slots that read secret outputs are then denied.
 
 ## Test Structure
 

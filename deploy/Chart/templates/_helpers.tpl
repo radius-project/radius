@@ -268,6 +268,14 @@ Fails rendering when dry run is combined with enforcement.
 */}}
 {{- define "radius.authz.mode" -}}
 {{- $rbac := .Values.global.rbac | default dict -}}
+{{- range $setting := list "startupProof" "aggregationProof" -}}
+{{- $legacy := get $rbac $setting -}}
+{{- if $legacy -}}
+{{- if or (not (kindIs "map" $legacy)) (get $legacy "enabled") (get $legacy "expectedTrustSHA256") -}}
+{{- fail "legacy certificate startup proof configuration is unsupported; authenticated lifecycle observation is not available" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $_ := include "radius.authz.tls.provider" . -}}
 {{- if and $rbac.enabled $rbac.dryRun -}}
 {{- fail "global.rbac.dryRun=true cannot be combined with global.rbac.enabled=true: dry run is a preflight check for installations that are not yet enforcing. global.rbac.dryRun=true may be stored from an earlier install or upgrade. To enforce, also set global.rbac.dryRun=false; to keep the dry run, set global.rbac.enabled=false." -}}
@@ -380,7 +388,7 @@ external database password Secret.
 {{- if and (include "radius.database.externalHost" .) $secretName -}}
 {{- $secrets = append $secrets $secretName -}}
 {{- end -}}
-{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
+{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "radius-execution-slot-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
 {{- $c := .Values.global.rbac.certificates | default dict -}}
 {{- if and (eq (include "radius.authz.certificates.mode" .) "caSecret") $c.caSecret -}}{{- $secrets = append $secrets $c.caSecret -}}{{- end -}}
@@ -398,16 +406,18 @@ chart generates the ucp-cert Secret.
 */}}
 {{- define "radius.ucp.apiServerSecretName" -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
-ucp-apiserver-tls
+{{- $snapshot := include "radius.lifecycleSnapshot" . | mustFromJson -}}
+{{- dig "aggregation" "servingSecret" "ucp-apiserver-tls" $snapshot -}}
 {{- else -}}
 ucp-cert
 {{- end -}}
 {{- end -}}
 
 {{/*
-Annotations that cert-manager copies from secretTemplate onto the Secrets it issues for UCP's API
-server Certificates. rad deletes such a Secret after its Certificate is gone only when these name
-this release, so it never deletes a private key another release or an operator wrote.
+Annotations that cert-manager copies from secretTemplate onto the Secrets it issues for the chart's
+CA, SPIFFE and UCP API server Certificates. rad deletes such a Secret after its Certificate is gone
+only when these name this release, so it never deletes a private key another release or an
+operator wrote.
 */}}
 {{- define "radius.ucp.issuedSecretAnnotations" -}}
 radapp.io/release-name: {{ .Release.Name | quote }}

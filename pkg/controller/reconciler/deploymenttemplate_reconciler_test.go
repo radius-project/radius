@@ -348,6 +348,30 @@ func Test_DeploymentTemplateReconciler_FailureRecovery(t *testing.T) {
 	require.True(t, isUpToDate(f.ready()))
 }
 
+// Argo CD and other GitOps tools compare observedGeneration with generation, so an invalid update must be observed
+// when it fails validation, and reverting to the deployed spec must be observed without a deployment.
+func Test_DeploymentTemplateReconciler_InvalidUpdateThenRevert(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	f.runningPut()
+	f.completePut()
+	deployed := f.ready()
+	f.changeTemplate(`{"resources": `)
+
+	f.step()
+	owner := f.owner()
+	require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseFailed, owner.Status.Phrase)
+	require.Equal(t, owner.Generation, owner.Status.ObservedGeneration)
+	require.Contains(t, owner.Status.Coordinator.Message, "invalid template")
+
+	f.expireRetry()
+	f.changeTemplate(deployed.Spec.Template)
+	owner = f.ready()
+	require.Nil(t, owner.Status.Operation, "reverting to the deployed spec must not deploy")
+	require.Equal(t, owner.Generation, owner.Status.ObservedGeneration)
+	require.Empty(t, owner.Status.Coordinator.Message)
+}
+
 func Test_DeploymentTemplateReconciler_SpecChangedDuringOperation(t *testing.T) {
 	t.Parallel()
 	f := newTemplateReconcileFixture(t)

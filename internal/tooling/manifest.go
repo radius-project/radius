@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/format"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,7 +23,7 @@ import (
 const manifestSchemaVersion = 1
 
 var (
-	platformPattern = regexp.MustCompile(`^(linux|darwin)_(amd64|arm64)$`)
+	platformPattern = regexp.MustCompile(`^(linux|darwin|windows)_(amd64|arm64)$`)
 	namePattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 	makePattern     = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 	hashPattern     = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -184,13 +186,14 @@ func (m Manifest) Validate() error {
 		if strings.TrimSpace(tool.DownloadTemplate) == "" {
 			return fmt.Errorf("downloadTemplate is required for %s", tool.Name)
 		}
-		if len(tool.Platforms) != len(m.Platforms) {
-			return fmt.Errorf("tool %s must define every manifest platform", tool.Name)
-		}
 		for _, platform := range m.Platforms {
-			entry, exists := tool.Platforms[platform]
-			if !exists {
+			if _, exists := tool.Platforms[platform]; !exists {
 				return fmt.Errorf("tool %s is missing platform %s", tool.Name, platform)
+			}
+		}
+		for platform, entry := range tool.Platforms {
+			if !platformPattern.MatchString(platform) {
+				return fmt.Errorf("invalid platform %q for %s", platform, tool.Name)
 			}
 			if strings.TrimSpace(entry.Asset) == "" {
 				return fmt.Errorf("tool %s has no asset for %s", tool.Name, platform)
@@ -314,7 +317,7 @@ func validateVersionFiles(tool Tool) error {
 			if versionFile.Prefix != "" || versionFile.Suffix != "" {
 				return fmt.Errorf("plain version file %q for %s cannot have a prefix or suffix", versionFile.Path, tool.Name)
 			}
-		case "replace":
+		case "replace", "go-checksums":
 			if versionFile.Prefix == "" || versionFile.Suffix == "" {
 				return fmt.Errorf("replace version file %q for %s needs a prefix and suffix", versionFile.Path, tool.Name)
 			}
@@ -594,7 +597,7 @@ func WriteTextFile(path, contents string) (bool, error) {
 
 // SyncVersionFiles updates the declared consumers of a tool version. Plain
 // files are replaced completely; replace files update the value between their
-// declared prefix and suffix exactly once.
+// declared prefix and suffix exactly once. Go checksum maps use the same markers.
 func SyncVersionFiles(root string, tool Tool) error {
 	for _, versionFile := range tool.VersionFiles {
 		filePath := filepath.Join(root, filepath.FromSlash(versionFile.Path))
@@ -608,7 +611,7 @@ func SyncVersionFiles(root string, tool Tool) error {
 		switch versionFile.Format {
 		case "plain":
 			updated = tool.Version + "\n"
-		case "replace":
+		case "replace", "go-checksums":
 			if strings.Count(text, versionFile.Prefix) != 1 {
 				return fmt.Errorf("version prefix for %s must occur exactly once in %s", tool.Name, versionFile.Path)
 			}
@@ -619,7 +622,30 @@ func SyncVersionFiles(root string, tool Tool) error {
 				return fmt.Errorf("version suffix for %s was not found in %s", tool.Name, versionFile.Path)
 			}
 			valueEnd := valueStart + suffixOffset
-			updated = text[:valueStart] + tool.Version + text[valueEnd:]
+			value := tool.Version
+			if versionFile.Format == "go-checksums" {
+				var pins strings.Builder
+				for _, platform := range slices.Sorted(maps.Keys(tool.Platforms)) {
+					values, err := tool.TemplateValues(platform, tool.Version)
+					if err != nil {
+						return fmt.Errorf("expand checksum asset for %s: %w", tool.Name, err)
+					}
+					asset, err := ExpandTemplate(values["asset"], values)
+					if err != nil {
+						return fmt.Errorf("expand checksum asset for %s: %w", tool.Name, err)
+					}
+					fmt.Fprintf(&pins, "\n%q: %q,", asset, tool.Platforms[platform].Checksum)
+				}
+				value = pins.String()
+			}
+			updated = text[:valueStart] + value + text[valueEnd:]
+			if versionFile.Format == "go-checksums" {
+				formatted, err := format.Source([]byte(updated))
+				if err != nil {
+					return fmt.Errorf("format checksum consumer %s: %w", versionFile.Path, err)
+				}
+				updated = string(formatted)
+			}
 		default:
 			return fmt.Errorf("unsupported version file format %q", versionFile.Format)
 		}

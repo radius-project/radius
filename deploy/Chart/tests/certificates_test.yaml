@@ -116,6 +116,12 @@ tests:
           path: spec.issuerRef.name
           value: radius-selfsigned-bootstrap
         documentIndex: 1
+      - equal:
+          path: spec.secretTemplate.annotations
+          value:
+            radapp.io/release-name: radius
+            radapp.io/release-namespace: radius-system
+        documentIndex: 1
       - isKind:
           of: Issuer
         documentIndex: 2
@@ -276,6 +282,10 @@ tests:
           path: spec
           value:
             secretName: ucp-spiffe
+            secretTemplate:
+              annotations:
+                radapp.io/release-name: radius
+                radapp.io/release-namespace: radius-system
             duration: 24h
             renewBefore: 8h
             privateKey:
@@ -419,6 +429,10 @@ tests:
           path: spec
           value:
             secretName: bicep-de-spiffe
+            secretTemplate:
+              annotations:
+                radapp.io/release-name: radius
+                radapp.io/release-namespace: radius-system
             duration: 24h
             renewBefore: 8h
             privateKey:

@@ -26,6 +26,7 @@ import (
 	chimesdkvoicesdk "github.com/aws/aws-sdk-go-v2/service/chimesdkvoice"
 	cloudwatchsdk "github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	codebuildsdk "github.com/aws/aws-sdk-go-v2/service/codebuild"
+	connectsdk "github.com/aws/aws-sdk-go-v2/service/connect"
 	dmssdk "github.com/aws/aws-sdk-go-v2/service/databasemigrationservice"
 	daxsdk "github.com/aws/aws-sdk-go-v2/service/dax"
 	docdbsdk "github.com/aws/aws-sdk-go-v2/service/docdb"
@@ -34,6 +35,7 @@ import (
 	emrsdk "github.com/aws/aws-sdk-go-v2/service/emr"
 	fsxsdk "github.com/aws/aws-sdk-go-v2/service/fsx"
 	gluesdk "github.com/aws/aws-sdk-go-v2/service/glue"
+	grafanasdk "github.com/aws/aws-sdk-go-v2/service/grafana"
 	iamsdk "github.com/aws/aws-sdk-go-v2/service/iam"
 	iotsdk "github.com/aws/aws-sdk-go-v2/service/iot"
 	kinesisanalyticsv2sdk "github.com/aws/aws-sdk-go-v2/service/kinesisanalyticsv2"
@@ -43,7 +45,10 @@ import (
 	medialivesdk "github.com/aws/aws-sdk-go-v2/service/medialive"
 	neptunesdk "github.com/aws/aws-sdk-go-v2/service/neptune"
 	opensearchsdk "github.com/aws/aws-sdk-go-v2/service/opensearch"
+	quicksightsdk "github.com/aws/aws-sdk-go-v2/service/quicksight"
 	rdssdk "github.com/aws/aws-sdk-go-v2/service/rds"
+	redshiftsdk "github.com/aws/aws-sdk-go-v2/service/redshift"
+	redshiftserverlesssdk "github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
 	s3sdk "github.com/aws/aws-sdk-go-v2/service/s3"
 	s3controlsdk "github.com/aws/aws-sdk-go-v2/service/s3control"
 	s3tablessdk "github.com/aws/aws-sdk-go-v2/service/s3tables"
@@ -51,6 +56,7 @@ import (
 	servicecatalogsdk "github.com/aws/aws-sdk-go-v2/service/servicecatalog"
 	sessdk "github.com/aws/aws-sdk-go-v2/service/ses"
 	sesv2sdk "github.com/aws/aws-sdk-go-v2/service/sesv2"
+	snssdk "github.com/aws/aws-sdk-go-v2/service/sns"
 	stssdk "github.com/aws/aws-sdk-go-v2/service/sts"
 	transfersdk "github.com/aws/aws-sdk-go-v2/service/transfer"
 
@@ -63,6 +69,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/chimevoice"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/cloudwatch"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/codebuild"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/connect"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dax"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/dms"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/docdb"
@@ -71,6 +78,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/emr"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/fsx"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/glue"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/grafana"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iam"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/iot"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/kinesisanalyticsv2"
@@ -80,12 +88,16 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/medialive"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/neptune"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/opensearch"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/quicksight"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/rds"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshift"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/redshiftserverless"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/s3tables"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sagemaker"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/servicecatalog"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/ses"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/sns"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/handlers/transfer"
 )
 
@@ -95,6 +107,7 @@ import (
 func All(cfg aws.Config) []native.Handler {
 	cfg.APIOptions = append(slices.Clone(cfg.APIOptions), awsapi.RecordAttempts)
 	chimeAPI := chimesdkvoicesdk.NewFromConfig(cfg)
+	cloudwatchAPI := cloudwatchsdk.NewFromConfig(cfg)
 	docdbAPI := docdbsdk.NewFromConfig(cfg)
 	ec2API := ec2sdk.NewFromConfig(cfg)
 	lakeformationAPI := lakeformationsdk.NewFromConfig(cfg)
@@ -103,6 +116,9 @@ func All(cfg aws.Config) []native.Handler {
 	sesv2API := sesv2sdk.NewFromConfig(cfg)
 	stsAPI := stssdk.NewFromConfig(cfg)
 	opensearchAPI := opensearchsdk.NewFromConfig(cfg)
+	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
+	redshiftAPI := redshiftsdk.NewFromConfig(cfg)
+	redshiftServerlessAPI := redshiftserverlesssdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
 		docdb.NewInstance(docdbAPI),
@@ -123,7 +139,8 @@ func All(cfg aws.Config) []native.Handler {
 		codebuild.NewProject(codebuildsdk.NewFromConfig(cfg)),
 		medialive.NewChannel(medialivesdk.NewFromConfig(cfg)),
 		appsync.NewGraphQLSchema(appsyncsdk.NewFromConfig(cfg), s3API),
-		cloudwatch.NewAnomalyDetector(cloudwatchsdk.NewFromConfig(cfg), stsAPI),
+		cloudwatch.NewAnomalyDetector(cloudwatchAPI, stsAPI),
+		cloudwatch.NewManagedInsightRule(cloudwatchAPI, stsAPI),
 		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
@@ -134,8 +151,13 @@ func All(cfg aws.Config) []native.Handler {
 		neptune.NewClusterEndpoint(neptunesdk.NewFromConfig(cfg)),
 		glue.NewPartitionIndex(gluesdk.NewFromConfig(cfg)),
 		rds.NewActivityStream(rdsAPI),
+		quicksight.NewFolderMembership(quicksightAPI),
+		quicksight.NewTemplateAlias(quicksightAPI),
 		rds.NewDBInstanceState(rdsAPI),
 		rds.NewTenantDatabase(rdsAPI),
+		redshiftserverless.NewUsageLimit(redshiftServerlessAPI),
+		redshiftserverless.NewEndpointAccess(redshiftServerlessAPI),
+		redshiftserverless.NewCustomDomainAssociation(redshiftServerlessAPI),
 		s3.NewBucketRequestPayment(s3API),
 		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
@@ -152,6 +174,16 @@ func All(cfg aws.Config) []native.Handler {
 		opensearch.NewVpcEndpoint(opensearchAPI, ec2API),
 		opensearch.NewVpcEndpointAccess(opensearchAPI),
 		opensearch.NewOutboundConnection(opensearchAPI, stsAPI),
+		opensearch.NewPackage(opensearchAPI, stsAPI),
+		opensearch.NewPackageAssociation(opensearchAPI),
+		grafana.NewWorkspaceServiceAccount(grafanasdk.NewFromConfig(cfg)),
+		redshift.NewDataShareAuthorization(redshiftAPI),
+		redshift.NewDataShareConsumerAssociation(redshiftAPI),
+		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
+		redshift.NewPartnerIntegration(redshiftAPI),
+		redshift.NewAuthenticationProfile(redshiftAPI),
+		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
+		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
 	}
 }
 

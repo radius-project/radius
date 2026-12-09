@@ -38,6 +38,7 @@ var iamPrefixes = map[string]string{
 	"chimesdkvoice":            "chime",
 	"cloudwatch":               "cloudwatch",
 	"codebuild":                "codebuild",
+	"connect":                  "connect",
 	"databasemigrationservice": "dms",
 	"dax":                      "dax",
 	"docdb":                    "rds",
@@ -46,6 +47,7 @@ var iamPrefixes = map[string]string{
 	"emr":                      "elasticmapreduce",
 	"fsx":                      "fsx",
 	"glue":                     "glue",
+	"grafana":                  "grafana",
 	"iam":                      "iam",
 	"iot":                      "iot",
 	"kinesisanalyticsv2":       "kinesisanalytics",
@@ -55,7 +57,10 @@ var iamPrefixes = map[string]string{
 	"medialive":                "medialive",
 	"neptune":                  "rds",
 	"opensearch":               "es",
+	"quicksight":               "quicksight",
 	"rds":                      "rds",
+	"redshift":                 "redshift",
+	"redshiftserverless":       "redshift-serverless",
 	"s3":                       "s3",
 	"s3control":                "s3",
 	"s3tables":                 "s3tables",
@@ -63,6 +68,7 @@ var iamPrefixes = map[string]string{
 	"servicecatalog":           "servicecatalog",
 	"ses":                      "ses",
 	"sesv2":                    "ses",
+	"sns":                      "sns",
 	"sts":                      "sts",
 	"transfer":                 "transfer",
 }
@@ -187,8 +193,19 @@ func Test_SchemaPermissionsAreUsed(t *testing.T) {
 			"dms:AddTagsToResource", "rds:AddTagsToResource", "fsx:TagResource", "dax:TagResource", "elasticmapreduce:AddTags",
 			// Tags sent in the create call itself: TagSpecifications, or Tags.
 			"ec2:CreateTags", "medialive:CreateTags", "sagemaker:AddTags",
+			// Tags sent with PutManagedInsightRules, which its ManagedRule page says need both.
+			"cloudwatch:PutInsightRule", "cloudwatch:TagResource",
 		},
 		"delete": {"rds:CreateDBClusterSnapshot", "rds:CreateDBSnapshot", "fsx:CreateBackup", "fsx:TagResource"},
+	}
+	// AWS checks the permission to change the asset's permissions when Quick Sight adds an asset to a folder or
+	// removes it.
+	quicksightAssets := []string{
+		"quicksight:UpdateAnalysisPermissions", "quicksight:UpdateDashboardPermissions", "quicksight:UpdateDataSetPermissions",
+		"quicksight:UpdateDataSourcePermissions", "quicksight:UpdateTopicPermissions",
+	}
+	for _, op := range []string{"create", "delete"} {
+		implied[op] = append(implied[op], quicksightAssets...)
 	}
 	// PutTableReplication also needs these on the source and destination tables, as its API reference says.
 	tableReplication := []string{

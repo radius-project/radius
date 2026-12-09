@@ -305,7 +305,7 @@ func TestCertificatePublicSourceGuards(t *testing.T) {
 		{name: "unfinished or unknown journal", object: &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "radius-ca-rotation", "namespace": "radius-system"},
 			"data": map[string]any{"state.json": "{}"},
-		}}, err: "radius-ca-rotation exists"},
+		}}, err: "CA lifecycle journal has foreign or incomplete ownership"},
 		{name: "public source carries extra data", object: &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "radius-mtls-ca", "namespace": "radius-system"},
 			"data": map[string]any{"ca.crt": selected, "tls.key": "must not be copied"},
@@ -404,7 +404,10 @@ func TestSelfSignedInternalSource(t *testing.T) {
 			copy = newTestCA(t, "previous").pem
 		}
 		for _, obj := range []map[string]any{
-			{"kind": "Secret", "metadata": map[string]any{"name": "radius-ca"}, "data": map[string]any{"ca.crt": base64.StdEncoding.EncodeToString(signer)}},
+			{"kind": "Secret", "type": "kubernetes.io/tls", "metadata": map[string]any{"name": "radius-ca", "annotations": map[string]any{
+				certificateNameAnnotation: "radius-ca", "cert-manager.io/issuer-name": radiusBootstrapIssuerName,
+				"cert-manager.io/issuer-kind": "Issuer", "cert-manager.io/issuer-group": "cert-manager.io",
+			}}, "data": map[string]any{"ca.crt": base64.StdEncoding.EncodeToString(signer), "tls.crt": base64.StdEncoding.EncodeToString(signer), "tls.key": "fixture"}},
 			{"kind": "ConfigMap", "metadata": map[string]any{"name": "radius-mtls-ca"}, "data": map[string]any{"ca.crt": string(copy)}},
 		} {
 			obj["apiVersion"] = "v1"
@@ -456,6 +459,14 @@ func TestIssuerRefContinuity(t *testing.T) {
 	for _, prior := range []string{"external-ca", "previous-ca"} {
 		f := newCertificateChartFixture(t)
 		f.upgrade = true
+		f.objects = append(f.objects, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{"namespace": RadiusSystemNamespace, "name": "ucp-config",
+				"uid": "config-uid", "resourceVersion": "1",
+				"labels": map[string]any{helmManagedByLabel: helmManagedByValue},
+				"annotations": map[string]any{helmReleaseNameAnnotation: radiusReleaseName,
+					helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": "radius"}},
+		}})
 		f.objects = append(f.objects, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
 			"metadata": map[string]any{"namespace": RadiusSystemNamespace, "name": "ucp-cert"},
@@ -512,6 +523,14 @@ func TestBYOAggregationSecretNames(t *testing.T) {
 func TestOffCertificateJournal(t *testing.T) {
 	f := newCertificateChartFixture(t)
 	f.upgrade = true
+	f.objects = append(f.objects, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": RadiusSystemNamespace, "name": "ucp-config",
+			"uid": "config-uid", "resourceVersion": "1",
+			"labels": map[string]any{helmManagedByLabel: helmManagedByValue},
+			"annotations": map[string]any{helmReleaseNameAnnotation: radiusReleaseName,
+				helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": "radius"}},
+	}})
 	nestedValue(f.values, "global", "rbac").(map[string]any)["enabled"] = false
 	_, err := f.renderChart(t)
 	require.NoError(t, err)

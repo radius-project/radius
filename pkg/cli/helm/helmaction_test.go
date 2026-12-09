@@ -546,7 +546,7 @@ func Test_HelmChartFromContainerRegistry_OCIVersions(t *testing.T) {
 		}
 	}
 	latestRadiusVersion := func(ctx context.Context, client HelmClient) (string, error) {
-		return (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+		return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 	}
 	tests := []struct {
 		name        string
@@ -988,7 +988,7 @@ func Test_HelmChartFromContainerRegistry_OCITimeout(t *testing.T) {
 		}
 	}
 	latestRadiusVersion := func(ctx context.Context, client HelmClient) error {
-		_, err := (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+		_, err := (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 		return err
 	}
 	// A registry that answers only after an hour stands in for one that stopped answering. Unlike a registry that
@@ -1422,13 +1422,13 @@ func Test_HelmChartPull_Cancellation(t *testing.T) {
 			return err
 		}},
 		{"install", func(ctx context.Context, client HelmClient) error {
-			return (&Impl{Helm: client}).InstallRadius(ctx, NewDefaultClusterOptions(), "")
+			return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).InstallRadius(ctx, NewDefaultClusterOptions(), "")
 		}},
 		{"upgrade", func(ctx context.Context, client HelmClient) error {
-			return (&Impl{Helm: client}).UpgradeRadius(ctx, NewDefaultClusterOptions(), "")
+			return (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).UpgradeRadius(ctx, NewDefaultClusterOptions(), "")
 		}},
 		{"latest version", func(ctx context.Context, client HelmClient) error {
-			_, err := (&Impl{Helm: client}).GetLatestRadiusVersion(ctx)
+			_, err := (&Impl{Helm: client, newRotationStore: emptyRotationTestStore}).GetLatestRadiusVersion(ctx)
 			return err
 		}},
 	}
@@ -2016,5 +2016,21 @@ func Test_initHelmConfig_UnnamedRefusesLaterCurrentContext(t *testing.T) {
 
 	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
 	_, err = initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &unnamed})
+	require.ErrorContains(t, err, `now selects "named"`)
+}
+
+// Certificate lifecycle clients must treat the unnamed sentinel as no context, not as a context name.
+func Test_CertificateClients_UnnamedContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+	unnamed, err := clikubernetes.ResolveKubeContext("")
+	require.NoError(t, err)
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+
+	_, err = (&Impl{}).rotationStoreForContext(unnamed, "radius-system")
+	require.ErrorContains(t, err, `now selects "named"`)
+	read := func(context.Context) (servingInventory, error) { return servingInventory{}, nil }
+	err = observeAggregationInventory(t.Context(), unnamed, "radius-system", read)
 	require.ErrorContains(t, err, `now selects "named"`)
 }

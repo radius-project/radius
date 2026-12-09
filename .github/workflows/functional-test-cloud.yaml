@@ -41,9 +41,9 @@ on:
     #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
-  # Native stacks use the ultimate stack base for triggers and the controller,
-  # not the immediately preceding PR branch. Setup verifies native membership.
-  # pull_request_target runs in the context of the base branch, providing access to secrets.
+  # pull_request_target runs the workflow from main. The filters below select PR
+  # targets, not the execution ref; for native stacks they use the ultimate base.
+  # Setup checks target protection and verifies native stack membership.
   # For external contributors, the approval-gate job requires manual approval before tests run.
   # SECURITY: We use pull_request_target but do NOT run any code from the PR until after approval.
   pull_request_target:
@@ -842,7 +842,7 @@ jobs:
       # The role-to-assume is the role that the github action will assume to execute aws commands and
       # construct cloud control client in test code.
       - name: configure aws credentials using assumed role
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}

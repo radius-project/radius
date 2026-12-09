@@ -83,7 +83,6 @@ func credentialsSuite(t *testing.T, newHandler func(store *awsfake.CloudControl)
 		SharedMember:       &nativetest.SharedMember{Overlapping: creds(testVC, "bo", "secret-other", "cy", "secret-cy"), Disjoint: creds(testVC, "cy", "secret-cy")},
 		MultiCall:          creds(testVC, "bo", "secret-bo", "cy", "secret-cy", "di", "secret-di"),
 		Calls:              2,
-		RejectedCalls:      1,
 		FailCall: nativetest.FailCall(2, func(h native.Handler) *nativetest.Failer {
 			return &h.(*tracked).api.failer
 		}),
@@ -94,20 +93,56 @@ func credentialsSuite(t *testing.T, newHandler func(store *awsfake.CloudControl)
 			creds("abc|def", "ana", "secret-ana"),
 			{"Id": testVC + "|x", voiceConnectorIDProperty: testVC, credentialsProperty: []any{map[string]any{usernameField: "ana"}}},
 		},
+		// A template that leaves out a password, or lists a username twice, next to the one added outside Radius.
+		RejectedResend: []map[string]any{
+			creds(testVC, "ana", "secret-ana", outsider, ""),
+			creds(testVC, outsider, "secret-outsider", outsider, "secret-other"),
+		},
 		API: credentialsAPI,
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			vc := properties[voiceConnectorIDProperty].(string)
-			current := store.Resource(outsideType, vc)
-			if current == nil {
-				current = creds(vc)
-			}
-			current[credentialsProperty] = append(current[credentialsProperty].([]any), map[string]any{usernameField: outsider, passwordField: "secret-outsider"})
-			store.Put(outsideType, vc, current)
+			addOutside(store, vc, outsider)
 			return func() bool {
 				return slices.Contains(newFakeAPI(store).usernames(vc), outsider)
 			}
 		},
 	}
+}
+
+// addOutside adds a credential with the username to the Voice Connector vc outside Radius.
+func addOutside(store *awsfake.CloudControl, vc string, username string) {
+	current := store.Resource(outsideType, vc)
+	if current == nil {
+		current = creds(vc)
+	}
+	current[credentialsProperty] = append(current[credentialsProperty].([]any), map[string]any{usernameField: username, passwordField: "secret-" + username})
+	store.Put(outsideType, vc, current)
+}
+
+// credentialsFailer returns the Failer of the fake client of a handler newTracked returned.
+func credentialsFailer(h native.Handler) *nativetest.Failer {
+	return &h.(*tracked).api.failer
+}
+
+// Test_Ownership_TerminationCredentials checks which usernames the alias owns after an update fails or UCP stops in
+// it. The update's Put also sends the password of outsider, which AWS lists from before the update, so outsider
+// never becomes the alias's.
+func Test_Ownership_TerminationCredentials(t *testing.T) {
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite: credentialsSuite(t, func(store *awsfake.CloudControl) native.Handler {
+			return newTracked(store)
+		}),
+		Last:    creds(testVC, "ana", "secret-ana", "bo", "secret-bo"),
+		Next:    creds(testVC, "bo", "secret-bo", outsider, "secret-outsider-2", "cy", "secret-cy", "di", "secret-di"),
+		Outside: outsider,
+		Resend:  creds(testVC, "bo", "secret-bo", "cy", "secret-cy"),
+		// AWS's API reference doesn't say a Put that fails applies none of its credentials.
+		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}, MayApplyWhenRejected: true}},
+		Members: func(properties map[string]any) []string { return usernamesOf(properties) },
+		Add:     func(store *awsfake.CloudControl, username string) { addOutside(store, testVC, username) },
+		Fail:    nativetest.FailAt(credentialsFailer),
+		After:   nativetest.AfterAt(credentialsFailer),
+	})
 }
 
 func Test_Suite_TerminationCredentials(t *testing.T) {

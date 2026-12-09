@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -471,25 +472,39 @@ var connAPI = map[string]nativetest.Call{
 // Test_Suite_OutboundConnection_AllProperties runs the suite with templates that set every property, to values AWS may
 // leave out or report in another form, so an unchanged redeploy must still send nothing.
 func Test_Suite_OutboundConnection_AllProperties(t *testing.T) {
-	for name, properties := range map[string]map[string]any{
-		"defaults set": connTemplate(map[string]any{
-			"LocalDomainInfo":      connDomainProperty("logs", connAccount, connRegion),
-			"RemoteDomainInfo":     connDomainProperty("archive", connAccount, connRegion),
-			"ConnectionMode":       "DIRECT",
-			"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
-		}),
-		"VPC endpoint": connTemplate(map[string]any{
-			"RemoteDomainInfo":     connDomainProperty("shared", connOtherAccount, ""),
-			"ConnectionMode":       "VPC_ENDPOINT",
-			"ConnectionProperties": map[string]any{"Endpoint": "vpc-shared.us-west-2.es.amazonaws.com", "CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
-		}),
+	for name, tc := range map[string]struct {
+		properties map[string]any
+		// empty are the values the handler would fill in a default for, which it rejects as "".
+		empty []string
+	}{
+		"defaults set": {
+			properties: connTemplate(map[string]any{
+				"LocalDomainInfo":      connDomainProperty("logs", connAccount, connRegion),
+				"RemoteDomainInfo":     connDomainProperty("archive", connAccount, connRegion),
+				"ConnectionMode":       "DIRECT",
+				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "DISABLED"}},
+			}),
+			empty: []string{
+				"LocalDomainInfo/AWSDomainInformation/OwnerId", "LocalDomainInfo/AWSDomainInformation/Region",
+				"RemoteDomainInfo/AWSDomainInformation/Region", "ConnectionMode",
+				"ConnectionProperties/CrossClusterSearch/SkipUnavailable",
+			},
+		},
+		"VPC endpoint": {
+			properties: connTemplate(map[string]any{
+				"RemoteDomainInfo":     connDomainProperty("shared", connOtherAccount, ""),
+				"ConnectionMode":       "VPC_ENDPOINT",
+				"ConnectionProperties": map[string]any{"Endpoint": "vpc-shared.us-west-2.es.amazonaws.com", "CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
+			}),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := connSuite(t)
-			s.Properties, s.Changed = properties, properties
-			s.CreateOnlyChange = maps.Clone(properties)
+			s.Properties, s.Changed = tc.properties, tc.properties
+			s.CreateOnlyChange = maps.Clone(tc.properties)
 			s.CreateOnlyChange["ConnectionAlias"] = "archive2"
 			s.Invalid = nil
+			s.EmptyRejected = tc.empty
 			nativetest.Run(t, s)
 		})
 	}
@@ -1523,4 +1538,35 @@ func newConnTestHandler(api ConnectionAPI, accounts ConnectionAccountAPI) *Outbo
 	h := NewOutboundConnection(api, accounts)
 	h.pause = func(ctx context.Context, d time.Duration) {}
 	return h
+}
+
+// Test_OutboundConnection_DeleteRefusedAfterRetry checks, through the real SDK client, that AWS refusing a delete for
+// the connection's state is a conflict that changed nothing only when AWS answered the first attempt with it. After a
+// 5xx, the first attempt may have started the delete, which moves the connection to DELETING, so the outcome is
+// unknown.
+func Test_OutboundConnection_DeleteRefusedAfterRetry(t *testing.T) {
+	listed := pkgAnswer{status: http.StatusOK, body: `{"Connections":[{"ConnectionId":"` + connFirstID + `","ConnectionStatus":{"StatusCode":"ACTIVE"}}]}`}
+	failed := pkgAnswer{status: http.StatusInternalServerError, errorType: "InternalException", body: `{"message":"internal error"}`}
+	refusals := map[string]pkgAnswer{
+		"ConflictException":   {status: http.StatusConflict, errorType: "ConflictException", body: `{"message":"the connection is being deleted"}`},
+		"ValidationException": {status: http.StatusBadRequest, errorType: "ValidationException", body: `{"message":"Operation not allowed when the connection state is DELETING"}`},
+	}
+	for name, refused := range refusals {
+		t.Run(name, func(t *testing.T) {
+			client, c := sdkRetryingPackageAPI(listed, failed, refused)
+			err := NewOutboundConnection(client, nil).Delete(t.Context(), connRegion, connFirstID)
+			require.Equal(t, 3, c.calls, "the read, the first attempt, and the retry")
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.False(t, failure.Conflict, "%v", err)
+			require.False(t, failure.ClientError, "%v", err)
+			require.Equal(t, native.OutcomeUnknown, failure.Outcome, "%v", err)
+			require.Contains(t, failure.Message, "an earlier attempt may have reached AWS")
+
+			client, c = sdkRetryingPackageAPI(listed, refused)
+			err = NewOutboundConnection(client, nil).Delete(t.Context(), connRegion, connFirstID)
+			require.Equal(t, 2, c.calls)
+			requireConnConflict(t, err, connFirstID)
+		})
+	}
 }

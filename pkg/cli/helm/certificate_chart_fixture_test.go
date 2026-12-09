@@ -77,9 +77,24 @@ func TestCertificateValuesSchema(t *testing.T) {
 // fixture. They observe issuer readiness, not issuance or approval.
 type certificateChartFixture struct {
 	upgrade       bool
+	revision      int
 	objects       []*unstructured.Unstructured
 	values        map[string]any
 	forbiddenPath string
+}
+
+func TestNamespacedIssuerSharedSignerMount(t *testing.T) {
+	for _, provider := range []string{"radius", "external"} {
+		t.Run(provider, func(t *testing.T) {
+			f := newCertificateChartFixture(t)
+			f.objects[1].Object["spec"] = map[string]any{"ca": map[string]any{"secretName": "operator-key"}}
+			global := f.values["global"].(map[string]any)
+			global["rbac"].(map[string]any)["tls"] = map[string]any{"provider": provider}
+			global["targetCluster"] = map[string]any{"enabled": true, "secretName": "operator-key"}
+			_, err := f.renderChart(t)
+			require.ErrorContains(t, err, "operator-key")
+		})
+	}
 }
 
 func TestExternalIssuerReadiness(t *testing.T) {
@@ -134,6 +149,7 @@ func TestSelfSignedRenderBeforeCertManagerAPI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCertificateChartFixture(t)
 			f.upgrade, f.forbiddenPath = true, tt.forbiddenPath
+			f.objects = append(f.objects, installedUCPConfig())
 			if !tt.served {
 				objects := f.objects[:0]
 				for _, object := range f.objects {
@@ -204,9 +220,29 @@ func newCertificateChartFixture(t *testing.T) *certificateChartFixture {
 // CLI preflight, without installing anything or executing a CertificateRequest.
 func (f *certificateChartFixture) renderChart(t *testing.T, extraTemplates ...*common.File) (map[string]string, error) {
 	t.Helper()
-	resources := map[string]metav1.APIResource{
-		"apiregistration.k8s.io/v1/APIService": {Name: "apiservices", Kind: "APIService"},
+	server := f.server(t)
+	chart, err := loader.Load(filepath.Join("..", "..", "..", "deploy", "Chart"))
+	require.NoError(t, err)
+	chart.Templates = append(chart.Templates, extraTemplates...)
+	values, err := chartutil.CoalesceValues(chart, f.values)
+	require.NoError(t, err)
+	eng := engine.New(&rest.Config{Host: server.URL})
+	caps := common.DefaultCapabilities.Copy()
+	// Capabilities follow the fixture's discovery, as Helm's server-connected render does.
+	caps.APIVersions = append(caps.APIVersions, "apiregistration.k8s.io/v1", "apiregistration.k8s.io/v1/APIService")
+	for _, obj := range f.objects {
+		caps.APIVersions = append(caps.APIVersions, obj.GetAPIVersion(), obj.GetAPIVersion()+"/"+obj.GetKind())
 	}
+
+	return eng.RenderWithContext(t.Context(), chart, common.Values{
+		"Values": values, "Capabilities": caps,
+		"Release": map[string]any{"Name": "radius", "Namespace": "radius-system", "Service": "Helm", "IsInstall": !f.upgrade, "IsUpgrade": f.upgrade, "Revision": f.revision},
+	})
+}
+
+func (f *certificateChartFixture) server(t *testing.T) *httptest.Server {
+	t.Helper()
+	resources := map[string]metav1.APIResource{"apiregistration.k8s.io/v1/APIService": {Name: "apiservices", Kind: "APIService"}}
 	for _, obj := range f.objects {
 		plural := strings.ToLower(obj.GetKind()) + "s"
 		resources[obj.GetAPIVersion()+"/"+obj.GetKind()] = metav1.APIResource{
@@ -274,20 +310,17 @@ func (f *certificateChartFixture) renderChart(t *testing.T, extraTemplates ...*c
 		write(metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: "Failure", Reason: metav1.StatusReasonNotFound, Code: 404})
 	}))
 	t.Cleanup(server.Close)
-	chart, err := loader.Load(filepath.Join("..", "..", "..", "deploy", "Chart"))
-	require.NoError(t, err)
-	chart.Templates = append(chart.Templates, extraTemplates...)
-	values, err := chartutil.CoalesceValues(chart, f.values)
-	require.NoError(t, err)
-	eng := engine.New(&rest.Config{Host: server.URL})
-	caps := common.DefaultCapabilities.Copy()
-	// Capabilities follow the fixture's discovery, as Helm's server-connected render does.
-	for key, resource := range resources {
-		caps.APIVersions = append(caps.APIVersions, strings.TrimSuffix(key, "/"+resource.Kind), key)
-	}
+	return server
+}
 
-	return eng.RenderWithContext(t.Context(), chart, common.Values{
-		"Values": values, "Capabilities": caps,
-		"Release": map[string]any{"Name": "radius", "Namespace": "radius-system", "Service": "Helm", "IsUpgrade": f.upgrade, "IsInstall": !f.upgrade},
-	})
+// installedUCPConfig returns the Helm-owned ucp-config that records the installed TLS provider.
+func installedUCPConfig() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": RadiusSystemNamespace, "name": "ucp-config",
+			"uid": "config-uid", "resourceVersion": "1",
+			"labels": map[string]any{helmManagedByLabel: helmManagedByValue},
+			"annotations": map[string]any{helmReleaseNameAnnotation: radiusReleaseName,
+				helmReleaseNamespaceAnnotation: RadiusSystemNamespace, "radius.io/tls-provider": "radius"}},
+	}}
 }

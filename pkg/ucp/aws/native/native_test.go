@@ -303,6 +303,22 @@ func Test_Members(t *testing.T) {
 	require.Equal(t, listed, certificates.Without(listed, map[string]bool{"arn:a": true}))
 }
 
+// Test_Members_Owned checks the members a failed update owns: those owned before, without the ones removed, and with
+// the ones added that no set lists yet, once each.
+func Test_Members_Owned(t *testing.T) {
+	users := &native.Members{Parent: "GroupName", List: "Users", IgnoreCase: true}
+	owned := []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "bo"}}}
+	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"bo"}}, {"GroupName": "admins", "Users": []any{"cy"}}},
+		users.Owned(owned, "admins", []any{"ANA"}, []any{"BO", "cy", "CY", ""}),
+		"a removed member is dropped from every set, and an added one already owned, listed twice, or empty is left out, ignoring case")
+	require.Equal(t, []any{"ana", "bo"}, owned[0]["Users"], "Owned doesn't change its argument")
+
+	credentials := &native.Members{Parent: "VoiceConnectorId", List: "Credentials", Key: "Username"}
+	require.Equal(t, []map[string]any{{"VoiceConnectorId": "vc", "Credentials": []any{map[string]any{"Username": "bo"}}}},
+		credentials.Owned(nil, "vc", nil, []any{map[string]any{"Username": "bo", "Password": "secret-b"}}),
+		"an item keeps only the field that names the member, never a password")
+}
+
 func Test_GenerateName(t *testing.T) {
 	name := native.GenerateName("token")
 	require.Regexp(t, `^radius-[0-9a-f]{12}$`, name)
