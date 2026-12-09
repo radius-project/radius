@@ -72,6 +72,10 @@ func (*Service) Name() string {
 // Run implements the main functionality of the service.
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	connection, err := controllerConnection(s.Options)
+	if err != nil {
+		return fmt.Errorf("configure controller UCP identity: %w", err)
+	}
 	metrics := s.Options.Config.MetricsProvider
 	proof, err := mtls.ProcessStartupProof(s.Options.Config.Authorization,
 		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
@@ -116,8 +120,8 @@ func (s *Service) Run(ctx context.Context) error {
 	logger.Info("Registering controllers.")
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
-		BaseURI:          s.Options.UCPConnection.Endpoint(),
-		ARMClientOptions: sdk.NewClientOptions(s.Options.UCPConnection),
+		BaseURI:          connection.Endpoint(),
+		ARMClientOptions: sdk.NewClientOptions(connection),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create resource deployments client: %w", err)
@@ -142,7 +146,7 @@ func (s *Service) Run(ctx context.Context) error {
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		EventRecorder:             mgr.GetEventRecorderFor("deploymenttemplate-controller"),
-		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
+		Radius:                    reconciler.NewRadiusClient(connection),
 		ResourceDeploymentsClient: resourceDeploymentsClient,
 		SecretInputs:              secretInputs,
 	}).SetupWithManager(mgr)
