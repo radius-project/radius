@@ -129,9 +129,7 @@ func (i *Impl) PrepareTemplate(ctx context.Context, filePath string) (map[string
 	if err != nil {
 		i.Output.CompleteStep(step)
 		if remote {
-			// The bicep compiler prints detailed diagnostics to stderr, so keep the wrapper
-			// error focused on identifying the remote source rather than guessing the cause.
-			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w", displayPath, err)
+			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w; remote builds require Bicep v0.49.2 or later; run \"rad bicep download\" or update the executable selected by BICEP", displayPath, err)
 		}
 		return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build template: %w", err)
 	}

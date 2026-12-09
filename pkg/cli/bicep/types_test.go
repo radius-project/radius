@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -108,6 +109,25 @@ func newBicepServer(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(server.Close)
 	return server
+}
+
+func Test_PrepareTemplate_RemoteBuildErrorIncludesBicepMigration(t *testing.T) {
+	compiler, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("BICEP", compiler)
+	t.Setenv("RADIUS_UNIT_BICEP_COMPILER", "true")
+	t.Setenv("RADIUS_UNIT_BICEP_CONFIG", "unexpected-config")
+	server := newBicepServer(t)
+
+	_, _, err = newTestImpl().PrepareTemplate(t.Context(), server.URL+"/app.bicep?token=secret")
+	require.Error(t, err)
+	require.ErrorContains(t, err, "failed to build remote template")
+	require.ErrorContains(t, err, "Bicep v0.49.2 or later")
+	require.ErrorContains(t, err, `run "rad bicep download"`)
+	require.ErrorContains(t, err, "update the executable selected by BICEP")
+	require.NotContains(t, err.Error(), "secret")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
 }
 
 func Test_downloadTemplate_Success(t *testing.T) {
