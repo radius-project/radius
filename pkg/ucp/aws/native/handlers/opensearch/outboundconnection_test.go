@@ -25,7 +25,6 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -521,7 +520,7 @@ func connSuite(t *testing.T) nativetest.Suite {
 		HandWritten: true,
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			f := newConnFake(store)
-			return newConnTestHandler(f, f)
+			return NewOutboundConnection(f, f)
 		},
 		IdentifierProperty: "ConnectionId",
 		WriteOnly:          []string{"ConnectionProperties/Endpoint"},
@@ -558,7 +557,7 @@ func Test_Suite_OutboundConnection(t *testing.T) {
 // newConnHandler returns a handler and its fake, backed by a new store.
 func newConnHandler() (*OutboundConnection, *connFake) {
 	f := newConnFake(awsfake.NewCloudControl())
-	return newConnTestHandler(f, f), f
+	return NewOutboundConnection(f, f), f
 }
 
 func connRequest(properties map[string]any) native.CreateRequest {
@@ -595,10 +594,14 @@ func requireConnConflict(t *testing.T, err error, contains string) {
 }
 
 // connWaitCreate reads the create's progress until it is done, and returns the progress and how many reads it took.
+// Like UCP within the handler's CreateVisibility, it reads again while AWS doesn't list the connection yet.
 func connWaitCreate(t *testing.T, h *OutboundConnection, id string) (native.Progress, int) {
 	t.Helper()
 	for i := 1; i <= 20; i++ {
 		p, err := h.Progress(t.Context(), connRegion, id, native.OperationCreate)
+		if errors.Is(err, native.ErrNotFound) {
+			continue
+		}
 		require.NoError(t, err)
 		if p.Done {
 			return p, i
@@ -608,8 +611,9 @@ func connWaitCreate(t *testing.T, h *OutboundConnection, id string) (native.Prog
 	return native.Progress{}, 0
 }
 
-// Test_OutboundConnection_CreateWaitsForValidation checks that a create waits while AWS doesn't list the connection
-// yet and while it is VALIDATING, and is done at PENDING_ACCEPTANCE, without waiting for the destination domain's owner.
+// Test_OutboundConnection_CreateWaitsForValidation checks that a create's Progress returns ErrNotFound after one read
+// while AWS doesn't list the connection yet, waits while it is VALIDATING, and is done at PENDING_ACCEPTANCE, without
+// waiting for the destination domain's owner.
 func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 	h, f := newConnHandler()
 	properties := connTemplate(map[string]any{
@@ -620,10 +624,10 @@ func Test_OutboundConnection_CreateWaitsForValidation(t *testing.T) {
 	id, err := h.Create(t.Context(), connRequest(properties))
 	require.NoError(t, err)
 
-	first, err := h.Progress(t.Context(), connRegion, id, native.OperationCreate)
-	require.NoError(t, err)
-	require.False(t, first.Done, "AWS doesn't list the connection yet")
-	require.Equal(t, "not listed", first.State)
+	f.calls = map[string]int{}
+	_, err = h.Progress(t.Context(), connRegion, id, native.OperationCreate)
+	require.ErrorIs(t, err, native.ErrNotFound, "AWS doesn't list the connection yet")
+	require.Equal(t, 1, f.calls["DescribeOutboundConnections"])
 
 	p, reads := connWaitCreate(t, h, id)
 	require.Nil(t, p.Failure)
@@ -701,10 +705,11 @@ func requireConnDeleted(t *testing.T, h *OutboundConnection, id string) {
 	require.ErrorIs(t, err, native.ErrNotFound, "a deleted connection is gone, not lagging")
 }
 
-// Test_OutboundConnection_FindWaitsForLostCreate loses a create's response while AWS doesn't list the connection yet.
-// Find sends nothing, and lists the connections again until AWS lists it. Create then sends nothing either, and fails
-// with a conflict naming it, because UCP doesn't check who manages an identifier Create returns.
-func Test_OutboundConnection_FindWaitsForLostCreate(t *testing.T) {
+// Test_OutboundConnection_FindAfterLostCreate loses a create's response while AWS doesn't list the connection yet.
+// Find sends nothing and lists the connections once, returning none until AWS lists it, as UCP calls it again within
+// the handler's CreateVisibility. Create then sends nothing either, and fails with a conflict naming it, because UCP
+// doesn't check who manages an identifier Create returns.
+func Test_OutboundConnection_FindAfterLostCreate(t *testing.T) {
 	for name, properties := range map[string]map[string]any{
 		"same template": connTemplate(nil),
 		"defaults set": connTemplate(map[string]any{
@@ -716,18 +721,21 @@ func Test_OutboundConnection_FindWaitsForLostCreate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, f := newConnHandler()
-			pauses := connCountPauses(h)
 			f.lagReads = 4
 			_, err := f.CreateOutboundConnection(t.Context(), connCreateInput())
 			require.NoError(t, err)
 			request := connRequest(properties)
 
+			for read := 1; read <= 4; read++ {
+				found, err := h.Find(t.Context(), request)
+				require.NoError(t, err)
+				require.Empty(t, found, "AWS doesn't list the connection yet")
+				require.Equal(t, read, f.calls["DescribeOutboundConnections"], "Find lists the connections once")
+			}
 			found, err := h.Find(t.Context(), request)
 			require.NoError(t, err)
 			require.Equal(t, connFirstID, found)
 			require.Equal(t, 1, f.calls["CreateOutboundConnection"], "Find sends no create")
-			require.Equal(t, 5, f.calls["DescribeOutboundConnections"])
-			require.Equal(t, []time.Duration{findInterval, findInterval, findInterval, findInterval}, *pauses)
 
 			id, err := h.Create(t.Context(), request)
 			requireConnConflict(t, err, "deploy again to take it")
@@ -739,44 +747,23 @@ func Test_OutboundConnection_FindWaitsForLostCreate(t *testing.T) {
 }
 
 // Test_OutboundConnection_FindSendsNothing checks that Find, when AWS lists no connection, never sends a create, and
-// lists the connections findReads times, findInterval apart, before it reports none. It stops when the context ends.
+// lists the connections once before it reports none. A failed read is an error, not none.
 func Test_OutboundConnection_FindSendsNothing(t *testing.T) {
 	h, f := newConnHandler()
-	pauses := connCountPauses(h)
 	found, err := h.Find(t.Context(), connRequest(connTemplate(nil)))
 	require.NoError(t, err)
 	require.Empty(t, found)
 	require.Zero(t, f.calls["CreateOutboundConnection"])
-	require.Equal(t, findReads, f.calls["DescribeOutboundConnections"])
-	require.Len(t, *pauses, findReads-1)
+	require.Equal(t, 1, f.calls["DescribeOutboundConnections"])
 
-	t.Run("context ends while waiting", func(t *testing.T) {
-		h, f := newConnHandler()
-		ctx, cancel := context.WithCancel(t.Context())
-		waits := 0
-		h.pause = func(ctx context.Context, d time.Duration) {
-			if waits++; waits == 3 {
-				cancel()
-			}
-		}
-		_, err := h.Find(ctx, connRequest(connTemplate(nil)))
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, 3, f.calls["DescribeOutboundConnections"], "Find checks the context before each read")
-	})
-	t.Run("context already ended", func(t *testing.T) {
-		h, f := newConnHandler()
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		_, err := h.Find(ctx, connRequest(connTemplate(nil)))
-		require.ErrorIs(t, err, context.Canceled)
-		require.Zero(t, f.calls["DescribeOutboundConnections"])
-	})
-	t.Run("list fails on a later read", func(t *testing.T) {
+	t.Run("list fails", func(t *testing.T) {
 		_, f := newConnHandler()
 		describe := 0
-		stub := &connFailingList{connFake: f, failAt: 2, count: &describe}
-		_, err := newConnTestHandler(stub, stub).Find(t.Context(), connRequest(connTemplate(nil)))
+		stub := &connFailingList{connFake: f, failAt: 1, count: &describe}
+		found, err := NewOutboundConnection(stub, stub).Find(t.Context(), connRequest(connTemplate(nil)))
 		require.ErrorContains(t, err, "connection reset")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		require.Empty(t, found)
 		var failure *native.Failure
 		require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
 	})
@@ -875,7 +862,7 @@ func Test_OutboundConnection_CreateHeld(t *testing.T) {
 				c.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String("metrics")
 			})},
 		}
-		id, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
+		id, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
 		requireConnConflict(t, err, `"cc-outside00001"`)
 		require.Empty(t, id, "UCP doesn't check who manages an identifier Create returns")
 	})
@@ -1229,11 +1216,11 @@ func (s *connStub) DeleteOutboundConnection(ctx context.Context, in *opensearch.
 // Test_OutboundConnection_OddAnswers checks answers AWS's docs allow but the fake never gives: a create with no ID,
 // and a connection without a status or domains, which never matches a template and is never done.
 func Test_OutboundConnection_OddAnswers(t *testing.T) {
-	h := newConnTestHandler(&connStub{create: &opensearch.CreateOutboundConnectionOutput{}}, connAccountStub{})
+	h := NewOutboundConnection(&connStub{create: &opensearch.CreateOutboundConnectionOutput{}}, connAccountStub{})
 	_, err := h.Create(t.Context(), connRequest(connTemplate(nil)))
 	require.ErrorContains(t, err, "returned no ID")
 
-	h = newConnTestHandler(&connStub{
+	h = NewOutboundConnection(&connStub{
 		create:      &opensearch.CreateOutboundConnectionOutput{ConnectionId: aws.String("cc-000000000002")},
 		connections: []types.OutboundConnection{{ConnectionId: aws.String(connFirstID), ConnectionAlias: aws.String("archive")}},
 	}, connAccountStub{})
@@ -1244,7 +1231,7 @@ func Test_OutboundConnection_OddAnswers(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, p.Done)
 
-	h = newConnTestHandler(&connStub{err: connFault("AccessDeniedException", "denied")}, connAccountStub{})
+	h = NewOutboundConnection(&connStub{err: connFault("AccessDeniedException", "denied")}, connAccountStub{})
 	_, err = h.Progress(t.Context(), connRegion, connFirstID, native.OperationCreate)
 	require.ErrorContains(t, err, "denied")
 	require.False(t, errors.Is(err, native.ErrNotFound))
@@ -1269,7 +1256,7 @@ func (s *connOptionsStub) CreateOutboundConnection(ctx context.Context, in *open
 // first one's ID, which Create can't tell from a new connection.
 func Test_OutboundConnection_CreateNoRetry(t *testing.T) {
 	stub := &connOptionsStub{}
-	_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
+	_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(connTemplate(nil)))
 	require.NoError(t, err)
 	require.Equal(t, 1, stub.options.RetryMaxAttempts)
 	require.Equal(t, connRegion, stub.options.Region)
@@ -1294,7 +1281,7 @@ func Test_OutboundConnection_Endpoint(t *testing.T) {
 			c.ConnectionMode = types.ConnectionModeVpcEndpoint
 			c.ConnectionProperties.Endpoint = endpoint
 		})
-		found, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{listed}}, connAccountStub{}).Find(t.Context(), request)
+		found, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, connAccountStub{}).Find(t.Context(), request)
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
 	}
@@ -1309,7 +1296,7 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 		c.ConnectionProperties = nil
 	})
 	accounts := &connCountingAccounts{}
-	h := newConnTestHandler(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
+	h := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{listed}}, accounts)
 	got, err := h.Read(t.Context(), connRegion, "cc-outside00001")
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"AWSDomainInformation": map[string]any{"DomainName": "archive", "Region": connRegion}}, got["RemoteDomainInfo"])
@@ -1325,12 +1312,12 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 	require.ErrorContains(t, err, "can't tell")
 	require.Equal(t, 1, accounts.calls)
 
-	// Find asks STS once, though it lists the connections findReads times.
+	// Find asks STS once.
 	accounts = &connCountingAccounts{}
 	other := connListed(func(c *types.OutboundConnection) {
 		c.RemoteDomainInfo.AWSDomainInformation.DomainName = aws.String("metrics")
 	})
-	found, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{other}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
+	found, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{other}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
 	require.NoError(t, err)
 	require.Empty(t, found)
 	require.Equal(t, 1, accounts.calls)
@@ -1340,7 +1327,7 @@ func Test_OutboundConnection_ReadAsListed(t *testing.T) {
 		"STS no account": {empty: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := newConnTestHandler(&connStub{connections: []types.OutboundConnection{connListed(nil)}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
+			_, err := NewOutboundConnection(&connStub{connections: []types.OutboundConnection{connListed(nil)}}, accounts).Find(t.Context(), connRequest(connTemplate(nil)))
 			require.Error(t, err)
 			var failure *native.Failure
 			require.False(t, errors.As(err, &failure), "a failed read is an error, never a rejected failure")
@@ -1427,7 +1414,7 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 	for name, edit := range tests {
 		t.Run(name, func(t *testing.T) {
 			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
-			h := newConnTestHandler(stub, connAccountStub{})
+			h := NewOutboundConnection(stub, connAccountStub{})
 			found, err := h.Find(t.Context(), connRequest(template))
 			require.ErrorContains(t, err, "cc-outside00001")
 			require.ErrorContains(t, err, "can't tell")
@@ -1443,7 +1430,7 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 			"source Region":     func(c *types.OutboundConnection) { c.LocalDomainInfo.AWSDomainInformation.Region = nil },
 		} {
 			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
-			_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+			_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
 			requireConnConflict(t, err, `"cc-outside00001"`)
 			require.Zero(t, stub.creates, name)
 		}
@@ -1453,7 +1440,7 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) {
 			c.RemoteDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
 		})}}
-		found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(template))
+		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(template))
 		require.NoError(t, err)
 		require.Empty(t, found)
 		require.Zero(t, stub.creates)
@@ -1464,14 +1451,14 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 			c.LocalDomainInfo.AWSDomainInformation.OwnerId = aws.String(connOtherAccount)
 			c.RemoteDomainInfo = nil
 		})}}}
-		_, err := newConnTestHandler(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
+		_, err := NewOutboundConnection(stub, connAccountStub{}).Create(t.Context(), connRequest(template))
 		requireConnConflict(t, err, "a connection it doesn't list yet")
 		require.Equal(t, 1, stub.creates)
 	})
 
 	t.Run("every value set matches", func(t *testing.T) {
 		stub := &connCountingStub{connections: []types.OutboundConnection{connListed(nil)}}
-		found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(nil)))
+		found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(nil)))
 		require.NoError(t, err)
 		require.Equal(t, "cc-outside00001", found)
 		require.Zero(t, stub.creates)
@@ -1483,7 +1470,7 @@ func Test_OutboundConnection_OmittedIdentity(t *testing.T) {
 	} {
 		t.Run("settings: "+name, func(t *testing.T) {
 			stub := &connCountingStub{connections: []types.OutboundConnection{connListed(edit)}}
-			found, err := newConnTestHandler(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(map[string]any{
+			found, err := NewOutboundConnection(stub, connAccountStub{}).Find(t.Context(), connRequest(connTemplate(map[string]any{
 				"ConnectionMode":       "DIRECT",
 				"ConnectionProperties": map[string]any{"CrossClusterSearch": map[string]any{"SkipUnavailable": "ENABLED"}},
 			})))
@@ -1507,7 +1494,7 @@ func (s *connFailingCreate) CreateOutboundConnection(ctx context.Context, in *op
 // Progress from reporting the connection gone: the docs mark ConnectionId optional, and it may be this one.
 func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	stub := &connCountingStub{connections: []types.OutboundConnection{connListed(func(c *types.OutboundConnection) { c.ConnectionId = nil })}}
-	h := newConnTestHandler(stub, connAccountStub{})
+	h := NewOutboundConnection(stub, connAccountStub{})
 	_, err := h.Read(t.Context(), connRegion, connFirstID)
 	require.ErrorContains(t, err, "without an ID")
 	require.False(t, errors.Is(err, native.ErrNotFound))
@@ -1524,20 +1511,6 @@ func Test_OutboundConnection_UnnamedConnection(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.Zero(t, stub.creates)
-}
-
-// connCountPauses makes h record Find's pauses instead of waiting, and returns them.
-func connCountPauses(h *OutboundConnection) *[]time.Duration {
-	pauses := &[]time.Duration{}
-	h.pause = func(ctx context.Context, d time.Duration) { *pauses = append(*pauses, d) }
-	return pauses
-}
-
-// newConnTestHandler returns the handler with api and accounts, whose Find doesn't wait between reads.
-func newConnTestHandler(api ConnectionAPI, accounts ConnectionAccountAPI) *OutboundConnection {
-	h := NewOutboundConnection(api, accounts)
-	h.pause = func(ctx context.Context, d time.Duration) {}
-	return h
 }
 
 // Test_OutboundConnection_DeleteRefusedAfterRetry checks, through the real SDK client, that AWS refusing a delete for

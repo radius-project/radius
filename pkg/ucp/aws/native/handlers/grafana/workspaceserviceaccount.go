@@ -45,13 +45,10 @@ const maxName = 128
 // that should be short, such as while the workspace is busy.
 const accountTimeout = 15 * time.Minute
 
-// listReads is how many times a create's progress, or Find, lists the workspace's service accounts, listInterval
-// apart, before it takes a service account AWS doesn't list as one the create never made. AWS doesn't say how soon it
-// lists a new service account, so this covers a delay of about 20 seconds.
-const (
-	listReads    = 10
-	listInterval = 2 * time.Second
-)
+// accountCreateVisibility is how long after a create AWS may still not list the new service account (see
+// native.Options.CreateVisibility). AWS doesn't document how soon ListWorkspaceServiceAccounts shows a new service
+// account; not verified against AWS.
+const accountCreateVisibility = 30 * time.Second
 
 // workspaceIDPattern is the documented pattern of a workspace ID.
 var workspaceIDPattern = regexp.MustCompile(`^g-[0-9a-f]{10}$`)
@@ -81,34 +78,11 @@ var (
 // create by its name. Radius makes no tokens, because AWS returns a token only once.
 type WorkspaceServiceAccount struct {
 	api API
-	// listEvery is how long a create's progress, or Find, waits between lists for AWS to list a new service account.
-	listEvery time.Duration
 }
 
 // NewWorkspaceServiceAccount returns the handler for Amazon Managed Grafana workspace service accounts.
 func NewWorkspaceServiceAccount(api API) *WorkspaceServiceAccount {
-	return &WorkspaceServiceAccount{api: api, listEvery: listInterval}
-}
-
-// untilListed calls read up to listReads times, listEvery apart, while it reports that AWS doesn't list the service
-// account yet, and returns whether it did, or read's error. It checks ctx before every read.
-func (h *WorkspaceServiceAccount) untilListed(ctx context.Context, read func() (listed bool, err error)) (bool, error) {
-	for attempt := range listReads {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-			case <-time.After(h.listEvery):
-			}
-		}
-		// The timer can win the select after ctx is done, so ctx is checked here, before every read.
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if listed, err := read(); listed || err != nil {
-			return listed, err
-		}
-	}
-	return false, nil
+	return &WorkspaceServiceAccount{api: api}
 }
 
 // TypeName returns AWS::Grafana::WorkspaceServiceAccount.
@@ -122,9 +96,10 @@ func (h *WorkspaceServiceAccount) Options() native.Options {
 		List:     native.ListNone,
 		Recovery: native.RecoverBySearch,
 		// Grafana keeps a role as Viewer, and AWS's API reference doesn't say it always returns it in uppercase.
-		Equivalent:    awsapi.CaseInsensitive("GrafanaRole"),
-		CreateTimeout: accountTimeout,
-		DeleteTimeout: accountTimeout,
+		Equivalent:       awsapi.CaseInsensitive("GrafanaRole"),
+		CreateTimeout:    accountTimeout,
+		DeleteTimeout:    accountTimeout,
+		CreateVisibility: accountCreateVisibility,
 	}
 }
 
@@ -337,16 +312,11 @@ func (h *WorkspaceServiceAccount) Find(ctx context.Context, request native.Creat
 	if err != nil {
 		return "", err
 	}
-	// AWS may list a new service account only after a while, so Find lists again before it takes the create as lost.
 	var found []*types.ServiceAccountSummary
-	_, err = h.untilListed(ctx, func() (bool, error) {
-		found = []*types.ServiceAccountSummary{}
-		err := h.list(ctx, request.Region, a.workspace, func(s *types.ServiceAccountSummary) {
-			if aws.ToString(s.Name) == a.name {
-				found = append(found, s)
-			}
-		})
-		return len(found) > 0, err
+	err = h.list(ctx, request.Region, a.workspace, func(s *types.ServiceAccountSummary) {
+		if aws.ToString(s.Name) == a.name {
+			found = append(found, s)
+		}
 	})
 	switch {
 	case errors.Is(err, native.ErrNotFound):
@@ -397,11 +367,10 @@ func (h *WorkspaceServiceAccount) List(ctx context.Context, region string) ([]na
 	return nil, nil
 }
 
-// Progress reads the workspace's list. A create is done once the service account is listed. AWS may list a new one
-// only after a while, so a create lists again (see untilListed) before it fails with ErrNotFound, which is how UCP
-// learns that a create it lost never reached AWS. A delete is done once
-// it isn't listed. An update changes nothing. While the workspace is changing, AWS may not list its service accounts,
-// so Progress waits.
+// Progress reads the workspace's list once. A create is done once the service account is listed, and returns
+// ErrNotFound while it isn't, which UCP reads again while AWS may not list the create yet (see
+// native.Options.CreateVisibility). A delete is done once it isn't listed. An update changes nothing. While the
+// workspace is changing, AWS may not list its service accounts, so Progress waits.
 func (h *WorkspaceServiceAccount) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
@@ -410,21 +379,7 @@ func (h *WorkspaceServiceAccount) Progress(ctx context.Context, region string, i
 	if err != nil {
 		return native.Progress{}, err
 	}
-	if op == native.OperationCreate {
-		var listed bool
-		listed, err = h.untilListed(ctx, func() (bool, error) {
-			_, err := h.find(ctx, region, id)
-			if errors.Is(err, native.ErrNotFound) {
-				return false, nil
-			}
-			return err == nil, err
-		})
-		if err == nil && !listed {
-			err = native.ErrNotFound
-		}
-	} else {
-		_, err = h.find(ctx, region, id)
-	}
+	_, err = h.find(ctx, region, id)
 	var failure *native.Failure
 	switch {
 	case errors.As(err, &failure) && failure.Conflict:

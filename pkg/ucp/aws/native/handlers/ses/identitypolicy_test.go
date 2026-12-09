@@ -20,6 +20,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ses"
+	"github.com/aws/aws-sdk-go-v2/service/ses/types"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -84,18 +88,41 @@ func Test_SamePolicy(t *testing.T) {
 	})
 }
 
-// Test_EmailIdentityPolicy_CreateWaitsForRead checks that a create returns only once a read shows the policy, so the
-// create's progress never reports a policy SES has as lost while reads still miss it.
-func Test_EmailIdentityPolicy_CreateWaitsForRead(t *testing.T) {
+// Test_CreateProgress_ReadsOnce checks that a create's progress reads once and returns ErrNotFound while reads still
+// miss a new policy or topic, so UCP decides whether SES may not show it yet, and is done once a read shows it.
+func Test_CreateProgress_ReadsOnce(t *testing.T) {
 	ctx := t.Context()
-	api := newFakeAPI(awsfake.NewCloudControl())
-	h := NewEmailIdentityPolicy(api)
-	h.wait = noWait
-	identifier, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: identityPolicy("p1", testPolicy(testIdentity))})
-	require.NoError(t, err)
-	progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
-	require.NoError(t, err)
-	require.True(t, progress.Done)
+	cases := []struct {
+		name   string
+		read   string
+		create func(t *testing.T, api *fakeAPI) (native.Handler, string)
+	}{
+		{"policy", "GetEmailIdentityPolicies", func(t *testing.T, api *fakeAPI) (native.Handler, string) {
+			_, err := api.CreateEmailIdentityPolicy(ctx, &sesv2.CreateEmailIdentityPolicyInput{EmailIdentity: aws.String(testIdentity), PolicyName: aws.String("p1"), Policy: aws.String(testPolicy(testIdentity))})
+			require.NoError(t, err)
+			return NewEmailIdentityPolicy(api), testIdentity + "|p1"
+		}},
+		{"notification topic", "GetIdentityNotificationAttributes", func(t *testing.T, api *fakeAPI) (native.Handler, string) {
+			_, err := api.SetIdentityNotificationTopic(ctx, &ses.SetIdentityNotificationTopicInput{Identity: aws.String(testIdentity), NotificationType: types.NotificationTypeBounce, SnsTopic: aws.String(topicA)})
+			require.NoError(t, err)
+			return NewIdentityNotificationTopic(api), testIdentity + "|Bounce"
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := newFakeAPI(awsfake.NewCloudControl())
+			h, identifier := c.create(t, api)
+			for range staleReads {
+				api.calls = nil
+				_, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+				require.ErrorIs(t, err, native.ErrNotFound)
+				require.Equal(t, []string{c.read}, api.calls, "progress reads once")
+			}
+			progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
+			require.NoError(t, err)
+			require.True(t, progress.Done)
+		})
+	}
 }
 
 func Test_EmailIdentityPolicy_Identifier(t *testing.T) {

@@ -22,7 +22,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -31,44 +30,6 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
-
-// pause waits for d, or until ctx ends. Tests replace it, so they don't wait.
-type pause func(ctx context.Context, d time.Duration)
-
-func sleep(ctx context.Context, d time.Duration) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(d):
-	}
-}
-
-const (
-	// createReads is how many times a create's Progress reads AWS before it reports the resource not found, and
-	// createPause is how long it waits between reads.
-	createReads = 10
-	createPause = 2 * time.Second
-)
-
-// createProgress runs progress, a create's Progress or a Find's search, until AWS shows the resource, for up to
-// createReads reads. AWS doesn't say how soon a describe or list shows a create, and ErrNotFound from a create's
-// Progress tells UCP the create never reached AWS: the worker fails the create, a deploy sends it again, and a DELETE
-// removes only the record. A longer lag than the reads cover still has that gap (#13866).
-func createProgress(ctx context.Context, wait pause, progress func(ctx context.Context) (native.Progress, error)) (native.Progress, error) {
-	var p native.Progress
-	var err error
-	for i := range createReads {
-		if i > 0 {
-			wait(ctx, createPause)
-		}
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if p, err = progress(ctx); !errors.Is(err, native.ErrNotFound) {
-			return p, err
-		}
-	}
-	return p, err
-}
 
 // API is the part of the Amazon OpenSearch Service client the handlers use.
 type API interface {

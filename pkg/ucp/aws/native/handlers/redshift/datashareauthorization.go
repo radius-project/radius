@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
@@ -70,9 +71,14 @@ func (h *DataShareAuthorization) TypeName() string {
 	return dataShareAuthorizationType
 }
 
+// dataShareAuthorizationCreateVisibility is how long after AuthorizeDataShare DescribeDataShares may still not show
+// the authorization (native.Options.CreateVisibility). AWS doesn't document how soon Redshift shows a new
+// authorization; not verified against AWS.
+const dataShareAuthorizationCreateVisibility = 30 * time.Second
+
 // Options returns how UCP uses the handler. Authorizing again is safe: AWS answers with the same authorization.
 func (h *DataShareAuthorization) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier, CreateVisibility: dataShareAuthorizationCreateVisibility}
 }
 
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns
@@ -325,10 +331,11 @@ func (h *DataShareAuthorization) List(ctx context.Context, region string) ([]nat
 	return out, nil
 }
 
-// Progress reads the authorization. A create or an update is done once the data share is AUTHORIZED, or ACTIVE when
-// the consumer has associated it, and never waits for the consumer. AWS authorizes at once, and a grant it hasn't
-// authorized reads as PENDING_AUTHORIZATION whether or not a create was sent, so a create that doesn't find the
-// authorization fails, and the next deploy authorizes again. A delete is done once the authorization is gone.
+// Progress reads the authorization once. A create or an update is done once the data share is AUTHORIZED, or ACTIVE
+// when the consumer has associated it, and never waits for the consumer. A grant AWS hasn't authorized reads as
+// PENDING_AUTHORIZATION whether or not a create was sent, so a create that doesn't find the authorization returns
+// ErrNotFound: UCP reads again while AWS may not show it yet (native.Options.CreateVisibility), and otherwise the next
+// deploy authorizes again. A delete is done once the authorization is gone.
 func (h *DataShareAuthorization) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	_, a, err := h.find(ctx, region, identifier)
 	if err != nil {

@@ -80,9 +80,10 @@ func (h *TerminationCredentials) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *TerminationCredentials) Options() native.Options {
 	return native.Options{
-		List:     native.ListNone,
-		Recovery: native.RecoverByResend,
-		Members:  &native.Members{Parent: voiceConnectorIDProperty, List: credentialsProperty, Key: usernameField},
+		List:             native.ListNone,
+		Recovery:         native.RecoverByResend,
+		Members:          &native.Members{Parent: voiceConnectorIDProperty, List: credentialsProperty, Key: usernameField},
+		CreateVisibility: createVisibility,
 	}
 }
 

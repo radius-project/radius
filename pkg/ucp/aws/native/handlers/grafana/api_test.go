@@ -174,8 +174,9 @@ var accountAPI = map[string]nativetest.Call{
 			{
 				Rule: "the list has every service account of the workspace, across pages",
 				Check: against(create("a"), idle, create("b"), idle, create("c"), idle, func(ctx context.Context, f *fakeAPI) error {
-					// AWS may list a new service account only after a while, so this lists again, as the handler does.
-					for range listReads {
+					// AWS may list a new service account only after a while, so this lists again, as UCP does within the
+					// handler's CreateVisibility.
+					for range f.listLag + 1 {
 						names, err := namesOf(ctx, f, workspace)
 						if err != nil {
 							return err
@@ -189,7 +190,7 @@ var accountAPI = map[string]nativetest.Call{
 			},
 		},
 		Unclear: "How soon the list shows a created or deleted service account: the fake shows a deleted one for two more " +
-			"lists, and a created one after two lists, or more in Test_WorkspaceServiceAccount_ListLag. The page size." + busyNote,
+			"lists, and a created one after two lists or five seconds, whichever comes first. The page size." + busyNote,
 	},
 	"DeleteWorkspaceServiceAccount": {
 		Doc: apiReference + "API_DeleteWorkspaceServiceAccount.html",

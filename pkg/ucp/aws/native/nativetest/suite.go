@@ -1273,8 +1273,8 @@ func (s Suite) lostCreateHeldDuplicateDelete(t *testing.T, reached bool) {
 		h.removeEventually()
 	} else {
 		require.Equal(t, []string{held}, h.cc.List(s.TypeName))
-		resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
-		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+		// While AWS may not show the create yet, the delete gets 409 (native.Options.CreateVisibility).
+		h.removeEventually()
 	}
 	require.Nil(t, h.record())
 	require.Equal(t, []string{held}, h.cc.List(s.TypeName), "the other alias's resource stays")

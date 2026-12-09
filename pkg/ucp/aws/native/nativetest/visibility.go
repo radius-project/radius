@@ -139,6 +139,10 @@ func (r *recorder) createsReached() int {
 // waitPattern matches the seconds a 409 for a create AWS doesn't show yet asks the caller to wait.
 var waitPattern = regexp.MustCompile(`again in (\d+) seconds`)
 
+// beyondMargin is how much of the window a lag longer than the request waits leaves, so a fake's own lag, such as a
+// read that stays stale after the lag, still ends within the window.
+const beyondMargin = 5 * time.Second
+
 // visibility returns the handler's CreateVisibility, or zero when the suite doesn't run the cases for it.
 func (s Suite) visibility() time.Duration {
 	if s.AlwaysPresent {
@@ -157,7 +161,7 @@ func (s Suite) runVisibility(t *testing.T) {
 	t.Run("AWS shows a create late: the worker reads it again", s.lateCreate)
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		t.Run(method+" right after a lost create AWS shows late, within the request", func(t *testing.T) { s.lateLostCreate(t, method, false) })
-		if window+records.ClockSkew > awsproxy.CreateLookBudget {
+		if window+records.ClockSkew > awsproxy.CreateLookBudget+beyondMargin {
 			t.Run(method+" right after a lost create AWS shows later than the request waits", func(t *testing.T) { s.lateLostCreate(t, method, true) })
 		}
 	}
@@ -179,8 +183,8 @@ func (s Suite) lateCreate(t *testing.T) {
 // UCP never takes the create as one AWS never got while AWS may not show it: it doesn't send it again, except to find
 // it for a handler that recovers by resend, and doesn't remove the record.
 //
-// With a lag the request can wait out, the request finds the resource. With one longer than the request waits
-// (beyond), the request gets 409, saying how long to wait, keeps the record, and waits no longer than
+// With a lag the request can wait out, the request finds the resource. With one longer than the request waits, but
+// well within the window (beyond), the request gets 409, saying how long to wait, keeps the record, and waits no longer than
 // awsproxy.CreateLookBudget; a later request finds the resource. Either way, a PUT ends with the one resource deployed,
 // and a DELETE with none.
 func (s Suite) lateLostCreate(t *testing.T, method string, beyond bool) {
@@ -191,7 +195,7 @@ func (s Suite) lateLostCreate(t *testing.T, method string, beyond bool) {
 	window := s.visibility()
 	lag := min(window, awsproxy.CreateLookBudget) / 2
 	if beyond {
-		lag = window
+		lag = awsproxy.CreateLookBudget + time.Second
 	}
 	h.handler.setLag(lag)
 	h.handler.lose("Create", true)
