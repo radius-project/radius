@@ -313,6 +313,24 @@ func (o Ownership) runCreates(t *testing.T) {
 		require.NotContains(t, h.handler.reset(), "Create")
 		require.ElementsMatch(t, []string{o.Outside}, o.present(h))
 	})
+	if o.Resend != nil && o.Holds != nil {
+		t.Run("a lost create of Last, then a deploy of Resend whose read before the resend fails, then another alias lists a member only Resend lists", func(t *testing.T) {
+			unsent := withoutMembers(o.Members(o.Resend), o.Members(o.Last))
+			require.NotEmpty(t, unsent, "Resend lists a member Last doesn't")
+			h := o.Suite.newHarness(t)
+			h.handler.lose("Create", true)
+			resp := h.put(o.Last)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			h.handler.lose("Read", false)
+			h.handler.reset()
+			resp = h.put(o.Resend)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			require.NotContains(t, h.handler.reset(), "Create", "the read failed, so UCP didn't send the create again")
+			require.ElementsMatch(t, o.Members(o.Last), o.Members(h.record().Properties.PendingLastApplied), "the record keeps the lost create's members")
+			resp = h.putAt(otherPath(h), o.Holds(unsent[0]))
+			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+		})
+	}
 	if o.Resend != nil && !o.KeepOnDelete {
 		t.Run("a lost create of Next, then a delete whose read before it sends the create again fails, then a delete", func(t *testing.T) {
 			h := o.Suite.newHarness(t)

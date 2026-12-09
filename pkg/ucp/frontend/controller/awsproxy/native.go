@@ -504,6 +504,15 @@ func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWS
 	return aws.ToString(response.ProgressEvent.RequestToken), nil
 }
 
+// unsentError is the error of a read before a create, which failed before the create was sent, so AWS has nothing of
+// it, whatever the read's error says. It unwraps to that error, which decides the response.
+type unsentError struct {
+	err error
+}
+
+func (e *unsentError) Error() string { return e.err.Error() }
+func (e *unsentError) Unwrap() error { return e.err }
+
 // startCreate starts request, a create with the record's client token (see createRequest). It returns the identifier,
 // when AWS gives it now, and the token the worker polls.
 func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, request native.CreateRequest) (string, string, error) {
@@ -535,7 +544,8 @@ func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWS
 // resource is some members of a parent (native.ScopedReader), it first reads which members of properties the parent
 // has (native.CreateRequest.Current), under identifier, the record's or "" before AWS assigns one, so the create adds
 // only the others, and sets owned, the members the alias owns before the create, and a checkpoint that saves the
-// members it owns on rec with *etag (see memberCheckpoint). A failed read returns its error, and nothing is sent.
+// members it owns on rec with *etag (see memberCheckpoint). A failed read returns its error as an *unsentError, and
+// nothing is sent.
 func (e *engine) createRequest(ctx context.Context, r *request, rec *datamodel.AWSResource, etag *string, identifier string, properties map[string]any, owned []map[string]any, fromRecord bool) (native.CreateRequest, error) {
 	request := native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord}
 	scoped, ok := r.handler.(native.ScopedReader)
@@ -546,7 +556,7 @@ func (e *engine) createRequest(ctx context.Context, r *request, rec *datamodel.A
 	if errors.Is(err, native.ErrNotFound) {
 		current = nil
 	} else if err != nil {
-		return request, err
+		return request, &unsentError{err: err}
 	}
 	request.Current, request.Owned, request.Checkpoint = current, owned, e.memberCheckpoint(ctx, r, rec, etag)
 	return request, nil
@@ -860,8 +870,8 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 // After find, the record gets the identifier and its state before the reservation, as a record whose identifier
 // UCP saved before the create, and the request continues by what AWS shows. When find finds nothing, the record
 // only gets its state back. When find fails, the record keeps an identifier it returned (see identifierToKeep), and
-// the request fails, and when AWS applied none of it (native.OutcomeRejected) and returned no identifier, rejected, when
-// set, undoes what the reservation saved for find. For a handler whose resource is some members of a parent, the record
+// the request fails, and when AWS applied none of it (native.OutcomeRejected, or a read before it failed, see
+// unsentError) and returned no identifier, rejected, when set, undoes what the reservation saved for find. For a handler whose resource is some members of a parent, the record
 // keeps the members the alias owns after find fails (see settleMembers). When another alias manages the resource, the
 // request gets 409 and the record keeps no identifier. A failed save leaves the reservation, which goes stale, and the
 // next request runs find again with the same client token. find gets the record's ETag, which it keeps current when it
@@ -881,7 +891,8 @@ func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel
 			rec.Properties.AWSIdentifier = found
 			rec.SetProvisioningState(prior)
 			settleMembers(r, rec, start, err)
-			if rejected != nil && found == "" && records.OutcomeOf(err) == native.OutcomeRejected {
+			var unsent *unsentError
+			if rejected != nil && found == "" && (records.OutcomeOf(err) == native.OutcomeRejected || errors.As(err, &unsent)) {
 				rejected(rec)
 			}
 		})

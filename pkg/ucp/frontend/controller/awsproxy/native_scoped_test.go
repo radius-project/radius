@@ -150,6 +150,30 @@ func Test_Native_RejectedResendKeepsLostMembers(t *testing.T) {
 	}
 }
 
+// Test_Native_ResendReadFailureKeepsLostMembers loses a create that adds a, then deploys a and c, but the read before
+// UCP sends the create again fails with a server error, so the create is never sent. The record keeps only the lost
+// create's members, so the DELETE sends the create again with a alone and removes only a.
+func Test_Native_ResendReadFailureKeepsLostMembers(t *testing.T) {
+	h := newNativeHarness(t)
+	fake := h.withMembers(func(h rejectsEmpty) native.Handler { return h })
+	h.cc.Put(membersType, "p1", map[string]any{"Parent": "p1", "Members": []any{"b"}})
+	h.loseCreate(fake, membersPath, map[string]any{"Parent": "p1", "Members": []any{"a"}})
+
+	fake.Errors["Read"] = nativefake.ServerError("InternalFailure", "unavailable")
+	resp := h.put(membersPath, map[string]any{"Parent": "p1", "Members": []any{"a", "c"}})
+	require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+	delete(fake.Errors, "Read")
+	require.False(t, slices.ContainsFunc(fake.Calls(), func(c nativefake.Call) bool { return c.Method == "Create" }), "the create isn't sent")
+	h.requireCreateKept(membersPath)
+	require.Equal(t, []any{"a"}, h.record(membersPath).Properties.PendingLastApplied["Members"], "the record keeps the lost create's members")
+
+	h.deleteEventually(membersPath)
+	creates := slices.DeleteFunc(fake.Calls(), func(c nativefake.Call) bool { return c.Method != "Create" })
+	require.Len(t, creates, 1)
+	require.Equal(t, []any{"a"}, creates[0].Properties["Members"], "the DELETE sends the lost create's members again")
+	require.Equal(t, []any{"b"}, h.cc.Resource(membersType, "p1")["Members"], "the member added outside Radius stays")
+}
+
 // Test_Native_CloudControlCreateNotValidatedNatively loses a create Cloud Control started, then deploys again after
 // the region moves to the native handler. Cloud Control still serves the record's create, so the native handler's
 // Validate doesn't apply to the PUT.
