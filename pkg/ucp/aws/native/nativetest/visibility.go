@@ -162,7 +162,7 @@ func (r *recorder) createsReached() int {
 }
 
 // waitPattern matches the seconds a 409 for a create AWS doesn't show yet asks the caller to wait.
-var waitPattern = regexp.MustCompile(`again in (\d+) seconds`)
+var waitPattern = regexp.MustCompile(`again in (\d+) seconds?\.`)
 
 // beyondMargin is how much of the window a lag longer than the request waits leaves, so a fake's own lag, such as a
 // read that stays stale after the lag, still ends within the window.

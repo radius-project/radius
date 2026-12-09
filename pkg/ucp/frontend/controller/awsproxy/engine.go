@@ -96,6 +96,10 @@ type request struct {
 	// unknown are the top-level properties the last read couldn't return (native.RecordReader), which are unknown
 	// rather than absent.
 	unknown []string
+
+	// lookSpent is how much of CreateLookBudget the request has spent looking for a resource AWS may not show yet, over
+	// every lookup it makes (see lookUntilShown).
+	lookSpent time.Duration
 }
 
 // recordedValues returns the record's last-applied properties when no operation left values unconfirmed, and nil
@@ -1301,15 +1305,18 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		return handleError(ctx, r.id, err)
 	}
 	logger.Info("Deleting AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
+	// A delete AWS answers as not found counts as AWS not showing the resource yet only when it was sent inside the
+	// window.
+	unseen := time.Duration(0)
+	if r.handler != nil {
+		unseen = records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility)
+	}
 	requestToken, err := e.startDeleteCall(ctx, r, identifier, rec.Properties.DeleteToken)
 	if canWait(r, err, !resend) {
 		requestToken, err = waitToStart(ctx, r, rec, err), nil
 	}
-	unseen := time.Duration(0)
-	if r.handler != nil && isNotFound(err) {
-		unseen = records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility)
-	}
-	if unseen > 0 {
+	if unseen > 0 && isNotFound(err) {
+		unseen = max(records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility), time.Second)
 		// AWS may not show the resource UCP created moments ago yet, so the delete changed nothing.
 		records.StartFailed(rec, records.OperationDelete, native.OutcomeRejected, "", false)
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {

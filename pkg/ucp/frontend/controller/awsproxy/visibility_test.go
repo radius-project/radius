@@ -87,7 +87,7 @@ func Test_lookUntilShown(t *testing.T) {
 		c := usePausingClock(t)
 		sent := records.Now()
 		looks := 0
-		found, unseen, err := lookUntilShown(t.Context(), request(30*time.Second), &sent, func() (bool, error) {
+		found, unseen, err := lookUntilShown(t.Context(), request(30*time.Second), &sent, func(context.Context) (bool, error) {
 			looks++
 			return looks == 4, nil
 		})
@@ -107,7 +107,7 @@ func Test_lookUntilShown(t *testing.T) {
 		sent := records.Now().Add(-time.Hour)
 		for _, at := range []*time.Time{&sent, nil} {
 			looks := 0
-			found, unseen, err := lookUntilShown(t.Context(), request(30*time.Second), at, func() (bool, error) {
+			found, unseen, err := lookUntilShown(t.Context(), request(30*time.Second), at, func(context.Context) (bool, error) {
 				looks++
 				return false, nil
 			})
@@ -122,7 +122,7 @@ func Test_lookUntilShown(t *testing.T) {
 	t.Run("a window the request can wait out", func(t *testing.T) {
 		c := usePausingClock(t)
 		sent := records.Now()
-		found, unseen, err := lookUntilShown(t.Context(), request(10*time.Second), &sent, func() (bool, error) { return false, nil })
+		found, unseen, err := lookUntilShown(t.Context(), request(10*time.Second), &sent, func(context.Context) (bool, error) { return false, nil })
 		require.NoError(t, err)
 		require.False(t, found)
 		require.Zero(t, unseen, "the request looked for the whole window, so AWS must show the create by now")
@@ -133,19 +133,19 @@ func Test_lookUntilShown(t *testing.T) {
 		c := usePausingClock(t)
 		sent := records.Now()
 		window := 2 * time.Minute
-		found, unseen, err := lookUntilShown(t.Context(), request(window), &sent, func() (bool, error) { return false, nil })
+		found, unseen, err := lookUntilShown(t.Context(), request(window), &sent, func(context.Context) (bool, error) { return false, nil })
 		require.NoError(t, err)
 		require.False(t, found)
 		require.LessOrEqual(t, c.total(), CreateLookBudget, "the request waits no longer than its budget")
 		require.Greater(t, c.total(), CreateLookBudget-maxLookPause, "the request uses its budget")
-		require.Equal(t, window+records.ClockSkew-c.total(), unseen)
+		require.Equal(t, max(window+records.ClockSkew-c.total(), time.Second), unseen)
 	})
 
 	t.Run("an error ends it", func(t *testing.T) {
 		c := usePausingClock(t)
 		sent := records.Now()
 		failed := errors.New("list failed")
-		_, _, err := lookUntilShown(t.Context(), request(time.Minute), &sent, func() (bool, error) { return false, failed })
+		_, _, err := lookUntilShown(t.Context(), request(time.Minute), &sent, func(context.Context) (bool, error) { return false, failed })
 		require.ErrorIs(t, err, failed)
 		require.Empty(t, c.pauses)
 	})
@@ -155,13 +155,69 @@ func Test_lookUntilShown(t *testing.T) {
 		sent := records.Now()
 		ctx, cancel := context.WithCancel(t.Context())
 		looks := 0
-		_, _, err := lookUntilShown(ctx, request(time.Minute), &sent, func() (bool, error) {
+		_, _, err := lookUntilShown(ctx, request(time.Minute), &sent, func(context.Context) (bool, error) {
 			looks++
 			cancel()
 			return false, nil
 		})
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, 1, looks)
+	})
+	t.Run("a miss that began inside the window and returned after it", func(t *testing.T) {
+		c := usePausingClock(t)
+		sent := records.Now()
+		window := 30 * time.Second
+		looks := 0
+		found, unseen, err := lookUntilShown(t.Context(), request(window), &sent, func(context.Context) (bool, error) {
+			looks++
+			if looks == 1 {
+				// The lookup takes until after the window.
+				c.at = c.at.Add(window + records.ClockSkew + time.Second)
+			}
+			return false, nil
+		})
+		require.NoError(t, err)
+		require.False(t, found)
+		require.Zero(t, unseen)
+		require.Equal(t, 2, looks, "a miss is final only from a lookup that began after the window")
+		require.Equal(t, []time.Duration{0}, c.pauses)
+	})
+
+	t.Run("a request shares one budget over every lookup", func(t *testing.T) {
+		c := usePausingClock(t)
+		sent := records.Now()
+		r := request(2 * time.Minute)
+		for range 3 {
+			_, unseen, err := lookUntilShown(t.Context(), r, &sent, func(context.Context) (bool, error) { return false, nil })
+			require.NoError(t, err)
+			require.Positive(t, unseen)
+		}
+		require.LessOrEqual(t, c.total(), CreateLookBudget, "Find, Progress, and a read share the budget")
+	})
+
+	t.Run("a lookup after the first runs with the rest of the budget", func(t *testing.T) {
+		usePausingClock(t)
+		sent := records.Now()
+		r := request(2 * time.Minute)
+		r.lookSpent = CreateLookBudget - 2*time.Second
+		looks := 0
+		found, unseen, err := lookUntilShown(t.Context(), r, &sent, func(ctx context.Context) (bool, error) {
+			looks++
+			if looks == 1 {
+				_, ok := ctx.Deadline()
+				require.False(t, ok, "the first lookup has no deadline")
+				return false, nil
+			}
+			deadline, ok := ctx.Deadline()
+			require.True(t, ok)
+			require.LessOrEqual(t, time.Until(deadline), 2*time.Second)
+			<-ctx.Done()
+			return false, ctx.Err()
+		})
+		require.NoError(t, err, "a lookup that runs out of the budget is a miss UCP can't decide")
+		require.False(t, found)
+		require.GreaterOrEqual(t, unseen, time.Second)
+		require.Equal(t, 2, looks)
 	})
 }
 
@@ -263,5 +319,54 @@ func Test_Native_NotShownYet(t *testing.T) {
 		resp := h.delete(nativePath, testOwner)
 		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
 		require.Nil(t, h.record(nativePath))
+	})
+}
+
+// deleteLate is a handler whose delete call takes until after the window and then finds no resource.
+type deleteLate struct {
+	*nativefake.Handler
+	clock *pausingClock
+	after time.Duration
+}
+
+func (h deleteLate) Delete(ctx context.Context, region string, identifier string) error {
+	h.clock.mu.Lock()
+	h.clock.at = h.clock.at.Add(h.after)
+	h.clock.mu.Unlock()
+	return native.ErrNotFound
+}
+
+// Test_Native_NotShownYet_Straddle checks that a delete call sent inside the window, which AWS answers as not found
+// after the window passed, still keeps the record, and that a request that ends while it waits for AWS to show a
+// create keeps the record too.
+func Test_Native_NotShownYet_Straddle(t *testing.T) {
+	const window = time.Minute
+
+	t.Run("delete call", func(t *testing.T) {
+		c := usePausingClock(t)
+		h := newNativeHarness(t)
+		h.fake.Opts.CreateVisibility = window
+		h.deploy(nativePath, nativeProperties(1))
+		late := deleteLate{Handler: h.fake, clock: c, after: window + records.ClockSkew + time.Second}
+		registry, err := native.NewRegistry(schemas.Catalog{Native: map[string]string{nativeType: nativeSchemas[nativeType]}}, late)
+		require.NoError(t, err)
+		h.native = registry
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "Delete again in 1 second.")
+		require.NotNil(t, h.record(nativePath), "UCP keeps the record")
+	})
+
+	t.Run("the request ends while it waits", func(t *testing.T) {
+		usePausingClock(t)
+		records.Sleep = func(ctx context.Context, d time.Duration) error { return context.Canceled }
+		h := newNativeHarness(t)
+		h.fake.Opts.CreateVisibility = window
+		h.failCreate(h.fake, nativePath, nativeProperties(1))
+
+		resp := h.delete(nativePath, testOwner)
+		require.NotEqual(t, http.StatusNoContent, resp.status, resp.raw)
+		h.requireCreateKept(nativePath)
 	})
 }

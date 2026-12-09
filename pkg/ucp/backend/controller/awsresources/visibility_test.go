@@ -36,13 +36,20 @@ type lateShown struct {
 	mu     sync.Mutex
 	hidden int
 	reads  int
+
+	// firstRead, when set, runs during the first read, as a read that takes a while.
+	firstRead func()
 }
 
 func (h *lateShown) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	h.mu.Lock()
 	h.reads++
 	hide := op == native.OperationCreate && h.reads <= h.hidden
+	first := h.reads == 1
 	h.mu.Unlock()
+	if first && h.firstRead != nil {
+		h.firstRead()
+	}
 	if hide {
 		return native.Progress{}, native.ErrNotFound
 	}
@@ -50,17 +57,23 @@ func (h *lateShown) Progress(ctx context.Context, region string, identifier stri
 }
 
 // fakeSleep makes records.Sleep move records.Now ahead instead of waiting, until the test ends, and returns how far
-// it moved.
+// it moved. records.Now can also be moved with advance.
 func fakeSleep(t *testing.T) func() time.Duration {
+	slept, _ := fakeClock(t)
+	return slept
+}
+
+// fakeClock is fakeSleep, and also returns advance, which moves records.Now ahead by d.
+func fakeClock(t *testing.T) (func() time.Duration, func(d time.Duration)) {
 	var mu sync.Mutex
-	var slept time.Duration
+	var slept, moved time.Duration
 	now, sleep := records.Now, records.Sleep
 	t.Cleanup(func() { records.Now, records.Sleep = now, sleep })
 	start := time.Now()
 	records.Now = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()
-		return start.Add(slept)
+		return start.Add(slept + moved)
 	}
 	records.Sleep = func(ctx context.Context, d time.Duration) error {
 		mu.Lock()
@@ -68,11 +81,17 @@ func fakeSleep(t *testing.T) func() time.Duration {
 		slept += d
 		return ctx.Err()
 	}
-	return func() time.Duration {
+	elapsed := func() time.Duration {
 		mu.Lock()
 		defer mu.Unlock()
 		return slept
 	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
+		moved += d
+	}
+	return elapsed, advance
 }
 
 // Test_Run_CreateShownLate checks that the worker reads a create AWS doesn't show yet again until it does, while the
@@ -133,4 +152,26 @@ func Test_SendStart_MarksCreateSent(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rec)
 	require.NotNil(t, f.record().Properties.CreateSentAt)
+}
+
+// Test_Run_CreateMissStraddlesWindow checks that a read that began inside the window, and missed the create only after
+// the window passed, isn't final: the worker reads again, and that read finds it.
+func Test_Run_CreateMissStraddlesWindow(t *testing.T) {
+	_, advance := fakeClock(t)
+	f := newStartFixture(t, records.OperationCreate)
+	f.fake.Opts.CreateVisibility = 30 * time.Second
+	late := &lateShown{Handler: f.fake, hidden: 1, firstRead: func() { advance(time.Minute) }}
+	f.handler = late
+	rec, etag, err := f.store.Get(t.Context(), f.id)
+	require.NoError(t, err)
+	records.ClearStart(rec)
+	records.MarkCreateSent(rec)
+	_, err = f.store.Save(t.Context(), rec, etag)
+	require.NoError(t, err)
+	_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
+	require.NoError(t, err)
+
+	result := f.run(v1.OperationPut, f.db)
+	require.Nil(t, result.Error)
+	require.Equal(t, 2, late.reads)
 }

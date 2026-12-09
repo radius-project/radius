@@ -692,7 +692,7 @@ func (e *engine) readShown(ctx context.Context, r *request, rec *datamodel.AWSRe
 		current, err = e.readResource(ctx, r, identifier)
 		return current, 0, err
 	}
-	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func() (bool, error) {
+	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
 		var err error
 		current, err = e.readResource(ctx, r, identifier)
 		return current != nil, err
@@ -704,7 +704,7 @@ func (e *engine) readShown(ctx context.Context, r *request, rec *datamodel.AWSRe
 // handler's Progress. found is false when AWS has no such resource: unseen is then how much longer AWS may not show
 // the create (see lookUntilShown), during which the caller must not take it as never made.
 func createProgress(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (progress native.Progress, found bool, unseen time.Duration, err error) {
-	found, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func() (bool, error) {
+	found, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
 		var err error
 		progress, err = r.handler.Progress(ctx, r.region, identifier, native.OperationCreate)
 		if errors.Is(err, native.ErrNotFound) {
@@ -811,10 +811,12 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 
 	progress, found, unseen, err := createProgress(ctx, r, rec, identifier)
 	switch {
-	case isGoneForDelete(err), !found && unseen == 0:
+	case isGoneForDelete(err):
 		return removed()
 	case err != nil:
 		return keep(err)
+	case !found && unseen == 0:
+		return removed()
 	case !found:
 		rec.Properties.AWSIdentifier = identifier
 		keepCreate()
@@ -892,7 +894,7 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 // record's pending values. When Find finds nothing, unseen is how much longer AWS may not show the create (see
 // lookUntilShown), during which the caller must not take it as never made.
 func (e *engine) findShown(ctx context.Context, r *request, rec *datamodel.AWSResource) (identifier string, unseen time.Duration, err error) {
-	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func() (bool, error) {
+	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
 		var err error
 		identifier, err = e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
 		return identifier != "", err

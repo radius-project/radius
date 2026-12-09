@@ -18,6 +18,7 @@ package awsproxy
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/rand/v2"
 	"time"
@@ -41,36 +42,55 @@ const (
 )
 
 // lookUntilShown calls look, which looks up a record's first create in AWS and reports whether it found it, until it
-// finds it or fails, while AWS may not show the create UCP last sent at sent yet (records.CreateUnseen, from the handler's
-// native.Options.CreateVisibility) and CreateLookBudget lasts. It returns whether look found the create, and, when it
-// didn't, how much longer AWS may not show it: zero means AWS must show it by now, so the caller takes it as never
-// made, and more means the caller keeps the record and answers 409 (see notShownYet). The budget counts the pauses and
-// the time each look takes.
-func lookUntilShown(ctx context.Context, r *request, sent *time.Time, look func() (bool, error)) (bool, time.Duration, error) {
+// finds it or fails, while AWS may not show the create UCP last sent at sent yet (records.CreateUnseen, from the
+// handler's native.Options.CreateVisibility) and the request's CreateLookBudget lasts. It returns whether look found
+// the create, and, when it didn't, how much longer AWS may not show it: zero means AWS must show it by now, so the
+// caller takes it as never made, and more means the caller keeps the record and answers 409 (see notShownYet).
+//
+// Every call of one request shares the budget (request.lookSpent), which counts the pauses and the time each lookup
+// takes. A lookup that misses is final only when it began after the window passed, so one that began inside the window
+// and returned after it is followed by another. A lookup after the first runs with what is left of the budget, and
+// one that runs out of it is a miss UCP can't decide, so the caller answers 409.
+func lookUntilShown(ctx context.Context, r *request, sent *time.Time, look func(ctx context.Context) (bool, error)) (bool, time.Duration, error) {
 	window := r.handler.Options().CreateVisibility
-	spent := time.Duration(0)
 	pause := firstLookPause
-	for {
+	for first := true; ; first = false {
+		unseen := records.CreateUnseen(sent, window)
+		lookCtx, cancel := ctx, context.CancelFunc(func() {})
+		if !first {
+			lookCtx, cancel = context.WithTimeout(ctx, CreateLookBudget-r.lookSpent)
+		}
 		start := time.Now()
-		found, err := look()
-		spent += time.Since(start)
+		found, err := look(lookCtx)
+		cancel()
+		r.lookSpent += time.Since(start)
+		if err != nil && ctx.Err() == nil && errors.Is(lookCtx.Err(), context.DeadlineExceeded) {
+			return false, undecided(sent, window), nil
+		}
 		if found || err != nil {
 			return found, 0, err
 		}
-		unseen := records.CreateUnseen(sent, window)
 		if unseen == 0 {
 			return false, 0, nil
 		}
-		wait := min(jitter(pause), unseen)
-		if spent+wait > CreateLookBudget {
-			return false, unseen, nil
+		// After the window passes, wait is zero, and the next lookup decides.
+		wait := min(jitter(pause), records.CreateUnseen(sent, window))
+		if r.lookSpent+wait >= CreateLookBudget {
+			return false, undecided(sent, window), nil
 		}
 		if err := records.Sleep(ctx, wait); err != nil {
 			return false, 0, err
 		}
-		spent += wait
+		r.lookSpent += wait
 		pause = min(pause*2, maxLookPause)
 	}
+}
+
+// undecided returns how long a caller that couldn't decide whether AWS has a create UCP last sent at sent asks the
+// client to wait: the rest of the window, and at least a second, because the window may have passed only after the
+// last lookup began.
+func undecided(sent *time.Time, window time.Duration) time.Duration {
+	return max(records.CreateUnseen(sent, window), time.Second)
 }
 
 // jitter returns a random duration from half of d to d.
@@ -82,5 +102,9 @@ func jitter(d time.Duration) time.Duration {
 // yet, unseen. again names what to send again: Deploy or Delete.
 func notShownYet(r *request, again string, unseen time.Duration) armrpc_rest.Response {
 	seconds := int(math.Ceil(unseen.Seconds()))
-	return conflict("AWS may not show the AWS resource %q yet, because UCP sent its create moments ago, so UCP can't tell whether the create reached AWS. UCP changed nothing. %s again in %d seconds.", r.id.Name(), again, seconds)
+	unit := "seconds"
+	if seconds == 1 {
+		unit = "second"
+	}
+	return conflict("AWS may not show the AWS resource %q yet, because UCP sent its create moments ago, so UCP can't tell whether the create reached AWS. UCP changed nothing. %s again in %d %s.", r.id.Name(), again, seconds, unit)
 }

@@ -56,8 +56,8 @@ func (t *timedOut) Error() string {
 // passes. For an update of a handler that keeps state for it (native.UpdatePreparer), it calls UpdateProgress with
 // state, the record's. The timeout counts from when this worker started waiting, so a restarted worker waits it
 // again. Progress only reads AWS, so waiting again changes nothing in AWS. A create that Progress doesn't find while AWS
-// may not show it yet (records.CreateUnseen) is read again, at least unseenPoll apart, until AWS shows it or the
-// handler's CreateVisibility passes, and only then fails.
+// may not show it yet (records.CreateUnseen) is read again, at least unseenPoll apart, until AWS shows it or a read
+// that began after the handler's CreateVisibility passed misses, and only then fails.
 func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *datamodel.AWSResource, op string) (native.Progress, error) {
 	identifier, state := rec.Properties.AWSIdentifier, rec.Properties.UpdateState
 	t := c.clients.Native.Lookup(resources_aws.ToAWSResourceType(id))
@@ -74,6 +74,8 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *
 	deadline := Now().Add(timeout)
 	interval := ucp_aws.MinPollInterval
 	for {
+		// A read that misses counts as AWS not showing the create yet only when it began inside the window.
+		unseen := records.CreateUnseen(rec.Properties.CreateSentAt, t.Handler.Options().CreateVisibility)
 		var progress native.Progress
 		var err error
 		if preparer, ok := t.Handler.(native.UpdatePreparer); ok && nativeOp == native.OperationUpdate {
@@ -83,13 +85,11 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, rec *
 		}
 		var other *native.OtherProductError
 		wait := interval
-		if errors.Is(err, native.ErrNotFound) && nativeOp == native.OperationCreate {
+		if errors.Is(err, native.ErrNotFound) && nativeOp == native.OperationCreate && unseen > 0 {
 			// AWS may not show the create yet (native.Options.CreateVisibility), so the worker reads again until it does
-			// or the window passes.
-			if unseen := records.CreateUnseen(rec.Properties.CreateSentAt, t.Handler.Options().CreateVisibility); unseen > 0 {
-				wait = min(max(interval, unseenPoll), unseen)
-				err = nil
-			}
+			// or a read that began after the window misses. After the window, wait is zero.
+			wait = min(max(interval, unseenPoll), records.CreateUnseen(rec.Properties.CreateSentAt, t.Handler.Options().CreateVisibility))
+			err = nil
 		}
 		if errors.Is(err, native.ErrNotFound) {
 			if nativeOp == native.OperationDelete {
