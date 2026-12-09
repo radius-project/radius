@@ -61,7 +61,12 @@ UNIT_TEST_EXCLUDE ?=
 
 .PHONY: test
 test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart unit tests. Script tests run in make test-scripts.
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(if $(UNIT_TEST_EXCLUDE),$(filter-out $(UNIT_TEST_EXCLUDE),$(shell go list $(UNIT_TEST_PACKAGES))),$(UNIT_TEST_PACKAGES)) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+ifeq ($(strip $(UNIT_TEST_EXCLUDE)),)
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+else
+	packages="$$(go list $(UNIT_TEST_PACKAGES))" || exit 1; \
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$(printf '%s\n' $$packages | grep -vxF$(foreach package,$(UNIT_TEST_EXCLUDE), -e '$(package)')) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+endif
 
 # CI tests pkg/cli/helm in its own job, in two shards that run at the same time, because its API server tests run one
 # at a time and take most of its time. The first shard runs these slow tests and the second runs every other test, so
