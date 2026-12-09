@@ -333,6 +333,42 @@ func TestValidateAndMutateRequest(t *testing.T) {
 			},
 		},
 		{
+			name:     "invalid namespace in resource returns bad request",
+			testFile: testFileGenericValueGlobalScope,
+			modifyResource: func(newResource, oldResource *datamodel.SecretStore) {
+				newResource.Properties.Resource = "Radius-System/my-secret"
+			},
+			assertions: func(t *testing.T, resp rest.Response, err error, newResource, oldResource *datamodel.SecretStore) {
+				require.NoError(t, err)
+				r := resp.(*rest.BadRequestResponse)
+				require.Contains(t, r.Body.Error.Message, "'Radius-System' is the invalid namespace.")
+			},
+		},
+		{
+			name:     "invalid name in resource returns bad request",
+			testFile: testFileGenericValueGlobalScope,
+			modifyResource: func(newResource, oldResource *datamodel.SecretStore) {
+				newResource.Properties.Resource = "radius-system/My_Secret"
+			},
+			assertions: func(t *testing.T, resp rest.Response, err error, newResource, oldResource *datamodel.SecretStore) {
+				require.NoError(t, err)
+				r := resp.(*rest.BadRequestResponse)
+				require.Contains(t, r.Body.Error.Message, "'My_Secret' is the invalid resource name.")
+			},
+		},
+		{
+			name:     "malformed resource id returns bad request",
+			testFile: testFileGenericValueGlobalScope,
+			modifyResource: func(newResource, oldResource *datamodel.SecretStore) {
+				newResource.Properties.Resource = "radius-system/my-secret/extra"
+			},
+			assertions: func(t *testing.T, resp rest.Response, err error, newResource, oldResource *datamodel.SecretStore) {
+				require.NoError(t, err)
+				r := resp.(*rest.BadRequestResponse)
+				require.Equal(t, "'radius-system/my-secret/extra' is the invalid resource id", r.Body.Error.Message)
+			},
+		},
+		{
 			name:     "invalid basicAuthentication resource",
 			testFile: testFileBasicAuthenticationInvalid,
 			assertions: func(t *testing.T, resp rest.Response, err error, newResource, oldResource *datamodel.SecretStore) {
@@ -581,6 +617,25 @@ func TestUpsertSecret(t *testing.T) {
 		_, err = UpsertSecret(t.Context(), newResource, nil, opt)
 		require.Error(t, err)
 		require.Equal(t, err.Error(), "no Kubernetes namespace")
+	})
+
+	t.Run("create a new secret resource with invalid namespace in resource", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		sc := database.NewMockClient(ctrl)
+
+		newResource := testutil.MustGetTestData[datamodel.SecretStore](testFileGenericValueGlobalScope)
+		newResource.Properties.Resource = "Radius-System/my-secret"
+
+		opt := &controller.Options{
+			DatabaseClient: sc,
+			KubeClient:     k8sutil.NewFakeKubeClient(nil),
+		}
+
+		resp, err := UpsertSecret(t.Context(), newResource, nil, opt)
+		require.NoError(t, err)
+
+		r := resp.(*rest.BadRequestResponse)
+		require.Contains(t, r.Body.Error.Message, "'Radius-System' is the invalid namespace.")
 	})
 
 	t.Run("create a new secret resource with empty resource", func(t *testing.T) {
