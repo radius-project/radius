@@ -37,9 +37,9 @@ tools:
 
   - name: bicep
     makePrefix: BICEP
-    version: v0.46.1
-    update: false
-    notes: Bicep upgrades require manual ACR and local OCI compatibility testing; local registries must be explicitly trusted.
+    version: v0.49.2
+    update: true
+    notes: Review registry and extension compatibility when upgrading; local registries and custom clouds require explicit trust.
     source:
       type: github-release
       repository: Azure/bicep
@@ -48,22 +48,22 @@ tools:
     platforms:
       linux_amd64:
         asset: bicep-linux-x64
-        checksum: 3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9
+        checksum: 0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5
       linux_arm64:
         asset: bicep-linux-arm64
-        checksum: 9e1b4302ff15d6cb0f756c876d58e1dd19b63ba37929f9d004949d714b369348
+        checksum: 48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e
       darwin_amd64:
         asset: bicep-osx-x64
-        checksum: b7543d186a29bb0b3971a0b3fc2f6f805de316232fd56c3a880aa86dea9a9035
+        checksum: 1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e
       darwin_arm64:
         asset: bicep-osx-arm64
-        checksum: 7e1064cc780e1767822d7f112f25fdbe72c956e40f75c24254ce8530b41d649a
+        checksum: 8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68
       windows_amd64:
         asset: bicep-win-x64.exe
-        checksum: 441d3d6094513acaa8a9be0b96b754d174bc0c19064c7be04e35b87e67b66250
+        checksum: acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3
       windows_arm64:
         asset: bicep-win-arm64.exe
-        checksum: f5533ca613cd89b771a1ed2519cb2385f5fce434301659d87d66be64718454aa
+        checksum: 0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea
     checksumSource:
       type: download
     versionFiles:

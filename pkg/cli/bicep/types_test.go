@@ -24,12 +24,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/cli/bicep/tools"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/cli/setup"
@@ -74,11 +76,15 @@ type flakyFS struct {
 	failMkdirTemp   bool
 	failWriteSubstr string
 	failReadSubstr  string
+	tempDir         string
 }
 
 func (f flakyFS) MkdirTemp(dir, pattern string) (string, error) {
 	if f.failMkdirTemp {
 		return "", errors.New("mkdirtemp failed")
+	}
+	if f.tempDir != "" {
+		return f.tempDir, nil
 	}
 	return f.FileSystem.MkdirTemp(dir, pattern)
 }
@@ -106,6 +112,26 @@ func newBicepServer(t *testing.T) *httptest.Server {
 	return server
 }
 
+func Test_PrepareTemplate_RemoteBuildErrorIncludesBicepMigration(t *testing.T) {
+	compiler, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("BICEP", compiler)
+	t.Setenv("RADIUS_UNIT_BICEP_COMPILER", "true")
+	t.Setenv("RADIUS_UNIT_BICEP_CONFIG", "unexpected-config")
+	server := newBicepServer(t)
+
+	_, _, err = newTestImpl().PrepareTemplate(t.Context(), server.URL+"/app.bicep?token=secret")
+	require.Error(t, err)
+	require.ErrorContains(t, err, "failed to build remote template")
+	require.ErrorContains(t, err, "remote builds require Bicep with --config support")
+	require.ErrorContains(t, err, "to install Bicep "+tools.BicepVersion)
+	require.ErrorContains(t, err, `run "rad bicep download"`)
+	require.ErrorContains(t, err, "update the executable selected by BICEP")
+	require.NotContains(t, err.Error(), "secret")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+}
+
 func Test_downloadTemplate_Success(t *testing.T) {
 	content := []byte("resource foo 'Foo' = {}\n")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,10 +139,6 @@ func Test_downloadTemplate_Success(t *testing.T) {
 		_, _ = w.Write(content)
 	}))
 	defer server.Close()
-
-	// Run from an isolated directory with no bicepconfig.json in any parent so the fallback
-	// (default Radius config) path is exercised deterministically.
-	t.Chdir(t.TempDir())
 
 	i := newTestImpl()
 	localPath, cleanup, err := i.downloadTemplate(t.Context(), server.URL+"/dir/app.bicep")
@@ -130,38 +152,35 @@ func Test_downloadTemplate_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, content, got)
 
-	// With no bicepconfig.json discoverable, the generated default is written alongside.
-	configBytes, err := os.ReadFile(filepath.Join(filepath.Dir(localPath), "bicepconfig.json"))
-	require.NoError(t, err)
-	require.Equal(t, setup.GetVersionedBicepConfig(), string(configBytes))
-
 	// Cleanup removes the temporary directory.
 	cleanup()
 	_, err = os.Stat(localPath)
 	require.True(t, os.IsNotExist(err))
 }
 
-func Test_downloadTemplate_CopiesWorkingDirBicepConfig(t *testing.T) {
-	content := []byte("resource foo 'Foo' = {}\n")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(content)
-	}))
-	defer server.Close()
-
-	// A bicepconfig.json in the working directory should be reused rather than the default.
+func Test_remoteBicepConfig_ReusesOriginalConfig(t *testing.T) {
 	workDir := t.TempDir()
-	customConfig := `{"extensions":{"radius":"br:example.azurecr.io/radius:custom"}}`
-	require.NoError(t, os.WriteFile(filepath.Join(workDir, "bicepconfig.json"), []byte(customConfig), 0600))
+	configPath := filepath.Join(workDir, "bicepconfig.json")
+	require.NoError(t, os.WriteFile(configPath, []byte(`{"extends":"./base.json"}`), 0600))
 	t.Chdir(workDir)
 
-	i := newTestImpl()
-	localPath, cleanup, err := i.downloadTemplate(t.Context(), server.URL+"/app.bicep")
+	destDir := t.TempDir()
+	got, err := newTestImpl().remoteBicepConfig(destDir)
 	require.NoError(t, err)
-	defer cleanup()
+	require.Equal(t, configPath, got)
+	_, err = os.Stat(filepath.Join(destDir, "bicepconfig.json"))
+	require.True(t, os.IsNotExist(err))
+}
 
-	configBytes, err := os.ReadFile(filepath.Join(filepath.Dir(localPath), "bicepconfig.json"))
+func Test_remoteBicepConfig_Default(t *testing.T) {
+	t.Chdir(t.TempDir())
+	destDir := t.TempDir()
+	configPath, err := newTestImpl().remoteBicepConfig(destDir)
 	require.NoError(t, err)
-	require.Equal(t, customConfig, string(configBytes))
+	require.Equal(t, filepath.Join(destDir, "bicepconfig.json"), configPath)
+	configBytes, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.Equal(t, setup.GetVersionedBicepConfig(), string(configBytes))
 }
 
 func Test_downloadTemplate_ExceedsMaxSize(t *testing.T) {
@@ -338,31 +357,32 @@ func Test_downloadTemplate_WriteTemplateError(t *testing.T) {
 	require.ErrorContains(t, err, "failed to write remote template")
 }
 
-func Test_downloadTemplate_WriteBicepConfigError(t *testing.T) {
+func Test_remoteBicepConfig_WriteError(t *testing.T) {
 	// Isolated working dir forces the fallback (generated) config write, which is made to fail.
 	t.Chdir(t.TempDir())
-	server := newBicepServer(t)
 	i := &Impl{
 		FileSystem: flakyFS{FileSystem: filesystem.NewOSFS(), failWriteSubstr: "bicepconfig.json"},
 		Output:     &output.OutputWriter{Writer: io.Discard},
 	}
-	_, _, err := i.downloadTemplate(t.Context(), server.URL+"/app.bicep")
+	_, err := i.remoteBicepConfig(t.TempDir())
 	require.ErrorContains(t, err, "failed to write bicepconfig.json")
 }
 
-func Test_downloadTemplate_ReadWorkingDirConfigError(t *testing.T) {
-	// A bicepconfig.json exists in the working dir, but reading it fails.
-	workDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(workDir, "bicepconfig.json"), []byte("{}"), 0600))
-	t.Chdir(workDir)
-
+func Test_PrepareTemplate_ConfigErrorCleansDownload(t *testing.T) {
+	t.Chdir(t.TempDir())
 	server := newBicepServer(t)
+	compiler, err := os.Executable()
+	require.NoError(t, err)
+	t.Setenv("BICEP", compiler)
+	downloadDir := t.TempDir()
 	i := &Impl{
-		FileSystem: flakyFS{FileSystem: filesystem.NewOSFS(), failReadSubstr: "bicepconfig.json"},
+		FileSystem: flakyFS{FileSystem: filesystem.NewOSFS(), failWriteSubstr: "bicepconfig.json", tempDir: downloadDir},
 		Output:     &output.OutputWriter{Writer: io.Discard},
 	}
-	_, _, err := i.downloadTemplate(t.Context(), server.URL+"/app.bicep")
-	require.ErrorContains(t, err, "failed to read")
+	_, _, err = i.PrepareTemplate(t.Context(), server.URL+"/app.bicep")
+	require.ErrorContains(t, err, "failed to write bicepconfig.json")
+	_, err = os.Stat(downloadDir)
+	require.True(t, os.IsNotExist(err))
 }
 
 func Test_downloadTemplate_MalformedURL(t *testing.T) {
