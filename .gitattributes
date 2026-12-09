@@ -10,6 +10,17 @@
 # Declare files that will always have CRLF line endings on checkout.
 *.{cmd,[cC][mM][dD]} text eol=crlf
 *.{bat,[bB][aA][tT]} text eol=crlf
+*.sln text eol=crlf
+
+# Keep Windows-only files with Windows line endings.
+*.winfile eol=crlf
+
+# .NET source and project files
+*.cs text diff=csharp
+*.csproj text
+*.vbproj text
+*.fsproj text
+*.dbproj text
 
 # Common files
 *.pdf binary

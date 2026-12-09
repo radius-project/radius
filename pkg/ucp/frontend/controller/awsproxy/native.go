@@ -475,12 +475,13 @@ func updateIntent(a applied) string {
 
 // startUpdate starts an update and returns the token the worker polls: Cloud Control's request token, or an operation
 // ID UCP makes for a native handler. A native update gets the record's update token, which UCP keeps apart from the
-// operation ID, so it is never returned to the caller.
-func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch) (string, error) {
+// operation ID, so it is never returned to the caller, and owned and checkpoint, the members the alias owned before
+// the update and how the handler saves the members it owns (see native.ScopedReader).
+func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch, owned []map[string]any, checkpoint func([]map[string]any) error) (string, error) {
 	if r.handler != nil {
 		err := r.handler.Update(ctx, native.UpdateRequest{
 			Region: r.region, Identifier: identifier, Current: current, Desired: desired, Patch: patch,
-			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState,
+			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState, Owned: owned, Checkpoint: checkpoint,
 		})
 		if err != nil {
 			return "", awsapi.StartError(err)
@@ -654,6 +655,12 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		records.KeepPending(rec)
 	}
 	records.FinishCreate(rec)
+	// The create's values, which a resend may have added to (see resendMembers), are now the alias's, so the members it
+	// reads and owns are worked out again from the recovered record.
+	var resp armrpc_rest.Response
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, identifier, properties); resp != nil || err != nil {
+		return resp, err
+	}
 	current, err := e.readResource(ctx, r, identifier)
 	if err != nil {
 		return handleError(ctx, r.id, err)

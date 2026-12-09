@@ -134,9 +134,10 @@ type IdentifierEncoder interface {
 // Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP reads the
 // record, picks the handler that serves the PUT (the one that started a pending operation), and, when that handler
 // implements Validator, calls Validate with the template's properties before it recovers, reserves, or takes over
-// anything, so a template it rejects is never saved for a later DELETE to send again (see CreateRequest.FromRecord),
-// and never takes a resource over. UCP doesn't call it for an `existing` lookup, an identifier, or a lost create's saved values.
-// A value it can't use is a *Failure with ClientError set, which the caller gets as 400 with its message.
+// anything, so a template it rejects is never saved for a later DELETE to send again, such as a lost create UCP sends
+// again (see CreateRequest.FromRecord) or a scoped resend's members, and never takes a resource over. UCP doesn't call
+// it for an `existing` lookup, an identifier, or a lost create's saved values. A value it can't use is a *Failure with
+// ClientError set, which the caller gets as 400 with its message.
 type Validator interface {
 	Validate(properties map[string]any) error
 }
@@ -198,8 +199,17 @@ type Cleaner interface {
 // ScopedReader is implemented by a handler whose resource is some members of a parent that others can add members to
 // as well, such as users a template adds to an existing IAM group. Read alone sees every member of the parent, so a
 // redeploy would remove members added outside Radius. UCP calls ReadScoped instead of Read, with the property sets the
-// alias may have applied: on a PUT, the last-applied, possibly applied, and desired properties, and otherwise the
-// last-applied and possibly applied ones. A handler that implements ScopedReader also implements ScopedDeleter.
+// alias may have applied: the last-applied properties, or the members the alias owns after an update that failed, the
+// possibly applied properties, and on a PUT the desired ones. A handler that implements ScopedReader also implements
+// ScopedDeleter.
+//
+// Its Update says which members the alias owns, so a failed or interrupted update never makes a member the parent had
+// before, such as one added outside Radius, the alias's. The alias owns the members it owned before (UpdateRequest.Owned),
+// without those whose removal AWS confirmed, and with those the update may have added: members the read before the
+// update didn't show, whose own add succeeded, may have applied, or was being sent. Update calls
+// UpdateRequest.Checkpoint before each call that adds members, with them, and after each removal AWS confirmed, without
+// it, and a failed Update reports what the alias owns in Failure.Owned (see awsapi.ChangeMembers). Once a deploy
+// succeeds, the alias owns the members its template lists.
 type ScopedReader interface {
 	// ReadScoped returns the properties of the resource with the identifier, with only the members that one of
 	// managed lists, or ErrNotFound when the parent has none of them. managed is nil when UCP has no record of the
@@ -208,8 +218,8 @@ type ScopedReader interface {
 }
 
 // ScopedDeleter is implemented by a handler that implements ScopedReader. UCP calls DeleteScoped instead of Delete,
-// with the last-applied and possibly applied properties, so the delete removes only the members the alias may have
-// added and leaves the rest of the parent as it is.
+// with the property sets the alias may have applied, as for ReadScoped outside a PUT, so the delete removes only the
+// members the alias may have added and leaves the rest of the parent as it is.
 type ScopedDeleter interface {
 	// DeleteScoped starts removing the members managed lists from the resource with the identifier. It returns
 	// ErrNotFound when the parent has none of them.
@@ -326,6 +336,17 @@ type UpdateRequest struct {
 	// State is what UpdatePreparer.UpdateState returned before the first call of this update, for a handler that
 	// implements it, and "" otherwise.
 	State string
+
+	// Owned, for a handler that implements ScopedReader, are the members the alias owned before this update, without
+	// those another alias holds, as property sets in the form ReadScoped takes. Update reports what the alias owns from
+	// them (Checkpoint and Failure.Owned).
+	Owned []map[string]any
+
+	// Checkpoint, for a handler that implements ScopedReader, saves owned on UCP's record as the members the alias owns,
+	// so an update UCP stops in owns them. Update calls it before each call that adds members, with them, so the record
+	// only ever owns members of calls that started, and after each call AWS confirmed that removes members, without them.
+	// When it fails, Update makes no more calls. It is nil outside UCP's update, such as in a test.
+	Checkpoint func(owned []map[string]any) error
 }
 
 // Resource is a resource List returns.
@@ -389,6 +410,12 @@ type Failure struct {
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
 	Outcome Outcome
+
+	// Owned, for a failed Update of a handler that implements ScopedReader, are the members the alias owns after the
+	// failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't say: UCP
+	// keeps what the last UpdateRequest.Checkpoint saved, or what the alias owned before when Outcome is
+	// OutcomeRejected.
+	Owned []map[string]any
 }
 
 // Error returns the message.
@@ -462,6 +489,12 @@ type Options struct {
 	// Members, for a handler that implements ScopedReader and gives each alias its own identifier, names the members
 	// two aliases must not both hold (see Members).
 	Members *Members
+
+	// OwnedKeys, for a handler that implements ScopedReader, are top-level properties that only the members the alias
+	// owns hold (Failure.Owned and UpdateRequest.Checkpoint), such as Lake Formation grant options owned without their
+	// permission. UCP leaves them out of every other property set it gives the handler, such as the last-applied
+	// properties of a record an older UCP saved from a template that set one.
+	OwnedKeys []string
 
 	// DisruptiveUpdate is true for a type whose update restarts or interrupts the resource, such as one that must be
 	// stopped to change, so an update UCP doesn't need costs more than a failed deploy. When Equivalent counts AWS's

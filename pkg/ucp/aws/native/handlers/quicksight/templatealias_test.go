@@ -293,15 +293,18 @@ func Test_TemplateAlias_UpdateNotShown(t *testing.T) {
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
 	require.False(t, failure.ClientError)
+	require.False(t, failure.Throttled)
 	require.Contains(t, failure.Message, "Deploy again")
 	require.Equal(t, settleReads+1+confirmReads, api.calls["DescribeTemplateAlias"], "the create's reads until the alias shows, then confirmReads")
 
-	// A read that fails while confirming is named in the failure, and stays unknown.
+	// A read that fails while confirming is named in the failure, and stays unknown. AWS throttled it, so the failure
+	// is Throttled, which UCP answers with 429.
 	api.holdVersion = false
 	api.errs["DescribeTemplateAlias"] = fault("ThrottlingException", "slow down")
 	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: id, Desired: with(aliasTemplate(), map[string]any{"TemplateVersionNumber": float64(1)})})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.True(t, failure.Throttled)
 	require.Contains(t, failure.Message, "ThrottlingException")
 
 	// A context that ends stops the wait.

@@ -19,10 +19,14 @@ package nativetest
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 // Deployment deploys templates of one alias through UCP's controllers and worker, as the suite's cases do, with the
@@ -67,4 +71,57 @@ func (d *Deployment) Delete() int {
 		d.h.finish()
 	}
 	return resp.status
+}
+
+// Remove deletes the alias, sending the DELETE again while another operation holds the record, and finishes the
+// operation it starts. It fails the test unless UCP removes the record.
+func (d *Deployment) Remove() {
+	d.h.t.Helper()
+	d.h.removeEventually()
+	require.Nil(d.h.t, d.h.record())
+}
+
+// Edit changes the alias's record as change says and saves it, such as to stand for a record an older UCP saved.
+func (d *Deployment) Edit(change func(rec *datamodel.AWSResource)) {
+	d.h.t.Helper()
+	id, err := resources.ParseResource(d.h.path())
+	require.NoError(d.h.t, err)
+	store := records.NewStore(d.h.db)
+	rec, etag, err := store.Get(d.h.t.Context(), id)
+	require.NoError(d.h.t, err)
+	change(rec)
+	_, err = store.Save(d.h.t.Context(), rec, etag)
+	require.NoError(d.h.t, err)
+}
+
+// StopAt makes UCP stop at the point hook runs the function it is given, during the next request: every later save of
+// that request fails, as when UCP stops, and the record keeps what it had.
+func (d *Deployment) StopAt(hook func(stop func())) {
+	d.h.t.Helper()
+	stop(d.h.t, d.h, hook)
+}
+
+// DeployStale deploys properties once the operation UCP stopped in has gone stale, as a request after UCP restarts
+// does, and fails the test unless the deploy succeeds.
+func (d *Deployment) DeployStale(properties map[string]any) {
+	d.h.t.Helper()
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	defer func() { records.Now = time.Now }()
+	d.h.deployEventually(properties)
+}
+
+// StopAfterReserve makes UCP stop right after the next request reserves the alias's record, before it saves anything
+// more: every later save of that request fails, and the record keeps what the reservation saved.
+func (d *Deployment) StopAfterReserve() {
+	d.h.t.Helper()
+	d.h.stopAfterReserve()
+}
+
+// DeleteStale deletes the alias once the operation UCP stopped in has gone stale, as a request after UCP restarts
+// does, and fails the test unless UCP removes the record.
+func (d *Deployment) DeleteStale() {
+	d.h.t.Helper()
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	defer func() { records.Now = time.Now }()
+	d.Remove()
 }

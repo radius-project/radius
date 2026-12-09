@@ -49,9 +49,14 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go/middleware"
+
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 const (
@@ -118,6 +123,11 @@ type Session struct {
 	next     int
 	identity *sts.GetCallerIdentityOutput
 	scrubbed []string
+
+	// lose holds the operations whose next call loses its response (see LoseResponse), and denying the operation
+	// whose retry AWS denies next.
+	lose    map[string]bool
+	denying string
 }
 
 // Recording reports whether RADIUS_AWS_RECORD is 1, so tests call AWS and save cassettes.
@@ -164,15 +174,25 @@ func (s *Session) Recording() bool {
 }
 
 // Config returns the AWS config for the handler under test. When recording, it uses the default credentials and
-// region us-west-2. When replaying, it uses fake credentials, and the SDK makes no retries.
+// region us-west-2. When replaying, it uses fake credentials, and the SDK retries only a call whose response
+// LoseResponse lost, at once. Like the clients of every native handler, its clients keep the SDK's attempts of a
+// failed call on its error (awsapi.RecordAttempts).
 func (s *Session) Config(ctx context.Context) aws.Config {
 	s.t.Helper()
 	if !s.recording {
 		return aws.Config{
-			Region:           Region,
-			Credentials:      credentials.NewStaticCredentialsProvider("AKIAREPLAY", "replay", ""),
-			HTTPClient:       &http.Client{Transport: replayer{s}},
-			RetryMaxAttempts: 1,
+			Region:      Region,
+			Credentials: credentials.NewStaticCredentialsProvider("AKIAREPLAY", "replay", ""),
+			HTTPClient:  &http.Client{Transport: losing{s: s, next: replayer{s}}},
+			APIOptions:  []func(*middleware.Stack) error{awsapi.RecordAttempts},
+			Retryer: func() aws.Retryer {
+				return retry.NewStandard(func(o *retry.StandardOptions) {
+					o.MaxAttempts = 2
+					o.Retryables = []retry.IsErrorRetryable{retry.IsErrorRetryableFunc(func(error) aws.Ternary { return s.retrying() })}
+					o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+					o.RateLimiter = ratelimit.None
+				})
+			},
 		}
 	}
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(Region))
@@ -184,8 +204,110 @@ func (s *Session) Config(ctx context.Context) aws.Config {
 		s.t.Fatalf("failed to read the AWS account to record in: %v", err)
 	}
 	s.identity = identity
-	cfg.HTTPClient = &http.Client{Transport: recorder{s: s, next: http.DefaultTransport}}
+	cfg.HTTPClient = &http.Client{Transport: losing{s: s, next: recorder{s: s, next: http.DefaultTransport}}}
+	cfg.APIOptions = append(cfg.APIOptions, awsapi.RecordAttempts)
 	return cfg
+}
+
+// LoseResponse makes the next call of the operation, such as AddUserToGroup, reach AWS, or take its recorded response
+// when replaying, but the SDK gets a 500 in place of the response, as when it was lost. AWS then denies the SDK's retry
+// of the call with an access denied error, without the retry reaching AWS or the cassette. AWS applied the call, so
+// the calls after it see what it did. A test uses it to check what a handler does when it can't tell whether AWS
+// applied a call (see awsapi.Retried).
+func (s *Session) LoseResponse(operation string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lose == nil {
+		s.lose = map[string]bool{}
+	}
+	s.lose[operation] = true
+}
+
+// retrying returns aws.TrueTernary while the SDK is to retry a call whose response LoseResponse lost, and
+// aws.FalseTernary otherwise.
+func (s *Session) retrying() aws.Ternary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return aws.BoolTernary(s.denying != "")
+}
+
+// losing serves the calls LoseResponse loses the response of, and their retries, and sends every other call to next.
+type losing struct {
+	s    *Session
+	next http.RoundTripper
+}
+
+// RoundTrip answers a retry of a call whose response was lost with an access denied error, and sends any other call
+// to next. When the call's response is to be lost, it answers with a 500 in place of next's response.
+func (l losing) RoundTrip(req *http.Request) (*http.Response, error) {
+	s := l.s
+	_, op := operation(req)
+	s.mu.Lock()
+	deny := s.denying == op
+	if deny {
+		s.denying = ""
+	}
+	s.mu.Unlock()
+	if deny {
+		return failed(req, http.StatusForbidden)
+	}
+
+	resp, err := l.next.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	s.mu.Lock()
+	lose := s.lose[op]
+	if lose {
+		delete(s.lose, op)
+		s.denying = op
+	}
+	s.mu.Unlock()
+	if !lose {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return failed(req, http.StatusInternalServerError)
+}
+
+// failed returns the error AWS answers req with: an internal error for 500, and access denied for 403, in the
+// request's protocol, which its Content-Type and service name: EC2's query protocol, the query protocol of the other
+// services, such as IAM, or JSON.
+func failed(req *http.Request, status int) (*http.Response, error) {
+	service, op := operation(req)
+	contentType := req.Header.Get("Content-Type")
+	header := http.Header{}
+	var body string
+	switch {
+	case strings.HasPrefix(contentType, "application/x-www-form-urlencoded") && service == "EC2":
+		code := map[int]string{http.StatusInternalServerError: "InternalError", http.StatusForbidden: "UnauthorizedOperation"}[status]
+		header.Set("Content-Type", "text/xml")
+		body = `<?xml version="1.0" encoding="UTF-8"?><Response><Errors><Error><Code>` + code + `</Code><Message>` + code + `</Message></Error></Errors><RequestID>awsreplay</RequestID></Response>`
+	case strings.HasPrefix(contentType, "application/x-www-form-urlencoded"):
+		code := map[int]string{http.StatusInternalServerError: "InternalFailure", http.StatusForbidden: "AccessDenied"}[status]
+		kind := map[int]string{http.StatusInternalServerError: "Receiver", http.StatusForbidden: "Sender"}[status]
+		header.Set("Content-Type", "text/xml")
+		body = `<ErrorResponse><Error><Type>` + kind + `</Type><Code>` + code + `</Code><Message>` + code + `</Message></Error><RequestId>awsreplay</RequestId></ErrorResponse>`
+	case strings.Contains(contentType, "json") || contentType == "":
+		code := map[int]string{http.StatusInternalServerError: "InternalServerException", http.StatusForbidden: "AccessDeniedException"}[status]
+		header.Set("Content-Type", cmp.Or(contentType, "application/json"))
+		header.Set("X-Amzn-Errortype", code)
+		body = `{"__type":"` + code + `","message":"` + code + `"}`
+	default:
+		return nil, fmt.Errorf("awsreplay: LoseResponse doesn't support the protocol of %s %s, whose Content-Type is %q", service, op, contentType)
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Status:        fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:        header,
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
+		Request:       req,
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+	}, nil
 }
 
 // Input returns the value of the environment variable name when recording, and saves it in the cassette, and the

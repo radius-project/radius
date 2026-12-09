@@ -395,8 +395,9 @@ func (h *ManagedInsightRule) Create(ctx context.Context, request native.CreateRe
 	if desiredState(request.Properties) == ruleDisabled {
 		if err := h.disableNew(ctx, request.Region, id); err != nil {
 			return id.String(), &native.Failure{
-				Message: fmt.Sprintf("AWS made the managed Contributor Insights rule of the template %q for %q enabled, and Radius couldn't disable it: %v. Deploy again to disable it", id.template, id.resourceARN, err),
-				Outcome: native.OutcomePartial,
+				Message:   fmt.Sprintf("AWS made the managed Contributor Insights rule of the template %q for %q enabled, and Radius couldn't disable it: %v. Deploy again to disable it", id.template, id.resourceARN, err),
+				Throttled: awsapi.Throttled(err),
+				Outcome:   native.OutcomePartial,
 			}
 		}
 		if err := h.confirm(ctx, id, "disabling", h.showsState(ctx, request.Region, id, ruleDisabled)); err != nil {
@@ -449,7 +450,7 @@ func (h *ManagedInsightRule) confirm(ctx context.Context, id ruleID, what string
 	if last != nil {
 		message += fmt.Sprintf(" (the last read failed: %v)", last)
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(last), Outcome: native.OutcomeUnknown}
 }
 
 // showsState returns a read that reports whether AWS lists the rule with state.

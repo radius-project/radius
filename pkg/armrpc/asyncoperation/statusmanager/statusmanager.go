@@ -74,9 +74,8 @@ func New(databaseClient database.Client, queueClient queue.Client, location stri
 	}
 }
 
-// operationStatusResourceID function is to build the operationStatus resourceID.
-func (aom *statusManager) operationStatusResourceID(id resources.ID, operationID uuid.UUID) string {
-	return fmt.Sprintf("%s/providers/%s/locations/%s/operationstatuses/%s", id.PlaneScope(), strings.ToLower(id.ProviderNamespace()), aom.location, operationID)
+func operationStatusID(id resources.ID, location string, operationID uuid.UUID) string {
+	return fmt.Sprintf("%s/providers/%s/locations/%s/operationstatuses/%s", id.PlaneScope(), strings.ToLower(id.ProviderNamespace()), location, operationID)
 }
 
 // QueueAsyncOperation creates and saves a new status resource with the given parameters in datastore, and queues
@@ -93,7 +92,7 @@ func (aom *statusManager) QueueAsyncOperation(ctx context.Context, sCtx *v1.ARMR
 		return errors.New("*servicecontext.ARMRequestContext is unset")
 	}
 
-	opID := aom.operationStatusResourceID(sCtx.ResourceID, sCtx.OperationID)
+	opID := operationStatusID(sCtx.ResourceID, aom.location, sCtx.OperationID)
 	aos := &Status{
 		ID:               opID,
 		Name:             sCtx.OperationID.String(),
@@ -130,7 +129,7 @@ func (aom *statusManager) QueueAsyncOperation(ctx context.Context, sCtx *v1.ARMR
 
 // Get gets a status object from the datastore or an error if the retrieval fails.
 func (aom *statusManager) Get(ctx context.Context, id resources.ID, operationID uuid.UUID) (*Status, error) {
-	obj, err := aom.databaseClient.Get(ctx, aom.operationStatusResourceID(id, operationID))
+	obj, err := aom.databaseClient.Get(ctx, operationStatusID(id, aom.location, operationID))
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +145,7 @@ func (aom *statusManager) Get(ctx context.Context, id resources.ID, operationID 
 // Update retrieves an existing operation status resource from the store, updates its fields with the
 // given parameters, and saves it back to the store.
 func (aom *statusManager) Update(ctx context.Context, id resources.ID, operationID uuid.UUID, state v1.ProvisioningState, endTime *time.Time, opError *v1.ErrorDetails, properties map[string]any) error {
-	opID := aom.operationStatusResourceID(id, operationID)
+	opID := operationStatusID(id, aom.location, operationID)
 	obj, err := aom.databaseClient.Get(ctx, opID)
 	if err != nil {
 		return err
@@ -180,7 +179,7 @@ func (aom *statusManager) Update(ctx context.Context, id resources.ID, operation
 // Delete deletes the operation status resource associated with the given ID and
 // operationID, and returns an error if unsuccessful.
 func (aom *statusManager) Delete(ctx context.Context, id resources.ID, operationID uuid.UUID) error {
-	return aom.databaseClient.Delete(ctx, aom.operationStatusResourceID(id, operationID))
+	return aom.databaseClient.Delete(ctx, operationStatusID(id, aom.location, operationID))
 }
 
 // queueRequestMessage function is to put the async operation message to the queue to be worked on.

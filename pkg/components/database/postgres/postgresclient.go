@@ -310,38 +310,38 @@ LIMIT $6`
 
 var _ database.Enumerator = (*PostgresClient)(nil)
 
-// Enumerate implements database.Enumerator. It reads every row before calling fn, so fn may use the client.
+// Enumerate implements database.Enumerator. It releases each page before callbacks
+// so they can use the same connection, including deleting already visited rows.
 func (p *PostgresClient) Enumerate(ctx context.Context, fn func(obj *database.Object) error) error {
 	if ctx == nil {
 		return &database.ErrInvalid{Message: "invalid argument. 'ctx' is required"}
 	}
 
-	rows, err := p.api.Query(ctx, "SELECT original_id, etag, resource_data FROM resources ORDER BY created_at ASC")
-	if err != nil {
-		return err
-	}
-
-	items := []database.Object{}
-	for rows.Next() {
-		obj := database.Object{}
-		if err := rows.Scan(&obj.ID, &obj.ETag, &obj.Data); err != nil {
-			rows.Close()
+	const pageSize = 100
+	after := ""
+	for {
+		rows, err := p.api.Query(ctx, `SELECT id, original_id, etag, resource_data FROM resources
+			WHERE id > $1 ORDER BY id LIMIT $2`, after, pageSize)
+		if err != nil {
 			return err
 		}
-		items = append(items, obj)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for i := range items {
-		if err := fn(&items[i]); err != nil {
+		items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (database.Object, error) {
+			var obj database.Object
+			err := row.Scan(&after, &obj.ID, &obj.ETag, &obj.Data)
+			return obj, err
+		})
+		if err != nil {
 			return err
 		}
+		for i := range items {
+			if err := fn(&items[i]); err != nil {
+				return err
+			}
+		}
+		if len(items) < pageSize {
+			return nil
+		}
 	}
-
-	return nil
 }
 
 // Save implements database.Client.
