@@ -711,6 +711,7 @@ envVariables
 environmentVariables
 envsubst
 envtest
+envtools
 etag
 etcd
 etcd's
