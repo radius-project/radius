@@ -633,7 +633,15 @@ func (s scoped) managed(managed []map[string]any) map[string]bool {
 	return out
 }
 
+// ReadScoped reads the parent the identifier names, or, for an identifier that names none, such as before a create of
+// a type whose identifier AWS generates, the parent the first of managed that sets one names, as a real handler does.
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+	for _, properties := range managed {
+		if identifier != "" {
+			break
+		}
+		identifier, _ = properties[s.Store.Identifiers[s.Name]].(string)
+	}
 	props, err := s.Read(ctx, region, identifier)
 	if err != nil || managed == nil {
 		return props, err

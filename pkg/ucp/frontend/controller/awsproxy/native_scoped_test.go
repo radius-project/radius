@@ -150,6 +150,22 @@ func Test_Native_RejectedResendKeepsLostMembers(t *testing.T) {
 	}
 }
 
+// Test_Native_LostCreateLeavesOutsideMember loses a create that adds a and b to a parent that has b, added outside
+// Radius. The type's identifier is generated, so the read before the create finds the parent by the template's Parent.
+// The create owns only a, so the DELETE leaves b.
+func Test_Native_LostCreateLeavesOutsideMember(t *testing.T) {
+	h := newNativeHarness(t)
+	fake := h.withMembers(func(h rejectsEmpty) native.Handler { return h })
+	h.cc.Put(membersType, "p1", map[string]any{"Parent": "p1", "Members": []any{"b"}})
+
+	h.loseCreate(fake, membersPath, map[string]any{"Parent": "p1", "Members": []any{"a", "b"}})
+	h.requireCreateKept(membersPath)
+	require.Equal(t, []map[string]any{{"Parent": "p1", "Members": []any{"a"}}}, h.record(membersPath).Properties.OwnedMembers)
+
+	h.deleteEventually(membersPath)
+	require.Equal(t, []any{"b"}, h.cc.Resource(membersType, "p1")["Members"], "the member added outside Radius stays")
+}
+
 // Test_Native_ResendReadFailureKeepsLostMembers loses a create that adds a, then deploys a and c, but the read before
 // UCP sends the create again fails with a server error, so the create is never sent. The record keeps only the lost
 // create's members, so the DELETE sends the create again with a alone and removes only a.
