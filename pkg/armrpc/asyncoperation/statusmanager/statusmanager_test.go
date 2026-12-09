@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"uuid"
@@ -152,7 +153,14 @@ func TestCleanupExpired(t *testing.T) {
 			require.NoError(t, db.Save(t.Context(), &database.Object{ID: target.String() + "/operationstatuses/" + op.String(), Data: s}))
 		}
 	}
-	require.NoError(t, CleanupExpired(t.Context(), db, now))
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		deleted, err := CleanupExpired(t.Context(), db, now)
+		require.NoError(t, err)
+		require.Equal(t, 3, deleted)
+		// Only the first attempt is immediate; the next two consume one token each.
+		require.GreaterOrEqual(t, time.Since(start), 2*time.Second/3)
+	})
 	for i, key := range keys {
 		_, err := db.Get(t.Context(), key)
 		if cases[i].expire {
@@ -169,10 +177,14 @@ func TestCleanupExpired(t *testing.T) {
 type staleStatusScan struct {
 	database.Client
 	row *database.Object
+	err error
 }
 
 func (s staleStatusScan) Enumerate(_ context.Context, visit func(*database.Object) error) error {
-	return visit(s.row)
+	if err := visit(s.row); err != nil {
+		return err
+	}
+	return s.err
 }
 
 func TestCleanupPreservesStatusChangedSinceScan(t *testing.T) {
@@ -186,9 +198,17 @@ func TestCleanupPreservesStatusChangedSinceScan(t *testing.T) {
 	require.NoError(t, db.Save(t.Context(), &database.Object{ID: key, Data: status}))
 	old, err := db.Get(t.Context(), key)
 	require.NoError(t, err)
+	pageErr := errors.New("list continuation failed")
+	deleted, err := CleanupExpired(t.Context(), staleStatusScan{db, old, pageErr}, time.Now())
+	require.ErrorIs(t, err, pageErr)
+	require.Zero(t, deleted)
+	_, err = db.Get(t.Context(), key)
+	require.NoError(t, err, "no deletes may run until enumeration completes")
 	status.Status = v1.ProvisioningStateUpdating
 	require.NoError(t, db.Save(t.Context(), &database.Object{ID: key, Data: status}))
-	require.NoError(t, CleanupExpired(t.Context(), staleStatusScan{db, old}, time.Now()))
+	deleted, err = CleanupExpired(t.Context(), staleStatusScan{db, old, nil}, time.Now())
+	require.NoError(t, err)
+	require.Zero(t, deleted, "ETag conflicts are not deletions")
 	_, err = db.Get(t.Context(), key)
 	require.NoError(t, err)
 }

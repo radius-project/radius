@@ -85,9 +85,13 @@ func (s *Service) Start(ctx context.Context) error {
 }
 
 func (s *Service) cleanupStatuses(ctx context.Context) {
+	logger := ucplog.FromContextOrDiscard(ctx)
 	for ctx.Err() == nil {
-		if err := manager.CleanupExpired(ctx, s.DatabaseClient, time.Now()); err != nil && ctx.Err() == nil {
-			ucplog.FromContextOrDiscard(ctx).Error(err, "operation status cleanup failed; retrying in one hour")
+		deleted, err := manager.CleanupExpired(ctx, s.DatabaseClient, time.Now())
+		if err == nil {
+			logger.Info("operation status cleanup completed", "deleted", deleted)
+		} else if ctx.Err() == nil {
+			logger.Error(err, "operation status cleanup failed; retrying in one hour", "deleted", deleted)
 		}
 		select {
 		case <-ctx.Done():

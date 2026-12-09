@@ -32,15 +32,18 @@ import (
 )
 
 // CleanupExpired deletes terminal status records after the seven-day polling window.
-func CleanupExpired(ctx context.Context, db database.Client, now time.Time) error {
+// It returns the number deleted, including partial progress on error.
+func CleanupExpired(ctx context.Context, db database.Client, now time.Time) (int, error) {
 	scanner, ok := db.(database.Enumerator)
 	if !ok {
-		return fmt.Errorf("database %T cannot enumerate operation statuses", db)
+		return 0, fmt.Errorf("database %T cannot enumerate operation statuses", db)
 	}
 	cutoff := now.Add(-7 * 24 * time.Hour)
-	// Leave room for foreground writes when upgrading a store with a large backlog.
-	deletes := rate.NewLimiter(10, 10)
-	return scanner.Enumerate(ctx, func(obj *database.Object) error {
+	// Drain all pages before throttling deletes so we don't hold Kubernetes
+	// continuation tokens open during a large backlog.
+	type candidate struct{ id, etag string }
+	var candidates []candidate
+	err := scanner.Enumerate(ctx, func(obj *database.Object) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -71,15 +74,31 @@ func CleanupExpired(ctx context.Context, db database.Client, now time.Time) erro
 		if obj.ETag == "" {
 			return fmt.Errorf("cannot expire operation status %s without an ETag", obj.ID)
 		}
+		candidates = append(candidates, candidate{obj.ID, obj.ETag})
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	// UCP and the two RP workers share a store by default. Three attempts/s
+	// per worker keeps their combined steady-state budget at nine, with a burst of three.
+	deletes := rate.NewLimiter(3, 1)
+	deleted := 0
+	for _, row := range candidates {
 		if err := deletes.Wait(ctx); err != nil {
-			return err
+			return deleted, err
 		}
 		// Delete checks the canonical entry's ETag, even when enumeration
 		// returned a legacy physical copy or another replica won the race.
-		err = db.Delete(ctx, obj.ID, database.WithETag(obj.ETag))
+		err := db.Delete(ctx, row.id, database.WithETag(row.etag))
 		if errors.Is(err, &database.ErrConcurrency{}) || errors.Is(err, &database.ErrNotFound{}) {
-			return nil
+			continue
 		}
-		return err
-	})
+		if err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
 }
