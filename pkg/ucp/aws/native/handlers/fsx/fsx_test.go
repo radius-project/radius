@@ -317,7 +317,7 @@ func finish(t *testing.T, h *FileSystem, id string, op native.Operation) native.
 // token, and the patch UCP computes. UCP leaves out the write-only values in unsent, whose fingerprints show they
 // didn't change.
 func update(t *testing.T, h *FileSystem, id string, base map[string]any, desired map[string]any, unsent ...string) error {
-	state, err := h.UpdateState(t.Context(), testRegion, id)
+	state, err := h.UpdateState(t.Context(), testRegion, id, nil)
 	require.NoError(t, err)
 	updateStates.Store(id, state)
 	current, err := h.Read(t.Context(), testRegion, id)
@@ -1241,7 +1241,7 @@ func Test_UpdateProgress_OlderBaselineTag(t *testing.T) {
 	require.NoError(t, update(t, h, id, base, with(base, map[string]any{"WindowsConfiguration": map[string]any{"ThroughputCapacity": 64}})))
 	require.NotNil(t, finish(t, h, id, native.OperationUpdate).Failure)
 
-	baseline, err := h.UpdateState(t.Context(), testRegion, id)
+	baseline, err := h.UpdateState(t.Context(), testRegion, id, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, baseline)
 	fs, _ := api.fileSystem(id)
@@ -1251,7 +1251,7 @@ func Test_UpdateProgress_OlderBaselineTag(t *testing.T) {
 	progress, err := h.UpdateProgress(t.Context(), testRegion, id, "")
 	require.NoError(t, err)
 	require.Nil(t, progress.Failure, "the tag names the earlier failure")
-	_, err = h.UpdateState(t.Context(), testRegion, unknownFileSystem)
+	_, err = h.UpdateState(t.Context(), testRegion, unknownFileSystem, nil)
 	require.ErrorIs(t, err, native.ErrNotFound)
 	progress, err = h.Progress(t.Context(), testRegion, id, native.OperationUpdate)
 	require.NoError(t, err)

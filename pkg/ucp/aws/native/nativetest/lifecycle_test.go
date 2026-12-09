@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -221,7 +223,11 @@ func Test_Lifecycle_Cleanup(t *testing.T) {
 	})
 
 	t.Run("a partly applied create is deleted in cleanup", func(t *testing.T) {
-		for _, err := range []error{&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial}, errors.New("the response was lost")} {
+		// A client fault after the SDK retried the create, whose earlier attempt may have made the resource.
+		var exists *smithy.OperationError
+		require.ErrorAs(t, nativefake.ClientError("AlreadyExistsFault", "already exists"), &exists)
+		retried := &smithy.OperationError{ServiceID: exists.ServiceID, OperationName: exists.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: exists.Err}}
+		for _, err := range []error{&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial}, errors.New("the response was lost"), retried} {
 			l, h, store := newRun(t, true)
 			l.Handler = createFails{Handler: h, err: err, reached: true}
 			f := newFakeTB(t)

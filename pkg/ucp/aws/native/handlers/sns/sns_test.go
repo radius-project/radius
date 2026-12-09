@@ -608,6 +608,18 @@ func Test_PlatformApplication_ErrorsHideSecrets(t *testing.T) {
 		requireHidden(t, err.Error())
 	})
 
+	t.Run("a create AWS throttles", func(t *testing.T) {
+		h, api := newHandler(awsfake.NewCloudControl())
+		api.errs["CreatePlatformApplication"] = apiError(http.StatusTooManyRequests, "Throttled", echoed)
+		_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: application(secrets)})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.True(t, failure.Throttled)
+		require.False(t, failure.ClientError)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		requireHidden(t, err.Error())
+	})
+
 	t.Run("a create that fails on AWS's side", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		api.errs["CreatePlatformApplication"] = &smithy.OperationError{ServiceID: "SNS", OperationName: "CreatePlatformApplication", Err: &smithyhttp.ResponseError{

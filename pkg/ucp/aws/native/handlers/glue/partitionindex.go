@@ -397,10 +397,12 @@ func (h *PartitionIndex) Delete(ctx context.Context, region string, identifier s
 		TableName:    aws.String(id.table),
 		IndexName:    aws.String(id.name),
 	}, inRegion(region))
-	if buildsOneAtATime(err) {
+	// After an SDK retry, the first attempt may have started this delete, which is what keeps the table busy, so the
+	// error doesn't show AWS changed nothing, and awsapi.Rejected reports the outcome as unknown.
+	if buildsOneAtATime(err) && !awsapi.Retried(err) {
 		return tableBusy(id, "")
 	}
-	return awsapi.NotFound(err, "EntityNotFoundException")
+	return awsapi.Rejected(awsapi.NotFound(err, "EntityNotFoundException"))
 }
 
 // List returns nothing, because AWS lists partition indexes only by table.

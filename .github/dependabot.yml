@@ -1,4 +1,5 @@
 # yaml-language-server: $schema=https://www.schemastore.org/dependabot-2.0.json
+# cspell:words dapr gomod magpiego testrp
 # ------------------------------------------------------------------------------
 # This file is synced from the radius-project/.github repository.
 # DO NOT EDIT MANUALLY - changes will be overwritten by the next sync.

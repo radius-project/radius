@@ -1,0 +1,1560 @@
+{
+  "deploymentId": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+  "source": "Lossless request-default factoring of deployment-engine #746 tests/DeploymentEngine.FunctionalTests/Datasets/ucp-rendered-slot-vectors.json at 44e2e7ce (original SHA-256 fb1cd8d38b11f428475efc0ac1837ef4c2f594d741196971a202f7a299a6d91b). Recursively merge requestDefaults with each request; explicit case values replace defaults. All reports, digests, rendering cases and action cases are unchanged.",
+  "requestDefaults": {
+    "properties": {
+      "mode": "Incremental",
+      "template": {
+        "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        "languageVersion": "1.9-experimental",
+        "contentVersion": "1.0.0.0",
+        "parameters": {
+          "environment": {
+            "type": "string",
+            "defaultValue": "public"
+          }
+        },
+        "imports": {
+          "radius": {
+            "provider": "Radius",
+            "version": "1.0"
+          }
+        },
+        "resources": {
+          "consumer": {
+            "import": "radius",
+            "type": "Radius.Core/applications@2025-08-01-preview",
+            "properties": {
+              "name": "consumer"
+            },
+            "dependsOn": [
+              "source"
+            ]
+          }
+        }
+      },
+      "parameters": {}
+    }
+  },
+  "actionCases": [
+    {
+      "report": "whole-list-secrets",
+      "decision": "expected-accept",
+      "sourceResponses": {
+        "17CA1F8C3FE0BFBF": { "password": "synthetic-fixture-value" }
+      },
+      "consumerProperties": { "url": "synthetic-fixture-value" }
+    },
+    {
+      "report": "module-secret-and-mixed",
+      "decision": "expected-accept",
+      "sourceResponses": {
+        "C0585D962E954ADB": {
+          "properties": {
+            "outputs": {
+              "host": { "value": "public.test" },
+              "port": { "value": 731 },
+              "enabled": { "value": true }
+            }
+          }
+        },
+        "515B845326CE52A3": { "credential": "synthetic-fixture-value" }
+      },
+      "consumerProperties": {
+        "formatted": "port=731;enabled=True",
+        "mixed": "public.test:synthetic-fixture-value",
+        "typedConcat": "port=731;enabled=True",
+        "whole": "synthetic-fixture-value"
+      }
+    }
+  ],
+  "reports": [
+    {
+      "name": "all-ref-concat",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[concat(reference('source').properties.a, reference('source').properties.b)]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:d9a8f469692b07a120742c809ef99797b35c00339bdc1239aa862f097698d62d",
+        "expansionDigest": "sha256:729e85d038b601117cf1d80d24383140e56898aed1d5b9c3ca99a3f58ee2d6af",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/a"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/b"
+                      }
+                    ],
+                    "render": "concat"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {},
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "concat-float",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {
+                    "number": "[json('1.5')]"
+                  }
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[concat('L''', reference('source').properties.payload, '''R')]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:20e15e987b683579a0ad9ee8ea1bdb4b89fb7a6dfce3a9c2fa64f073d697d9a1",
+        "expansionDigest": "sha256:f330cd2e31531ed0cbec1415fa3491322480b4d02d3a4bc2731cdc6140f56229",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "text": "L'"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/payload"
+                      },
+                      {
+                        "text": "'R"
+                      }
+                    ],
+                    "render": "concat"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {
+                    "number": 1.5
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "concat-payload",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[concat('L''', reference('source').properties.payload, '''R')]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:acc015afde85e73bf8fd620d53c08da723e447959861293c0c9b41852ef0078a",
+        "expansionDigest": "sha256:adbd2b9cdddac00284033c640f6ac42206ebb6b7e6c94ff5f7d6eaf89b21fcfc",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "text": "L'"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/payload"
+                      },
+                      {
+                        "text": "'R"
+                      }
+                    ],
+                    "render": "concat"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {},
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "empty-prefix-concat",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[concat('',reference('source').properties.a, reference('source').properties.b)]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:612f1ac6839da1eff4d2d23471e17e8ba687518e21771079489d863a29960f04",
+        "expansionDigest": "sha256:65952dd459ae17d6acd1356065143db4730debc0ad717bcf236438f84919590c",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "text": ""
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/a"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/b"
+                      }
+                    ],
+                    "render": "concat"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {},
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "format-float",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {
+                    "number": "[json('1.5')]"
+                  }
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[format('L''{0}''R', reference('source').properties.payload)]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:ae2b8099be534a54813d5ff8ba7ac1a847ec8650135856566ce43887074cfc2e",
+        "expansionDigest": "sha256:3551651aa4ca87c3c3a8c018c4c76aa60fd6fa6112b4cc83643cd6ab2e89aac0",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "text": "L'"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/payload"
+                      },
+                      {
+                        "text": "'R"
+                      }
+                    ],
+                    "render": "format"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {
+                    "number": 1.5
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "format-payload",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Radius.Core/applications@2025-08-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[format('L''{0}''R', reference('source').properties.payload)]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:94bdb6a5b5f40f16e0c31a95c574a63cb1cdbf314beeef800e5474812148d402",
+        "expansionDigest": "sha256:4386a159b994c38be8431f1123d85f011268b3f7c09f574acbe315201a13d2d2",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "D2D7208EDEB6D1A3"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "parts": [
+                      {
+                        "text": "L'"
+                      },
+                      {
+                        "source": "D2D7208EDEB6D1A3",
+                        "output": "/properties/payload"
+                      },
+                      {
+                        "text": "'R"
+                      }
+                    ],
+                    "render": "format"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "D2D7208EDEB6D1A3",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/source",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "source",
+                  "properties": {},
+                  "location": "global"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "module-secret-and-mixed",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "child": {
+                "type": "Microsoft.Resources/deployments",
+                "apiVersion": "2020-10-01",
+                "name": "child",
+                "properties": {
+                  "expressionEvaluationOptions": {
+                    "scope": "inner"
+                  },
+                  "mode": "Incremental",
+                  "parameters": {
+                    "environment": {
+                      "value": "[parameters('environment')]"
+                    }
+                  },
+                  "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "languageVersion": "1.9-experimental",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                      "environment": {
+                        "type": "string"
+                      }
+                    },
+                    "imports": {
+                      "radius": {
+                        "provider": "Radius",
+                        "version": "1.0"
+                      }
+                    },
+                    "resources": {
+                      "cache": {
+                        "import": "radius",
+                        "type": "Applications.Datastores/redisCaches@2023-10-01-preview",
+                        "properties": {
+                          "name": "cache",
+                          "properties": {}
+                        }
+                      }
+                    },
+                    "outputs": {
+                      "port": {
+                        "type": "int",
+                        "value": 731
+                      },
+                      "enabled": {
+                        "type": "bool",
+                        "value": true
+                      },
+                      "host": {
+                        "type": "string",
+                        "value": "public.test"
+                      },
+                      "credential": {
+                        "type": "securestring",
+                        "value": "[listSecrets('cache','2023-10-01-preview').password]"
+                      }
+                    }
+                  }
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "formatted": "[format('port={0};enabled={1}', reference('child').outputs.port.value, reference('child').outputs.enabled.value)]",
+                    "mixed": "[concat(reference('child').outputs.host.value, ':', listOutputsWithSecureValues('child','2020-10-01').credential)]",
+                    "typedConcat": "[concat('port=', reference('child').outputs.port.value, ';enabled=', reference('child').outputs.enabled.value)]",
+                    "whole": "[listOutputsWithSecureValues('child','2020-10-01').credential]"
+                  }
+                },
+                "dependsOn": [
+                  "child"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:31bbe851aeaadcc12fe3f1c16f8a28b4839df4768f082385f062fb36913efd46",
+        "expansionDigest": "sha256:0b3f5580951466999be68cfa19ebf5765e3d4b36cf45a4f3e68a2936f87e696a",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "515B845326CE52A3",
+              "symbolicName": "child",
+              "kind": "action",
+              "method": "POST",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2020-10-01",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+              "actionName": "listOutputsWithSecureValues",
+              "extension": null,
+              "dependsOn": [
+                "C0585D962E954ADB"
+              ],
+              "references": [],
+              "unknown": null,
+              "children": []
+            },
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "515B845326CE52A3",
+                "C0585D962E954ADB"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+                  "symbolicName": "child",
+                  "kind": "action",
+                  "actionName": "listOutputsWithSecureValues",
+                  "path": null,
+                  "unknown": null
+                },
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+                  "symbolicName": "child",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "formatted": {
+                      "$runtime": true
+                    },
+                    "mixed": {
+                      "$runtime": true
+                    },
+                    "typedConcat": {
+                      "$runtime": true
+                    },
+                    "whole": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/formatted",
+                    "parts": [
+                      {
+                        "text": "port="
+                      },
+                      {
+                        "source": "C0585D962E954ADB",
+                        "output": "/properties/outputs/port/value"
+                      },
+                      {
+                        "text": ";enabled="
+                      },
+                      {
+                        "source": "C0585D962E954ADB",
+                        "output": "/properties/outputs/enabled/value"
+                      }
+                    ],
+                    "render": "format"
+                  },
+                  {
+                    "path": "/properties/mixed",
+                    "parts": [
+                      {
+                        "source": "C0585D962E954ADB",
+                        "output": "/properties/outputs/host/value"
+                      },
+                      {
+                        "text": ":"
+                      },
+                      {
+                        "source": "515B845326CE52A3",
+                        "output": "/credential"
+                      }
+                    ],
+                    "render": "concat"
+                  },
+                  {
+                    "path": "/properties/typedConcat",
+                    "parts": [
+                      {
+                        "text": "port="
+                      },
+                      {
+                        "source": "C0585D962E954ADB",
+                        "output": "/properties/outputs/port/value"
+                      },
+                      {
+                        "text": ";enabled="
+                      },
+                      {
+                        "source": "C0585D962E954ADB",
+                        "output": "/properties/outputs/enabled/value"
+                      }
+                    ],
+                    "render": "concat"
+                  },
+                  {
+                    "path": "/properties/whole",
+                    "source": "515B845326CE52A3",
+                    "output": "/credential"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "C0585D962E954ADB",
+              "symbolicName": "child",
+              "kind": "nestedDeployment",
+              "method": "PUT",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2020-10-01",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [
+                {
+                  "operationId": "057BEC7994676B0A",
+                  "symbolicName": "cache",
+                  "kind": "action",
+                  "method": "POST",
+                  "type": "Applications.Datastores/redisCaches",
+                  "apiVersion": "2023-10-01-preview",
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/cache",
+                  "actionName": "listSecrets",
+                  "extension": null,
+                  "dependsOn": [
+                    "485936601003BF02"
+                  ],
+                  "references": [],
+                  "unknown": null,
+                  "children": []
+                },
+                {
+                  "operationId": "485936601003BF02",
+                  "symbolicName": "cache",
+                  "kind": "write",
+                  "method": "PUT",
+                  "type": "Applications.Datastores/redisCaches",
+                  "apiVersion": "2023-10-01-preview",
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/cache",
+                  "actionName": null,
+                  "extension": null,
+                  "dependsOn": [],
+                  "references": [],
+                  "unknown": null,
+                  "children": [],
+                  "body": {
+                    "content": {
+                      "location": "global",
+                      "properties": {
+                        "providerConfig": {
+                          "radius": {
+                            "type": "Radius",
+                            "value": {
+                              "scope": "/planes/radius/local/resourceGroups/rg"
+                            }
+                          },
+                          "deployments": {
+                            "type": "Microsoft.Resources",
+                            "value": {
+                              "scope": "/planes/radius/local/resourceGroups/rg"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "runtimeSlots": []
+                  }
+                }
+              ],
+              "body": {
+                "content": {
+                  "properties": {
+                    "expressionEvaluationOptions": {
+                      "scope": "inner"
+                    },
+                    "mode": "Incremental",
+                    "parameters": {
+                      "environment": {
+                        "value": "public"
+                      }
+                    },
+                    "template": {
+                      "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                      "languageVersion": "1.9-experimental",
+                      "contentVersion": "1.0.0.0",
+                      "parameters": {
+                        "environment": {
+                          "type": "string"
+                        }
+                      },
+                      "imports": {
+                        "radius": {
+                          "provider": "Radius",
+                          "version": "1.0"
+                        }
+                      },
+                      "resources": {
+                        "cache": {
+                          "import": "radius",
+                          "type": "Applications.Datastores/redisCaches@2023-10-01-preview",
+                          "properties": {
+                            "name": "cache",
+                            "properties": {}
+                          }
+                        }
+                      },
+                      "outputs": {
+                        "port": {
+                          "type": "int",
+                          "value": 731
+                        },
+                        "enabled": {
+                          "type": "bool",
+                          "value": true
+                        },
+                        "host": {
+                          "type": "string",
+                          "value": "public.test"
+                        },
+                        "credential": {
+                          "type": "securestring",
+                          "value": "[listSecrets('cache','2023-10-01-preview').password]"
+                        }
+                      }
+                    },
+                    "providerConfig": {
+                      "radius": {
+                        "Type": "Radius",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      },
+                      "deployments": {
+                        "Type": "Microsoft.Resources",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:62a029a94eef0a426ac28ecb13c4882b8aaf2b7893e6907f45f1c9d1a3167772",
+      "expectedDecode": "expected-accept"
+    },
+    {
+      "name": "whole-list-secrets",
+      "request": {
+        "properties": {
+          "template": {
+            "resources": {
+              "source": {
+                "import": "radius",
+                "type": "Applications.Datastores/redisCaches@2023-10-01-preview",
+                "properties": {
+                  "name": "source",
+                  "properties": {}
+                }
+              },
+              "consumer": {
+                "properties": {
+                  "properties": {
+                    "url": "[listSecrets('source','2023-10-01-preview').password]"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "report": {
+        "inputDigest": "sha256:99b4ec2a0f4fcc5364681890fb9908903f566ca21d7e1f8e1d449f475847348a",
+        "expansionDigest": "sha256:9f18ce5383b51970c23473ff31d77dbbb22f852891477cabd994489d91b832dc",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "17CA1F8C3FE0BFBF",
+              "symbolicName": "source",
+              "kind": "action",
+              "method": "POST",
+              "type": "Applications.Datastores/redisCaches",
+              "apiVersion": "2023-10-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/source",
+              "actionName": "listSecrets",
+              "extension": null,
+              "dependsOn": [
+                "DBA62AFA69D22ED5"
+              ],
+              "references": [],
+              "unknown": null,
+              "children": []
+            },
+            {
+              "operationId": "99EC35769CD26AE5",
+              "symbolicName": "consumer",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Radius.Core/applications",
+              "apiVersion": "2025-08-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/applications/consumer",
+              "actionName": null,
+              "extension": "Radius",
+              "dependsOn": [
+                "17CA1F8C3FE0BFBF",
+                "DBA62AFA69D22ED5"
+              ],
+              "references": [
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/source",
+                  "symbolicName": "source",
+                  "kind": "action",
+                  "actionName": "listSecrets",
+                  "path": null,
+                  "unknown": null
+                },
+                {
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/source",
+                  "symbolicName": "source",
+                  "kind": "dependency",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "name": "consumer",
+                  "properties": {
+                    "url": {
+                      "$runtime": true
+                    }
+                  },
+                  "location": "global"
+                },
+                "runtimeSlots": [
+                  {
+                    "path": "/properties/url",
+                    "source": "17CA1F8C3FE0BFBF",
+                    "output": "/password"
+                  }
+                ]
+              }
+            },
+            {
+              "operationId": "DBA62AFA69D22ED5",
+              "symbolicName": "source",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Applications.Datastores/redisCaches",
+              "apiVersion": "2023-10-01-preview",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Datastores/redisCaches/source",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "location": "global",
+                  "properties": {
+                    "providerConfig": {
+                      "radius": {
+                        "type": "Radius",
+                        "value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      },
+                      "deployments": {
+                        "type": "Microsoft.Resources",
+                        "value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      },
+      "consumerBodyDigest": "sha256:a085e2ef12cd8ec461875f23d990c063961ed568c0c863f4fa593ae0e3fffdc6",
+      "expectedDecode": "expected-accept"
+    }
+  ],
+  "renderingCases": [
+    {
+      "name": "all-ref-concat:{\"a\":\"a\",\"b\":[2]}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":\"a\",\"b\":[2]}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":\"host\",\"b\":\"name\"}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":\"host\",\"b\":\"name\"}",
+      "consumerValueJson": "\"hostname\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":[1],\"b\":\"b\"}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":[1],\"b\":\"b\"}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":[1],\"b\":[2]}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":[1],\"b\":[2]}",
+      "consumerValueJson": "[1,2]",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":[[2,1],null,{}],\"b\":[[4],3]}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":[[2,1],null,{}],\"b\":[[4],3]}",
+      "consumerValueJson": "[[2,1],null,{},[4],3]",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":[],\"b\":[2,1]}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":[],\"b\":[2,1]}",
+      "consumerValueJson": "[2,1]",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "all-ref-concat:{\"a\":[],\"b\":[]}",
+      "report": "all-ref-concat",
+      "sourcePropertiesJson": "{\"a\":[],\"b\":[]}",
+      "consumerValueJson": "[]",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "concat-array",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":[{\"z\":\"O'Brien\",\"a\":false},[1.5,null],{}]}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-emptyArray",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":[]}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-emptyObject",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":{}}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-false",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":false}",
+      "consumerValueJson": "\"L'False'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "concat-float",
+      "report": "concat-float",
+      "sourcePropertiesJson": "{\"payload\":1.5}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-integer",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":731}",
+      "consumerValueJson": "\"L'731'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "concat-nestedDate",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"date\":\"2026-12-07T12:00:00.000Z\"}}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-null",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":null}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-object",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"z\":true,\"a\":{\"y\":\"é🪐'\\\"\\\\\\n\\r\\t\\b\\f\\u0000\\u001f\",\"b\":1.5},\"empty\":[],\"nil\":null}}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-orderAZ",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"a\":2,\"z\":1}}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-orderZA",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"z\":1,\"a\":2}}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "concat-string",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":\"é🪐 ' \\\" \\\\ \\n\\r\\t\\b\\f\\u0000\\u001f\"}",
+      "consumerValueJson": "\"L'é🪐 ' \\\" \\\\ \\n\\r\\t\\b\\f\\u0000\\u001f'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "concat-true",
+      "report": "concat-payload",
+      "sourcePropertiesJson": "{\"payload\":true}",
+      "consumerValueJson": "\"L'True'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "empty-prefix-concat:{\"a\":\"host\",\"b\":\"name\"}",
+      "report": "empty-prefix-concat",
+      "sourcePropertiesJson": "{\"a\":\"host\",\"b\":\"name\"}",
+      "consumerValueJson": "\"hostname\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "empty-prefix-concat:{\"a\":[1],\"b\":[2]}",
+      "report": "empty-prefix-concat",
+      "sourcePropertiesJson": "{\"a\":[1],\"b\":[2]}",
+      "consumerValueJson": null,
+      "decision": "expected-deny"
+    },
+    {
+      "name": "format-array",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":[{\"z\":\"O'Brien\",\"a\":false},[1.5,null],{}]}",
+      "consumerValueJson": "\"L'[{'z':'O'Brien','a':false},[1.5,null],{}]'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-emptyArray",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":[]}",
+      "consumerValueJson": "\"L'[]'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-emptyObject",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":{}}",
+      "consumerValueJson": "\"L'{}'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-false",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":false}",
+      "consumerValueJson": "\"L'False'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-float",
+      "report": "format-float",
+      "sourcePropertiesJson": "{\"payload\":1.5}",
+      "consumerValueJson": "\"L'1.5'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-integer",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":731}",
+      "consumerValueJson": "\"L'731'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-nestedDate",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"date\":\"2026-12-07T12:00:00.000Z\"}}",
+      "consumerValueJson": "\"L'{'date':'2026-12-07T12:00:00Z'}'R\"",
+      "decision": "expected-deny"
+    },
+    {
+      "name": "format-null",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":null}",
+      "consumerValueJson": "\"L''R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-object",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"z\":true,\"a\":{\"y\":\"é🪐'\\\"\\\\\\n\\r\\t\\b\\f\\u0000\\u001f\",\"b\":1.5},\"empty\":[],\"nil\":null}}",
+      "consumerValueJson": "\"L'{'z':true,'a':{'y':'é🪐'\\\\'\\\\\\\\\\\\n\\\\r\\\\t\\\\b\\\\f\\\\u0000\\\\u001f','b':1.5},'empty':[],'nil':null}'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-orderAZ",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"a\":2,\"z\":1}}",
+      "consumerValueJson": "\"L'{'a':2,'z':1}'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-orderZA",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":{\"z\":1,\"a\":2}}",
+      "consumerValueJson": "\"L'{'z':1,'a':2}'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-string",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":\"é🪐 ' \\\" \\\\ \\n\\r\\t\\b\\f\\u0000\\u001f\"}",
+      "consumerValueJson": "\"L'é🪐 ' \\\" \\\\ \\n\\r\\t\\b\\f\\u0000\\u001f'R\"",
+      "decision": "expected-accept"
+    },
+    {
+      "name": "format-true",
+      "report": "format-payload",
+      "sourcePropertiesJson": "{\"payload\":true}",
+      "consumerValueJson": "\"L'True'R\"",
+      "decision": "expected-accept"
+    }
+  ]
+}
