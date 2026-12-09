@@ -24,11 +24,11 @@
 # - Single-file resource names use ARGOCD_APP_NAME with underscores replaced by
 #   hyphens, preserving the Application namespace prefix when Argo CD supplies it.
 #   Multi-file resource names use the full file basename, including .bicep.
-# - Single .bicep file: auto-discovered when spec.source.path contains one .bicep
-#   file (no spec.source.plugin block needed when deploying to the "default"
-#   Radius resource group).
-# - Multiple .bicep files or custom resource group: configure spec.source.plugin
-#   on the Argo CD Application, for example:
+# - The Argo CD Application must name this plugin in spec.source.plugin. The
+#   plugin has no discovery rule, so Argo CD never selects it automatically and
+#   still runs it after the last .bicep file is deleted from spec.source.path.
+# - Single .bicep file: the plugin compiles the one .bicep file in
+#   spec.source.path. Use bicepFiles for multiple or nested files, for example:
 #
 #   spec:
 #     source:
@@ -42,16 +42,23 @@
 #             string: my-rg
 #           - name: bicepFiles
 #             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
+#
+# - Removing an application through Git: when spec.source.path has no .bicep
+#   files and bicepFiles is not set, the plugin renders no manifests. With
+#   pruning enabled, Argo CD deletes the DeploymentTemplate and Radius deletes
+#   its resources. Automated sync also needs syncPolicy.automated.allowEmpty:
+#   true; without it, Argo CD reports "auto-sync will wipe out all resources"
+#   and waits for a manual sync with Prune. A file listed in bicepFiles that
+#   does not exist is an error, so a typo never deletes an application.
 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
 metadata:
   name: radius-bicep
 spec:
-  # Include nested inputs selected through bicepFiles.
-  discover:
-    find:
-      command: [find, ., -type, f, -name, "*.bicep", -print, -quit]
+  # No discover block: a discovery rule must match even when the Application
+  # names the plugin, so it would stop matching once the last .bicep file is
+  # deleted and block the empty render that prunes the application.
   generate:
     command:
       - radius-generate.sh

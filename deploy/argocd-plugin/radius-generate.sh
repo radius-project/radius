@@ -217,9 +217,11 @@ main() {
             fi
         done < <(find . -maxdepth 1 -type f -name '*.bicep' | LC_ALL=C sort)
 
+        # Render nothing so Argo CD prunes the DeploymentTemplate when the
+        # application's last .bicep file is removed from Git.
         if [[ "${#bicep_files[@]}" -eq 0 ]]; then
-            echo "Error: no .bicep files found in $(pwd)" >&2
-            exit 1
+            echo "No .bicep files found in $(pwd); rendering no manifests" >&2
+            return 0
         fi
 
         if [[ "${#bicep_files[@]}" -gt 1 ]]; then
