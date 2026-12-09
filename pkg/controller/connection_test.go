@@ -174,7 +174,8 @@ func TestControllerConnectionMissingConfiguration(t *testing.T) {
 	require.ErrorContains(t, (&Service{}).Run(t.Context()), "configure controller UCP identity:")
 }
 
-func TestControllerServiceWiresAuthenticatedConnection(t *testing.T) {
+func controllerServiceFixture(t *testing.T) (*Service, map[string][]byte) {
+	t.Helper()
 	dir, _, signingKey := controllerTrust(t)
 	tokens := t.TempDir()
 	writeControllerToken(t, tokens, "ucp", controllerToken(t, signingKey, "ucp", 1))
@@ -201,7 +202,7 @@ func TestControllerServiceWiresAuthenticatedConnection(t *testing.T) {
 			t.Error(err)
 		}
 	}))
-	defer api.Close()
+	t.Cleanup(api.Close)
 	port := int32(0)
 	s := &Service{Options: hostoptions.HostOptions{
 		K8sConfig: &rest.Config{Host: api.URL},
@@ -213,9 +214,30 @@ func TestControllerServiceWiresAuthenticatedConnection(t *testing.T) {
 			WorkerServer: &hostoptions.WorkerServerOptions{Port: &port},
 		},
 	}}
+	return s, responses
+}
+
+func TestControllerServiceWiresAuthenticatedConnection(t *testing.T) {
+	s, _ := controllerServiceFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, s.Run(ctx))
+}
+
+func TestC3ServiceWiresAuthorization(t *testing.T) {
+	for _, failure := range []string{"invalid mapping", "missing CRD"} {
+		t.Run(failure, func(t *testing.T) {
+			s, responses := controllerServiceFixture(t)
+			prefix := "configure controller namespace policy"
+			if failure == "invalid mapping" {
+				s.Options.Config.Authorization.NamespaceMappings = authz.NamespaceMappings{"team-a": {}}
+			} else {
+				delete(responses, "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/deploymentresources.radapp.io")
+				prefix = "failed to migrate deployment status schemas"
+			}
+			require.ErrorContains(t, s.Run(t.Context()), prefix)
+		})
+	}
 }
 
 type controllerSigningKeys struct {

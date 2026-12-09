@@ -220,7 +220,7 @@ func TestControllerAuthorityPolicyGeneration(t *testing.T) {
 		code                       string
 	}{
 		{name: "current snapshot", generation: 7, stored: 7},
-		{name: "stale snapshot", generation: 7, stored: 8, code: v1.CodeExecutionRecordNotActive},
+		{name: "stale snapshot", generation: 7, stored: 8, code: v1.CodeAuthorizationUnavailable},
 		{name: "missing generation", stored: 7, code: v1.CodeAuthorizationUnavailable},
 		{name: "invalid generation", generation: model.MaxPolicyGeneration + 1, stored: 7, code: v1.CodeAuthorizationUnavailable},
 		{name: "missing policy", generation: 7, stored: 7, missingPolicy: true, code: v1.CodeAuthorizationUnavailable},
@@ -248,6 +248,7 @@ func TestControllerAuthorityPolicyGeneration(t *testing.T) {
 				}
 				return snapshot, nil
 			}, options)
+			seedC3MappingPublication(t, a, f.store, options.NamespaceMappings, NamespacePolicySnapshot{Policy: policy, PolicyGeneration: tc.stored})
 			ctx := authz.WithIdentity(t.Context(), authz.Identity{Component: "controller", Namespace: "radius-system"})
 			record, err := a.IssueSource(ctx, authorityRequest(), source.prov.Source)
 			if tc.code != "" {
@@ -349,6 +350,7 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 	}, sourceOptions)
 	_, err = f.store.AdvancePolicyGeneration(t.Context(), 7)
 	require.NoError(t, err)
+	seedC3MappingPublication(t, a, f.store, sourceOptions.NamespaceMappings, NamespacePolicySnapshot{Policy: current, PolicyGeneration: 7})
 	ctx := authz.WithIdentity(t.Context(), authz.Identity{Component: "controller", Namespace: "radius-system"})
 	record, err := a.IssueSource(ctx, authorityRequest(), source.prov.Source)
 	require.NoError(t, err)
@@ -588,25 +590,25 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 	})
 	t.Run("input-only provider scope is rechecked after mapping narrowing", func(t *testing.T) {
 		const providerScope = "/planes/radius/local/resourceGroups/input-scope"
-		original := current
-		source.config = controllerProviders(providerScope)
-		t.Cleanup(func() { source.config = nil; current = original })
-		current, err = compilePolicy(authz.NamespaceMappings{
-			source.prov.Namespace.Name: {
+		h := newC3RevisionHost(t)
+		h.source.config = controllerProviders(providerScope)
+		broader := authz.NamespaceMappings{
+			h.source.prov.Namespace.Name: {
 				Revision:       1,
 				ResourceGroups: []string{authorityScope, providerScope},
-				Environments:   []string{f.bounds.Environment},
+				Environments:   []string{h.fixture.bounds.Environment},
 			},
-		})
-		require.NoError(t, err)
-		issued, err := a.IssueSource(ctx, authorityRequest(), source.prov.Source)
+		}
+		require.NoError(t, h.publish(t, broader, h.fixture.store))
+		issued, err := h.issue(t)
 		require.NoError(t, err)
 		require.NotContains(t, issued.Approval.Targets, providerScope)
-		held := rootAnchor(t, f.store, issued.ID)
-		require.NoError(t, a.CheckCallback(ctx, held, authorityRequest()))
-		current = original
-		requireAuthorityCode(t, a.CheckNamespace(ctx, issued.Approval), v1.CodeAuthorizationFailed)
-		requireAuthorityCode(t, a.CheckCallback(ctx, held, authorityRequest()), v1.CodeAuthorizationFailed)
+		held := rootAnchor(t, h.fixture.store, issued.ID)
+		require.NoError(t, h.authority.CheckCallback(ctx, held, authorityRequest()))
+		h.snapshot.Policy, err = authz.NewNamespacePolicy(h.config)
+		require.NoError(t, err)
+		requireAuthorityCode(t, h.authority.CheckNamespace(ctx, issued.Approval), v1.CodeAuthorizationFailed)
+		requireAuthorityCode(t, h.authority.CheckCallback(ctx, held, authorityRequest()), v1.CodeAuthorizationFailed)
 	})
 	t.Run("source input failures deny issuance and callback", func(t *testing.T) {
 		t.Cleanup(func() { work.onExpand = nil; source.inputErr = nil })

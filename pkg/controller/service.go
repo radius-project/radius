@@ -118,6 +118,11 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	logger.Info("Registering controllers.")
+	namespacePolicy, err := s.Options.Config.Authorization.NewNamespacePolicy()
+	if err != nil {
+		return fmt.Errorf("configure controller namespace policy: %w", err)
+	}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader()}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
 		BaseURI:          connection.Endpoint(),
@@ -140,6 +145,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentTemplateReconciler{
+		Authorization:             authorization,
 		Discovery:                 discoveryClient,
 		KubernetesClient:          outputClient,
 		APIReader:                 mgr.GetAPIReader(),
@@ -155,6 +161,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentResourceReconciler{
+		Authorization: authorization,
 		APIReader:     mgr.GetAPIReader(),
 		Discovery:     discoveryClient,
 		Client:        mgr.GetClient(),
@@ -165,7 +172,11 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentResource", err)
 	}
 
+	//nolint:staticcheck // SA1019: use the same event recorder as the deployment reconcilers
 	err = (&reconciler.FluxController{
+		Authorization:  authorization,
+		SourceReader:   mgr.GetAPIReader(),
+		EventRecorder:  mgr.GetEventRecorderFor("flux-controller"),
 		Client:         mgr.GetClient(),
 		ArchiveFetcher: reconciler.NewArchiveFetcher(),
 		FileSystem:     filesystem.NewOSFS(),
