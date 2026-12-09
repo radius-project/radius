@@ -1157,6 +1157,47 @@ func Test_DeploymentTemplateReconciler_DeletedEnvironmentTrackerWaitsForCurrentA
 	require.Empty(t, f.deployments.DeletedResourceIDs())
 }
 
+func Test_DeploymentTemplateReconciler_DeletedPartialEnvironmentTrackerWaitsForCurrentApplication(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	const prefix = "/planes/radius/local/resourceGroups/test/providers/"
+	envID := prefix + "Radius.Core/environments/env"
+	appID := prefix + "Radius.Core/applications/app"
+	failPut := func(ids ...string) {
+		t.Helper()
+		f.deployments.CompleteOperation(f.runningPut().Status.Operation.ResumeToken, func(state *sdkclients.OperationState) {
+			state.Err = errors.New("known terminal PUT failure")
+			response := state.Value.(sdkclients.ClientCreateOrUpdateResponse)
+			response.Properties.OutputResources = nil
+			for _, id := range ids {
+				response.Properties.OutputResources = append(response.Properties.OutputResources, &armdeployments.ResourceReference{ID: new(id)})
+			}
+			state.Value = response
+		})
+		f.until(func(owner *radappiov1alpha3.DeploymentTemplate) bool {
+			return owner.Status.Coordinator.Phase == coordinatorRetryWaiting
+		})
+		f.expireRetry()
+	}
+
+	// The failed PUT's partial outputs are Current but never enter status.outputResources.
+	failPut(envID, appID)
+	require.Empty(t, f.owner().Status.OutputResources)
+
+	// Deleting the environment's tracker during a retry that also fails must not delete the
+	// environment while the application that depends on it is still current.
+	f.runningPut()
+	require.NoError(t, f.client.Delete(t.Context(), f.tracker(envID)))
+	failPut(envID, appID)
+	f.runningPut()
+	require.Empty(t, f.deployments.DeletedResourceIDs(), "environment must not be deleted before its current application")
+	f.completePut(envID, appID)
+	owner := f.ready()
+	require.Equal(t, outputCurrent, findOutput(owner, envID).State)
+	require.Nil(t, f.tracker(envID).DeletionTimestamp)
+	require.Empty(t, f.deployments.DeletedResourceIDs())
+}
+
 func Test_DeploymentTemplateReconciler_RetriesClearingDeployingAnnotationOnFailure(t *testing.T) {
 	t.Parallel()
 

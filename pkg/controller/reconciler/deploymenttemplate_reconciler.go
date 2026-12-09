@@ -874,10 +874,10 @@ func findOutput(owner *radappiov1alpha3.DeploymentTemplate, id string) *radappio
 }
 
 func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1alpha3.DeploymentTemplate, except string, priority int) bool {
-	// An output still in the applied inventory is pending delete only because its tracker was deleted. The next
-	// deployment restores it, so it must not be deleted from under current outputs that depend on it.
-	applied := owner.DeletionTimestamp == nil &&
-		slices.ContainsFunc(owner.Status.OutputResources, func(id string) bool { return sameOutput(id, except) })
+	// Until the current spec is applied (tracker deletion clears the hash, and a failed PUT leaves it stale), the
+	// next deployment decides whether a pending output is still desired. Partial outputs of a failed PUT are not in
+	// status.outputResources, so don't rely on it. Until then, keep a dependency output while current outputs need it.
+	unresolved := owner.DeletionTimestamp == nil && !specApplied(owner)
 	for _, output := range owner.Status.Coordinator.Outputs {
 		if sameOutput(output.ID, except) {
 			continue
@@ -889,7 +889,7 @@ func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1al
 		if otherPriority == 0 {
 			return true
 		}
-		if otherPriority < priority && (output.State == outputPendingDelete || applied) {
+		if otherPriority < priority && (output.State == outputPendingDelete || unresolved) {
 			return true
 		}
 	}
@@ -1129,6 +1129,15 @@ func computeHash(owner *radappiov1alpha3.DeploymentTemplate) (string, error) {
 // A legacy hash is replaced with the current hash in the status of owner, which
 // Reconcile saves, so every DeploymentTemplate the controller reconciles is migrated
 // without a deployment.
+// specApplied reports whether status.statusHash matches the current spec, without migrating a legacy hash.
+func specApplied(owner *radappiov1alpha3.DeploymentTemplate) bool {
+	data, err := json.Marshal(owner.Spec)
+	if err != nil {
+		return false
+	}
+	return owner.Status.StatusHash == hashutil.Hex(data) || owner.Status.StatusHash == hashutil.LegacyHex(data)
+}
+
 func isUpToDate(owner *radappiov1alpha3.DeploymentTemplate) bool {
 	data, err := json.Marshal(owner.Spec)
 	if err != nil {
