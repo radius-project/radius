@@ -658,6 +658,29 @@ test_error_handling() {
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5f)"
     assert_contains "$(cat "${stderr_file}")" "subfolders contain .bicep files" "error message for nested-only .bicep files"
 
+    # 5g. A failed .bicep search must not render empty and prune the app
+    local find_fail_dir="${TEST_ROOT}/find-fail"
+    local real_find
+    real_find="$(command -v find)"
+    mkdir -p "${find_fail_dir}/bin"
+    cat >"${find_fail_dir}/bin/find" <<EOF
+#!/usr/bin/env bash
+if [[ "\${FAIL_FIND}" == "all" || ( "\${FAIL_FIND}" == "recursive" && "\$*" != *-maxdepth* ) ]]; then
+    echo "find: simulated permission denied" >&2
+    exit 1
+fi
+exec "${real_find}" "\$@"
+EOF
+    chmod +x "${find_fail_dir}/bin/find"
+    local mode
+    for mode in all recursive; do
+        if (cd "${find_fail_dir}" && env -i PATH="${find_fail_dir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" FAIL_FIND="${mode}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+            fail "expected failure when the ${mode} .bicep search fails"
+        fi
+        [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5g, ${mode})"
+        assert_contains "$(cat "${stderr_file}")" "for .bicep files" "error message when the ${mode} .bicep search fails"
+    done
+
     pass "error handling and clean stdout on failure"
 }
 
