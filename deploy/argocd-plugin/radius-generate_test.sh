@@ -587,9 +587,11 @@ test_empty_render() {
     local workdir="${TEST_ROOT}/removed"
     local stdout_file="${TEST_ROOT}/removed.stdout"
     local stderr_file="${TEST_ROOT}/removed.stderr"
-    mkdir -p "${workdir}"
+    mkdir -p "${workdir}/docs"
     printf '{}\n' >"${workdir}/bicepconfig.json"
-    (cd "${workdir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" ARGOCD_APP_NAME="argocd_example" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}") ||
+    printf '{}\n' >"${workdir}/app.parameters.json"
+    printf 'readme\n' >"${workdir}/docs/README.md"
+    (cd "${workdir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" ARGOCD_APP_NAME="argocd_example" PARAM_RESOURCEGROUP="prod-rg" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}") ||
         fail "expected success when no .bicep files remain"
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when no .bicep files remain"
     assert_contains "$(cat "${stderr_file}")" "rendering no manifests" "notice when no .bicep files remain"
@@ -645,6 +647,16 @@ test_error_handling() {
     fi
     [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when later file fails compilation (5e)"
     assert_contains "$(cat "${stderr_file}")" "simulated bicep compilation failure for broken.bicep" "error message for failed second file"
+
+    # 5f. .bicep files only in subfolders without bicepFiles must not render empty and prune the app
+    local nested_only_dir="${TEST_ROOT}/nested-only"
+    mkdir -p "${nested_only_dir}/app"
+    printf 'extension radius\n' >"${nested_only_dir}/app/app.bicep"
+    if (cd "${nested_only_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+        fail "expected failure when .bicep files exist only in subfolders without bicepFiles"
+    fi
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5f)"
+    assert_contains "$(cat "${stderr_file}")" "subfolders contain .bicep files" "error message for nested-only .bicep files"
 
     pass "error handling and clean stdout on failure"
 }

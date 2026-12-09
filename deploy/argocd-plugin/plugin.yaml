@@ -43,13 +43,22 @@
 #           - name: bicepFiles
 #             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
 #
-# - Removing an application through Git: when spec.source.path has no .bicep
-#   files and bicepFiles is not set, the plugin renders no manifests. With
-#   pruning enabled, Argo CD deletes the DeploymentTemplate and Radius deletes
-#   its resources. Automated sync also needs syncPolicy.automated.allowEmpty:
-#   true; without it, Argo CD reports "auto-sync will wipe out all resources"
-#   and waits for a manual sync with Prune. A file listed in bicepFiles that
-#   does not exist is an error, so a typo never deletes an application.
+# - Removing an application through Git: when no .bicep file remains anywhere
+#   under spec.source.path and bicepFiles is not set, the plugin renders no
+#   manifests. Whether Argo CD then prunes the DeploymentTemplate (and Radius
+#   deletes its resources) depends on the Application's syncPolicy:
+#
+#   | syncPolicy                                    | After the last .bicep file is deleted                     |
+#   |-----------------------------------------------|-----------------------------------------------------------|
+#   | automated: {prune: true, allowEmpty: true}    | Argo CD prunes automatically.                             |
+#   | automated: {prune: true}                      | Auto-sync is skipped with "auto-sync will wipe out all    |
+#   |                                               | resources"; a manual Sync with Prune deletes the app.     |
+#   | automated: {} (prune off)                     | Never pruned; the template shows "Requires pruning".      |
+#   | No automated block (manual sync)              | A manual Sync with Prune deletes the app.                 |
+#
+#   These cases stay errors so a mistake never deletes an application: a file
+#   listed in bicepFiles that does not exist, and .bicep files that exist only
+#   in subfolders while bicepFiles is not set.
 
 apiVersion: argoproj.io/v1alpha1
 kind: ConfigManagementPlugin
