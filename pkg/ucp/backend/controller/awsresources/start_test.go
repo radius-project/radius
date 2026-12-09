@@ -890,8 +890,9 @@ func Test_SendStart_ClaimAfterLostRace(t *testing.T) {
 }
 
 // stepClock makes Now move step forward on each read, so a test passes the readiness deadline, or watches a claim stay
-// the same for records.StaleAfter, without waiting and whatever the system clock's resolution.
-func stepClock(t *testing.T, step time.Duration) {
+// the same for records.StaleAfter, without waiting and whatever the system clock's resolution. It returns a function
+// that stops the clock.
+func stepClock(t *testing.T, step time.Duration) (stop func()) {
 	t.Helper()
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	var mu sync.Mutex
@@ -902,6 +903,11 @@ func stepClock(t *testing.T, step time.Duration) {
 		return at
 	}
 	t.Cleanup(func() { Now = time.Now })
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		step = 0
+	}
 }
 
 // heldCreate is a handler whose Create waits until the test releases it, or its context ends, before it calls the fake,
@@ -973,25 +979,31 @@ func (d renewedPast) Get(ctx context.Context, id string, options ...database.Get
 	return nil, errors.New("the sender didn't renew its claim")
 }
 
-// bumpRenewal advances StartRenewal before each read except for a run of three, so the watcher sees the claim
-// change between reads and has to restart its stale countdown each time.
+// bumpRenewal advances StartRenewal before each read except for a run of three, until stopped, so the watcher sees
+// the claim change between reads and has to restart its stale countdown each time.
 type bumpRenewal struct {
 	database.Client
-	store *records.Store
-	id    resources.ID
-	reads *atomic.Int32
-	skip  [3]int32
+	store   *records.Store
+	id      resources.ID
+	reads   *atomic.Int32
+	skip    [3]int32
+	stopped *atomic.Bool
 }
 
 func newBumpRenewal(db database.Client, id resources.ID, skip ...int32) bumpRenewal {
-	b := bumpRenewal{Client: db, store: records.NewStore(db), id: id, reads: &atomic.Int32{}}
+	b := bumpRenewal{Client: db, store: records.NewStore(db), id: id, reads: &atomic.Int32{}, stopped: &atomic.Bool{}}
 	copy(b.skip[:], skip)
 	return b
 }
 
+// stop ends the bumps, as when the sender stops renewing its claim.
+func (d bumpRenewal) stop() {
+	d.stopped.Store(true)
+}
+
 func (d bumpRenewal) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
 	n := d.reads.Add(1)
-	if n != d.skip[0] && n != d.skip[1] && n != d.skip[2] {
+	if !d.stopped.Load() && n != d.skip[0] && n != d.skip[1] && n != d.skip[2] {
 		rec, etag, err := d.store.Get(ctx, d.id)
 		if err == nil && rec != nil {
 			rec.Properties.StartRenewal++
@@ -1009,6 +1021,9 @@ func Test_SendStart_Lease(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		claimTiming(t, time.Millisecond, time.Hour)
 		held := holdCreate(f)
+		// A send that can't finish fails the test instead of hanging it.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
 		type sent struct {
 			rec    *datamodel.AWSResource
 			result ctrl.Result
@@ -1016,7 +1031,7 @@ func Test_SendStart_Lease(t *testing.T) {
 		}
 		first := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			rec, result, err := f.send(ctx, f.db, records.OperationCreate)
 			first <- sent{rec, result, err}
 		}()
 		<-held.entered
@@ -1027,7 +1042,7 @@ func Test_SendStart_Lease(t *testing.T) {
 		db := newRenewedPast(f.db, 5)
 		second := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), db, records.OperationCreate)
+			rec, result, err := f.send(ctx, db, records.OperationCreate)
 			second <- sent{rec, result, err}
 		}()
 		require.Eventually(t, func() bool { return db.done.Load() == db.reads }, 10*time.Second, time.Millisecond)
@@ -1050,6 +1065,9 @@ func Test_SendStart_Lease(t *testing.T) {
 		f := newStartFixture(t, records.OperationCreate)
 		claimTiming(t, time.Hour, time.Hour)
 		held := holdCreate(f)
+		// A send that can't finish fails the test instead of hanging it.
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
 		type sent struct {
 			rec    *datamodel.AWSResource
 			result ctrl.Result
@@ -1057,16 +1075,16 @@ func Test_SendStart_Lease(t *testing.T) {
 		}
 		first := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			rec, result, err := f.send(ctx, f.db, records.OperationCreate)
 			first <- sent{rec, result, err}
 		}()
 		<-held.entered
 
-		stepClock(t, records.StaleAfter/8)
+		stopClock := stepClock(t, records.StaleAfter/8)
 		db := newBumpRenewal(f.db, f.id, 6, 7, 8)
 		second := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(t.Context(), db, records.OperationCreate)
+			rec, result, err := f.send(ctx, db, records.OperationCreate)
 			second <- sent{rec, result, err}
 		}()
 		var early *sent
@@ -1083,6 +1101,11 @@ func Test_SendStart_Lease(t *testing.T) {
 			require.FailNow(t, "the watcher took a live sender for stopped", "error: %v", early.result.Error)
 		}
 		require.Equal(t, records.StartSending, f.record().Properties.StartState, "the watcher still sees a live sender")
+		// Bumps after the release could make the sender's last save lose every retry and leave the claim, and the
+		// watcher, seeing it still change, would wait for it forever. Stopping the clock first keeps the watcher from
+		// taking the sender for stopped once the claim stays the same, however long the sender takes to save.
+		stopClock()
+		db.stop()
 		close(held.release)
 		for _, got := range []sent{<-first, <-second} {
 			require.NoError(t, got.err)
