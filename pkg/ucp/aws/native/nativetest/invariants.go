@@ -25,7 +25,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -55,8 +54,6 @@ type invariantRun struct {
 	h       *harness
 	outside map[string]bool
 	id      string
-	// later moves records.Now past StaleAfter, so a reserved record goes stale, as after UCP restarts.
-	later time.Duration
 }
 
 // invariantStart puts the alias in a state an update can begin from. It returns false when the state doesn't apply to
@@ -186,7 +183,6 @@ func (o Ownership) runInvariants(t *testing.T) {
 			for _, end := range o.endings() {
 				t.Run(st.name+", "+step.name+", then "+end.name, func(t *testing.T) {
 					r := &invariantRun{t: t, o: o, h: o.Suite.newHarness(t), outside: map[string]bool{}}
-					t.Cleanup(func() { records.Now = time.Now })
 					if !st.start(r) {
 						t.Skip("the state doesn't apply to the type")
 					}
@@ -286,9 +282,7 @@ func (r *invariantRun) deployed(properties map[string]any) {
 
 // stale makes a reserved record stale for the next request.
 func (r *invariantRun) stale() {
-	r.later += records.StaleAfter + time.Minute
-	later := r.later
-	records.Now = func() time.Time { return time.Now().Add(later) }
+	r.h.later()
 }
 
 // step runs a request that may fail, and checks the invariants after it. failed is how its update failed, and first

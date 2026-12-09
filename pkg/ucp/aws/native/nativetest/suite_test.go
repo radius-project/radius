@@ -73,6 +73,8 @@ func Test_Suite_NativeType(t *testing.T) {
 			}
 			h.Waits = 2
 			h.CreateOnly = []string{"Name", "Engine"}
+			// Longer than a request waits, so every case also runs with a 409 for a create AWS doesn't show yet.
+			h.Opts.CreateVisibility = time.Minute
 			h.ReturnsWriteOnly = true
 			h.ProductProperty, h.Product = "Engine", "docdb"
 			h.Opts.ReadyTimeout = time.Hour
@@ -270,6 +272,23 @@ func Test_Suite_Resend(t *testing.T) {
 // the record's client token and finds a lost create by that tag.
 func Test_Suite_Search(t *testing.T) {
 	Run(t, assignedSuite("AWS::Test::Permission", native.RecoverBySearch))
+}
+
+// Test_Suite_ShowsCreatesLate runs the suite for fake handlers of types whose AWS lists or describes show a create a
+// few seconds late (native.Options.CreateVisibility), for each way to find a lost create.
+func Test_Suite_ShowsCreatesLate(t *testing.T) {
+	for name, recovery := range map[string]native.Recovery{"Search": native.RecoverBySearch, "Resend": native.RecoverByResend} {
+		t.Run(name, func(t *testing.T) {
+			s := assignedSuite("AWS::Test::Late"+name, recovery)
+			newHandler := s.NewHandler
+			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+				h := newHandler(store)
+				h.(*nativefake.Handler).Opts.CreateVisibility = 10 * time.Second
+				return h
+			}
+			Run(t, s)
+		})
+	}
 }
 
 // Test_Suite_HandWrittenType runs the suite for a fake handler of a test-only type with no CloudFormation type. Its

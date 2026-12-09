@@ -948,6 +948,9 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 		// can change. The fingerprints are set again once AWS shows which create it has.
 		rec.Properties.PendingFingerprints = nil
 	}
+	if r.handler != nil {
+		records.MarkCreateSent(rec)
+	}
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -1001,6 +1004,10 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	rec.Properties.PendingFingerprints = applied.fingerprints
 	if created != "" {
 		rec.Properties.AWSIdentifier = created
+	}
+	if r.handler != nil && rec.Properties.StartState == "" {
+		// AWS made the resource by now, and may not show it yet.
+		records.MarkCreateSent(rec)
 	}
 
 	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, requestToken)

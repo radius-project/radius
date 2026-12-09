@@ -171,7 +171,7 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	}
 	if rec.Properties.Handler == records.HandlerNative {
 		logger.Info("Waiting for the native AWS handler", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
-		progress, err := c.waitNative(ctx, id, rec.Properties.AWSIdentifier, op, rec.Properties.UpdateState)
+		progress, err := c.waitNative(ctx, id, rec, op)
 		stop()
 		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec) })
 	}

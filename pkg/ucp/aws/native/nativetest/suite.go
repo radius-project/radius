@@ -347,6 +347,7 @@ func Run(t *testing.T, s Suite) {
 		suffix = map[bool]string{true: "after the update reached AWS", false: "before the update reached AWS"}[reached]
 		t.Run("deploy again "+suffix, func(t *testing.T) { s.lostUpdate(t, reached) })
 	}
+	s.runVisibility(t)
 	t.Run("deploy a changed write-only value after a lost create", func(t *testing.T) { s.lostCreateChangedWriteOnly(t) })
 	t.Run("a rejected template after a lost create", s.rejectedResend)
 	t.Run("delete fails after it finds a lost create", func(t *testing.T) { s.lostCreateFailedDelete(t) })
@@ -2251,10 +2252,8 @@ func (s Suite) interruptedScopedUpdate(t *testing.T) {
 	_, err = store.Save(t.Context(), rec, etag)
 	require.NoError(t, err)
 
-	defer func() { records.Now = time.Now }()
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	h.deploy(s.MultiCall)
-	records.Now = time.Now
 	requireSubset(t, s.readable(s.MultiCall), h.stored())
 }
 
@@ -2553,6 +2552,9 @@ type harness struct {
 
 	// headers are added to every request.
 	headers map[string]string
+
+	// clock is the time UCP reads.
+	clock *clock
 }
 
 func (s Suite) newHarness(t *testing.T) *harness {
@@ -2584,7 +2586,9 @@ func (s Suite) newHarness(t *testing.T) *harness {
 		t: t, s: s, cc: cc, cf: cf, handler: handler, types: registry,
 		clients: ucp_aws.Clients{CloudControl: cc, CloudFormation: cf, Native: registry},
 		db:      db, queue: q, sm: statusmanager.New(db, q, "global"), key: key,
+		clock: &clock{},
 	}
+	h.clock.use(t)
 	h.useNative(true)
 	return h
 }
@@ -2890,8 +2894,9 @@ func (h *harness) requireDeployed() {
 }
 
 // maxAttempts is how many times deployEventually and removeEventually send a request that gets 409 because a create
-// is still running in AWS.
-const maxAttempts = 5
+// is still running in AWS, or AWS may not show it yet: enough to wait out native.MaxCreateVisibility in requests that
+// each wait awsproxy.CreateLookBudget.
+const maxAttempts = 5 + int(native.MaxCreateVisibility/awsproxy.CreateLookBudget)
 
 // deployEventually deploys after an interrupted create. While AWS still runs the create, a PUT gets 409, so it
 // finishes the operation UCP waits for and deploys again.
@@ -3035,6 +3040,13 @@ type recorder struct {
 
 	// afterUpdate, when set, runs once, after the next Update call returns.
 	afterUpdate func()
+
+	// lag is how long after a create AWS shows it (see setLag), createdAt is when the last create reached AWS, reached
+	// is how many reached it, and hidden is how many lookups the lag hid.
+	lag       time.Duration
+	createdAt time.Time
+	reached   int
+	hidden    int
 }
 
 func (r *recorder) note(method string) {
@@ -3108,6 +3120,10 @@ type finder struct {
 
 func (f finder) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	f.r.note("Find")
+	if f.r.lagged() {
+		f.r.hide()
+		return "", nil
+	}
 	return f.r.Handler.(native.Finder).Find(ctx, request)
 }
 
@@ -3174,6 +3190,10 @@ func (r *recorder) Validate(properties map[string]any) error {
 
 func (r *recorder) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
 	r.note("Read")
+	if r.lagged() {
+		r.hide()
+		return nil, native.ErrNotFound
+	}
 	return r.Handler.Read(ctx, region, identifier)
 }
 
@@ -3181,6 +3201,10 @@ func (r *recorder) Read(ctx context.Context, region string, identifier string) (
 // reads as Read does for any other handler, as UCP does when a handler doesn't implement it.
 func (r *recorder) ReadRecorded(ctx context.Context, region string, identifier string, recorded map[string]any) (map[string]any, []string, error) {
 	r.note("Read")
+	if r.lagged() {
+		r.hide()
+		return nil, nil, native.ErrNotFound
+	}
 	if reader, ok := r.Handler.(native.RecordReader); ok {
 		return reader.ReadRecorded(ctx, region, identifier, recorded)
 	}
@@ -3217,6 +3241,7 @@ func (r *recorder) Create(ctx context.Context, request native.CreateRequest) (st
 	r.mu.Unlock()
 	if partway != nil {
 		identifier, err := r.Handler.Create(ctx, request)
+		r.created()
 		return identifier, errors.Join(partway, err)
 	}
 	reached, lost := r.takeLoss("Create")
@@ -3225,9 +3250,16 @@ func (r *recorder) Create(ctx context.Context, request native.CreateRequest) (st
 		return "", errLost
 	case lost:
 		_, err := r.Handler.Create(ctx, request)
+		if err == nil {
+			r.created()
+		}
 		return "", errors.Join(errLost, err)
 	}
-	return r.Handler.Create(ctx, request)
+	identifier, err := r.Handler.Create(ctx, request)
+	if err == nil {
+		r.created()
+	}
+	return identifier, err
 }
 
 func (r *recorder) Update(ctx context.Context, request native.UpdateRequest) error {
@@ -3268,6 +3300,10 @@ type scoped struct {
 
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
 	s.r.note("Read")
+	if s.r.lagged() {
+		s.r.hide()
+		return nil, native.ErrNotFound
+	}
 	return s.r.Handler.(native.ScopedReader).ReadScoped(ctx, region, identifier, managed)
 }
 
@@ -3328,7 +3364,13 @@ func (r *recorder) List(ctx context.Context, region string) ([]native.Resource, 
 }
 
 func (r *recorder) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	return r.progress(func() (native.Progress, error) { return r.Handler.Progress(ctx, region, identifier, op) })
+	return r.progress(func() (native.Progress, error) {
+		if op == native.OperationCreate && r.lagged() {
+			r.hide()
+			return native.Progress{}, native.ErrNotFound
+		}
+		return r.Handler.Progress(ctx, region, identifier, op)
+	})
 }
 
 // progress calls read, unless the recorder holds operations in progress.

@@ -70,6 +70,19 @@ const PollInterval = 2 * time.Minute
 // Now returns the current time. Tests replace it.
 var Now = time.Now
 
+// Sleep waits for d, or until ctx ends, and then returns ctx's error. UCP waits with it where it waits for AWS to show
+// a create (see CreateUnseen), so a test that replaces Now with a fake clock replaces Sleep to move that clock.
+var Sleep = func(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // Store reads and writes records in UCP's data store.
 type Store struct {
 	db database.Client
@@ -472,6 +485,36 @@ func FinishCreate(rec *datamodel.AWSResource) {
 		rec.Properties.CleanedUpAt = nil
 	}
 	rec.Properties.ClientToken = ""
+	rec.Properties.CreateSentAt = nil
+}
+
+// ClockSkew is how far apart the clocks of UCP's replicas may be. A create's visibility window (see CreateUnseen) is
+// longer by it, because one replica can read the time another saved.
+const ClockSkew = 5 * time.Second
+
+// MarkCreateSent saves on the record that UCP sends, or has just heard back from, a native handler's call of the
+// record's first create, so a lookup within the handler's native.Options.CreateVisibility doesn't take a create AWS
+// doesn't show yet as one it never got (see CreateUnseen). It changes nothing for a record whose first create finished.
+func MarkCreateSent(rec *datamodel.AWSResource) {
+	if !IsFirstCreate(rec) {
+		return
+	}
+	now := Now().UTC()
+	rec.Properties.CreateSentAt = &now
+}
+
+// CreateUnseen returns how much longer AWS may not show a first create UCP last sent at sent, a record's CreateSentAt,
+// given the handler's native.Options.CreateVisibility window, or zero once AWS must show it. With no time saved, such
+// as on a record an older UCP saved or whose create finished, none is left. The window is longer by ClockSkew. A time
+// saved in the future, by a replica whose clock runs ahead, leaves at most the whole window, so a wrong clock never
+// makes UCP wait longer than that.
+func CreateUnseen(sent *time.Time, window time.Duration) time.Duration {
+	if window <= 0 || sent == nil {
+		return 0
+	}
+	full := window + ClockSkew
+	left := sent.Add(full).Sub(Now())
+	return max(0, min(left, full))
 }
 
 // ClearUpdateToken clears the update token and the handler's state for it, so the next update is a new one.
@@ -546,7 +589,9 @@ func ClearStart(rec *datamodel.AWSResource) {
 //
 //   - create: the record keeps created. When AWS applied all of it and UCP has the identifier, the create is finished
 //     and its values are last-applied. A rejected first create leaves nothing in AWS, so it returns true: the request
-//     removes the record, and the worker clears the create from it (DropCreate). Otherwise the record keeps its client token, so the next request finds the resource.
+//     removes the record, and the worker clears the create from it (DropCreate). Otherwise the record keeps its client
+//     token, so the next request finds the resource, and, unless AWS rejected the call, the time it returned
+//     (MarkCreateSent), because AWS may not show the resource yet.
 //   - update: the values are set by outcome (Settle). A rejected first attempt clears the update token, so the next
 //     update gets a new one. A rejected resend keeps it, because AWS may have taken an earlier attempt.
 //   - delete: the pending values are dropped. When AWS applied all of it, it returns true: the caller removes the
@@ -566,6 +611,9 @@ func StartFailed(rec *datamodel.AWSResource, op string, outcome native.Outcome, 
 		if outcome == native.OutcomeApplied && rec.Properties.AWSIdentifier != "" {
 			Settle(rec, outcome)
 			FinishCreate(rec)
+		} else if outcome != native.OutcomeRejected && rec.Properties.Handler == HandlerNative {
+			// AWS may have made the resource at any time until the call returned.
+			MarkCreateSent(rec)
 		}
 	case OperationUpdate:
 		Settle(rec, outcome)
