@@ -32,6 +32,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/radius-project/radius/pkg/cli/bicep/tools"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/cli/setup"
@@ -129,7 +130,7 @@ func (i *Impl) PrepareTemplate(ctx context.Context, filePath string) (map[string
 	if err != nil {
 		i.Output.CompleteStep(step)
 		if remote {
-			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w; remote builds require Bicep v0.49.2 or later; run \"rad bicep download\" or update the executable selected by BICEP", displayPath, err)
+			return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build remote template %q: %w; remote builds require Bicep with --config support; run \"rad bicep download\" to install Bicep %s or update the executable selected by BICEP", displayPath, err, tools.BicepVersion)
 		}
 		return nil, RadiusExtensionPin{}, fmt.Errorf("failed to build template: %w", err)
 	}

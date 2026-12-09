@@ -34,6 +34,9 @@ const (
 	// Keep synchronized with build/tools.yaml; upgrades require registry compatibility testing.
 	bicepVersion = "v0.49.2"
 
+	// BicepVersion is the version of the Bicep CLI downloaded by rad.
+	BicepVersion = bicepVersion
+
 	// binaryRepo is the name of the remote bicep binary repository
 	binaryRepo = "https://github.com/Azure/bicep/releases/download/" + bicepVersion + "/"
 )

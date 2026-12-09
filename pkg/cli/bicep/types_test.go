@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/cli/bicep/tools"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/cli/setup"
@@ -122,7 +123,8 @@ func Test_PrepareTemplate_RemoteBuildErrorIncludesBicepMigration(t *testing.T) {
 	_, _, err = newTestImpl().PrepareTemplate(t.Context(), server.URL+"/app.bicep?token=secret")
 	require.Error(t, err)
 	require.ErrorContains(t, err, "failed to build remote template")
-	require.ErrorContains(t, err, "Bicep v0.49.2 or later")
+	require.ErrorContains(t, err, "remote builds require Bicep with --config support")
+	require.ErrorContains(t, err, "to install Bicep "+tools.BicepVersion)
 	require.ErrorContains(t, err, `run "rad bicep download"`)
 	require.ErrorContains(t, err, "update the executable selected by BICEP")
 	require.NotContains(t, err.Error(), "secret")
