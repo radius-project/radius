@@ -659,20 +659,35 @@ func (s scoped) Create(ctx context.Context, request native.CreateRequest) (strin
 		return "", err
 	}
 	identifier := fmt.Sprint(request.Properties[s.Store.Identifiers[s.Name]])
-	current := s.Store.Resource(s.Name, identifier)
-	if current == nil {
-		s.Store.Put(s.Name, identifier, request.Properties)
-		return created(identifier, s.lostResponse("Create"))
-	}
-	have := s.members(current)
-	list, _ := current[s.member].([]any)
+	// The members the read before the create didn't show are the ones the create adds, in one AWS call, which the
+	// handler reports as a real one does (see awsapi.ChangeMembers).
+	adds := []any{}
 	for _, m := range s.members(request.Properties) {
-		if !slices.Contains(have, m) {
-			list = append(list, m)
+		if !slices.Contains(s.members(request.Current), m) {
+			adds = append(adds, m)
 		}
 	}
-	current[s.member] = list
-	s.Store.Put(s.Name, identifier, current)
+	add := awsapi.MemberCall{Adds: adds, Call: func() error {
+		current := s.Store.Resource(s.Name, identifier)
+		if current == nil {
+			s.Store.Put(s.Name, identifier, request.Properties)
+			return nil
+		}
+		have := s.members(current)
+		list, _ := current[s.member].([]any)
+		for _, m := range s.members(request.Properties) {
+			if !slices.Contains(have, m) {
+				list = append(list, m)
+			}
+		}
+		current[s.member] = list
+		s.Store.Put(s.Name, identifier, current)
+		return nil
+	}}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Properties[members.Parent], add); err != nil {
+		return "", err
+	}
 	return created(identifier, s.lostResponse("Create"))
 }
 
@@ -748,7 +763,7 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 		calls = append(calls, call)
 	}
 	members := s.membersOf()
-	if err := awsapi.ChangeMembers(members, request, request.Desired[members.Parent], calls...); err != nil {
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Desired[members.Parent], calls...); err != nil {
 		return err
 	}
 	if failWith != nil {
