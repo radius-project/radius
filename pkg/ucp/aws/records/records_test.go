@@ -683,7 +683,9 @@ func Test_CreateSent(t *testing.T) {
 		require.Equal(t, now, *rec.Properties.CreateSentAt)
 
 		FinishCreate(rec)
-		require.Nil(t, rec.Properties.CreateSentAt, "a finished create clears it")
+		require.Equal(t, now, *rec.Properties.CreateSentAt, "a finished create keeps it, because AWS's reads may still lag")
+		MarkCreateSent(rec)
+		require.Equal(t, now, *rec.Properties.CreateSentAt)
 	})
 
 	t.Run("window", func(t *testing.T) {

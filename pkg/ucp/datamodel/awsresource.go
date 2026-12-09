@@ -135,9 +135,10 @@ type AWSResourceProperties struct {
 	CleanedUpAt *time.Time `json:"cleanedUpAt,omitempty"`
 
 	// CreateSentAt is when UCP last sent, or last heard back from, a call of the record's first create of a native
-	// handler, or nil when it sent none or an older UCP saved the record. Within the handler's
-	// native.Options.CreateVisibility of it, a lookup that doesn't find the create means AWS may not show it yet. It is
-	// cleared when the create finishes.
+	// handler, or nil when it sent none, such as for a resource it took over, or an older UCP saved the record. Within
+	// the handler's native.Options.CreateVisibility of it, a lookup, read, or delete that doesn't find the resource means
+	// AWS may not show it yet. It stays after the create finishes, because AWS's reads may still lag then, and the next
+	// create replaces it.
 	CreateSentAt *time.Time `json:"createSentAt,omitempty"`
 
 	// StartState is set while a native handler's first call of the operation in progress waits for AWS to take it,

@@ -485,7 +485,6 @@ func FinishCreate(rec *datamodel.AWSResource) {
 		rec.Properties.CleanedUpAt = nil
 	}
 	rec.Properties.ClientToken = ""
-	rec.Properties.CreateSentAt = nil
 }
 
 // ClockSkew is how far apart the clocks of UCP's replicas may be. A create's visibility window (see CreateUnseen) is
@@ -494,7 +493,8 @@ const ClockSkew = 5 * time.Second
 
 // MarkCreateSent saves on the record that UCP sends, or has just heard back from, a native handler's call of the
 // record's first create, so a lookup within the handler's native.Options.CreateVisibility doesn't take a create AWS
-// doesn't show yet as one it never got (see CreateUnseen). It changes nothing for a record whose first create finished.
+// doesn't show yet as one it never got, or the resource as deleted outside Radius (see CreateUnseen). It changes nothing
+// for a record whose first create finished.
 func MarkCreateSent(rec *datamodel.AWSResource) {
 	if !IsFirstCreate(rec) {
 		return
@@ -505,7 +505,7 @@ func MarkCreateSent(rec *datamodel.AWSResource) {
 
 // CreateUnseen returns how much longer AWS may not show a first create UCP last sent at sent, a record's CreateSentAt,
 // given the handler's native.Options.CreateVisibility window, or zero once AWS must show it. With no time saved, such
-// as on a record an older UCP saved or whose create finished, none is left. The window is longer by ClockSkew. A time
+// as on a record an older UCP saved, or that took a resource over, none is left. The window is longer by ClockSkew. A time
 // saved in the future, by a replica whose clock runs ahead, leaves at most the whole window, so a wrong clock never
 // makes UCP wait longer than that.
 func CreateUnseen(sent *time.Time, window time.Duration) time.Duration {

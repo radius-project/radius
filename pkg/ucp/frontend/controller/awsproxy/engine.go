@@ -702,9 +702,13 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		// The first create has not finished and nothing is polling it: send it again with the same client token, so
 		// Cloud Control returns the first request if it reached AWS.
 	case identifier != "":
-		current, err = e.readResource(ctx, r, identifier)
+		var unseen time.Duration
+		current, unseen, err = e.readShown(ctx, r, rec, identifier)
 		if err != nil {
 			return handleError(ctx, r.id, err)
+		}
+		if current == nil && unseen > 0 {
+			return notShownYet(r, "Deploy", unseen), nil
 		}
 		if current == nil {
 			// Deleted outside Radius: create it again and update the record.
@@ -1301,7 +1305,18 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if canWait(r, err, !resend) {
 		requestToken, err = waitToStart(ctx, r, rec, err), nil
 	}
-	if isGoneForDelete(err) {
+	unseen := time.Duration(0)
+	if r.handler != nil && isNotFound(err) {
+		unseen = records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility)
+	}
+	if unseen > 0 {
+		// AWS may not show the resource UCP created moments ago yet, so the delete changed nothing.
+		records.StartFailed(rec, records.OperationDelete, native.OutcomeRejected, "", false)
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			rec.SetProvisioningState(prior)
+		})
+		return notShownYet(r, "Delete", unseen), nil
+	} else if isGoneForDelete(err) {
 		return e.removeRecord(ctx, r, etag)
 	} else if err != nil {
 		if records.StartFailed(rec, records.OperationDelete, records.OutcomeOf(err), "", false) {

@@ -652,8 +652,6 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 	}
 
 	ucplog.FromContextOrDiscard(ctx).Info("Found the AWS resource of an interrupted create", "alias", r.id.Name(), "awsIdentifier", identifier)
-	// Finishing the create clears when it was sent, which the read below still needs.
-	sent := rec.Properties.CreateSentAt
 	if progress.Failure != nil {
 		// AWS applied every value of the create, so its write-only fingerprints count too, as the worker records them.
 		records.Settle(rec, native.OutcomeApplied)
@@ -670,12 +668,7 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		return resp, err
 	}
 	// A read can show a create later than Progress does, such as a describe that lags behind a list.
-	var current *cloudcontrol.GetResourceOutput
-	_, unseen, err = lookUntilShown(ctx, r, sent, func() (bool, error) {
-		var err error
-		current, err = e.readResource(ctx, r, identifier)
-		return current != nil, err
-	})
+	current, unseen, err := e.readShown(ctx, r, rec, identifier)
 	switch {
 	case err != nil:
 		return handleError(ctx, r.id, err)
@@ -688,6 +681,23 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
 	}
 	return e.update(ctx, r, rec, etag, current, identifier, properties, deploy, typeInfo, parsed, secrets)
+}
+
+// readShown reads the resource with the identifier, as readResource does. A read that doesn't find it is read again
+// while AWS may not show the record's last create yet (see lookUntilShown): unseen is then how much longer that can
+// last, during which the caller must not take the resource as deleted outside Radius. A record of Cloud Control reads
+// once.
+func (e *engine) readShown(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (current *cloudcontrol.GetResourceOutput, unseen time.Duration, err error) {
+	if r.handler == nil {
+		current, err = e.readResource(ctx, r, identifier)
+		return current, 0, err
+	}
+	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func() (bool, error) {
+		var err error
+		current, err = e.readResource(ctx, r, identifier)
+		return current != nil, err
+	})
+	return current, unseen, err
 }
 
 // createProgress reads how far the record's first create of the resource with the identifier has got, with the

@@ -278,16 +278,23 @@ func Test_Suite_Search(t *testing.T) {
 // few seconds late (native.Options.CreateVisibility), for each way to find a lost create.
 func Test_Suite_ShowsCreatesLate(t *testing.T) {
 	for name, recovery := range map[string]native.Recovery{"Search": native.RecoverBySearch, "Resend": native.RecoverByResend} {
-		t.Run(name, func(t *testing.T) {
-			s := assignedSuite("AWS::Test::Late"+name, recovery)
-			newHandler := s.NewHandler
-			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
-				h := newHandler(store)
-				h.(*nativefake.Handler).Opts.CreateVisibility = 10 * time.Second
-				return h
-			}
-			Run(t, s)
-		})
+		// A request waits out the short window, and gets 409 within the long one.
+		for _, window := range []time.Duration{10 * time.Second, time.Minute} {
+			t.Run(fmt.Sprintf("%s %s", name, window), func(t *testing.T) {
+				s := assignedSuite("AWS::Test::Late"+name, recovery)
+				newHandler := s.NewHandler
+				s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+					h := newHandler(store).(*nativefake.Handler)
+					h.Opts.CreateVisibility = window
+					if window > time.Minute/2 {
+						// Progress finds the create done at once, so a request that recovers it goes on to read it.
+						h.Waits = 0
+					}
+					return h
+				}
+				Run(t, s)
+			})
+		}
 	}
 }
 

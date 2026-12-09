@@ -643,6 +643,29 @@ func (s Suite) deletedOutsideRadius(t *testing.T) {
 		require.Zero(t, h.cc.Count(s.TypeName), "UCP can't create the resource")
 		return
 	}
+	if window := s.visibility(); window > 0 {
+		// Right after the create, AWS may not show the resource yet, so UCP doesn't take it as deleted outside Radius
+		// until the window passes: it reads again for as long as the request waits, and then gets 409 and creates
+		// nothing.
+		// A parent that lists none of the alias's members still reads as found, so UCP updates it at once.
+		_, scoped := h.handler.Handler.(native.ScopedReader)
+		start := h.clock.elapsed()
+		resp := h.put(s.Properties)
+		switch {
+		case scoped:
+			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+			h.finish()
+		case window+records.ClockSkew > awsproxy.CreateLookBudget:
+			require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+			require.Regexp(t, waitPattern, resp.raw)
+			require.Zero(t, h.cc.Count(s.TypeName), "UCP creates nothing")
+			h.clock.advance(window + records.ClockSkew)
+		default:
+			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+			require.GreaterOrEqual(t, h.clock.elapsed()-start, window, "UCP reads again until the window passes")
+			h.finish()
+		}
+	}
 	h.deploy(s.Properties)
 	requireSubset(t, s.readable(s.Properties), h.stored())
 	require.Equal(t, 1, h.cc.Count(s.TypeName))
@@ -3044,6 +3067,7 @@ type recorder struct {
 	// lag is how long after a create AWS shows it (see setLag), createdAt is when the last create reached AWS, reached
 	// is how many reached it, and hidden is how many lookups the lag hid.
 	lag       time.Duration
+	readsOnly bool
 	createdAt time.Time
 	reached   int
 	hidden    int
@@ -3120,7 +3144,7 @@ type finder struct {
 
 func (f finder) Find(ctx context.Context, request native.CreateRequest) (string, error) {
 	f.r.note("Find")
-	if f.r.lagged() {
+	if f.r.lookupLagged() {
 		f.r.hide()
 		return "", nil
 	}
@@ -3277,6 +3301,10 @@ func (r *recorder) Update(ctx context.Context, request native.UpdateRequest) err
 
 func (r *recorder) Delete(ctx context.Context, region string, identifier string) error {
 	r.note("Delete")
+	if r.lagged() {
+		r.hide()
+		return native.ErrNotFound
+	}
 	return r.lostCall("Delete", func() error { return r.Handler.Delete(ctx, region, identifier) })
 }
 
@@ -3309,6 +3337,10 @@ func (s scoped) ReadScoped(ctx context.Context, region string, identifier string
 
 func (s scoped) DeleteScoped(ctx context.Context, region string, identifier string, managed []map[string]any) error {
 	s.r.note("Delete")
+	if s.r.lagged() {
+		s.r.hide()
+		return native.ErrNotFound
+	}
 	return s.r.lostCall("Delete", func() error {
 		return s.r.Handler.(native.ScopedDeleter).DeleteScoped(ctx, region, identifier, managed)
 	})
@@ -3342,6 +3374,10 @@ func (r *recorder) DeleteWithToken(ctx context.Context, region string, identifie
 	if onDelete != nil {
 		onDelete(token)
 	}
+	if r.lagged() {
+		r.hide()
+		return native.ErrNotFound
+	}
 	return r.lostCall("Delete", func() error {
 		return r.Handler.(native.DeletePreparer).DeleteWithToken(ctx, region, identifier, token)
 	})
@@ -3365,7 +3401,7 @@ func (r *recorder) List(ctx context.Context, region string) ([]native.Resource, 
 
 func (r *recorder) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	return r.progress(func() (native.Progress, error) {
-		if op == native.OperationCreate && r.lagged() {
+		if op == native.OperationCreate && r.lookupLagged() {
 			r.hide()
 			return native.Progress{}, native.ErrNotFound
 		}

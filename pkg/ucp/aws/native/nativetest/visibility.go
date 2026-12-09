@@ -99,12 +99,37 @@ func (r *recorder) lagged() bool {
 	return r.lag > 0 && !r.createdAt.IsZero() && records.Now().Before(r.createdAt.Add(r.lag))
 }
 
+// lookupLagged reports whether Find and a create's Progress don't show a create yet: AWS doesn't show it (see lagged),
+// and the lag isn't only for reads (see setReadLag).
+func (r *recorder) lookupLagged() bool {
+	r.mu.Lock()
+	readsOnly := r.readsOnly
+	r.mu.Unlock()
+	return !readsOnly && r.lagged()
+}
+
+// setReadLag makes AWS show each create that reaches it to reads only lag after, while Find and Progress show it at
+// once, as a describe that lags behind a list.
+func (r *recorder) setReadLag(lag time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lag, r.readsOnly = lag, true
+}
+
+// hideFor makes AWS not show the resource of the last create for d from now, to every lookup and delete, as a delete
+// that a handler sends after a list that lags behind the create.
+func (r *recorder) hideFor(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lag, r.readsOnly, r.createdAt = d, false, records.Now()
+}
+
 // setLag makes AWS show each create that reaches it only lag after: until then, Find finds nothing, and Progress of a
 // create and every read return ErrNotFound, as an AWS list or describe that lags behind a create.
 func (r *recorder) setLag(lag time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.lag = lag
+	r.lag, r.readsOnly = lag, false
 }
 
 // created notes that a create reached AWS now.
@@ -165,6 +190,11 @@ func (s Suite) runVisibility(t *testing.T) {
 			t.Run(method+" right after a lost create AWS shows later than the request waits", func(t *testing.T) { s.lateLostCreate(t, method, true) })
 		}
 	}
+	t.Run("PUT right after a lost create that reads show later than Progress", func(t *testing.T) { s.lateLostCreateRead(t, false) })
+	if window+records.ClockSkew > awsproxy.CreateLookBudget+beyondMargin {
+		t.Run("PUT right after a lost create that reads show later than the request waits", func(t *testing.T) { s.lateLostCreateRead(t, true) })
+	}
+	t.Run("DELETE right after a create, answered not found", s.lateDelete)
 	t.Run("DELETE after a lost create of a record an older UCP saved", s.lostCreateOlderRecord)
 }
 
@@ -242,6 +272,58 @@ func (s Suite) lateLostCreate(t *testing.T, method string, beyond bool) {
 	}
 	require.Nil(t, h.record())
 	require.Zero(t, h.cc.Count(s.TypeName), "the delete removed the resource AWS showed late")
+}
+
+// lateLostCreateRead loses a create that reached AWS, while AWS's reads show it only after a lag that Find and
+// Progress don't have, and deploys right after. UCP finds the create, then reads it again until a read shows it, and
+// updates it: it never takes the create as deleted outside Radius and sends it again. With a read lag longer than the
+// request waits (beyond), the deploy gets 409, and a later one finds the resource.
+func (s Suite) lateLostCreateRead(t *testing.T, beyond bool) {
+	h := s.newHarness(t)
+	lag := min(s.visibility(), awsproxy.CreateLookBudget) / 2
+	if beyond {
+		lag = awsproxy.CreateLookBudget + time.Second
+	}
+	h.handler.setReadLag(lag)
+	h.handler.lose("Create", true)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	reached := h.handler.createsReached()
+
+	resp = h.put(s.Properties)
+	if !beyond {
+		require.NotRegexp(t, waitPattern, resp.raw, "the request finds the create")
+	}
+	if s.NewHandler(awsfake.NewCloudControl()).Options().Recovery != native.RecoverByResend {
+		require.Equal(t, reached, h.handler.createsReached(), "UCP doesn't send the create again")
+	}
+	h.finish()
+	h.deployEventually(s.Properties)
+	require.Positive(t, h.handler.hiddenLookups(), "AWS hid the create from a read")
+	require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
+}
+
+// lateDelete deploys, and then AWS answers a DELETE right after as if it had no such resource, as a delete a handler
+// sends after a lookup that doesn't show the create yet. UCP doesn't take that as a resource deleted outside Radius:
+// within the window it keeps the record, gets 409, and later deletes the resource.
+func (s Suite) lateDelete(t *testing.T) {
+	h := s.newHarness(t)
+	if h.onDelete() != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete the resource (onDelete %s)", h.onDelete())
+	}
+	h.deploy(s.Properties)
+	h.handler.hideFor(time.Hour)
+
+	resp := h.send(http.MethodDelete)
+	require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+	require.Regexp(t, waitPattern, resp.raw)
+	require.NotNil(t, h.record(), "UCP keeps the record")
+	require.Equal(t, 1, h.cc.Count(s.TypeName))
+
+	h.handler.setLag(0)
+	h.removeEventually()
+	require.Nil(t, h.record())
+	require.Zero(t, h.cc.Count(s.TypeName))
 }
 
 // lostCreateOlderRecord loses a create that reached AWS while AWS shows it late, and clears when UCP sent it from the
