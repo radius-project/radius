@@ -326,6 +326,8 @@ func TestCoordinatorLostOperation(t *testing.T) {
 		{"missing PUT and deployment", "PUT", "Azure-AsyncOperation", 204, 404, "", "", coordinatorBlocked},
 		{"recover PUT by ID", "PUT", "Azure-AsyncOperation", 404, 200, "", `{"properties":{"provisioningState":"Succeeded","outputResources":[]}}`, coordinatorIdle},
 		{"empty final GET", "PUT", "Azure-AsyncOperation", 200, 204, `{"status":"Succeeded"}`, "", coordinatorBlocked},
+		{"successful result without properties", "PUT", "Azure-AsyncOperation", 200, 200, `{"status":"Succeeded"}`, `{}`, coordinatorPutRunning},
+		{"successful result without outputs", "PUT", "Azure-AsyncOperation", 200, 200, `{"status":"Succeeded"}`, `{"properties":{"provisioningState":"Succeeded"}}`, coordinatorPutRunning},
 		{"failed inventory lost", "PUT", "Azure-AsyncOperation", 200, 404, `{"status":"Failed"}`, "", coordinatorBlocked},
 		{"missing DELETE status", "DELETE", "Azure-AsyncOperation", 204, 0, "", "", coordinatorBlocked},
 		{"missing DELETE Location", "DELETE", "Location", 404, 0, "", "", coordinatorBlocked},
@@ -340,6 +342,8 @@ func TestCoordinatorLostOperation(t *testing.T) {
 				state = outputPendingDelete
 			}
 			owner.Status.Coordinator.Outputs = []radappiov1alpha3.DeploymentOutputStatus{{ID: target, State: state}}
+			owner.Status.OutputResources = []string{target}
+			owner.Status.AppliedInputRevision = "previous-success"
 			owner.Status.StatusHash = ""
 			require.NoError(t, r.Client.Status().Update(t.Context(), owner))
 			var deploymentPath string
@@ -371,6 +375,8 @@ func TestCoordinatorLostOperation(t *testing.T) {
 			coordinatorStep(t, r, owner)
 			require.NotNil(t, owner.Status.Operation)
 			token := owner.Status.Operation.ResumeToken
+			require.NotEmpty(t, token)
+			require.Empty(t, owner.Status.Operation.DeploymentID)
 			require.NoError(t, r.Client.Delete(t.Context(), owner))
 			coordinatorStep(t, r, owner)
 			if tc.deployment != 0 {
@@ -378,6 +384,11 @@ func TestCoordinatorLostOperation(t *testing.T) {
 			}
 			require.Equal(t, tc.phase, owner.Status.Coordinator.Phase)
 			if tc.phase != coordinatorIdle {
+				if tc.deployment != 0 && tc.phase == coordinatorPutRunning {
+					require.Equal(t, deploymentPath, owner.Status.Operation.DeploymentID)
+					require.Equal(t, []string{target}, owner.Status.OutputResources)
+					require.Equal(t, "previous-success", owner.Status.AppliedInputRevision)
+				}
 				require.Equal(t, token, owner.Status.Operation.ResumeToken)
 				require.Equal(t, state, findOutput(owner, target).State)
 				require.Contains(t, owner.Finalizers, DeploymentTemplateFinalizer)
