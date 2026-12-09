@@ -4,11 +4,11 @@
 - **Status**: Draft
 - **Feature spec**: N/A; extends [Radius Control Plane Upgrades](2025-03-upgrade-design.md).
 - **Issue**: N/A; proposed from the weekly-release planning discussion.
-- **Authoring notes**: GitHub Copilot drafted all sections from the agreed plan. Code references, the existing release verifier, and test documentation were read to distinguish current behavior from proposed changes. Document validation results belong in the PR. Human verification and design approval are pending. Historical bridge releases, CLI execution compatibility, and cloud compatibility have not been established by runtime tests.
+- **Authoring notes**: GitHub Copilot drafted all sections from the agreed plan. Code references, the existing release verifier, and test documentation were read to distinguish current behavior from proposed changes. Document validation results belong in the PR. Human verification and design approval are pending. Historical bridge releases, CLI execution compatibility, and cloud compatibility have not been established by runtime tests. The validation-effort estimate in the Appendix comes from a simple model. Only its baseline, the duration of the current upgrade CI leg, was measured.
 
 ## Review guide
 
-Review D1-D6 before implementation. The agreed planning direction is a weekly minor release, automated intermediate upgrades, and direct skips where evidence permits them. The decisions below propose how to build that direction; none records project design approval.
+Review D1-D6 before implementation. The agreed planning direction is a weekly release, automated intermediate upgrades, and direct skips where evidence permits them. The decisions below propose how to build that direction; none records project design approval.
 
 Review the write-pause boundary in D4 and recovery limits in D5 with control-plane owners. Review the artifact contract and publication gate in D2 and D6 with release maintainers. This PR changes no upgrade behavior.
 
@@ -25,7 +25,7 @@ Review the write-pause boundary in D4 and recovery limits in D5 with control-pla
 
 ## Overview
 
-A weekly minor release makes manual, one-minor-at-a-time upgrades costly for users who miss several releases. Increasing the allowed version gap does not prove that the target can read their stored state.
+A weekly release makes manual, one-release-at-a-time upgrades costly for users who miss several releases. Increasing the allowed version gap does not prove that the target can read their stored state.
 
 Add a read-only planner and a resumable runner to `rad upgrade kubernetes`. Start with tested intermediate steps. Later replace parts of a route with independently tested direct steps. The number of releases that can be skipped follows from compatibility evidence, not release age or a fixed count.
 
@@ -35,6 +35,7 @@ The runner stops when a step fails or its outcome is unknown. Applications keep 
 
 | Term              | Definition                                                                                      |
 |-------------------|-------------------------------------------------------------------------------------------------|
+| Release number    | The second number in `0.N.P`. Each weekly release raises it. Before 1.0 it promises nothing.    |
 | Transition        | One allowed source-to-target upgrade, with exact artifacts and installation requirements.       |
 | Route             | An ordered set of transitions from the installed release to the requested target.               |
 | Bridge release    | An intermediate release that must run and finish required work before a later transition.       |
@@ -169,7 +170,7 @@ If a mutation's response is lost, the runner records an unknown outcome if it ca
 
 ##### D1: Select only validated transitions
 
-**Context:** The [current validator](../../../pkg/upgrade/preflight/version_check.go) permits patch increases, one minor increase, and a special next-major target. These numeric rules do not inspect data formats.
+**Context:** The [current validator](../../../pkg/upgrade/preflight/version_check.go) permits patch increases, one minor increase, and a special next-major target. These numeric rules do not inspect data formats. Radius ships only `0.N.P` releases, so no number carries a compatibility promise (see [Compatibility](#compatibility)).
 
 **Options:**
 
@@ -179,7 +180,7 @@ If a mutation's response is lost, the runner records an unknown outcome if it ca
 | Adjacent only    | Retains potential bridge releases.                                     | Every missed week adds a rollout; adjacency is not itself proof. |
 | Validated hybrid | Automates required bridges and later removes proven unnecessary steps. | Requires transition metadata and release evidence.               |
 
-**Proposed Option:** Validated hybrid. Each edge represents a direct transition, even when it connects adjacent minor releases. No edge is inferred from numeric distance.
+**Proposed Option:** Validated hybrid. Each edge represents a direct transition, even when it connects adjacent releases. No edge is inferred from numeric distance.
 
 **Consequences:** Prefer fewer transitions after excluding unsafe routes. Use a deterministic ordering of exact release identities to break ties. Missing evidence yields a blocked route or a named manual prerequisite.
 
@@ -302,6 +303,8 @@ There is no automatic rollback across persisted data changes. A transition that 
 **Consequences:** Keep explicit source identities initially. Avoid all-pairs testing by advertising only tested edges and retaining historical format fixtures. Test direct and stepped routes from equivalent seeded state. Their application and state behavior must match, although Helm revision counts can differ.
 
 Publish the contract only after required checks pass against the same target digests. A failed upgrade gate blocks publication of a release that advertises those transitions. Scheduled tests can widen coverage but cannot be the first evidence for a new claim.
+
+Test a fixed window of recent source releases, not all history. The [Appendix estimate](#validation-effort-for-a-four-release-window) shows the cost of a four-release window for each strategy.
 
 **How we'll know it's right:** Release contract tests reject missing, skipped, failed, or mismatched evidence. Actual baseline-to-candidate runs prove the claim before stable publication.
 
@@ -430,6 +433,8 @@ Run Kubernetes-backed and real PostgreSQL storage cases separately, including in
 
 On relevant PRs, run fast contract, planner, runner, CLI, chart, and focused migration tests. Before weekly publication, require D6's real-release matrix. Use scheduled runs for wider historical, large-data, Kubernetes-version, and cloud coverage, never as the first proof for a new edge.
 
+Size the real-release matrix by a window of recent source releases, not by all historical pairs. The window is a test boundary, not a support promise. See the [Appendix estimate](#validation-effort-for-a-four-release-window).
+
 Parallelize independent clusters, not dependent steps within one installation. Retain the exact source/target digests, step results, migration evidence, sanitized logs, and probe results.
 
 ## Security
@@ -449,7 +454,14 @@ Keep existing CA, external issuer, CRD ownership, and field-ownership safeguards
 
 ## Compatibility
 
-Weekly releases increment the minor version. Patch, prerelease, and major transitions still need explicit contracts; the current next-major special case is not sufficient evidence.
+**Version scheme.** Radius has not shipped 1.0. Every release is `0.N.P`, for example `0.63.0`. Each weekly release raises the release number N. SemVer gives no compatibility promise before 1.0, so any release can change stored data. No rule may call a patch, or a one-step increase of N, safe because of its number.
+
+- Treat every release number, patch, and prerelease as an exact identity. A transition exists only if the contract lists it.
+- List each patch, for example `0.61.1`, as its own edge. Do not allow "any higher patch" by number.
+- Accept both prerelease spellings that exist in tags, `-rc1` and `-rc.3`. A prerelease target needs its own listed edge.
+- The current next-major rule allows `0.N.P` to `1.0.0` by number alone. Replace it with an explicit edge that has real evidence. Add that edge only after a release defines the stable data format.
+- Name each mandatory bridge by exact release, for example `0.70.0`. Do not name it by position in a number series.
+- Decide at 1.0 which SemVer promises start. Until then, release notes must state for each release whether it changes stored data, chart values, or dependencies.
 
 The command and default target remain familiar. `--preflight-only` gains route output, while `--skip-preflight` loses any ability to bypass mandatory data-safety checks. Multi-step restrictions on local charts, reset behavior, and image overrides are intentional and must be stated in help.
 
@@ -488,12 +500,14 @@ Keep this design PR separate from implementation. Each implementation stage incl
 - **Which source releases can acknowledge a complete management-write drain?** Audit request admission, async workers, reconcilers, and recipe execution. Do not advertise a paused transition without this proof.
 - **Which initial profiles can one CLI execute safely?** Test historical dependency, certificate, field-ownership, and value behavior. An uncovered profile remains blocked, not implicitly compatible.
 - **Which forward-only changes need backup/restore?** Establish the recovery prerequisite per backend and transition. General backup/restore remains outside this design.
+- **What is the validated window?** The [estimate](#validation-effort-for-a-four-release-window) assumes the four newest releases are the sources. Choose the window with release owners. Decide whether users will read it as a support promise. Testing every route grows as 2^window − 1.
+- **What does 1.0 promise?** Define the stable data format, the bridge release, and the SemVer commitments before adding a 1.0 edge.
 - **Where should users request an unavailable historical route?** Agree the issue/diagnostic flow without treating an unknown route as permission to bypass checks.
 
 ## Alternatives considered
 
 - Releasing weekly without changing upgrades retains repeated manual commands and does not address interrupted sequences.
-- Allowing arbitrary minor jumps removes a guard without adding migration evidence.
+- Allowing arbitrary release jumps removes a guard without adding migration evidence.
 - A hosted upgrade controller adds a service lifecycle before the local command has a safe per-step contract.
 - Automatic whole-sequence rollback cannot restore all persisted data, recipe state, and separate dependency releases.
 
@@ -548,24 +562,79 @@ The journal must retain enough state to reconcile every started action. Refuse e
 
 ### Required test matrix
 
-| Area                           | Cases and assertions                                                                                                                                                                                                                        |
-|--------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Contract and planner unit      | Adjacent/direct routes, bridge refusal, missing/withdrawn artifacts, malformed or forged contract, unknown source, deterministic ties, same version, downgrade, patch/minor/major, RC and edge. Require an exact route or explicit failure. |
-| CLI/hook agreement             | Both evaluate the same transition; mismatched chart/app/image identities fail. Required checks survive optional preflight disabling.                                                                                                        |
-| CLI execution                  | Resolve latest once; read-only planning creates no resources; default target retained; final-only overrides; missing adapter; secret input on resume; unsupported multi-step options fail before mutation.                                  |
-| Runner faults                  | Interrupt before/after each mutation and checkpoint; inject timeout, lost response, ownership loss, journal failure, and Radius success followed by Contour failure. No later step starts.                                                  |
-| Resume and concurrency         | Two new CLIs, old-client interference, stale Lease, pending Helm operation, changed values/artifacts, external rollback, and earlier executor still running. Unknown state never permits automatic takeover.                                |
-| API-server integration         | Historical CRDs, additive schema/ownership transitions, record preservation, conflicts, repeated and interrupted migrations. Mark envtest cases for non-Windows builds.                                                                     |
-| Storage integration            | Real Kubernetes store, in-cluster PostgreSQL, external PostgreSQL, credentials, keys, IDs, retained secrets, and Terraform state/lineage. No duplicate or unreadable records.                                                               |
-| Real release sequence          | Baseline-created state, actual bridge artifacts, at least two transitions, mandatory checks, image identity, and migration wait. Relabeled charts do not count.                                                                             |
-| Direct versus stepped          | Equivalent baseline state, same final usable resources, no unplanned replacements; reject direct paths across required bridges before writes.                                                                                               |
-| Writer safety                  | Mixed-version writes, old terminating pods, active Terraform lock, paused admissions, worker drain, restarts, stale acknowledgments, and stale migration evidence after rollback.                                                           |
-| Application lifecycle          | Continuous availability, stable workload identities/restarts, read/list, no-op deployment, intentional update, new resources, delete, and cleanup after all transitions.                                                                    |
-| Recipes and types              | Installed/custom packs and types, Bicep and Terraform, old compiled templates/API versions, plus target-default new deployments. No silent replacement of installed selections.                                                             |
-| CLI compatibility              | Upgrade CLI against source/bridge/target; old CLI basic operations only where claimed; target CLI with old state/templates. Distinguish each claim.                                                                                         |
-| Dependencies and configuration | Contour absent/present, shared CRDs, cert-manager, CA continuity, workload identity, custom registries, old image pins, value conversions, and safe single-step reset behavior.                                                             |
-| Recovery prerequisites         | Proven safe chart rollback, forward-only data changes, missing backup prerequisite, unknown apply outcome. Chart rollback is never reported as data restore.                                                                                |
-| Release pipeline               | Evidence tied to staged digests; missing/skipped/failed evidence blocks publication. Resume cannot swap artifacts; origin verification and contract/chart consistency are required.                                                         |
+| Area                           | Cases and assertions                                                                                                                                                                                                                                                                                 |
+|--------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Contract and planner unit      | Adjacent/direct routes, bridge refusal, missing/withdrawn artifacts, malformed or forged contract, unknown source, deterministic ties, same version, downgrade, patch, release-number and `1.0` forms, prerelease spellings (`-rc1`, `-rc.N`), and edge. Require an exact route or explicit failure. |
+| CLI/hook agreement             | Both evaluate the same transition; mismatched chart/app/image identities fail. Required checks survive optional preflight disabling.                                                                                                                                                                 |
+| CLI execution                  | Resolve latest once; read-only planning creates no resources; default target retained; final-only overrides; missing adapter; secret input on resume; unsupported multi-step options fail before mutation.                                                                                           |
+| Runner faults                  | Interrupt before/after each mutation and checkpoint; inject timeout, lost response, ownership loss, journal failure, and Radius success followed by Contour failure. No later step starts.                                                                                                           |
+| Resume and concurrency         | Two new CLIs, old-client interference, stale Lease, pending Helm operation, changed values/artifacts, external rollback, and earlier executor still running. Unknown state never permits automatic takeover.                                                                                         |
+| API-server integration         | Historical CRDs, additive schema/ownership transitions, record preservation, conflicts, repeated and interrupted migrations. Mark envtest cases for non-Windows builds.                                                                                                                              |
+| Storage integration            | Real Kubernetes store, in-cluster PostgreSQL, external PostgreSQL, credentials, keys, IDs, retained secrets, and Terraform state/lineage. No duplicate or unreadable records.                                                                                                                        |
+| Real release sequence          | Baseline-created state, actual bridge artifacts, at least two transitions, mandatory checks, image identity, and migration wait. Relabeled charts do not count.                                                                                                                                      |
+| Direct versus stepped          | Equivalent baseline state, same final usable resources, no unplanned replacements; reject direct paths across required bridges before writes.                                                                                                                                                        |
+| Writer safety                  | Mixed-version writes, old terminating pods, active Terraform lock, paused admissions, worker drain, restarts, stale acknowledgments, and stale migration evidence after rollback.                                                                                                                    |
+| Application lifecycle          | Continuous availability, stable workload identities/restarts, read/list, no-op deployment, intentional update, new resources, delete, and cleanup after all transitions.                                                                                                                             |
+| Recipes and types              | Installed/custom packs and types, Bicep and Terraform, old compiled templates/API versions, plus target-default new deployments. No silent replacement of installed selections.                                                                                                                      |
+| CLI compatibility              | Upgrade CLI against source/bridge/target; old CLI basic operations only where claimed; target CLI with old state/templates. Distinguish each claim.                                                                                                                                                  |
+| Dependencies and configuration | Contour absent/present, shared CRDs, cert-manager, CA continuity, workload identity, custom registries, old image pins, value conversions, and safe single-step reset behavior.                                                                                                                      |
+| Recovery prerequisites         | Proven safe chart rollback, forward-only data changes, missing backup prerequisite, unknown apply outcome. Chart rollback is never reported as data restore.                                                                                                                                         |
+| Release pipeline               | Evidence tied to staged digests; missing/skipped/failed evidence blocks publication. Resume cannot swap artifacts; origin verification and contract/chart consistency are required.                                                                                                                  |
+
+### Validation effort for a four-release window
+
+This section estimates the cost to test upgrades from the four newest releases (T-1 to T-4) to a new release T. The numbers come from a simple model. They are planning figures, not measured upgrade runs.
+
+**Measured baseline.** The existing `upgrade-noncloud` CI leg ran five times on 2026-12-09. It took 11 to 14.3 minutes in total. The functional test step took 6.6 to 8.5 minutes. Setup took 3 to 5 minutes. This leg installs a real 0.62.0 release and runs the relabeled-chart tests.
+
+**Model assumptions.** One run costs a base time plus a time for each upgrade step. The base time covers the cluster, the source install, seeding, and final checks. The three cases below are assumptions. All times are minutes.
+
+| Case | Base | Per step | Per direct step |
+|------|------|----------|-----------------|
+| Low  | 10   | 4        | 6               |
+| Mid  | 12   | 6        | 8               |
+| High | 15   | 8        | 10              |
+
+Five profiles run in full: Kubernetes store, in-cluster PostgreSQL, external PostgreSQL, external issuer with custom values, and the maximum Kubernetes version. Azure and AWS fixtures add about 30 minutes per run. They run only for T-1 and T-4.
+
+**Cost per profile for each new release (CI minutes).**
+
+| Strategy                                                       | Low | Mid | High |
+|----------------------------------------------------------------|-----|-----|------|
+| Stepped only: four source runs, 10 step executions             | 80  | 108 | 140  |
+| Direct for every gap, plus a stepped reference for gaps 2 to 4 | 130 | 170 | 217  |
+| Every possible route: 15 routes, 32 step executions            | 278 | 372 | 481  |
+| Reduced stepped: T-1 and T-4 only (weaker evidence)            | 40  | 54  | 70   |
+
+**Weekly totals with the cloud fixtures.**
+
+| Strategy                                                   | Low  | Mid  | High |
+|------------------------------------------------------------|------|------|------|
+| Stepped only (hours)                                       | 10.0 | 12.8 | 16.0 |
+| Direct plus reference (hours)                              | 15.7 | 19.6 | 24.2 |
+| Longest single run when profiles run in parallel (minutes) | 56   | 66   | 77   |
+
+**Why the sources T-1 to T-4 all need a run.** A run from T-4 passes through every intermediate step. State that was migrated forward is not the same as state that the real T-3 or T-2 release created. Seed each source with the real historical CLI. Tests may download old CLIs. The product must never do this.
+
+**Route permutations.** A gap of g releases has 2^(g−1) possible routes. The gaps 1 to 4 give 1, 2, 4, and 8 routes. This is 15 routes for each target. A window of W releases gives 2^W − 1 routes, so W = 8 gives 255. Testing every route costs about 3.4 to 3.5 times the stepped-only strategy.
+
+Test only the route that the planner selects, plus the stepped reference. If a contract edge is withdrawn, require new evidence for the route that replaces it.
+
+**Pair growth.** The number of source-target pairs inside the window grows by 4 for each release. Test only the pairs for the newest target each week. Evidence for older pairs stays valid only because the contract binds immutable artifact digests. A patch or a rebuild invalidates that evidence.
+
+**Release candidates.** The release 0.62.0 had 6 candidates. The release 0.63.0 has at least 3. Run the full gate on the final candidate. Run a smoke test for each earlier candidate (T-1, core profile only). Six candidates cost about 84, 108, and 138 minutes in the low, mid, and high cases.
+
+**Recurring human effort.** Each release needs an upgrade-impact review of chart values, CRDs, data formats, hash migrations, and dependency defaults. Each new source needs fixture upkeep. The window needs removal of its oldest source.
+
+**One-time build (relative size).**
+
+| Item                                    | Size |
+|-----------------------------------------|------|
+| Release-seeded fixture harness          | L    |
+| Direct-versus-stepped state comparator  | M    |
+| Fault-injection harness                 | M    |
+| Historical CLI adapters for each source | M–L  |
+| Contract attestation verifier           | M    |
 
 ### Validation entry points
 
