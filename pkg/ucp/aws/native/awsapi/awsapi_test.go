@@ -611,6 +611,30 @@ func Test_RejectedRead(t *testing.T) {
 	}
 }
 
+// Test_Throttled checks that a throttle is told from AWS's error or from a failure that says so, such as one Rejected
+// made, so a handler that builds its own failure from either keeps the 429.
+func Test_Throttled(t *testing.T) {
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied"})
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"AWS's throttle", throttling, true},
+		{"a wrapped throttle", fmt.Errorf("read: %w", throttling), true},
+		{"a throttled failure", Rejected(throttling), true},
+		{"a failure that isn't throttled", Rejected(denied), false},
+		{"another AWS error", denied, false},
+		{"no error", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, Throttled(tt.err))
+		})
+	}
+}
+
 func Test_StartError(t *testing.T) {
 	unavailable := response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"})
 	exists := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "TenantDatabaseAlreadyExists", Fault: smithy.FaultClient})

@@ -206,6 +206,17 @@ func throttled(err error) bool {
 	return ucp_aws.IsThrottled(err)
 }
 
+// Throttled reports whether err is AWS limiting the rate of calls: an AWS throttle, or a failure that says so, such as
+// one Rejected returned. A handler that builds its own failure from err, such as a confirm loop whose last read failed,
+// sets native.Failure.Throttled with it, so UCP answers 429.
+func Throttled(err error) bool {
+	var failure *native.Failure
+	if errors.As(err, &failure) {
+		return failure.Throttled
+	}
+	return throttled(err)
+}
+
 // Decode sets out, a pointer to an AWS SDK struct, from properties. Property names match the SDK's field names,
 // ignoring case, as CloudFormation's names match the API's parameter names. Properties the struct has no field for
 // are ignored. A property that sets an enum field to "" is a rejected client failure (see emptyEnum).

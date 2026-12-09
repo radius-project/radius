@@ -242,7 +242,7 @@ func (h *TerminationCredentials) settle(ctx context.Context, region string, vc s
 	if err != nil {
 		message += " The last list failed: " + err.Error()
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // Read returns every credential of the Voice Connector.
