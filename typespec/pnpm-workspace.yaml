@@ -11,3 +11,10 @@
 # No dependency needs a build/install script (the former `autorest` entry is gone
 # with the AutoRest Bicep extension), so the build allow-list is empty.
 onlyBuiltDependencies: []
+
+# @typespec/compiler 1.18.1 moves to tar 8 to fix the tar security advisories,
+# but was published less than pnpm's default minimumReleaseAge (1 day) before
+# it was adopted. Exempt only that exact version; every other package still
+# gets the release-age check. Safe to remove once 1.18.1 is older than a day.
+minimumReleaseAgeExclude:
+  - '@typespec/compiler@1.18.1'

@@ -37,7 +37,6 @@ import (
 	cctypes "github.com/aws/aws-sdk-go-v2/service/cloudcontrol/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
-	"github.com/aws/smithy-go"
 	"github.com/wI2L/jsondiff"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -254,6 +253,7 @@ func (e *engine) replaceWaiting(ctx context.Context, r *request, rec *datamodel.
 		return nil, "", nil, e.route(ctx, r)
 	}
 	rec.Properties.RequestToken = ""
+	rec.Properties.Execution = nil
 	rec.SetProvisioningState(v1.ProvisioningStateCanceled)
 	etag, err := e.store.Save(ctx, rec, etag)
 	if err != nil {
@@ -439,7 +439,7 @@ func cleanup(ctx context.Context, r *request, rec *datamodel.AWSResource, identi
 // has an update that may have reached AWS. When this deploy applies the same values, intent, it is the same update,
 // so its token and state are kept, and the update is sent again with them. Otherwise it is a new update, with a new
 // token and state, so a token never covers two different updates.
-func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, intent string) error {
+func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any, intent string) error {
 	if r.handler == nil {
 		// Cloud Control serves this update, so a native update's token no longer names the latest update.
 		records.ClearUpdateToken(rec)
@@ -451,7 +451,7 @@ func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, 
 	state := ""
 	if preparer, ok := r.handler.(native.UpdatePreparer); ok {
 		var err error
-		if state, err = preparer.UpdateState(ctx, r.region, identifier); err != nil {
+		if state, err = preparer.UpdateState(ctx, r.region, identifier, desired); err != nil {
 			return err
 		}
 	}
@@ -475,15 +475,16 @@ func updateIntent(a applied) string {
 
 // startUpdate starts an update and returns the token the worker polls: Cloud Control's request token, or an operation
 // ID UCP makes for a native handler. A native update gets the record's update token, which UCP keeps apart from the
-// operation ID, so it is never returned to the caller.
-func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch) (string, error) {
+// operation ID, so it is never returned to the caller, and owned and checkpoint, the members the alias owned before
+// the update and how the handler saves the members it owns (see native.ScopedReader).
+func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch, owned []map[string]any, checkpoint func([]map[string]any) error) (string, error) {
 	if r.handler != nil {
 		err := r.handler.Update(ctx, native.UpdateRequest{
 			Region: r.region, Identifier: identifier, Current: current, Desired: desired, Patch: patch,
-			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState,
+			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState, Owned: owned, Checkpoint: checkpoint,
 		})
 		if err != nil {
-			return "", startError(err)
+			return "", awsapi.StartError(err)
 		}
 		return uuid.New().String(), nil
 	}
@@ -510,7 +511,7 @@ func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWS
 		identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
 		if err != nil {
 			// A create that failed partway can return the identifier of the resource it left.
-			return identifier, "", startError(err)
+			return identifier, "", awsapi.StartError(err)
 		}
 		return identifier, uuid.New().String(), nil
 	}
@@ -558,7 +559,7 @@ func (e *engine) prepareDelete(ctx context.Context, r *request, rec *datamodel.A
 func (e *engine) startDeleteCall(ctx context.Context, r *request, identifier string, deleteToken string) (string, error) {
 	if r.handler != nil {
 		if err := r.native.StartDelete(ctx, r.region, identifier, r.managed, deleteToken); err != nil {
-			return "", startError(err)
+			return "", awsapi.StartError(err)
 		}
 		return uuid.New().String(), nil
 	}
@@ -654,6 +655,12 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		records.KeepPending(rec)
 	}
 	records.FinishCreate(rec)
+	// The create's values, which a resend may have added to (see resendMembers), are now the alias's, so the members it
+	// reads and owns are worked out again from the recovered record.
+	var resp armrpc_rest.Response
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, identifier, properties); resp != nil || err != nil {
+		return resp, err
+	}
 	current, err := e.readResource(ctx, r, identifier)
 	if err != nil {
 		return handleError(ctx, r.id, err)
@@ -927,37 +934,11 @@ func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AW
 		return "", err
 	}
 	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord})
-	err = startError(err)
+	err = awsapi.StartError(err)
 	if err == nil && identifier == "" {
 		return "", fmt.Errorf("the native handler for %s sent the create of the AWS resource %q again, but returned no identifier", r.typeName, r.id.Name())
 	}
 	return identifier, err
-}
-
-// startError returns err, from a native handler's start call or resend, as awsapi.Rejected reports it when the SDK
-// retried a call that changes AWS and an earlier attempt may have reached AWS, so a 4xx on the last attempt, such as an
-// AlreadyExists for a create whose first response was lost, isn't taken as AWS rejecting the operation. A throttled
-// call that changes AWS goes through awsapi.Rejected too, so it settles as a call AWS applied none of unless an earlier
-// attempt may have reached AWS. An error of a read stays as it is, because a read can check a change the start call
-// made before it, and so can't show that AWS changed nothing. A not found error, a handler's own failure, and any
-// other error stay as they are too.
-func startError(err error) error {
-	if err == nil || isNotFound(err) || isRead(err) || !awsapi.Retried(err) && !ucp_aws.IsThrottled(err) {
-		return err
-	}
-	return awsapi.Rejected(err)
-}
-
-// isRead reports whether err is the error of an AWS call that only reads, by the operation's name, such as
-// DescribeDBClusters or CodeBuild's BatchGetProjects. AWS names its read operations this way across services.
-func isRead(err error) bool {
-	var op *smithy.OperationError
-	if !errors.As(err, &op) {
-		return false
-	}
-	return slices.ContainsFunc([]string{"Get", "BatchGet", "Describe", "List", "Head"}, func(prefix string) bool {
-		return strings.HasPrefix(op.Operation(), prefix)
-	})
 }
 
 // identifierError returns the response for an error computing the identifier from a template's properties, including
@@ -998,10 +979,13 @@ func onDelete(r *request) schemas.OnDelete {
 	return r.native.Metadata.OnDelete
 }
 
-// findsCreateByResend reports whether the handler that serves r finds a lost create, whose identifier AWS assigns, by
-// sending the create again: Cloud Control (see recoverCreate), and a native handler whose Recovery is RecoverByResend.
-func findsCreateByResend(r *request) bool {
-	return r.handler == nil || r.handler.Options().Recovery == native.RecoverByResend
+// createRecoveryMayCreate reports whether finding a lost create can create a resource AWS never received.
+func createRecoveryMayCreate(r *request) bool {
+	if r.handler == nil {
+		return true
+	}
+	opts := r.handler.Options()
+	return opts.Recovery == native.RecoverByResend || opts.FindMayCreate
 }
 
 // rejected returns the 400 for a DELETE of a type whose onDelete metadata is reject.

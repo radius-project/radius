@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { pathToFileURL } from "node:url";
 import path from "node:path";
 
 import {
@@ -505,9 +504,13 @@ async function main(
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// import.meta.main is true only when Node runs this file as its entry point, also through a
+// symlink or after the file is removed. Node before 22.18 leaves it undefined, which would
+// skip the script without an error.
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("This script needs Node.js 22.18 or later.");
+}
+
+if (import.meta.main) {
   await main(process.argv[2], process.argv[3], process.argv[4]);
 }

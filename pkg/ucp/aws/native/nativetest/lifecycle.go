@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 )
 
@@ -51,6 +52,14 @@ type Lifecycle struct {
 	// Update, when set, is the template to update to, and WantUpdated what Read must return after it.
 	Update      map[string]any
 	WantUpdated map[string]any
+
+	// LoseUpdate, when set, is an AWS operation of the update, such as AddUserToGroup, whose next call reaches AWS, but
+	// loses its response, and whose retry AWS denies (see awsreplay.Session.LoseResponse). The update must fail, and
+	// UpdateFailed checks its error. AWS applied the call, so the lifecycle then goes on as for an update that
+	// succeeded, when the operation is the update's last call. The update gets the properties Read returned after the
+	// create as the members the alias owned (native.UpdateRequest.Owned).
+	LoseUpdate   string
+	UpdateFailed func(t testing.TB, err error)
 
 	// Poll is how long to wait between reads of an operation's progress when recording. It defaults to 15 seconds.
 	Poll time.Duration
@@ -128,7 +137,15 @@ func (l Lifecycle) Run(t testing.TB) string {
 	if l.Update != nil {
 		patch, err := patchOf(current, l.Update)
 		require.NoError(t, err)
-		require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch}))
+		request := native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch, Owned: []map[string]any{current}}
+		if l.LoseUpdate != "" {
+			l.Session.LoseResponse(l.LoseUpdate)
+			err := h.Update(ctx, request)
+			require.Error(t, err, "the update's %s lost its response", l.LoseUpdate)
+			l.UpdateFailed(t, err)
+		} else {
+			require.NoError(t, h.Update(ctx, request))
+		}
 		l.wait(t, ctx, identifier, native.OperationUpdate)
 		wantUpdated := l.WantUpdated
 		if wantUpdated == nil {
@@ -150,11 +167,13 @@ func (l Lifecycle) Run(t testing.TB) string {
 
 // mayHaveCreated reports whether a create that returned err may have made the resource: it succeeded, or failed after
 // AWS applied some of it, or failed without saying. A create AWS rejected, by its outcome or as a client fault, made
-// nothing.
+// nothing. It reads err as UCP does (awsapi.StartError), so a throttle or a client fault after the SDK retried the
+// create, whose earlier attempt may have reached AWS, may have made it.
 func mayHaveCreated(err error) bool {
 	if err == nil {
 		return true
 	}
+	err = awsapi.StartError(err)
 	var failure *native.Failure
 	if errors.As(err, &failure) {
 		return failure.Outcome != native.OutcomeRejected

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -228,8 +229,17 @@ func CheckSourceBinding(approval Approval, controller, clusterID string) error {
 // sameProvenance reports exact equality, including absence.
 func sameProvenance(a, b *Provenance) bool { return reflect.DeepEqual(a, b) }
 
+// credentialPlanes maps each cloud credential-use action to the only target
+// it is bounded on, the plane whose resources the credential reaches.
+var credentialPlanes = map[string]string{
+	"system.aws/credentials/use/action":   "/planes/aws/aws",
+	"system.azure/credentials/use/action": "/planes/azure/azure",
+}
+
 // ValidateDeleteOnly checks the stored shape of a delete-only record: source
-// bound, no recipe, and only delete actions on bounded targets.
+// bound, no recipe, and only delete actions on bounded targets. The one other
+// bound is the plane-wide credential use that a delete of a resource on that
+// cloud plane needs.
 func ValidateDeleteOnly(a Approval) error {
 	if !a.DeleteOnly {
 		return nil
@@ -238,12 +248,18 @@ func ValidateDeleteOnly(a Approval) error {
 		return provenance("delete-only record is malformed")
 	}
 	for _, action := range a.Actions {
-		if !IsDeleteAction(action) {
+		if _, use := credentialPlanes[strings.ToLower(action)]; !use && !IsDeleteAction(action) {
 			return provenance("delete-only record approves a non-delete action")
 		}
 	}
 	for _, bound := range a.Bounds {
-		if !IsDeleteAction(bound.Action) {
+		if IsDeleteAction(bound.Action) {
+			continue
+		}
+		plane, use := credentialPlanes[strings.ToLower(bound.Action)]
+		if !use || bound.Target != plane || !slices.ContainsFunc(a.Bounds, func(b ActionTarget) bool {
+			return IsDeleteAction(b.Action) && strings.HasPrefix(strings.ToLower(b.Target), plane+"/")
+		}) {
 			return provenance("delete-only record approves a non-delete action")
 		}
 	}
