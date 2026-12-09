@@ -19,14 +19,18 @@ package awsproxy
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -167,4 +171,97 @@ func Test_notShownYet(t *testing.T) {
 	resp, ok := notShownYet(&request{id: id}, "Delete", 1500*time.Millisecond).(*armrpc_rest.ConflictResponse)
 	require.True(t, ok)
 	require.Equal(t, `AWS may not show the AWS resource "app" yet, because UCP sent its create moments ago, so UCP can't tell whether the create reached AWS. UCP changed nothing. Delete again in 2 seconds.`, resp.Body.Error.Message)
+}
+
+// readsLate is a handler whose reads don't show the resource, while its Progress does, as a describe that lags behind
+// a list.
+type readsLate struct {
+	*nativefake.Handler
+}
+
+func (h readsLate) Read(ctx context.Context, region string, identifier string) (map[string]any, error) {
+	return nil, native.ErrNotFound
+}
+
+// Test_Native_NotShownYet checks that, within the handler's CreateVisibility since UCP sent the create, a PUT or DELETE
+// doesn't take a resource AWS doesn't show as one it never got or one deleted outside Radius: it gets 409, keeps the
+// record, and sends nothing. Once the window passes, it does as before.
+func Test_Native_NotShownYet(t *testing.T) {
+	const window = time.Minute
+	pastWindow := window + records.ClockSkew
+
+	requireNotShown := func(t *testing.T, resp response, again string) {
+		t.Helper()
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), again+" again in")
+	}
+
+	for _, tt := range []struct {
+		name     string
+		recovery native.Recovery
+		path     string
+	}{
+		{"identifier", native.RecoverByIdentifier, nativePath},
+		{"search", native.RecoverBySearch, assignedPath},
+	} {
+		t.Run(tt.name+": a lost create that never reached AWS", func(t *testing.T) {
+			c := usePausingClock(t)
+			h := newNativeHarness(t)
+			fake, properties := h.fake, nativeProperties(1)
+			if tt.path == assignedPath {
+				fake, properties = h.assigned, map[string]any{"Size": 1}
+			}
+			fake.Opts.Recovery = tt.recovery
+			fake.Opts.CreateVisibility = window
+			h.failCreate(fake, tt.path, properties)
+
+			requireNotShown(t, h.put(tt.path, properties), "Deploy")
+			require.NotContains(t, methods(fake.Calls()), "Create", "UCP doesn't send the create again")
+			h.requireCreateKept(tt.path)
+			requireNotShown(t, h.delete(tt.path, testOwner), "Delete")
+			require.Empty(t, writes(fake.Calls()), "UCP changes nothing in AWS")
+			h.requireCreateKept(tt.path)
+
+			c.at = c.at.Add(pastWindow)
+			resp := h.delete(tt.path, testOwner)
+			require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+			require.Nil(t, h.record(tt.path))
+		})
+	}
+
+	t.Run("a lost create that reads don't show yet", func(t *testing.T) {
+		usePausingClock(t)
+		h := newNativeHarness(t)
+		h.fake.Opts.CreateVisibility = window
+		late := readsLate{h.fake}
+		registry, err := native.NewRegistry(schemas.Catalog{Native: map[string]string{nativeType: nativeSchemas[nativeType]}}, late)
+		require.NoError(t, err)
+		h.native = registry
+		h.loseCreate(h.fake, nativePath, nativeProperties(1))
+
+		requireNotShown(t, h.put(nativePath, nativeProperties(1)), "Deploy")
+		require.NotContains(t, methods(h.fake.Calls()), "Create")
+		h.requireCreateKept(nativePath)
+	})
+
+	t.Run("a resource deleted outside Radius right after its create", func(t *testing.T) {
+		c := usePausingClock(t)
+		h := newNativeHarness(t)
+		h.fake.Opts.CreateVisibility = window
+		h.deploy(nativePath, nativeProperties(1))
+		h.cc.Remove(nativeType, "app-native")
+		h.fake.Calls()
+
+		requireNotShown(t, h.put(nativePath, nativeProperties(1)), "Deploy")
+		require.NotContains(t, methods(h.fake.Calls()), "Create")
+		requireNotShown(t, h.delete(nativePath, testOwner), "Delete")
+		rec := h.record(nativePath)
+		require.NotNil(t, rec, "UCP keeps the record")
+		require.Equal(t, v1.ProvisioningStateSucceeded, rec.ProvisioningState())
+
+		c.at = c.at.Add(pastWindow)
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusNoContent, resp.status, resp.raw)
+		require.Nil(t, h.record(nativePath))
+	})
 }
