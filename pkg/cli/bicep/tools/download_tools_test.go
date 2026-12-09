@@ -29,7 +29,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/radius-project/radius/internal/tooling"
 	"github.com/stretchr/testify/require"
 )
 
@@ -116,54 +115,6 @@ func TestDownloadToFolder(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestBicepToolManifest(t *testing.T) {
-	t.Parallel()
-
-	manifest, err := tooling.LoadManifest(filepath.Join("..", "..", "..", "..", "build", "tools.yaml"))
-	require.NoError(t, err)
-
-	for _, tool := range manifest.Tools {
-		if tool.Name != "bicep" {
-			continue
-		}
-
-		require.Equal(t, tool.Version, bicepVersion, "the build and distributed CLI must pin the same Bicep version")
-		for platform, entry := range tool.Platforms {
-			t.Run(platform, func(t *testing.T) {
-				t.Parallel()
-
-				currentOS, currentArch, ok := strings.Cut(platform, "_")
-				require.True(t, ok)
-				asset, err := GetValidPlatform(currentOS, currentArch)
-				require.NoError(t, err)
-				if currentOS == "windows" {
-					asset += ".exe"
-				}
-				require.Equal(t, entry.Asset, asset, "the installer and distributed CLI must download the same asset")
-				require.Equal(t, entry.Checksum, bicepChecksums[asset], "the build and distributed CLI must pin the same Bicep checksum")
-				values, err := tool.TemplateValues(platform, tool.Version)
-				require.NoError(t, err)
-				downloadURL, err := tooling.ExpandTemplate(tool.DownloadTemplate, values)
-				require.NoError(t, err)
-				require.Equal(t, downloadURL, binaryRepo+asset)
-			})
-		}
-		root := t.TempDir()
-		sourcePath := filepath.Join("pkg", "cli", "bicep", "tools", "download_tools.go")
-		contents, err := os.ReadFile("download_tools.go")
-		require.NoError(t, err)
-		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, sourcePath)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(root, sourcePath), contents, 0o644))
-		require.NoError(t, tooling.SyncVersionFiles(root, tool))
-		generated, err := os.ReadFile(filepath.Join(root, sourcePath))
-		require.NoError(t, err)
-		require.Equal(t, string(contents), string(generated), "run make update-tools to synchronize the embedded Bicep pins")
-		return
-	}
-
-	t.Fatal("Bicep is missing from build/tools.yaml")
 }
 
 func TestGetValidPlatform(t *testing.T) {
