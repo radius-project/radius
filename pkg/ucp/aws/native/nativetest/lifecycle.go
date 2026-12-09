@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 )
 
@@ -52,6 +53,14 @@ type Lifecycle struct {
 	Update      map[string]any
 	WantUpdated map[string]any
 
+	// LoseUpdate, when set, is an AWS operation of the update, such as AddUserToGroup, whose next call reaches AWS, but
+	// loses its response, and whose retry AWS denies (see awsreplay.Session.LoseResponse). The update must fail, and
+	// UpdateFailed checks its error. AWS applied the call, so the lifecycle then goes on as for an update that
+	// succeeded, when the operation is the update's last call. The update gets the properties Read returned after the
+	// create as the members the alias owned (native.UpdateRequest.Owned).
+	LoseUpdate   string
+	UpdateFailed func(t testing.TB, err error)
+
 	// Poll is how long to wait between reads of an operation's progress when recording. It defaults to 15 seconds.
 	Poll time.Duration
 
@@ -62,10 +71,18 @@ type Lifecycle struct {
 	// SkipDelete leaves the resource in AWS, for a type whose metadata says delete does nothing in AWS. The recording
 	// then deletes the resource itself.
 	SkipDelete bool
+
+	// settle replaces cleanupSettle, so a test of cleanup doesn't wait a minute.
+	settle time.Duration
 }
 
 // cleanupTimeout bounds the delete a failed recording makes in cleanup, including the wait for AWS to finish it.
 const cleanupTimeout = 10 * time.Minute
+
+// cleanupSettle is how long a failed recording's cleanup keeps finding no resource before it concludes there is none.
+// Some AWS reads lag a create by seconds, such as SNS's list of platform applications, so a resource the create made
+// may not show yet.
+const cleanupSettle = time.Minute
 
 // Run creates the resource, waits for it, and checks Read; updates it when Update is set; then deletes it and waits
 // until AWS no longer has it. It returns the resource's identifier. When recording, a run that fails once the create
@@ -120,7 +137,15 @@ func (l Lifecycle) Run(t testing.TB) string {
 	if l.Update != nil {
 		patch, err := patchOf(current, l.Update)
 		require.NoError(t, err)
-		require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch}))
+		request := native.UpdateRequest{Region: region, Identifier: identifier, Current: current, Desired: l.Update, Patch: patch, Owned: []map[string]any{current}}
+		if l.LoseUpdate != "" {
+			l.Session.LoseResponse(l.LoseUpdate)
+			err := h.Update(ctx, request)
+			require.Error(t, err, "the update's %s lost its response", l.LoseUpdate)
+			l.UpdateFailed(t, err)
+		} else {
+			require.NoError(t, h.Update(ctx, request))
+		}
 		l.wait(t, ctx, identifier, native.OperationUpdate)
 		wantUpdated := l.WantUpdated
 		if wantUpdated == nil {
@@ -142,11 +167,13 @@ func (l Lifecycle) Run(t testing.TB) string {
 
 // mayHaveCreated reports whether a create that returned err may have made the resource: it succeeded, or failed after
 // AWS applied some of it, or failed without saying. A create AWS rejected, by its outcome or as a client fault, made
-// nothing.
+// nothing. It reads err as UCP does (awsapi.StartError), so a throttle or a client fault after the SDK retried the
+// create, whose earlier attempt may have reached AWS, may have made it.
 func mayHaveCreated(err error) bool {
 	if err == nil {
 		return true
 	}
+	err = awsapi.StartError(err)
 	var failure *native.Failure
 	if errors.As(err, &failure) {
 		return failure.Outcome != native.OutcomeRejected
@@ -156,7 +183,8 @@ func mayHaveCreated(err error) bool {
 
 // cleanup deletes the resource after a failed recording and waits until AWS no longer has it, or ctx ends. When Run
 // already started a delete, it first waits for that delete, and sends it again, with the same token, only when the
-// resource is still there.
+// resource is still there. A delete that finds no resource is sent again every poll until it has found none for the
+// settle time, because AWS may not show a new resource yet.
 func (l Lifecycle) cleanup(ctx context.Context, identifier string, deleting bool, token string) error {
 	if deleting {
 		err := l.waitDeleted(ctx, identifier)
@@ -164,13 +192,30 @@ func (l Lifecycle) cleanup(ctx context.Context, identifier string, deleting bool
 			return err
 		}
 	}
-	if _, err := l.delete(ctx, identifier, token); err != nil {
-		if errors.Is(err, native.ErrNotFound) {
+	start := time.Now()
+	for {
+		var err error
+		token, err = l.delete(ctx, identifier, token)
+		switch {
+		case err == nil:
+			return l.waitDeleted(ctx, identifier)
+		case !errors.Is(err, native.ErrNotFound):
+			return err
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case time.Since(start) >= l.settleTime():
 			return nil
 		}
-		return err
+		l.Session.Wait(l.poll())
 	}
-	return l.waitDeleted(ctx, identifier)
+}
+
+// settleTime returns how long cleanup keeps finding no resource before it concludes there is none.
+func (l Lifecycle) settleTime() time.Duration {
+	if l.settle == 0 {
+		return cleanupSettle
+	}
+	return l.settle
 }
 
 // waitDeleted reads the delete's progress until AWS no longer has the resource, or ctx ends. A delete AWS reports as

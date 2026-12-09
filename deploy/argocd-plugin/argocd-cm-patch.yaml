@@ -14,8 +14,9 @@
 # limitations under the License.
 # ------------------------------------------------------------
 #
-# Strategic merge patch for the argocd-cm ConfigMap (for raw-manifest Argo CD installs):
-#   kubectl -n argocd patch configmap argocd-cm --patch-file deploy/argocd-plugin/argocd-cm-patch.yaml
+# Strategic merge patch for the argocd-cm ConfigMap (for manifest or Kustomize Argo CD installs).
+# Each Radius release attaches a copy; use the one matching your Radius version:
+#   kubectl -n argocd patch configmap argocd-cm --patch-file argocd-cm-patch.yaml
 
 apiVersion: v1
 kind: ConfigMap

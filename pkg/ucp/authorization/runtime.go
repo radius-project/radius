@@ -221,6 +221,56 @@ func (r *PolicyRuntime) EvaluateRequest(identity Identity, method, path string) 
 	return result, nil
 }
 
+// CheckEvaluation describes explicit checks against one fresh policy generation.
+// An empty Mode with a nil error means no user-authorization runtime is configured.
+type CheckEvaluation struct {
+	Mode       api.UserAuthorizationMode
+	Generation int64
+	Decisions  []Decision
+}
+
+// EvaluateChecks reads mode and evaluates checks from the same snapshot, for
+// callers that apply user policy as an optional overlay. A nil runtime is not
+// configured and returns an empty Mode. Disabled returns without calling resolve.
+// DryRun and Enforce call resolve for the subject's current identity and return
+// its error unchanged. Unavailability returns ErrAuthorizationUnavailable, never
+// a mode, including when a previously loaded mode exists.
+func (r *PolicyRuntime) EvaluateChecks(resolve func() (Identity, error), checks []Check) (result CheckEvaluation, err error) {
+	if r == nil {
+		return CheckEvaluation{Generation: -1}, nil
+	}
+	r.mu.RLock()
+	lifetime := r.ctx
+	r.mu.RUnlock()
+	r.cache.mu.RLock()
+	snapshot, asOf := r.cache.value, r.cache.asOf
+	r.cache.mu.RUnlock()
+	if lifetime == nil || lifetime.Err() != nil || snapshot == nil ||
+		r.cache.clock.Since(asOf) >= PolicyMaxAge {
+		return CheckEvaluation{Generation: -1}, ErrAuthorizationUnavailable
+	}
+	// Resolution and evaluation hold no refresh locks, so recheck the captured
+	// snapshot on every return path, as EvaluateRequest does.
+	defer func() {
+		if r.cache.clock.Since(asOf) >= PolicyMaxAge || lifetime.Err() != nil {
+			result, err = CheckEvaluation{Generation: -1}, ErrAuthorizationUnavailable
+		}
+	}()
+	result = CheckEvaluation{Mode: *snapshot.policy.Settings.Properties.Mode, Generation: snapshot.Generation()}
+	if result.Mode == api.UserAuthorizationModeDisabled {
+		return result, nil
+	}
+	if resolve == nil {
+		return result, ErrAuthorizationUnavailable
+	}
+	identity, err := resolve()
+	if err != nil {
+		return result, err
+	}
+	result.Decisions, err = snapshot.Evaluate(identity, checks)
+	return result, err
+}
+
 func (r *PolicyRuntime) operationContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
 	if r == nil {
 		return nil, nil, ErrAuthorizationUnavailable

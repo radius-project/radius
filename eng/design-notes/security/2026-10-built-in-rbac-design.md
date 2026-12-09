@@ -243,7 +243,7 @@ Radius does not add cloud resource types to the catalog. Instead:
 
 - **The Radius permission is credential use.** Creating, updating, deleting, or reading a cloud resource needs `System.AWS/credentials/use/action` or `System.Azure/credentials/use/action` on the plane whose credential Radius uses.
 - **The cloud credential still limits reach.** To limit cloud resources, constrain the registered IAM role or service principal.
-- **Preflight includes cloud resources.** UCP checks the credential permission for each cloud resource and checks that the target matches the deployment's provider scope: AWS account and region, or Azure subscription and resource group. Approved cloud resources go into the execution record's `targets`. UCP checks AWS requests against the record. The credential broker checks the record before it issues an Azure token.
+- **Preflight includes cloud resources.** UCP checks the credential permission for each cloud resource and checks that the deployment's environment declares the target's cloud provider. The target can be in any account, region, subscription or resource group the credential reaches, not only the environment's declared scope. Approved cloud resources go into the execution record's `targets`. UCP checks AWS requests against the record. The credential broker checks the record before it issues an Azure token.
 - **Direct API requests** to `/planes/aws/.../providers/AWS.*` resources outside a deployment need the same permission, including reads, because UCP calls AWS with the plane's credential.
 
 Built-in roles: `radius-administrator` and `platform-administrator` include credential use. `application-developer` does not. A developer whose templates create cloud resources directly needs an extra grant of `credentials/use/action` on that plane, or must use a Recipe Pack recipe. Recipes are covered by `recipePacks/use/action` and need no credential permission.
@@ -467,12 +467,12 @@ Resource group lists are filtered the same way.
 ##### Checking a deployment
 
 1. **Submit.** UCP checks `Microsoft.Resources/deployments/write` on the resource group.
-2. **Expand.** The deployment engine processes the template's parameters, conditions, and loops. It produces the resources to create, with IDs and contents.
-    - Some resources have names or references that depend on another resource's output. The engine knows that output only when the deployment runs. These are **deferred** resources. For them, the engine sends what it knows: resource type, scope, and known references. The scope is almost always a fixed resource group.
-3. **Preflight.** The engine sends the list to a new internal UCP endpoint, `POST /internal/authorization/preflight`, over TLS with its ServiceAccount token. UCP checks each resource as its own request for the user who started the deployment.
+2. **Expand.** During the user's PUT, UCP asks the deployment engine to expand the template's parameters, conditions, and loops without side effects. The engine returns the resources to create, with IDs and contents.
+    - Some resources have names or references that depend on another resource's output. The engine knows that output only when the deployment runs. These are **deferred** resources. For them, the engine returns what it knows: resource type, scope, and known references. The scope is almost always a fixed resource group.
+3. **Preflight.** UCP calls the engine's `POST {deployment}/preflight` over the authenticated internal channel and validates the result. UCP checks each resource as its own request for the user who started the deployment. The call is time-bounded (30 seconds by default); timeout or an invalid result fails closed.
     - For a deferred resource, UCP checks the permission at the known scope. Inheritance covers any name inside that scope. UCP saves that scope as a **bound**.
     - If the scope or an important reference is unknown, preflight fails with `AuthorizationIndeterminate` in `Enforce` mode. In `DryRun` mode, it logs only. Radius refuses the deployment instead of approving work it cannot check.
-4. **Decide.** If any check fails, UCP returns all failures together. The engine fails the deployment before it creates anything. The CLI shows each missing permission. If all checks pass, UCP writes the execution record with the approved list in `targets`, including bounds for deferred resources, and returns its ID.
+4. **Decide.** If any check fails, UCP rejects the user's PUT before forwarding the deployment or starting work. The CLI shows each missing permission. If all checks pass, UCP writes the execution record with the approved list in `targets`, including bounds for deferred resources, and forwards the deployment to the engine with the record ID. The engine never requests approval or holds an unapproved deployment.
 5. **Run.** Each resource request includes the record ID. After the internal design's record checks, UCP checks that the resource is on the approved list. For a deferred resource, UCP checks that the resource is inside its bound. UCP also checks that the user still has the required permission. A request outside the approved list fails with `GrantScopeExceeded`, even if the user later got access.
 
 **Access changes during a deployment.** If the user loses access, the deployment stops at its next step.
@@ -708,7 +708,7 @@ Actions: `whoAmI`, `checkAccess`, `explainAccess`, and `effectiveAccess` (see [C
 Other API changes:
 
 - Resource type registrations (`System.Resources/resourceProviders/resourceTypes`) get the optional `permissionSets` property.
-- A new internal operation, `POST /internal/authorization/preflight`, is available only on the internal token-authenticated TLS endpoint from the [internal design](./2026-09-internal-component-authorization.md).
+- UCP calls the engine's `POST {deployment}/preflight` over the authenticated internal channel from the [internal design](./2026-09-internal-component-authorization.md); there is no engine-initiated UCP approval endpoint.
 
 **Error format.** Errors use the existing ARM error shape (`pkg/armrpc/api/v1/errorcodes.go`). Authorization errors add one `details` entry per failed check. `additionalInfo` has type `RadiusAuthorization` and contains `principal`, `permission`, `target`, and `source: "Radius"`. A deployment that fails preflight reports all of its problems at once.
 
@@ -787,7 +787,7 @@ Changes to `rad deploy`:
 
 **Deployment engine:**
 
-- Expand the template and call preflight before creating the first resource. Reuse the engine's what-if logic.
+- Return side-effect-free template expansion to UCP's preflight call. Reuse the engine's what-if logic; accept the deployment for execution only after UCP approves it.
 - Send the execution record ID with each request. Ask UCP for a child record for each module, per the internal design.
 - Report each failed check and the resources left in place.
 

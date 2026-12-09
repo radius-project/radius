@@ -587,3 +587,79 @@ func TestPolicyRuntimeBootstrapPromotionAndMissingGuard(t *testing.T) {
 		}), "LastAdministratorProtected")
 	})
 }
+
+func TestPolicyRuntimeEvaluateChecks(t *testing.T) {
+	check := Check{Permission: "Radius.Core/applications/write", Target: appA}
+	resolveErr := errors.New("groups unavailable")
+	newRuntime := func(t *testing.T, mode api.UserAuthorizationMode, age time.Duration) *PolicyRuntime {
+		snapshot := testPolicySnapshot(t, 3)
+		snapshot.policy.Settings.Properties.Mode = to.Ptr(mode)
+		clk := evaluationClock{WithTicker: clock.RealClock{}, since: func(time.Time) time.Duration { return age }}
+		cache, err := NewPolicyCache(policySourceFunc(func(context.Context, int64) (*PolicySnapshot, error) {
+			return snapshot, nil
+		}), clk)
+		require.NoError(t, err)
+		cache.value, cache.asOf = snapshot, time.Now()
+		return &PolicyRuntime{ctx: t.Context(), cache: cache}
+	}
+
+	t.Run("unconfigured", func(t *testing.T) {
+		var runtime *PolicyRuntime
+		result, err := runtime.EvaluateChecks(func() (Identity, error) {
+			t.Fatal("unconfigured policy must not resolve subjects")
+			return Identity{}, nil
+		}, []Check{check})
+		require.NoError(t, err)
+		require.Empty(t, result.Mode)
+		require.Nil(t, result.Decisions)
+	})
+	t.Run("disabled skips resolution", func(t *testing.T) {
+		result, err := newRuntime(t, api.UserAuthorizationModeDisabled, 0).EvaluateChecks(func() (Identity, error) {
+			t.Fatal("disabled policy must not resolve subjects")
+			return Identity{}, nil
+		}, []Check{check})
+		require.NoError(t, err)
+		require.Equal(t, api.UserAuthorizationModeDisabled, result.Mode)
+		require.Equal(t, int64(3), result.Generation)
+		require.Nil(t, result.Decisions)
+	})
+	for _, mode := range []api.UserAuthorizationMode{api.UserAuthorizationModeDisabled, api.UserAuthorizationModeDryRun, api.UserAuthorizationModeEnforce} {
+		t.Run(string(mode)+" nil resolver", func(t *testing.T) {
+			runtime := newRuntime(t, mode, 0)
+			if mode == api.UserAuthorizationModeDisabled {
+				_, err := runtime.EvaluateChecks(nil, []Check{check})
+				require.NoError(t, err)
+				return
+			}
+			require.NotPanics(t, func() {
+				_, err := runtime.EvaluateChecks(nil, []Check{check})
+				require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+			})
+		})
+	}
+	for _, mode := range []api.UserAuthorizationMode{api.UserAuthorizationModeDryRun, api.UserAuthorizationModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			runtime := newRuntime(t, mode, 0)
+			result, err := runtime.EvaluateChecks(func() (Identity, error) { return testIdentity(), nil }, []Check{check})
+			require.NoError(t, err)
+			require.Equal(t, mode, result.Mode)
+			require.Len(t, result.Decisions, 1)
+			require.Equal(t, check, result.Decisions[0].Check)
+			require.True(t, result.Decisions[0].Allowed)
+			_, err = runtime.EvaluateChecks(func() (Identity, error) { return Identity{}, resolveErr }, []Check{check})
+			require.ErrorIs(t, err, resolveErr)
+		})
+		t.Run(string(mode)+" stale", func(t *testing.T) {
+			result, err := newRuntime(t, mode, PolicyMaxAge).EvaluateChecks(func() (Identity, error) {
+				t.Fatal("stale policy must not resolve subjects")
+				return Identity{}, nil
+			}, []Check{check})
+			require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+			require.Empty(t, result.Mode)
+		})
+	}
+	t.Run("stale disabled is unavailable", func(t *testing.T) {
+		_, err := newRuntime(t, api.UserAuthorizationModeDisabled, PolicyMaxAge).EvaluateChecks(nil, []Check{check})
+		require.ErrorIs(t, err, ErrAuthorizationUnavailable)
+	})
+}

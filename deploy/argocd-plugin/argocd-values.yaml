@@ -14,11 +14,20 @@
 # limitations under the License.
 # ------------------------------------------------------------
 #
-# Helm values for the argo/argo-cd chart configuring Radius Bicep GitOps:
-#   helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace -f deploy/argocd-plugin/argocd-values.yaml
+# Helm values for the argo/argo-cd chart configuring Radius Bicep GitOps.
 #
-# Override the sidecar image/tag when testing custom builds or pinning a specific Radius release:
-#   --set repoServer.extraContainers[0].image=ghcr.io/radius-project/argocd-plugin:0.61.0
+# This copy is a template that tracks the edge plugin image. Each Radius release attaches a copy
+# with the sidecar image pinned to that release; use the one matching your Radius version:
+#   helm upgrade --install argocd argo/argo-cd -n argocd --create-namespace \
+#     -f https://github.com/radius-project/radius/releases/download/v<version>/argocd-values.yaml
+# Use that version's URL rather than releases/latest, which can run ahead of your installed Radius.
+#
+# To add the plugin to an existing Helm install, pass your own values first and this file last.
+# Helm replaces lists rather than merging them, so copy any repoServer.extraContainers and
+# repoServer.volumes entries you already have into this file's lists.
+#
+# Override the sidecar image when testing custom builds:
+#   --set repoServer.extraContainers[0].image=ghcr.io/<your-registry>/argocd-plugin:<tag>
 
 configs:
   cm:
@@ -159,8 +168,8 @@ configs:
 repoServer:
   extraContainers:
     - name: radius-bicep
-      # Override this image/tag to match your Radius control-plane version or custom registry.
-      image: ghcr.io/radius-project/argocd-plugin:latest
+      # Release copies pin this image to the matching Radius release.
+      image: ghcr.io/radius-project/argocd-plugin:edge
       command:
         - /var/run/argocd/argocd-cmp-server
       securityContext:

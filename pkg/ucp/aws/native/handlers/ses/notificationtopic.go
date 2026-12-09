@@ -27,6 +27,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/ses/types"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -184,11 +185,11 @@ func (h *IdentityNotificationTopic) setHeaders(ctx context.Context, region strin
 }
 
 // lastHeaders sets the headers setting as the last call of a create or an update. When the call returns an error but
-// a read shows the setting, the operation failed fully applied.
+// a read shows the setting, the operation failed fully applied, and is throttled when AWS throttled the call.
 func (h *IdentityNotificationTopic) lastHeaders(ctx context.Context, region string, identifier string, enabled bool) error {
 	shown, err := h.setHeaders(ctx, region, identifier, enabled)
 	if err != nil && shown {
-		return &native.Failure{Message: "SES applied the change, but the call failed: " + err.Error(), Outcome: native.OutcomeApplied}
+		return &native.Failure{Message: "SES applied the change, but the call failed: " + err.Error(), Throttled: ucp_aws.IsThrottled(err), Outcome: native.OutcomeApplied}
 	}
 	return err
 }

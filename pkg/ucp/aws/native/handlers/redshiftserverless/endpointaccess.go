@@ -203,6 +203,11 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 	if err := validateEndpoint(p); err != nil {
 		return "", err
 	}
+	if awsapi.SetsEmpty(p, "OwnerAccount") {
+		// Leaving "" out of the create would make the endpoint in the caller's account, not one the template names.
+		// OwnerAccount is create-only and write-only, so only a create checks it: an update never sends it.
+		return "", awsapi.Empty("OwnerAccount", "set a 12-digit account ID, or leave it out for the caller's account")
+	}
 	subnets, _ := stringList(endpointAccessType, p, "SubnetIds")
 	groups, _ := stringList(endpointAccessType, p, "VpcSecurityGroupIds")
 	name := awsapi.String(p, "EndpointName")

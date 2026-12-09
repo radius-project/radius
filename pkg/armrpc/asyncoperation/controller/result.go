@@ -31,11 +31,6 @@ type Result struct {
 	// Properties are returned in the properties field of the completed operation's status.
 	Properties map[string]any
 
-	// KeepResourceState makes the worker set only the operation's status, and leave the resource's
-	// provisioningState as it is. A controller sets it for an operation a newer one replaced, because the resource
-	// then shows the newer operation.
-	KeepResourceState bool
-
 	// state represents the provisioning status.
 	state *v1.ProvisioningState
 }

@@ -19,8 +19,12 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -291,6 +295,73 @@ func TestObserveRequestsProtectedMutations(t *testing.T) {
 				require.Equal(t, mode, *snapshot.policy.Settings.Properties.Mode)
 				require.Equal(t, initialPolicy().Assignments, snapshot.policy.Assignments)
 			})
+		})
+	}
+}
+
+func TestObserveRequestsProtectedMutationCallers(t *testing.T) {
+	t.Parallel()
+	component := authz.Identity{Component: "applications-rp", Namespace: "radius-system"}
+	tests := []struct {
+		name       string
+		ctx        func(context.Context) context.Context
+		wantStatus int
+		wantCode   string
+		wantCaller any
+	}{
+		{
+			name:       "verified component",
+			ctx:        func(ctx context.Context) context.Context { return authz.WithIdentity(ctx, component) },
+			wantStatus: http.StatusForbidden,
+			wantCode:   v1.CodeAuthorizationFailed,
+			wantCaller: "applications-rp.radius-system.svc",
+		},
+		{
+			name: "masked component",
+			ctx: func(ctx context.Context) context.Context {
+				return authz.WithoutIdentity(authz.WithIdentity(ctx, component))
+			},
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   v1.CodeInvalidAuthenticationInfo,
+		},
+		{
+			name:       "unauthenticated",
+			ctx:        func(ctx context.Context) context.Context { return ctx },
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   v1.CodeInvalidAuthenticationInfo,
+		},
+		{
+			name: "verified user",
+			ctx: func(ctx context.Context) context.Context {
+				return context.WithValue(authz.WithIdentity(ctx, component), identityContextKey{}, testIdentity())
+			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   v1.CodeAuthorizationUnavailable,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			core, logs := observer.New(zap.InfoLevel)
+			target := teamA + "/providers/Radius.Core/roleAssignments/a"
+			request := httptest.NewRequest(http.MethodPut, target, strings.NewReader(`{"properties":{}}`))
+			ctx := tt.ctx(logr.NewContext(request.Context(), zapr.NewLogger(zap.New(core))))
+			response := httptest.NewRecorder()
+			ObserveRequests(nil, "")(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("protected mutation reached generic/proxy handler")
+			})).ServeHTTP(response, request.WithContext(ctx))
+
+			require.Equal(t, tt.wantStatus, response.Code)
+			var body v1.ErrorResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			require.Equal(t, tt.wantCode, body.Error.Code)
+			require.NotContains(t, response.Body.String(), "roleAssignments")
+
+			entries := logs.FilterMessage(ucplog.AuthorizationRequestMessage).All()
+			require.Len(t, entries, 1)
+			fields := entries[0].ContextMap()
+			require.Equal(t, "deny", fields["result"])
+			require.Equal(t, tt.wantCaller, fields[mtls.LogFieldCaller])
 		})
 	}
 }

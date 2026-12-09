@@ -270,8 +270,12 @@ collect_cli_assets() {
     mkdir -p "${assets_dir}"
     expected_assets="$(
         jq -c '[
-            .cliAssets[]
-            | .name, (.name + ".sha256")
+            (.cliAssets[] | .name, (.name + ".sha256")),
+            (if any(.images[]; .name == "argocd-plugin") then
+                "argocd-cm-patch.yaml",
+                "argocd-repo-server-patch.yaml",
+                "argocd-values.yaml"
+            else empty end)
         ] | sort' "${TARGETS_FILE}"
     )"
     expected_sboms="$(jq -c '[
@@ -281,6 +285,8 @@ collect_cli_assets() {
         --argjson expected "${expected_assets}" \
         --argjson sboms "${expected_sboms}" '
         ($expected + $sboms + [
+            "argocd-plugin-image-digests.json",
+            "argocd-plugin-image-intent.json",
             "bicep-extension-lock.json",
             "bicep-image-digests.json",
             "bicep-image-intent.json",

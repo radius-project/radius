@@ -56,8 +56,15 @@ GOTESTSUM_JSONFILE_DIR ?=
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
 .PHONY: test
-test: test-get-envtools test-helm test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs unit tests, excluding kubernetes controller tests
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart unit tests. Script tests run in make test-scripts.
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+
+.PHONY: test-scripts
+test-scripts: test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-render-argocd-install-files test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs the workflow and tooling script tests (shell, Node.js, and Python)
+
+.PHONY: test-authorization-full-size
+test-authorization-full-size: test-get-envtools ## Runs the RBAC policy store tests, including the full-size ones that skip under -race. Do not pass -race.
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/ucp/authorization/... $(GOTEST_OPTS)
 
 .PHONY: test-azure-oidc-login
 test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
@@ -67,7 +74,7 @@ test-azure-oidc-login: ## Tests cloud CI token request retries and Azure login
 test-authorization-contracts: ## Checks generated RBAC contracts, examples, and Applications RP separation.
 	@node --test typespec/Radius.Core/authorization/contracts.test.mjs
 
-test: test-authorization-contracts
+test-scripts: test-authorization-contracts
 
 .PHONY: test-authorization-bicep
 test-authorization-bicep: ## Packages RBAC types and compiles a resource-group Bicep assignment (requires bicep).
@@ -95,14 +102,14 @@ test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft 
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
 	@bash ./build/scripts/local-functional_test.sh
 
-test: test-local-functional-runner
+test-scripts: test-local-functional-runner
 
 .PHONY: test-publish-recipes
 test-publish-recipes: ## Tests recipe publishing without a registry or cluster
 	@bash ./.github/scripts/publish-recipes_test.sh
 	@bash ./.github/scripts/publish-test-terraform-recipes_test.sh
 
-test: test-publish-recipes
+test-scripts: test-publish-recipes
 
 .PHONY: test-purge-old-images
 test-purge-old-images: ## Tests package cleanup retries without GitHub access
@@ -120,20 +127,20 @@ test-retry-curl: ## Tests bounded curl downloads without network access
 test-retry-helm-pull: ## Tests bounded Helm pulls without registry access
 	@bash ./build/scripts/retry-helm-pull_test.sh
 
-test: test-retry-helm-pull
+test-scripts: test-retry-helm-pull
 
 .PHONY: test-install-bicep
 test-install-bicep: test-retry-curl ## Tests bounded Bicep downloads without network access
 	@bash ./build/scripts/install-bicep_test.sh
 
-test: test-install-bicep
+test-scripts: test-install-bicep
 
 .PHONY: test-git-http-backend
 test-git-http-backend: ## Tests the Flux test Git server install and port-forward without a cluster
 	@bash ./.github/actions/install-git-http-backend/install-git-http-backend_test.sh
 	@bash ./.github/scripts/start-git-http-port-forward_test.sh
 
-test: test-git-http-backend
+test-scripts: test-git-http-backend
 
 .PHONY: test-authz-would-deny-check
 test-authz-would-deny-check: ## Tests the authorization gate and workflow-owned log collector
@@ -209,6 +216,10 @@ test-bicep-types-native: ## Tests Bicep capture and preparation with pinned Bice
 test-capture-release-image-digests: ## Tests production release image digest capture
 	@bash ./.github/scripts/capture-release-image-digests_test.sh
 
+.PHONY: test-render-argocd-install-files
+test-render-argocd-install-files: ## Tests rendering the Argo CD install files attached to releases (requires jq and yq)
+	@bash ./.github/scripts/render-argocd-install-files_test.sh
+
 .PHONY: test-patch-release-images
 test-patch-release-images: install-yq ## Tests patching, scanning, and pushing of release images with copa (requires jq; installs pinned yq)
 	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
@@ -252,19 +263,19 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 test-workflow-changes: ## Tests reusable workflow change detection
 	@node --test ./.github/scripts/changes_test.mjs
 
-test: test-workflow-changes
+test-scripts: test-workflow-changes
 
 .PHONY: test-workflow-functional-matrix
 test-workflow-functional-matrix: ## Tests functional test selection without infrastructure
 	@node --test ./.github/scripts/functional-test-matrix_test.mjs
 
-test: test-workflow-functional-matrix
+test-scripts: test-workflow-functional-matrix
 
 .PHONY: test-long-running-azure
 test-long-running-azure: ## Tests persistent-cluster readiness and functional test selection without a cluster
 	@bash ./.github/scripts/long-running-azure_test.sh
 
-test: test-long-running-azure
+test-scripts: test-long-running-azure
 
 .PHONY: test-dapr-helpers
 test-dapr-helpers: ## Runs Dapr test helper unit tests without a cluster
@@ -274,24 +285,24 @@ test-dapr-helpers: ## Runs Dapr test helper unit tests without a cluster
 test-docker-push: ## Tests image push recovery without Docker or a registry
 	@bash ./build/scripts/docker-push_test.sh
 
-test: test-docker-push
+test-scripts: test-docker-push
 
 .PHONY: test-docker-build
 test-docker-build: ## Tests image architecture selection without Docker
 	@bash ./build/scripts/docker-build_test.sh
 
-test: test-docker-build
+test-scripts: test-docker-build
 
 .PHONY: test-argocd-plugin
 test-argocd-plugin: build-rad ## Tests the Argo CD CMP sidecar script and plugin manifest
 	@bash ./deploy/argocd-plugin/radius-generate_test.sh
 
-test: test-argocd-plugin
+test-scripts: test-argocd-plugin
 
 .PHONY: test-compile
 test-compile: test-get-envtools ## Compiles all tests without running them
 	@echo "$(ARROW) Compiling unit tests..."
-	@KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 go test -c ./pkg/... -o /dev/null
+	@KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 go test -c ./pkg/... ./cmd/ucpd/... -o /dev/null
 
 .PHONY: test-get-envtools
 test-get-envtools:
