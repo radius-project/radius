@@ -1,0 +1,877 @@
+{
+  "source": "Captured from deployment-engine #746 b5e2f33afd020deb7be7d3bec44a4dade9f0bfdb (with #745 20f5b87 and #744 5ecf711) through an actual POST .../deployments/d/preflight; only fixture dependencies were mocked. Synthetic data: no real accounts or subscriptions. Lossless request-default factoring: recursively merge requestDefaults with each request; explicit case values replace defaults. All engine responses are unchanged.",
+  "requestDefaults": {
+    "properties": {
+      "template": {
+        "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+        "languageVersion": "1.9-experimental",
+        "contentVersion": "1.0.0.0"
+      },
+      "parameters": {}
+    }
+  },
+  "cases": [
+    {
+      "name": "aws-identifier",
+      "request": {
+        "properties": {
+          "mode": "incremental",
+          "template": {
+            "metadata": {
+              "EXPERIMENTAL_WARNING": "Symbolic name support in ARM is experimental, and should be enabled for testing purposes only. Do not enable this setting for any production usage, or you may be unexpectedly broken at any time!",
+              "_generator": {
+                "name": "bicep",
+                "version": "0.5.171.59890",
+                "templateHash": "7218125298783497129"
+              }
+            },
+            "imports": {
+              "aws": {
+                "provider": "AWS",
+                "version": "0.1"
+              }
+            },
+            "resources": {
+              "vpc": {
+                "existing": true,
+                "import": "aws",
+                "type": "AWS.EC2/VPC@default",
+                "properties": {
+                  "alias": "shared-vpc",
+                  "name": "vpc-0shared"
+                }
+              }
+            }
+          },
+          "providerConfig": {
+            "aws": {
+              "type": "AWS",
+              "value": {
+                "scope": "/planes/aws/aws/accounts/111111111111/regions/us-west-2",
+                "owner": "deploy;/planes/radius/local/resourceGroups/rg;;/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/dev"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:64105c703f9db76fc43ace181b557d961c06f3b04caa9d317bf652965261a2e6",
+        "expansionDigest": "sha256:e6f4a9b849446798d16021a88938f1d17f919612100835c29f26c0127bd4f94c",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "C9551ABA3E315622",
+              "symbolicName": "vpc",
+              "kind": "read",
+              "method": "POST",
+              "type": "AWS.EC2/VPC",
+              "apiVersion": "default",
+              "id": "/planes/aws/aws/accounts/111111111111/regions/us-west-2/providers/AWS.EC2/VPC",
+              "actionName": null,
+              "extension": "AWS",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "alias": "shared-vpc",
+                  "name": "vpc-0shared"
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "aws-properties",
+      "request": {
+        "properties": {
+          "mode": "incremental",
+          "template": {
+            "metadata": {
+              "EXPERIMENTAL_WARNING": "Symbolic name support in ARM is experimental, and should be enabled for testing purposes only. Do not enable this setting for any production usage, or you may be unexpectedly broken at any time!",
+              "_generator": {
+                "name": "bicep",
+                "version": "0.5.171.59890",
+                "templateHash": "7218125298783497129"
+              }
+            },
+            "imports": {
+              "aws": {
+                "provider": "AWS",
+                "version": "0.1"
+              }
+            },
+            "resources": {
+              "account": {
+                "existing": true,
+                "import": "aws",
+                "type": "AWS.Kinesis/Stream@default",
+                "properties": {
+                  "alias": "streamy-alias",
+                  "properties": {
+                    "Name": "streamy"
+                  }
+                }
+              }
+            }
+          },
+          "providerConfig": {
+            "aws": {
+              "type": "AWS",
+              "value": {
+                "scope": "/planes/aws/aws/accounts/111111111111/regions/us-west-2",
+                "owner": "deploy;/planes/radius/local/resourceGroups/rg;;/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/dev"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:e9f8fec1672129ac57e5ae5b82e461fb537ff1dcee6e2a85d3b1d52fcc4ddc2d",
+        "expansionDigest": "sha256:b0ac405ece7af2a7b77b0c9d279ba953164e8205918636e8532a7fa49d224cac",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "1A991375A42C8D52",
+              "symbolicName": "account",
+              "kind": "read",
+              "method": "POST",
+              "type": "AWS.Kinesis/Stream",
+              "apiVersion": "default",
+              "id": "/planes/aws/aws/accounts/111111111111/regions/us-west-2/providers/AWS.Kinesis/Stream",
+              "actionName": null,
+              "extension": "AWS",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "alias": "streamy-alias",
+                  "properties": {
+                    "Name": "streamy"
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "aws-alias-get",
+      "request": {
+        "properties": {
+          "mode": "incremental",
+          "template": {
+            "metadata": {
+              "EXPERIMENTAL_WARNING": "Symbolic name support in ARM is experimental, and should be enabled for testing purposes only. Do not enable this setting for any production usage, or you may be unexpectedly broken at any time!",
+              "_generator": {
+                "name": "bicep",
+                "version": "0.5.171.59890",
+                "templateHash": "7218125298783497129"
+              }
+            },
+            "imports": {
+              "aws": {
+                "provider": "AWS",
+                "version": "0.1"
+              }
+            },
+            "resources": {
+              "vpc": {
+                "existing": true,
+                "import": "aws",
+                "type": "AWS.EC2/VPC@default",
+                "properties": {
+                  "alias": "shared-vpc"
+                }
+              }
+            }
+          },
+          "providerConfig": {
+            "aws": {
+              "type": "AWS",
+              "value": {
+                "scope": "/planes/aws/aws/accounts/111111111111/regions/us-west-2",
+                "owner": "deploy;/planes/radius/local/resourceGroups/rg;;/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/dev"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:2879481fdbdec8eee656031a55d178c9cf5b1b262304faf0be9abd7faaf02eb5",
+        "expansionDigest": "sha256:ea71b3326bb58d18bd7029e1e55f0778b7340c3a238c6f14c217924dece57854",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "C9551ABA3E315622",
+              "symbolicName": "vpc",
+              "kind": "read",
+              "method": "GET",
+              "type": "AWS.EC2/VPC",
+              "apiVersion": "default",
+              "id": "/planes/aws/aws/accounts/111111111111/regions/us-west-2/providers/AWS.EC2/VPC/shared-vpc",
+              "actionName": null,
+              "extension": "AWS",
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nested",
+      "request": {
+        "properties": {
+          "mode": "incremental",
+          "template": {
+            "languageVersion": "2.0",
+            "resources": {
+              "child": {
+                "type": "Microsoft.Resources/deployments",
+                "apiVersion": "2025-04-01",
+                "name": "nested-output-child",
+                "properties": {
+                  "expressionEvaluationOptions": {
+                    "scope": "inner"
+                  },
+                  "mode": "Incremental",
+                  "parameters": {},
+                  "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "languageVersion": "2.0",
+                    "contentVersion": "1.0.0.0",
+                    "resources": {},
+                    "outputs": {
+                      "value": {
+                        "type": "string",
+                        "value": "nested-value"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "outputs": {
+              "childValue": {
+                "type": "string",
+                "value": "[reference('child').outputs.value.value]"
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:430ec036b0a758c5c64a726d5c620d82ea91e5a7e1d2a11218d393ed1aef3d01",
+        "expansionDigest": "sha256:c7e66448534f9a8fb3f8a8a3a888cd8c04188f82dada6feff4f99424a6979e96",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "DAD94E088465A641",
+              "symbolicName": "child",
+              "kind": "nestedDeployment",
+              "method": "PUT",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/nested-output-child",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "properties": {
+                    "expressionEvaluationOptions": {
+                      "scope": "inner"
+                    },
+                    "mode": "Incremental",
+                    "parameters": {},
+                    "template": {
+                      "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                      "languageVersion": "2.0",
+                      "contentVersion": "1.0.0.0",
+                      "resources": {},
+                      "outputs": {
+                        "value": {
+                          "type": "string",
+                          "value": "nested-value"
+                        }
+                      }
+                    },
+                    "providerConfig": {
+                      "radius": {
+                        "Type": "Radius",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      },
+                      "deployments": {
+                        "Type": "Microsoft.Resources",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "arm-read-write-action",
+      "request": {
+        "properties": {
+          "mode": "Incremental",
+          "providerConfig": {
+            "az": {
+              "type": "AzureResourceManager",
+              "value": {
+                "scope": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden"
+              }
+            }
+          },
+          "template": {
+            "languageVersion": "2.0",
+            "parameters": {},
+            "resources": {
+              "sb": {
+                "existing": true,
+                "type": "Microsoft.ServiceBus/namespaces",
+                "apiVersion": "2021-06-01-preview",
+                "name": "sb"
+              },
+              "accounts": {
+                "copy": {
+                  "name": "accounts",
+                  "count": 2
+                },
+                "type": "Microsoft.Storage/storageAccounts",
+                "apiVersion": "2023-05-01",
+                "name": "[format('semantic{0}', copyIndex())]",
+                "location": "westus2",
+                "kind": "StorageV2",
+                "sku": {
+                  "name": "Standard_LRS"
+                },
+                "properties": {
+                  "tag": "[reference('sb').serviceBusEndpoint]",
+                  "k": "[listKeys(resourceId('Microsoft.Storage/storageAccounts','other'),'2023-05-01').keys[0].value]"
+                }
+              }
+            },
+            "outputs": {}
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:12d55ed0813eb009f91fa41d642dda50ed3fac8de6ca9668e9940ba187ffcd20",
+        "expansionDigest": "sha256:63b39a1150dc484227a0e7c1a8d1b8a6767b327a7fcf037dea8da6ea17d8a0db",
+        "secureParameterNames": [],
+        "complete": false,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "0AD960E8B6C2C64A",
+              "symbolicName": "accounts[1]",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/semantic1",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [
+                "8B31F65FB151BFFC",
+                "D86EA4E0F7D0C4C9"
+              ],
+              "references": [
+                {
+                  "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/other",
+                  "symbolicName": null,
+                  "kind": "action",
+                  "actionName": "listKeys",
+                  "path": null,
+                  "unknown": null
+                },
+                {
+                  "id": null,
+                  "symbolicName": null,
+                  "kind": "property",
+                  "actionName": null,
+                  "path": "properties.k",
+                  "unknown": {
+                    "reason": "deferredValue",
+                    "knownScope": null,
+                    "detail": "Functions: listKeys"
+                  }
+                },
+                {
+                  "id": null,
+                  "symbolicName": null,
+                  "kind": "property",
+                  "actionName": null,
+                  "path": "properties.tag",
+                  "unknown": {
+                    "reason": "deferredValue",
+                    "knownScope": null,
+                    "detail": "Functions: reference"
+                  }
+                },
+                {
+                  "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.ServiceBus/namespaces/sb",
+                  "symbolicName": "sb",
+                  "kind": "read",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": []
+            },
+            {
+              "operationId": "4CE97B09E006DE66",
+              "symbolicName": "accounts[0]",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/semantic0",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [
+                "8B31F65FB151BFFC",
+                "D86EA4E0F7D0C4C9"
+              ],
+              "references": [
+                {
+                  "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/other",
+                  "symbolicName": null,
+                  "kind": "action",
+                  "actionName": "listKeys",
+                  "path": null,
+                  "unknown": null
+                },
+                {
+                  "id": null,
+                  "symbolicName": null,
+                  "kind": "property",
+                  "actionName": null,
+                  "path": "properties.k",
+                  "unknown": {
+                    "reason": "deferredValue",
+                    "knownScope": null,
+                    "detail": "Functions: listKeys"
+                  }
+                },
+                {
+                  "id": null,
+                  "symbolicName": null,
+                  "kind": "property",
+                  "actionName": null,
+                  "path": "properties.tag",
+                  "unknown": {
+                    "reason": "deferredValue",
+                    "knownScope": null,
+                    "detail": "Functions: reference"
+                  }
+                },
+                {
+                  "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.ServiceBus/namespaces/sb",
+                  "symbolicName": "sb",
+                  "kind": "read",
+                  "actionName": null,
+                  "path": null,
+                  "unknown": null
+                }
+              ],
+              "unknown": null,
+              "children": []
+            },
+            {
+              "operationId": "8B31F65FB151BFFC",
+              "symbolicName": "sb",
+              "kind": "read",
+              "method": "GET",
+              "type": "Microsoft.ServiceBus/namespaces",
+              "apiVersion": "2021-06-01-preview",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.ServiceBus/namespaces/sb",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": []
+            },
+            {
+              "operationId": "D86EA4E0F7D0C4C9",
+              "symbolicName": null,
+              "kind": "action",
+              "method": "POST",
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/other",
+              "actionName": "listKeys",
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "nested-child-write",
+      "request": {
+        "properties": {
+          "mode": "Incremental",
+          "template": {
+            "parameters": {
+              "environment": {
+                "type": "string",
+                "defaultValue": "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/green"
+              }
+            },
+            "imports": {
+              "radius": {
+                "provider": "Radius",
+                "version": "1.0"
+              }
+            },
+            "resources": {
+              "child": {
+                "type": "Microsoft.Resources/deployments",
+                "apiVersion": "2020-10-01",
+                "name": "child",
+                "properties": {
+                  "expressionEvaluationOptions": {
+                    "scope": "inner"
+                  },
+                  "mode": "Incremental",
+                  "parameters": {
+                    "environment": {
+                      "value": "[parameters('environment')]"
+                    }
+                  },
+                  "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "languageVersion": "1.9-experimental",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                      "environment": {
+                        "type": "string"
+                      }
+                    },
+                    "imports": {
+                      "radius": {
+                        "provider": "Radius",
+                        "version": "1.0"
+                      }
+                    },
+                    "resources": {
+                      "app": {
+                        "import": "radius",
+                        "type": "Applications.Core/applications@2023-10-01-preview",
+                        "properties": {
+                          "name": "nestedapp",
+                          "location": "global",
+                          "properties": {
+                            "environment": "[parameters('environment')]"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:6f5e99dc0e709f9c554f7a979ad4cdda62aed98cd8c4fa266e8800655f7836f4",
+        "expansionDigest": "sha256:e3c85fc8b4fb061404b7f2134764b3640af4fd40e7badf56e0d2db411a2859fe",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "C0585D962E954ADB",
+              "symbolicName": "child",
+              "kind": "nestedDeployment",
+              "method": "PUT",
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2020-10-01",
+              "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/child",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [
+                {
+                  "operationId": "861928DD5E6D271E",
+                  "symbolicName": "app",
+                  "kind": "write",
+                  "method": "PUT",
+                  "type": "Applications.Core/applications",
+                  "apiVersion": "2023-10-01-preview",
+                  "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/applications/nestedapp",
+                  "actionName": null,
+                  "extension": null,
+                  "dependsOn": [],
+                  "references": [
+                    {
+                      "id": "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/green",
+                      "symbolicName": null,
+                      "kind": "property",
+                      "actionName": null,
+                      "path": "properties.environment",
+                      "unknown": null
+                    }
+                  ],
+                  "unknown": null,
+                  "children": [],
+                  "body": {
+                    "content": {
+                      "location": "global",
+                      "properties": {
+                        "environment": "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/green",
+                        "providerConfig": {
+                          "radius": {
+                            "type": "Radius",
+                            "value": {
+                              "scope": "/planes/radius/local/resourceGroups/rg"
+                            }
+                          },
+                          "deployments": {
+                            "type": "Microsoft.Resources",
+                            "value": {
+                              "scope": "/planes/radius/local/resourceGroups/rg"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "runtimeSlots": []
+                  }
+                }
+              ],
+              "body": {
+                "content": {
+                  "properties": {
+                    "expressionEvaluationOptions": {
+                      "scope": "inner"
+                    },
+                    "mode": "Incremental",
+                    "parameters": {
+                      "environment": {
+                        "value": "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/green"
+                      }
+                    },
+                    "template": {
+                      "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                      "languageVersion": "1.9-experimental",
+                      "contentVersion": "1.0.0.0",
+                      "parameters": {
+                        "environment": {
+                          "type": "string"
+                        }
+                      },
+                      "imports": {
+                        "radius": {
+                          "provider": "Radius",
+                          "version": "1.0"
+                        }
+                      },
+                      "resources": {
+                        "app": {
+                          "import": "radius",
+                          "type": "Applications.Core/applications@2023-10-01-preview",
+                          "properties": {
+                            "name": "nestedapp",
+                            "location": "global",
+                            "properties": {
+                              "environment": "[parameters('environment')]"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "providerConfig": {
+                      "radius": {
+                        "Type": "Radius",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      },
+                      "deployments": {
+                        "Type": "Microsoft.Resources",
+                        "Value": {
+                          "scope": "/planes/radius/local/resourceGroups/rg"
+                        }
+                      }
+                    }
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "arm-public-write",
+      "request": {
+        "properties": {
+          "mode": "Incremental",
+          "providerConfig": {
+            "az": {
+              "type": "AzureResourceManager",
+              "value": {
+                "scope": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden"
+              }
+            }
+          },
+          "template": {
+            "languageVersion": "2.0",
+            "parameters": {},
+            "resources": {
+              "sb": {
+                "existing": true,
+                "type": "Microsoft.ServiceBus/namespaces",
+                "apiVersion": "2021-06-01-preview",
+                "name": "sb"
+              },
+              "accounts": {
+                "copy": {
+                  "name": "accounts",
+                  "count": 2
+                },
+                "type": "Microsoft.Storage/storageAccounts",
+                "apiVersion": "2023-05-01",
+                "name": "[format('semantic{0}', copyIndex())]",
+                "location": "westus2",
+                "kind": "StorageV2",
+                "sku": {
+                  "name": "Standard_LRS"
+                },
+                "properties": {
+                  "publicNetworkAccess": "Disabled"
+                }
+              }
+            },
+            "outputs": {}
+          }
+        }
+      },
+      "response": {
+        "inputDigest": "sha256:2924938edcfcea36a41b15a4de186252ab02c18cc51a47bbb61e53ed947c9b0d",
+        "expansionDigest": "sha256:81825e54b32c133dae30979277d5ca8d49e756687beda6784ac1e38e7aec387c",
+        "secureParameterNames": [],
+        "complete": true,
+        "deployment": {
+          "id": "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+          "scope": "/planes/radius/local/resourceGroups/rg",
+          "operations": [
+            {
+              "operationId": "0AD960E8B6C2C64A",
+              "symbolicName": "accounts[1]",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/semantic1",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "location": "westus2",
+                  "sku": {
+                    "name": "Standard_LRS"
+                  },
+                  "kind": "StorageV2",
+                  "properties": {
+                    "publicNetworkAccess": "Disabled"
+                  }
+                },
+                "runtimeSlots": []
+              }
+            },
+            {
+              "operationId": "4CE97B09E006DE66",
+              "symbolicName": "accounts[0]",
+              "kind": "write",
+              "method": "PUT",
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "id": "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/golden/providers/Microsoft.Storage/storageAccounts/semantic0",
+              "actionName": null,
+              "extension": null,
+              "dependsOn": [],
+              "references": [],
+              "unknown": null,
+              "children": [],
+              "body": {
+                "content": {
+                  "location": "westus2",
+                  "sku": {
+                    "name": "Standard_LRS"
+                  },
+                  "kind": "StorageV2",
+                  "properties": {
+                    "publicNetworkAccess": "Disabled"
+                  }
+                },
+                "runtimeSlots": []
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

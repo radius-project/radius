@@ -229,32 +229,23 @@ func (h *UserToGroupAddition) Create(ctx context.Context, request native.CreateR
 	return identifier, nil
 }
 
-// Update removes the users the template no longer lists, then adds the new ones, one call each. A failure while it
-// removes users is rejected, so the record keeps every user it may still have to remove. A failure while it adds
-// users after an earlier call is partly applied.
+// Update removes the users the template no longer lists, then adds the new ones, one call each. When a call fails,
+// the alias owns the users it owned, without those a call before removed, and with those a call before added, and
+// the user the failed call adds unless IAM rejected it (see awsapi.ChangeMembers). A user the group had before, such
+// as one added outside Radius, is never added, so it never becomes the alias's this way.
 func (h *UserToGroupAddition) Update(ctx context.Context, request native.UpdateRequest) error {
 	group, err := groupOf(request.Identifier, request.Desired, request.Current)
 	if err != nil {
 		return err
 	}
-	calls := []func() error{}
+	calls := []awsapi.MemberCall{}
 	for _, u := range without(request.Current, request.Desired) {
-		calls = append(calls, rejected(h.remove(ctx, request.Region, group, u)))
+		calls = append(calls, awsapi.MemberCall{Removes: []any{u}, Call: h.remove(ctx, request.Region, group, u)})
 	}
 	for _, u := range without(request.Desired, request.Current) {
-		calls = append(calls, h.add(ctx, request.Region, group, u))
+		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
 	}
-	return awsapi.Calls(calls...)
-}
-
-// rejected returns call, with its error as a failure AWS applied none of, even when the response was lost.
-func rejected(call func() error) func() error {
-	return func() error {
-		if err := call(); err != nil {
-			return awsapi.Unapplied(err.Error(), err)
-		}
-		return nil
-	}
+	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["GroupName"], calls...)
 }
 
 // Delete fails, because a delete removes only the users the template added. UCP calls DeleteScoped instead.

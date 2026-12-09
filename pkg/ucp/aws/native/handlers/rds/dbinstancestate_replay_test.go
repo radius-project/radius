@@ -39,7 +39,7 @@ func Test_Replay_DBInstanceState(t *testing.T) {
 	for _, step := range []struct{ state, status string }{{"stopped", "stopped"}, {"running", "available"}} {
 		state := step.state
 		properties := map[string]any{"DBInstanceIdentifier": id, "State": state}
-		before, err := h.UpdateState(t.Context(), awsreplay.Region, id)
+		before, err := h.UpdateState(t.Context(), awsreplay.Region, id, nil)
 		require.NoError(t, err)
 		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: properties, State: before}))
 		for polls := 0; ; polls++ {

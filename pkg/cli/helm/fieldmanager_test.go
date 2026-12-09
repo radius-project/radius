@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/stretchr/testify/require"
 	helm "helm.sh/helm/v4/pkg/action"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
@@ -36,9 +37,9 @@ import (
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -133,6 +134,17 @@ func imageOwners(t *testing.T, configMap *corev1.ConfigMap) []string {
 	return owners
 }
 
+// newTestRESTConfig loads the kubeconfig of a test API server with the client rate limits that rad uses. The
+// client-go defaults (5 QPS, burst 10) are 10 times lower, so tests that pass these clients to rad code spent most
+// of their time waiting in the rate limiter.
+func newTestRESTConfig(t *testing.T, kubeconfig string) *rest.Config {
+	t.Helper()
+	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
+	require.NoError(t, err)
+	kubeutil.ApplyQPSAndBurst(config, kubeutil.DefaultCLIQPS, kubeutil.DefaultCLIBurst)
+	return config
+}
+
 // startTestAPIServer starts a private API server and returns a kubeconfig path and a client for it.
 func startTestAPIServer(t *testing.T) (string, kubernetes.Interface) {
 	t.Helper()
@@ -142,10 +154,9 @@ func startTestAPIServer(t *testing.T) (string, kubernetes.Interface) {
 	require.NoError(t, os.WriteFile(unusedKubeconfig, []byte("invalid kubeconfig"), 0600))
 	t.Setenv("KUBECONFIG", unusedKubeconfig)
 	t.Setenv("USE_EXISTING_CLUSTER", "true")
-	useExistingCluster := false
-	environment := &envtest.Environment{UseExistingCluster: &useExistingCluster}
-	config, err := environment.Start()
-	require.NoError(t, err)
+	server := takeAPIServer()
+	require.NoError(t, server.err)
+	environment, config := server.environment, server.config
 	t.Cleanup(func() {
 		require.NoError(t, environment.Stop())
 	})

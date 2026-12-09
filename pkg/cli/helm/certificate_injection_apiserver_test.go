@@ -34,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -48,8 +47,7 @@ func TestAPIServiceRetirementDoesNotFenceQueuedInjectorApply(t *testing.T) {
 	}
 	runtimelog.SetLogger(logr.Discard())
 	kubeconfig, kube := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	services := client.Resource(schema.GroupVersionResource{

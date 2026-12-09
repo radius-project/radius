@@ -20,6 +20,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -73,6 +74,8 @@ const (
 	APICallback    = "callback"
 	APIChildren    = "children"
 	APILeases      = "leases"
+	// APIAWSPlane binds AWS-plane requests and worker operations to records.
+	APIAWSPlane = "awsPlane"
 )
 
 var (
@@ -114,6 +117,7 @@ var requirements = map[string][]string{
 	APICallback:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterSubmitter, AdapterRouter},
 	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterRouter, AdapterDependencies},
 	APILeases:      {AdapterStore},
+	APIAWSPlane:    {AdapterStore, AdapterCatalog},
 }
 
 // RuntimeOptions are the UCP-owned dependencies of the execution APIs. Any
@@ -134,11 +138,19 @@ type RuntimeOptions struct {
 	Policy       PolicyEvaluator
 	Router       ComponentRouter
 	Dependencies DependencyResolver
+	// Environments reads the cloud scope an existing environment declares.
+	// When it is unset, work with a cloud route outside a scope its own
+	// expansion declares fails closed.
+	Environments EnvironmentScopes
 	// Submitter is the component that submits root records, such as
 	// bicep-de.<namespace>.svc.
 	Submitter     string
 	Now           func() time.Time
 	LeaseDuration time.Duration
+	// SlotKey is the per-installation key of the evidence of runtime slots
+	// that read secret outputs; see slotMAC. Without a key of at least
+	// MinSlotKeyBytes, every such slot is denied; other slots are unaffected.
+	SlotKey []byte
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -241,7 +253,8 @@ func (r *Runtime) authority() (*Authority, error) {
 		Store: r.options.Store, Catalog: r.options.Catalog, Identities: ContextIdentities{},
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
 		Submitter: r.options.Submitter, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
+		SlotKey: r.options.SlotKey,
 	})
 }
 
@@ -250,7 +263,7 @@ func (r *Runtime) provider() (*ProviderAuthority, error) {
 		Store: r.options.Store, Catalog: r.options.Catalog, Identity: model.ContextIdentity{},
 		Router: r.options.Router, Dependencies: r.options.Dependencies, Subjects: r.options.Subjects,
 		Work: r.options.Work, Policy: r.options.Policy, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		ComponentMode: r.options.ComponentMode, SlotKey: r.options.SlotKey,
 	})
 }
 
@@ -426,6 +439,17 @@ func removeHeader(header http.Header, name string) {
 	}
 }
 
+// StripInboundHeaders removes, from every request UCP receives, the headers
+// only UCP may send to a component: the Azure metadata a preflight carries.
+// The deployment engine trusts that header from UCP's authenticated call, so
+// no caller may have UCP forward one.
+func StripInboundHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		removeHeader(req.Header, preflight.AzureMetadataHeader)
+		next.ServeHTTP(w, req)
+	})
+}
+
 // bindCallback binds a callback. A write gets a new callback operation and
 // a finalizer that records its outcome. A read gets no operation: bindCallback
 // returns the component the read must reach, the owner of its target or, for
@@ -518,6 +542,20 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		model.SameID(checks[0].Permission, "Microsoft.Resources/deployments/listOutputsWithSecureValues/action")) {
 		// A read is checked but creates no operation, so it never holds a
 		// route's one open operation. It may read what the submitter owns.
+		// A read of a write's resource that slots read outputs of records
+		// them once the write has succeeded, and so does a nested
+		// deployment's listOutputsWithSecureValues that slots read secret
+		// outputs of, on the deployment's callback operation.
+		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
+				return nil, r.readOutputs(recordID, binding, outputs, false), component, nil
+			}
+		}
+		if secrets := secretSlotOutputs(record.Approval.Bodies, target); method == http.MethodPost && len(secrets) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target[:strings.LastIndex(target, "/")]); err == nil {
+				return nil, r.readOutputs(recordID, binding, secrets, true), component, nil
+			}
+		}
 		return nil, nil, component, nil
 	}
 	if component == record.Approval.Submitter {
@@ -535,7 +573,8 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return op, r.finalizer(recordID, op.ID, writeOutcomeFor(rewritePrefixes(req, target))), "", nil
+	return op, r.writeFinalizer(recordID, op.ID, slotOutputs(record.Approval.Bodies, target), secretSlotOutputs(record.Approval.Bodies, target),
+		writeOutcomeFor(rewritePrefixes(req, target))), "", nil
 }
 
 // createCallbackOperation creates a callback operation for binding and its
@@ -676,7 +715,7 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 		return cleanup(err)
 	}
 	// The parent operation ends the nested record when it fails.
-	return op, r.finalizer(recordID, parentOp.ID, writeOutcomeFor(rewritePrefixes(req, target))), nil
+	return op, r.writeFinalizer(recordID, parentOp.ID, slotOutputs(record.Approval.Bodies, target), nil, writeOutcomeFor(rewritePrefixes(req, target))), nil
 }
 
 // ErrCallbackInProgress means the record already has an open operation for a
@@ -723,6 +762,11 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {
 		if response, rerr := denied.Response(); rerr == nil {
+			if slot, ok := errors.AsType[*slotEvidenceError](err); ok {
+				if r, ok := response.(*authz.DeniedResponse); ok && r.Body.Error != nil {
+					r.Body.Error.Message += ": " + slot.Error()
+				}
+			}
 			return response
 		}
 	}
