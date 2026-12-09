@@ -34,6 +34,7 @@ import (
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -155,9 +156,38 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 
 		logger.Info("Sending the first call of a native AWS operation", "alias", id.Name(), "operation", op)
 		mine := claimMark{state: records.StartSending, holder: holder}
+		var admission *ctrl.Result
 		created, claim, err := sendClaimed(ctx, store, id, request.OperationID, holder, claimedAt, func(ctx context.Context) (string, error) {
-			return send(ctx, t, region, rec, op)
+			bound, result, ok := c.bind(ctx, id, rec, op)
+			if !ok {
+				admission = &result
+				return "", errors.New("execution record does not admit the first AWS call")
+			}
+			// The handler honors bound, so a claim that ends here still stops the call.
+			return send(bound, t, region, rec, op)
 		})
+		if admission != nil {
+			if claim == claimLost {
+				return nil, supersededOrFinished(ctx, store, id, request), nil
+			}
+			if admission.Requeue {
+				_, err := saveStart(ctx, store, id, request.OperationID, mine, func(rec *datamodel.AWSResource) {
+					rec.Properties.StartState = records.StartWaiting
+					rec.Properties.StartHolder = ""
+					rec.Properties.StartRenewal = 0
+				})
+				if errors.As(err, &claimed) || errors.Is(err, errSuperseded) {
+					return nil, supersededOrFinished(ctx, store, id, request), nil
+				} else if err != nil {
+					return nil, requeue(ctx, err), nil
+				}
+				return nil, *admission, nil
+			}
+			if result, changed := endClaim(ctx, store, id, request, records.PendingOperation(rec), mine, native.OutcomeRejected, "", *admission.Error); !changed {
+				return nil, result, nil
+			}
+			return nil, supersededOrFinished(ctx, store, id, request), nil
+		}
 		var notReady *native.NotReady
 		switch {
 		case claim == claimLost:
@@ -212,6 +242,7 @@ func (c *AwaitController) sendStart(ctx context.Context, store *records.Store, i
 			}
 			return nil, ctrl.Result{}, nil
 		default:
+			err = awsapi.StartError(err)
 			if result, changed := endClaim(ctx, store, id, request, op, mine, records.OutcomeOf(err), created, startError(err)); !changed {
 				return nil, result, nil
 			}
@@ -442,12 +473,17 @@ func endClaim(ctx context.Context, store *records.Store, id resources.ID, reques
 	return ctrl.NewFailedResult(failure), false
 }
 
-// startError returns the error details of a first call AWS refused: invalid for a client failure, such as an invalid
-// property value, as at the request, and internal otherwise.
+// startError returns the error details of a first call AWS refused: throttled when AWS limited the rate of calls, which
+// isn't the request's fault, invalid for a client failure, such as an invalid property value, as at the request, and
+// internal otherwise.
 func startError(err error) v1.ErrorDetails {
 	code := v1.CodeInternal
 	var failure *native.Failure
-	if (errors.As(err, &failure) && failure.ClientError) || ucp_aws.IsClientFault(err) {
+	isFailure := errors.As(err, &failure)
+	switch {
+	case isFailure && failure.Throttled, !isFailure && ucp_aws.IsThrottled(err):
+		code = v1.CodeThrottled
+	case isFailure && failure.ClientError, ucp_aws.IsClientFault(err):
 		code = v1.CodeInvalid
 	}
 	return v1.ErrorDetails{Code: code, Message: err.Error()}

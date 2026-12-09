@@ -1,6 +1,6 @@
 ---
-description: 'Conventions for authoring Markdown in this repository'
-applyTo: '**/*.md'
+description: "Conventions for authoring Markdown in this repository"
+applyTo: "**/*.md"
 ---
 
 <!--
@@ -17,10 +17,10 @@ Formatting rules for Markdown are enforced by tooling. This file covers only the
 
 Do not restate or duplicate lint rules here — change the configuration instead, otherwise this file will drift from what is actually enforced.
 
-- **Rules:** `markdownlint-cli2`, configured by [`.github/linters/.markdownlint-cli2.yaml`](../linters/.markdownlint-cli2.yaml), which extends [`.github/linters/.markdownlint.yml`](../linters/.markdownlint.yml).
-- **Tables:** formatted by `markdown-table-formatter`.
+- **Rules:** `markdownlint-cli2`, configured by [`.github/linters/.markdownlint-cli2.yaml`](../linters/.markdownlint-cli2.yaml), which extends [`.github/linters/.markdownlint.yml`](../linters/.markdownlint.yml). Both files are synced from `radius-project/.github`.
+- **Tables:** formatted by `markdown-table-formatter` in repositories that use it.
 
-Both tools are installed as dev dependencies in the root `package.json`. See the `radius-markdown-lint` skill for how to run them.
+Run the tools through the repository's own Markdown lint entry point, in this order: a `package.json` script, a Taskfile task such as `md:lint`, or a Makefile target. Without one, fall back to `npx markdownlint-cli2 --config .github/linters/.markdownlint-cli2.yaml`. The [`markdown-lint` skill](../skills/markdown-lint/SKILL.md) describes the full procedure.
 
 ## Conventions not enforced by tooling
 
@@ -28,4 +28,4 @@ Both tools are installed as dev dependencies in the root `package.json`. See the
 
 ## Before committing
 
-Run the Markdown linters (see the `radius-markdown-lint` skill) on the files you changed and fix any reported issues.
+Run the Markdown linters (see the `markdown-lint` skill) on the files you changed and fix any reported issues.

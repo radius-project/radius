@@ -323,7 +323,7 @@ func (h *Channel) Create(ctx context.Context, request native.CreateRequest) (str
 		return "", err
 	}
 	input := &medialive.CreateChannelInput{}
-	if err := awsapi.Decode(awsapi.Without(request.Properties, "DryRun"), input); err != nil {
+	if err := awsapi.DecodeFor(request)(awsapi.Without(request.Properties, "DryRun"), input); err != nil {
 		return "", err
 	}
 	input.RequestId = aws.String(request.ClientToken)
@@ -378,7 +378,10 @@ func (h *Channel) Update(ctx context.Context, request native.UpdateRequest) erro
 	}
 
 	calls := []func() error{}
-	class := awsapi.String(request.Desired, "ChannelClass")
+	class, setsClass := request.Desired["ChannelClass"].(string)
+	if setsClass && class == "" && slices.Contains(changed, "ChannelClass") {
+		return awsapi.EmptyEnum[types.ChannelClass]("ChannelClass")
+	}
 	switch {
 	case slices.Contains(changed, "ChannelClass") && class != "":
 		others := slices.DeleteFunc(slices.Sorted(maps.Keys(values)), func(name string) bool { return name == "Destinations" })

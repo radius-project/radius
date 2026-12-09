@@ -388,7 +388,7 @@ external database password Secret.
 {{- if and (include "radius.database.externalHost" .) $secretName -}}
 {{- $secrets = append $secrets $secretName -}}
 {{- end -}}
-{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
+{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "radius-execution-slot-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
 {{- $c := .Values.global.rbac.certificates | default dict -}}
 {{- if and (eq (include "radius.authz.certificates.mode" .) "caSecret") $c.caSecret -}}{{- $secrets = append $secrets $c.caSecret -}}{{- end -}}

@@ -281,7 +281,9 @@ spec:
 		require.True(t, apierrors.IsNotFound(err), "%s: %v", crd.GetName(), err)
 	}
 	require.NoError(t, requests.Delete(ctx, "inject-volume", metav1.DeleteOptions{}))
-	expireUCPAPIServiceWait(t)
+	// The first serving-inventory read reports the missing Deployment rollout, so no wait has to expire. A timeout
+	// short enough to expire would also cut off the API reads before that check.
+	shortenUCPAPIServiceWait(t)
 	require.ErrorContains(t, impl.InstallRadius(ctx, options, "fixture"), "aggregation deployment has not converged")
 	recorded, err := impl.Helm.RunHelmGet(configuration, store.release)
 	require.NoError(t, err)
@@ -340,7 +342,8 @@ func checkHistoricalBootstrapRetry(t *testing.T, store *rotationStore, kubeconfi
 		return k, e, nil
 	}}
 	configuration := newTestHelmConfiguration(t, kubeconfig, store.namespace)
-	expireUCPAPIServiceWait(t)
+	// As in checkExternalBootstrapRetry, the first serving-inventory read reports that the Deployment has not converged.
+	shortenUCPAPIServiceWait(t)
 	err = impl.InstallRadius(ctx, options, "fixture")
 	require.ErrorContains(t, err, "aggregation deployment has not converged")
 	journal, state, err := readInitialCertificateJournal(ctx, store)

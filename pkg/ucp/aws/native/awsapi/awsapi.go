@@ -108,6 +108,33 @@ func Unapplied(message string, err error) error {
 	return &native.Failure{Message: message, ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
 }
 
+// StartError returns err, from a native handler's start call (a create, update, or delete) or a resend of a create, as
+// UCP reports it. When the SDK retried a call that changes AWS and an earlier attempt may have reached AWS, it is
+// Rejected's failure, so a 4xx on the last attempt, such as an AlreadyExists for a create whose first response was lost,
+// isn't taken as AWS rejecting the operation. A throttled call that changes AWS goes through Rejected too, so it is a
+// throttled failure that applied nothing unless an earlier attempt may have reached AWS. An error of a read stays as it
+// is, because a read can check a change the start call made before it, and so can't show that AWS changed nothing. A
+// not found error, a handler's own failure, and any other error stay as they are too.
+func StartError(err error) error {
+	if err == nil || errors.Is(err, native.ErrNotFound) || ucp_aws.IsAWSResourceNotFoundError(err) || isRead(err) ||
+		!Retried(err) && !throttled(err) {
+		return err
+	}
+	return Rejected(err)
+}
+
+// isRead reports whether err is the error of an AWS call that only reads, by the operation's name, such as
+// DescribeDBClusters or CodeBuild's BatchGetProjects. AWS names its read operations this way across services.
+func isRead(err error) bool {
+	var op *smithy.OperationError
+	if !errors.As(err, &op) {
+		return false
+	}
+	return slices.ContainsFunc([]string{"Get", "BatchGet", "Describe", "List", "Head"}, func(prefix string) bool {
+		return strings.HasPrefix(op.Operation(), prefix)
+	})
+}
+
 // Retried reports whether the SDK sent the call that failed with err more than once, and AWS didn't answer every
 // attempt before the last with a 4xx status or a throttle, which AWS answers before it acts on a call, with a 4xx or,
 // such as EC2's RequestLimitExceeded and S3's SlowDown, a 5xx. An earlier attempt may then have applied the call, such as one whose
@@ -181,8 +208,27 @@ func throttled(err error) bool {
 
 // Decode sets out, a pointer to an AWS SDK struct, from properties. Property names match the SDK's field names,
 // ignoring case, as CloudFormation's names match the API's parameter names. Properties the struct has no field for
-// are ignored.
+// are ignored. A property that sets an enum field to "" is a rejected client failure (see emptyEnum).
 func Decode(properties map[string]any, out any) error {
+	if err := CheckEnums(properties, out); err != nil {
+		return err
+	}
+	return DecodeUnchecked(properties, out)
+}
+
+// DecodeFor returns Decode for a create of a template, and DecodeUnchecked for one UCP sends again with the values of a
+// lost create (native.CreateRequest.FromRecord), which it reads as it did when it first sent them.
+func DecodeFor(request native.CreateRequest) func(map[string]any, any) error {
+	if request.FromRecord {
+		return DecodeUnchecked
+	}
+	return Decode
+}
+
+// DecodeUnchecked is Decode without the check for an enum set to "". A handler uses it for properties that aren't a
+// template to create or update with: an identifier, the properties of an `existing` lookup, and the values of a lost
+// create UCP saved (native.CreateRequest.FromRecord), which may set an enum to "" from before Decode rejected it.
+func DecodeUnchecked(properties map[string]any, out any) error {
 	b, err := json.Marshal(properties)
 	if err != nil {
 		return err
@@ -191,6 +237,16 @@ func Decode(properties map[string]any, out any) error {
 		return fmt.Errorf("failed to read the properties as %T: %w", out, err)
 	}
 	return nil
+}
+
+// Empty returns the rejected client failure for a template that sets the property at path, such as LogLevel or
+// Instances/CoreInstanceGroup/Market, to "", which AWS can't take there. want says what to set instead.
+func Empty(path string, want string) error {
+	return &native.Failure{
+		Message:     fmt.Sprintf("%s can't be empty: %s", path, want),
+		ClientError: true,
+		Outcome:     native.OutcomeRejected,
+	}
 }
 
 // Encode returns the properties of v, an AWS SDK struct or a slice of them, by field name. Unset fields are left out,
@@ -271,6 +327,13 @@ func isEmpty(v any, inTags bool) bool {
 func String(properties map[string]any, name string) string {
 	s, _ := properties[name].(string)
 	return s
+}
+
+// SetsEmpty reports whether properties sets the property name to "", which a handler that treats a missing property
+// as unset must tell apart.
+func SetsEmpty(properties map[string]any, name string) bool {
+	s, ok := properties[name].(string)
+	return ok && s == ""
 }
 
 // Strings returns the list of strings property name of properties. Values that aren't strings are left out.
@@ -507,6 +570,94 @@ func (s States) Progress(state string) native.Progress {
 
 func containsFold(list []string, state string) bool {
 	return slices.ContainsFunc(list, func(v string) bool { return strings.EqualFold(v, state) })
+}
+
+// MemberCall is one call of an update that changes the members of a parent, for ChangeMembers. Removes and Adds are
+// the members the call removes and adds, as items of the handler's member list (see native.Members).
+type MemberCall struct {
+	Removes []any
+	Adds    []any
+	Call    func() error
+}
+
+// ChangeMembers makes calls in order, the AWS calls of request, an update of a handler whose members m names, and
+// stops at the first that fails. The alias owns the members of request.Owned, without those the calls removed, which
+// AWS confirmed, and with those they added or were adding: request.Checkpoint saves that before each call that adds
+// members, with them, and after each call that removes members. When a call fails, ChangeMembers returns its error as a
+// native.Failure that says which members of the parent, whose Parent property is parent, the alias owns
+// (native.Failure.Owned): the members the failed call adds stay owned unless AWS rejected it. A removal that failed
+// isn't confirmed, so the alias still owns the member, whether or not AWS removed it.
+//
+// A failure of the first call is rejected when AWS rejected it (see Rejected), and unknown otherwise. A failure of a
+// later call is partly applied, as for Calls. A native.Failure the call returns keeps its message and outcome. When a
+// checkpoint fails, ChangeMembers makes no more calls, and returns a failure that the calls before it applied.
+func ChangeMembers(m *native.Members, request native.UpdateRequest, parent any, calls ...MemberCall) error {
+	return ChangeOwned(request, func(removed []any, added []any) []map[string]any {
+		return m.Owned(request.Owned, parent, removed, added)
+	}, calls...)
+}
+
+// ChangeOwned is ChangeMembers for a handler whose members native.Members can't name, such as Lake Formation
+// permissions. own returns what the alias owns, from request.Owned, given the members AWS confirmed removed, and those
+// it may have added.
+func ChangeOwned(request native.UpdateRequest, own func(removed []any, added []any) []map[string]any, calls ...MemberCall) error {
+	removed, added := []any{}, []any{}
+	// checkpoint saves what the alias owns with the members of the next call, next, which hasn't started. When the save
+	// fails, the alias owns what it did without them.
+	checkpoint := func(i int, next []any) error {
+		if request.Checkpoint == nil {
+			return nil
+		}
+		if err := request.Checkpoint(own(removed, append(slices.Clone(added), next...))); err != nil {
+			failure := &native.Failure{Message: "UCP couldn't save the members the alias owns, so it made no more calls. Deploy again: " + err.Error(), Outcome: native.OutcomePartial, Owned: own(removed, added)}
+			if i == 0 {
+				failure.Outcome = native.OutcomeRejected
+			}
+			return failure
+		}
+		return nil
+	}
+	for i, c := range calls {
+		if len(c.Adds) > 0 {
+			if err := checkpoint(i, c.Adds); err != nil {
+				return err
+			}
+		}
+		err := c.Call()
+		if err == nil {
+			removed, added = append(removed, c.Removes...), append(added, c.Adds...)
+			if len(c.Removes) > 0 {
+				if err := checkpoint(i+1, nil); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		failure := failureOf(err)
+		if failure.Outcome != native.OutcomeRejected {
+			added = append(added, c.Adds...)
+		}
+		if i > 0 {
+			failure.Outcome = native.OutcomePartial
+		}
+		failure.Owned = own(removed, added)
+		return failure
+	}
+	return nil
+}
+
+// failureOf returns err, from a call that changes AWS, as a new native.Failure with how much of the call AWS applied: a
+// native.Failure's outcome, rejected when AWS rejected the call (see Rejected) or the request caused it and no earlier
+// attempt may have reached AWS, and unknown otherwise.
+func failureOf(err error) *native.Failure {
+	var answered *native.Failure
+	if errors.As(Rejected(err), &answered) {
+		return &native.Failure{Message: answered.Message, ClientError: answered.ClientError, Conflict: answered.Conflict, Throttled: answered.Throttled, Outcome: answered.Outcome}
+	}
+	if isClientFault(err) {
+		return &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
+	}
+	return &native.Failure{Message: err.Error(), Throttled: throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // Calls makes calls in order, such as the AWS calls of an update, and stops at the first that fails. It returns the

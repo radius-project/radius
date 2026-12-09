@@ -27,6 +27,8 @@ import (
 
 	"uuid"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -667,6 +669,45 @@ func Test_Run_FailedCreateRedelivered(t *testing.T) {
 			require.Empty(t, rec.Properties.ClientToken, "nothing of the create is in AWS")
 			require.Empty(t, rec.Properties.AWSIdentifier, "no other alias is kept from the identifier")
 			require.Nil(t, rec.Properties.PendingLastApplied)
+		})
+	}
+}
+
+// Test_Run_WaitingStartThrottled checks that a create the worker sends once AWS takes it settles as the request's does
+// (awsapi.StartError): AWS throttling every attempt fails it as Throttled and keeps nothing of it, and a throttle or a
+// client fault after the SDK retried the create, whose earlier attempt may have reached AWS, keeps the create.
+func Test_Run_WaitingStartThrottled(t *testing.T) {
+	// retried returns err as the SDK returns it after it used up its attempts at the call.
+	retried := func(err error) error {
+		var op *smithy.OperationError
+		require.ErrorAs(t, err, &op)
+		return &smithy.OperationError{ServiceID: op.ServiceID, OperationName: op.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: op.Err}}
+	}
+	throttle := nativefake.ClientError("ThrottlingException", "Rate exceeded")
+	cases := []struct {
+		name string
+		err  error
+		code string
+		kept bool
+	}{
+		{"AWS throttles every attempt", throttle, v1.CodeThrottled, false},
+		{"AWS throttles a retry", retried(throttle), v1.CodeThrottled, true},
+		{"AWS rejects a retry", retried(nativefake.ClientError("AlreadyExistsException", "it exists")), v1.CodeInternal, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStartFixture(t, records.OperationCreate)
+			f.fake.Errors["Create"] = tc.err
+			result := f.run(v1.OperationPut, f.db)
+			require.NotNil(t, result.Error)
+			require.Equal(t, tc.code, result.Error.Code, result.Error.Message)
+			if !tc.kept {
+				requireNoResource(t, f.record())
+				return
+			}
+			rec := f.record()
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+			require.Equal(t, "token", rec.Properties.ClientToken, "an earlier attempt may have made the resource")
 		})
 	}
 }

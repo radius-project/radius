@@ -1,8 +1,89 @@
 
 param(
     [string] $InstallFolder = "$($env:USERPROFILE)\rad-install-test",
-    [switch] $EdgeOnly
+    [switch] $EdgeOnly,
+    [switch] $BicepOnly
 )
+
+function Test-BicepInstallation {
+    $ErrorActionPreference = 'Stop'
+    $installer = Get-Content -Raw (Join-Path $PSScriptRoot 'install.ps1')
+    $start = $installer.IndexOf('$savedBicepEnvVar = $env:BICEP')
+    $end = $installer.IndexOf('# Update PATH', $start)
+    if ($start -lt 0 -or $end -lt 0) {
+        throw 'Bicep installation block was not found'
+    }
+    $installBicep = [scriptblock]::Create($installer.Substring($start, $end - $start))
+    $testRoot = Join-Path ([System.IO.Path]::GetTempPath()) "rad-bicep-test-$([guid]::NewGuid())"
+    New-Item -Path $testRoot -ItemType Directory | Out-Null
+    $originalBicep = $env:BICEP
+    try {
+        foreach ($existing in @($false, $true)) {
+            foreach ($scenario in @('checksum', 'legacy-partial', 'timeout', 'start-failure', 'success')) {
+                $bicepFilePath = Join-Path $testRoot 'bicep.exe'
+                Remove-Item -LiteralPath $bicepFilePath -Force -ErrorAction SilentlyContinue
+                if ($existing) {
+                    [System.IO.File]::WriteAllText($bicepFilePath, 'previous binary')
+                }
+                $env:BICEP = 'user-managed-bicep'
+                $cliFilePath = 'mock-rad'
+                $bicepTimeoutSeconds = 1
+                $processState = @{ Stopped = $false }
+                function Start-Process {
+                    if (Test-Path Env:BICEP) {
+                        throw 'BICEP must be cleared for the child process'
+                    }
+                    if ($scenario -eq 'start-failure') {
+                        throw 'simulated process launch failure'
+                    }
+                    if ($scenario -in @('legacy-partial', 'timeout', 'success')) {
+                        [System.IO.File]::WriteAllText($bicepFilePath, $scenario)
+                    }
+                    [pscustomobject]@{ HasExited = ($scenario -ne 'timeout'); ExitCode = $(if ($scenario -eq 'success') { 0 } else { 1 }) }
+                }
+                function Wait-Process {
+                    param([Parameter(ValueFromPipeline)] $InputObject, $Timeout)
+                    process {}
+                }
+                function Stop-Process {
+                    param([Parameter(ValueFromPipeline)] $InputObject, [switch] $Force)
+                    process {
+                        $processState.Stopped = $true
+                        $InputObject.HasExited = $true
+                    }
+                }
+
+                . $installBicep
+
+                if ($env:BICEP -cne 'user-managed-bicep') {
+                    throw 'The BICEP override was not restored'
+                }
+                if ($scenario -eq 'timeout' -and -not $processState.Stopped) {
+                    throw 'The timed-out download process was not stopped'
+                }
+                if ($scenario -eq 'success' -or $existing) {
+                    $expected = if ($scenario -eq 'success') { 'success' } else { 'previous binary' }
+                    if ((Get-Content -Raw $bicepFilePath) -cne $expected) {
+                        throw "Incorrect Bicep contents after $scenario (existing=$existing)"
+                    }
+                }
+                elseif (Test-Path -LiteralPath $bicepFilePath) {
+                    throw "A failed fresh install left a partial binary after $scenario"
+                }
+                Write-Output "PASS: Bicep $scenario (existing=$existing)"
+            }
+        }
+    }
+    finally {
+        if ($null -eq $originalBicep) {
+            Remove-Item Env:BICEP -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:BICEP = $originalBicep
+        }
+        Remove-Item -LiteralPath $testRoot -Recurse -Force
+    }
+}
 
 function Test-EdgeInstallation {
     $ErrorActionPreference = 'Stop'
@@ -64,6 +145,10 @@ function Test-EdgeInstallation {
     }
 }
 
+Test-BicepInstallation
+if ($BicepOnly) {
+    return
+}
 Test-EdgeInstallation
 if ($EdgeOnly) {
     return

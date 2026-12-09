@@ -196,7 +196,7 @@ func requireDeleteFenced(t *testing.T, s *Store, pre *sourceWrite, msg string) {
 	_, _, err := s.GetOwnedOutput(t.Context(), ownedResource)
 	require.ErrorIs(t, err, model.ErrInventoryFenced, msg)
 	before := entryOf(t, s, ownedResource)
-	r, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), time.Time{}, admitAll)
+	r, etag, err := s.CreateSourceRecord(t.Context(), deleteOnlyApproval(sourceA), 0, time.Time{}, admitAll)
 	require.NoError(t, err)
 	binding, err := model.BindInput(ownedResource, ownedDelete, worker, writeInput(ownedResource))
 	require.NoError(t, err)

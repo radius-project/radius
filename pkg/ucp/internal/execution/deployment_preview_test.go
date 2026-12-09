@@ -214,89 +214,51 @@ func TestDeploymentApprovalRegisteredVersions(t *testing.T) {
 	}
 }
 
-func TestDeploymentApprovalRejectsUnresolvedSecretWriteTypes(t *testing.T) {
-	for _, resource := range []struct {
-		typ        string
-		properties string
-		refPath    string
-		secret     string
-		blocked    bool
-	}{
-		{"Applications.Core/gateways", `{"tls":{"certificateFrom":"` + pfSecret + `"}}`, "properties.tls.certificateFrom", pfSecret, true},
-		{"Radius.Core/bicepSettings", `{"registryAuthentications":{"registry.example":{"basicAuthSecretId":"` + pfScope + `/providers/Radius.Security/secrets/registry"}}}`, "properties.registryAuthentications['registry.example'].basicAuthSecretId", pfScope + "/providers/Radius.Security/secrets/registry", true},
-		{"Radius.Core/terraformSettings", `{"terraformrc":{"credentials":{"registry.example":{"secret":"` + pfScope + `/providers/Radius.Security/secrets/registry"}}}}`, "properties.terraformrc.credentials['registry.example'].secret", pfScope + "/providers/Radius.Security/secrets/registry", true},
-		{"Applications.Core/containers", `{}`, "", "", false},
+func TestDeploymentApprovalAdmitsCredentialWriteTypes(t *testing.T) {
+	registry := pfScope + "/providers/Radius.Security/secrets/registry"
+	for _, resource := range []struct{ typ, properties, refPath, secret string }{
+		{"Applications.Core/gateways", `{"tls":{"certificateFrom":"` + pfSecret + `"}}`, "properties.tls.certificateFrom", pfSecret},
+		{"Radius.Core/bicepSettings", `{"registryAuthentications":{"registry.example":{"basicAuthSecretId":"` + registry + `"}}}`, "properties.registryAuthentications['registry.example'].basicAuthSecretId", registry},
+		{"Radius.Core/terraformSettings", `{"terraformrc":{"credentials":{"registry.example":{"secret":"` + registry + `"}}}}`, "properties.terraformrc.credentials['registry.example'].secret", registry},
 	} {
-		for _, shape := range []string{"property", "no reported property", "nested mixed case"} {
-			for _, mode := range []authz.Mode{authz.ModeEnforce, authz.ModeDryRun} {
-				t.Run(resource.typ+"/"+shape+"/"+string(mode), func(t *testing.T) {
-					f, r := deploymentRuntime(t)
-					r.options.ComponentMode = mode
-					typ := resource.typ
-					if shape == "nested mixed case" {
-						typ = strings.ToUpper(typ)
-					}
-					target := pfScope + "/providers/" + typ + "/example"
-					write := pt.Op(preflight.KindWrite, target)
-					if shape != "no reported property" && resource.secret != "" {
-						write.References = []pt.Reference{pt.Prop(resource.refPath, resource.secret)}
-					}
-					ops := pfOperations()
-					if shape == "nested mixed case" {
-						nested := pt.Op(preflight.KindNestedDeployment, pfScope+"/providers/Microsoft.Resources/deployments/settings")
-						nested.Children = []pt.Operation{write}
-						ops = append(ops, nested)
+		for _, mode := range []authz.Mode{authz.ModeEnforce, authz.ModeDryRun} {
+			t.Run(resource.typ+"/"+string(mode), func(t *testing.T) {
+				f, r := deploymentRuntime(t)
+				r.options.ComponentMode = mode
+				write := pt.Op(preflight.KindWrite, pfScope+"/providers/"+resource.typ+"/example")
+				write.References = []pt.Reference{pt.Prop(resource.refPath, resource.secret)}
+				server := pfEngine(t, func() []pt.Operation { return append(pfOperations(), write) }, nil)
+				r.options.Work = pfResolver(t, server, *f.now)
+				var logs []string
+				ctx := logr.NewContext(requestHeaderContext(t, t.Context(), "alice"), funcr.NewJSON(func(entry string) { logs = append(logs, entry) }, funcr.Options{}))
+				body := fmt.Sprintf(`{"properties":{"mode":"Incremental","template":{"resources":[{"type":%q,"apiVersion":"2023-10-01-preview","name":"example","properties":%s}]}}}`, resource.typ, resource.properties)
+				req := pfRequest([]byte(body)).WithContext(ctx)
+				out, response := bindProxy(r, req)
+				require.Len(t, server.Requests(), 1, "the concrete expansion reached admission")
+				require.Nil(t, response)
+				if mode == authz.ModeEnforce {
+					require.NotNil(t, routedOp(out))
+				} else {
+					require.Same(t, req, out)
+					require.Nil(t, routedOp(out))
+					forwarded, err := io.ReadAll(out.Body)
+					require.NoError(t, err)
+					require.Equal(t, body, string(forwarded))
+					require.Contains(t, strings.Join(logs, "\n"), `"wouldIssue":true`)
+				}
+				for _, kind := range []string{model.RecordType, model.OperationType, deploymentApprovalType} {
+					count := 0
+					require.NoError(t, f.store.each(t.Context(), kind, func(database.Object) error {
+						count++
+						return nil
+					}))
+					if mode == authz.ModeDryRun {
+						require.Zero(t, count, "no %s is persisted", kind)
 					} else {
-						ops = append(ops, write)
+						require.Equal(t, 1, count, kind)
 					}
-					server := pfEngine(t, func() []pt.Operation { return ops }, nil)
-					r.options.Work = pfResolver(t, server, *f.now)
-					var logs []string
-					ctx := logr.NewContext(requestHeaderContext(t, t.Context(), "alice"), funcr.NewJSON(func(entry string) { logs = append(logs, entry) }, funcr.Options{}))
-					body := fmt.Sprintf(`{"properties":{"mode":"Incremental","template":{"resources":[{"type":%q,"apiVersion":"2023-10-01-preview","name":"example","properties":%s}]}}}`, typ, resource.properties)
-					req := pfRequest([]byte(body)).WithContext(ctx)
-					out, response := bindProxy(r, req)
-					require.Len(t, server.Requests(), 1, "the concrete expansion reached admission")
-					if mode == authz.ModeEnforce {
-						if resource.blocked {
-							require.Nil(t, out)
-							w := applyResponse(t, response)
-							requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
-							require.Contains(t, w.Body.String(), ErrUnboundCredentialWrite.Error())
-							require.NotContains(t, w.Body.String(), resource.secret)
-						} else {
-							require.Nil(t, response)
-							require.NotNil(t, routedOp(out))
-						}
-					} else {
-						require.Nil(t, response)
-						require.Same(t, req, out)
-						require.Nil(t, routedOp(out))
-						forwarded, err := io.ReadAll(out.Body)
-						require.NoError(t, err)
-						require.Equal(t, body, string(forwarded))
-						joined := strings.Join(logs, "\n")
-						if resource.blocked {
-							require.Contains(t, joined, `"wouldIssue":false`)
-							require.Contains(t, joined, `"code":"`+v1.CodeInvalid+`"`)
-						} else {
-							require.Contains(t, joined, `"wouldIssue":true`)
-						}
-					}
-					for _, kind := range []string{model.RecordType, model.OperationType, deploymentApprovalType} {
-						count := 0
-						require.NoError(t, f.store.each(t.Context(), kind, func(database.Object) error {
-							count++
-							return nil
-						}))
-						if resource.blocked || mode == authz.ModeDryRun {
-							require.Zero(t, count, "no %s is persisted", kind)
-						} else {
-							require.Equal(t, 1, count, kind)
-						}
-					}
-				})
-			}
+				}
+			})
 		}
 	}
 }

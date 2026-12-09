@@ -45,6 +45,47 @@ reject() {
     fail "release commit ${COMMIT} $*; migrate its release branch to the current release pipeline first"
 }
 
+verify_argocd_plugin_contract() {
+    # Older release commits do not ship the plugin image or its install files.
+    git show "${COMMIT}:.github/release-parity/targets.json" 2> /dev/null |
+        jq -e 'any(.images[]; .name == "argocd-plugin")' > /dev/null || return 0
+    git cat-file -e "${COMMIT}:.github/scripts/render-argocd-install-files.sh" 2> /dev/null ||
+        reject "has no Argo CD install file renderer"
+    # The image pre-fetches the full-version Bicep extensions, so it must wait
+    # for the reconciled extension pair, and attestation must wait for its lock.
+    # shellcheck disable=SC2016 # Match literal workflow expressions.
+    git show "${COMMIT}:${BUILD_WORKFLOW}" | yq -o=json '.' | jq -e '
+        def normalized: gsub("\\s"; "");
+        .jobs as $jobs |
+        $jobs."build-and-push-argocd-plugin-image" as $job |
+        ($jobs."build-and-push-remaining-images".strategy.matrix.image | index("argocd-plugin") == null) and
+        ($job.needs | sort) == ["build-and-push-bicep-types", "goreleaser-release", "release-preflight"] and
+        ($job.if | normalized) == ("!cancelled() &&
+            github.repository == '\''radius-project/radius'\'' &&
+            startsWith(github.ref, '\''refs/tags/v'\'') &&
+            needs.release-preflight.result == '\''success'\'' &&
+            needs.release-preflight.outputs.release-state != '\''published'\'' &&
+            needs.goreleaser-release.result == '\''success'\'' &&
+            needs.build-and-push-bicep-types.result == '\''success'\''" | normalized) and
+        ($jobs."attest-release".needs | index("build-and-push-argocd-plugin-image") != null) and
+        ([$job.steps[] | select(.run // "" | test("(?m)^make docker-publish-argocd-plugin$"))] |
+            length == 1 and all(.[];
+                .env.DOCKER_REGISTRY == "${{ env.CONTAINER_REGISTRY }}" and
+                .env.DOCKER_TAG_VERSION == "${{ env.REL_VERSION }}" and
+                .env.BICEP_EXTENSION_TAG == "${{ env.REL_VERSION }}" and
+                .env.BICEP_RELEASE_PLAN == ".github/release-plans/${{ github.ref_name }}.yaml")) and
+        ([$job.steps[] | select(.run // "" | contains("render-argocd-install-files.sh"))] |
+            length == 1 and all(.[]; .if == null and
+                (.run | contains("--image-lock dist/argocd-plugin-image-digests.json")))) and
+        ([$job.steps[] | select(.env.INPUT_MODE == "upload" and .env.INPUT_FILES != null) |
+            select(.env.INPUT_FILES | fromjson | sort == [
+                "dist/argocd-install/argocd-cm-patch.yaml",
+                "dist/argocd-install/argocd-repo-server-patch.yaml",
+                "dist/argocd-install/argocd-values.yaml"])] |
+            length == 1 and all(.[]; .if == null and .env.INPUT_IMMUTABLE == "true"))
+    ' > /dev/null || reject "does not publish the Argo CD plugin image and install files"
+}
+
 yq_true() {
     [[ "$(git show "${COMMIT}:$1" 2> /dev/null | yq "$2" 2> /dev/null)" == "true" ]]
 }
@@ -205,11 +246,22 @@ verify_attestation_gate() {
         def normalized: gsub("\\s"; "");
         .jobs as $jobs |
         $jobs."attest-release" as $attest |
-        ($attest.needs | sort) == ["build-and-push-helm-chart",
+        (($attest.needs | sort) == ["build-and-push-helm-chart",
             "build-and-push-remaining-images", "goreleaser-release", "release-preflight"] and
-        ($attest.if | normalized) == ("github.repository == '\''radius-project/radius'\'' &&
+         ($attest.if | normalized) == ("github.repository == '\''radius-project/radius'\'' &&
             startsWith(github.ref, '\''refs/tags/v'\'') &&
-            needs.release-preflight.outputs.release-state != '\''published'\''" | normalized) and
+            needs.release-preflight.outputs.release-state != '\''published'\''" | normalized) or
+         ($attest.needs | sort) == ["build-and-push-argocd-plugin-image", "build-and-push-helm-chart",
+            "build-and-push-remaining-images", "goreleaser-release", "release-preflight"] and
+         ($attest.if | normalized) == ("!cancelled() &&
+            github.repository == '\''radius-project/radius'\'' &&
+            startsWith(github.ref, '\''refs/tags/v'\'') &&
+            needs.release-preflight.result == '\''success'\'' &&
+            needs.release-preflight.outputs.release-state != '\''published'\'' &&
+            needs.goreleaser-release.result == '\''success'\'' &&
+            needs.build-and-push-remaining-images.result == '\''success'\'' &&
+            needs.build-and-push-helm-chart.result == '\''success'\'' &&
+            needs.build-and-push-argocd-plugin-image.result == '\''success'\''" | normalized)) and
         ($attest."continue-on-error" // false) == false and
         $attest.permissions."id-token" == "write" and
         $attest.permissions.attestations == "write" and
@@ -560,6 +612,7 @@ main() {
             reject "does not select the Deployment Engine client by repository"
     fi
     verify_attestation_gate
+    verify_argocd_plugin_contract
 
     # Path-only push triggers also run for tags; only a tag filter marks a publisher.
     while IFS= read -r name; do
