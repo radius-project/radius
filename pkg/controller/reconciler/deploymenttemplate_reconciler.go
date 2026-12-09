@@ -874,6 +874,10 @@ func findOutput(owner *radappiov1alpha3.DeploymentTemplate, id string) *radappio
 }
 
 func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1alpha3.DeploymentTemplate, except string, priority int) bool {
+	// An output still in the applied inventory is pending delete only because its tracker was deleted. The next
+	// deployment restores it, so it must not be deleted from under current outputs that depend on it.
+	applied := owner.DeletionTimestamp == nil &&
+		slices.ContainsFunc(owner.Status.OutputResources, func(id string) bool { return sameOutput(id, except) })
 	for _, output := range owner.Status.Coordinator.Outputs {
 		if sameOutput(output.ID, except) {
 			continue
@@ -885,7 +889,7 @@ func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1al
 		if otherPriority == 0 {
 			return true
 		}
-		if output.State == outputPendingDelete && otherPriority < priority {
+		if otherPriority < priority && (output.State == outputPendingDelete || applied) {
 			return true
 		}
 	}

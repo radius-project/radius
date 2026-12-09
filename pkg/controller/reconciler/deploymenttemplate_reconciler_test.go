@@ -1069,7 +1069,7 @@ func Test_DeploymentTemplateReconciler_DeployingGenerationAndDisplayLabels(t *te
 	require.False(t, hasDeploying, "failed deployment must clear deploying-generation annotation")
 }
 
-func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *testing.T) {
+func Test_DeploymentTemplateReconciler_RadiusCoreOutputResources(t *testing.T) {
 	t.Parallel()
 	f := newTemplateReconcileFixture(t)
 	const prefix = "/planes/radius/local/resourceGroups/test/providers/"
@@ -1085,8 +1085,11 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 
 	children := &radappiov1alpha3.DeploymentResourceList{}
 	require.NoError(t, f.client.List(t.Context(), children, k8sclient.InNamespace(f.key.Namespace)))
-	require.Len(t, children.Items, 1, "only tracked workload resources should get DeploymentResource CRs")
-	require.Equal(t, voteID, children.Items[0].Spec.Id)
+	var tracked []string
+	for _, child := range children.Items {
+		tracked = append(tracked, child.Spec.Id)
+	}
+	require.ElementsMatch(t, []string{packID, voteID, envID}, tracked, "every output except Radius.Core/applications should get a DeploymentResource CR")
 
 	// A template update that omits Radius.Core/* outputs while keeping leaf workload voteID marks the
 	// omitted Core outputs PendingDelete (ReadyPendingCleanup) and waits while the dependent leaf
@@ -1129,6 +1132,29 @@ func Test_DeploymentTemplateReconciler_UntrackedRadiusCoreOutputResources(t *tes
 	require.Equal(t, radappiov1alpha3.DeploymentTemplatePhraseReady, owner.Status.Phrase)
 	require.Empty(t, owner.Status.Coordinator.Outputs)
 	require.Equal(t, []string{voteID, appID, envID, packID}, deleteOrder)
+}
+
+func Test_DeploymentTemplateReconciler_DeletedEnvironmentTrackerWaitsForCurrentApplication(t *testing.T) {
+	t.Parallel()
+	f := newTemplateReconcileFixture(t)
+	const prefix = "/planes/radius/local/resourceGroups/test/providers/"
+	envID := prefix + "Radius.Core/environments/env"
+	appID := prefix + "Radius.Core/applications/app"
+
+	f.runningPut()
+	f.completePut(envID, appID)
+	f.ready()
+
+	// Deleting only the environment's tracker must not delete the environment while the
+	// application that depends on it is still current; the next deployment restores it.
+	require.NoError(t, f.client.Delete(t.Context(), f.tracker(envID)))
+	f.runningPut()
+	require.Empty(t, f.deployments.DeletedResourceIDs(), "environment must not be deleted before its current application")
+	f.completePut(envID, appID)
+	owner := f.ready()
+	require.Equal(t, outputCurrent, findOutput(owner, envID).State)
+	require.Nil(t, f.tracker(envID).DeletionTimestamp)
+	require.Empty(t, f.deployments.DeletedResourceIDs())
 }
 
 func Test_DeploymentTemplateReconciler_RetriesClearingDeployingAnnotationOnFailure(t *testing.T) {
