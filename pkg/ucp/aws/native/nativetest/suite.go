@@ -3095,6 +3095,9 @@ type recorder struct {
 	reached   int
 	hidden    int
 
+	// progressErr, when set, is what the next Progress call returns, as a read that fails, so the worker requeues.
+	progressErr error
+
 	// routing, when set, replaces the handler's Options().Routing, as for an older UCP that switched every type to
 	// Cloud Control where it can create it.
 	routing native.Routing
@@ -3461,10 +3464,14 @@ func (r *recorder) Progress(ctx context.Context, region string, identifier strin
 // progress calls read, unless the recorder holds operations in progress.
 func (r *recorder) progress(read func() (native.Progress, error)) (native.Progress, error) {
 	r.mu.Lock()
-	hold, onProgress := r.hold, r.onProgress
+	hold, onProgress, failed := r.hold, r.onProgress, r.progressErr
+	r.progressErr = nil
 	r.mu.Unlock()
 	if onProgress != nil {
 		onProgress()
+	}
+	if failed != nil {
+		return native.Progress{}, failed
 	}
 	if hold {
 		return native.Progress{State: "in-progress", Waiting: "available"}, nil

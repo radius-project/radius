@@ -124,6 +124,14 @@ func (r *recorder) hideFor(d time.Duration) {
 	r.lag, r.readsOnly, r.createdAt = d, false, records.Now()
 }
 
+// hideReadsFor makes AWS's reads not show the resource of the last create for d from now, while Find and Progress
+// show it, as a describe that lags behind a list.
+func (r *recorder) hideReadsFor(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lag, r.readsOnly, r.createdAt = d, true, records.Now()
+}
+
 // setLag makes AWS show each create that reaches it only lag after: until then, Find finds nothing, and Progress of a
 // create and every read return ErrNotFound, as an AWS list or describe that lags behind a create.
 func (r *recorder) setLag(lag time.Duration) {
@@ -195,6 +203,13 @@ func (s Suite) runVisibility(t *testing.T) {
 		t.Run("PUT right after a lost create that reads show later than the request waits", func(t *testing.T) { s.lateLostCreateRead(t, true) })
 	}
 	t.Run("DELETE right after a create, answered not found", s.lateDelete)
+	for _, requeued := range []bool{false, true} {
+		name := "the worker finishes a create an older UCP queued, then a read misses"
+		if requeued {
+			name = "the worker requeues a create an older UCP queued, then finishes it, then a read misses"
+		}
+		t.Run(name, func(t *testing.T) { s.workerFinishesOlderCreate(t, requeued) })
+	}
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		t.Run(method+" right after a lost create on a record an older UCP saved", func(t *testing.T) { s.lostCreateOlderRecord(t, method) })
 		t.Run(method+" after a lost create on a record an older UCP saved before the window", func(t *testing.T) { s.lostCreateOlderRecordOld(t, method) })
@@ -357,6 +372,15 @@ func (s Suite) lostCreateOlderRecord(t *testing.T, method string) {
 	if method == http.MethodPut {
 		h.deployEventually(s.Properties)
 		require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
+		// The deploy saved the send time, so a read right after that doesn't show the resource isn't taken as a
+		// delete outside Radius.
+		h.handler.hideReadsFor(min(s.visibility(), awsproxy.CreateLookBudget) / 2)
+		h.handler.reset()
+		resp = h.put(s.Properties)
+		require.NotRegexp(t, waitPattern, resp.raw)
+		require.NotContains(t, h.handler.reset(), "Create", "UCP doesn't create the resource again")
+		h.finish()
+		require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
 		return
 	}
 	if resp.status == http.StatusConflict {
@@ -364,6 +388,51 @@ func (s Suite) lostCreateOlderRecord(t *testing.T, method string) {
 	}
 	require.Nil(t, h.record())
 	require.Zero(t, h.cc.Count(s.TypeName), "the delete removed the resource from AWS")
+}
+
+// workerFinishesOlderCreate deploys, and clears when UCP sent the create from the record before the worker runs, as
+// when an older UCP queued it. The worker saves the time the record was last saved as the send time before it writes
+// anything else, and keeps it through a requeue (requeued) and once the create finishes. So a deploy right after, whose
+// read doesn't show the resource yet, reads again instead of taking it as deleted outside Radius and creating a second
+// one.
+func (s Suite) workerFinishesOlderCreate(t *testing.T, requeued bool) {
+	h := s.newHarness(t)
+	resp := h.put(s.Properties)
+	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+	h.updateRecord(func(rec *datamodel.AWSResource) { rec.Properties.CreateSentAt = nil })
+	saved := records.LastModified(h.record()).UTC()
+
+	if requeued {
+		h.handler.mu.Lock()
+		h.handler.progressErr = errLost
+		h.handler.mu.Unlock()
+		msg, req := h.dequeue()
+		result, err := h.run(h.t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, result.Requeue, "the worker retries a failed read later")
+		sent := h.record().Properties.CreateSentAt
+		require.NotNil(t, sent, "the worker saves the send time before it requeues")
+		require.True(t, saved.Equal(*sent), "the send time is when the older UCP saved the record")
+		require.NoError(t, h.queue.FinishMessage(h.t.Context(), msg))
+		result, err = h.run(h.t.Context(), req)
+		require.NoError(t, err)
+		require.Nil(t, result.Error)
+	} else {
+		h.finish()
+	}
+	h.requireDeployed()
+	sent := h.record().Properties.CreateSentAt
+	require.NotNil(t, sent, "the finished create keeps the send time")
+	require.True(t, saved.Equal(*sent))
+
+	h.handler.hideReadsFor(min(s.visibility(), awsproxy.CreateLookBudget) / 2)
+	h.handler.reset()
+	resp = h.put(s.Properties)
+	require.NotRegexp(t, waitPattern, resp.raw, "the request reads again until AWS shows the resource")
+	require.NotContains(t, h.handler.reset(), "Create", "UCP doesn't create the resource again")
+	h.finish()
+	require.NotNil(t, h.record(), "UCP keeps the record")
+	require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
 }
 
 // lostCreateOlderRecordLate is lostCreateOlderRecord with a lag longer than a request waits. The DELETE gets 409 and

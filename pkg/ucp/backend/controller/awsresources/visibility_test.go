@@ -172,3 +172,41 @@ func Test_Run_CreateMissStraddlesWindow(t *testing.T) {
 	require.Nil(t, result.Error)
 	require.Equal(t, 2, late.reads)
 }
+
+// Test_Run_SavesLegacySendTime checks that the worker saves the send time it gives a record an older UCP saved before it
+// writes anything else, and requeues, changing nothing, when that save fails.
+func Test_Run_SavesLegacySendTime(t *testing.T) {
+	legacy := func(t *testing.T) (*startFixture, time.Time) {
+		f := newStartFixture(t, records.OperationCreate)
+		f.fake.Opts.CreateVisibility = 30 * time.Second
+		rec, etag, err := f.store.Get(t.Context(), f.id)
+		require.NoError(t, err)
+		records.ClearStart(rec)
+		_, err = f.store.Save(t.Context(), rec, etag)
+		require.NoError(t, err)
+		_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
+		require.NoError(t, err)
+		return f, records.LastModified(f.record()).UTC()
+	}
+
+	t.Run("saved before the create finishes", func(t *testing.T) {
+		f, saved := legacy(t)
+		result := f.run(v1.OperationPut, f.db)
+		require.Nil(t, result.Error)
+		rec := f.record()
+		require.Equal(t, v1.ProvisioningStateSucceeded, rec.ProvisioningState())
+		require.Empty(t, rec.Properties.ClientToken)
+		require.NotNil(t, rec.Properties.CreateSentAt)
+		require.True(t, saved.Equal(*rec.Properties.CreateSentAt))
+	})
+
+	t.Run("the save fails", func(t *testing.T) {
+		f, _ := legacy(t)
+		f.fake.Calls()
+		before := f.record()
+		result := f.run(v1.OperationPut, newSaveFails(f.db, 1))
+		require.True(t, result.Requeue)
+		require.Equal(t, before.Properties, f.record().Properties, "nothing else is written")
+		require.Empty(t, f.fake.Calls(), "the worker calls nothing in AWS")
+	})
+}
