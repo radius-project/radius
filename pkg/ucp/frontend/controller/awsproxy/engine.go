@@ -1343,9 +1343,10 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	}
 	logger.Info("Deleting AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
 	// A delete AWS answers as not found counts as AWS not showing the resource yet only when it was sent inside the
-	// window.
+	// window, and, for a resource that is some members of a parent, removes at least one member: a delete of none finds
+	// nothing however soon AWS shows the create.
 	unseen := time.Duration(0)
-	if r.handler != nil {
+	if r.handler != nil && deletesMembers(r, identifier) {
 		unseen = records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility)
 	}
 	requestToken, err := e.startDeleteCall(ctx, r, identifier, rec.Properties.DeleteToken)
@@ -1382,6 +1383,25 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		return nil, err
 	}
 	return e.asyncResponse(r.id, map[string]any{}, 202, operationID), nil
+}
+
+// deletesMembers reports whether the delete of r removes at least one member, for a native handler whose resource is
+// some members of a parent (native.ScopedDeleter): those of r.managed under the identifier. Any other delete removes
+// the resource, so it reports true.
+func deletesMembers(r *request, identifier string) bool {
+	if _, scoped := r.handler.(native.ScopedDeleter); !scoped {
+		return true
+	}
+	m := r.handler.Options().Members
+	for _, properties := range r.managed {
+		if m == nil {
+			return true
+		}
+		if _, members := m.Of(identifier, properties); len(members) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // recoverCreate finds the AWS resource of a first create that may have reached AWS, before a DELETE: the record has a
