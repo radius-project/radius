@@ -17,6 +17,7 @@ limitations under the License.
 package awsproxy
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -361,7 +362,56 @@ func Test_Native_KeepNative_PendingOperations(t *testing.T) {
 		require.Zero(t, h.fake.Copies())
 	})
 
-	t.Run("a Cloud Control delete UCP reserved but never sent is sent natively", func(t *testing.T) {
+	t.Run("a Cloud Control update AWS accepted whose save UCP lost finishes with Cloud Control", func(t *testing.T) {
+		h := newKeepHarness(t)
+		h.deploy(nativePath, nativeProperties(1))
+		inner := h.db
+		// The reservation saves; saving the request token after Cloud Control accepted the update fails.
+		h.failSavesAfter(1, errors.New("database is down"))
+		require.Equal(t, http.StatusInternalServerError, h.put(nativePath, nativeProperties(2)).status)
+		h.db = inner
+		rec := h.record(nativePath)
+		require.Equal(t, records.OperationUpdate, rec.Properties.PendingOperation)
+		require.Empty(t, rec.Properties.RequestToken)
+		h.keep()
+		defer func() { records.Now = time.Now }()
+		records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+
+		resp := h.put(nativePath, nativeProperties(3))
+		require.Equal(t, http.StatusCreated, resp.status, resp.raw)
+		require.Contains(t, operations(h.cc.Calls()), "UpdateResource", "Cloud Control may still run its update, so it serves the next one")
+		require.Empty(t, writes(h.fake.Calls()))
+		records.Now = time.Now
+		for _, result := range h.finish() {
+			require.Nil(t, result.Error)
+		}
+		require.Empty(t, h.record(nativePath).Properties.Handler)
+
+		h.deploy(nativePath, nativeProperties(4))
+		require.Equal(t, []string{"Update"}, writes(h.fake.Calls()), "the next deploy is a new operation, which the native handler sends")
+		require.NotContains(t, operations(h.cc.Calls()), "UpdateResource")
+	})
+
+	t.Run("a delete after a Cloud Control update UCP never tracked is a new native delete", func(t *testing.T) {
+		h := newKeepHarness(t)
+		h.deploy(nativePath, nativeProperties(1))
+		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) {
+			rec.Properties.PendingOperation = records.OperationUpdate
+			rec.Properties.PendingLastApplied = map[string]any{"Name": "app-native", "Size": 2}
+			rec.SetProvisioningState(v1.ProvisioningStateUpdating)
+		})
+		h.keep()
+		defer func() { records.Now = time.Now }()
+		records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		require.Empty(t, h.cc.Calls(), "the delete is a new operation, so it doesn't lose the native delete's copy")
+		records.Now = time.Now
+		h.requireDeletedWithToken(h.fake, nativePath)
+	})
+
+	t.Run("a Cloud Control delete UCP reserved but never tracked is sent again with Cloud Control", func(t *testing.T) {
 		h := newKeepHarness(t)
 		h.deploy(nativePath, nativeProperties(1))
 		h.saveRecord(nativePath, func(rec *datamodel.AWSResource) {
@@ -374,9 +424,46 @@ func Test_Native_KeepNative_PendingOperations(t *testing.T) {
 
 		resp := h.delete(nativePath, testOwner)
 		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		require.Equal(t, []string{"DeleteResource"}, operations(h.cc.Calls()), "the delete may have reached AWS")
+		require.Empty(t, writes(h.fake.Calls()))
 		records.Now = time.Now
-		h.requireDeletedWithToken(h.fake, nativePath)
-		require.Empty(t, h.cc.Calls())
+		for _, result := range h.finish() {
+			require.Nil(t, result.Error)
+		}
+		require.Nil(t, h.record(nativePath))
+	})
+
+	t.Run("a native delete that fails after Cloud Control found its create keeps the create's values", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, assignedPath, map[string]any{"Size": 1})
+		h.assigned.Errors["Delete"] = nativefake.ClientError("InvalidDBClusterStateFault", "the cluster is busy")
+
+		resp := h.delete(assignedPath, testOwner)
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		rec := h.record(assignedPath)
+		require.Empty(t, rec.Properties.ClientToken)
+		require.EqualValues(t, 1, rec.Properties.LastApplied["Size"], "Radius owns the values the create applied")
+		require.Nil(t, rec.Properties.PendingLastApplied)
+	})
+
+	t.Run("a delete whose native handler save fails releases the record for the next delete", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, assignedPath, map[string]any{"Size": 1})
+		inner := h.db
+		// Resuming the create, the reservation, and the found create save; saving the native handler fails once.
+		h.db = failOnceDB{Client: inner, skip: 3, err: errors.New("database is down"), n: new(int)}
+
+		resp := h.delete(assignedPath, testOwner)
+		require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+		h.db = inner
+		rec := h.record(assignedPath)
+		require.NotEqual(t, v1.ProvisioningStateDeleting, rec.ProvisioningState(), "the release saves with the record's ETag")
+		require.Empty(t, writes(h.assigned.Calls()))
+
+		records.Now = time.Now
+		resp = h.delete(assignedPath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw, "the next delete doesn't wait for the reservation to go stale")
+		h.requireDeletedWithToken(h.assigned, assignedPath)
 	})
 
 	t.Run("a native delete AWS accepted finishes natively after the type switches to Cloud Control", func(t *testing.T) {
@@ -472,4 +559,22 @@ func Test_Native_KeepNative_Existing(t *testing.T) {
 		require.Equal(t, []string{"List", "Read"}, methods(encoded.Calls()))
 		require.Empty(t, h.cc.Calls())
 	})
+}
+
+// failOnceDB fails the save of an AWS resource record that comes after skip others, once, with err.
+type failOnceDB struct {
+	database.Client
+	skip int
+	err  error
+	n    *int
+}
+
+func (f failOnceDB) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	if strings.Contains(strings.ToLower(obj.ID), "/providers/aws.") && !strings.Contains(strings.ToLower(obj.ID), "operationstatuses") {
+		*f.n++
+		if *f.n == f.skip+1 {
+			return f.err
+		}
+	}
+	return f.Client.Save(ctx, obj, options...)
 }

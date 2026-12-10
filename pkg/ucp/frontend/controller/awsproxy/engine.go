@@ -1188,6 +1188,12 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 	if resp != nil || err != nil {
 		return resp, err
 	}
+	if !records.IsFirstCreate(rec) {
+		// checkRecord settled an update that was never tracked, or there was no operation, so the delete is a new
+		// one, which the handler routing picks sends. A delete that may have reached AWS was sent again by
+		// checkRecord, and a first create is found with the handler that started it (see startDelete).
+		r.handler = r.routed
+	}
 	return e.startDelete(ctx, r, rec, etag)
 }
 
@@ -1410,6 +1416,10 @@ func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.A
 	}
 
 	rec.Properties.AWSIdentifier = status.Identifier
+	// The create may have applied some or all of its values, so Radius owns them, as for a native create
+	// (see recoverNativeCreate). A delete that then fails clears only pending values, and a later delete or deploy
+	// still knows what the alias owns.
+	records.KeepPending(rec)
 	records.FinishCreate(rec)
 	etag, err = e.store.Save(ctx, rec, etag)
 	if err != nil {

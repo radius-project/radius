@@ -136,24 +136,23 @@ func (e *engine) route(ctx context.Context, r *request) error {
 	return nil
 }
 
-// continueWith makes the handler that started the record's unfinished operation serve the request, when finishing it
-// needs that handler: AWS accepted the operation (a request token), which UCP polls with that handler, or it is a
-// first create, which only the handler that sent it can find. A native handler's operation that UCP reserved but never
-// tracked also keeps its handler, because sending it again must carry the same tokens, such as a delete token. A Cloud
-// Control operation UCP reserved but never tracked has nothing to carry, so the handler routing picked for the region
-// serves it, as it serves a new operation. It fails when a native handler started the operation and UCP no longer
-// has one for the type.
+// continueWith makes the handler that started the record's unfinished operation serve the request, when the record
+// has one. An operation UCP reserved may have reached AWS even without a request token, such as when the save after
+// AWS accepted it failed, so it keeps its handler too: another handler could change the resource while the first
+// operation still runs. The handler routing picks serves the next operation. It fails when a native handler started
+// the operation and UCP no longer has one for the type.
 func continueWith(r *request, rec *datamodel.AWSResource) error {
-	needsStarter := rec.Properties.RequestToken != "" || records.IsFirstCreate(rec)
-	switch {
-	case rec.Properties.Handler == records.HandlerNative && (needsStarter || rec.Properties.PendingOperation != ""):
-		if r.native == nil {
-			return fmt.Errorf("a native handler started the operation on the AWS resource %q, but UCP has no native handler for %s", r.id.Name(), r.typeName)
-		}
-		r.handler = r.native.Handler
-	case rec.Properties.Handler != records.HandlerNative && needsStarter:
-		r.handler = nil
+	if rec.Properties.PendingOperation == "" && rec.Properties.RequestToken == "" && !records.IsFirstCreate(rec) {
+		return nil
 	}
+	if rec.Properties.Handler != records.HandlerNative {
+		r.handler = nil
+		return nil
+	}
+	if r.native == nil {
+		return fmt.Errorf("a native handler started the operation on the AWS resource %q, but UCP has no native handler for %s", r.id.Name(), r.typeName)
+	}
+	r.handler = r.native.Handler
 	return nil
 }
 
