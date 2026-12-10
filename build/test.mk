@@ -231,8 +231,8 @@ test-release-branch-commits: ## Tests backport provenance and commit validation 
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
 
 .PHONY: test-unit-test-groups
-test-unit-test-groups: ## Tests how make test splits the Go unit tests between the CI jobs
-	@bash ./.github/scripts/unit-test-groups_test.sh
+test-unit-test-groups: install-yq ## Tests how make test splits the Go unit tests between the CI jobs (installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" bash ./.github/scripts/unit-test-groups_test.sh
 
 test-scripts: test-unit-test-groups
 
