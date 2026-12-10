@@ -19,9 +19,11 @@ on:
           docs/*.md
           docs/**/*.png
           docs/**/*.svg
+          docs/**/*.excalidraw
           eng/design-notes/**/*.md
           eng/design-notes/**/*.png
           eng/design-notes/**/*.svg
+          eng/design-notes/**/*.excalidraw
           specs/**/*.md
           test/**/*.md
           test/*.md
