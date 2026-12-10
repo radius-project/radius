@@ -1130,15 +1130,29 @@ func (d *bicepDriver) getGCOutputResources(current []string, previous []string) 
 	return diff, nil
 }
 
+// FindSecretIDs returns the secret that backs the registry this recipe pulls from, and nothing else.
+// The lookup mirrors util.GetRegistrySecrets, which consumes the loaded secrets: both key the Bicep
+// registry authentication by the registry name parsed from the recipe's template path. Gathering every
+// secret named by the environment's authentication map instead would make a recipe from an unrelated
+// registry fail when any one of those secrets cannot be read yet - including the recipe that
+// materializes the registry secret in the first place. A template path that does not parse yields no
+// secret, as in GetRegistrySecrets; ReadFromRegistry rejects such a path with BadRequest.
 func (d *bicepDriver) FindSecretIDs(ctx context.Context, envConfig recipes.Configuration, definition recipes.EnvironmentDefinition) (secretStoreIDResourceKeys map[string][]string, err error) {
 	secretStoreIDResourceKeys = make(map[string][]string)
-	if envConfig.RecipeConfig.Bicep.Authentication != nil {
-		for _, v := range envConfig.RecipeConfig.Bicep.Authentication {
-			secretStoreIDResourceKeys[v.Secret] = []string{}
-		}
+	if len(envConfig.RecipeConfig.Bicep.Authentication) == 0 {
+		return secretStoreIDResourceKeys, nil
 	}
 
-	return secretStoreIDResourceKeys, err
+	registryName, err := util.RegistryName(definition.TemplatePath)
+	if err != nil {
+		return secretStoreIDResourceKeys, nil
+	}
+
+	if authConfig, ok := envConfig.RecipeConfig.Bicep.Authentication[registryName]; ok && authConfig.Secret != "" {
+		secretStoreIDResourceKeys[authConfig.Secret] = []string{}
+	}
+
+	return secretStoreIDResourceKeys, nil
 }
 
 func getRegistryAuthClient(ctx context.Context, secrets recipes.SecretData, templatePath string) (remote.Client, error) {
