@@ -8,6 +8,29 @@
         "rbac": {
           "anyOf": [{ "type": ["object", "null"] }, { "enum": [false, 0, ""] }],
           "properties": {
+            "namespaceMappings": {
+              "type": ["object", "null"],
+              "additionalProperties": {
+                "type": "object",
+                "required": ["revision"],
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "resourceGroups": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "environments": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
+            },
             "certificates": {
               "type": ["object", "null"],
               "properties": {

@@ -16,6 +16,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -351,4 +352,25 @@ func (r failingReader) Get(context.Context, client.ObjectKey, client.Object, ...
 
 func (r failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return r.err
+}
+
+func TestSourceVerifierNamespaceKey(t *testing.T) {
+	t.Parallel()
+	v, c, _ := sourceFixture(t)
+	key, err := v.NamespaceKey(t.Context(), "team-a")
+	require.NoError(t, err)
+	require.Equal(t, model.NamespaceKey{Name: "team-a", UID: namespaceUID}, key)
+
+	_, err = v.NamespaceKey(t.Context(), "missing")
+	require.True(t, apierrors.IsNotFound(err))
+
+	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "no-uid"}}))
+	_, err = v.NamespaceKey(t.Context(), "no-uid")
+	require.ErrorContains(t, err, "has no valid identity")
+
+	unavailable := errors.New("kubernetes unavailable")
+	v.reader = failingReader{err: unavailable}
+	_, err = v.NamespaceKey(t.Context(), "team-a")
+	require.ErrorIs(t, err, unavailable)
+	require.False(t, apierrors.IsNotFound(err))
 }

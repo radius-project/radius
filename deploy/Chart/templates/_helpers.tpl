@@ -650,6 +650,39 @@ authorization:
 {{- end -}}
 
 {{/*
+Renders global.rbac.namespaceMappings when the authorization mode is not off. Fields are rendered
+explicitly because toYaml prints Helm's float-decoded integers as 1e+06.
+*/}}
+{{- define "radius.authz.namespaceMappingsConfig" -}}
+{{- $mappings := (.Values.global.rbac | default dict).namespaceMappings -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $mappings }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+namespaceMappings:
+{{- range $namespace := keys $mappings | sortAlpha }}
+{{- $mapping := get $mappings $namespace }}
+  {{ $namespace | quote }}:
+    revision: {{ $mapping.revision | int64 }}
+    {{- with $mapping.resourceGroups }}
+    resourceGroups: {{ toJson . }}
+    {{- end }}
+    {{- with $mapping.environments }}
+    environments: {{ toJson . }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the authorization config for UCP and the controller: the shared block plus the mappings.
+*/}}
+{{- define "radius.authz.controllerServerConfig" -}}
+{{- include "radius.authz.serverConfig" . }}
+{{- with include "radius.authz.namespaceMappingsConfig" . | trim }}
+{{ . | indent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Renders the ucp connection block for a component that calls UCP. When the authorization
 mode is not off, the component calls UCP's internal port directly instead of going
 through the Kubernetes API server.
