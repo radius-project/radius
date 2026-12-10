@@ -58,6 +58,31 @@ func NewDynamicResourceController(opts ctrl.Options, ucp *v20231001preview.Clien
 	}, nil
 }
 
+// classifyValidationFailure turns a validateRequestSchema error into a terminal
+// failed result. Schema validation reports a typed *v1.ErrClientRP, which is the
+// request's own fault and keeps the code it carries. Anything else reached us
+// from a dependency - reading the resource from the database, or fetching the
+// schema from UCP - and is reported as Internal instead of being blamed on the
+// request content.
+//
+// Both paths stay terminal, as they were before. Returning the error instead
+// would also have the worker classify it as Internal, but only after
+// MaxOperationRetryCount retries, which #13742 does not ask for.
+func classifyValidationFailure(err error) ctrl.Result {
+	var clientErr *v1.ErrClientRP
+	if errors.As(err, &clientErr) {
+		return ctrl.NewFailedResult(v1.ErrorDetails{
+			Code:    clientErr.Code,
+			Message: clientErr.Message,
+		})
+	}
+
+	return ctrl.NewFailedResult(v1.ErrorDetails{
+		Code:    v1.CodeInternal,
+		Message: err.Error(),
+	})
+}
+
 // Run implements the async controller interface.
 func (c *DynamicResourceController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
 	operationType, resourceTypeDetails, err := c.extractOperationAndResourceTypeDetails(ctx, request)
@@ -70,10 +95,7 @@ func (c *DynamicResourceController) Run(ctx context.Context, request *ctrl.Reque
 
 	// Validate request body against schema if available
 	if err := c.validateRequestSchema(ctx, request, operationType, resourceTypeDetails); err != nil {
-		return ctrl.NewFailedResult(v1.ErrorDetails{
-			Code:    v1.CodeInvalidRequestContent,
-			Message: err.Error(),
-		}), nil
+		return classifyValidationFailure(err), nil
 	}
 
 	// This is where we have the opportunity to branch out to different controllers based on:
