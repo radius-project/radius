@@ -191,11 +191,120 @@ OUTPUT="$(AUTHZ_WOULD_DENY_ALLOWLIST="${FIXTURES}/allowlist-all.txt" \
     bash "${SCRIPT}" --logs-dir "${FIXTURES}/would-deny" 2>&1)" || STATUS=$?
 assert_status 0
 
-echo "Test: the default allowlist has no entries"
+echo "Test: the default allowlist does not admit unrelated denials"
 STATUS=0
 OUTPUT="$(env -u AUTHZ_WOULD_DENY_ALLOWLIST bash "${SCRIPT}" --logs-dir "${FIXTURES}/would-deny" 2>&1)" || STATUS=$?
 assert_status 1
 assert_output_contains "Found 2 authorization would-deny log line(s)"
+
+echo "Test: C3 rollout exceptions admit only tracked portable fixtures"
+mkdir -p "${TEST_ROOT}/controller-rollout"
+for pair in \
+    'controller/reconcile|dt-env-ns/dt-env' \
+    'controller/reconcile|dt-module-ns/dt-module' \
+    'controller/reconcile|dt-recipe-ns/dt-recipe' \
+    'controller/reconcile|flux-basic/flux-basic.bicep' \
+    'controller/reconcile|flux-complex/flux-complex.bicep' \
+    'controller/gitops|flux-system/flux-basic-repo' \
+    'controller/gitops|flux-system/flux-complex-repo'; do
+    IFS='|' read -r action target <<<"${pair}"
+    for code in AuthorizationFailed AuthorizationUnavailable; do
+        printf '[pod/controller] {"serviceName": "controller", "authzWouldDeny": true, "authzCode": "%s", "authzAction": "%s", "authzTarget": "%s"}\n' \
+            "${code}" "${action}" "${target}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 0
+        assert_output_contains "allowed (radius-project/radius#13674)"
+    done
+done
+
+echo "Test: C3 rollout exceptions do not hide nearby regressions"
+for pair in \
+    'controller/reconcile|dt-env-ns/dt-env' \
+    'controller/reconcile|flux-basic/flux-basic.bicep' \
+    'controller/gitops|flux-system/flux-basic-repo'; do
+    for change in component code action namespace name suffix; do
+        component=controller
+        code=AuthorizationFailed
+        IFS='|' read -r action target <<<"${pair}"
+        case "${change}" in
+            component) component=ucp ;;
+            code) code=ExecutionRecordNotActive ;;
+            action)
+                if [[ "${action}" == controller/reconcile ]]; then
+                    action=controller/gitops
+                else
+                    action=controller/reconcile
+                fi
+                ;;
+            namespace) target="other/${target#*/}" ;;
+            name) target="${target%/*}/unexpected" ;;
+            suffix) target="${target}-extra" ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s"}\n' \
+            "${component}" "${code}" "${action}" "${target}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 1
+        assert_output_contains "Found 1 authorization would-deny log line(s)"
+    done
+done
+
+echo "Test: C3 tracker deletion exceptions match observed codes and namespaces"
+readonly TRACKER_HASH=0123456789abcdef0123456789abcdef0123456789abcdef01234567
+for pair in \
+    'AuthorizationUnavailable|dt-env-ns' \
+    'AuthorizationUnavailable|dt-module-ns' \
+    'AuthorizationUnavailable|dt-recipe-ns' \
+    'AuthorizationUnavailable|flux-basic' \
+    'AuthorizationUnavailable|flux-complex' \
+    'AuthorizationFailed|flux-complex'; do
+    IFS='|' read -r code namespace <<<"${pair}"
+    for spacing in '' ' '; do
+        printf '[pod/controller] {"serviceName":%s"controller","controllerKind":%s"DeploymentResource","authzWouldDeny":true,"authzCode":%s"%s","authzAction":%s"controller/reconcile","authzTarget":%s"%s/output-%s"}\n' \
+            "${spacing}" "${spacing}" "${spacing}" "${code}" \
+            "${spacing}" "${spacing}" "${namespace}" "${TRACKER_HASH}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 0
+        assert_output_contains "allowed (radius-project/radius#13674)"
+    done
+done
+
+echo "Test: C3 tracker deletion exceptions reject nearby regressions"
+for change in namespace nonhex uppercase short long suffix kind missing-kind action code service \
+    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-flux-basic; do
+    component=controller
+    kind='"controllerKind":"DeploymentResource",'
+    code=AuthorizationUnavailable
+    action=controller/reconcile
+    namespace=flux-complex
+    hash="${TRACKER_HASH}"
+    case "${change}" in
+        namespace) namespace=other ;;
+        nonhex) hash="g${hash:1}" ;;
+        uppercase) hash="A${hash:1}" ;;
+        short) hash="${hash:1}" ;;
+        long) hash="${hash}0" ;;
+        suffix) hash="${hash}-extra" ;;
+        kind) kind='"controllerKind":"DeploymentTemplate",' ;;
+        missing-kind) kind='' ;;
+        action) action=controller/gitops ;;
+        code) code=ExecutionRecordNotActive ;;
+        service) component=ucp ;;
+        failed-*) code=AuthorizationFailed; namespace="${change#failed-}" ;;
+    esac
+    printf '{"serviceName":"%s",%s"authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s/output-%s"}\n' \
+        "${component}" "${kind}" "${code}" "${action}" "${namespace}" "${hash}" \
+        >"${TEST_ROOT}/controller-rollout/pod.log"
+    run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+        --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+    assert_status 1
+    assert_output_contains "Found 1 authorization would-deny log line(s)"
+done
 
 echo "Test: allowlist entries must reference an issue"
 run_check --logs-dir "${FIXTURES}/clean" --allowlist "${FIXTURES}/allowlist-missing-issue.txt"

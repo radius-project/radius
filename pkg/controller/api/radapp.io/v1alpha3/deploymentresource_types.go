@@ -29,6 +29,10 @@ type DeploymentResourceSpec struct {
 
 // DeploymentResourceStatus defines the observed state of a DeploymentResource resource.
 type DeploymentResourceStatus struct {
+	// Conditions report the passive tracker's owning coordinator authority.
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// ProvisionedResourceID records the output identity confirmed by the template controller.
 	// Only the status subresource may write this field; metadata and spec are not provenance.
 	ProvisionedResourceID string `json:"provisionedResourceID,omitempty"`

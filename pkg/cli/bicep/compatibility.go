@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/radius-project/radius/pkg/cli/filesystem"
 )
@@ -90,7 +91,7 @@ func RadiusExtensionReferences(template map[string]any, pin RadiusExtensionPin) 
 
 // resolveRadiusExtensionPin runs before remote source/configuration cleanup. It does not
 // infer the resolved package release from imports.version, which is a provider version.
-func resolveRadiusExtensionPin(fs filesystem.FileSystem, sourcePath string, template map[string]any) RadiusExtensionPin {
+func resolveRadiusExtensionPin(fs filesystem.FileSystem, sourcePath, configPath string, template map[string]any) RadiusExtensionPin {
 	hasRadius := false
 	walkTemplateResources(template, func(resource map[string]any, _ bool) {
 		resourceType, _ := resource["type"].(string)
@@ -102,35 +103,63 @@ func resolveRadiusExtensionPin(fs filesystem.FileSystem, sourcePath string, temp
 		return RadiusExtensionPin{}
 	}
 
-	reference, err := readRadiusExtensionPin(fs, sourcePath)
+	reference, err := readRadiusExtensionPin(fs, sourcePath, configPath)
 	if err != nil {
 		return RadiusExtensionPin{Err: err}
 	}
 	return RadiusExtensionPin{Reference: reference}
 }
 
-func readRadiusExtensionPin(fs filesystem.FileSystem, sourcePath string) (string, error) {
-	sourcePath, err := filepath.Abs(sourcePath)
-	if err != nil {
-		return "", fmt.Errorf("could not locate the source configuration: %w", err)
-	}
-	configPath := findBicepConfig(fs, filepath.Dir(sourcePath))
+func readRadiusExtensionPin(fs filesystem.FileSystem, sourcePath, configPath string) (string, error) {
 	if configPath == "" {
-		return "", fmt.Errorf("no bicepconfig.json was found for the source")
+		sourcePath, err := filepath.Abs(sourcePath)
+		if err != nil {
+			return "", fmt.Errorf("could not locate the source configuration: %w", err)
+		}
+		configPath = findBicepConfig(fs, filepath.Dir(sourcePath))
+		if configPath == "" {
+			return "", fmt.Errorf("no bicepconfig.json was found for the source")
+		}
 	}
-	data, err := fs.ReadFile(configPath)
-	if err != nil {
-		return "", fmt.Errorf("could not read bicepconfig.json: %w", err)
+
+	// Match Bicep's chain bound and leaf-first, non-null override precedence.
+	const maxConfigDepth = 64
+	visited := map[string]bool{}
+	var radius *json.RawMessage
+	for configPath != "" {
+		if visited[configPath] {
+			return "", fmt.Errorf("bicepconfig.json extends cycle at %q", configPath)
+		}
+		if len(visited) >= maxConfigDepth {
+			return "", fmt.Errorf("bicepconfig.json extends chain exceeds %d files", maxConfigDepth)
+		}
+		visited[configPath] = true
+		data, err := fs.ReadFile(configPath)
+		if err != nil {
+			return "", fmt.Errorf("could not read bicepconfig.json configuration %q: %w", configPath, err)
+		}
+		var config struct {
+			Extends    string                      `json:"extends"`
+			Extensions map[string]*json.RawMessage `json:"extensions"`
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			return "", fmt.Errorf("could not read the Radius pin from bicepconfig.json configuration %q: %w", configPath, err)
+		}
+		if radius == nil {
+			radius = config.Extensions["radius"]
+		}
+		if strings.TrimSpace(config.Extends) == "" {
+			break
+		}
+		if filepath.IsAbs(config.Extends) {
+			return "", fmt.Errorf("bicepconfig.json extends path must be relative: %q", config.Extends)
+		}
+		configPath = filepath.Join(filepath.Dir(configPath), config.Extends)
 	}
-	var config struct {
-		Extensions map[string]json.RawMessage `json:"extensions"`
-	}
-	if err := json.Unmarshal(data, &config); err != nil {
-		return "", fmt.Errorf("could not read the Radius pin from bicepconfig.json: %w", err)
-	}
+
 	var reference string
-	if raw, ok := config.Extensions["radius"]; ok {
-		if err := json.Unmarshal(raw, &reference); err != nil {
+	if radius != nil {
+		if err := json.Unmarshal(*radius, &reference); err != nil {
 			return "", fmt.Errorf("the configured Radius extension is not a string reference")
 		}
 	}
