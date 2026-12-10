@@ -442,11 +442,32 @@ const (
 	ListParent
 )
 
+// Routing is what UCP does with a type a native handler serves in a region where Cloud Control can create it.
+type Routing int
+
+const (
+	// RoutingUndeclared is the zero value. NewRegistry rejects it for a type that has a CloudFormation type.
+	RoutingUndeclared Routing = iota
+
+	// SwitchToCloudControl makes Cloud Control serve the type in every region where it can create it. Declare it only
+	// when Cloud Control's handler does everything the native handler does, including on delete.
+	SwitchToCloudControl
+
+	// KeepNative makes the native handler serve the type in every region, such as one whose delete takes a final
+	// snapshot that Cloud Control's delete doesn't take.
+	KeepNative
+)
+
 // DefaultTimeout is how long UCP waits for an operation when the handler sets no timeout for it.
 const DefaultTimeout = 2 * time.Hour
 
 // Options describe how UCP uses a handler.
 type Options struct {
+	// Routing is what UCP does in a region where Cloud Control can create the type. A type that has a CloudFormation
+	// type must declare it, so a handler never loses what only it does, such as a final snapshot on delete, when AWS
+	// adds Cloud Control support for the type. A hand-written type always uses its handler, so UCP ignores it.
+	Routing Routing
+
 	// List is how the type can be listed.
 	List ListSupport
 

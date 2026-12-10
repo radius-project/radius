@@ -180,11 +180,13 @@ type operation struct {
 	reset bool
 }
 
-// New returns a Handler for typeName that keeps its resources in store.
+// New returns a Handler for typeName that keeps its resources in store. Its Opts switch to Cloud Control wherever
+// Cloud Control can create the type.
 func New(typeName string, store *awsfake.CloudControl) *Handler {
 	return &Handler{
 		Name:          typeName,
 		Store:         store,
+		Opts:          native.Options{Routing: native.SwitchToCloudControl},
 		Errors:        map[string]error{},
 		LostResponses: map[string]error{},
 		Failures:      map[native.Operation]*native.Failure{},

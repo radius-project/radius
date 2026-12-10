@@ -77,6 +77,8 @@ func (h *GraphQLSchema) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *GraphQLSchema) Options() native.Options {
 	return native.Options{
+		// Cloud Control can't create it in any region checked, so its behavior can't be compared with this handler's.
+		Routing:  native.KeepNative,
 		List:     native.ListNone,
 		Recovery: native.RecoverByIdentifier,
 		// A schema can take a long time to create, as CloudFormation's handler allows.

@@ -1194,8 +1194,9 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 // startDelete reserves the record and deletes its AWS resource, and the worker removes the record when AWS finishes.
 // A record with no identifier and no client token has nothing in AWS, so only the record is removed. One with a client
 // token has a create that may have reached AWS, which recoverCreate, or recoverNativeCreate for a native handler, finds
-// first. When AWS has no resource, or the identifier now names a resource of another product, only the record is
-// removed (see isGoneForDelete).
+// first, with the handler that started it. The delete that follows is a new operation, which the native handler sends
+// when routing picks it, even after a create Cloud Control started (see useRoutedNative). When AWS has no resource, or
+// the identifier now names a resource of another product, only the record is removed (see isGoneForDelete).
 //
 // The type's onDelete metadata can change that, for a record that holds a resource: nothing removes only the record,
 // leave keeps the record and returns 204, and reset has the native handler reset the resource instead of deleting it (see startDeleteCall). Neither
@@ -1258,6 +1259,7 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if resp != nil || err != nil {
 		return resp, err
 	}
+	recovering := records.IsFirstCreate(rec)
 	switch {
 	case records.IsFirstCreate(rec) && r.handler != nil:
 		etag, resp, err = e.recoverNativeCreate(ctx, r, rec, etag)
@@ -1278,6 +1280,16 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 			rec.SetProvisioningState(prior)
 		})
 		return rejected(r), nil
+	}
+	if recovering {
+		etag, resp, err = e.useRoutedNative(ctx, r, rec, etag)
+		if resp != nil || err != nil {
+			e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+				records.ClearPending(rec)
+				rec.SetProvisioningState(prior)
+			})
+			return resp, err
+		}
 	}
 
 	identifier := rec.Properties.AWSIdentifier
