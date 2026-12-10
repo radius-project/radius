@@ -113,6 +113,16 @@ func rewrite(target *url.URL, directors []DirectorFunc) func(*httputil.ProxyRequ
 		pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 		pr.SetXForwarded()
 
+		// httputil.ReverseProxy clones the inbound request before its body has
+		// been read, and Request.Clone deep-copies Trailer, so the outbound map
+		// holds only the announced keys with empty values. Point the outbound
+		// request at the inbound trailer map instead: the server fills it in
+		// when the body reaches EOF, which is before the transport writes the
+		// outbound trailer, so the client's values reach the downstream plane.
+		if pr.In.Trailer != nil {
+			pr.Out.Trailer = pr.In.Trailer
+		}
+
 		for _, director := range directors {
 			director(pr.Out)
 		}
