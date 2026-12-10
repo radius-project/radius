@@ -32,14 +32,17 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-// The invariant cases of RunOwnership start an alias in each state an update can begin from, fail the update at each
-// AWS call, or don't, and end with a rollback to Last, a delete, or a retry of Next. Rather than an expected set of
+// The invariant cases of RunOwnership start an alias in each state an update can begin from, including those a create
+// of Next leaves when it fails at each AWS call, UCP stops after each call, or its response is lost, fail the update at
+// each AWS call, or don't, and end with a rollback to Last, a delete, or a retry of Next. Rather than an expected set of
 // members for each case, they check after every step what must always hold:
 //
-//   - a record whose update is reserved or failed holds the members the alias owns (ownedMembers), never nil;
+//   - a record whose update is reserved or failed, or whose first create hasn't finished, holds the members the alias
+//     owns (ownedMembers), never nil;
 //   - the alias never owns a member someone added outside Radius, which the read before an update showed;
 //   - no step removes a member someone added outside Radius, unless the template replaces every member (Replaces);
 //   - a rollback or a delete leaves no member Radius added that the rollback's template doesn't list;
@@ -87,9 +90,9 @@ type failure = struct {
 	rejected bool
 }
 
-// runInvariants runs the invariant cases of o.
-func (o Ownership) runInvariants(t *testing.T) {
-	takesOver := o.takesOver(t)
+// runInvariants runs the invariant cases of o. takesOver is true when the first deploy of Next takes the resource over
+// rather than creating it.
+func (o Ownership) runInvariants(t *testing.T, takesOver bool) {
 	starts := []invariantStart{
 		{name: "after a deploy", start: func(r *invariantRun) bool {
 			if r.o.Replaces {
@@ -134,15 +137,6 @@ func (o Ownership) runInvariants(t *testing.T) {
 		}},
 	}
 	if o.Resend != nil {
-		resend := func(name string, reached *bool) invariantStep {
-			return invariantStep{name: name, template: func(o Ownership) map[string]any { return o.Resend }, run: func(r *invariantRun) response {
-				if reached != nil {
-					r.h.handler.lose("Update", *reached)
-				}
-				return r.h.put(r.o.Resend)
-			}, failed: lostFailure(reached), first: true}
-		}
-		before, after := false, true
 		starts = append(starts, invariantStart{
 			name: "after a create whose response was lost",
 			start: func(r *invariantRun) bool {
@@ -151,36 +145,18 @@ func (o Ownership) runInvariants(t *testing.T) {
 				r.step("the lost create", r.o.Last, nil, false, func() response { return r.h.put(r.o.Last) })
 				return true
 			},
-			steps: []invariantStep{
-				resend("UCP sends the create again with another template, and the update after it succeeds", nil),
-				resend("UCP sends the create again with another template, and the update after it is lost before it reaches AWS", &before),
-				resend("UCP sends the create again with another template, and the update after it is lost after it took effect", &after),
-			},
+			steps: append(o.resendSteps(), o.nextSteps()...),
 		})
+	}
+
+	if !takesOver {
+		starts = append(starts, o.createStarts()...)
 	}
 
 	for _, st := range starts {
 		steps := st.steps
 		if steps == nil {
-			steps = []invariantStep{{name: "nothing more is sent"}}
-			for call := range o.Calls {
-				for _, f := range failures {
-					f := f
-					steps = append(steps, invariantStep{
-						template: func(o Ownership) map[string]any { return o.Next },
-						name:     fmt.Sprintf("the update to Next fails at call %d of %d, %s", call+1, len(o.Calls), f.name),
-						run: func(r *invariantRun) response {
-							r.o.Fail(r.h.handler.Handler, call, f.err, f.after)
-							resp := r.h.put(r.o.Next)
-							// An update that made fewer calls never reached the failure, which must not fail a later request.
-							r.o.Fail(r.h.handler.Handler, 0, nil, false)
-							return resp
-						},
-						failed: &f,
-						first:  call == 0,
-					})
-				}
-			}
+			steps = o.nextSteps()
 		}
 		for _, step := range steps {
 			for _, end := range o.endings() {
@@ -199,6 +175,126 @@ func (o Ownership) runInvariants(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// createStarts are the states a create of Next, which lists Outside, leaves the alias in: failed at each AWS call,
+// stopped by UCP after each call, and lost. Each requires the record to own exactly the members the create may have
+// added, never Outside, which the parent had before the create.
+func (o Ownership) createStarts() []invariantStart {
+	out := []invariantStart{}
+	for call := range o.CreateCalls {
+		for _, f := range failures {
+			applied := !f.rejected || o.CreateCalls[call].MayApplyWhenRejected
+			out = append(out, invariantStart{
+				name: fmt.Sprintf("after a create of Next that failed at call %d of %d, %s", call+1, len(o.CreateCalls), f.name),
+				start: func(r *invariantRun) bool {
+					r.add(r.o.Outside)
+					r.step("the failed create", r.o.Next, &f, call == 0, func() response {
+						r.o.Fail(r.h.handler.Handler, call, f.err, f.after)
+						resp := r.h.put(r.o.Next)
+						r.o.Fail(r.h.handler.Handler, 0, nil, false)
+						return resp
+					})
+					r.ownsCreated(r.o.createOwned(call, applied))
+					return true
+				},
+			})
+		}
+	}
+	if o.After != nil {
+		for call := range o.CreateCalls {
+			out = append(out, invariantStart{
+				name: fmt.Sprintf("after a create of Next UCP stopped in after call %d of %d", call+1, len(o.CreateCalls)),
+				start: func(r *invariantRun) bool {
+					r.add(r.o.Outside)
+					stop(r.t, r.h, func(fn func()) { r.o.After(r.h.handler.Handler, call, fn) })
+					r.step("the stopped create", r.o.Next, nil, false, func() response { return r.h.put(r.o.Next) })
+					require.Equal(r.t, records.OperationCreate, r.h.record().Properties.PendingOperation, "the create is still reserved")
+					r.ownsCreated(r.o.createOwned(call, true))
+					// Someone adds, outside Radius, the members the calls after it would have added.
+					for _, c := range r.o.CreateCalls[call+1:] {
+						for _, member := range c.Adds {
+							r.add(member)
+						}
+					}
+					r.stale()
+					return true
+				},
+			})
+		}
+	}
+	lost := invariantStart{
+		name: "after a create of Next whose response was lost",
+		start: func(r *invariantRun) bool {
+			r.add(r.o.Outside)
+			r.h.handler.lose("Create", true)
+			r.step("the lost create", r.o.Next, nil, false, func() response { return r.h.put(r.o.Next) })
+			r.ownsCreated(r.o.createOwned(len(r.o.CreateCalls)-1, true))
+			return true
+		},
+	}
+	if o.Resend != nil {
+		lost.steps = append(o.nextSteps(), o.resendSteps()...)
+	}
+	return append(out, lost)
+}
+
+// ownsCreated requires the record of a create that failed or that UCP stopped in to own exactly want. A create AWS
+// rejected at its first call owns nothing, and UCP removed its record.
+func (r *invariantRun) ownsCreated(want []string) {
+	r.t.Helper()
+	rec := r.h.record()
+	if len(want) == 0 {
+		require.Nil(r.t, rec, "AWS rejected the create's first call, so UCP removed the record")
+		return
+	}
+	require.NotNil(r.t, rec)
+	require.ElementsMatch(r.t, want, r.o.saved(r.h), "the record owns the members the create may have added, never one the parent had before")
+}
+
+// nextSteps are the default steps from a start: nothing, or a deploy of Next that fails at each AWS call of the update
+// from Last to Next. From a create that hasn't finished, the deploy sends the create again with Next, which lists
+// Outside, before the update, and the calls are counted from the resend's.
+func (o Ownership) nextSteps() []invariantStep {
+	steps := []invariantStep{{name: "nothing more is sent"}}
+	for call := range o.Calls {
+		for _, f := range failures {
+			f := f
+			steps = append(steps, invariantStep{
+				template: func(o Ownership) map[string]any { return o.Next },
+				name:     fmt.Sprintf("the update to Next fails at call %d of %d, %s", call+1, len(o.Calls), f.name),
+				run: func(r *invariantRun) response {
+					r.o.Fail(r.h.handler.Handler, call, f.err, f.after)
+					resp := r.h.put(r.o.Next)
+					// An update that made fewer calls never reached the failure, which must not fail a later request.
+					r.o.Fail(r.h.handler.Handler, 0, nil, false)
+					return resp
+				},
+				failed: &f,
+				first:  call == 0,
+			})
+		}
+	}
+	return steps
+}
+
+// resendSteps are the steps from a lost create: UCP sends the create again with Resend, and the update after it
+// succeeds, or is lost before or after it reaches AWS.
+func (o Ownership) resendSteps() []invariantStep {
+	resend := func(name string, reached *bool) invariantStep {
+		return invariantStep{name: name, template: func(o Ownership) map[string]any { return o.Resend }, run: func(r *invariantRun) response {
+			if reached != nil {
+				r.h.handler.lose("Update", *reached)
+			}
+			return r.h.put(r.o.Resend)
+		}, failed: lostFailure(reached), first: true}
+	}
+	before, after := false, true
+	return []invariantStep{
+		resend("UCP sends the create again with another template, and the update after it succeeds", nil),
+		resend("UCP sends the create again with another template, and the update after it is lost before it reaches AWS", &before),
+		resend("UCP sends the create again with another template, and the update after it is lost after it took effect", &after),
 	}
 }
 
@@ -227,21 +323,37 @@ func (o Ownership) endings() []invariantEnding {
 	if !o.KeepOnDelete {
 		out = append(out, invariantEnding{"a delete", func(r *invariantRun) {
 			before := r.present()
-			r.h.removeEventually()
-			require.Nil(r.t, r.h.record())
-			members, ok := r.members()
-			if !ok {
-				return
-			}
-			r.keptOutside(before, members)
-			for _, m := range members {
-				require.True(r.t, r.outside[m], "the delete leaves %q, which Radius added", m)
-			}
+			r.removed(before)
 		}})
+		if o.Fail != nil {
+			out = append(out, invariantEnding{"a delete whose first AWS call is lost after it took effect, then a delete", func(r *invariantRun) {
+				before := r.present()
+				// The first call is a removal, or, for a create that hasn't finished, an add of the create UCP sends again
+				// to find it, which the record must then own.
+				r.o.Fail(r.h.handler.Handler, 0, errLost, true)
+				r.h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, r.h.path(), owner, nil)
+				r.h.finish()
+				r.o.Fail(r.h.handler.Handler, 0, nil, false)
+				r.check("the failed delete")
+				r.removed(before)
+			}})
+		}
 	}
 	for i, emptied := range o.Emptied {
 		out = append(out, invariantEnding{fmt.Sprintf("an update to template %d with no members", i+1), func(r *invariantRun) {
 			before := r.present()
+			if rec := r.h.record(); rec == nil || records.IsFirstCreate(rec) && rec.Properties.AWSIdentifier == "" {
+				// This deploy creates, or sends a lost create again with the template, and a create of no members is
+				// rejected or adds nothing (see Ownership.Emptied), so the members stay as they are.
+				all, _ := r.members()
+				if resp := r.h.put(emptied); resp.status < http.StatusBadRequest {
+					r.h.finish()
+				}
+				r.check("the create of no members")
+				after, _ := r.members()
+				require.ElementsMatch(r.t, all, after, "a create of no members changes nothing")
+				return
+			}
 			r.h.deployEventually(emptied)
 			r.settled(emptied, before)
 		}})
@@ -251,6 +363,22 @@ func (o Ownership) endings() []invariantEnding {
 		r.h.deployEventually(r.o.Next)
 		r.settled(r.o.Next, before)
 	}})
+}
+
+// removed deletes the alias, which had the outside members before, and requires the delete to leave them and remove
+// every member Radius added.
+func (r *invariantRun) removed(before []string) {
+	r.t.Helper()
+	r.h.removeEventually()
+	require.Nil(r.t, r.h.record())
+	members, ok := r.members()
+	if !ok {
+		return
+	}
+	r.keptOutside(before, members)
+	for _, m := range members {
+		require.True(r.t, r.outside[m], "the delete leaves %q, which Radius added", m)
+	}
 }
 
 // takesOver reports whether the first deploy of Next, with Outside on the parent, takes the resource over, rather
@@ -375,6 +503,9 @@ func (r *invariantRun) check(name string) {
 	}
 	if rec.Properties.PendingOperation == records.OperationUpdate {
 		require.NotNil(r.t, rec.Properties.OwnedMembers, "%s: a reserved update holds the members the alias owns", name)
+	}
+	if records.IsFirstCreate(rec) {
+		require.NotNil(r.t, rec.Properties.OwnedMembers, "%s: a create that hasn't finished holds the members the alias owns", name)
 	}
 	for _, set := range rec.Properties.OwnedMembers {
 		for _, m := range r.o.Members(set) {

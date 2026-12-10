@@ -152,7 +152,11 @@
   "readOnlyProperties": ["/properties/Id"],
   "handlers": {
     "create": {
-      "permissions": ["lakeformation:GrantPermissions", "sts:GetCallerIdentity"]
+      "permissions": [
+        "lakeformation:GrantPermissions",
+        "lakeformation:ListPermissions",
+        "sts:GetCallerIdentity"
+      ]
     },
     "read": {
       "permissions": ["lakeformation:ListPermissions", "sts:GetCallerIdentity"]

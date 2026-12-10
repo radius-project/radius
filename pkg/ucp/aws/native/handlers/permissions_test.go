@@ -76,12 +76,13 @@ var iamPrefixes = map[string]string{
 // operationsOf maps a handler method to the schema handler operations whose permissions must cover the AWS calls it
 // makes. Find runs when a PUT or a DELETE looks for a lost create, and Progress while UCP waits for a create, an
 // update, or a delete. UpdateState runs before an update, and UpdateProgress while UCP waits for it
-// (native.UpdatePreparer).
+// (native.UpdatePreparer). ReadScoped also runs before a create, to read which members the template lists the parent
+// already has (native.CreateRequest.Current).
 var operationsOf = map[string][]string{
 	"Create":     {"create"},
 	"Find":       {"create", "delete"},
 	"Read":       {"read"},
-	"ReadScoped": {"read"},
+	"ReadScoped": {"read", "create"},
 	// UCP resolves an identifier on a PUT and on `existing`.
 	"ResolveIdentifier": {"create", "read", "update"},
 	"Update":            {"update"},
