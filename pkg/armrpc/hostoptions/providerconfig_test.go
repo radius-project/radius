@@ -17,6 +17,7 @@ limitations under the License.
 package hostoptions
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,6 +57,38 @@ func Test_loadConfig_AuthorizationMode(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.want, config.Authorization.EffectiveMode())
+		})
+	}
+}
+
+func Test_loadConfig_GitOpsSources(t *testing.T) {
+	t.Parallel()
+	const source = "  gitopsSources:\n  - namespace: flux-system\n    name: platform\n    url: https://github.com/example/platform\n    revision: 1\n    destinations: [%s]\n"
+	tests := []struct {
+		name, input string
+		wantErr     bool
+	}{
+		{"valid", "authorization:\n" + fmt.Sprintf(source, "team-a"), false},
+		{"empty destinations", "authorization:\n" + fmt.Sprintf(source, ""), true},
+		{"default control plane destination", "authorization:\n" + fmt.Sprintf(source, "radius-system"), true},
+		{"custom control plane destination after sources", "authorization:\n" + fmt.Sprintf(source, "custom-radius") + "  controlPlaneNamespace: custom-radius\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.input), 0o600))
+			config, err := loadConfig(path)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			policy, err := config.Authorization.NewGitOpsSourcePolicy()
+			require.NoError(t, err)
+			grant, decision := policy.Source("controller/gitops", "flux-system", "platform", "https://github.com/example/platform")
+			require.True(t, decision.Allowed)
+			require.True(t, grant.CheckDestination("controller/gitops", "team-a").Allowed)
 		})
 	}
 }

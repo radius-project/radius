@@ -70,9 +70,10 @@ func Test_Boundary_OperationInputMismatch(t *testing.T) {
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
-// group or environment is rejected with AuthorizationFailed (403) before any change starts.
+// group is rejected with AuthorizationFailed (403) before any operation starts, or logged as a
+// would-deny in dryRun. Requires a global.rbac.namespaceMappings entry for mappedNamespace.
 func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
-	t.Skip("enabled by C3")
+	testControllerNamespaceMapping(t)
 }
 
 // Expected, in enforce with user RBAC off: deleting a DeploymentTemplate keeps its

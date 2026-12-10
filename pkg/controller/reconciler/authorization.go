@@ -33,6 +33,9 @@ import (
 type ReconcileAuthorization struct {
 	Options authz.Options
 	Policy  *authz.NamespacePolicy
+	// GitOpsSources is the administrator-trusted Flux source registry. Without it,
+	// Enforce processes no GitRepository.
+	GitOpsSources *authz.GitOpsSourcePolicy
 	// SourceReader bypasses informer lag for continuity checks, never approval.
 	SourceReader client.Reader
 	// Issuer requests execution records from UCP's controller issuance route.

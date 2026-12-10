@@ -214,6 +214,9 @@ func LoadConfig(bs []byte) (*Config, error) {
 	if _, err := config.Authorization.NewNamespacePolicy(); err != nil {
 		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
 	}
+	if _, err := config.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
+	}
 
 	return &config, nil
 }
