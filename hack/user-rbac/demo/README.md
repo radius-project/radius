@@ -45,10 +45,10 @@ The script runs these steps:
 
 | Step | Who          | Action                                                      | Expected result                                                           |
 |------|--------------|-------------------------------------------------------------|---------------------------------------------------------------------------|
-| 0    | alice        | Publish `redis-recipe.bicep` to the in-cluster registry     | Published                                                                 |
+| 0    | setup        | Start the in-cluster recipe registry and demo namespaces    | Registry ready                                                            |
 | 1    | radius-admin | Show the identity Radius sees and the enforcement mode      | `kubernetes-admin`; `Enforce`                                             |
 | 2    | radius-admin | Create `rbac-demo`, deploy both access templates            | Two roles and three assignments exist; discovery role granted with `rad`  |
-| 3    | alice        | Deploy `platform.bicep`                                     | `redis-pack`, `staging`, and `production` exist                           |
+| 3    | alice        | Publish `redis-recipe.bicep`, then deploy `platform.bicep`  | Published; `redis-pack`, `staging`, and `production` exist                |
 | 4    | alice        | Redeploy with `maxMemory=128mb`                             | `rad recipe-pack show redis-pack` shows `128mb`                           |
 | 5    | bob          | Deploy an environment, then a recipe pack                   | Denied: `Radius.Core/environments/write`, `Radius.Core/recipePacks/write` |
 | 6    | bob          | Deploy `storefront.bicep` to staging                        | Application and Redis cache exist; Redis runs with `--maxmemory 128mb`    |
@@ -81,7 +81,7 @@ The script ends with `Demo finished: N passed, 0 failed` and exits 0. A denial p
 - The deployment engine cannot send a component token yet, so UCP identifies it by pod IP.
 - A recipe runs under the user's approved deployment record without being pinned to an approved recipe digest. UCP lets the operation's assigned resource provider create a `recipe*` deployment in the same resource group, and logs `authzPrototypeExemption`.
 - Template outputs that read recipe-produced properties fail preflight with `AuthorizationIndeterminate`, so `storefront.bicep` has no outputs.
-- The recipe registry is plain HTTP inside the cluster.
+- The recipe registry is plain HTTP inside the cluster and has no credentials. Publishing a recipe goes straight to the registry, not through Radius, so Radius roles do not control it. A real registry's own credentials decide who can publish.
 
 ## Troubleshooting
 

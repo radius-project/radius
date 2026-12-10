@@ -202,12 +202,17 @@ prepare_cli() {
             bob: (workspace("bob") + {environment: $staging})}}}' >"${DEMO}/rad.json"
 }
 
-publish_recipe() {
+prepare_cluster() {
     cluster apply -f "${ROOT}/hack/user-rbac/demo/registry.yaml"
     for namespace in rbac-demo-staging rbac-demo-production; do
         cluster create namespace "${namespace}" --dry-run=client -o yaml | cluster apply -f -
     done
     cluster -n rbac-demo-registry rollout status deployment/registry --timeout=180s
+}
+
+# The push goes straight to the OCI registry; Radius is not involved. In a
+# real setup, the registry's own credentials decide who may publish recipes.
+publish_recipe() {
     local pid port attempt
     cluster -n rbac-demo-registry port-forward --address 127.0.0.1 service/registry :5000 \
         >"${DEMO}/registry-forward.log" 2>&1 &
@@ -246,8 +251,8 @@ main() {
     issuer="$(cat "${STATE}/issuer")"
     source="registry.rbac-demo-registry.svc.cluster.local:5000/recipes/redis:1.0"
 
-    step "Setup: publish the platform engineer's recipe to an in-cluster registry"
-    publish_recipe
+    step "Setup: start an in-cluster recipe registry and the demo namespaces"
+    prepare_cluster
 
     step "1. Radius enforces user authorization from install; the installing cluster admin is its administrator"
     expect_success "Administrator checks the identity Radius sees" radius-admin auth whoami
@@ -278,8 +283,9 @@ main() {
     expect_success "Administrator lists the team's role assignments" \
         radius-admin auth assignment list --scope "${GROUP}"
 
-    step "3. The platform engineer deploys environments that use her recipe pack"
+    step "3. The platform engineer publishes her recipe and deploys environments that use it"
     expect_success "Alice checks the identity Radius sees" alice auth whoami
+    publish_recipe
     expect_success "Alice deploys platform.bicep" alice deploy "${DEMO}/platform.bicep" \
         --parameters "recipeSource=${source}"
     expect_success "Alice lists environments" alice env list
