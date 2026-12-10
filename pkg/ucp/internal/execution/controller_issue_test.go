@@ -316,6 +316,7 @@ func TestControllerIssueErrors(t *testing.T) {
 	}{
 		{name: "namespace denied", issuer: &fakeIssuer{err: deny(v1.CodeAuthorizationFailed, "controller/reconcile", authorityScope, nil)}, status: http.StatusForbidden, code: v1.CodeAuthorizationFailed},
 		{name: "source changed", issuer: &fakeIssuer{err: deny(v1.CodeExecutionRecordNotActive, http.MethodPut, issueDeployment, model.ErrSourceChanged)}, status: http.StatusForbidden, code: v1.CodeExecutionRecordNotActive},
+		{name: "source deleting", issuer: &fakeIssuer{err: deny(v1.CodeSourceDeleting, http.MethodPut, issueDeployment, ErrSourceDeleting)}, status: http.StatusConflict, code: v1.CodeSourceDeleting},
 		{name: "not the controller", issuer: &fakeIssuer{err: deny(v1.CodeInvalidAuthenticationInfo, http.MethodPut, issueDeployment, nil)}, status: http.StatusUnauthorized, code: v1.CodeInvalidAuthenticationInfo},
 		{name: "unavailable", issuer: &fakeIssuer{err: ErrControllerAuthorityUnavailable}, status: http.StatusServiceUnavailable, code: v1.CodeAuthorizationUnavailable},
 		{name: "unknown", issuer: &fakeIssuer{err: errors.New("boom")}, status: http.StatusServiceUnavailable, code: v1.CodeAuthorizationUnavailable},
@@ -901,7 +902,11 @@ func TestControllerHostSourcesMatchIssuance(t *testing.T) {
 	got := h.Sources()
 	require.Equal(t, adapterControllerComponent, got.Component)
 	require.Equal(t, h.authority.authority.options.Controller.ClusterID, got.ClusterID)
-	require.Same(t, sources, got.Verifier)
+	verifier, ok := got.Verifier.(deletionVerifier)
+	require.True(t, ok, "the runtime checks stored deletion provenance as issuance does")
+	require.Same(t, sources, verifier.sources)
+	require.Same(t, h.deletions, verifier.deletions)
+	require.Equal(t, adapterControllerComponent, verifier.component)
 	require.NoError(t, got.Validate(h.authority.authority.options.Submitter), "the runtime accepts these sources")
 
 	got.Component = "other.radius-system.svc"

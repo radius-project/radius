@@ -37,6 +37,9 @@ type ReconcileAuthorization struct {
 	SourceReader client.Reader
 	// Issuer requests execution records from UCP's controller issuance route.
 	Issuer SourceIssuer
+	// Deleter advances UCP's source deletion lifecycle for a terminating
+	// template. Enforce releases a template finalizer only on its report.
+	Deleter SourceDeleter
 }
 
 const (
@@ -57,7 +60,10 @@ var errUnconfinedDeployment = errors.New("deployment ID is not this template's d
 
 func (a ReconcileAuthorization) templateDecision(template *radappiov1alpha3.DeploymentTemplate) (string, string) {
 	if template.DeletionTimestamp != nil {
-		return v1.CodeAuthorizationUnavailable, "Inventory-derived delete authorization and execution-reference transport are not available."
+		if a.Deleter == nil {
+			return v1.CodeAuthorizationUnavailable, "UCP source deletion is not configured for this controller."
+		}
+		return "", "Only UCP's source deletion lifecycle deletes this template's recorded outputs and releases its finalizer."
 	}
 	var config sdkclients.ProviderConfig
 	if err := json.Unmarshal([]byte(template.Spec.ProviderConfig), &config); err != nil || config.Deployments == nil {
@@ -189,6 +195,11 @@ func (a ReconcileAuthorization) verifyTemplateSource(ctx context.Context, source
 
 // reconcileAuthorization reports passive ownership without sending any UCP call
 // or adopting a child resume token. Only the template coordinator dispatches.
+// The one exception is a terminating tracker whose controlling template no
+// longer exists: Enforce releases its finalizer only after UCP confirms it
+// holds no unsettled work or recorded outputs for that template, and DryRun
+// previews that check. A nil result lets Reconcile run the legacy orphan path,
+// which removes the finalizer and deletes nothing.
 func (r *DeploymentResourceReconciler) reconcileAuthorization(ctx context.Context, reader client.Reader, child *radappiov1alpha3.DeploymentResource) error {
 	mode := r.Authorization.Options.EffectiveMode()
 	if mode == authz.ModeOff {
@@ -196,6 +207,7 @@ func (r *DeploymentResourceReconciler) reconcileAuthorization(ctx context.Contex
 	}
 	reason := v1.CodeAuthorizationUnavailable
 	message := "Passive inventory tracker: only its owning DeploymentTemplate coordinator may dispatch or resume output work."
+	var vanished *metav1.OwnerReference
 	ref := metav1.GetControllerOf(child)
 	if ref != nil {
 		gv, err := schema.ParseGroupVersion(ref.APIVersion)
@@ -203,9 +215,13 @@ func (r *DeploymentResourceReconciler) reconcileAuthorization(ctx context.Contex
 			owner := &radappiov1alpha3.DeploymentTemplate{}
 			if err := reader.Get(ctx, client.ObjectKey{Namespace: child.Namespace, Name: ref.Name}, owner); err != nil {
 				message += " The live owning template is unavailable."
+				if apierrors.IsNotFound(err) {
+					vanished = ref
+				}
 			} else if owner.UID != ref.UID {
 				reason = v1.CodeExecutionRecordNotActive
 				message += " The owner UID changed; this tracker cannot be rebound."
+				vanished = ref
 			} else {
 				reason, message = r.Authorization.templateDecision(owner)
 				if reason == "" {
@@ -216,12 +232,52 @@ func (r *DeploymentResourceReconciler) reconcileAuthorization(ctx context.Contex
 			}
 		}
 	}
+	released := false
+	if child.DeletionTimestamp != nil && vanished != nil && mode != authz.ModeOff && r.Authorization.Deleter == nil {
+		message += " UCP source deletion is not configured, so the finalizer is retained in Enforce."
+	} else if child.DeletionTimestamp != nil && vanished != nil && mode != authz.ModeOff {
+		var err error
+		released, err = r.confirmVanishedOwner(ctx, child, vanished, mode)
+		switch {
+		case err != nil && mode == authz.ModeEnforce:
+			reason = issueReason(err)
+			message += " Enforce retains the finalizer until UCP confirms the template's state is settled: " + sanitizeFailureMessage(err)
+		case err != nil:
+			message += " DryRun: Enforce would retain the finalizer: " + sanitizeFailureMessage(err)
+		case mode == authz.ModeDryRun:
+			message += " DryRun: UCP verified the template is gone; it did not check whether its state is settled."
+		}
+	}
 	if err := recordAuthorizationCondition(ctx, r.Client, child, &child.Status.Conditions, mode, reason, message, false); err != nil {
 		return err
 	}
 	ucplog.FromContextOrDiscard(ctx).Info(message, authz.LogFieldMode, mode)
-	if child.DeletionTimestamp != nil {
+	if child.DeletionTimestamp != nil && !released {
 		return authz.Apply(ctx, mode, authz.Decision{Code: reason, Action: "controller/reconcile", Target: client.ObjectKeyFromObject(child).String()})
 	}
 	return nil
+}
+
+// confirmVanishedOwner asks UCP whether the tracker's vanished controlling
+// template, ref, has settled state with no recorded outputs. UCP reads the
+// template's absence itself, so an edited owner reference cannot release a
+// live template's tracker. Releasing a tracker finalizer deletes nothing.
+func (r *DeploymentResourceReconciler) confirmVanishedOwner(ctx context.Context, child *radappiov1alpha3.DeploymentResource, ref *metav1.OwnerReference, mode authz.Mode) (bool, error) {
+	preview := mode != authz.ModeEnforce
+	if preview {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, previewTimeout)
+		defer cancel()
+	}
+	out, err := r.Authorization.Deleter.DeleteSource(ctx, kubeauthz.SourceDeleteRequest{
+		Source:   kubeauthz.SourceIssueSource{Namespace: child.Namespace, Name: ref.Name, UID: string(ref.UID)},
+		Vanished: true, Preview: preview,
+	})
+	switch {
+	case err != nil || preview:
+		return false, err
+	case out.DryRun || !out.Released:
+		return false, &SourceIssueError{Code: v1.CodeAuthorizationUnavailable, Message: "UCP did not confirm the template's state is settled"}
+	}
+	return true, nil
 }

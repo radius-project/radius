@@ -75,8 +75,12 @@ func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 	connection, err := controllerConnection(s.Options)
 	var issuer reconciler.SourceIssuer
+	var deleter reconciler.SourceDeleter
 	if err == nil {
 		issuer, err = sourceIssuer(s.Options.Config.Authorization, connection)
+	}
+	if err == nil && issuer != nil {
+		deleter, err = reconciler.NewSourceDeleter(connection.Endpoint(), connection.Client())
 	}
 	if err != nil {
 		return fmt.Errorf("configure controller UCP identity: %w", err)
@@ -127,7 +131,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("configure controller namespace policy: %w", err)
 	}
-	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader(), Issuer: issuer}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
 		BaseURI:          connection.Endpoint(),

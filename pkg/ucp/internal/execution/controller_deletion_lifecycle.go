@@ -58,24 +58,33 @@ type SourceDeletionState struct {
 
 // DeletingSourceReader must read the exact source UID and live namespace UID,
 // uncached in UCP's configured cluster, and confirm the source is terminating.
-// It omits owners: initial deletion also needs full provenance verification;
-// after owner loss this read can only load an existing marker, not authorize
-// fresh deletion or replace callback provenance. No production reader exists.
+// It omits owners, so an unreadable or deleted owner never blocks deletion;
+// its result only names the incarnation whose stored inventory must be empty.
+// kubeauthz's SourceVerifier implements it.
 type DeletingSourceReader interface {
 	CaptureDeletingSource(context.Context, model.ObjectKey) (model.SourceRef, error)
 }
 
-// SourceDeletionLifecycle is an unwired UCP-store/finalizer contract. Mutations
-// must serialize by exact SourceRef and Revision, return ambiguous failures,
-// and advance only with durable evidence. Revocation retries must finish their
-// sealed work set, never revoke fresh Cleanup-phase delete-only authority.
+// VanishedSourceReader optionally releases trackers whose controlling template
+// is gone. CaptureVanishedSource returns key's reference in the live namespace
+// incarnation only when the uncached API server reports no object with that
+// name and UID; any read failure is an error, never absence.
+type VanishedSourceReader interface {
+	CaptureVanishedSource(context.Context, model.ObjectKey) (model.SourceRef, error)
+}
+
+// SourceDeletionLifecycle is UCP's UID-checked store/finalizer contract,
+// implemented by ControllerSourceDeletions. Mutations must serialize by exact
+// SourceRef and Revision, return ambiguous failures, and advance only with
+// durable evidence. Revocation retries must finish their sealed work set, never
+// revoke fresh Cleanup-phase delete-only authority.
 type SourceDeletionLifecycle interface {
 	// BeginSourceDeletion installs Revoking and a permanent creation fence,
 	// pinning the verified owner chain and covering admission before and after
 	// writes. Repeats load the same marker without rebinding its owners.
 	BeginSourceDeletion(context.Context, model.Provenance) (SourceDeletionState, error)
 	// LoadSourceDeletion only reads an exact-source marker (found=false if absent).
-	// Only BeginSourceDeletion may create it, after full owner verification.
+	// Only BeginSourceDeletion creates it, for the live terminating incarnation.
 	LoadSourceDeletion(context.Context, model.SourceRef) (state SourceDeletionState, found bool, err error)
 	// CheckSourceCreation must join B admission: reject creation for a fenced
 	// source or verified owner in this namespace incarnation; Revoking also
@@ -106,27 +115,37 @@ type SourceDeletionLifecycle interface {
 
 // ReconcileSourceDeletion advances one step; retry false results. Only successful
 // exact-source finalizer release returns true; errors never permit removal.
-// Owner loss permits resuming an existing marker via DeletingSourceReader, not
-// beginning one or authorizing fresh deletion. No production caller is wired.
+// Deletion begins from the live terminating source read by DeletingSourceReader,
+// not an owner-chain read UCP may lack permission for. Revocation and cleanup
+// use stored records and inventory whose owners UCP verified at issuance.
 func (a *ControllerAuthority) ReconcileSourceDeletion(ctx context.Context, req *http.Request, source model.ObjectKey, lifecycle SourceDeletionLifecycle) (released bool, err error) {
-	prov, captureErr := a.captureDeletionSource(ctx, req, source)
-	if captureErr != nil && !errors.Is(captureErr, model.ErrSourceChanged) {
-		return false, captureErr
+	if err := a.authenticateDeletion(ctx, req); err != nil {
+		return false, err
 	}
+	ref, err := a.readDeletingSource(ctx, req, source)
+	if err != nil {
+		return false, err
+	}
+	return a.advanceSourceDeletion(ctx, req, ref, false, lifecycle)
+}
+
+// advanceSourceDeletion advances ref's durable lifecycle by one step. ref must
+// come from a trusted read of the exact incarnation.
+func (a *ControllerAuthority) advanceSourceDeletion(ctx context.Context, req *http.Request, ref model.SourceRef, vanished bool, lifecycle SourceDeletionLifecycle) (bool, error) {
 	if lifecycle == nil {
-		if captureErr != nil {
-			return false, captureErr
-		}
 		return false, denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("source deletion lifecycle is unavailable"))
 	}
-	ref := prov.Ref()
-	var state SourceDeletionState
-	if captureErr != nil {
-		ref, state, err = a.resumeSourceDeletion(ctx, req, source, lifecycle, captureErr)
-		if err != nil {
-			return false, err
+	// An unverifiable chain still lets deletion begin and recover finished
+	// work, pinning no owners; it never permits a fresh delete.
+	prov, chainErr := a.deletionChain(ctx, req, ref, vanished)
+	if chainErr != nil {
+		if !errors.Is(chainErr, errUnverifiedChain) {
+			return false, chainErr
 		}
-	} else if state, err = lifecycle.BeginSourceDeletion(ctx, prov); err != nil {
+		prov = refProvenance(ref)
+	}
+	state, err := lifecycle.BeginSourceDeletion(ctx, prov)
+	if err != nil {
 		return false, denial(sourceErrorCode(err), req, err)
 	}
 	if state.Source != ref {
@@ -151,7 +170,7 @@ func (a *ControllerAuthority) ReconcileSourceDeletion(ctx context.Context, req *
 		}
 		if state.Phase == SourceDeletionCleanup {
 			if len(remaining) != 0 {
-				recoveryOnly := captureErr != nil || !slices.Equal(state.Owners, prov.Owners)
+				recoveryOnly := chainErr != nil || !slices.Equal(state.Owners, prov.Owners) || a.liveChainChanged(ctx, req, ref, state.Owners)
 				if err := lifecycle.DeleteSourceOutput(ctx, state, remaining[0], recoveryOnly); err != nil {
 					var denied *authz.DeniedError
 					if errors.As(err, &denied) {
@@ -176,32 +195,123 @@ func (a *ControllerAuthority) ReconcileSourceDeletion(ctx context.Context, req *
 	}
 }
 
-// resumeSourceDeletion loads, but never begins, the marker for a source whose
-// owner chain no longer verifies. cause is returned when no trusted reader or
-// marker exists, so a missing owner alone never advances deletion.
-func (a *ControllerAuthority) resumeSourceDeletion(ctx context.Context, req *http.Request, source model.ObjectKey, lifecycle SourceDeletionLifecycle, cause error) (model.SourceRef, SourceDeletionState, error) {
+// refProvenance is ref with no owner chain.
+func refProvenance(ref model.SourceRef) model.Provenance {
+	return model.Provenance{ClusterID: ref.ClusterID, Namespace: ref.Namespace, Source: ref.Source}
+}
+
+// readDeletingSource reads the exact live, terminating source incarnation
+// without reading owners. It checks neither mode nor caller.
+func (a *ControllerAuthority) readDeletingSource(ctx context.Context, req *http.Request, source model.ObjectKey) (model.SourceRef, error) {
+	if err := checkDeletionSourceType(source); err != nil {
+		return model.SourceRef{}, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	if err := a.admitDeletionSource(req, source); err != nil {
+		return model.SourceRef{}, err
+	}
 	reader, ok := a.sources.(DeletingSourceReader)
 	if !ok {
-		return model.SourceRef{}, SourceDeletionState{}, cause
+		return model.SourceRef{}, denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("trusted terminating-source reader is unavailable"))
 	}
 	ref, err := reader.CaptureDeletingSource(ctx, source)
+	return a.checkReadRef(req, "deleting-source", source, ref, err)
+}
+
+// checkReadRef denies a trusted reader's result unless it is a valid reference
+// to source in this controller's cluster.
+func (a *ControllerAuthority) checkReadRef(req *http.Request, reader string, source model.ObjectKey, ref model.SourceRef, err error) (model.SourceRef, error) {
 	if err != nil {
-		return model.SourceRef{}, SourceDeletionState{}, denial(sourceErrorCode(err), req, err)
+		return model.SourceRef{}, denial(sourceErrorCode(err), req, err)
 	}
 	if err := ref.Validate(); err != nil {
-		return model.SourceRef{}, SourceDeletionState{}, denial(v1.CodeGrantScopeExceeded, req, err)
+		return model.SourceRef{}, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
 	if ref.Source != source || ref.ClusterID != a.authority.options.Controller.ClusterID {
-		return model.SourceRef{}, SourceDeletionState{}, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("deleting-source reader returned another source or cluster"))
+		return model.SourceRef{}, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("%s reader returned another source or cluster", reader))
 	}
-	state, found, err := lifecycle.LoadSourceDeletion(ctx, ref)
+	return ref, nil
+}
+
+// vanishedSourceConfirmer is the durable lifecycle behind orphan tracker
+// release.
+type vanishedSourceConfirmer interface {
+	SourceDeletionLifecycle
+	ConfirmVanishedSource(context.Context, model.SourceRef) error
+	storedSource(ctx context.Context, ref model.SourceRef, component string) (*model.Record, bool, error)
+}
+
+// vanishedDeletionSteps bounds the lifecycle steps one release request runs.
+// Revoking, Cleanup and FinalizerReady each take one step when nothing waits.
+const vanishedDeletionSteps = 4
+
+// ConfirmVanishedSource lets the controller remove the finalizer of an
+// inventory tracker whose controlling template, source, no longer exists. UCP
+// reads that absence itself. Without a deletion marker, UCP's stored state for
+// that exact source must already be settled with no recorded outputs. If it is
+// not, and UCP holds records or recorded outputs for that exact source, UCP
+// begins and advances the source's durable deletion lifecycle, as for a
+// terminating source, and authorizes release only at FinalizerReady. A
+// reference that names no stored source writes no marker, so an editable
+// owner reference cannot fence a source. Every error keeps the finalizer;
+// recorded outputs keep it until a delete executor removes them.
+func (a *ControllerAuthority) ConfirmVanishedSource(ctx context.Context, req *http.Request, source model.ObjectKey, confirmer vanishedSourceConfirmer) error {
+	if err := a.authenticateDeletion(ctx, req); err != nil {
+		return err
+	}
+	ref, err := a.readVanishedSource(ctx, req, source)
 	if err != nil {
-		return model.SourceRef{}, SourceDeletionState{}, denial(sourceErrorCode(err), req, err)
+		return err
+	}
+	if confirmer == nil {
+		return denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("source deletion lifecycle is unavailable"))
+	}
+	_, found, err := confirmer.LoadSourceDeletion(ctx, ref)
+	if err != nil {
+		return denial(sourceErrorCode(err), req, err)
 	}
 	if !found {
-		return model.SourceRef{}, SourceDeletionState{}, cause
+		err := confirmer.ConfirmVanishedSource(ctx, ref)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, errSourceDeletionPending) {
+			return denial(sourceErrorCode(err), req, err)
+		}
+		_, stored, serr := confirmer.storedSource(ctx, ref, a.component)
+		if serr != nil {
+			return denial(deletionErrorCode(serr), req, serr)
+		}
+		if !stored {
+			return denial(v1.CodeAuthorizationUnavailable, req, err)
+		}
 	}
-	return ref, state, nil
+	for range vanishedDeletionSteps {
+		released, err := a.advanceSourceDeletion(ctx, req, ref, true, confirmer)
+		if err != nil {
+			return err
+		}
+		if released {
+			return nil
+		}
+	}
+	return denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("%w: the vanished source's deletion is still advancing", errSourceDeletionPending))
+}
+
+// readVanishedSource checks neither mode nor caller. Only a DeploymentTemplate
+// controls inventory trackers.
+func (a *ControllerAuthority) readVanishedSource(ctx context.Context, req *http.Request, source model.ObjectKey) (model.SourceRef, error) {
+	if source.Group != "radapp.io" || source.Kind != "DeploymentTemplate" {
+		return model.SourceRef{}, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("unsupported controller source type"))
+	}
+	if err := a.admitDeletionSource(req, source); err != nil {
+		return model.SourceRef{}, err
+	}
+	reader, ok := a.sources.(VanishedSourceReader)
+	if !ok {
+		return model.SourceRef{}, denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("trusted vanished-source reader is unavailable"))
+	}
+	ref, err := reader.CaptureVanishedSource(ctx, source)
+	return a.checkReadRef(req, "vanished-source", source, ref, err)
 }
 
 func sourceDeletionRemaining(state SourceDeletionState) ([]model.OwnedOutput, error) {

@@ -105,6 +105,14 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 		return r.again(), nil
 	}
+	if owner.DeletionTimestamp != nil {
+		switch r.Authorization.Options.EffectiveMode() {
+		case authz.ModeEnforce:
+			return r.reconcileSourceDeletion(ctx, owner)
+		case authz.ModeDryRun:
+			r.previewSourceDeletion(ctx, owner)
+		}
+	}
 	if owner.Status.Coordinator == nil {
 		return r.initializeCoordinator(ctx, owner)
 	}

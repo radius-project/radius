@@ -178,9 +178,10 @@ func (r *DeploymentTemplateReconciler) checkDeployment(ctx context.Context, owne
 	return nil
 }
 
-// deleteUnavailable stops an output delete in Enforce. Deletion needs
-// inventory-derived authorization that is not wired yet, so outputs and
-// finalizers are retained and the request retries with backoff.
+// deleteUnavailable stops a per-output delete in Enforce. UCP deletes outputs
+// only through the source deletion lifecycle once the template itself is
+// deleted, so an output a live template no longer declares is retained and
+// the request retries with backoff.
 func (r *DeploymentTemplateReconciler) deleteUnavailable(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
 	if r.recordDeferredDeletes(owner, true) {
 		if err := r.saveCoordinator(ctx, owner); err != nil {
@@ -200,7 +201,7 @@ func (r *DeploymentTemplateReconciler) recordDeferredDeletes(owner *radappiov1al
 	}
 	return meta.SetStatusCondition(&owner.Status.Conditions, metav1.Condition{
 		Type: deletionAuthorizedCondition, Status: metav1.ConditionFalse, Reason: v1.CodeAuthorizationUnavailable,
-		Message:            "Enforce retains outputs pending deletion: inventory-derived delete authorization is not available yet.",
+		Message:            "Enforce retains outputs this template no longer declares: UCP deletes recorded outputs only when the template itself is deleted.",
 		ObservedGeneration: owner.Generation,
 	})
 }
