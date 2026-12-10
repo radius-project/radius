@@ -211,7 +211,7 @@ func classifyExecutionRoute(rest []string) routeFamily {
 		return routeExecutionNested
 	case len(rest) == 2 && rest[0] == "operations" && rest[1] == "children":
 		return routeExecutionWork
-	case len(rest) == 2 && rest[0] == "sources" && (rest[1] == "issue" || rest[1] == "delete"):
+	case len(rest) == 2 && rest[0] == "sources" && slices.Contains([]string{"issue", "delete", "prune"}, rest[1]):
 		return routeExecutionSource
 	case len(rest) == 2 && rest[0] == "leases" && slices.Contains([]string{"claim", "extend", "release", "complete"}, rest[1]):
 		return routeExecutionWork

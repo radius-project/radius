@@ -76,11 +76,15 @@ func (s *Service) Run(ctx context.Context) error {
 	connection, err := controllerConnection(s.Options)
 	var issuer reconciler.SourceIssuer
 	var deleter reconciler.SourceDeleter
+	var pruner reconciler.SourcePruner
 	if err == nil {
 		issuer, err = sourceIssuer(s.Options.Config.Authorization, connection)
 	}
 	if err == nil && issuer != nil {
 		deleter, err = reconciler.NewSourceDeleter(connection.Endpoint(), connection.Client())
+	}
+	if err == nil && issuer != nil {
+		pruner, err = reconciler.NewSourcePruner(connection.Endpoint(), connection.Client())
 	}
 	if err != nil {
 		return fmt.Errorf("configure controller UCP identity: %w", err)
@@ -135,7 +139,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("configure controller gitops sources: %w", err)
 	}
-	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, GitOpsSources: gitopsSources, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, GitOpsSources: gitopsSources, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter, Pruner: pruner}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
 		BaseURI:          connection.Endpoint(),

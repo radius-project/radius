@@ -82,7 +82,7 @@ func NewSourceIssuer(endpoint string, client *http.Client) (SourceIssuer, error)
 	return &httpSourceIssuer{url: base + kubeauthz.SourceIssuePath + "?api-version=" + kubeauthz.SourceIssueAPIVersion, client: client, timeout: sourceIssueTimeout}, nil
 }
 
-// sourceIssueTimeout bounds one issuance or deletion request so a stalled UCP
+// sourceIssueTimeout bounds one issuance, deletion or prune request so a stalled UCP
 // cannot hold a reconcile; DryRun previews then continue on the compatibility path.
 const sourceIssueTimeout = 30 * time.Second
 
@@ -138,6 +138,42 @@ func (d *httpSourceDeleter) DeleteSource(ctx context.Context, request kubeauthz.
 	var out kubeauthz.SourceDeleteResponse
 	if err := postUCP(ctx, d.client, d.url, "source deletion", request, &out); err != nil {
 		return kubeauthz.SourceDeleteResponse{}, err
+	}
+	return out, nil
+}
+
+// SourcePruner asks UCP for the recorded outputs a live DeploymentTemplate's
+// latest successful deployment no longer declares. UCP reports them and
+// deletes none yet. UCP derives that set from its own inventory and records;
+// the request names the source and never lists outputs.
+type SourcePruner interface {
+	PruneSource(ctx context.Context, request kubeauthz.SourcePruneRequest) (kubeauthz.SourcePruneResponse, error)
+}
+
+// NewSourcePruner returns a pruner for UCP at endpoint, UCP's base URL
+// including its path base. The client must authenticate as the controller.
+func NewSourcePruner(endpoint string, client *http.Client) (SourcePruner, error) {
+	base, err := ucpEndpoint(endpoint, client)
+	if err != nil {
+		return nil, fmt.Errorf("source pruner %w", err)
+	}
+	return &httpSourcePruner{url: base + kubeauthz.SourcePrunePath + "?api-version=" + kubeauthz.SourceIssueAPIVersion, client: client, timeout: sourceIssueTimeout}, nil
+}
+
+type httpSourcePruner struct {
+	url     string
+	client  *http.Client
+	timeout time.Duration
+}
+
+// PruneSource advances the prune one step. Only a 200 response that reports
+// Pruned lets the controller drop outputs from status; every error keeps them.
+func (p *httpSourcePruner) PruneSource(ctx context.Context, request kubeauthz.SourcePruneRequest) (kubeauthz.SourcePruneResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	var out kubeauthz.SourcePruneResponse
+	if err := postUCP(ctx, p.client, p.url, "output prune", request, &out); err != nil {
+		return kubeauthz.SourcePruneResponse{}, err
 	}
 	return out, nil
 }

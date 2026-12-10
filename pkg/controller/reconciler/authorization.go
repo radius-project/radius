@@ -43,6 +43,9 @@ type ReconcileAuthorization struct {
 	// Deleter advances UCP's source deletion lifecycle for a terminating
 	// template. Enforce releases a template finalizer only on its report.
 	Deleter SourceDeleter
+	// Pruner asks UCP which outputs a live template no longer declares. UCP
+	// deletes none yet; Enforce retains those outputs and reports why.
+	Pruner SourcePruner
 }
 
 const (
@@ -50,7 +53,7 @@ const (
 	// executionRecordCondition reports the latest deployment record request,
 	// separately from the template's namespace authorization.
 	executionRecordCondition = "ExecutionRecord"
-	// deletionAuthorizedCondition reports output deletions Enforce defers.
+	// deletionAuthorizedCondition reports whether Enforce may delete outputs.
 	deletionAuthorizedCondition = "DeletionAuthorized"
 
 	reasonAuthorized    = "Authorized"
@@ -145,12 +148,23 @@ func authorizeReconcile(ctx context.Context, c client.Client, a ReconcileAuthori
 	})
 }
 
+// maxConditionMessage is the radapp.io CRDs' limit on a condition message, in
+// characters.
+const maxConditionMessage = 32768
+
+// boundConditionMessage cuts message to maxConditionMessage characters, so a
+// status update carrying it passes CRD validation.
+func boundConditionMessage(message string) string {
+	if len(message) <= maxConditionMessage {
+		return message
+	}
+	runes := []rune(message)
+	return string(runes[:min(maxConditionMessage, len(runes))])
+}
+
 func recordAuthorizationCondition(ctx context.Context, c client.Client, object client.Object, conditions *[]metav1.Condition, mode authz.Mode, reason, message string, changed bool) error {
 	before := slices.Clone(*conditions)
-	if len(message) > 32768 {
-		runes := []rune(message)
-		message = string(runes[:min(32768, len(runes))])
-	}
+	message = boundConditionMessage(message)
 	if mode == authz.ModeOff {
 		meta.RemoveStatusCondition(conditions, authorizationCondition)
 	} else {
