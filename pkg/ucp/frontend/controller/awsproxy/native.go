@@ -157,29 +157,24 @@ func continueWith(r *request, rec *datamodel.AWSResource) error {
 	return nil
 }
 
-// useRoutedNative makes the native handler that routing picked for the region serve the delete that follows a first
-// create Cloud Control started, once UCP found and finished that create. The delete is a new operation, so a type that
-// keeps its native handler (native.KeepNative) never deletes through Cloud Control, whose delete may do less, such as
-// take no final snapshot. A create a native handler started keeps that handler for the delete. It saves the handler
-// on the record before UCP calls AWS, so the worker waits with it, and returns the record's new ETag.
-func (e *engine) useRoutedNative(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, armrpc_rest.Response, error) {
+// useRoutedNative makes the native handler that routing picked for the region serve r's delete of a record whose
+// first create Cloud Control started, so a type that keeps its native handler (native.KeepNative) never deletes
+// through Cloud Control, whose delete may do less, such as take no final snapshot. startDelete calls it before it
+// reserves the record when the record has the create's identifier, so the native handler finds the create by it, as
+// for its own create (see recoverNativeCreate), and after Cloud Control found the create otherwise. A create a native
+// handler started keeps that handler. It reports whether it switched the handler.
+func (e *engine) useRoutedNative(ctx context.Context, r *request, rec *datamodel.AWSResource) (bool, armrpc_rest.Response, error) {
 	if r.handler != nil || r.routed == nil {
-		return etag, nil, nil
+		return false, nil, nil
 	}
 	r.handler = r.routed
-	ucplog.FromContextOrDiscard(ctx).Info("Deleting with the native AWS handler after finishing a create Cloud Control started", "alias", r.id.Name())
+	ucplog.FromContextOrDiscard(ctx).Info("Deleting with the native AWS handler a resource whose create Cloud Control started", "alias", r.id.Name())
 	managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
 	if refused != nil || err != nil {
-		return etag, refused, err
+		return false, refused, err
 	}
 	r.managed = managed
-	rec.Properties.Handler = handlerName(r)
-	saved, err := e.store.Save(ctx, rec, etag)
-	if err != nil {
-		resp, err := saveError(r.id, err)
-		return etag, resp, err
-	}
-	return saved, nil, nil
+	return true, nil, nil
 }
 
 // handlerName returns the record's Handler for the handler that serves r.

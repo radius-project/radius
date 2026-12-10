@@ -76,9 +76,6 @@ func primaryIdentifierOf(properties map[string]any, schema string) (string, erro
 	if err := json.Unmarshal([]byte(schema), &identifiers); err != nil {
 		return "", err
 	}
-	if len(identifiers.PrimaryIdentifier) == 0 {
-		return "", nil
-	}
 	values, err := identifierValues(properties, identifiers.PrimaryIdentifier)
 	var missing *ucpaws.AWSMissingPropertyError
 	if errors.As(err, &missing) {

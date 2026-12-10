@@ -243,6 +243,17 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 	return running
 }
 
+// SetRunning makes Progress report op on the resource with the identifier as running for waits more calls, like an
+// operation another client, such as Cloud Control, started.
+func (h *Handler) SetRunning(identifier string, op native.Operation, waits int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running == nil {
+		h.running = map[string]*operation{}
+	}
+	h.running[identifier] = &operation{op: op, waits: waits}
+}
+
 // FailOn makes the next Update fail with err at its call-th AWS call, counting from 0, after the calls before it took
 // effect. A failure at the first call returns err. A later one returns a native.Failure with native.OutcomePartial,
 // and one at a call after the last, native.OutcomeApplied.

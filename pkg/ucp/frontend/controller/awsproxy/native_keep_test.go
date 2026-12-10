@@ -234,6 +234,54 @@ func Test_Native_KeepNative_PendingOperations(t *testing.T) {
 		require.Empty(t, h.cc.Calls())
 	})
 
+	t.Run("a delete waits for a create Cloud Control is still running, whose identifier the template gave", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, nativePath, nativeProperties(1))
+		h.fake.SetRunning("app-native", native.OperationCreate, 1)
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "still running in AWS. Delete again when it finishes.")
+		require.Equal(t, records.HandlerNative, h.record(nativePath).Properties.Handler, "the native handler waits for the create")
+		records.Now = time.Now
+		for _, result := range h.finish() {
+			require.Nil(t, result.Error)
+		}
+		require.Empty(t, writes(h.fake.Calls()))
+		require.Empty(t, h.record(nativePath).Properties.ClientToken)
+
+		resp = h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		h.requireDeletedWithToken(h.fake, nativePath)
+		require.Empty(t, h.cc.Calls())
+	})
+
+	t.Run("a native delete of a create Cloud Control started resumes as a delete after UCP loses it", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, nativePath, nativeProperties(1))
+		h.fake.Waits = 3
+		inner := h.db
+		// Resuming the create, the reservation, the native handler, and the delete token save; saving the delete AWS
+		// accepted fails.
+		h.failSavesAfter(4, errors.New("database is down"))
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+		require.Equal(t, []string{"Delete"}, methods(h.fake.Calls()), "the native delete reached AWS")
+		h.db = inner
+		rec := h.record(nativePath)
+		require.Empty(t, rec.Properties.ClientToken, "the delete no longer looks for the create")
+		token := rec.Properties.DeleteToken
+		require.NotEmpty(t, token)
+
+		records.Now = func() time.Time { return time.Now().Add(2 * (records.StaleAfter + time.Minute)) }
+		resp = h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		require.Equal(t, []string{"Delete"}, methods(h.fake.Calls()), "the delete is sent again, not a create search")
+		require.Equal(t, token, h.record(nativePath).Properties.DeleteToken)
+		records.Now = time.Now
+		h.requireDeletedWithToken(h.fake, nativePath)
+	})
+
 	t.Run("a Cloud Control delete AWS accepted finishes with Cloud Control", func(t *testing.T) {
 		h := newKeepHarness(t)
 		h.deploy(nativePath, nativeProperties(1))
@@ -325,6 +373,17 @@ func Test_Native_KeepNative_Existing(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
 		require.Equal(t, "identifier property Id must be a string", resp.message())
 		require.Empty(t, encoded.Calls())
+	})
+
+	t.Run("by a primary identifier that isn't a string, for a handler with no encoding", func(t *testing.T) {
+		h := newKeepHarness(t)
+		h.keep()
+		resp := h.do(func(o armrpc_controller.Options, c ucp_aws.Clients) (armrpc_controller.Controller, error) {
+			return NewGetAWSResourceWithPost(o, c, retry.NewNoOpRetryer())
+		}, http.MethodPost, providers+"AWS.Test/Native/:get", "", map[string]any{"properties": map[string]any{"Name": 5}})
+		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "identifier property Name must be a string")
+		require.Empty(t, h.fake.Calls())
 	})
 
 	t.Run("without any identifier", func(t *testing.T) {
