@@ -72,6 +72,10 @@ func (*Service) Name() string {
 // Run implements the main functionality of the service.
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	connection, err := controllerConnection(s.Options)
+	if err != nil {
+		return fmt.Errorf("configure controller UCP identity: %w", err)
+	}
 	metrics := s.Options.Config.MetricsProvider
 	proof, err := mtls.ProcessStartupProof(s.Options.Config.Authorization,
 		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
@@ -114,10 +118,15 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	logger.Info("Registering controllers.")
+	namespacePolicy, err := s.Options.Config.Authorization.NewNamespacePolicy()
+	if err != nil {
+		return fmt.Errorf("configure controller namespace policy: %w", err)
+	}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, SourceReader: mgr.GetAPIReader()}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
-		BaseURI:          s.Options.UCPConnection.Endpoint(),
-		ARMClientOptions: sdk.NewClientOptions(s.Options.UCPConnection),
+		BaseURI:          connection.Endpoint(),
+		ARMClientOptions: sdk.NewClientOptions(connection),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create resource deployments client: %w", err)
@@ -136,13 +145,14 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentTemplateReconciler{
+		Authorization:             authorization,
 		Discovery:                 discoveryClient,
 		KubernetesClient:          outputClient,
 		APIReader:                 mgr.GetAPIReader(),
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		EventRecorder:             mgr.GetEventRecorderFor("deploymenttemplate-controller"),
-		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
+		Radius:                    reconciler.NewRadiusClient(connection),
 		ResourceDeploymentsClient: resourceDeploymentsClient,
 		SecretInputs:              secretInputs,
 	}).SetupWithManager(mgr)
@@ -151,6 +161,7 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentResourceReconciler{
+		Authorization: authorization,
 		APIReader:     mgr.GetAPIReader(),
 		Discovery:     discoveryClient,
 		Client:        mgr.GetClient(),
@@ -161,7 +172,11 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentResource", err)
 	}
 
+	//nolint:staticcheck // SA1019: use the same event recorder as the deployment reconcilers
 	err = (&reconciler.FluxController{
+		Authorization:  authorization,
+		SourceReader:   mgr.GetAPIReader(),
+		EventRecorder:  mgr.GetEventRecorderFor("flux-controller"),
 		Client:         mgr.GetClient(),
 		ArchiveFetcher: reconciler.NewArchiveFetcher(),
 		FileSystem:     filesystem.NewOSFS(),

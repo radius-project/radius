@@ -22,10 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	"github.com/radius-project/radius/pkg/cli/clients"
@@ -67,6 +69,8 @@ const (
 // DeploymentTemplateReconciler owns all deployment and output deletion requests.
 // DeploymentResource objects are inventory projections, not independent workers.
 type DeploymentTemplateReconciler struct {
+	// Authorization gates the sole dispatcher, not passive inventory trackers.
+	Authorization             ReconcileAuthorization
 	Discovery                 discovery.DiscoveryInterface
 	KubernetesClient          dynamic.Interface
 	APIReader                 client.Reader
@@ -86,6 +90,9 @@ func (r *DeploymentTemplateReconciler) Reconcile(ctx context.Context, req ctrl.R
 	owner := &radappiov1alpha3.DeploymentTemplate{}
 	if err := r.reader().Get(ctx, req.NamespacedName, owner); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if err := authorizeReconcile(ctx, r.Client, r.Authorization, owner); err != nil {
+		return ctrl.Result{}, err
 	}
 	if owner.DeletionTimestamp != nil && !controllerutil.ContainsFinalizer(owner, DeploymentTemplateFinalizer) {
 		return ctrl.Result{}, nil
@@ -435,6 +442,9 @@ func (r *DeploymentTemplateReconciler) dispatchPut(ctx context.Context, owner *r
 		if poller.Done() {
 			resp, err := poller.Result(ctx)
 			if err != nil {
+				if missingDeployment(err) {
+					return r.trackPutByID(ctx, current)
+				}
 				return r.failedPutInventoryPending(ctx, current, err)
 			}
 			return r.completePut(ctx, current, resp)
@@ -456,8 +466,8 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 	if owner.Status.Operation.DeploymentID != "" {
 		resp, err := r.ResourceDeploymentsClient.Get(ctx, owner.Status.Operation.DeploymentID, sdkclients.DeploymentsClientAPIVersion)
 		if err != nil {
-			if clients.Is404Error(err) {
-				return r.failCoordinator(ctx, owner, err)
+			if missingDeployment(err) {
+				return r.blockCoordinator(ctx, owner, "deployment record is missing; establish the PUT outcome and complete output inventory before resuming")
 			}
 			return r.operationReadFailed(ctx, owner, safeDeploymentError(owner, err))
 		}
@@ -483,7 +493,9 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 	if err != nil {
 		return r.operationReadFailed(ctx, owner, err)
 	}
-	if _, err := poller.Poll(ctx); err != nil {
+	if missing, err := pollOperation(ctx, poller); missing {
+		return r.trackPutByID(ctx, owner)
+	} else if err != nil {
 		return r.operationReadFailed(ctx, owner, err)
 	}
 	if !poller.Done() {
@@ -494,9 +506,44 @@ func (r *DeploymentTemplateReconciler) pollPut(ctx context.Context, owner *radap
 	}
 	resp, err := poller.Result(ctx)
 	if err != nil {
+		if missingDeployment(err) {
+			return r.trackPutByID(ctx, owner)
+		}
 		return r.failedPutInventoryPending(ctx, owner, err)
 	}
 	return r.completePut(ctx, owner, resp)
+}
+
+// Poll can discard the HTTP response when an async status endpoint returns an
+// empty 204. In contrast, a Location poller accepts 204 as terminal success.
+func pollOperation[T any](ctx context.Context, poller sdkclients.Poller[T]) (missing bool, err error) {
+	var raw *http.Response
+	resp, err := poller.Poll(policy.WithCaptureResponse(ctx, &raw))
+	if resp != nil {
+		raw = resp
+	}
+	if raw != nil {
+		return raw.StatusCode == http.StatusNotFound || (err != nil && raw.StatusCode == http.StatusNoContent), err
+	}
+	return missingDeployment(err), err
+}
+
+func missingDeployment(err error) bool {
+	e, ok := errors.AsType[*azcore.ResponseError](err)
+	return ok && (e.StatusCode == http.StatusNotFound || e.StatusCode == http.StatusNoContent)
+}
+
+func (r *DeploymentTemplateReconciler) trackPutByID(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate) (ctrl.Result, error) {
+	id := owner.Status.Coordinator.ResourceID
+	if id == "" {
+		return r.blockCoordinator(ctx, owner, "PUT has no deployment ID for inventory recovery")
+	}
+	if owner.Status.Operation == nil {
+		owner.Status.Operation = &radappiov1alpha3.ResourceOperation{OperationKind: radappiov1alpha3.OperationKindPut}
+	}
+	owner.Status.Operation.DeploymentID = id
+	owner.Status.Coordinator.Phase = coordinatorPutRunning
+	return r.saveAndRequeue(ctx, owner)
 }
 
 func (r *DeploymentTemplateReconciler) failedPutInventoryPending(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, err error) (ctrl.Result, error) {
@@ -521,6 +568,9 @@ func (r *DeploymentTemplateReconciler) recoverFailedPutInventory(ctx context.Con
 	}
 	resp, err := r.ResourceDeploymentsClient.Get(ctx, owner.Status.Coordinator.ResourceID, sdkclients.DeploymentsClientAPIVersion)
 	if err != nil {
+		if missingDeployment(err) {
+			return r.blockCoordinator(ctx, owner, "failed deployment record is missing; recover its complete partial output inventory before resuming")
+		}
 		return r.operationReadFailed(ctx, owner, fmt.Errorf("read failed deployment inventory: %w", err))
 	}
 	if resp.Properties == nil {
@@ -554,15 +604,16 @@ func (r *DeploymentTemplateReconciler) retainPartialPutOutputs(owner *radappiov1
 }
 
 func (r *DeploymentTemplateReconciler) completePut(ctx context.Context, owner *radappiov1alpha3.DeploymentTemplate, resp sdkclients.ClientCreateOrUpdateResponse) (ctrl.Result, error) {
+	if resp.Properties == nil || resp.Properties.OutputResources == nil {
+		return r.trackPutByID(ctx, owner)
+	}
 	var outputs []string
-	if resp.Properties != nil {
-		for _, ref := range resp.Properties.OutputResources {
-			if ref != nil && ref.ID != nil && !slices.ContainsFunc(outputs, func(id string) bool { return sameOutput(id, *ref.ID) }) {
-				if _, err := resources.ParseResource(*ref.ID); err != nil {
-					return r.blockCoordinator(ctx, owner, fmt.Sprintf("invalid completed output: %v", err))
-				}
-				outputs = append(outputs, *ref.ID)
+	for _, ref := range resp.Properties.OutputResources {
+		if ref != nil && ref.ID != nil && !slices.ContainsFunc(outputs, func(id string) bool { return sameOutput(id, *ref.ID) }) {
+			if _, err := resources.ParseResource(*ref.ID); err != nil {
+				return r.blockCoordinator(ctx, owner, fmt.Sprintf("invalid completed output: %v", err))
 			}
+			outputs = append(outputs, *ref.ID)
 		}
 	}
 	state := owner.Status.Coordinator
@@ -686,7 +737,9 @@ func (r *DeploymentTemplateReconciler) pollDelete(ctx context.Context, owner *ra
 	if err != nil {
 		return r.operationReadFailed(ctx, owner, err)
 	}
-	if _, err := poller.Poll(ctx); err != nil {
+	if missing, err := pollOperation(ctx, poller); missing {
+		return r.blockCoordinator(ctx, owner, "DELETE operation record is missing; verify the original request cannot delete a replacement before resuming cleanup")
+	} else if err != nil {
 		return r.operationReadFailed(ctx, owner, err)
 	}
 	if !poller.Done() {
@@ -874,6 +927,10 @@ func findOutput(owner *radappiov1alpha3.DeploymentTemplate, id string) *radappio
 }
 
 func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1alpha3.DeploymentTemplate, except string, priority int) bool {
+	// Until the current spec is applied (tracker deletion clears the hash, and a failed PUT leaves it stale), the
+	// next deployment decides whether a pending output is still desired. Partial outputs of a failed PUT are not in
+	// status.outputResources, so don't rely on it. Until then, keep a dependency output while current outputs need it.
+	unresolved := owner.DeletionTimestamp == nil && !specApplied(owner)
 	for _, output := range owner.Status.Coordinator.Outputs {
 		if sameOutput(output.ID, except) {
 			continue
@@ -885,7 +942,7 @@ func (r *DeploymentTemplateReconciler) hasPriorDeleteOutputs(owner *radappiov1al
 		if otherPriority == 0 {
 			return true
 		}
-		if output.State == outputPendingDelete && otherPriority < priority {
+		if otherPriority < priority && (output.State == outputPendingDelete || unresolved) {
 			return true
 		}
 	}
@@ -1125,6 +1182,15 @@ func computeHash(owner *radappiov1alpha3.DeploymentTemplate) (string, error) {
 // A legacy hash is replaced with the current hash in the status of owner, which
 // Reconcile saves, so every DeploymentTemplate the controller reconciles is migrated
 // without a deployment.
+// specApplied reports whether status.statusHash matches the current spec, without migrating a legacy hash.
+func specApplied(owner *radappiov1alpha3.DeploymentTemplate) bool {
+	data, err := json.Marshal(owner.Spec)
+	if err != nil {
+		return false
+	}
+	return owner.Status.StatusHash == hashutil.Hex(data) || owner.Status.StatusHash == hashutil.LegacyHex(data)
+}
+
 func isUpToDate(owner *radappiov1alpha3.DeploymentTemplate) bool {
 	data, err := json.Marshal(owner.Spec)
 	if err != nil {

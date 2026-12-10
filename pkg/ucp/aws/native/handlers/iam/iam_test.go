@@ -84,11 +84,13 @@ func Test_Ownership_UserToGroupAddition(t *testing.T) {
 		Resend:  group("admins", "bo", "cy"),
 		Emptied: []map[string]any{group("admins"), {"GroupName": "admins"}},
 		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
-		Holds:   func(user string) map[string]any { return group("admins", user) },
-		Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
-		Add:     func(store *awsfake.CloudControl, user string) { addOutside(store, "admins", user) },
-		Fail:    nativetest.FailAt(failer),
-		After:   nativetest.AfterAt(failer),
+		// The group has the outsider before the create, so the create adds only the others.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{"bo"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		Holds:       func(user string) map[string]any { return group("admins", user) },
+		Members:     func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
+		Add:         func(store *awsfake.CloudControl, user string) { addOutside(store, "admins", user) },
+		Fail:        nativetest.FailAt(failer),
+		After:       nativetest.AfterAt(failer),
 	})
 }
 

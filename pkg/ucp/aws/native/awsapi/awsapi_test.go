@@ -289,7 +289,7 @@ func Test_ChangeMembers(t *testing.T) {
 					return nil
 				}
 			}
-			err := ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins",
+			err := ChangeMembers(m, owned, nil, "admins",
 				MemberCall{Removes: []any{"ANA"}, Call: call(0)},
 				MemberCall{Adds: []any{"cy"}, Call: call(1)},
 				MemberCall{Adds: []any{"di"}, Call: call(2)},
@@ -312,7 +312,7 @@ func Test_ChangeMembers(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, ChangeMembers(m, native.UpdateRequest{Owned: owned}, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
+	require.NoError(t, ChangeMembers(m, owned, nil, "admins", MemberCall{Adds: []any{"cy"}, Call: func() error { return nil }}))
 	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "BO"}}}, owned, "the members owned before stay as they are")
 }
 
@@ -332,15 +332,15 @@ func Test_ChangeMembers_Checkpoint(t *testing.T) {
 	}
 	run := func(failAt int) ([][]string, []int, error) {
 		saved, made := [][]string{}, []int{}
-		request := native.UpdateRequest{Owned: owned, Checkpoint: func(sets []map[string]any) error {
+		save := func(sets []map[string]any) error {
 			if len(saved) == failAt {
 				return errors.New("the record changed")
 			}
 			saved = append(saved, members(sets))
 			return nil
-		}}
+		}
 		call := func(i int) func() error { return func() error { made = append(made, i); return nil } }
-		err := ChangeMembers(m, request, "admins",
+		err := ChangeMembers(m, owned, save, "admins",
 			MemberCall{Removes: []any{"ana"}, Call: call(0)},
 			MemberCall{Adds: []any{"cy"}, Call: call(1)},
 			MemberCall{Adds: []any{"di"}, Call: call(2)},
@@ -369,7 +369,7 @@ func Test_ChangeMembers_Checkpoint(t *testing.T) {
 	require.Equal(t, []string{"bo"}, members(failure.Owned))
 
 	made = nil
-	err = ChangeMembers(m, native.UpdateRequest{Owned: owned, Checkpoint: func([]map[string]any) error { return errors.New("the record changed") }}, "admins",
+	err = ChangeMembers(m, owned, func([]map[string]any) error { return errors.New("the record changed") }, "admins",
 		MemberCall{Adds: []any{"cy"}, Call: func() error { made = append(made, 9); return nil }})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome, "nothing was sent")
