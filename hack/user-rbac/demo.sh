@@ -307,11 +307,15 @@ main() {
     expect_success "Bob shows his application" bob app show storefront
     expect_success "Bob shows the Redis cache the recipe created" bob resource show \
         Radius.Data/redisCaches storefront-cache -o json
-    log "\$ kubectl get deployments -n rbac-demo-staging (cluster administrator)"
-    # The recipe labels only the pod template, not the Deployment.
-    if cluster -n rbac-demo-staging get deployments \
-        -o jsonpath='{range .items[?(@.spec.template.metadata.labels.resource=="storefront-cache")]}{.metadata.name} args={.spec.template.spec.containers[0].args}{"\n"}{end}' |
-        tee -a "${LOG}" | grep -q 128mb; then
+    local columns='NAME:.metadata.name,STATUS:.status.phase,ARGS:.spec.containers[0].args'
+    log "\$ kubectl get pods -n rbac-demo-staging -l resource=storefront-cache -o custom-columns=${columns} (cluster administrator)"
+    # The recipe labels the pods, not the Deployment.
+    cluster -n rbac-demo-staging wait --for=condition=Ready pod -l resource=storefront-cache \
+        --timeout=120s >/dev/null 2>&1 || true
+    OUTPUT="$(cluster -n rbac-demo-staging get pods -l resource=storefront-cache \
+        -o "custom-columns=${columns}" 2>&1)" || true
+    printf '%s\n' "${OUTPUT}" | sed 's/^/    /' | tee -a "${LOG}"
+    if grep -q 'Running.*128mb' <<<"${OUTPUT}"; then
         record PASS "The recipe ran Redis in staging with alice's edited maxMemory"
     else
         record FAIL "No Redis deployment with maxMemory=128mb in rbac-demo-staging"
