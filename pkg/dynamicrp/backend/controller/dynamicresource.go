@@ -65,9 +65,14 @@ func NewDynamicResourceController(opts ctrl.Options, ucp *v20231001preview.Clien
 // schema from UCP - and is reported as Internal instead of being blamed on the
 // request content.
 //
-// Both paths stay terminal, as they were before. Returning the error instead
-// would also have the worker classify it as Internal, but only after
-// MaxOperationRetryCount retries, which #13742 does not ask for.
+// Both paths stay terminal, as they were before, and so is a returned error:
+// worker.runOperation converts it with extractError and calls
+// result.SetFailed(armErr, false), which completes the message rather than
+// requeueing it. Classifying here instead keeps the distinction where both
+// failure sources are known, and matches on the error chain with errors.As,
+// where extractError type-asserts the error itself, so a wrapped
+// *v1.ErrClientRP would lose its code. Schema validation returns it unwrapped
+// today, so that part is robustness rather than a current bug.
 func classifyValidationFailure(err error) ctrl.Result {
 	var clientErr *v1.ErrClientRP
 	if errors.As(err, &clientErr) {
