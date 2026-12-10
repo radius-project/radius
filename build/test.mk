@@ -56,8 +56,11 @@ GOTESTSUM_JSONFILE_DIR ?=
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
 UNIT_TEST_PACKAGES := ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/...
-# Import paths of packages to leave out of make test. CI sets it for the packages it tests in another job.
+# go list patterns of packages to leave out of make test, such as ./pkg/cli/helm or ./pkg/ucp/.... CI sets it for the
+# packages it tests in other jobs. A pattern without /... leaves out only that package.
 UNIT_TEST_EXCLUDE ?=
+# The packages CI tests in the Run Unit Tests (pkg/ucp) job.
+UNIT_TEST_UCP_PACKAGES := ./pkg/ucp/...
 
 .PHONY: test
 test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart unit tests. Script tests run in make test-scripts.
@@ -65,8 +68,14 @@ ifeq ($(strip $(UNIT_TEST_EXCLUDE)),)
 	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 else
 	packages="$$(go list $(UNIT_TEST_PACKAGES))" || exit 1; \
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$(printf '%s\n' $$packages | grep -vxF$(foreach package,$(UNIT_TEST_EXCLUDE), -e '$(package)')) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+	excluded="$$(go list $(UNIT_TEST_EXCLUDE))" || exit 1; \
+	packages="$$(printf '%s\n' "$$packages" | grep -vxF "$$excluded")"; \
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$packages -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 endif
+
+.PHONY: test-unit-ucp
+test-unit-ucp: test-get-envtools ## Runs the pkg/ucp unit tests, which CI runs in their own job
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_UCP_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 # CI tests pkg/cli/helm in its own job, in two shards that run at the same time, because its API server tests run one
 # at a time and take most of its time. The first shard runs these slow tests and the second runs every other test, so
@@ -220,6 +229,12 @@ test-release-controller: install-git-cliff ## Tests release controller input bin
 .PHONY: test-release-branch-commits
 test-release-branch-commits: ## Tests backport provenance and commit validation for release branches
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
+
+.PHONY: test-unit-test-groups
+test-unit-test-groups: ## Tests how make test splits the Go unit tests between the CI jobs
+	@bash ./.github/scripts/unit-test-groups_test.sh
+
+test-scripts: test-unit-test-groups
 
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows

@@ -484,8 +484,7 @@ func Test_Ownership_StopBeforeSend(t *testing.T) {
 	current := h.cc.Resource(membershipType, "admins")
 	current["Users"] = append(current["Users"].([]any), "di")
 	h.cc.Put(membershipType, "admins", current)
-	t.Cleanup(func() { records.Now = time.Now })
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	h.deployEventually(group("ana", "bo"))
 	require.ElementsMatch(t, []any{"bo", "ana"}, h.cc.Resource(membershipType, "admins")["Users"], "the rollback removes di, added outside Radius")
 }

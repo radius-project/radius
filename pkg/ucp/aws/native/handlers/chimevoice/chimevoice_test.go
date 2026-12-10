@@ -137,11 +137,13 @@ func Test_Ownership_TerminationCredentials(t *testing.T) {
 		Outside: outsider,
 		Resend:  creds(testVC, "bo", "secret-bo", "cy", "secret-cy"),
 		// AWS's API reference doesn't say a Put that fails applies none of its credentials.
-		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}, MayApplyWhenRejected: true}},
-		Members: func(properties map[string]any) []string { return usernamesOf(properties) },
-		Add:     func(store *awsfake.CloudControl, username string) { addOutside(store, testVC, username) },
-		Fail:    nativetest.FailAt(credentialsFailer),
-		After:   nativetest.AfterAt(credentialsFailer),
+		Calls: []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy", "di"}, MayApplyWhenRejected: true}},
+		// The create sets every password in one Put, which adds the usernames AWS didn't list before it.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{"bo", "cy", "di"}, MayApplyWhenRejected: true}},
+		Members:     func(properties map[string]any) []string { return usernamesOf(properties) },
+		Add:         func(store *awsfake.CloudControl, username string) { addOutside(store, testVC, username) },
+		Fail:        nativetest.FailAt(credentialsFailer),
+		After:       nativetest.AfterAt(credentialsFailer),
 	})
 }
 

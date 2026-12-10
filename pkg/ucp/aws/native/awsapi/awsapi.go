@@ -583,43 +583,44 @@ func containsFold(list []string, state string) bool {
 	return slices.ContainsFunc(list, func(v string) bool { return strings.EqualFold(v, state) })
 }
 
-// MemberCall is one call of an update that changes the members of a parent, for ChangeMembers. Removes and Adds are
-// the members the call removes and adds, as items of the handler's member list (see native.Members).
+// MemberCall is one call of a create or an update that changes the members of a parent, for ChangeMembers. Removes and
+// Adds are the members the call removes and adds, as items of the handler's member list (see native.Members).
 type MemberCall struct {
 	Removes []any
 	Adds    []any
 	Call    func() error
 }
 
-// ChangeMembers makes calls in order, the AWS calls of request, an update of a handler whose members m names, and
-// stops at the first that fails. The alias owns the members of request.Owned, without those the calls removed, which
-// AWS confirmed, and with those they added or were adding: request.Checkpoint saves that before each call that adds
-// members, with them, and after each call that removes members. When a call fails, ChangeMembers returns its error as a
-// native.Failure that says which members of the parent, whose Parent property is parent, the alias owns
-// (native.Failure.Owned): the members the failed call adds stay owned unless AWS rejected it. A removal that failed
-// isn't confirmed, so the alias still owns the member, whether or not AWS removed it.
+// ChangeMembers makes calls in order, the AWS calls of a create or an update of a handler whose members m names, and
+// stops at the first that fails. The alias owns the members of owned (native.UpdateRequest.Owned or
+// native.CreateRequest.Owned), without those the calls removed, which AWS confirmed, and with those they added or were
+// adding: save, the request's Checkpoint, saves that before each call that adds members, with them, and after each call
+// that removes members. When a call fails, ChangeMembers returns its error as a native.Failure that says which members
+// of the parent, whose Parent property is parent, the alias owns (native.Failure.Owned): the members the failed call
+// adds stay owned unless AWS rejected it. A removal that failed isn't confirmed, so the alias still owns the member,
+// whether or not AWS removed it.
 //
 // A failure of the first call is rejected when AWS rejected it (see Rejected), and unknown otherwise. A failure of a
 // later call is partly applied, as for Calls. A native.Failure the call returns keeps its message and outcome. When a
 // checkpoint fails, ChangeMembers makes no more calls, and returns a failure that the calls before it applied.
-func ChangeMembers(m *native.Members, request native.UpdateRequest, parent any, calls ...MemberCall) error {
-	return ChangeOwned(request, func(removed []any, added []any) []map[string]any {
-		return m.Owned(request.Owned, parent, removed, added)
+func ChangeMembers(m *native.Members, owned []map[string]any, save func([]map[string]any) error, parent any, calls ...MemberCall) error {
+	return ChangeOwned(save, func(removed []any, added []any) []map[string]any {
+		return m.Owned(owned, parent, removed, added)
 	}, calls...)
 }
 
 // ChangeOwned is ChangeMembers for a handler whose members native.Members can't name, such as Lake Formation
-// permissions. own returns what the alias owns, from request.Owned, given the members AWS confirmed removed, and those
-// it may have added.
-func ChangeOwned(request native.UpdateRequest, own func(removed []any, added []any) []map[string]any, calls ...MemberCall) error {
+// permissions. own returns what the alias owns, from the request's Owned, given the members AWS confirmed removed, and
+// those it may have added.
+func ChangeOwned(save func([]map[string]any) error, own func(removed []any, added []any) []map[string]any, calls ...MemberCall) error {
 	removed, added := []any{}, []any{}
 	// checkpoint saves what the alias owns with the members of the next call, next, which hasn't started. When the save
 	// fails, the alias owns what it did without them.
 	checkpoint := func(i int, next []any) error {
-		if request.Checkpoint == nil {
+		if save == nil {
 			return nil
 		}
-		if err := request.Checkpoint(own(removed, append(slices.Clone(added), next...))); err != nil {
+		if err := save(own(removed, append(slices.Clone(added), next...))); err != nil {
 			failure := &native.Failure{Message: "UCP couldn't save the members the alias owns, so it made no more calls. Deploy again: " + err.Error(), Outcome: native.OutcomePartial, Owned: own(removed, added)}
 			if i == 0 {
 				failure.Outcome = native.OutcomeRejected
@@ -655,6 +656,17 @@ func ChangeOwned(request native.UpdateRequest, own func(removed []any, added []a
 		return failure
 	}
 	return nil
+}
+
+// CreatedMembers returns the result of a create that ChangeMembers or ChangeOwned failed with err: the identifier when a
+// call before the failed one changed AWS (native.OutcomePartial), so UCP keeps it, and "" otherwise, so UCP finds the
+// create again by its client token.
+func CreatedMembers(identifier string, err error) (string, error) {
+	var failure *native.Failure
+	if errors.As(err, &failure) && failure.Outcome == native.OutcomePartial {
+		return identifier, err
+	}
+	return "", err
 }
 
 // failureOf returns err, from a call that changes AWS, as a new native.Failure with how much of the call AWS applied: a

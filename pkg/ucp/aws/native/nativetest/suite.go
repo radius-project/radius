@@ -3326,8 +3326,12 @@ type scoped struct {
 	r *recorder
 }
 
+// ReadScoped fails with a server error when lose set a loss for "Read", which never reaches the handler.
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
 	s.r.note("Read")
+	if _, lost := s.r.takeLoss("Read"); lost {
+		return nil, errLost
+	}
 	if s.r.lagged() {
 		s.r.hide()
 		return nil, native.ErrNotFound

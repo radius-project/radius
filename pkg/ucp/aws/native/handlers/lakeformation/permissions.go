@@ -561,7 +561,9 @@ func (h *Permissions) templateForm(ctx context.Context, region string, identifie
 	return t.Principal, t.Resource, nil
 }
 
-// Create grants the template's permissions.
+// Create grants the template's permissions. When the grant fails, the alias owns the permissions and grant options it
+// owned (request.Owned), and, unless AWS rejected the grant, those the grant adds that the read before the create
+// (request.Current) didn't show (see awsapi.ChangeOwned).
 func (h *Permissions) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if err := checkTemplate(request.Properties); err != nil {
 		return "", err
@@ -584,7 +586,10 @@ func (h *Permissions) Create(ctx context.Context, request native.CreateRequest) 
 	if identifier, err = h.ResolveIdentifier(ctx, request.Region, identifier); err != nil {
 		return "", err
 	}
-	if err := h.grant(ctx, request.Region, t, perms, grants); err != nil {
+	adds := units(minus(perms, awsapi.Strings(request.Current, "Permissions")), minus(grants, awsapi.Strings(request.Current, "PermissionsWithGrantOption")))
+	if err := awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
+		return ownedAfter(request.Owned, request.Properties, removed, added)
+	}, awsapi.MemberCall{Adds: adds, Call: func() error { return h.grant(ctx, request.Region, t, perms, grants) }}); err != nil {
 		return "", err
 	}
 	return identifier, nil
@@ -645,8 +650,8 @@ func (h *Permissions) Update(ctx context.Context, request native.UpdateRequest) 
 			Call: func() error { return h.grant(ctx, request.Region, t, addPerms, c.addGrants) },
 		})
 	}
-	return awsapi.ChangeOwned(request, func(removed []any, added []any) []map[string]any {
-		return ownedAfter(request, removed, added)
+	return awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
+		return ownedAfter(request.Owned, request.Desired, removed, added)
 	}, calls...)
 }
 
@@ -687,10 +692,10 @@ func units(perms []string, grants []string) []any {
 	return out
 }
 
-// ownedAfter returns what the alias owns after an update of request: request.Owned, without the units in removed, and
-// with those in added, as one set.
-func ownedAfter(request native.UpdateRequest, removed []any, added []any) []map[string]any {
-	perms, grants := managedOf(request.Owned)
+// ownedAfter returns what the alias owns after a create or an update to desired: owned, without the units in removed,
+// and with those in added, as one set.
+func ownedAfter(owned []map[string]any, desired map[string]any, removed []any, added []any) []map[string]any {
+	perms, grants := managedOf(owned)
 	for _, unit := range removed {
 		if p, ok := strings.CutPrefix(unit.(string), permissionUnit); ok {
 			perms = minus(perms, []string{p})
@@ -705,7 +710,7 @@ func ownedAfter(request native.UpdateRequest, removed []any, added []any) []map[
 			grants = union(grants, []string{g})
 		}
 	}
-	return []map[string]any{ownedSet(request.Desired, perms, grants)}
+	return []map[string]any{ownedSet(desired, perms, grants)}
 }
 
 // Delete fails, because UCP deletes permissions with DeleteScoped, which revokes only the permissions the alias manages.
