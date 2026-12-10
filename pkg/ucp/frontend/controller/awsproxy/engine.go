@@ -1194,11 +1194,10 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 // startDelete reserves the record and deletes its AWS resource, and the worker removes the record when AWS finishes.
 // A record with no identifier and no client token has nothing in AWS, so only the record is removed. One with a client
 // token has a create that may have reached AWS, which recoverCreate, or recoverNativeCreate for a native handler, finds
-// first, with the handler that started it, except that the native handler routing picks finds a create Cloud Control
-// started by its identifier, when the record has it. The delete that follows is a new operation, which the native
-// handler sends when routing picks it, even after a create Cloud Control started (see useRoutedNative). When AWS has
-// no resource, or the identifier now names a resource of another product, only the record is removed (see
-// isGoneForDelete).
+// first, with the handler that started it (see recoverCloudControlCreate for a create Cloud Control started that the
+// native handler deletes). The delete that follows is a new operation, which the native handler sends when
+// routing picks it, even after a create Cloud Control started (see useRoutedNative). When AWS has no resource, or the
+// identifier now names a resource of another product, only the record is removed (see isGoneForDelete).
 //
 // The type's onDelete metadata can change that, for a record that holds a resource: nothing removes only the record,
 // leave keeps the record and returns 204, and reset has the native handler reset the resource instead of deleting it (see startDeleteCall). Neither
@@ -1244,15 +1243,12 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		return e.removeRecord(ctx, r, etag)
 	}
 
+	// A first create Cloud Control started is found before the delete when the record has no identifier, and also when
+	// the native handler routing picks deletes it (see recoverCloudControlCreate).
+	recoverByCloudControl := records.IsFirstCreate(rec) && r.handler == nil && (rec.Properties.AWSIdentifier == "" || r.routed != nil)
 	if rec.Properties.AWSIdentifier == "" && records.IsFirstCreate(rec) && createRecoveryMayCreate(r) && isBound(ctx) {
 		// Finding the create may send a create, a write the request's record did not approve.
 		return conflict("An interrupted create of the AWS resource %q must be resumed by a request approved to write it.", r.id.Name()), nil
-	}
-
-	if records.IsFirstCreate(rec) && rec.Properties.AWSIdentifier != "" {
-		if _, resp, err := e.useRoutedNative(ctx, r, rec); resp != nil || err != nil {
-			return resp, err
-		}
 	}
 
 	// A delete whose earlier attempt may have reached AWS keeps its delete token, or its reservation, which a resumed
@@ -1267,14 +1263,18 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 	if resp != nil || err != nil {
 		return resp, err
 	}
-	recovering := records.IsFirstCreate(rec) && r.handler == nil
 	switch {
 	case records.IsFirstCreate(rec) && r.handler != nil:
 		etag, resp, err = e.recoverNativeCreate(ctx, r, rec, etag)
 		if resp != nil || err != nil {
 			return resp, err
 		}
-	case rec.Properties.AWSIdentifier == "":
+	case recoverByCloudControl && rec.Properties.AWSIdentifier != "":
+		etag, resp, err = e.recoverCloudControlCreate(ctx, r, rec, etag)
+		if resp != nil || err != nil {
+			return resp, err
+		}
+	case recoverByCloudControl:
 		etag, resp, err = e.recoverCreate(ctx, r, rec, etag)
 		if resp != nil || err != nil {
 			return resp, err
@@ -1289,16 +1289,8 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		})
 		return rejected(r), nil
 	}
-	if recovering {
-		switched, resp, err := e.useRoutedNative(ctx, r, rec)
-		if switched && resp == nil && err == nil {
-			// The worker waits with the handler the record names.
-			rec.Properties.Handler = handlerName(r)
-			etag, err = e.store.Save(ctx, rec, etag)
-			if err != nil {
-				resp, err = saveError(r.id, err)
-			}
-		}
+	if recoverByCloudControl {
+		etag, resp, err = e.useRoutedNative(ctx, r, rec, etag)
 		if resp != nil || err != nil {
 			e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 				records.ClearPending(rec)
@@ -1425,6 +1417,44 @@ func (e *engine) recoverCreate(ctx context.Context, r *request, rec *datamodel.A
 		return "", resp, err
 	}
 	return etag, nil, nil
+}
+
+// recoverCloudControlCreate finds a first create Cloud Control started whose record has the identifier, before the
+// native handler routing picks deletes it. The native handler reads AWS by the identifier first: a resource AWS has,
+// even one still creating, is then found as for a native create (see recoverNativeCreate), with no create sent, and
+// the native handler waits for it. When AWS has none, Cloud Control may have accepted the create and not started it
+// yet, so Cloud Control finds it with its client token (see recoverCreate) rather than UCP removing the record, which
+// would leave the resource the create makes later with no record. That may send the create, so a request approved
+// only to delete gets 409.
+func (e *engine) recoverCloudControlCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, armrpc_rest.Response, error) {
+	keepCreate := func() {
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			rec.Properties.PendingOperation = records.OperationCreate
+			rec.SetProvisioningState(v1.ProvisioningStateAccepted)
+		})
+	}
+	_, err := r.routed.Progress(ctx, r.region, rec.Properties.AWSIdentifier, native.OperationCreate)
+	switch {
+	case err == nil:
+		r.handler = r.routed
+		managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
+		if refused != nil || err != nil {
+			keepCreate()
+			return "", refused, err
+		}
+		r.managed = managed
+		// The worker waits for a create still running with the handler the record names.
+		rec.Properties.Handler = handlerName(r)
+		return e.recoverNativeCreate(ctx, r, rec, etag)
+	case !isGoneForDelete(err):
+		keepCreate()
+		resp, err := handleError(ctx, r.id, err)
+		return "", resp, err
+	case isBound(ctx):
+		keepCreate()
+		return "", conflict("An interrupted create of the AWS resource %q must be resumed by a request approved to write it.", r.id.Name()), nil
+	}
+	return e.recoverCreate(ctx, r, rec, etag)
 }
 
 // removeRecord removes the record when AWS has nothing to delete. It removes the record only if it is unchanged since

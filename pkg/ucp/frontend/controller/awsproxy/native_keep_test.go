@@ -37,6 +37,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
 const (
@@ -225,35 +227,96 @@ func Test_Native_KeepNative_PendingOperations(t *testing.T) {
 	t.Run("a delete of a create Cloud Control started, whose identifier the template gave, deletes natively", func(t *testing.T) {
 		h := newKeepHarness(t)
 		loseCloudControlCreate(h, nativePath, nativeProperties(1))
-		require.Equal(t, "app-native", h.record(nativePath).Properties.AWSIdentifier)
+		rec := h.record(nativePath)
+		require.Equal(t, "app-native", rec.Properties.AWSIdentifier)
 
 		resp := h.delete(nativePath, testOwner)
 		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		require.Empty(t, h.cc.Calls(), "the native handler finds the cluster, so nothing sends the create again")
+		require.Equal(t, []string{"Delete"}, writes(h.fake.Calls()))
 		records.Now = time.Now
 		h.requireDeletedWithToken(h.fake, nativePath)
-		require.Empty(t, h.cc.Calls())
 	})
 
-	t.Run("a delete waits for a create Cloud Control is still running, whose identifier the template gave", func(t *testing.T) {
+	t.Run("a delete waits natively for a create Cloud Control started that is still creating", func(t *testing.T) {
 		h := newKeepHarness(t)
 		loseCloudControlCreate(h, nativePath, nativeProperties(1))
-		h.fake.SetRunning("app-native", native.OperationCreate, 1)
+		h.fake.SetRunning("app-native", native.OperationCreate, 3)
 
 		resp := h.delete(nativePath, testOwner)
 		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "still running in AWS. Delete again when it finishes.")
-		require.Equal(t, records.HandlerNative, h.record(nativePath).Properties.Handler, "the native handler waits for the create")
+		require.Empty(t, h.cc.Calls())
+		rec := h.record(nativePath)
+		require.Equal(t, records.HandlerNative, rec.Properties.Handler, "the native handler waits for the cluster")
+		require.NotEmpty(t, rec.Properties.ClientToken, "a PUT can't take the create as finished")
 		records.Now = time.Now
 		for _, result := range h.finish() {
 			require.Nil(t, result.Error)
 		}
-		require.Empty(t, writes(h.fake.Calls()))
 		require.Empty(t, h.record(nativePath).Properties.ClientToken)
 
 		resp = h.delete(nativePath, testOwner)
 		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
 		h.requireDeletedWithToken(h.fake, nativePath)
+	})
+
+	t.Run("a delete waits for a create Cloud Control accepted and hasn't started, whose identifier the template gave", func(t *testing.T) {
+		h := newKeepHarness(t)
+		h.cc.PendingReads = 1
+		loseCloudControlCreate(h, nativePath, nativeProperties(1))
+		// Cloud Control accepted the create, but it is PENDING, so AWS has no cluster yet.
+		created := h.cc.Resource(nativeType, "app-native")
+		h.cc.Remove(nativeType, "app-native")
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "still running in AWS. Delete again when it finishes.")
+		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()), "Cloud Control finds the create by its client token")
+		require.Empty(t, writes(h.fake.Calls()), "the native handler can't tell the create is coming")
+		rec := h.record(nativePath)
+		require.NotNil(t, rec, "the record stays, so the resource the create makes is never orphaned")
+		require.Empty(t, rec.Properties.Handler, "Cloud Control waits for its create")
+
+		h.cc.Put(nativeType, "app-native", created)
+		records.Now = time.Now
+		for _, result := range h.finish() {
+			require.Nil(t, result.Error)
+		}
+		require.Empty(t, h.record(nativePath).Properties.ClientToken)
+
+		resp = h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
+		h.requireDeletedWithToken(h.fake, nativePath)
+	})
+
+	t.Run("a delete of a create Cloud Control no longer knows finds the cluster natively", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, nativePath, nativeProperties(1))
+		// Cloud Control keeps a client token for 36 hours, so a later resend would be a new create, which fails
+		// because the cluster exists.
+		h.cc.ExpireClientTokens()
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusAccepted, resp.status, resp.raw)
 		require.Empty(t, h.cc.Calls())
+		records.Now = time.Now
+		h.requireDeletedWithToken(h.fake, nativePath)
+		require.Zero(t, h.cc.Count(nativeType))
+	})
+
+	t.Run("a delete approved only to delete doesn't send again a create Cloud Control started", func(t *testing.T) {
+		h := newKeepHarness(t)
+		loseCloudControlCreate(h, nativePath, nativeProperties(1))
+		h.cc.Remove(nativeType, "app-native")
+		bindWork(t, &execution.AWSPlaneWork{RecordID: testRecordID, ResourceID: strings.ToLower(nativePath), Action: execution.AWSPlaneAction(resources.MustParse(nativePath), execution.AWSPlaneDelete)})
+
+		resp := h.delete(nativePath, testOwner)
+		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "must be resumed by a request approved to write it")
+		require.Empty(t, h.cc.Calls(), "finding the create may send one")
+		require.Empty(t, writes(h.fake.Calls()))
+		require.NotNil(t, h.record(nativePath))
 	})
 
 	t.Run("a native delete of a create Cloud Control started resumes as a delete after UCP loses it", func(t *testing.T) {
@@ -261,7 +324,7 @@ func Test_Native_KeepNative_PendingOperations(t *testing.T) {
 		loseCloudControlCreate(h, nativePath, nativeProperties(1))
 		h.fake.Waits = 3
 		inner := h.db
-		// Resuming the create, the reservation, the native handler, and the delete token save; saving the delete AWS
+		// Resuming the create, the reservation, the found create, and the delete token save; saving the delete AWS
 		// accepted fails.
 		h.failSavesAfter(4, errors.New("database is down"))
 		resp := h.delete(nativePath, testOwner)
