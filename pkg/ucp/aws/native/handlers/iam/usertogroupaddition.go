@@ -20,7 +20,6 @@ package iam
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -206,27 +205,24 @@ func (h *UserToGroupAddition) remove(ctx context.Context, region string, group s
 	}
 }
 
-// Create adds the users to the group, one call each, and returns the identifier. A template without GroupName or
-// Users is rejected before any call. A failure after the first call is partly applied, and the identifier is returned
-// with it, so the record keeps the users added; a redeploy adds the rest. A failure of the first call added nothing,
-// so no identifier is returned with it.
+// Create adds the users the group didn't have before the create (request.Current) to the group, one call each, and
+// returns the identifier. A template without GroupName or Users is rejected before any call. When a call fails, the
+// alias owns the users it owned (request.Owned), and those a call added or may have added (see awsapi.ChangeMembers),
+// never a user the group had before. A failure after the first call is partly applied, and the identifier is returned
+// with it, so the record keeps it; a redeploy adds the rest. A failure of the first call added nothing UCP can find by
+// the identifier, so none is returned with it.
 func (h *UserToGroupAddition) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	group := awsapi.String(request.Properties, "GroupName")
-	users := without(request.Properties, nil)
-	if group == "" || len(users) == 0 {
+	if group == "" || len(without(request.Properties, nil)) == 0 {
 		return "", &native.Failure{Message: "set GroupName and at least one user in Users", ClientError: true, Outcome: native.OutcomeRejected}
 	}
 	identifier := group + "|" + native.GenerateName(request.ClientToken)
-	calls := []func() error{}
-	for _, u := range users {
-		calls = append(calls, h.add(ctx, request.Region, group, u))
+	calls := []awsapi.MemberCall{}
+	for _, u := range without(request.Properties, request.Current) {
+		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
 	}
-	if err := awsapi.Calls(calls...); err != nil {
-		var failure *native.Failure
-		if errors.As(err, &failure) {
-			return identifier, err
-		}
-		return "", err
+	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, group, calls...); err != nil {
+		return awsapi.CreatedMembers(identifier, err)
 	}
 	return identifier, nil
 }
@@ -247,7 +243,7 @@ func (h *UserToGroupAddition) Update(ctx context.Context, request native.UpdateR
 	for _, u := range without(request.Desired, request.Current) {
 		calls = append(calls, awsapi.MemberCall{Adds: []any{u}, Call: h.add(ctx, request.Region, group, u)})
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["GroupName"], calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["GroupName"], calls...)
 }
 
 // Delete fails, because a delete removes only the users the template added. UCP calls DeleteScoped instead.

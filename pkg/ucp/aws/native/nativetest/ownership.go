@@ -17,6 +17,8 @@ limitations under the License.
 package nativetest
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,21 +28,24 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
+	"github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-// Ownership checks, through UCP's controllers and worker, which members of a parent the alias owns after an update
-// fails at each of its AWS calls, or UCP stops in it, for a handler whose resource is some members of a parent
+// Ownership checks, through UCP's controllers and worker, which members of a parent the alias owns after an update or
+// a create fails at each of its AWS calls, or UCP stops in it, for a handler whose resource is some members of a parent
 // (native.ScopedReader). Members are named as strings, such as a user's name, so the checks compare sets of names.
 //
 // The alias deploys Last, then the update to Next, which also lists Outside, a member the parent has from before the
 // update, added outside Radius. After the update fails, a rollback to Last, or a delete, must remove every member the
 // update may have added, and leave Outside, and every member whose removal AWS confirmed that someone adds again
-// outside Radius.
+// outside Radius. A create of Next, for a type whose first deploy creates the resource, is checked the same way (see
+// Ownership.CreateCalls).
 type Ownership struct {
 	// Suite gives the type and the handler. Its FailCall isn't used.
 	Suite Suite
@@ -51,6 +56,11 @@ type Ownership struct {
 
 	// Calls are the members each AWS call of the update from Last to Next removes and adds, in order.
 	Calls []MemberChange
+
+	// CreateCalls are the members each AWS call of a create of Next adds, in order, while the parent has Outside, which
+	// the create doesn't add. They add every member Next lists but Outside. They are required when the first deploy of
+	// Next creates the resource rather than taking it over.
+	CreateCalls []MemberChange
 
 	// Members returns the members the properties a Read of the parent returns list.
 	Members func(properties map[string]any) []string
@@ -129,12 +139,24 @@ var failures = []struct {
 
 // RunOwnership runs every case of o: the cases that check which members the alias owns after an update from Last
 // fails at each AWS call or UCP stops in it, and the invariant cases (see invariantRun), which start from each state
-// an update can begin from.
+// an update can begin from, including those a create of Next leaves.
 func RunOwnership(t *testing.T, o Ownership) {
 	if o.Resend == nil && o.Suite.NewHandler(awsfake.NewCloudControl()).Options().Recovery == native.RecoverByResend {
 		require.Fail(t, "set Ownership.Resend, because the handler sends a lost create again")
 	}
-	t.Run("invariants", o.runInvariants)
+	takesOver := o.takesOver(t)
+	if !takesOver {
+		require.NotEmpty(t, o.CreateCalls, "set Ownership.CreateCalls, because the first deploy of Next creates the resource")
+		added := []string{}
+		for _, c := range o.CreateCalls {
+			added = unionMembers(added, c.Adds)
+		}
+		require.ElementsMatch(t, withoutMembers(o.Members(o.Next), []string{o.Outside}), added, "CreateCalls add every member of Next but Outside")
+	}
+	t.Run("invariants", func(t *testing.T) { o.runInvariants(t, takesOver) })
+	if !takesOver {
+		o.runCreates(t)
+	}
 	for i, emptied := range o.Emptied {
 		o.runEmptied(t, fmt.Sprintf("template %d with no members", i+1), emptied)
 	}
@@ -276,6 +298,168 @@ func (o Ownership) failedUpdate(t *testing.T, call int, err error, after bool, r
 		o.Add(h.cc, member)
 	}
 	return h, owned, last
+}
+
+// runCreates runs the cases of a create of Next whose read of the parent fails, and, for a type whose create makes more
+// than one call, of one that UCP stopped in after its first AWS call. The first deploy of Next creates the resource.
+func (o Ownership) runCreates(t *testing.T) {
+	t.Run("a create of Next whose read of the parent fails sends nothing and saves no record", func(t *testing.T) {
+		h := o.Suite.newHarness(t)
+		o.Add(h.cc, o.Outside)
+		h.handler.lose("Read", false)
+		resp := h.put(o.Next)
+		require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+		require.Nil(t, h.record())
+		require.NotContains(t, h.handler.reset(), "Create")
+		require.ElementsMatch(t, []string{o.Outside}, o.present(h))
+	})
+	if o.Resend != nil && o.Holds != nil {
+		t.Run("a lost create of Last, then a deploy of Resend whose read before the resend fails, then another alias lists a member only Resend lists", func(t *testing.T) {
+			unsent := withoutMembers(o.Members(o.Resend), o.Members(o.Last))
+			require.NotEmpty(t, unsent, "Resend lists a member Last doesn't")
+			h := o.Suite.newHarness(t)
+			h.handler.lose("Create", true)
+			resp := h.put(o.Last)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			h.handler.lose("Read", false)
+			h.handler.reset()
+			resp = h.put(o.Resend)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			require.NotContains(t, h.handler.reset(), "Create", "the read failed, so UCP didn't send the create again")
+			require.ElementsMatch(t, o.Members(o.Last), o.Members(h.record().Properties.PendingLastApplied), "the record keeps the lost create's members")
+			resp = h.putAt(otherPath(h), o.Holds(unsent[0]))
+			require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
+		})
+	}
+	if o.Resend != nil && !o.KeepOnDelete {
+		t.Run("a lost create of Next, then a delete whose read before it sends the create again fails, then a delete", func(t *testing.T) {
+			h := o.Suite.newHarness(t)
+			o.Add(h.cc, o.Outside)
+			h.handler.lose("Create", true)
+			resp := h.put(o.Next)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			owned := o.saved(h)
+			h.handler.lose("Read", false)
+			h.handler.reset()
+			resp = h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			require.NotContains(t, h.handler.reset(), "Create", "the read failed, so UCP didn't send the create again")
+			require.True(t, records.IsFirstCreate(h.record()), "the record keeps the create")
+			require.ElementsMatch(t, owned, o.saved(h))
+			h.removeEventually()
+			require.Nil(t, h.record())
+			require.ElementsMatch(t, []string{o.Outside}, o.present(h), "the delete removes the members the create added")
+		})
+	}
+	if o.Resend != nil && !o.KeepOnDelete {
+		t.Run("a lost create of Last an older UCP saved without the members it owns, then a resend of Resend whose first call is lost, then a delete, removes every member", func(t *testing.T) {
+			h := o.Suite.newHarness(t)
+			h.handler.lose("Create", true)
+			resp := h.put(o.Last)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			// An older UCP saved no ownedMembers for a create, so the alias owns every member its template lists, and the
+			// resend starts from them.
+			require.NoError(t, clearOwned(t.Context(), h.db, h.path()))
+			require.Nil(t, h.record().Properties.OwnedMembers)
+			require.ElementsMatch(t, o.Members(o.Last), o.present(h))
+			o.Fail(h.handler.Handler, 0, errLost, true)
+			resp = h.put(o.Resend)
+			require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+			o.Fail(h.handler.Handler, 0, nil, false)
+			require.Subset(t, o.saved(h), o.Members(o.Last), "the alias still owns the lost create's members")
+			h.removeEventually()
+			require.Nil(t, h.record())
+			require.Empty(t, o.present(h), "the delete removes every member the template lists")
+		})
+	}
+	if o.After == nil || o.Fail == nil || len(o.CreateCalls) < 2 || len(o.CreateCalls[1].Adds) == 0 {
+		return
+	}
+	unsent := o.CreateCalls[1].Adds
+	for _, deploy := range []bool{false, true} {
+		name := "a delete"
+		if deploy {
+			name = "a rollback to Last"
+		}
+		t.Run("UCP stops in a create of Next after call 1, then "+name+" sends the create again and AWS rejects its first call", func(t *testing.T) {
+			h := o.stoppedCreate(t)
+			// The resend adds the members the create never sent, starting with those of its second call.
+			o.Fail(h.handler.Handler, 0, failures[0].err, false)
+			if deploy {
+				resp := h.put(o.Last)
+				require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			} else {
+				resp := h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil)
+				require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			}
+			require.ElementsMatch(t, o.CreateCalls[0].Adds, o.saved(h), "AWS rejected the resend's add, so the alias doesn't own its members")
+			// Someone adds them outside Radius. They are not the alias's, so a delete leaves them.
+			for _, member := range unsent {
+				o.Add(h.cc, member)
+			}
+			records.Now = time.Now
+			before := o.present(h)
+			h.removeEventually()
+			require.Nil(t, h.record())
+			require.ElementsMatch(t, withoutMembers(before, o.CreateCalls[0].Adds), o.present(h), "the delete removes the members the create added, and leaves those someone added outside Radius")
+		})
+	}
+	if o.Holds != nil {
+		t.Run("UCP stops in a create of Next after call 1, then another alias lists a member the create never sent", func(t *testing.T) {
+			h := o.stoppedCreate(t)
+			// A DELETE of the alias sends the create again with its template, which may add the member, so the create
+			// still holds it.
+			resp := h.putAt(otherPath(h), o.Holds(unsent[0]))
+			require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+			require.Nil(t, h.recordAt(otherPath(h)))
+		})
+	}
+}
+
+// clearOwned removes ownedMembers from the record id, as a record an older UCP saved has none.
+func clearOwned(ctx context.Context, db database.Client, id string) error {
+	obj, err := db.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(obj.Data)
+	if err != nil {
+		return err
+	}
+	data := map[string]any{}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	delete(data["properties"].(map[string]any), "ownedMembers")
+	return db.Save(ctx, &database.Object{Metadata: database.Metadata{ID: obj.ID}, Data: data}, database.WithETag(obj.ETag))
+}
+
+// stoppedCreate adds Outside to the parent, and creates Next, but UCP stops once the create's first AWS call took
+// effect, and a later request finds the create stale. The record owns the members of that call.
+func (o Ownership) stoppedCreate(t *testing.T) *harness {
+	h := o.Suite.newHarness(t)
+	o.Add(h.cc, o.Outside)
+	stop(t, h, func(fn func()) { o.After(h.handler.Handler, 0, fn) })
+	resp := h.put(o.Next)
+	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+	require.Equal(t, records.OperationCreate, h.record().Properties.PendingOperation, "the create is still reserved")
+	require.ElementsMatch(t, o.CreateCalls[0].Adds, o.saved(h))
+	t.Cleanup(func() { records.Now = time.Now })
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	return h
+}
+
+// createOwned returns the members a create of Next owns once its call-th AWS call failed or UCP stopped after it: those
+// of the calls before it, and its own when applied is true, because it may have taken effect.
+func (o Ownership) createOwned(call int, applied bool) []string {
+	out := []string{}
+	for _, c := range o.CreateCalls[:call] {
+		out = unionMembers(out, c.Adds)
+	}
+	if applied {
+		out = unionMembers(out, o.CreateCalls[call].Adds)
+	}
+	return out
 }
 
 // saved returns the members the record shows the alias owns (ownedMembers).

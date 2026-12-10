@@ -390,7 +390,10 @@ func (h *TerminationCredentials) settleRemoved(ctx context.Context, region strin
 
 // Create sets the template's credentials on the Voice Connector and returns the identifier. AWS rejects the Put when
 // the Voice Connector has no termination settings, or would then have more than 10 credentials. Unless AWS has no
-// such Voice Connector, a failed Put may have applied some credentials, so Create returns the identifier with it.
+// such Voice Connector, a failed Put may have applied some credentials, so Create returns the identifier with it. The
+// alias owns the usernames it owned (request.Owned), and, unless AWS rejected the Put, those the Put adds that the read
+// before the create (request.Current) didn't list (see awsapi.ChangeMembers). Setting the password of a username AWS
+// already lists, such as one added outside Radius, doesn't make it the alias's.
 //
 // Before a delete, UCP sends a lost create again without write-only values, so with no passwords. The identifier
 // depends only on the client token, so Create then returns it without a call, and the delete removes the usernames the
@@ -407,7 +410,15 @@ func (h *TerminationCredentials) Create(ctx context.Context, request native.Crea
 	if _, credentials, err = withPasswords(request.Properties); err != nil {
 		return "", err
 	}
-	if err := h.put(ctx, request.Region, vc, credentials); err != nil {
+	current := usernamesOf(request.Current)
+	added := []string{}
+	for _, c := range credentials {
+		if !slices.Contains(current, c.username) {
+			added = append(added, c.username)
+		}
+	}
+	put := awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region, vc, credentials) }}
+	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, vc, put); err != nil {
 		// AWS may have applied a Put it didn't reject, so UCP keeps the identifier, and a delete removes the usernames.
 		var failure *native.Failure
 		if errors.As(err, &failure) && failure.Outcome != native.OutcomeRejected {
@@ -464,7 +475,7 @@ func (h *TerminationCredentials) Update(ctx context.Context, request native.Upda
 		}
 		calls = append(calls, awsapi.MemberCall{Adds: usernameItems(added), Call: func() error { return h.put(ctx, request.Region, vc, set) }})
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired[voiceConnectorIDProperty], calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired[voiceConnectorIDProperty], calls...)
 }
 
 // usernameItems returns the usernames as items of the Credentials property, without passwords.

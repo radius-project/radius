@@ -55,9 +55,40 @@ GOTESTSUM_JSONFILE_DIR ?=
 # We need the double dash here to separate the 'gotestsum' options from the 'go test' options
 GOTEST_TOOL ?= go tool gotestsum $(GOTESTSUM_OPTS) $(if $(GOTESTSUM_JSONFILE_DIR),--jsonfile=$(GOTESTSUM_JSONFILE_DIR)/$@.jsonl) --
 
+UNIT_TEST_PACKAGES := ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/...
+# go list patterns of packages to leave out of make test, such as ./pkg/cli/helm or ./pkg/ucp/.... CI sets it for the
+# packages it tests in other jobs. A pattern without /... leaves out only that package.
+UNIT_TEST_EXCLUDE ?=
+# The packages CI tests in the Run Unit Tests (pkg/ucp) job.
+UNIT_TEST_UCP_PACKAGES := ./pkg/ucp/...
+
 .PHONY: test
 test: test-get-envtools test-helm ## Runs the Go unit tests and the Helm chart unit tests. Script tests run in make test-scripts.
-	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/... ./deploy/argocd-plugin/... ./cmd/ucpd/... ./test/validation/... ./test/rogue/... -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+ifeq ($(strip $(UNIT_TEST_EXCLUDE)),)
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+else
+	packages="$$(go list $(UNIT_TEST_PACKAGES))" || exit 1; \
+	excluded="$$(go list $(UNIT_TEST_EXCLUDE))" || exit 1; \
+	packages="$$(printf '%s\n' "$$packages" | grep -vxF "$$excluded")"; \
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $$packages -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+endif
+
+.PHONY: test-unit-ucp
+test-unit-ucp: test-get-envtools ## Runs the pkg/ucp unit tests, which CI runs in their own job
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) $(UNIT_TEST_UCP_PACKAGES) -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+
+# CI tests pkg/cli/helm in its own job, in two shards that run at the same time, because its API server tests run one
+# at a time and take most of its time. The first shard runs these slow tests and the second runs every other test, so
+# each test runs in exactly one shard. A test that is renamed or added runs in the second shard.
+CLI_HELM_SHARD_1_TESTS := TestInstallContourWithExistingGatewayAPICRDs|TestInitialCertificateNativeControllerFixtures|TestEncryptionSecretRollback|TestBootstrapNativeInstallPublishesBeforeServingVerification|TestCertManagerPendingReleaseWithHelmStorage|TestEncryptionSecretUpgrade|TestBYORetainedPEMRecovery|TestEncryptionSecretUpgradeRotationRace
+
+.PHONY: test-cli-helm-shard-1
+test-cli-helm-shard-1: test-get-envtools ## Runs the slow pkg/cli/helm tests (the first CI shard of the package)
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/cli/helm -run '^($(CLI_HELM_SHARD_1_TESTS))$$' -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
+
+.PHONY: test-cli-helm-shard-2
+test-cli-helm-shard-2: test-get-envtools ## Runs the pkg/cli/helm tests that are not in the first shard
+	KUBEBUILDER_ASSETS="$(shell $(ENV_SETUP) use -p path ${K8S_VERSION} --arch amd64)" CGO_ENABLED=1 $(GOTEST_TOOL) ./pkg/cli/helm -skip '^($(CLI_HELM_SHARD_1_TESTS))$$' -timeout $(UNIT_TEST_TIMEOUT) $(GOTEST_OPTS)
 
 .PHONY: test-scripts
 test-scripts: test-azure-oidc-login test-cloud-test-helpers test-manage-radius-installation test-purge-old-images test-purge-terraform-state-containers test-release-parity-manifest test-verify-goreleaser-snapshot test-changelog-range test-changelog-config test-build-summary test-capture-release-image-digests test-render-argocd-install-files test-patch-release-images test-release-tag-and-branch test-release-version-format test-prepare-release test-release-plan test-release-branch-commits test-release-cutover test-release-oci-artifacts test-release-sboms test-release-controller test-release-publication test-authz-would-deny-check ## Runs the workflow and tooling script tests (shell, Node.js, and Python)
@@ -198,6 +229,12 @@ test-release-controller: install-git-cliff ## Tests release controller input bin
 .PHONY: test-release-branch-commits
 test-release-branch-commits: ## Tests backport provenance and commit validation for release branches
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
+
+.PHONY: test-unit-test-groups
+test-unit-test-groups: ## Tests how make test splits the Go unit tests between the CI jobs
+	@bash ./.github/scripts/unit-test-groups_test.sh
+
+test-scripts: test-unit-test-groups
 
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows

@@ -18,7 +18,6 @@ package ec2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -192,8 +191,10 @@ func (h *VPNGatewayRoutePropagation) disable(ctx context.Context, region string,
 	}
 }
 
-// Create turns on propagation to each route table, one call each, and returns the identifier. A create that fails
-// after the first call returns the identifier with the failure, so UCP saves it.
+// Create turns on propagation to each route table that didn't have it before the create (request.Current), one call
+// each, and returns the identifier. When a call fails, the alias owns the route tables it owned (request.Owned), and
+// those a call turned on or may have turned on (see awsapi.ChangeMembers), never one that had propagation before. A
+// create that fails after the first call returns the identifier with the failure, so UCP saves it.
 func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if !request.FromRecord {
 		if err := checkRouteTables(request.Properties); err != nil {
@@ -206,16 +207,15 @@ func (h *VPNGatewayRoutePropagation) Create(ctx context.Context, request native.
 		return "", &native.Failure{Message: "set VpnGatewayId and at least one route table in RouteTableIds", ClientError: true, Outcome: native.OutcomeRejected}
 	}
 	identifier := gateway + "|" + native.GenerateName(request.ClientToken)
-	calls := []func() error{}
+	current := routeTables(request.Current)
+	calls := []awsapi.MemberCall{}
 	for _, table := range tables {
-		calls = append(calls, h.enable(ctx, request.Region, gateway, table))
-	}
-	if err := awsapi.Calls(calls...); err != nil {
-		var failure *native.Failure
-		if errors.As(err, &failure) {
-			return identifier, err
+		if !slices.Contains(current, table) {
+			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
 		}
-		return "", err
+	}
+	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, gateway, calls...); err != nil {
+		return awsapi.CreatedMembers(identifier, err)
 	}
 	return identifier, nil
 }
@@ -244,7 +244,7 @@ func (h *VPNGatewayRoutePropagation) Update(ctx context.Context, request native.
 			calls = append(calls, awsapi.MemberCall{Adds: []any{table}, Call: h.enable(ctx, request.Region, gateway, table)})
 		}
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["VpnGatewayId"], calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["VpnGatewayId"], calls...)
 }
 
 // Delete is not used: UCP deletes with DeleteScoped, so propagation Radius doesn't manage stays on.

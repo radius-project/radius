@@ -20,7 +20,6 @@ package elbv2
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -209,8 +208,10 @@ func (h *ListenerCertificate) remove(ctx context.Context, region string, listene
 	}
 }
 
-// Create adds the certificates to the listener, one call each, and returns the identifier. A create that fails after
-// the first call returns the identifier with the failure, so UCP saves it.
+// Create adds the certificates the listener didn't have before the create (request.Current) to the listener, one call
+// each, and returns the identifier. When a call fails, the alias owns the certificates it owned (request.Owned), and
+// those a call added or may have added (see awsapi.ChangeMembers), never one the listener had before. A create that
+// fails after the first call returns the identifier with the failure, so UCP saves it.
 func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	if !request.FromRecord {
 		if err := checkCertificates(request.Properties); err != nil {
@@ -223,16 +224,15 @@ func (h *ListenerCertificate) Create(ctx context.Context, request native.CreateR
 		return "", &native.Failure{Message: "set ListenerArn and at least one certificate in Certificates", ClientError: true, Outcome: native.OutcomeRejected}
 	}
 	identifier := listener + "|" + native.GenerateName(request.ClientToken)
-	calls := []func() error{}
+	current := certificateArns(request.Current)
+	calls := []awsapi.MemberCall{}
 	for _, arn := range arns {
-		calls = append(calls, h.add(ctx, request.Region, listener, arn))
-	}
-	if err := awsapi.Calls(calls...); err != nil {
-		var failure *native.Failure
-		if errors.As(err, &failure) {
-			return identifier, err
+		if !slices.Contains(current, arn) {
+			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
 		}
-		return "", err
+	}
+	if err := awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, listener, calls...); err != nil {
+		return awsapi.CreatedMembers(identifier, err)
 	}
 	return identifier, nil
 }
@@ -261,7 +261,7 @@ func (h *ListenerCertificate) Update(ctx context.Context, request native.UpdateR
 			calls = append(calls, awsapi.MemberCall{Adds: []any{certificateItem(arn)}, Call: h.add(ctx, request.Region, listener, arn)})
 		}
 	}
-	return awsapi.ChangeMembers(h.Options().Members, request, request.Desired["ListenerArn"], calls...)
+	return awsapi.ChangeMembers(h.Options().Members, request.Owned, request.Checkpoint, request.Desired["ListenerArn"], calls...)
 }
 
 // certificateItem returns the item of the Certificates property for the certificate with the ARN.
