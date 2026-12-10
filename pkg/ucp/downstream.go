@@ -23,6 +23,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -64,5 +65,5 @@ func NewDownstreamTransport(config *Config) (http.RoundTripper, error) {
 			return nil, err
 		}
 	}
-	return otelhttp.NewTransport(transport), nil
+	return otelhttp.NewTransport(proxy.RestoreTrailers(transport)), nil
 }
