@@ -170,9 +170,15 @@ func sendAWSRequest(t *testing.T, roundTripper http.RoundTripper, method string,
 	})
 }
 
+// throttleBackoff waits 2s, then twice as long each time, with 20% jitter. The cap is applied after the jitter, so no
+// wait is longer than 20s.
+func throttleBackoff() backoff.Backoff {
+	return backoff.WithCappedDuration(20*time.Second, backoff.WithJitterPercent(20, backoff.NewExponential(2*time.Second)))
+}
+
 // throttleRetryer waits between attempts of a request UCP answered with 429. Tests shorten it.
 var throttleRetryer = retry.NewRetryer(&retry.RetryConfig{
-	BackoffStrategy: backoff.WithJitterPercent(20, backoff.WithCappedDuration(20*time.Second, backoff.NewExponential(2*time.Second))),
+	BackoffStrategy: throttleBackoff(),
 	MaxDuration:     2 * time.Minute,
 })
 
@@ -412,6 +418,16 @@ func requireResponseStatus(t *testing.T, response *http.Response, expectedStatus
 }
 
 // Test_roundTripThrottled runs without a cluster or AWS.
+func Test_throttleBackoff(t *testing.T) {
+	next := throttleBackoff()
+	for attempt := uint64(1); attempt <= 200; attempt++ {
+		wait, stop := next(attempt)
+		require.False(t, stop)
+		require.LessOrEqual(t, wait, 20*time.Second, "attempt %d", attempt)
+		require.Positive(t, wait, "attempt %d", attempt)
+	}
+}
+
 func Test_roundTripThrottled(t *testing.T) {
 	tests := []struct {
 		name       string
