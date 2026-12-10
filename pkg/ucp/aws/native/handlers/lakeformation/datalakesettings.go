@@ -79,7 +79,12 @@ func (h *DataLakeSettings) TypeName() string {
 
 // Options returns how UCP uses the handler. The settings can't be listed.
 func (h *DataLakeSettings) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{
+		// Cloud Control serves it in every region checked, including MutationType APPEND.
+		Routing:  native.SwitchToCloudControl,
+		List:     native.ListNone,
+		Recovery: native.RecoverByIdentifier,
+	}
 }
 
 // Identifier returns DataLakeSettings, whatever the properties.

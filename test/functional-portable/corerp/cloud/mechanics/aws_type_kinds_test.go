@@ -212,13 +212,6 @@ func Test_AWSNativeTypeRedeployAndDelete(t *testing.T) {
 				require.NoError(t, err)
 				require.False(t, exists, "the cluster %s is still in AWS", clusterIdentifier)
 
-				// TODO(#14172): remove this once UCP keeps serving DocumentDB clusters with the native handler where Cloud
-				// Control supports the type (#14166). Cloud Control deletes the cluster without a final snapshot.
-				if deletedByCloudControl(ctx, t, ct, clusterIdentifier) {
-					t.Logf("Cloud Control deleted the cluster %s, so it has no final snapshot (#14166). Skipping the snapshot check until #14172.", clusterIdentifier)
-					return
-				}
-
 				snapshots, err := docDBSnapshots(ctx, client, clusterIdentifier)
 				require.NoError(t, err)
 				require.Len(t, snapshots, 1, "deleting the cluster must keep exactly one final snapshot")

@@ -66,6 +66,10 @@ type route struct {
 	// handler serves the request: native.Handler when it does, and nil for Cloud Control.
 	handler native.Handler
 
+	// routed is the handler routeType picked for the region, which serves every new operation. handler differs from
+	// it while an unfinished operation continues with the handler that started it (see continueWith).
+	routed native.Handler
+
 	// typeInfo is the type's information, with the native schema in place of CloudFormation's. It is nil when no
 	// native handler serves the type, because then routing reads nothing from AWS.
 	typeInfo *cloudformation.DescribeTypeOutput
@@ -80,10 +84,13 @@ type route struct {
 //
 //  1. A hand-written type, which has no CloudFormation type, always uses its native handler. UCP never asks
 //     CloudFormation about it.
-//  2. A type with a native handler uses it only when CloudFormation's DescribeType reports it NON_PROVISIONABLE in the
-//     region, meaning Cloud Control can't create it there. Otherwise Cloud Control serves it. DescribeType results are
-//     cached, so this adds no AWS calls to a deploy, and a region that gains Cloud Control support switches without a
-//     release. A failed DescribeType fails the request: UCP never guesses the handler.
+//  2. A type with a native handler uses it when CloudFormation's DescribeType reports it NON_PROVISIONABLE in the
+//     region, meaning Cloud Control can't create it there. Otherwise, the handler's Options().Routing decides:
+//     KeepNative keeps the native handler, for a handler that does what Cloud Control doesn't, such as a final
+//     snapshot on delete, and SwitchToCloudControl makes Cloud Control serve it. DescribeType is called either way,
+//     because the provisioning type also decides what an update may change. Its results are cached, so this adds no
+//     AWS calls to a deploy, and a region that gains Cloud Control support switches a SwitchToCloudControl type
+//     without a release. A failed DescribeType fails the request: UCP never guesses the handler.
 //  3. Any other type uses Cloud Control, and routing calls nothing.
 func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, region string) (route, error) {
 	t := clients.Native.Lookup(typeName)
@@ -91,7 +98,7 @@ func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, re
 		return route{}, nil
 	}
 	if t.HandWritten {
-		return route{native: t, handler: t.Handler, writeOnly: t.WriteOnly, typeInfo: &cloudformation.DescribeTypeOutput{
+		return route{native: t, handler: t.Handler, routed: t.Handler, writeOnly: t.WriteOnly, typeInfo: &cloudformation.DescribeTypeOutput{
 			TypeName:         aws.String(typeName),
 			Schema:           aws.String(t.Schema),
 			ProvisioningType: cftypes.ProvisioningTypeFullyMutable,
@@ -106,8 +113,8 @@ func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, re
 	withSchema := *info
 	withSchema.Schema = aws.String(t.Schema)
 	rt := route{native: t, typeInfo: &withSchema, writeOnly: t.WriteOnly}
-	if info.ProvisioningType == cftypes.ProvisioningTypeNonProvisionable {
-		rt.handler = t.Handler
+	if info.ProvisioningType == cftypes.ProvisioningTypeNonProvisionable || t.Handler.Options().Routing == native.KeepNative {
+		rt.handler, rt.routed = t.Handler, t.Handler
 	}
 	return rt, nil
 }
@@ -129,8 +136,11 @@ func (e *engine) route(ctx context.Context, r *request) error {
 	return nil
 }
 
-// continueWith makes the handler that started the record's operation serve the request, when the record has one
-// that has not finished. It fails when a native handler started it and UCP no longer has one for the type.
+// continueWith makes the handler that started the record's unfinished operation serve the request, when the record
+// has one. An operation UCP reserved may have reached AWS even without a request token, such as when the save after
+// AWS accepted it failed, so it keeps its handler too: another handler could change the resource while the first
+// operation still runs. The handler routing picks serves the next operation. It fails when a native handler started
+// the operation and UCP no longer has one for the type.
 func continueWith(r *request, rec *datamodel.AWSResource) error {
 	if rec.Properties.PendingOperation == "" && rec.Properties.RequestToken == "" && !records.IsFirstCreate(rec) {
 		return nil
@@ -144,6 +154,31 @@ func continueWith(r *request, rec *datamodel.AWSResource) error {
 	}
 	r.handler = r.native.Handler
 	return nil
+}
+
+// useRoutedNative makes the native handler that routing picked for the region serve the delete that follows a first
+// create Cloud Control started, once Cloud Control found and finished that create. The delete is a new operation, so a
+// type that keeps its native handler (native.KeepNative) never deletes through Cloud Control, whose delete may do less,
+// such as take no final snapshot. It saves the handler on the record before UCP calls AWS, so the worker waits with
+// it, and returns the record's new ETag. It changes nothing when routing picked Cloud Control.
+func (e *engine) useRoutedNative(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, armrpc_rest.Response, error) {
+	if r.handler != nil || r.routed == nil {
+		return etag, nil, nil
+	}
+	r.handler = r.routed
+	ucplog.FromContextOrDiscard(ctx).Info("Deleting with the native AWS handler after finishing a create Cloud Control started", "alias", r.id.Name())
+	managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
+	if refused != nil || err != nil {
+		return etag, refused, err
+	}
+	r.managed = managed
+	rec.Properties.Handler = handlerName(r)
+	saved, err := e.store.Save(ctx, rec, etag)
+	if err != nil {
+		resp, err := saveError(r.id, err)
+		return etag, resp, err
+	}
+	return saved, nil, nil
 }
 
 // handlerName returns the record's Handler for the handler that serves r.

@@ -180,11 +180,13 @@ type operation struct {
 	reset bool
 }
 
-// New returns a Handler for typeName that keeps its resources in store.
+// New returns a Handler for typeName that keeps its resources in store. Its Opts switch to Cloud Control wherever
+// Cloud Control can create the type.
 func New(typeName string, store *awsfake.CloudControl) *Handler {
 	return &Handler{
 		Name:          typeName,
 		Store:         store,
+		Opts:          native.Options{Routing: native.SwitchToCloudControl},
 		Errors:        map[string]error{},
 		LostResponses: map[string]error{},
 		Failures:      map[native.Operation]*native.Failure{},
@@ -239,6 +241,17 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 	running := &operation{op: op, waits: h.Waits}
 	h.running[identifier] = running
 	return running
+}
+
+// SetRunning makes Progress report op on the resource with the identifier as running for waits more calls, like an
+// operation another client, such as Cloud Control, started.
+func (h *Handler) SetRunning(identifier string, op native.Operation, waits int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running == nil {
+		h.running = map[string]*operation{}
+	}
+	h.running[identifier] = &operation{op: op, waits: waits}
 }
 
 // FailOn makes the next Update fail with err at its call-th AWS call, counting from 0, after the calls before it took
