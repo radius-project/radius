@@ -54,6 +54,7 @@ printf 'package fixture\nimport "testing"\n' \
 excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
+    Test_BicepRecipe_ResourceCreationFailure
     Test_AuthzMode_LoggedByEveryComponent
 )
 included=(
@@ -67,6 +68,7 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_BicepRecipe_ContextParameter
     Test_TerraformCloudBackend_S3
     Test_TerraformCloudBackend_AzureRM
     Test_TerraformCloudBackend_S3_RejectsStateEndpointOverride
