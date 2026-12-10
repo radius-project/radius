@@ -56,14 +56,8 @@ func (h *lateShown) Progress(ctx context.Context, region string, identifier stri
 	return h.Handler.Progress(ctx, region, identifier, op)
 }
 
-// fakeSleep makes records.Sleep move records.Now ahead instead of waiting, until the test ends, and returns how far
-// it moved. records.Now can also be moved with advance.
-func fakeSleep(t *testing.T) func() time.Duration {
-	slept, _ := fakeClock(t)
-	return slept
-}
-
-// fakeClock is fakeSleep, and also returns advance, which moves records.Now ahead by d.
+// fakeClock makes records.Sleep move records.Now ahead instead of waiting, until the test ends. It returns how far
+// records.Sleep moved it, and advance, which moves records.Now ahead by d.
 func fakeClock(t *testing.T) (func() time.Duration, func(d time.Duration)) {
 	var mu sync.Mutex
 	var slept, moved time.Duration

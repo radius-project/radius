@@ -398,8 +398,8 @@ func (s Suite) lostCreateOlderRecordLate(t *testing.T) {
 }
 
 // lostCreateOlderRecordOld loses a create that never reached AWS, on a record an older UCP saved longer ago than the
-// window. That record is past the window, so a request right after neither waits nor gets 409, as before: a DELETE
-// removes only the record, and a PUT creates one resource.
+// window. That record is past the window, so a request right after doesn't wait for the lost create, as before: a
+// DELETE removes only the record, and a PUT creates one resource.
 func (s Suite) lostCreateOlderRecordOld(t *testing.T, method string) {
 	h := s.newHarness(t)
 	if method == http.MethodDelete && h.onDelete() != schemas.OnDeleteDelete {
@@ -414,7 +414,10 @@ func (s Suite) lostCreateOlderRecordOld(t *testing.T, method string) {
 	start := h.clock.elapsed()
 	resp = h.send(method)
 	require.NotRegexp(t, waitPattern, resp.raw)
-	require.Zero(t, h.clock.elapsed()-start, "UCP doesn't wait for a record older than the window")
+	if h.handler.Options().Recovery != native.RecoverByResend {
+		// A create sent again to find the lost one starts a new window, which UCP may wait for.
+		require.Zero(t, h.clock.elapsed()-start, "UCP doesn't wait for a record older than the window")
+	}
 	h.finish()
 	if method == http.MethodPut {
 		h.deployEventually(s.Properties)
