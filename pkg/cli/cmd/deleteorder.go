@@ -53,11 +53,12 @@ const (
 	// deleted first, the recipe can no longer run and the remaining secret cannot be deleted.
 	//
 	// The secret's own data is never read for this, so ordering is irrelevant whenever the
-	// environment configures no credentials at all. A public recipe registry is not on its own
-	// enough to guarantee that: the Bicep driver gathers every secret named by
-	// RecipeConfig.Bicep.Authentication, and the Terraform driver additionally resolves the secrets
-	// backing its provider configuration and environment variables. Closing the gap entirely needs
-	// ordering derived from the references between individual resources rather than their types.
+	// environment configures no credentials at all. The Bicep driver only resolves the secret for
+	// the registry its recipe pulls from, so a delete recipe on a registry with no
+	// RecipeConfig.Bicep.Authentication entry is unaffected. The Terraform driver still resolves
+	// the secrets backing its provider configuration and environment variables regardless of the
+	// module source. Closing the gap entirely needs ordering derived from the references between
+	// individual resources rather than their types.
 	DeleteTierSecuritySecret
 
 	// DeleteTierSecretStore covers the legacy Applications.Core/secretStores, which plays the same
