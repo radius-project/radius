@@ -42,6 +42,8 @@ To compile these Go unit tests (`./pkg/...` and `./cmd/ucpd/...`) without runnin
 
 CI runs `make test` with `-race`. The full-size RBAC policy store tests in `pkg/ucp/authorization` take minutes under `-race`, so they skip there, and CI runs them without `-race` with `make test-authorization-full-size`.
 
+CI runs `pkg/cli/helm` in its own job instead of in `make test`, because its API server tests run one at a time. The job runs `make test-cli-helm-shard-1`, which runs the slow tests listed in `CLI_HELM_SHARD_1_TESTS` in `build/test.mk`, and `make test-cli-helm-shard-2`, which runs every other test, at the same time. Local `make test` still runs the package. If you add a slow test to `pkg/cli/helm`, add it to `CLI_HELM_SHARD_1_TESTS` when the second shard becomes the slower one.
+
 Unit tests run on Linux in CI. To check that Go code and tests also compile and pass `go vet` on Windows, run `make lint-go-windows`. It runs `GOOS=windows go vet ./...` for amd64; set `WINDOWS_VET_ARCHS="amd64 arm64"` to add arm64. Files that cannot build on Windows, such as envtest-based tests, use `//go:build !windows`. This check catches compile errors only, not runtime bugs such as using `path` instead of `path/filepath` on OS paths.
 
 ### Integration tests
