@@ -732,3 +732,35 @@ func Test_Sleep(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, Sleep(ctx, time.Hour), context.Canceled)
 }
+
+func Test_AdoptLegacySendTime(t *testing.T) {
+	saved := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	legacy := func() *datamodel.AWSResource {
+		rec := NewRecord(parse(t, vpcID), "owner")
+		rec.Properties.Handler = HandlerNative
+		rec.Properties.ClientToken = "token"
+		rec.SystemData.LastModifiedAt = saved.Format(time.RFC3339Nano)
+		return rec
+	}
+
+	rec := legacy()
+	AdoptLegacySendTime(rec)
+	require.Equal(t, saved, *rec.Properties.CreateSentAt, "an interrupted create an older UCP saved gets the time of that save")
+
+	sent := saved.Add(-time.Minute)
+	rec = legacy()
+	rec.Properties.CreateSentAt = &sent
+	AdoptLegacySendTime(rec)
+	require.Equal(t, sent, *rec.Properties.CreateSentAt, "a send time is kept")
+
+	for name, change := range map[string]func(rec *datamodel.AWSResource){
+		"Cloud Control":   func(rec *datamodel.AWSResource) { rec.Properties.Handler = "" },
+		"finished create": func(rec *datamodel.AWSResource) { rec.Properties.ClientToken = "" },
+		"never saved":     func(rec *datamodel.AWSResource) { rec.SystemData.LastModifiedAt = "" },
+	} {
+		rec = legacy()
+		change(rec)
+		AdoptLegacySendTime(rec)
+		require.Nil(t, rec.Properties.CreateSentAt, name)
+	}
+}

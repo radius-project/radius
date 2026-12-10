@@ -125,6 +125,8 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	if rec == nil {
 		return c.noRecord(ctx, id, request)
 	}
+	// Before the worker saves the record, which moves when it was last saved.
+	records.AdoptLegacySendTime(rec)
 
 	// The operation ID is the Cloud Control request token. A redelivered operation that already finished reports the
 	// result saved on the record. One the record no longer shows was replaced by a newer operation, and must not poll

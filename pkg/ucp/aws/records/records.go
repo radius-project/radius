@@ -503,9 +503,27 @@ func MarkCreateSent(rec *datamodel.AWSResource) {
 	rec.Properties.CreateSentAt = &now
 }
 
+// AdoptLegacySendTime gives a record an older UCP saved, which holds a native first create but no CreateSentAt, the
+// time the record was last saved as its send time. An older UCP saved such a record when the create's call returned,
+// or later, so AWS may not show the create yet within the handler's window of that save. A request or the worker calls
+// it right after it reads the record, before any save of its own moves LastModifiedAt, and a request then saves the
+// time with its reservation, so later saves never move the window, and a record that keeps getting 409 gets past it.
+// A record that already has a send time, holds no first create, or whose handler is Cloud Control is left as it is.
+func AdoptLegacySendTime(rec *datamodel.AWSResource) {
+	if rec.Properties.CreateSentAt != nil || rec.Properties.Handler != HandlerNative || !IsFirstCreate(rec) {
+		return
+	}
+	saved := LastModified(rec)
+	if saved.IsZero() {
+		return
+	}
+	saved = saved.UTC()
+	rec.Properties.CreateSentAt = &saved
+}
+
 // CreateUnseen returns how much longer AWS may not show a first create UCP last sent at sent, a record's CreateSentAt,
 // given the handler's native.Options.CreateVisibility window, or zero once AWS must show it. With no time saved, such
-// as on a record an older UCP saved, or that took a resource over, none is left. The window is longer by ClockSkew. A time
+// as on a record that took a resource over, none is left. A record an older UCP saved gets one from AdoptLegacySendTime. The window is longer by ClockSkew. A time
 // saved in the future, by a replica whose clock runs ahead, leaves at most the whole window, so a wrong clock never
 // makes UCP wait longer than that.
 func CreateUnseen(sent *time.Time, window time.Duration) time.Duration {

@@ -662,6 +662,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return nil, err
 	}
 	if rec != nil {
+		records.AdoptLegacySendTime(rec)
 		if err := continueWith(r, rec); err != nil {
 			return nil, err
 		}
@@ -1193,6 +1194,7 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 	if rec == nil {
 		return armrpc_rest.NewNoContentResponse(), nil
 	}
+	records.AdoptLegacySendTime(rec)
 	if err := e.route(ctx, r); err != nil {
 		return handleError(ctx, r.id, err)
 	}

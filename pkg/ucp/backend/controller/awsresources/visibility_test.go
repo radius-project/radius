@@ -101,15 +101,17 @@ func Test_Run_CreateShownLate(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		sent    bool
+		age     time.Duration
 		hidden  int
 		failure string
 	}{
 		{name: "AWS shows it within the window", sent: true, hidden: 3},
 		{name: "AWS never shows it", sent: true, hidden: 1000, failure: `AWS no longer has the AWS resource "app-native". Deploy again to create it.`},
-		{name: "a record with no send time", hidden: 1, failure: `AWS no longer has the AWS resource "app-native". Deploy again to create it.`},
+		{name: "a record an older UCP saved moments ago", hidden: 3},
+		{name: "a record an older UCP saved before the window", age: time.Hour, hidden: 1, failure: `AWS no longer has the AWS resource "app-native". Deploy again to create it.`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			slept := fakeSleep(t)
+			slept, advance := fakeClock(t)
 			f := newStartFixture(t, records.OperationCreate)
 			f.fake.Opts.CreateVisibility = 30 * time.Second
 			late := &lateShown{Handler: f.fake, hidden: tt.hidden}
@@ -122,6 +124,7 @@ func Test_Run_CreateShownLate(t *testing.T) {
 			}
 			_, err = f.store.Save(t.Context(), rec, etag)
 			require.NoError(t, err)
+			advance(tt.age)
 			_, err = f.fake.Create(t.Context(), native.CreateRequest{Region: "us-west-2", Properties: map[string]any{"Name": "app-native", "Size": 1}, ClientToken: "token"})
 			require.NoError(t, err)
 
@@ -137,7 +140,7 @@ func Test_Run_CreateShownLate(t *testing.T) {
 			if tt.sent {
 				require.LessOrEqual(t, slept(), 30*time.Second+records.ClockSkew, "the worker waits no longer than the window")
 			} else {
-				require.Equal(t, 1, late.reads, "a record with no send time is past the window")
+				require.Equal(t, 1, late.reads, "a record saved before the window is past it")
 			}
 		})
 	}

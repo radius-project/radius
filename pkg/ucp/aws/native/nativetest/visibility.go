@@ -195,7 +195,13 @@ func (s Suite) runVisibility(t *testing.T) {
 		t.Run("PUT right after a lost create that reads show later than the request waits", func(t *testing.T) { s.lateLostCreateRead(t, true) })
 	}
 	t.Run("DELETE right after a create, answered not found", s.lateDelete)
-	t.Run("DELETE after a lost create of a record an older UCP saved", s.lostCreateOlderRecord)
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		t.Run(method+" right after a lost create on a record an older UCP saved", func(t *testing.T) { s.lostCreateOlderRecord(t, method) })
+		t.Run(method+" after a lost create on a record an older UCP saved before the window", func(t *testing.T) { s.lostCreateOlderRecordOld(t, method) })
+	}
+	if window+records.ClockSkew > awsproxy.CreateLookBudget+beyondMargin {
+		t.Run("DELETE after a lost create on a record an older UCP saved, shown later than the request waits", s.lostCreateOlderRecordLate)
+	}
 }
 
 // lateCreate deploys while AWS shows the create only after half the window. The worker reads it again until it shows,
@@ -327,9 +333,43 @@ func (s Suite) lateDelete(t *testing.T) {
 }
 
 // lostCreateOlderRecord loses a create that reached AWS while AWS shows it late, and clears when UCP sent it from the
-// record, as on a record an older UCP saved. That record counts as past the window, so a DELETE right after neither
-// waits nor gets 409, as before this window existed.
-func (s Suite) lostCreateOlderRecord(t *testing.T) {
+// record, as an older UCP saves the record. UCP takes the time the record was last saved as the send time, so method
+// right after still finds the create: a DELETE removes the resource from AWS, and a PUT deploys it without making a
+// second one.
+func (s Suite) lostCreateOlderRecord(t *testing.T, method string) {
+	h := s.newHarness(t)
+	if method == http.MethodDelete && h.onDelete() != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete the resource (onDelete %s)", h.onDelete())
+	}
+	h.handler.setLag(min(s.visibility(), awsproxy.CreateLookBudget) / 2)
+	h.handler.lose("Create", true)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	h.updateRecord(func(rec *datamodel.AWSResource) { rec.Properties.CreateSentAt = nil })
+	reached := h.handler.createsReached()
+
+	resp = h.send(method)
+	require.NotRegexp(t, waitPattern, resp.raw, "the request finds the create")
+	if s.NewHandler(awsfake.NewCloudControl()).Options().Recovery != native.RecoverByResend {
+		require.Equal(t, reached, h.handler.createsReached(), "UCP doesn't send the create again")
+	}
+	h.finish()
+	if method == http.MethodPut {
+		h.deployEventually(s.Properties)
+		require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
+		return
+	}
+	if resp.status == http.StatusConflict {
+		h.removeEventually()
+	}
+	require.Nil(t, h.record())
+	require.Zero(t, h.cc.Count(s.TypeName), "the delete removed the resource from AWS")
+}
+
+// lostCreateOlderRecordLate is lostCreateOlderRecord with a lag longer than a request waits. The DELETE gets 409 and
+// saves the time the record was last saved as the send time, so the window doesn't move: once it passes, a DELETE
+// removes the resource, instead of getting 409 again.
+func (s Suite) lostCreateOlderRecordLate(t *testing.T) {
 	h := s.newHarness(t)
 	if h.onDelete() != schemas.OnDeleteDelete {
 		t.Skipf("a delete of the type doesn't delete the resource (onDelete %s)", h.onDelete())
@@ -337,21 +377,56 @@ func (s Suite) lostCreateOlderRecord(t *testing.T) {
 	if h.handler.Options().Recovery == native.RecoverByResend {
 		t.Skip("the delete sends the create again, which starts a new window")
 	}
+	h.handler.setLag(awsproxy.CreateLookBudget + time.Second)
 	h.handler.lose("Create", true)
 	resp := h.put(s.Properties)
 	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
-	h.handler.setLag(s.visibility())
 	h.updateRecord(func(rec *datamodel.AWSResource) { rec.Properties.CreateSentAt = nil })
+	saved := records.LastModified(h.record())
+
+	resp = h.send(http.MethodDelete)
+	require.Equal(t, http.StatusConflict, resp.status, resp.raw)
+	require.Regexp(t, waitPattern, resp.raw)
+	rec := h.record()
+	require.NotNil(t, rec, "UCP keeps the record")
+	require.NotNil(t, rec.Properties.CreateSentAt)
+	require.True(t, saved.Equal(*rec.Properties.CreateSentAt), "the send time is when the older UCP saved the record, so later saves don't move it")
+
+	h.removeEventually()
+	require.Nil(t, h.record())
+	require.Zero(t, h.cc.Count(s.TypeName), "the delete removed the resource from AWS")
+}
+
+// lostCreateOlderRecordOld loses a create that never reached AWS, on a record an older UCP saved longer ago than the
+// window. That record is past the window, so a request right after neither waits nor gets 409, as before: a DELETE
+// removes only the record, and a PUT creates one resource.
+func (s Suite) lostCreateOlderRecordOld(t *testing.T, method string) {
+	h := s.newHarness(t)
+	if method == http.MethodDelete && h.onDelete() != schemas.OnDeleteDelete {
+		t.Skipf("a delete of the type doesn't delete the resource (onDelete %s)", h.onDelete())
+	}
+	h.handler.lose("Create", false)
+	resp := h.put(s.Properties)
+	require.GreaterOrEqual(t, resp.status, http.StatusInternalServerError, resp.raw)
+	h.updateRecord(func(rec *datamodel.AWSResource) { rec.Properties.CreateSentAt = nil })
+	h.clock.advance(s.visibility() + records.ClockSkew + time.Second)
 
 	start := h.clock.elapsed()
-	resp = h.send(http.MethodDelete)
+	resp = h.send(method)
 	require.NotRegexp(t, waitPattern, resp.raw)
-	require.Zero(t, h.clock.elapsed()-start, "UCP doesn't wait for a record with no send time")
+	require.Zero(t, h.clock.elapsed()-start, "UCP doesn't wait for a record older than the window")
 	h.finish()
+	if method == http.MethodPut {
+		h.deployEventually(s.Properties)
+		require.Equal(t, 1, h.cc.Count(s.TypeName), "AWS has one resource")
+		return
+	}
 	if resp.status == http.StatusConflict {
+		// A create sent again to find the lost one is still running.
 		h.removeEventually()
 	}
 	require.Nil(t, h.record())
+	require.Zero(t, h.cc.Count(s.TypeName))
 }
 
 // send sends a PUT of the suite's properties or a DELETE.
