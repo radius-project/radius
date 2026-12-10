@@ -194,12 +194,42 @@ func deleteDeployedAWSResource(rpTest *rp.RPTest, resourceID string) step.FuncEx
 // awsWrites returns the messages UCP logged since the time since for calls that change the AWS resource of alias.
 // The tests deploy through the Deployment Engine, so UCP's log is the only place that shows which calls it made.
 func awsWrites(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time, alias string) []string {
+	writes := []string{}
+	for _, entry := range ucpLogEntries(ctx, t, ct, since) {
+		message, _ := entry["message"].(string)
+		if entry["alias"] == alias && slices.Contains([]string{msgCreating, msgUpdating, msgDeleting}, message) {
+			writes = append(writes, message)
+		}
+	}
+	return writes
+}
+
+// deletedByCloudControl reports whether UCP's log shows that Cloud Control, not a native handler, served every delete
+// of the AWS resource of alias. It returns false when UCP logged no delete for alias, or logged one without its handler.
+func deletedByCloudControl(ctx context.Context, t *testing.T, ct rp.RPTest, alias string) bool {
+	deletes := 0
+	for _, entry := range ucpLogEntries(ctx, t, ct, time.Time{}) {
+		if entry["alias"] != alias || entry["message"] != msgDeleting {
+			continue
+		}
+		// UCP logs the handler as "" for Cloud Control and "native" for a native handler.
+		handler, ok := entry["handler"].(string)
+		if !ok || handler != "" {
+			return false
+		}
+		deletes++
+	}
+	return deletes > 0
+}
+
+// ucpLogEntries returns the JSON entries UCP logged since the time since, or all of them when since is zero.
+func ucpLogEntries(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time) []map[string]any {
 	client := ct.Options.K8sClient
 	pods, err := client.CoreV1().Pods("radius-system").List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=ucp"})
 	require.NoError(t, err)
 	require.NotEmpty(t, pods.Items, "found no UCP pod")
 
-	writes := []string{}
+	entries := []map[string]any{}
 	for _, pod := range pods.Items {
 		options := &corev1.PodLogOptions{Container: "ucp"}
 		if !since.IsZero() {
@@ -220,13 +250,10 @@ func awsWrites(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time,
 			if json.Unmarshal([]byte(line[start:]), &entry) != nil {
 				continue
 			}
-			message, _ := entry["message"].(string)
-			if entry["alias"] == alias && slices.Contains([]string{msgCreating, msgUpdating, msgDeleting}, message) {
-				writes = append(writes, message)
-			}
+			entries = append(entries, entry)
 		}
 	}
-	return writes
+	return entries
 }
 
 // requireAWSWrite requires that UCP logged message for alias. It shows that requireNoAWSWrites reads the right log.
