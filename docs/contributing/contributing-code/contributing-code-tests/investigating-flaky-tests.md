@@ -16,13 +16,13 @@ This guide explains how to investigate an issue labeled [`flaky-test`](https://g
 
 Read the issue body for the exact test name (for example `Test_CLI_Delete/Validate_rad_app_delete_with_non_empty_resources`), the suite it belongs to, and any linked CI run. Match the suite to its workflow file so you know where to pull history from:
 
-| Suite                  | Workflow                                                                                       | Command                           |
-|------------------------|------------------------------------------------------------------------------------------------|-----------------------------------|
-| Unit / integration     | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test`                       |
-| Workflow and tooling   | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test-scripts`               |
-| Functional (non-cloud) | [`functional-test-noncloud.yaml`](../../../../.github/workflows/functional-test-noncloud.yaml) | `make test-functional-*-noncloud` |
-| Functional (cloud)     | [`functional-test-cloud.yaml`](../../../../.github/workflows/functional-test-cloud.yaml)       | `make test-functional-*-cloud`    |
-| Nightly `rad` CLI      | [`nightly-rad-CLI-tests.yaml`](../../../../.github/workflows/nightly-rad-CLI-tests.yaml)       | n/a (scheduled)                   |
+| Suite                  | Workflow                                                                                       | Command                                                                 |
+|------------------------|------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------|
+| Unit / integration     | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test`, `make test-cli-helm-shard-1`, `make test-cli-helm-shard-2` |
+| Workflow and tooling   | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test-scripts`                                                     |
+| Functional (non-cloud) | [`functional-test-noncloud.yaml`](../../../../.github/workflows/functional-test-noncloud.yaml) | `make test-functional-*-noncloud`                                       |
+| Functional (cloud)     | [`functional-test-cloud.yaml`](../../../../.github/workflows/functional-test-cloud.yaml)       | `make test-functional-*-cloud`                                          |
+| Nightly `rad` CLI      | [`nightly-rad-CLI-tests.yaml`](../../../../.github/workflows/nightly-rad-CLI-tests.yaml)       | n/a (scheduled)                                                         |
 
 ### 2. Measure how often the flake hits
 
