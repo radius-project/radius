@@ -14,6 +14,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	execution "github.com/radius-project/radius/pkg/authz/execution"
+	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -26,16 +27,33 @@ import (
 )
 
 // ReconcileAuthorization holds trusted startup configuration, not object metadata.
-// It cannot issue execution records. Even a mapped target must wait for trusted
-// UCP expansion, issuance and execution-reference transport before enforcement.
+// A mapped template deploys only through a single-use execution record that UCP
+// issues after re-verifying the live source. Without an issuer a mapped
+// template stays unavailable.
 type ReconcileAuthorization struct {
 	Options authz.Options
 	Policy  *authz.NamespacePolicy
 	// SourceReader bypasses informer lag for continuity checks, never approval.
 	SourceReader client.Reader
+	// Issuer requests execution records from UCP's controller issuance route.
+	Issuer SourceIssuer
 }
 
-const authorizationCondition = "Authorized"
+const (
+	authorizationCondition = "Authorized"
+	// executionRecordCondition reports the latest deployment record request,
+	// separately from the template's namespace authorization.
+	executionRecordCondition = "ExecutionRecord"
+	// deletionAuthorizedCondition reports output deletions Enforce defers.
+	deletionAuthorizedCondition = "DeletionAuthorized"
+
+	reasonAuthorized    = "Authorized"
+	reasonRecordIssued  = "Issued"
+	reasonRecordPreview = "DryRunIssuable"
+)
+
+// errUnconfinedDeployment rejects a stored deployment ID Enforce will not read.
+var errUnconfinedDeployment = errors.New("deployment ID is not this template's dispatched deployment")
 
 func (a ReconcileAuthorization) templateDecision(template *radappiov1alpha3.DeploymentTemplate) (string, string) {
 	if template.DeletionTimestamp != nil {
@@ -54,9 +72,30 @@ func (a ReconcileAuthorization) templateDecision(template *radappiov1alpha3.Depl
 	if !decision.Allowed {
 		return v1.CodeAuthorizationFailed, fmt.Sprintf("Namespace %q is not mapped to deployment scope %q.", template.Namespace, decision.Target)
 	}
-	// ProviderConfig is only an early rejection check. It cannot resolve template
-	// expressions, references, recipes or polling tokens into approved work.
-	return v1.CodeAuthorizationUnavailable, "Trusted UCP source verification, complete cross-scope expansion, issuance/callback protocol and polling execution references are not available."
+	if a.Issuer == nil {
+		return v1.CodeAuthorizationUnavailable, "UCP execution record issuance is not configured for this controller."
+	}
+	// ProviderConfig is only an early rejection check. UCP re-verifies the live
+	// source and expands the exact deployment before it issues a record.
+	return "", fmt.Sprintf("Namespace %q is mapped to deployment scope %q; each deployment is bound to a single-use UCP execution record.", template.Namespace, decision.Target)
+}
+
+// deploymentConfined reports whether id is exactly a deployment this
+// controller could have dispatched for template: named for the template's UID,
+// which UCP requires at issuance, in a scope the namespace is mapped to.
+// Status is editable, so Enforce validates the ID before it reads or polls it.
+// The name proves no ownership; verifyDeployment asks UCP to confirm that the
+// template's execution record bound the deployment before adopting outputs.
+func (a ReconcileAuthorization) deploymentConfined(template *radappiov1alpha3.DeploymentTemplate, id string) error {
+	scope, err := kubeauthz.SourceDeploymentScope(string(template.UID), id)
+	if err != nil || a.Policy == nil {
+		return errUnconfinedDeployment
+	}
+	// The policy matches only exact canonical mapped groups, so dot segments fail here.
+	if !a.Policy.Check(template.Namespace, "controller/reconcile", authz.NamespaceTargets{ResourceGroup: scope}).Allowed {
+		return errUnconfinedDeployment
+	}
+	return nil
 }
 
 // authorizeReconcile runs before polling, finalizers, group creation or cleanup.
@@ -67,13 +106,19 @@ func authorizeReconcile(ctx context.Context, c client.Client, a ReconcileAuthori
 		return recordAuthorizationCondition(ctx, c, object, &object.Status.Conditions, mode, "", "", false)
 	}
 	reason, message := a.templateDecision(object)
-	if reason == v1.CodeAuthorizationUnavailable && object.DeletionTimestamp == nil {
+	if (reason == "" || reason == v1.CodeAuthorizationUnavailable) && object.DeletionTimestamp == nil {
 		if err := a.verifyTemplateSource(ctx, object); err != nil {
 			reason, message = v1.CodeAuthorizationUnavailable, err.Error()
 			if errors.Is(err, execution.ErrSourceChanged) {
 				reason = v1.CodeExecutionRecordNotActive
 			}
 		}
+	}
+	if reason == "" {
+		if mode == authz.ModeDryRun {
+			message = "DryRun: " + message
+		}
+		return recordAuthorizationCondition(ctx, c, object, &object.Status.Conditions, mode, reasonAuthorized, message, false)
 	}
 	phraseChanged := mode == authz.ModeEnforce && object.Status.Phrase != radappiov1alpha3.DeploymentTemplatePhraseFailed
 	if mode == authz.ModeDryRun {
@@ -100,7 +145,11 @@ func recordAuthorizationCondition(ctx context.Context, c client.Client, object c
 	if mode == authz.ModeOff {
 		meta.RemoveStatusCondition(conditions, authorizationCondition)
 	} else {
-		meta.SetStatusCondition(conditions, metav1.Condition{Type: authorizationCondition, Status: metav1.ConditionFalse,
+		status := metav1.ConditionFalse
+		if reason == reasonAuthorized {
+			status = metav1.ConditionTrue
+		}
+		meta.SetStatusCondition(conditions, metav1.Condition{Type: authorizationCondition, Status: status,
 			Reason: reason, Message: message, ObservedGeneration: object.GetGeneration()})
 	}
 	if changed || !reflect.DeepEqual(before, *conditions) {
@@ -159,6 +208,10 @@ func (r *DeploymentResourceReconciler) reconcileAuthorization(ctx context.Contex
 				message += " The owner UID changed; this tracker cannot be rebound."
 			} else {
 				reason, message = r.Authorization.templateDecision(owner)
+				if reason == "" {
+					// The owner may deploy; this tracker still never dispatches.
+					reason = v1.CodeAuthorizationUnavailable
+				}
 				message = "Passive tracker: " + message + " Only the owning template may dispatch; child tokens and IDs grant no authority."
 			}
 		}

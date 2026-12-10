@@ -125,7 +125,11 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	if azure != nil {
 		lookup = azure
 	}
-	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup)
+	// The controller host is built first so the runtime binds controller
+	// deployment PUTs against the same live source verifier that issues their
+	// records. Without a host, controller source records stay disabled.
+	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig, lookup, options.UserAuthorization)
+	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup, controllerSource(options.Controller))
 	if err != nil {
 		return nil, err
 	}
@@ -174,8 +178,6 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 			return nil, err
 		}
 	}
-
-	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig)
 
 	return &options, nil
 }

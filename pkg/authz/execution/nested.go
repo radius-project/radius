@@ -91,6 +91,9 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	if !sameProvenance(child.Provenance, p.Provenance) || child.DeleteOnly != p.DeleteOnly {
 		return narrowing("nested record must keep its parent's provenance and delete-only restriction")
 	}
+	if child.RootInputHash != "" {
+		return narrowing("nested record must not pin a root input")
+	}
 	if len(child.Bounds) == 0 || len(p.Bounds) == 0 {
 		return narrowing("nested record and its parent require approved pairs")
 	}

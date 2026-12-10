@@ -107,6 +107,11 @@ type DeploymentCoordinatorStatus struct {
 	// ResourceID identifies the active delete target or stable deployment PUT ID.
 	ResourceID string `json:"resourceID,omitempty"`
 
+	// RecordID is the execution record an Enforce PUT presented. It is a
+	// lookup key only: status is editable, so UCP verifies that it bound the
+	// record to ResourceID for this template before outputs are adopted.
+	RecordID string `json:"recordID,omitempty"`
+
 	SubmittedHash string `json:"submittedHash,omitempty"`
 
 	// Message explains a blocked or failed operation.

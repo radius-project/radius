@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/radius-project/radius/pkg/authz"
+	kubeauthz "github.com/radius-project/radius/pkg/authz/kubernetes"
 )
 
 const allowListPathBase = "/apis/api.ucp.dev/v1alpha3"
@@ -38,6 +39,8 @@ func Test_classifyComponentRoute(t *testing.T) {
 		{"/planes/radius/local/resourceGroups/rg/resources", routeResourceGroup},
 		{"/planes/radius/local/resourceGroups/rg/other", routeUnknown},
 		{"/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/c", routeRadiusResource},
+		{"/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d", routeRadiusDeployment},
+		{"/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d/operations", routeRadiusResource},
 		{"/planes/radius/local/other", routeUnknown},
 		{"/planes/aws/aws/providers/System.AWS/credentials/default", routeAWSCredential},
 		{"/planes/aws/aws/providers/system.aws/credentials/default", routeUnknown},
@@ -59,6 +62,9 @@ func Test_classifyComponentRoute(t *testing.T) {
 		{"/internal/execution/leases/claim", routeExecutionWork},
 		{"/internal/execution/leases/other", routeUnknown},
 		{"/internal/execution/records", routeUnknown},
+		{"/internal/execution/sources/issue", routeExecutionSource},
+		{"/internal/execution/sources", routeUnknown},
+		{"/internal/execution/sources/issue/x", routeUnknown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
@@ -93,9 +99,16 @@ func Test_ComponentAllowList(t *testing.T) {
 		{"applications-rp", http.MethodPut, rg, false},
 		{"applications-rp", http.MethodPut, azureRes, false},
 		{"applications-rp", http.MethodGet, "/planes/radius/local", false},
-		{"controller", http.MethodPut, rgResource, true},
-		{"controller", http.MethodPut, rg, true},
+		{"controller", http.MethodPut, rgResource, false},
+		{"controller", http.MethodDelete, rgResource, false},
+		{"controller", http.MethodGet, rgResource, true},
+		{"controller", http.MethodPut, rg, false},
+		{"controller", http.MethodGet, rg, true},
 		{"controller", http.MethodDelete, rg, false},
+		{"controller", http.MethodPut, rg + "/providers/Microsoft.Resources/deployments/d", false},
+		{"controller", http.MethodDelete, rg + "/providers/Microsoft.Resources/deployments/d", false},
+		{"bicep-de", http.MethodPut, rg + "/providers/Microsoft.Resources/deployments/d", true},
+		{"applications-rp", http.MethodPut, rg + "/providers/Microsoft.Resources/deployments/d", true},
 		{"controller", http.MethodPut, awsRes, false},
 		{"bicep-de", http.MethodGet, "/version", true},
 		{"bicep-de", http.MethodPut, azureRes, true},
@@ -114,6 +127,15 @@ func Test_ComponentAllowList(t *testing.T) {
 		{"bicep-de", http.MethodPost, "/internal/execution/records/r1/nested", true},
 		{"bicep-de", http.MethodGet, "/internal/execution/leases/claim", false},
 		{"controller", http.MethodPost, "/internal/execution/leases/claim", false},
+		{"controller", http.MethodPost, "/internal/execution/sources/issue", true},
+		{"controller", http.MethodGet, "/internal/execution/sources/issue", false},
+		{"controller", http.MethodPost, "/internal/execution/records/r1/nested", false},
+		{"controller", http.MethodPost, "/internal/execution/operations/children", false},
+		{"controller", http.MethodGet, rg + "/providers/Microsoft.Resources/deployments/d", true},
+		{"controller", http.MethodGet, "/planes/radius/local/providers/Microsoft.Resources/locations/global/operationStatuses/op", true},
+		{"applications-rp", http.MethodPost, "/internal/execution/sources/issue", false},
+		{"dynamic-rp", http.MethodPost, "/internal/execution/sources/issue", false},
+		{"bicep-de", http.MethodPost, "/internal/execution/sources/issue", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.component+" "+tt.method+" "+tt.path, func(t *testing.T) {
@@ -131,6 +153,61 @@ func Test_ComponentAllowList(t *testing.T) {
 			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 			require.Equal(t, authz.CodeAuthorizationFailed, body.Error.Code)
 		})
+	}
+}
+
+func Test_ComponentAllowList_ControllerSourceRecord(t *testing.T) {
+	t.Parallel()
+	const deployment = "/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d"
+	tests := []struct {
+		name      string
+		component string
+		method    string
+		path      string
+		records   []string
+		allowed   bool
+	}{
+		{name: "deployment put with one record", component: "controller", method: http.MethodPut, path: deployment, records: []string{"r1"}, allowed: true},
+		{name: "deployment put without record", component: "controller", method: http.MethodPut, path: deployment},
+		{name: "deployment put with two records", component: "controller", method: http.MethodPut, path: deployment, records: []string{"r1", "r2"}},
+		{name: "deployment get without record", component: "controller", method: http.MethodGet, path: deployment, allowed: true},
+		{name: "resource put with record", component: "controller", method: http.MethodPut,
+			path: "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/c", records: []string{"r1"}},
+		{name: "group put with record", component: "controller", method: http.MethodPut, path: "/planes/radius/local/resourceGroups/rg", records: []string{"r1"}},
+		{name: "engine deployment put without record", component: "bicep-de", method: http.MethodPut, path: deployment, allowed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			request := withComponent(httptest.NewRequest(tt.method, allowListPathBase+tt.path, nil), tt.component)
+			for _, record := range tt.records {
+				request.Header.Add(kubeauthz.RecordHeader, record)
+			}
+			response := serveAllowList(authz.ModeEnforce, request)
+			if tt.allowed {
+				require.Equal(t, http.StatusTeapot, response.Code)
+				return
+			}
+			require.Equal(t, http.StatusForbidden, response.Code)
+		})
+	}
+}
+
+func Test_ComponentAllowList_ControllerMutationModes(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{
+		"/planes/radius/local/resourceGroups/rg",
+		"/planes/radius/local/resourceGroups/rg/providers/Microsoft.Resources/deployments/d",
+	} {
+		for mode, status := range map[authz.Mode]int{
+			authz.ModeOff: http.StatusTeapot, authz.ModeDryRun: http.StatusTeapot, authz.ModeEnforce: http.StatusForbidden,
+		} {
+			t.Run(string(mode)+" "+path, func(t *testing.T) {
+				t.Parallel()
+				request := withComponent(httptest.NewRequest(http.MethodPut, allowListPathBase+path, nil), "controller")
+				require.Equal(t, status, serveAllowList(mode, request).Code)
+			})
+		}
 	}
 }
 

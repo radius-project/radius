@@ -306,6 +306,50 @@ for change in namespace nonhex uppercase short long suffix kind missing-kind act
     assert_output_contains "Found 1 authorization would-deny log line(s)"
 done
 
+echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"
+G=/planes/radius/local/resourcegroups
+D=providers/Microsoft.Resources/deployments/deploymenttemplate-55abf84bee2f4d53a874d3e34a7bd1b0-252492cf
+for case in \
+    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
+    "PUT|${G}/flux-complex/${D}|componentStandingPermission/controller" \
+    "PUT|${G}/dt-env|componentStandingPermission/controller" \
+    "DELETE|${G}/dt-recipe/providers/Applications.Datastores/redisCaches/dt-recipe-recipe|controllerSourceRecord" \
+    "DELETE|${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container-2|componentStandingPermission/controller"; do
+    IFS='|' read -r action target rule <<<"${case}"
+    printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+        "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+    run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+        --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+    assert_status 0
+    assert_output_contains "allowed (radius-project/radius#13674)"
+done
+
+echo "Test: C6 UCP rollout exceptions do not hide nearby regressions"
+for case in \
+    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
+    "PUT|${G}/dt-env|componentStandingPermission/controller" \
+    "DELETE|${G}/dt-env/providers/Applications.Core/environments/dt-env-env|controllerSourceRecord"; do
+    for change in service code action rule group name; do
+        service=ucplogger
+        code=AuthorizationFailed
+        IFS='|' read -r action target rule <<<"${case}"
+        case "${change}" in
+            service) service=controller ;;
+            code) code=AuthorizationUnavailable ;;
+            action) [[ "${action}" == PUT ]] && action=DELETE || action=PUT ;;
+            rule) rule=componentStandingPermission/applications-rp ;;
+            group) target="${target/\/dt-/\/other-}" ;;
+            name) target="${target}x" ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 1
+        assert_output_contains "Found 1 authorization would-deny log line(s)"
+    done
+done
+
 echo "Test: allowlist entries must reference an issue"
 run_check --logs-dir "${FIXTURES}/clean" --allowlist "${FIXTURES}/allowlist-missing-issue.txt"
 assert_status 2

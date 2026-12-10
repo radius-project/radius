@@ -53,6 +53,7 @@ type controllerSourceFixture struct {
 	err      error
 	config   *sdkclients.ProviderConfig
 	inputErr error
+	captures int
 	loads    int
 	onLoad   func(int)
 }
@@ -105,6 +106,7 @@ func (w *controllerWorkFixture) Callback(ctx context.Context, work CallbackWork)
 }
 
 func (s *controllerSourceFixture) CaptureSource(context.Context, model.ObjectKey) (model.Provenance, error) {
+	s.captures++
 	return s.prov, s.err
 }
 
@@ -580,6 +582,12 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 			requireAuthorityCode(t, err, v1.CodeAuthorizationFailed)
 			require.Len(t, f.expanded, before)
 		}
+	})
+	t.Run("a source type without an input loader is denied", func(t *testing.T) {
+		approval, prov := record.Approval, *record.Approval.Provenance
+		prov.Source.Kind = "GitRepository"
+		approval.Provenance = &prov
+		requireAuthorityCode(t, a.CheckNamespace(ctx, approval), v1.CodeGrantScopeExceeded)
 	})
 	t.Run("protected source is denied on direct and held checks", func(t *testing.T) {
 		saved := a.sourceAdmission

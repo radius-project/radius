@@ -226,6 +226,20 @@ func CheckSourceBinding(approval Approval, controller, clusterID string) error {
 	return nil
 }
 
+// ValidateRootInput checks the stored shape of a record's RootInputHash: when
+// set, it must be a canonical input hash on a policy-bound root record, the
+// only kind the controller binds a deployment PUT to. Violations return
+// database.ErrInvalid.
+func ValidateRootInput(a Approval) error {
+	if a.RootInputHash == "" {
+		return nil
+	}
+	if !ValidInputHash(a.RootInputHash) || !PolicyBound(a) || a.ParentRecordID != "" {
+		return provenance("only a policy-bound root controller record pins a root input")
+	}
+	return nil
+}
+
 // sameProvenance reports exact equality, including absence.
 func sameProvenance(a, b *Provenance) bool { return reflect.DeepEqual(a, b) }
 
