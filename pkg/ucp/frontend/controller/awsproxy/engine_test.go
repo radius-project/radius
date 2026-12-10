@@ -1081,6 +1081,32 @@ func (r response) code() string {
 	return c
 }
 
+// Test_failureResponse_RequestStatus checks that a Cloud Control request AWS failed is answered by the fault it
+// reports: 429 with Throttled when AWS limited the rate of calls, 400 when the request caused the failure, and 500
+// only when AWS itself failed.
+func Test_failureResponse_RequestStatus(t *testing.T) {
+	id := resources.MustParse(vpcPath)
+	for _, tt := range []struct {
+		status *ucp_aws.RequestStatus
+		want   int
+		code   string
+	}{
+		{&ucp_aws.RequestStatus{Code: "Throttling", Message: "Rate exceeded"}, http.StatusTooManyRequests, v1.CodeThrottled},
+		{&ucp_aws.RequestStatus{Code: "InvalidRequest", Message: "bad RedriveAllowPolicy"}, http.StatusBadRequest, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "UnauthorizedTaggingOperation", Message: "no tag permission"}, http.StatusBadRequest, v1.CodeInvalid},
+		{&ucp_aws.RequestStatus{Code: "InternalFailure", Message: "AWS failed"}, http.StatusInternalServerError, v1.CodeInternal},
+	} {
+		t.Run(tt.status.Code, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			require.NoError(t, failureResponse(id, tt.status).Apply(t.Context(), w, httptest.NewRequest(http.MethodGet, "/", nil)))
+			got := response{status: w.Code, body: map[string]any{}}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got.body))
+			require.Equal(t, tt.want, got.status)
+			require.Equal(t, tt.code, got.code())
+		})
+	}
+}
+
 // Test_Get checks that a GET with no record returns 404 with the no-record code, and a GET of a record whose AWS
 // resource is not there returns 404 with NotFound, so a caller can tell them apart.
 func Test_Get(t *testing.T) {

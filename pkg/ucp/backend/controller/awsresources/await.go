@@ -355,15 +355,17 @@ func isNative(request *ctrl.Request) bool {
 	return ok && operationType.Type == records.NativeOperationType
 }
 
-// failureOf returns the error details of an operation that failed.
+// failureOf returns the error details of an operation that failed: throttled when AWS limited the rate of calls,
+// which isn't the request's fault, invalid when the request caused the failure, and internal only when AWS itself
+// failed.
 func failureOf(failed interface {
 	error
 	IsClientError() bool
+	IsThrottled() bool
 }, request *ctrl.Request) v1.ErrorDetails {
 	code := v1.CodeInternal
-	var failure *native.Failure
 	switch {
-	case errors.As(failed, &failure) && failure.Throttled:
+	case failed.IsThrottled():
 		code = v1.CodeThrottled
 	case failed.IsClientError():
 		code = v1.CodeInvalid

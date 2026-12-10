@@ -428,6 +428,11 @@ func (f *Failure) IsClientError() bool {
 	return f.ClientError
 }
 
+// IsThrottled reports whether AWS limited the rate of calls.
+func (f *Failure) IsThrottled() bool {
+	return f.Throttled
+}
+
 // ListSupport is how a type can be listed.
 type ListSupport int
 
