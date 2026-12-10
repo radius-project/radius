@@ -39,6 +39,14 @@ func NormalizePath(next http.Handler) http.Handler {
 	return http.HandlerFunc(fn)
 }
 
+// NormalizeRoutingPath returns an unescaped path with the routing segments
+// NormalizePath rewrites. A client that binds a request path before UCP
+// receives it, such as an execution input hash, uses it to name the path UCP's
+// handlers capture; resource names are unchanged.
+func NormalizeRoutingPath(path string) string {
+	return normalizePath(path, nil)
+}
+
 // normalizeURLPath keeps URL.Path and URL.RawPath consistent. The router matches on RawPath when it is
 // set, so when the request carries a non-default escaping, the escaped form is normalized and the
 // decoded path is derived from it. Matching on escaped segments keeps an encoded slash (%2F) inside

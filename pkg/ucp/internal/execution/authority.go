@@ -151,6 +151,7 @@ type recordStore interface {
 	PolicyGeneration(context.Context) (uint64, error)
 	GetOwnedOutput(context.Context, string) (*model.OwnedOutput, string, error)
 	ListOwnedOutputs(context.Context, model.SourceRef) ([]model.OwnedOutput, error)
+	ReadPublishedControllerMappings(context.Context) (ControllerMappingState, error)
 }
 
 // AuthorityOptions contains UCP-owned dependencies. Submitter comes from trusted
@@ -292,10 +293,24 @@ func (a *Authority) IssueSource(ctx context.Context, req *http.Request, prov mod
 	if admit == nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, invalid("source-bound execution records require an admission check"))
 	}
+	// A deployment PUT pins its canonical input, so the controller's later PUT
+	// under this record (see Runtime.bindSourceRecord) must send exactly the
+	// input that was planned and admitted.
+	var rootInput string
+	if deploymentCandidate(req, req.URL.EscapedPath()) {
+		input, err := model.InputFromRequest(req, "", model.MaxRoutedBodyBytes)
+		if err == nil {
+			rootInput, err = input.Hash()
+		}
+		if err != nil {
+			return nil, denial(v1.CodeOperationInputMismatch, req, err)
+		}
+	}
 	approval, expiresAt, _, err := a.plan(ctx, req, controller.Component, &prov)
 	if err != nil {
 		return nil, err
 	}
+	approval.RootInputHash = rootInput
 	var sourceErr error
 	record, _, err := a.options.Store.CreateSourceRecord(ctx, approval, generation, expiresAt, func(ctx context.Context, current model.Approval) error {
 		if err := admit(ctx, current); err != nil {
@@ -426,7 +441,7 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 // as malformed is an invalidRequestError; other failures are
 // AuthorizationUnavailable.
 func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req *http.Request) (*model.Record, error) {
-	return a.issueNested(ctx, parentRecordID, req, "")
+	return a.issueNested(ctx, parentRecordID, req, "", "")
 }
 
 // issueNested is IssueNested. A non-empty nestedDeployment is the planned
@@ -434,7 +449,11 @@ func (a *Authority) IssueNested(ctx context.Context, parentRecordID string, req 
 // the nested record then keeps its own pinned digests and property
 // references, which must be a subset of the parent's, instead of the
 // parent's, and still only parent pairs and routes.
-func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req *http.Request, nestedDeployment string) (*model.Record, error) {
+// executor is the component that may request the child: the parent's
+// submitter when empty, or the holder of the parent's anchor, which differs
+// only for the deployment engine on a controller source root (see
+// Authority.sourceRoot).
+func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req *http.Request, nestedDeployment, executor string) (*model.Record, error) {
 	if err := a.enabled(); err != nil {
 		return nil, err
 	}
@@ -454,7 +473,10 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
 	p := parent.Approval
-	if component != p.Submitter {
+	if executor == "" {
+		executor = p.Submitter
+	}
+	if component != executor {
 		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
 	}
 	if len(p.Bounds) == 0 {
@@ -636,7 +658,7 @@ func (a *Authority) issueNestedDeployment(ctx context.Context, anchor CallbackAn
 	if err != nil {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, err)
 	}
-	return a.issueNested(ctx, held.Record.ID, preflight, bound.Target)
+	return a.issueNested(ctx, held.Record.ID, preflight, bound.Target, a.executor(held.Record, held.Operation))
 }
 
 // nestedPreflightRequest returns the request UCP preflights for a nested
@@ -1034,8 +1056,12 @@ func (a *Authority) recheckAnchor(ctx context.Context, anchor CallbackAnchor, re
 }
 
 // anchor reads anchor's operation and record and requires the record to be
-// active and component to be its submitter, holding the lease of the
-// record's root operation that UCP assigned to the submitter.
+// active and component to be its executor, holding the lease of the record's
+// root operation that UCP assigned to the executor. The executor is the
+// record's submitter, except for the deployment root operation of a
+// controller source record (see Authority.sourceRoot): the controller submits
+// that record but the deployment engine runs it, so only the deployment
+// engine may anchor callbacks on that one operation.
 func (a *Authority) anchor(ctx context.Context, component string, anchor CallbackAnchor, req *http.Request) (*model.OperationRead, error) {
 	read, err := a.options.Store.GetOperation(ctx, anchor.Envelope.RecordID, anchor.Envelope.OperationID)
 	switch {
@@ -1051,15 +1077,40 @@ func (a *Authority) anchor(ctx context.Context, component string, anchor Callbac
 	if !record.Active(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}
-	if component != record.Approval.Submitter {
+	executor := a.executor(record, op)
+	if component != executor {
 		return nil, denial(v1.CodeAuthorizationFailed, req, nil)
 	}
 	if record.ID != anchor.Envelope.RecordID || op.ID != anchor.Envelope.OperationID || op.RecordID != record.ID ||
-		op.ParentOperationID != "" || op.Approval.AssignedComponent != record.Approval.Submitter ||
+		op.ParentOperationID != "" || op.Approval.AssignedComponent != executor ||
 		op.Status != model.OperationRunning || op.Lease == nil || !op.Lease.HeldBy(component, anchor.Attempt, now) {
 		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
 	}
 	return read, nil
+}
+
+// executor is the component that runs op's work under record: the record's
+// submitter, or the deployment engine on a controller source root.
+func (a *Authority) executor(record *model.Record, op *model.Operation) string {
+	if a.sourceRoot(record, op) {
+		return a.options.Submitter
+	}
+	return record.Approval.Submitter
+}
+
+// sourceRoot reports whether op is the deployment root operation of a
+// controller source record, which UCP assigns to the deployment engine rather
+// than the record's submitter. Runtime.bindSourceRecord creates it for a root
+// record, which pins its input; Runtime.bindNestedDeployment creates it for a
+// nested deployment record under one, which pins none. Only those two create
+// an operation under the derived ID.
+func (a *Authority) sourceRoot(record *model.Record, op *model.Operation) bool {
+	controller := a.options.Controller
+	approval := record.Approval
+	return controller != nil && approval.Submitter == controller.Component && approval.Provenance != nil &&
+		model.PolicyBound(approval) && (approval.ParentRecordID == "") == (approval.RootInputHash != "") &&
+		op.RecordID == record.ID && op.ParentOperationID == "" && op.ID == sourceRootOperationID(record.ID) &&
+		op.Approval.AssignedComponent == a.options.Submitter
 }
 
 // checkGeneration denies a policy-bound record not issued under the current
@@ -1075,6 +1126,9 @@ func checkGeneration(ctx context.Context, store recordStore, record *model.Recor
 	}
 	if err := model.CheckPolicyGeneration(record, current); err != nil {
 		return deny(v1.CodeExecutionRecordNotActive, method, target, err)
+	}
+	if err := checkSourcePublication(ctx, store, record); err != nil {
+		return deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	return nil
 }

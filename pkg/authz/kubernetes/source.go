@@ -49,6 +49,20 @@ func NewSourceVerifier(clusterID string, config *rest.Config) (*SourceVerifier, 
 	return &SourceVerifier{clusterID: clusterID, reader: c, mapper: c.RESTMapper()}, nil
 }
 
+// NamespaceKey reads a namespace's live identity. A missing namespace returns
+// an errors.IsNotFound error.
+func (v *SourceVerifier) NamespaceKey(ctx context.Context, name string) (model.NamespaceKey, error) {
+	namespace := &corev1.Namespace{}
+	if err := v.reader.Get(ctx, client.ObjectKey{Name: name}, namespace); err != nil {
+		return model.NamespaceKey{}, fmt.Errorf("read live namespace %q: %w", name, err)
+	}
+	key := model.NamespaceKey{Name: namespace.Name, UID: string(namespace.UID)}
+	if err := model.ValidateNamespace(v.clusterID, key); err != nil || key.Name != name {
+		return model.NamespaceKey{}, fmt.Errorf("live namespace %q has no valid identity: %w", name, err)
+	}
+	return key, nil
+}
+
 // CaptureSource captures exact namespace/source UIDs and the full live owner chain.
 // Object selection grants no authority; ambiguous, cyclic or unresolved chains deny.
 func (v *SourceVerifier) CaptureSource(ctx context.Context, source model.ObjectKey) (model.Provenance, error) {
@@ -139,6 +153,82 @@ func (v *SourceVerifier) captureSource(ctx context.Context, source model.ObjectK
 		return prov, fmt.Errorf("%w: %w", model.ErrSourceChanged, err)
 	}
 	return prov, nil
+}
+
+// CaptureDeletingSource implements UCP's trusted terminating-source read. It
+// reads, uncached, the live namespace and the exact source object, requires the
+// source's UID to equal source.UID and its deletionTimestamp to be set, and
+// returns the live namespace identity. Owners are deliberately not read. Only
+// API server metadata is consulted: editable status and annotations never
+// establish termination or identity.
+func (v *SourceVerifier) CaptureDeletingSource(ctx context.Context, source model.ObjectKey) (model.SourceRef, error) {
+	ref, err := v.liveSourceRef(ctx, source)
+	if err != nil {
+		return model.SourceRef{}, err
+	}
+	object, err := v.readObject(ctx, source)
+	if err != nil {
+		return model.SourceRef{}, err
+	}
+	if object.GetDeletionTimestamp() == nil {
+		return model.SourceRef{}, fmt.Errorf("%w: source is not terminating", model.ErrSourceChanged)
+	}
+	return ref, nil
+}
+
+// CaptureVanishedSource implements UCP's trusted read for a source that no
+// longer exists. It returns the source's reference in the live namespace
+// incarnation only when the API server reports no object named by key, or an
+// object under that name with another UID; Kubernetes never reuses a UID or
+// renames an object, so that incarnation is gone. Any other read failure, or
+// the same live UID, is an error.
+func (v *SourceVerifier) CaptureVanishedSource(ctx context.Context, source model.ObjectKey) (model.SourceRef, error) {
+	ref, err := v.liveSourceRef(ctx, source)
+	if err != nil {
+		return model.SourceRef{}, err
+	}
+	mapping, err := v.mapper.RESTMapping(schema.GroupKind{Group: source.Group, Kind: source.Kind})
+	if err != nil {
+		return model.SourceRef{}, fmt.Errorf("resolve live source type: %w", err)
+	}
+	if mapping.Scope.Name() != meta.RESTScopeNameNamespace {
+		return model.SourceRef{}, fmt.Errorf("%w: source scope differs", model.ErrSourceChanged)
+	}
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(mapping.GroupVersionKind)
+	err = v.reader.Get(ctx, client.ObjectKey{Namespace: source.Namespace, Name: source.Name}, object)
+	switch {
+	case errors.IsNotFound(err):
+		return ref, nil
+	case err != nil:
+		return model.SourceRef{}, fmt.Errorf("read live execution source: %w", err)
+	case object.GetUID() == "":
+		return model.SourceRef{}, fmt.Errorf("%w: live source has no UID", model.ErrSourceChanged)
+	case string(object.GetUID()) == source.UID:
+		return model.SourceRef{}, fmt.Errorf("%w: source still exists", model.ErrSourceChanged)
+	}
+	return ref, nil
+}
+
+// liveSourceRef reads the live namespace, uncached, and returns source's
+// reference in that namespace incarnation.
+func (v *SourceVerifier) liveSourceRef(ctx context.Context, source model.ObjectKey) (model.SourceRef, error) {
+	namespace := &corev1.Namespace{}
+	if err := v.reader.Get(ctx, client.ObjectKey{Name: source.Namespace}, namespace); err != nil {
+		return model.SourceRef{}, sourceReadError(err)
+	}
+	ref := model.SourceRef{
+		ClusterID: v.clusterID,
+		Namespace: model.NamespaceKey{Name: namespace.Name, UID: string(namespace.UID)},
+		Source:    source,
+	}
+	if ref.Namespace.Name != source.Namespace {
+		return model.SourceRef{}, fmt.Errorf("%w: namespace identity differs", model.ErrSourceChanged)
+	}
+	if err := ref.Validate(); err != nil {
+		return model.SourceRef{}, fmt.Errorf("%w: %w", model.ErrSourceChanged, err)
+	}
+	return ref, nil
 }
 
 // VerifySource re-reads the chain, ignoring audit/status changes. Explicit snapshot

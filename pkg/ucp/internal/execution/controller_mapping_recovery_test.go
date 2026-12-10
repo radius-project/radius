@@ -495,7 +495,7 @@ func TestC3MappingInvalidRecoveryInputs(t *testing.T) {
 }
 
 func TestC3MappingAdoptionDependencies(t *testing.T) {
-	for _, failure := range []string{"mode", "invalid config", "reader", "publisher", "publish", "snapshot", "snapshot read"} {
+	for _, failure := range []string{"mode", "invalid config", "publisher", "publish", "snapshot", "snapshot read"} {
 		t.Run(failure, func(t *testing.T) {
 			h := newC3RevisionHost(t)
 			require.NoError(t, h.publish(t, h.config, h.fixture.store))
@@ -505,9 +505,6 @@ func TestC3MappingAdoptionDependencies(t *testing.T) {
 				h.authority.authority.options.ComponentMode = "invalid"
 			case "invalid config":
 				h.config["team-invalid"] = authz.NamespaceMapping{}
-			case "reader":
-				h.authority.authority.options.Store = &authorityStoreProbe{recordStore: h.fixture.store}
-				require.ErrorIs(t, h.authority.checkPublishedMapping(t.Context(), h.source.prov.Namespace.Name, h.snapshot), ErrMappingStateUnavailable)
 			case "publisher":
 				publish = nil
 			case "publish":

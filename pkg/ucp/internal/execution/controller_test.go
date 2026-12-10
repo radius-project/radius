@@ -28,6 +28,8 @@ import (
 type stubVerifier struct {
 	err   atomic.Pointer[error]
 	calls atomic.Int32
+	// terminating fails only the creation-aware check.
+	terminating atomic.Pointer[error]
 }
 
 func (v *stubVerifier) VerifySource(context.Context, model.Provenance) error {
@@ -38,7 +40,22 @@ func (v *stubVerifier) VerifySource(context.Context, model.Provenance) error {
 	return nil
 }
 
+func (v *stubVerifier) VerifyCreationSource(ctx context.Context, prov model.Provenance) error {
+	if err := v.VerifySource(ctx, prov); err != nil {
+		return err
+	}
+	if err := v.terminating.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 func (v *stubVerifier) fail(err error) { v.err.Store(&err) }
+
+func (v *stubVerifier) terminate() {
+	err := fmt.Errorf("%w: creation source is terminating", model.ErrSourceChanged)
+	v.terminating.Store(&err)
+}
 
 // newControllerFixture returns an authority that accepts source records from
 // controllerComponent on sourceCluster, with the fixture's verified component
@@ -67,12 +84,12 @@ func controllerAuthority(t *testing.T, f *authorityFixture, v model.SourceVerifi
 }
 
 // sourceGeneration returns the current policy generation of a's store,
-// advancing it to 1 if it has none.
+// advancing it to 1 if it has none, with its mapping publication complete.
 func sourceGeneration(t *testing.T, a *Authority) uint64 {
 	t.Helper()
 	s, ok := a.options.Store.(*Store)
 	require.True(t, ok, "the authority must use a *Store")
-	return currentGeneration(t, s)
+	return publishedGeneration(t, s)
 }
 
 func issueSource(t *testing.T, a *Authority) *model.Record {
@@ -862,7 +879,7 @@ func sourceProviderFixture(t *testing.T) (*providerFixture, *ProviderAuthority, 
 	approval.Submitter = controllerComponent
 	prov := sourceProvenance()
 	approval.Provenance = &prov
-	record, etag, err := p.store.CreateSourceRecord(t.Context(), approval, policyGeneration(t, p.store, approval), time.Time{}, admitAll)
+	record, etag, err := p.store.CreateSourceRecord(t.Context(), approval, publishedGeneration(t, p.store), time.Time{}, admitAll)
 	require.NoError(t, err)
 	work := parentWork()
 	binding, err := model.BindInput(work.ResourceID, work.Action, containerOwner, work.Input)

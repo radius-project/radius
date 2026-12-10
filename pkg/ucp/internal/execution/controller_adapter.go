@@ -26,6 +26,7 @@ import (
 // ControllerSourceReader uses live reads from UCP's trusted cluster, not controller caches.
 type ControllerSourceReader interface {
 	model.SourceVerifier
+	creationVerifier
 	CaptureSource(context.Context, model.ObjectKey) (model.Provenance, error)
 	LoadDeploymentInputs(context.Context, model.Provenance) (kubeauthz.DeploymentInputs, error)
 }
@@ -53,9 +54,13 @@ type ControllerAuthority struct {
 	mappingPublicationErr error
 	authority             *Authority
 	sources               ControllerSourceReader
+	deletions             *ControllerSourceDeletions
 	mappings              NamespacePolicySource
 	component             string
 	sourceAdmission       authz.Options
+	// groups creates the source's mapped resource group before a record is
+	// issued for it. The controller holds no group write of its own.
+	groups groupEnsurer
 }
 
 // NewControllerAuthority requires trusted source-bound work and UCP sourceOptions.
@@ -75,7 +80,13 @@ func NewControllerAuthority(options AuthorityOptions, sources ControllerSourceRe
 		sourceOptions.Namespace != "" && sourceOptions.Namespace != namespace {
 		return nil, fmt.Errorf("source authorization namespace must match the controller identity")
 	}
+	// A fenced store carries the deletion markers that let B accept a
+	// deleting source's stored provenance (deletionVerifier).
 	controller.Verifier = sources
+	fenced, ok := options.Store.(fencedStore)
+	if ok {
+		controller.Verifier = deletionVerifier{sources: sources, deletions: fenced.deletions, component: controller.Component}
+	}
 	options.Controller = &controller
 	options.Identities = controllerIdentities{component: controller.Component}
 	options.Subjects = namespaceSubjects{}
@@ -84,7 +95,7 @@ func NewControllerAuthority(options AuthorityOptions, sources ControllerSourceRe
 		return nil, err
 	}
 	return &ControllerAuthority{
-		authority: a, sources: sources, mappings: mappings, component: controller.Component,
+		authority: a, sources: sources, deletions: fenced.deletions, mappings: mappings, component: controller.Component,
 		// Target-cluster exceptions cannot exempt control-plane sources.
 		sourceAdmission: authz.Options{Namespace: namespace},
 	}, nil
@@ -98,46 +109,61 @@ func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request
 	if err := a.authority.enabled(); err != nil {
 		return nil, err
 	}
-	if a.mappingPublicationErr != nil {
-		return nil, denial(v1.CodeAuthorizationUnavailable, req, a.mappingPublicationErr)
-	}
-	if _, ok := (controllerIdentities{component: a.component}).Component(ctx); !ok {
-		return nil, denial(v1.CodeInvalidAuthenticationInfo, req, nil)
-	}
-	if source.Group != "radapp.io" || source.Kind != "DeploymentTemplate" {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("unsupported controller source type"))
-	}
-	if a.sourceAdmission.IsControllerSourceNamespace(source.Namespace) {
-		return nil, deny(v1.CodeAdmissionPolicyDenied, "controller/reconcile", req.URL.Path, nil)
-	}
-	prov, err := a.sources.CaptureSource(ctx, source)
+	prov, err := a.captureSource(ctx, req, source)
 	if err != nil {
-		if errors.Is(err, kubeauthz.ErrInvalidDeploymentInputs) {
-			return nil, badRequest(err)
-		}
-		return nil, denial(sourceErrorCode(err), req, err)
+		return nil, err
 	}
-	if prov.Source != source {
-		return nil, denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("live reader returned another source"))
-	}
-	snapshot, err := a.sourceNamespacePolicy(ctx, prov, nil)
+	snapshot, inputs, err := a.sourceNamespacePolicy(ctx, prov, nil)
 	if err != nil {
 		return nil, err
 	}
 	if err := a.checkPublishedMapping(ctx, prov.Namespace.Name, snapshot); err != nil {
 		return nil, denial(v1.CodeAuthorizationUnavailable, req, err)
 	}
+	if a.groups != nil {
+		// Only the source's own deployment PUT may create its group.
+		if err := bindControllerDeployment(req, inputs); err != nil {
+			return nil, badRequest(err)
+		}
+	}
 	ctx = context.WithValue(ctx, controllerSourceKey{}, prov)
 	var admissionErr error
+	ensured := false
 	record, err := a.authority.IssueSource(ctx, req, prov, snapshot.PolicyGeneration, func(ctx context.Context, approval model.Approval) error {
+		if admissionErr = a.checkNamespace(ctx, approval, &snapshot); admissionErr != nil {
+			return admissionErr
+		}
+		// Checked after the slow live reads, just before the group write, so
+		// another replica's narrowing is seen. Publication and the write are
+		// not one transaction: a narrowing committed in between can leave an
+		// empty group, and binding refuses its record (checkSourcePublication).
 		if err := a.checkPublishedMapping(ctx, prov.Namespace.Name, snapshot); err != nil {
 			admissionErr = deny(v1.CodeAuthorizationUnavailable, "controller/reconcile", prov.Source.Name, err)
 			return admissionErr
 		}
-		admissionErr = a.checkNamespace(ctx, approval, &snapshot)
-		return admissionErr
+		if ensured || a.groups == nil {
+			return nil
+		}
+		// The work is planned and the mapping has admitted inputs.Scope, but
+		// no record exists yet: the store writes it only after this first
+		// admission. A group failure therefore leaves no issued record.
+		if err := a.groups.Ensure(ctx, inputs.Scope, a.authorizeGroupCreate); err != nil {
+			var denied *authz.DeniedError
+			if errors.As(err, &denied) {
+				admissionErr = err
+				return admissionErr
+			}
+			admissionErr = denial(v1.CodeAuthorizationUnavailable, req, fmt.Errorf("ensure source resource group: %w", err))
+			return admissionErr
+		}
+		ensured = true
+		return nil
 	})
-	// Preserve specific admission errors across the core's AuthorizationFailed wrapper.
+	// Preserve specific admission errors, including the deletion fence's,
+	// across the core's AuthorizationFailed wrapper.
+	if errors.Is(err, ErrSourceDeleting) {
+		return nil, denial(v1.CodeSourceDeleting, req, err)
+	}
 	if errors.Is(err, ErrNotAdmitted) {
 		var invalid *invalidRequestError
 		if errors.As(admissionErr, &invalid) {
@@ -149,6 +175,24 @@ func (a *ControllerAuthority) IssueSource(ctx context.Context, req *http.Request
 		}
 	}
 	return record, err
+}
+
+// authorizeGroupCreate requires user policy to let the source namespace's
+// principal create the missing group, as UCP's resource group PUT would. The
+// planned work never lists the group, so its checks do not cover it.
+func (a *ControllerAuthority) authorizeGroupCreate(ctx context.Context, group string) error {
+	mapping, err := a.authority.options.Catalog.MapRequest(http.MethodPut, group)
+	if err != nil {
+		return deny(v1.CodeGrantScopeExceeded, "controller/reconcile", group, err)
+	}
+	identity, ok := (controllerIdentities{component: a.component}).Initiator(ctx)
+	if !ok {
+		return deny(v1.CodeInvalidAuthenticationInfo, "controller/reconcile", group, nil)
+	}
+	_, err = CheckUser(ctx, a.authority.options.Policy, func() (authorization.Identity, error) {
+		return identity, nil
+	}, mapping.Checks, http.MethodPut, group)
+	return err
 }
 
 // CheckCallback rechecks source, current policy, mapping and the held root lease.
@@ -244,6 +288,19 @@ func (a *ControllerAuthority) checkCurrentNamespace(ctx context.Context, approva
 }
 
 func (a *ControllerAuthority) checkNamespace(ctx context.Context, approval model.Approval, snapshot *NamespacePolicySnapshot) error {
+	if err := a.checkApprovalSource(approval); err != nil {
+		return err
+	}
+	current, _, err := a.sourceNamespacePolicy(ctx, *approval.Provenance, snapshot)
+	if err != nil {
+		return err
+	}
+	return checkApprovalTargets(current.Policy, approval)
+}
+
+// checkApprovalSource requires creation work bound to this controller, its
+// source and the source namespace's principal.
+func (a *ControllerAuthority) checkApprovalSource(approval model.Approval) error {
 	const action = "controller/reconcile"
 	if err := model.CheckSourceBinding(approval, a.component, a.authority.options.Controller.ClusterID); err != nil ||
 		approval.Provenance == nil {
@@ -261,15 +318,18 @@ func (a *ControllerAuthority) checkNamespace(ctx context.Context, approval model
 	if approval.Recipe != nil {
 		return deny(v1.CodeGrantScopeExceeded, action, approval.Application, fmt.Errorf("controller recipe registration references are not resolved"))
 	}
-	current, err := a.sourceNamespacePolicy(ctx, *approval.Provenance, snapshot)
-	if err != nil {
-		return err
-	}
+	return nil
+}
+
+// checkApprovalTargets admits the expanded application, environment and
+// targets under the source namespace's mapping.
+func checkApprovalTargets(policy *authz.NamespacePolicy, approval model.Approval) error {
+	const action = "controller/reconcile"
 	app, err := resources.Parse(approval.Application)
 	if err != nil {
 		return deny(v1.CodeGrantScopeExceeded, action, approval.Application, err)
 	}
-	decision := current.Policy.Check(approval.Provenance.Namespace.Name, action, authz.NamespaceTargets{
+	decision := policy.Check(approval.Provenance.Namespace.Name, action, authz.NamespaceTargets{
 		ResourceGroup: app.RootScope(), Environment: approval.Environment,
 		References: append([]string{approval.Application}, approval.Targets...),
 	})
@@ -279,35 +339,36 @@ func (a *ControllerAuthority) checkNamespace(ctx context.Context, approval model
 	return nil
 }
 
-// Issuance pins policy/generation, never live source inputs.
-func (a *ControllerAuthority) sourceNamespacePolicy(ctx context.Context, prov model.Provenance, snapshot *NamespacePolicySnapshot) (NamespacePolicySnapshot, error) {
+// Issuance pins policy/generation, never live source inputs. It returns the
+// inputs the mapping admitted.
+func (a *ControllerAuthority) sourceNamespacePolicy(ctx context.Context, prov model.Provenance, snapshot *NamespacePolicySnapshot) (NamespacePolicySnapshot, kubeauthz.DeploymentInputs, error) {
 	const action = "controller/reconcile"
+	none := kubeauthz.DeploymentInputs{}
 	if a.sourceAdmission.IsControllerSourceNamespace(prov.Namespace.Name) {
-		return NamespacePolicySnapshot{}, deny(v1.CodeAdmissionPolicyDenied, action, prov.Source.Name, nil)
+		return NamespacePolicySnapshot{}, none, controlPlaneSourceDenied(prov.Source.Name)
 	}
 	if prov.Source.Group != "radapp.io" || prov.Source.Kind != "DeploymentTemplate" {
-		return NamespacePolicySnapshot{}, deny(v1.CodeGrantScopeExceeded, action, prov.Source.Name, fmt.Errorf("source type has no bound deployment input loader"))
+		return NamespacePolicySnapshot{}, none, deny(v1.CodeGrantScopeExceeded, action, prov.Source.Name, fmt.Errorf("source type has no bound deployment input loader"))
 	}
 	input, err := a.sources.LoadDeploymentInputs(ctx, prov)
 	if err != nil {
-		if errors.Is(err, kubeauthz.ErrInvalidDeploymentInputs) {
-			return NamespacePolicySnapshot{}, badRequest(err)
-		}
-		return NamespacePolicySnapshot{}, deny(sourceErrorCode(err), action, prov.Source.Name, err)
+		return NamespacePolicySnapshot{}, none, sourceLoadError(err, func(code string) error {
+			return deny(code, action, prov.Source.Name, err)
+		})
 	}
 	targets, err := input.NamespaceTargets()
 	if err != nil {
-		return NamespacePolicySnapshot{}, deny(v1.CodeGrantScopeExceeded, action, prov.Source.Name, err)
+		return NamespacePolicySnapshot{}, none, deny(v1.CodeGrantScopeExceeded, action, prov.Source.Name, err)
 	}
 	current, err := a.namespacePolicy(ctx, snapshot, prov.Source.Name)
 	if err != nil {
-		return NamespacePolicySnapshot{}, err
+		return NamespacePolicySnapshot{}, none, err
 	}
 	decision := current.Policy.Check(prov.Namespace.Name, action, targets)
 	if !decision.Allowed {
-		return NamespacePolicySnapshot{}, deny(v1.CodeAuthorizationFailed, action, decision.Target, nil)
+		return NamespacePolicySnapshot{}, none, deny(v1.CodeAuthorizationFailed, action, decision.Target, nil)
 	}
-	return current, nil
+	return current, input, nil
 }
 
 func (a *ControllerAuthority) namespacePolicy(ctx context.Context, snapshot *NamespacePolicySnapshot, target string) (NamespacePolicySnapshot, error) {
@@ -334,6 +395,15 @@ func sourceErrorCode(err error) string {
 		return v1.CodeExecutionRecordNotActive
 	}
 	return v1.CodeAuthorizationUnavailable
+}
+
+// sourceLoadError maps a live source read failure: malformed source content
+// is a bad request, and refuse names any other failure with sourceErrorCode.
+func sourceLoadError(err error, refuse func(code string) error) error {
+	if errors.Is(err, kubeauthz.ErrInvalidDeploymentInputs) {
+		return badRequest(err)
+	}
+	return refuse(sourceErrorCode(err))
 }
 
 type controllerSourceKey struct{}
@@ -373,6 +443,26 @@ func (i controllerIdentities) Initiator(ctx context.Context) (authorization.Iden
 }
 
 type namespaceSubjects struct{}
+
+// ControllerSubjects resolves the namespace principals that controller source
+// records carry and passes every other principal to inner, whose checks are
+// unchanged. The radius-controller issuer is reserved for these principals:
+// a Kubernetes issuer always has the kubernetes: prefix.
+func ControllerSubjects(inner SubjectResolver) SubjectResolver {
+	return controllerSubjects{inner: inner}
+}
+
+type controllerSubjects struct{ inner SubjectResolver }
+
+func (s controllerSubjects) Resolve(ctx context.Context, principal api.Principal) (authorization.Identity, error) {
+	if namespacePrincipal(principal) {
+		return namespaceSubjects{}.Resolve(ctx, principal)
+	}
+	if s.inner == nil {
+		return authorization.Identity{}, fmt.Errorf("no subject resolver accepts the principal")
+	}
+	return s.inner.Resolve(ctx, principal)
+}
 
 func (namespaceSubjects) Resolve(_ context.Context, principal api.Principal) (authorization.Identity, error) {
 	if !namespacePrincipal(principal) {

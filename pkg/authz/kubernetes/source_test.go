@@ -16,6 +16,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -351,4 +352,149 @@ func (r failingReader) Get(context.Context, client.ObjectKey, client.Object, ...
 
 func (r failingReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
 	return r.err
+}
+
+func TestSourceVerifierNamespaceKey(t *testing.T) {
+	t.Parallel()
+	v, c, _ := sourceFixture(t)
+	key, err := v.NamespaceKey(t.Context(), "team-a")
+	require.NoError(t, err)
+	require.Equal(t, model.NamespaceKey{Name: "team-a", UID: namespaceUID}, key)
+
+	_, err = v.NamespaceKey(t.Context(), "missing")
+	require.True(t, apierrors.IsNotFound(err))
+
+	require.NoError(t, c.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "no-uid"}}))
+	_, err = v.NamespaceKey(t.Context(), "no-uid")
+	require.ErrorContains(t, err, "has no valid identity")
+
+	unavailable := errors.New("kubernetes unavailable")
+	v.reader = failingReader{err: unavailable}
+	_, err = v.NamespaceKey(t.Context(), "team-a")
+	require.ErrorIs(t, err, unavailable)
+	require.False(t, apierrors.IsNotFound(err))
+}
+
+func terminate(t *testing.T, v *SourceVerifier, c client.Client, key model.ObjectKey) {
+	t.Helper()
+	object, err := v.readObject(t.Context(), key)
+	require.NoError(t, err)
+	object.SetFinalizers([]string{"radapp.io/deployment-template-finalizer"})
+	require.NoError(t, c.Update(t.Context(), object))
+	require.NoError(t, c.Delete(t.Context(), object))
+}
+
+// editingReader passes reads through, then lets edit change or fail them.
+type editingReader struct {
+	client.Reader
+	edit func(client.Object) error
+}
+
+func (r editingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	return r.edit(obj)
+}
+
+func TestSourceVerifierCaptureSource(t *testing.T) {
+	t.Parallel()
+	unavailable := errors.New("api server unavailable")
+	deleting, vanished := (*SourceVerifier).CaptureDeletingSource, (*SourceVerifier).CaptureVanishedSource
+	recreate := func(_ *testing.T, _ *SourceVerifier, _ client.Client, key *model.ObjectKey) {
+		key.UID = "00000000-0000-4000-8000-000000000009"
+	}
+	missing := func(_ *testing.T, _ *SourceVerifier, _ client.Client, key *model.ObjectKey) { key.Name = "gone" }
+	noNamespace := func(t *testing.T, _ *SourceVerifier, c client.Client, _ *model.ObjectKey) {
+		require.NoError(t, c.Delete(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}))
+	}
+	editing := func(edit func(client.Object) error) func(*testing.T, *SourceVerifier, client.Client, *model.ObjectKey) {
+		return func(_ *testing.T, v *SourceVerifier, c client.Client, _ *model.ObjectKey) {
+			v.reader = editingReader{Reader: c, edit: edit}
+		}
+	}
+	terminated := func(more ...func(*testing.T, *SourceVerifier, client.Client, *model.ObjectKey)) func(*testing.T, *SourceVerifier, client.Client, *model.ObjectKey) {
+		return func(t *testing.T, v *SourceVerifier, c client.Client, key *model.ObjectKey) {
+			terminate(t, v, c, *key)
+			for _, setup := range more {
+				setup(t, v, c, key)
+			}
+		}
+	}
+	for name, tt := range map[string]struct {
+		capture func(*SourceVerifier, context.Context, model.ObjectKey) (model.SourceRef, error)
+		setup   func(*testing.T, *SourceVerifier, client.Client, *model.ObjectKey)
+		// changed expects model.ErrSourceChanged; contains expects another
+		// error; neither expects the live namespace identity.
+		changed  bool
+		contains string
+	}{
+		"deleting/terminating source": {capture: deleting, setup: terminated()},
+		// Editable annotations and status never establish termination.
+		"deleting/live source that is not terminating": {capture: deleting, changed: true, setup: func(t *testing.T, v *SourceVerifier, c client.Client, key *model.ObjectKey) {
+			object, err := v.readObject(t.Context(), *key)
+			require.NoError(t, err)
+			object.SetAnnotations(map[string]string{"deletionTimestamp": "2026-01-01T00:00:00Z"})
+			object.Object["status"] = map[string]any{"deletionTimestamp": "2026-01-01T00:00:00Z", "phrase": "Deleting"}
+			require.NoError(t, c.Update(t.Context(), object))
+		}},
+		"deleting/recreated source with another UID": {capture: deleting, changed: true, setup: terminated(recreate)},
+		"deleting/missing source":                    {capture: deleting, changed: true, setup: missing},
+		"deleting/missing namespace":                 {capture: deleting, changed: true, setup: noNamespace},
+		"deleting/namespace and source UID collide": {capture: deleting, changed: true, setup: terminated(func(_ *testing.T, _ *SourceVerifier, _ client.Client, key *model.ObjectKey) {
+			key.UID = namespaceUID
+		})},
+		"deleting/reader unavailable": {capture: deleting, contains: unavailable.Error(), setup: func(_ *testing.T, v *SourceVerifier, _ client.Client, _ *model.ObjectKey) {
+			v.reader = failingReader{err: unavailable}
+		}},
+		"vanished/missing source":                  {capture: vanished, setup: missing},
+		"vanished/name recreated with another UID": {capture: vanished, setup: recreate},
+		"vanished/live source":                     {capture: vanished, changed: true},
+		"vanished/terminating source":              {capture: vanished, changed: true, setup: terminated()},
+		"vanished/missing namespace":               {capture: vanished, changed: true, setup: noNamespace},
+		"vanished/source read unavailable": {capture: vanished, contains: unavailable.Error(), setup: editing(func(obj client.Object) error {
+			if _, ok := obj.(*corev1.Namespace); ok {
+				return nil
+			}
+			return unavailable
+		})},
+		"vanished/unmapped source type": {capture: vanished, contains: "resolve live source type", setup: func(_ *testing.T, _ *SourceVerifier, _ client.Client, key *model.ObjectKey) {
+			key.Kind = "Widget"
+		}},
+		"vanished/cluster-scoped source type": {capture: vanished, changed: true, setup: func(_ *testing.T, v *SourceVerifier, _ client.Client, key *model.ObjectKey) {
+			v.mapper.(*meta.DefaultRESTMapper).Add(schema.GroupVersionKind{Group: "radapp.io", Version: "v1alpha3", Kind: "ClusterTemplate"}, meta.RESTScopeRoot)
+			key.Kind = "ClusterTemplate"
+		}},
+		"vanished/live source has no UID": {capture: vanished, changed: true, setup: editing(func(obj client.Object) error {
+			if _, ok := obj.(*corev1.Namespace); !ok {
+				obj.SetUID("")
+			}
+			return nil
+		})},
+		"vanished/namespace identity differs": {capture: vanished, changed: true, setup: editing(func(obj client.Object) error {
+			if namespace, ok := obj.(*corev1.Namespace); ok {
+				namespace.Name = "team-b"
+			}
+			return nil
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v, c, key := sourceFixture(t)
+			if tt.setup != nil {
+				tt.setup(t, v, c, &key)
+			}
+			ref, err := tt.capture(v, t.Context(), key)
+			switch {
+			case tt.changed:
+				require.ErrorIs(t, err, model.ErrSourceChanged)
+			case tt.contains != "":
+				require.ErrorContains(t, err, tt.contains)
+				require.NotErrorIs(t, err, model.ErrSourceChanged, "an unreadable source is not a changed one")
+			default:
+				require.NoError(t, err)
+				require.Equal(t, model.SourceRef{ClusterID: "cluster-a", Namespace: model.NamespaceKey{Name: "team-a", UID: namespaceUID}, Source: key}, ref)
+			}
+		})
+	}
 }

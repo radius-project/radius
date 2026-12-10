@@ -109,7 +109,7 @@ types:
               readOnly: true
             port:
               type: integer
-              description: "(Read Only) The port number used to connect to the cache. Azure Managed Redis uses TLS on port 10000; the Kubernetes Recipe uses port 6379 without TLS."
+              description: "(Read Only) The port number used to connect to the cache. Azure Managed Redis uses TLS on port 10000; Amazon ElastiCache Serverless uses TLS on port 6379; the Kubernetes Recipe uses port 6379 without TLS."
               readOnly: true
             secrets:
               type: object
@@ -127,7 +127,7 @@ types:
                 url:
                   type: string
                   readOnly: true
-                  description: "(Read Only) The Redis connection URL, delivered via the managed secret. The Azure Recipe maps `primaryConnectionString` as `rediss://:<access-key>@<host>:<port>` without percent-encoding the key. Prefer separate host, port, and accessKey values with TLS, or construct a URL at runtime with a percent-encoded password. The Kubernetes Recipe returns `redis://<host>:<port>` without a password."
+                  description: "(Read Only) The Redis connection URL, delivered via the managed secret. The Azure Recipe maps `primaryConnectionString` as `rediss://:<access-key>@<host>:<port>` without percent-encoding the key. Prefer separate host, port, and accessKey values with TLS, or construct a URL at runtime with a percent-encoded password. The Kubernetes Recipe returns `redis://<host>:<port>` without a password. The AWS Recipe returns `rediss://<host>:<port>` without a password."
                 accessKey:
                   type: string
                   readOnly: true

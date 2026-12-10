@@ -67,6 +67,54 @@ func Test_NewRegistry(t *testing.T) {
 	require.ErrorContains(t, err, "the schema of the AWS type AWS::DocDB::DBCluster can't be read")
 }
 
+// Test_NewRegistry_Routing checks that a handler of a type that has a CloudFormation type must say whether it keeps
+// serving the type where Cloud Control can create it, and must keep a type that resets on delete.
+func Test_NewRegistry_Routing(t *testing.T) {
+	store := awsfake.NewCloudControl()
+	handler := func(typeName string, routing native.Routing) *nativefake.Handler {
+		h := nativefake.New(typeName, store)
+		h.Opts.Routing = routing
+		return h
+	}
+	reset := map[string]schemas.Metadata{"AWS::DocDB::DBCluster": {TypeName: "AWS::DocDB::DBCluster", OnDelete: schemas.OnDeleteReset}}
+
+	for name, tc := range map[string]struct {
+		catalog schemas.Catalog
+		handler native.Handler
+		err     string
+	}{
+		"undeclared": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}},
+			handler: handler("AWS::DocDB::DBCluster", native.RoutingUndeclared),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative or SwitchToCloudControl, to say whether it keeps serving the type where Cloud Control can create it",
+		},
+		"keep":   {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.KeepNative)},
+		"switch": {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl)},
+		"a reset type that switches": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative, because its type resets on delete, which Cloud Control can't do",
+		},
+		"a reset type that keeps": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.KeepNative),
+		},
+		"a hand-written type, which always uses its handler": {
+			catalog: schemas.Catalog{HandWritten: map[string]string{"AWS::S3::Object": `{}`}},
+			handler: handler("AWS::S3::Object", native.RoutingUndeclared),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := native.NewRegistry(tc.catalog, tc.handler)
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.err)
+			}
+		})
+	}
+}
+
 func Test_NewRegistry_Metadata(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	catalog := schemas.Catalog{

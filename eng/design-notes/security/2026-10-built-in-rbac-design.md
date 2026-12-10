@@ -630,18 +630,11 @@ The workflow identity becomes the bootstrap admin. Restored state cannot change 
 
 Controller deployments (`DeploymentTemplate` objects in `pkg/controller/reconciler/deploymenttemplate_reconciler.go` and objects that `pkg/controller/reconciler/flux_controller.go` creates) have no user request behind them. The controller uses its ServiceAccount token over TLS ([internal design](./2026-09-internal-component-authorization.md)) and acts for the object's namespace.
 
-**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Admins give it roles like any other principal:
+**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Its authority is the administrator-owned namespace mapping (`global.rbac.namespaceMappings`), which lists the resource groups and environments each namespace may target, not role assignments. Internal controller authorization works without user RBAC, and a namespace with no mapping can do nothing in `Enforce`.
 
-```console
-rad auth assignment create --role application-developer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/team-a
-rad auth assignment create --role environment-deployer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/platform/providers/Radius.Core/environments/staging
-```
+When user RBAC is enabled, role assignments for the namespace principal are intended to narrow the mapping, never widen it, and are never required. That narrowing is not yet wired; today the mapping alone is the controller's authority ([internal design](./2026-09-internal-component-authorization.md#controllers-and-asynchronous-work)).
 
-A namespace with no assignments can do nothing. Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
+Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
 
 Deletion, loss of access, and cross-scope references follow the [internal design](./2026-09-internal-component-authorization.md#controller-authority).
 

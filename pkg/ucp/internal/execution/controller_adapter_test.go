@@ -25,8 +25,18 @@ import (
 
 const adapterControllerComponent = "controller.radius-system.svc"
 
-func newControllerAdapter(t *testing.T, f *authorityFixture, source *controllerSourceFixture, mappings NamespacePolicySource, options authz.Options) (*ControllerAuthority, *controllerWorkFixture) {
+// adapterSource is a source fixture; deletion tests pass one that also reads
+// terminating and vanished sources.
+type adapterSource interface {
+	ControllerSourceReader
+	fixture() *controllerSourceFixture
+}
+
+func (s *controllerSourceFixture) fixture() *controllerSourceFixture { return s }
+
+func newControllerAdapter(t *testing.T, f *authorityFixture, reader adapterSource, mappings NamespacePolicySource, options authz.Options) (*ControllerAuthority, *controllerWorkFixture) {
 	t.Helper()
+	source := reader.fixture()
 	f.bounds.Recipe = nil
 	f.plan.Bounds = f.bounds
 	source.prov.Source.Kind = "DeploymentTemplate"
@@ -38,11 +48,11 @@ func newControllerAdapter(t *testing.T, f *authorityFixture, source *controllerS
 	require.NoError(t, err)
 	work := &controllerWorkFixture{authorityFixture: f, source: source.prov}
 	a, err := NewControllerAuthority(AuthorityOptions{
-		Store: f.store, Catalog: catalog, Work: work, Policy: f,
+		Store: c8Fenced(f.store, NewControllerSourceDeletions(f.store)), Catalog: catalog, Work: work, Policy: f,
 		Submitter: "bicep-de." + namespace + ".svc", Now: func() time.Time { return *f.now },
 		ComponentMode: authz.ModeEnforce,
 		Controller:    &ControllerSources{Component: "controller." + namespace + ".svc", ClusterID: sourceCluster},
-	}, source, mappings, options)
+	}, reader, mappings, options)
 	require.NoError(t, err)
 	return a, work
 }
@@ -53,6 +63,7 @@ type controllerSourceFixture struct {
 	err      error
 	config   *sdkclients.ProviderConfig
 	inputErr error
+	captures int
 	loads    int
 	onLoad   func(int)
 }
@@ -71,11 +82,22 @@ func (w *controllerWorkFixture) checkSource(ctx context.Context) error {
 		return errors.New("trusted work expansion has no bound source")
 	}
 	// Work adapters receive copies, not pointers into the authoritative context.
+	// Delete-only records carry stored provenance, with no snapshot or audit.
 	prov.Owners[0].UID = "00000000-0000-4000-8000-000000000009"
+	again, _ := ControllerSourceFromContext(ctx)
+	if again.Owners[0] != w.source.Owners[0] {
+		return errors.New("work adapter mutated authoritative source")
+	}
+	if prov.Snapshot == nil || prov.Audit == nil {
+		if prov.Snapshot != nil || prov.Audit != nil {
+			return errors.New("stored source provenance must carry neither snapshot nor audit")
+		}
+		return nil
+	}
 	prov.Snapshot.Generation++
 	prov.Audit.GitURL = "https://changed.example"
-	again, _ := ControllerSourceFromContext(ctx)
-	if again.Owners[0] != w.source.Owners[0] || *again.Snapshot != *w.source.Snapshot || *again.Audit != *w.source.Audit {
+	again, _ = ControllerSourceFromContext(ctx)
+	if *again.Snapshot != *w.source.Snapshot || *again.Audit != *w.source.Audit {
 		return errors.New("work adapter mutated authoritative source")
 	}
 	return nil
@@ -105,6 +127,7 @@ func (w *controllerWorkFixture) Callback(ctx context.Context, work CallbackWork)
 }
 
 func (s *controllerSourceFixture) CaptureSource(context.Context, model.ObjectKey) (model.Provenance, error) {
+	s.captures++
 	return s.prov, s.err
 }
 
@@ -581,6 +604,12 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 			require.Len(t, f.expanded, before)
 		}
 	})
+	t.Run("a source type without an input loader is denied", func(t *testing.T) {
+		approval, prov := record.Approval, *record.Approval.Provenance
+		prov.Source.Kind = "GitRepository"
+		approval.Provenance = &prov
+		requireAuthorityCode(t, a.CheckNamespace(ctx, approval), v1.CodeGrantScopeExceeded)
+	})
 	t.Run("protected source is denied on direct and held checks", func(t *testing.T) {
 		saved := a.sourceAdmission
 		a.sourceAdmission.ControlPlaneNamespace = source.prov.Namespace.Name
@@ -764,6 +793,19 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 			}
 		})
 	}
+	// Runs last: the deletion marker revokes the source's records.
+	t.Run("deletion fence reports SourceDeleting", func(t *testing.T) {
+		current, err = compilePolicy(sourceOptions.NamespaceMappings)
+		require.NoError(t, err)
+		seedC3MappingPublication(t, a, f.store, sourceOptions.NamespaceMappings, NamespacePolicySnapshot{Policy: current, PolicyGeneration: 7})
+		_, err = a.IssueSource(ctx, authorityRequest(), source.prov.Source)
+		require.NoError(t, err, "the fence admits a source with no deletion marker")
+		_, err = a.deletions.BeginSourceDeletion(ctx, source.prov)
+		require.NoError(t, err)
+		_, err = a.IssueSource(ctx, authorityRequest(), source.prov.Source)
+		requireAuthorityCode(t, err, v1.CodeSourceDeleting)
+		require.ErrorIs(t, err, ErrSourceDeleting)
+	})
 }
 
 func TestControllerAuthorityRequiresVerifiedController(t *testing.T) {

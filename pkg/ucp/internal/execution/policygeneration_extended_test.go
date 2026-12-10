@@ -330,6 +330,8 @@ func TestStaleReplicaCannotIssueAfterNarrowing(t *testing.T) {
 
 	// Replica A narrows the mapping so the namespace is still admitted for a
 	// different reason; RevokeNamespace keeps records the new policy allows.
+	// As C3 does, it commits the mapping state before advancing B.
+	beginPublication(t, f.store)
 	newGeneration, err := f.store.AdvancePolicyGeneration(t.Context(), oldGeneration+1)
 	require.NoError(t, err)
 	ended, err := f.store.RevokeNamespace(t.Context(), sourceCluster, sourceProvenance().Namespace, func(model.Approval) bool { return true })

@@ -175,6 +175,8 @@ func Register(ctx context.Context, router chi.Router, planeModules []modules.Ini
 			runtime = execution.NewRuntime(execution.RuntimeOptions{ComponentMode: mode})
 		}
 		runtime.Mount(router, options.Config.Server.PathBase)
+		execution.MountControllerIssuance(router, options.Config.Server.PathBase, runtime, options.Controller)
+		execution.MountControllerDeletion(router, options.Config.Server.PathBase, runtime, options.Controller)
 	}
 
 	// Register a catch-all route to handle requests that get dispatched to a specific plane.

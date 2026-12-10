@@ -95,6 +95,8 @@ func (h *Cluster) TypeName() string {
 // native.DefaultTimeout.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
+		// Cloud Control deletes a cluster without the final snapshot this handler takes.
+		Routing:      native.KeepNative,
 		List:         native.ListRegion,
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "DBClusterIdentifier",
