@@ -153,6 +153,8 @@ The interval applies only after a poll finds the queue empty or fails; a worker 
 
 `global.rbac.namespaceMappings` is the administrator-owned upper bound on controller (GitOps) execution. Each key is a source Kubernetes namespace, and each value has a required positive integer `revision` and lists the Radius resource-group IDs and exact environment IDs its `DeploymentTemplate`s may target. A namespace without an entry gets no controller authority, and controller authority never requires user-facing role assignments. Only administrators should be able to change these values or the rendered ConfigMaps.
 
+Enforce is deny-by-default: a namespace without an entry cannot deploy `DeploymentTemplate`s, and Flux GitOps is unsupported in Enforce. Prepare mappings in DryRun as described in [moving controller namespaces to Enforce](../../docs/architecture/controller.md#moving-controller-namespaces-to-enforce); the [mode-change](#changing-the-authorization-mode-or-upgrading-from-an-mtls-build) and [resuming Enforce](#resuming-enforce-after-off-or-dryrun) restrictions still apply.
+
 ```yaml
 global:
   rbac:

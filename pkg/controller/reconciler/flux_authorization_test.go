@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -300,24 +301,37 @@ func TestC3FluxBindingAndPruneIdentity(t *testing.T) {
 	require.ErrorContains(t, r.preflightFluxConfig(t.Context(), repo, nil), "Trusted GitOps provenance")
 }
 
-func TestC3FluxReconcileStopsBeforeNamespaceTemplateAndPrune(t *testing.T) {
-	for _, config := range []string{
-		"config:\n- name: main.bicep\n  namespace: team-b\n  resourceGroup: rg-a\n",
-		"config:\n- name: main.bicep\n  namespace: team-a\n  resourceGroup: rg-b\n",
-		c3FluxConfig,
-		"config: []\n",
-		"unavailable",
-	} {
-		t.Run(config, func(t *testing.T) {
-			r, repo := c3FluxFixture(t, authz.ModeEnforce, config)
-			writer := &c3WriteCounter{Client: r.Client}
-			r.Client = writer
-			if config == "unavailable" {
-				r.SourceReader = nil
+func TestC7FluxReconcileUnsupportedInEnforce(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			// A Flux-bound template removed from config: Off/DryRun prune it.
+			stale := makeDeploymentTemplate(client.ObjectKey{Namespace: "team-a", Name: "stale.bicep"}, "old", "{}", nil)
+			stale.Spec.Repository = "repo"
+			bindFluxSource(stale, c3FluxRepository(), "namespace-uid")
+			r, repo := c3FluxFixture(t, mode, c3FluxConfig, stale)
+			c, writer, recorder := r.Client, &c3WriteCounter{Client: r.Client}, record.NewFakeRecorder(20)
+			r.Client, r.EventRecorder = writer, recorder
+			if mode == authz.ModeEnforce {
+				// Source verification fails, and fetch or build panics on a nil dependency.
+				r.SourceReader, r.ArchiveFetcher = c3UnavailableReader{}, nil
+			} else {
+				r.Bicep = c3BuildOK(t)
 			}
-			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
-			require.Error(t, err)
-			require.Zero(t, writer.writes, "no namespace creation, template update or prune is allowed")
+
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
+			require.NoError(t, err)
+			require.Equal(t, ctrl.Result{}, result)
+			staleErr := c.Get(t.Context(), client.ObjectKeyFromObject(stale), &radappiov1alpha3.DeploymentTemplate{})
+			if mode == authz.ModeEnforce {
+				require.Zero(t, writer.writes)
+				require.Len(t, recorder.Events, 1)
+				require.Equal(t, corev1.EventTypeWarning+" "+v1.CodeAuthorizationUnavailable+" "+fluxEnforceUnsupportedMessage, <-recorder.Events)
+				require.NoError(t, staleErr, "Enforce leaves existing Flux templates to the template reconciler")
+				return
+			}
+			require.Equal(t, 3, writer.writes, "namespace create, template create and stale prune")
+			require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "main.bicep"}, &radappiov1alpha3.DeploymentTemplate{}))
+			require.True(t, apierrors.IsNotFound(staleErr), "stale template is pruned")
 		})
 	}
 }
