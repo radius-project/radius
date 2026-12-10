@@ -9,6 +9,9 @@
     "$type": "StringType"
   },
   {
+    "$type": "StringType"
+  },
+  {
     "$type": "BooleanType"
   },
   {
@@ -22,14 +25,14 @@
         "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
         "flags": 0,
         "type": {
-          "$ref": "#/3"
+          "$ref": "#/4"
         }
       },
       "source": {
         "description": "Resource ID of the source resource for this connection.",
         "flags": 1,
         "type": {
-          "$ref": "#/4"
+          "$ref": "#/5"
         }
       }
     }
@@ -37,7 +40,7 @@
   {
     "$type": "ObjectType",
     "additionalProperties": {
-      "$ref": "#/5"
+      "$ref": "#/6"
     },
     "name": "connections",
     "properties": {}
@@ -47,6 +50,28 @@
   },
   {
     "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "azureBlob"
+  },
+  {
+    "$type": "StringLiteralType",
+    "value": "s3"
+  },
+  {
+    "$type": "UnionType",
+    "elements": [
+      {
+        "$ref": "#/11"
+      },
+      {
+        "$ref": "#/12"
+      }
+    ]
   },
   {
     "$type": "StringType"
@@ -65,24 +90,24 @@
     "name": "secrets",
     "properties": {
       "accountKey": {
-        "description": "The Azure Storage account access key. Mapped from the recipe module's `primaryAccessKey` output; delivered via the managed secret.",
+        "description": "(Read Only) The Blob account access key, delivered through the managed secret.",
         "flags": 2,
         "type": {
-          "$ref": "#/10"
+          "$ref": "#/15"
         }
       },
       "connectionString": {
-        "description": "The storage account connection string. Mapped from the recipe module's `primaryConnectionString` output; delivered via the managed secret.",
+        "description": "(Read Only) The Azure Blob connection string, delivered through the managed secret. This is not an S3 connection string.",
         "flags": 2,
         "type": {
-          "$ref": "#/11"
+          "$ref": "#/16"
         }
       },
       "name": {
         "description": "(Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.",
         "flags": 2,
         "type": {
-          "$ref": "#/12"
+          "$ref": "#/17"
         }
       }
     }
@@ -92,7 +117,7 @@
     "name": "objectStorageProperties",
     "properties": {
       "accountName": {
-        "description": "The Azure Storage account name. Mapped from the recipe module's `name` output.",
+        "description": "(Read Only) The Blob account name. Set by the recipe or mapped from the Azure module's name output.",
         "flags": 2,
         "type": {
           "$ref": "#/0"
@@ -105,46 +130,67 @@
           "$ref": "#/1"
         }
       },
+      "awsIamPolicy": {
+        "description": "(Read Only) The JSON IAM policy that lets a connected container use the Amazon S3 bucket. Set by the Amazon S3 recipe. The AWS EKS containers recipe adds it to the container's IAM role.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/2"
+        }
+      },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 0,
         "type": {
-          "$ref": "#/2"
+          "$ref": "#/3"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 0,
         "type": {
-          "$ref": "#/6"
-        }
-      },
-      "containerName": {
-        "description": "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided.",
-        "flags": 0,
-        "type": {
           "$ref": "#/7"
         }
       },
-      "endpoint": {
-        "description": "The object storage endpoint used to connect to the store. Mapped from the recipe module's `primaryBlobEndpoint` output.",
-        "flags": 2,
+      "containerName": {
+        "description": "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided. The Amazon S3 recipe replaces it with the name of the bucket it creates, because S3 bucket names must be unique.",
+        "flags": 0,
         "type": {
           "$ref": "#/8"
+        }
+      },
+      "endpoint": {
+        "description": "(Read Only) The Blob account endpoint, or the regional Amazon S3 endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/9"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 1,
         "type": {
-          "$ref": "#/9"
+          "$ref": "#/10"
+        }
+      },
+      "protocol": {
+        "description": "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, and the Amazon S3 recipe returns s3. Older recipes can omit this property.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/13"
+        }
+      },
+      "region": {
+        "description": "(Read Only) The AWS Region of the Amazon S3 bucket. Set by the Amazon S3 recipe.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/14"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 0,
         "type": {
-          "$ref": "#/13"
+          "$ref": "#/18"
         }
       }
     }
@@ -171,7 +217,7 @@
     "name": "Radius.Storage/objectStorage@2025-08-01-preview",
     "properties": {
       "accountName": {
-        "description": "The Azure Storage account name. Mapped from the recipe module's `name` output.",
+        "description": "(Read Only) The Blob account name. Set by the recipe or mapped from the Azure module's name output.",
         "flags": 2,
         "type": {
           "$ref": "#/0"
@@ -181,7 +227,7 @@
         "description": "The API version.",
         "flags": 10,
         "type": {
-          "$ref": "#/17"
+          "$ref": "#/22"
         }
       },
       "application": {
@@ -191,65 +237,86 @@
           "$ref": "#/1"
         }
       },
+      "awsIamPolicy": {
+        "description": "(Read Only) The JSON IAM policy that lets a connected container use the Amazon S3 bucket. Set by the Amazon S3 recipe. The AWS EKS containers recipe adds it to the container's IAM role.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/2"
+        }
+      },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 2,
         "type": {
-          "$ref": "#/2"
+          "$ref": "#/3"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 2,
         "type": {
-          "$ref": "#/6"
-        }
-      },
-      "containerName": {
-        "description": "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided.",
-        "flags": 2,
-        "type": {
           "$ref": "#/7"
         }
       },
-      "endpoint": {
-        "description": "The object storage endpoint used to connect to the store. Mapped from the recipe module's `primaryBlobEndpoint` output.",
+      "containerName": {
+        "description": "(Optional) The object container (blob container / S3 bucket) name to create inside the storage account. Defaults to `data` if not provided. The Amazon S3 recipe replaces it with the name of the bucket it creates, because S3 bucket names must be unique.",
         "flags": 2,
         "type": {
           "$ref": "#/8"
+        }
+      },
+      "endpoint": {
+        "description": "(Read Only) The Blob account endpoint, or the regional Amazon S3 endpoint. Set by the recipe or mapped from the Azure module's primaryBlobEndpoint output.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/9"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 2,
         "type": {
-          "$ref": "#/9"
+          "$ref": "#/10"
         }
       },
       "id": {
         "description": "The resource id.",
         "flags": 2,
         "type": {
-          "$ref": "#/19"
+          "$ref": "#/24"
         }
       },
       "location": {
         "description": "The resource location.",
         "flags": 0,
         "type": {
-          "$ref": "#/16"
+          "$ref": "#/21"
         }
       },
       "name": {
         "description": "The resource name.",
         "flags": 17,
         "type": {
-          "$ref": "#/15"
+          "$ref": "#/20"
         }
       },
       "properties": {
         "description": "The resource properties.",
         "flags": 1,
+        "type": {
+          "$ref": "#/19"
+        }
+      },
+      "protocol": {
+        "description": "(Read Only) The API served by the recipe. Kubernetes Blob recipes return azureBlob, and the Amazon S3 recipe returns s3. Older recipes can omit this property.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/13"
+        }
+      },
+      "region": {
+        "description": "(Read Only) The AWS Region of the Amazon S3 bucket. Set by the Amazon S3 recipe.",
+        "flags": 2,
         "type": {
           "$ref": "#/14"
         }
@@ -258,14 +325,14 @@
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 2,
         "type": {
-          "$ref": "#/13"
+          "$ref": "#/18"
         }
       },
       "type": {
         "description": "The resource type.",
         "flags": 10,
         "type": {
-          "$ref": "#/18"
+          "$ref": "#/23"
         }
       }
     }
@@ -273,7 +340,7 @@
   {
     "$type": "ResourceType",
     "body": {
-      "$ref": "#/20"
+      "$ref": "#/25"
     },
     "name": "Radius.Storage/objectStorage@2025-08-01-preview",
     "readableScopes": 0,
