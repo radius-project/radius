@@ -70,6 +70,8 @@ func (h *UserToGroupAddition) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *UserToGroupAddition) Options() native.Options {
 	return native.Options{
+		// Only this handler reads and removes just the members the alias manages.
+		Routing:  native.KeepNative,
 		List:     native.ListNone,
 		Recovery: native.RecoverByResend,
 		Members:  &native.Members{Parent: "GroupName", List: "Users", IgnoreCase: true},

@@ -72,7 +72,13 @@ func (h *Permissions) TypeName() string {
 
 // Options returns how UCP uses the handler. Permissions can't be listed as resources of the type.
 func (h *Permissions) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, OwnedKeys: []string{grantOptionsKey}}
+	return native.Options{
+		// Only this handler reads and removes just the members the alias manages.
+		Routing:   native.KeepNative,
+		List:      native.ListNone,
+		Recovery:  native.RecoverByIdentifier,
+		OwnedKeys: []string{grantOptionsKey},
+	}
 }
 
 // Identifier returns the JSON of DataLakePrincipal and the canonical form of Resource, with object keys sorted, or ""
