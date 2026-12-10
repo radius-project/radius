@@ -125,6 +125,8 @@ rules:
       - update
       - watch
 
+  # Recipe-created HorizontalPodAutoscalers are tracked in result.resources
+  # and deleted by dynamic-rp during cleanup.
   - apiGroups:
       - autoscaling
     resources:
