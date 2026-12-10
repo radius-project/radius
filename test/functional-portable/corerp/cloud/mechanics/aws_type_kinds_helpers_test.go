@@ -204,24 +204,6 @@ func awsWrites(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time,
 	return writes
 }
 
-// deletedByCloudControl reports whether UCP's log shows that Cloud Control, not a native handler, served every delete
-// of the AWS resource of alias. It returns false when UCP logged no delete for alias, or logged one without its handler.
-func deletedByCloudControl(ctx context.Context, t *testing.T, ct rp.RPTest, alias string) bool {
-	deletes := 0
-	for _, entry := range ucpLogEntries(ctx, t, ct, time.Time{}) {
-		if entry["alias"] != alias || entry["message"] != msgDeleting {
-			continue
-		}
-		// UCP logs the handler as "" for Cloud Control and "native" for a native handler.
-		handler, ok := entry["handler"].(string)
-		if !ok || handler != "" {
-			return false
-		}
-		deletes++
-	}
-	return deletes > 0
-}
-
 // ucpLogEntries returns the JSON entries UCP logged since the time since, or all of them when since is zero.
 func ucpLogEntries(ctx context.Context, t *testing.T, ct rp.RPTest, since time.Time) []map[string]any {
 	client := ct.Options.K8sClient
