@@ -63,8 +63,9 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 // is set and a radius plane names a Microsoft.Resources endpoint, matched by its lowercased
 // canonical key. The same resolver resolves callbacks and child operations from persisted record state, so
 // with it configured those APIs report no missing adapters.
-// Isolation readiness is left unset until backend-access verification is
-// available, so even with every adapter present no execution API can activate or reuse an enforce epoch.
+// It sets no isolation readiness check, so even with every adapter present no execution API can
+// activate or reuse an enforce epoch; UCP's production construction, newExecutionServices, supplies
+// the provider revocation gate as that check.
 //
 // User authorization is an optional overlay, not an adapter. policy is nil unless
 // userAuthorization.enabled is set; then no user check runs. Otherwise execution.CheckUser reads
@@ -76,6 +77,12 @@ func ExecutionRuntimeOrFallback(options *Options) *execution.Runtime {
 // controller enables controller source records (see controllerSources). Its
 // zero value leaves them disabled, so a controller deployment fails closed.
 func NewExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata, controller ControllerSource) (*execution.Runtime, error) {
+	return newExecutionRuntime(config, db, policy, azure, controller, nil)
+}
+
+// newExecutionRuntime is NewExecutionRuntime with readiness as the runtime's isolation readiness
+// check. A nil readiness fails every enforce execution mutation closed.
+func newExecutionRuntime(config *Config, db database.Client, policy *authorization.PolicyRuntime, azure execution.AzureMetadata, controller ControllerSource, readiness func(context.Context) error) (*execution.Runtime, error) {
 	mode := config.Authorization.EffectiveMode()
 	if mode == authz.ModeOff {
 		return nil, nil
@@ -90,6 +97,8 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 		Dependencies:  dependency.NewResolver(),
 		Submitter:     authz.Identity{Component: "bicep-de", Namespace: config.Authorization.Namespace}.String(),
 		Now:           time.Now,
+
+		IsolationReadiness: readiness,
 	}
 	sources, err := controllerSources(config, controller)
 	if err != nil {

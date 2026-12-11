@@ -49,6 +49,9 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to parse configuration file: %w", err)
 		}
+		if err := ucp.ValidateProviderRevocation(config); err != nil {
+			return fmt.Errorf("invalid configuration file: %w", err)
+		}
 
 		// The logger must be in the context before NewOptions, which logs the
 		// execution mode fence token an operator needs to resume enforce mode.

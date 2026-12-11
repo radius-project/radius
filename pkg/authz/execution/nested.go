@@ -70,12 +70,16 @@ type RecordGetter interface {
 // references, bodies, recipe, provenance and delete-only restriction exactly, carry
 // exact parent bounds whose actions and targets are exactly its summaries and
 // routes that are parent routes, expire no later than the parent, and wait no longer in the queue. It does not
-// check either record's status. Violations return database.ErrInvalid.
+// check either record's status. A direct record is neither a parent nor a
+// child. Violations return database.ErrInvalid.
 func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) error {
 	if parent == nil || child.ParentRecordID == "" || child.ParentRecordID != parent.ID {
 		return narrowing("nested record must name its parent")
 	}
 	p := parent.Approval
+	if p.Direct || child.Direct {
+		return narrowing("a direct record has no nested records")
+	}
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.Application != p.Application ||
 		child.Environment != p.Environment || !reflect.DeepEqual(child.Recipe, p.Recipe) {
 		return narrowing("nested record must keep its parent's subject, submitter, application, environment and recipe")

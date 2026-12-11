@@ -380,7 +380,7 @@ func (p *PostgresClient) Save(ctx context.Context, obj *database.Object, options
 		return err
 	}
 
-	obj.ETag = etag.New(raw)
+	obj.ETag = etag.NewVersion(raw)
 
 	// We need different SQL for the case where an etag is provided vs not provided.
 	//

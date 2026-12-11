@@ -26,6 +26,7 @@ import (
 	apictrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
 // APIService is the restful API server for Radius Resource Provider.
@@ -60,19 +61,29 @@ func (s *APIService) Run(ctx context.Context) error {
 		return err
 	}
 
-	dataAccess, _, err := newDataAccessResolver(s.Options.Config, databaseClient)
+	dataAccess, dataAccessClient, err := newDataAccessResolver(s.Options.Config, databaseClient)
 	if err != nil {
 		return err
+	}
+	// In enforce mode, every routed write must carry a verifiable execution envelope.
+	var ingress server.Ingress
+	if dataAccessClient != nil {
+		frontendIngress, err := dataaccess.NewFrontendIngress(dataAccessClient, "applications-rp")
+		if err != nil {
+			return err
+		}
+		ingress = frontendIngress
 	}
 
 	address := fmt.Sprintf("%s:%d", s.Options.Config.Server.Host, s.Options.Config.Server.Port)
 	return s.Start(ctx, server.Options{
-		Location: s.Options.Config.Env.RoleLocation,
-		Address:  address,
-		PathBase: s.Options.Config.Server.PathBase,
+		Location:     s.Options.Config.Env.RoleLocation,
+		Address:      address,
+		PathBase:     s.Options.Config.Server.PathBase,
 		ReceiverName: "applications-rp",
 		// Only UCP routes requests to applications-rp.
 		AllowedCallers: []string{"ucp"},
+		Ingress:        ingress,
 		Configure: func(r chi.Router) error {
 			for _, b := range s.handlerBuilder {
 				opts := apictrl.Options{

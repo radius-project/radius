@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -125,11 +126,14 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	if azure != nil {
 		lookup = azure
 	}
-	// The controller host is built first so the runtime binds controller
-	// deployment PUTs against the same live source verifier that issues their
+	// The controller host is built first, on the same gated execution database, so the runtime
+	// binds controller deployment PUTs against the same live source verifier that issues their
 	// records. Without a host, controller source records stay disabled.
-	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig, lookup, options.UserAuthorization)
-	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup, controllerSource(options.Controller))
+	controller := func(db database.Client) ControllerSource {
+		options.Controller = newControllerHost(ctx, config, db, controlPlaneRESTConfig, lookup, options.UserAuthorization)
+		return controllerSource(options.Controller)
+	}
+	options.Execution, err = newExecutionServices(ctx, config, databaseClient, options.UserAuthorization, lookup, controller, openActivationGate)
 	if err != nil {
 		return nil, err
 	}

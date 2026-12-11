@@ -1,0 +1,131 @@
+# pkg/cli/helm/backend_isolation_chart_test.go runs the rendered init-db.sh against a real PostgreSQL server.
+suite: test store and queue backend isolation and provider write revocation
+templates:
+  - rp/configmaps.yaml
+  - dynamic-rp/configmaps.yaml
+  - ucp/configmaps.yaml
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - ucp/deployment.yaml
+  - rp/rbac.yaml
+  - dynamic-rp/rbac.yaml
+  - ucp/rbac.yaml
+  - database/configmaps.yaml
+  - database/configmap-initdb.yaml
+  - database/statefulset.yaml
+release:
+  name: radius
+  namespace: radius-system
+set:
+  database.enabled: true
+tests:
+  - it: gives each component its own store, credential and store RBAC in off mode
+    asserts: &providersDirect
+      - matchRegex: &ownStore {path: 'data["radius-self-host.yaml"]', pattern: '(?m)^databaseProvider:\n  provider: "postgresql"'}
+        template: rp/configmaps.yaml
+      - {matchRegex: *ownStore, template: dynamic-rp/configmaps.yaml}
+      - notMatchRegex: {path: 'data["ucp-config.yaml"]', pattern: '(?m)^(dataAccess|dataAccessQueues|providerRevocation):'}
+        template: ucp/configmaps.yaml
+      - equal: &ownCredential
+          path: spec.template.spec.containers[0].env[?(@.valueFrom.secretKeyRef)].valueFrom.secretKeyRef
+          value: {name: database-ucp, key: password}
+        template: ucp/deployment.yaml
+      - {equal: {<<: *ownCredential, value: {name: database-applications-rp, key: password}}, template: rp/deployment.yaml}
+      - {equal: {<<: *ownCredential, value: {name: database-dynamic-rp, key: password}}, template: dynamic-rp/deployment.yaml}
+      - contains: &fullStoreRBAC
+          path: rules
+          content: {apiGroups: [ucp.dev], resources: [resources, queuemessages], verbs: [create, delete, get, list, patch, update, watch]}
+        template: rp/rbac.yaml
+        documentIndex: 0
+      - {contains: *fullStoreRBAC, template: dynamic-rp/rbac.yaml, documentIndex: 0}
+      - notContains: &reviewRBAC
+          path: rules
+          content: {apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create]}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+      - contains: &ucpStoreRBAC
+          path: rules
+          content: {apiGroups: [ucp.dev], resources: [resources, queuemessages], verbs: [create, delete, get, list, update]}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: RADIUS_PROVIDER_DATABASE_LOGIN, value: allowed}}
+        template: database/statefulset.yaml
+
+  # DryRun issues no execution records for providers to hold, so it keeps the off-mode store path.
+  - it: keeps each component's own store, credential and store RBAC in dryRun
+    set:
+      global.rbac.dryRun: true
+    asserts: *providersDirect
+
+  - it: routes provider data through UCP and revokes provider writes in enforce
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - notMatchRegex: &noOwnStore {path: 'data["radius-self-host.yaml"]', pattern: '(?m)^databaseProvider:'}
+        template: rp/configmaps.yaml
+      - {notMatchRegex: *noOwnStore, template: dynamic-rp/configmaps.yaml}
+      - matchRegex: &dataAccessEndpoint {path: 'data["radius-self-host.yaml"]', pattern: '(?m)^  dataAccessEndpoint: "https://ucp\.radius-system\.svc:9444"$'}
+        template: rp/configmaps.yaml
+      - {matchRegex: *dataAccessEndpoint, template: dynamic-rp/configmaps.yaml}
+      - notExists: &noPassword {path: "spec.template.spec.containers[0].env[?(@.name == 'POSTGRES_PASSWORD')]"}
+        template: rp/deployment.yaml
+      - {notExists: *noPassword, template: dynamic-rp/deployment.yaml}
+      # UCP signs in to the provider databases with its own role, never a revoked provider role.
+      - notExists: {path: "spec.template.spec.containers[0].env[?(@.name == 'APPLICATIONS_RP_DATABASE_PASSWORD' || @.name == 'DYNAMIC_RP_DATABASE_PASSWORD')]"}
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?s)- component: "applications-rp\.radius-system\.svc"\n *databaseProvider:\n *provider: "postgresql"\n *postgresql:\n *url: "postgresql://ucp:\$\{POSTGRES_PASSWORD\}@database\.radius-system:5432/applications_rp\?sslmode=disable".*- component: "dynamic-rp\.radius-system\.svc"\n *databaseProvider:\n *provider: "postgresql"\n *postgresql:\n *url: "postgresql://ucp:\$\{POSTGRES_PASSWORD\}@database\.radius-system:5432/dynamic_rp\?sslmode=disable"'
+        template: ucp/configmaps.yaml
+      - matchRegex: &providerQueues
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^dataAccessQueues:\n  "applications-rp\.radius-system\.svc":\n    provider: "apiserver"\n    name: "radius"\n(.*\n)*  "dynamic-rp\.radius-system\.svc":\n    provider: "apiserver"\n    name: "dynamic-rp"\n'
+        template: ucp/configmaps.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^providerRevocation:\n  kubernetes:\n    storeNamespace: "radius-system"\n    serviceAccounts:\n      - namespace: "radius-system"\n        name: "applications-rp"\n      - namespace: "radius-system"\n        name: "dynamic-rp"\n  postgresql:\n    roles:\n      - "applications_rp"\n      - "dynamic_rp"\n'
+        template: ucp/configmaps.yaml
+      # Workers still claim messages from their own queue; only UCP reads and writes the store and enqueues.
+      - equal: &providerStoreRBAC
+          path: rules[?(@.apiGroups[0] == "ucp.dev")]
+          value: {apiGroups: [ucp.dev], resources: [queuemessages], verbs: [delete, get, list, update]}
+        template: rp/rbac.yaml
+        documentIndex: 0
+      - {equal: *providerStoreRBAC, template: dynamic-rp/rbac.yaml, documentIndex: 0}
+      - {contains: *reviewRBAC, template: ucp/rbac.yaml, documentIndex: 0}
+      - {contains: *ucpStoreRBAC, template: ucp/rbac.yaml, documentIndex: 0}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: RADIUS_PROVIDER_DATABASE_LOGIN, value: revoked}}
+        template: database/statefulset.yaml
+
+  - it: uses API-server provider stores and checks only Kubernetes RBAC without the database
+    set:
+      global.rbac.enabled: true
+      database.enabled: false
+    template: ucp/configmaps.yaml
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^  backends:\n    - component: "applications-rp\.radius-system\.svc"\n      databaseProvider:\n        provider: "apiserver"\n(.*\n)*    - component: "dynamic-rp\.radius-system\.svc"\n      databaseProvider:\n        provider: "apiserver"\n'
+      - matchRegex: *providerQueues
+      - matchRegex: {path: 'data["ucp-config.yaml"]', pattern: '(?m)^providerRevocation:\n  kubernetes:\n'}
+      - notMatchRegex: {path: 'data["ucp-config.yaml"]', pattern: '(?m)^  postgresql:\n    roles:'}
+
+  # database_test.yaml covers the resources table grants.
+  - it: creates a least-privilege role and credential per component, reconciled on every start
+    asserts:
+      - {hasDocuments: {count: 4}, template: database/configmaps.yaml}
+      - {equal: {path: metadata.name, value: database-ucp}, template: database/configmaps.yaml, documentIndex: 1}
+      - {equal: {path: metadata.name, value: database-applications-rp}, template: database/configmaps.yaml, documentIndex: 2}
+      - {equal: {path: metadata.name, value: database-dynamic-rp}, template: database/configmaps.yaml, documentIndex: 3}
+      - {matchRegex: {path: stringData.password, pattern: '^[A-Za-z0-9]{32}$'}, template: database/configmaps.yaml, documentIndex: 2}
+      - matchRegex:
+          path: data["init-db.sh"]
+          pattern: '(?s)PROVIDER_LOGIN="\$\{RADIUS_PROVIDER_DATABASE_LOGIN:\?\}".*\[ucp\]=LOGIN.*SELECT format\(.CREATE ROLE %I NOLOGIN., :.role.\).*ALTER ROLE :"role" WITH :login NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :.password.;.*pg_terminate_backend\(pid\) FROM pg_catalog\.pg_stat_activity WHERE usename = :.role. AND :.login. = .NOLOGIN.;'
+        template: database/configmap-initdb.yaml
+      - {notMatchRegex: {path: 'data["init-db.sh"]', pattern: 'GRANT ALL PRIVILEGES'}, template: database/configmap-initdb.yaml}
+      - equal: {path: "spec.template.spec.containers[0].lifecycle.postStart.exec.command", value: [/bin/bash, /docker-entrypoint-initdb.d/init-db.sh, --reconcile]}
+        template: database/statefulset.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: APPLICATIONS_RP_DATABASE_PASSWORD, valueFrom: {secretKeyRef: {name: database-applications-rp, key: password}}}
+        template: database/statefulset.yaml

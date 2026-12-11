@@ -25,8 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestServiceReadHeaderTimeout(t *testing.T) {
-	t.Parallel()
+// testOptions returns options that let initialize run without a cluster or a database server.
+func testOptions(t *testing.T) *dynamicrp.Options {
+	t.Helper()
 	keys, err := json.Marshal(encryption.KeyStore{
 		CurrentVersion: 1,
 		Keys: map[string]encryption.KeyData{
@@ -43,10 +44,15 @@ func TestServiceReadHeaderTimeout(t *testing.T) {
 	require.NoError(t, err)
 	config := &dynamicrp.Config{}
 	config.Environment.RoleLocation = "local"
-	service := NewService(&dynamicrp.Options{
+	return &dynamicrp.Options{
 		Config: config, DatabaseProvider: databaseprovider.FromMemory(),
 		KubernetesProvider: kube, UCP: ucp,
-	})
+	}
+}
+
+func TestServiceReadHeaderTimeout(t *testing.T) {
+	t.Parallel()
+	service := NewService(testOptions(t))
 	server, err := service.initialize(t.Context())
 	require.NoError(t, err)
 	listener := httptest.NewUnstartedServer(nil)

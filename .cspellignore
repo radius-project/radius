@@ -1239,6 +1239,7 @@ testrp
 testsyncresources
 tf
 tfexec
+tfstate
 tfvars
 tgz
 th
@@ -1386,3 +1387,9 @@ repoints
 korthout
 uncheckpointed
 anchore
+NOBYPASSRLS
+NOCREATEDB
+NOCREATEROLE
+NOREPLICATION
+NOSUPERUSER
+maindb

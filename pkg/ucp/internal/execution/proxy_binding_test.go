@@ -125,10 +125,17 @@ func TestProxyControllerBindsCallbackEscapedPath(t *testing.T) {
 	require.Empty(t, downstream.forwards, "an unanchored engine mutation is not forwarded")
 	require.Equal(t, before+1, countOperations(t, r.options.Store))
 
-	w = run(requestHeaderContext(t, t.Context(), "alice"), escaped, false)
+	// A user's direct write binds the path the user sent, so it must be the
+	// canonical spelling too.
+	alice := requestHeaderContext(t, t.Context(), "alice")
+	w = run(alice, escaped, false)
+	requireHTTPCode(t, w, http.StatusConflict, v1.CodeOperationInputMismatch)
+	require.Empty(t, downstream.forwards, "a refused direct write is not forwarded")
+
+	w = run(alice, authorityTarget, false)
 	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
-	require.Len(t, downstream.forwards, 1, "unnamed traffic keeps the proxy's normalization")
-	require.Nil(t, downstream.forwards[0].Context().Value(routedOperationKey{}))
+	require.Len(t, downstream.forwards, 1)
+	require.NotNil(t, downstream.forwards[0].Context().Value(routedOperationKey{}), "the canonical direct write is bound")
 }
 
 // A nested deployment's status resource is recorded only in a shape the

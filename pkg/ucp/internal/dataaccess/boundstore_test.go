@@ -4,14 +4,13 @@
 package dataaccess
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
@@ -33,10 +32,7 @@ func (c handlerCaller) call(suffix string, input, output any) error {
 	if err != nil {
 		return err
 	}
-	r := httptest.NewRequest("POST", wire.Path+"/"+suffix, bytes.NewReader(data)).WithContext(c.identity)
-	r.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	c.handler.ServeHTTP(w, r)
+	w := serveJSON(c.handler, c.identity, suffix, data)
 	if w.Code != http.StatusOK {
 		var failure v1.ErrorResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || failure.Error == nil {
@@ -67,15 +63,17 @@ func (c handlerCaller) Delete(_ context.Context, request wire.Target) error {
 // TestProviderStoreThroughDataAccessAuthority drives the provider-side store
 // that portable providers use against UCP's real data-access authority.
 func TestProviderStoreThroughDataAccessAuthority(t *testing.T) {
-	m := newServiceFixture(t, "PUT")
-	identity, err := NewContextIdentity("radius-system")
-	require.NoError(t, err)
-	m.options.Identity = identity
-	m.service, err = NewService(m.options)
-	require.NoError(t, err)
-	f := newReadFixture(t)
-	handler, err := NewHandler(m.service, f.reader, identity)
-	require.NoError(t, err)
+	h := newHTTPFixture(t, "PUT", nil)
+	m := h.m
+	holderStore := func(op wire.Operation) database.Client {
+		return wire.NewOperationStore(handlerCaller{handler: h.handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}, op)
+	}
+	forbidden := func(t *testing.T, err error) {
+		t.Helper()
+		var remote *wire.RemoteError
+		require.ErrorAs(t, err, &remote)
+		require.Equal(t, http.StatusForbidden, remote.Status)
+	}
 
 	seed := &database.Object{Metadata: database.Metadata{ID: resourceID}, Data: map[string]any{"properties": map[string]any{"state": "old"}}}
 	require.NoError(t, m.db.Client.Save(t.Context(), seed, database.WithCreateOnly()))
@@ -92,23 +90,16 @@ func TestProviderStoreThroughDataAccessAuthority(t *testing.T) {
 	}
 
 	t.Run("rogue component holding no lease is denied", func(t *testing.T) {
-		rogue := wire.NewOperationStore(handlerCaller{handler: handler, identity: verifiedTokenContext(t, m.now, "applications-rp")}, held)
-		err := rogue.Save(t.Context(), update(), database.WithETag(seed.ETag))
-		var remote *wire.RemoteError
-		require.ErrorAs(t, err, &remote)
-		require.Equal(t, http.StatusForbidden, remote.Status)
+		rogue := wire.NewOperationStore(handlerCaller{handler: h.handler, identity: verifiedTokenContext(t, m.now, "applications-rp")}, held)
+		forbidden(t, rogue.Save(t.Context(), update(), database.WithETag(seed.ETag)))
 		require.Error(t, rogue.Delete(t.Context(), resourceID))
 		unchanged(t)
 	})
 
 	t.Run("assigned holder cannot write an unassigned target", func(t *testing.T) {
 		other := "/planes/radius/local/resourceGroups/team/providers/Contoso.Test/widgets/other"
-		store := wire.NewOperationStore(handlerCaller{handler: handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}, held)
-		err := store.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: other}, Data: map[string]any{}}, database.WithCreateOnly())
-		var remote *wire.RemoteError
-		require.ErrorAs(t, err, &remote)
-		require.Equal(t, http.StatusForbidden, remote.Status)
-		_, err = m.db.Client.Get(t.Context(), other)
+		forbidden(t, holderStore(held).Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: other}, Data: map[string]any{}}, database.WithCreateOnly()))
+		_, err := m.db.Client.Get(t.Context(), other)
 		require.ErrorIs(t, err, &database.ErrNotFound{})
 		unchanged(t)
 	})
@@ -116,21 +107,19 @@ func TestProviderStoreThroughDataAccessAuthority(t *testing.T) {
 	t.Run("forged attempt is denied", func(t *testing.T) {
 		forged := held
 		forged.Attempt.ID = "forged"
-		store := wire.NewOperationStore(handlerCaller{handler: handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}, forged)
-		require.Error(t, store.Save(t.Context(), update(), database.WithETag(seed.ETag)))
+		require.Error(t, holderStore(forged).Save(t.Context(), update(), database.WithETag(seed.ETag)))
 		unchanged(t)
 	})
 
 	t.Run("unconditional upsert never leaves the provider", func(t *testing.T) {
 		before := m.db.saves
-		store := wire.NewOperationStore(handlerCaller{handler: handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}, held)
-		require.ErrorIs(t, store.Save(t.Context(), update()), &database.ErrInvalid{})
+		require.ErrorIs(t, holderStore(held).Save(t.Context(), update()), &database.ErrInvalid{})
 		require.Equal(t, before, m.db.saves)
 		unchanged(t)
 	})
 
 	t.Run("assigned holder updates its target", func(t *testing.T) {
-		store := wire.NewOperationStore(handlerCaller{handler: handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}, held)
+		store := holderStore(held)
 		obj := update()
 		require.NoError(t, store.Save(t.Context(), obj, database.WithETag(seed.ETag)))
 		require.NotEmpty(t, obj.ETag)
@@ -245,4 +234,26 @@ func TestWriteCannotUpdateCleanupInventory(t *testing.T) {
 	var denied *authz.DeniedError
 	require.ErrorAs(t, err, &denied)
 	require.Equal(t, v1.CodeGrantScopeExceeded, denied.Code)
+}
+
+// TestStatusUpdateThroughHandlerRecordsResultProperties checks that a bound worker's result
+// properties, such as the recipe deployments a portable delete skipped, reach the stored status.
+func TestStatusUpdateThroughHandlerRecordsResultProperties(t *testing.T) {
+	h := newHTTPFixture(t, "DELETE", nil)
+	m := h.m
+	id := m.seedStatus(t)
+	caller := handlerCaller{handler: h.handler, identity: verifiedTokenContext(t, m.now, "dynamic-rp")}
+	properties := map[string]any{"skippedRecipeDeployments": []any{"/planes/aws/aws/accounts/1/regions/us-east-1/providers/AWS.S3/Bucket/b"}}
+	require.NoError(t, caller.call("status/update", wire.Status{
+		Operation:  wire.Operation{Envelope: m.env, Attempt: m.attempt, Work: m.work},
+		State:      v1.ProvisioningStateSucceeded,
+		Properties: properties,
+	}, nil))
+
+	obj, err := m.db.Get(t.Context(), id)
+	require.NoError(t, err)
+	var status statusmanager.Status
+	require.NoError(t, obj.As(&status))
+	require.Equal(t, v1.ProvisioningStateSucceeded, status.Status)
+	require.Equal(t, properties, status.Properties)
 }

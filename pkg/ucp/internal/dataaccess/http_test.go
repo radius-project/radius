@@ -28,16 +28,14 @@ type httpFixture struct {
 
 // newHTTPFixture serves a mutation and a read fixture through one handler that
 // authenticates callers with the real context identity.
-func newHTTPFixture(t *testing.T, queues map[string]queue.Client) *httpFixture {
+func newHTTPFixture(t *testing.T, method string, queues map[string]queue.Client) *httpFixture {
 	t.Helper()
-	f := &httpFixture{m: newServiceFixture(t, "PUT"), r: newReadFixture(t)}
-	identity, err := NewContextIdentity("radius-system")
-	require.NoError(t, err)
+	f := &httpFixture{m: newServiceFixture(t, method), r: newReadFixture(t)}
+	f.m.options.Queues = queues
+	identity := f.m.useContextIdentity(t)
 	f.r.options.Identity = identity
 	f.r.rebuild(t)
-	f.m.options.Identity, f.m.options.Queues = identity, queues
-	f.m.service, err = NewService(f.m.options)
-	require.NoError(t, err)
+	var err error
 	f.handler, err = NewHandler(f.m.service, f.r.reader, identity)
 	require.NoError(t, err)
 	return f
@@ -52,16 +50,21 @@ func (f *httpFixture) post(t *testing.T, ctx context.Context, suffix string, inp
 		require.NoError(t, err)
 		body = string(data)
 	}
-	req := httptest.NewRequest("POST", wire.Path+"/"+suffix, bytes.NewBufferString(body)).WithContext(ctx)
+	return serveJSON(f.handler, ctx, suffix, []byte(body))
+}
+
+// serveJSON posts a JSON body to a data access route on the handler.
+func serveJSON(h http.Handler, ctx context.Context, suffix string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", wire.Path+"/"+suffix, bytes.NewReader(body)).WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	out := httptest.NewRecorder()
-	f.handler.ServeHTTP(out, req)
+	h.ServeHTTP(out, req)
 	return out
 }
 
 func TestHTTPQueueUsesActualTokenIdentityAndCurrentHolder(t *testing.T) {
 	q := &recordingQueue{}
-	h := newHTTPFixture(t, map[string]queue.Client{holder: q})
+	h := newHTTPFixture(t, "PUT", map[string]queue.Client{holder: q})
 	m := h.m
 	call := func(component, suffix string, input any) *httptest.ResponseRecorder {
 		ctx := t.Context()
@@ -90,7 +93,7 @@ func TestHTTPQueueUsesActualTokenIdentityAndCurrentHolder(t *testing.T) {
 }
 
 func TestHTTPHeldLeaseLifecycle(t *testing.T) {
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	m := h.m
 	ctx := verifiedTokenContext(t, m.now, "dynamic-rp")
 	call := func(suffix string, input any) *httptest.ResponseRecorder { return h.post(t, ctx, suffix, input) }
@@ -114,7 +117,7 @@ func TestHTTPHeldLeaseLifecycle(t *testing.T) {
 }
 
 func TestHTTPHandlerAuthenticatesAndDispatches(t *testing.T) {
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	f, m := h.r, h.m
 	save := wire.Save{Operation: wire.Operation{Envelope: m.env, Attempt: m.attempt, Work: m.work},
 		Object: wire.Object{ID: resourceID, Data: json.RawMessage(`{"output":true}`)}, CreateOnly: true}
@@ -134,7 +137,7 @@ func TestHTTPHandlerAuthenticatesAndDispatches(t *testing.T) {
 }
 
 func TestHTTPHandlerRejectsAmbiguousRequestsBeforeStorage(t *testing.T) {
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	ctx := verifiedTokenContext(t, h.m.now, "dynamic-rp")
 	for _, body := range []string{`null`, `{}`, `{"target":"x","caller":"ucp"}`, `{"target":"x","target":"y"}`, `{} {}`} {
 		require.Equal(t, http.StatusBadRequest, h.post(t, ctx, "get", body).Code, body)
@@ -153,7 +156,7 @@ func TestHTTPHandlerRejectsAmbiguousRequestsBeforeStorage(t *testing.T) {
 }
 
 func TestHTTPHandlerBackendErrorsAreSharedAndRedacted(t *testing.T) {
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	h.r.backend.override, h.r.backend.err = true, &database.ErrNotFound{ID: "secret-backend-details"}
 	w := h.post(t, verifiedTokenContext(t, h.r.now, "dynamic-rp"), "get", `{"target":"`+readResource+`"}`)
 	require.Equal(t, http.StatusNotFound, w.Code)

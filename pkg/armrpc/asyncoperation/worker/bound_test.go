@@ -12,6 +12,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,28 +23,55 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type runtimeBoundClient struct {
+// recordingBoundClient reports each bound call on events.
+type recordingBoundClient struct {
 	failedBoundClient
-	events chan string
-	claim  *dataaccess.ClaimResult
+	events       chan string
+	claim        *dataaccess.ClaimResult
+	failComplete bool
+	statuses     *[]dataaccess.Status
 }
 
-func (c runtimeBoundClient) Claim(context.Context, dataaccess.ClaimRequest) (*dataaccess.ClaimResult, error) {
+func (c recordingBoundClient) Claim(context.Context, dataaccess.ClaimRequest) (*dataaccess.ClaimResult, error) {
 	c.events <- "claim"
 	return c.claim, nil
 }
-func (c runtimeBoundClient) SetState(context.Context, dataaccess.State) error {
+func (c recordingBoundClient) SetState(context.Context, dataaccess.State) error {
 	c.events <- "state"
 	return nil
 }
-func (c runtimeBoundClient) UpdateStatus(context.Context, dataaccess.Status) error {
+func (c recordingBoundClient) UpdateStatus(_ context.Context, status dataaccess.Status) error {
+	if c.statuses != nil {
+		*c.statuses = append(*c.statuses, status)
+	}
 	c.events <- "status"
 	return nil
 }
-func (c runtimeBoundClient) Complete(context.Context, dataaccess.Complete) error {
+func (c recordingBoundClient) Complete(context.Context, dataaccess.Complete) error {
 	c.events <- "complete"
+	if c.failComplete {
+		return errors.New("completion unavailable")
+	}
 	return nil
 }
+func (c recordingBoundClient) Release(context.Context, dataaccess.Operation) error {
+	c.events <- "release"
+	return nil
+}
+
+func drain(events chan string) []string {
+	var got []string
+	for {
+		select {
+		case e := <-events:
+			got = append(got, e)
+		default:
+			return got
+		}
+	}
+}
+
+var boundCtxOperation = dataaccess.Operation{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Attempt: execution.Attempt{ID: "attempt", Generation: 2}}
 
 type runtimeBoundQueue struct {
 	queue.Client
@@ -99,7 +127,7 @@ func TestBoundWorkerProcessesFreshClaimWithoutLegacyDedup(t *testing.T) {
 	message := queue.NewMessage(request)
 	message.NextVisibleAt = time.Now().Add(time.Hour)
 	q := &runtimeBoundQueue{message: message, events: events}
-	client := runtimeBoundClient{events: events, claim: &dataaccess.ClaimResult{Outcome: "acquired", AsyncOperationID: operationID.String(), Attempt: execution.Attempt{ID: "attempt", Generation: 2}}}
+	client := recordingBoundClient{events: events, claim: &dataaccess.ClaimResult{Outcome: "acquired", AsyncOperationID: operationID.String(), Attempt: execution.Attempt{ID: "attempt", Generation: 2}}}
 	registry := NewControllerRegistry()
 	registry.ctrlMap[request.OperationType] = runtimeBoundController{events: events}
 	w := New(Options{DataAccess: client}, rejectingLegacyStatus{events: events}, q, registry)
@@ -117,60 +145,23 @@ func TestBoundWorkerProcessesFreshClaimWithoutLegacyDedup(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
-type sequenceBoundClient struct {
-	failedBoundClient
-	calls        *[]string
-	failComplete bool
-}
-
-func (c sequenceBoundClient) SetState(context.Context, dataaccess.State) error {
-	*c.calls = append(*c.calls, "state")
-	return nil
-}
-func (c sequenceBoundClient) UpdateStatus(context.Context, dataaccess.Status) error {
-	*c.calls = append(*c.calls, "status")
-	return nil
-}
-func (c sequenceBoundClient) Complete(context.Context, dataaccess.Complete) error {
-	*c.calls = append(*c.calls, "complete")
-	if c.failComplete {
-		return errors.New("completion unavailable")
-	}
-	return nil
-}
-func (c sequenceBoundClient) Release(context.Context, dataaccess.Operation) error {
-	*c.calls = append(*c.calls, "release")
-	return nil
-}
-
-type sequenceQueue struct {
-	queue.Client
-	calls *[]string
-}
-
-func (q sequenceQueue) FinishMessage(context.Context, *queue.Message) error {
-	*q.calls = append(*q.calls, "finish")
-	return nil
-}
-
 func TestBoundWorkerCompletesBeforeFinishingAndNeverDeletesOnFailure(t *testing.T) {
 	for _, failed := range []bool{false, true} {
-		var calls []string
-		w := &AsyncRequestProcessWorker{options: Options{DataAccess: sequenceBoundClient{calls: &calls, failComplete: failed}}, requestQueue: sequenceQueue{calls: &calls}}
-		ctx := dataaccess.WithOperation(t.Context(), dataaccess.Operation{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Attempt: execution.Attempt{ID: "attempt", Generation: 2}})
+		events := make(chan string, 8)
+		w := &AsyncRequestProcessWorker{options: Options{DataAccess: recordingBoundClient{events: events, failComplete: failed}}, requestQueue: &runtimeBoundQueue{events: events}}
+		ctx := dataaccess.WithOperation(t.Context(), boundCtxOperation)
 		err := w.completeBound(ctx, &queue.Message{}, ctrl.Result{})
 		if failed {
 			require.Error(t, err)
-			require.Equal(t, []string{"state", "status", "complete"}, calls)
+			require.Equal(t, []string{"state", "status", "complete"}, drain(events))
 		} else {
 			require.NoError(t, err)
-			require.Equal(t, []string{"state", "status", "complete", "finish"}, calls)
+			require.Equal(t, []string{"state", "status", "complete", "finish"}, drain(events))
 		}
-		calls = nil
 		result := ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInternal})
 		result.Requeue = true
 		require.NoError(t, w.completeBound(ctx, &queue.Message{}, result))
-		require.Equal(t, []string{"release"}, calls)
+		require.Equal(t, []string{"release"}, drain(events))
 	}
 }
 
@@ -211,4 +202,32 @@ func TestBoundWorkerClaimFailureCannotRunOrUpdate(t *testing.T) {
 	_, _, err = w.claimBound(t.Context(), &ctrl.Request{})
 	require.ErrorContains(t, err, "bound operation")
 	require.Error(t, w.updateResourceAndOperationStatus(t.Context(), nil, &ctrl.Request{}, "Updating", nil, nil))
+}
+
+func TestBoundWorkerRejectsUnicodeFoldedResourceID(t *testing.T) {
+	operationID := uuid.New()
+	target := "/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/tests"
+	work := execution.RoutedWork{ResourceID: target, Input: execution.Input{Method: "PUT", APIVersion: "2023-10-01-preview"}}
+	claim := &dataaccess.ClaimResult{Outcome: "completed", AsyncOperationID: operationID.String(), Attempt: execution.Attempt{ID: "attempt", Generation: 2}}
+	w := &AsyncRequestProcessWorker{options: Options{DataAccess: recordingBoundClient{events: make(chan string, 2), claim: claim}}}
+	request := func(resourceID string) *ctrl.Request {
+		return &ctrl.Request{OperationID: operationID, ResourceID: resourceID, OperationType: "APPLICATIONS.CORE/CONTAINERS|PUT", APIVersion: work.Input.APIVersion,
+			Execution: &dataaccess.ClaimRequest{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Work: work}}
+	}
+	_, completed, err := w.claimBound(t.Context(), request(strings.Replace(target, "/tests", "/TESTS", 1)))
+	require.NoError(t, err)
+	require.True(t, completed)
+	_, _, err = w.claimBound(t.Context(), request(strings.Replace(target, "/tests", "/testſ", 1)))
+	require.ErrorContains(t, err, "does not match the persisted bound operation")
+}
+
+func TestBoundWorkerCompletionKeepsResultProperties(t *testing.T) {
+	properties := map[string]any{"skippedRecipeDeployments": []any{"deployment"}}
+	var statuses []dataaccess.Status
+	events := make(chan string, 8)
+	w := &AsyncRequestProcessWorker{options: Options{DataAccess: recordingBoundClient{events: events, statuses: &statuses}}, requestQueue: &runtimeBoundQueue{events: events}}
+	ctx := dataaccess.WithOperation(t.Context(), boundCtxOperation)
+	require.NoError(t, w.completeBound(ctx, &queue.Message{}, ctrl.Result{Properties: properties}))
+	require.Len(t, statuses, 1)
+	require.Equal(t, properties, statuses[0].Properties)
 }

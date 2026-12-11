@@ -49,6 +49,7 @@ rules:
       - "*"
 
   # Integration with data store and queues.
+  {{- if ne (include "radius.authz.mode" .) "enforce" }}
   - apiGroups:
       - ucp.dev
     resources:
@@ -62,6 +63,19 @@ rules:
       - patch
       - update
       - watch
+  {{- else }}
+  # In enforce mode only UCP reads and writes the store and enqueues work, through its data-access
+  # service. The worker still claims messages from its queue, which UCP checks against the held operation.
+  - apiGroups:
+      - ucp.dev
+    resources:
+      - queuemessages
+    verbs:
+      - delete
+      - get
+      - list
+      - update
+  {{- end }}
 
   # Terraform kubernetes provider needs to look up GVKs among available CRDs.
   - apiGroups:
