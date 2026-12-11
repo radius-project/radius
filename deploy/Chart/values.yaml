@@ -92,15 +92,33 @@ global:
   # Disabled by default; when disabled the chart renders no extra volumes or
   # environment variables and behavior is unchanged.
   #
-  # When enabled, a Secret named `secretName` (in the release namespace) holding a
-  # kubeconfig under key `secretKey` is mounted into the applications-rp,
-  # dynamic-rp, and deployment-engine pods, and RADIUS_TARGET_KUBECONFIG points at
-  # the mounted file. Application resources then deploy to that cluster:
+  # When enabled with authorization off or dryRun, a Secret named `secretName` (in the
+  # release namespace) holding a kubeconfig under key `secretKey` is mounted into
+  # the applications-rp, dynamic-rp, and deployment-engine pods, and
+  # RADIUS_TARGET_KUBECONFIG points at the mounted file. Application resources then deploy to that cluster:
   # directly-rendered output resources (applications-rp), Terraform recipes (via
   # the cluster access resolver), and Bicep recipes (via the Deployment Engine).
   # The Terraform state backend continues to use the control-plane cluster. The
   # Secret's lifecycle (creation, refresh, RBAC) is owned outside the chart, for
   # example a CI workflow that mints and refreshes the kubeconfig.
+  #
+  # With global.rbac.enabled, only UCP's credential broker mounts the
+  # kubeconfig. Resource providers and the Deployment Engine receive short-lived
+  # tokens for the radius-template and radius-recipe ServiceAccounts on the
+  # target cluster instead. A target that is the control-plane cluster is
+  # refused.
+  #
+  # Prerequisite on the target cluster before enabling enforcement; Radius
+  # does not create these objects there:
+  #   - ServiceAccounts radius-template and radius-recipe in identityNamespace.
+  #   - ClusterRole radius-template (the chart's in-cluster rules), bound by a
+  #     RoleBinding radius-template in every environment namespace.
+  #   - ClusterRoleBinding radius-recipe to global.rbac.identities.recipeClusterRole.
+  #   - The kubeconfig identity may "create" serviceaccounts/token for both
+  #     ServiceAccounts and "get" the kube-system Namespace.
+  # The manifest to apply is in the chart README, "Target cluster prerequisites
+  # under component authorization". Migration for existing installs:
+  # https://github.com/radius-project/radius/issues/14118
   targetCluster:
     enabled: false
     # With authorization on, must not be a Secret that holds an authorization private key (see global.rootCA.secretName).
@@ -110,6 +128,9 @@ global:
     # mount path in applications-rp or dynamic-rp: /var/run/radius/tokens/ucp, and with the radius TLS
     # provider also /var/run/radius/spiffe or /var/run/radius/ca.
     mountPath: "/etc/radius/target-kubeconfig"
+    # Target-cluster namespace of the radius-template and radius-recipe
+    # ServiceAccounts used under authorization. Empty means the release namespace.
+    identityNamespace: ""
 
   # Configure internal component authorization. Both settings are disabled by default.
   # The settings map to the authorization mode every Radius service reads:

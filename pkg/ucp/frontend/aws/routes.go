@@ -364,6 +364,9 @@ func newAWSConfig(ctx context.Context, options *ucp.Options) (aws.Config, error)
 	if err != nil {
 		return aws.Config{}, err
 	}
+	if err := ucp.ConfigureAWSPlane(&awscfg, options.Config, options.AWSPlaneIssuer); err != nil {
+		return aws.Config{}, err
+	}
 
 	return awscfg, nil
 }

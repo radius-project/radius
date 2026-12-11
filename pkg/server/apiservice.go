@@ -61,18 +61,13 @@ func (s *APIService) Run(ctx context.Context) error {
 		return err
 	}
 
-	dataAccess, dataAccessClient, err := newDataAccessResolver(s.Options.Config, databaseClient)
-	if err != nil {
-		return err
-	}
+	dataAccess := newDataAccessResolver(s.Options.Config.Authorization.EffectiveMode(), s.DataAccessClient, databaseClient)
 	// In enforce mode, every routed write must carry a verifiable execution envelope.
 	var ingress server.Ingress
-	if dataAccessClient != nil {
-		frontendIngress, err := dataaccess.NewFrontendIngress(dataAccessClient, "applications-rp")
-		if err != nil {
+	if s.DataAccessClient != nil {
+		if ingress, err = dataaccess.NewFrontendIngress(s.DataAccessClient, "applications-rp"); err != nil {
 			return err
 		}
-		ingress = frontendIngress
 	}
 
 	address := fmt.Sprintf("%s:%d", s.Options.Config.Server.Host, s.Options.Config.Server.Port)

@@ -224,8 +224,8 @@ func remoteTokenError(namespace, name string, err error) error {
 }
 
 // KubernetesToken issues a service account token for the current holder's
-// deployment identity: the recipe identity when the record pins a recipe,
-// otherwise the template identity. The token is never for the control-plane
+// deployment identity: the recipe identity when the held operation's origin is
+// a recipe, otherwise the template identity. The token is never for the control-plane
 // namespace on the control-plane cluster, and a remote target must be proven a
 // separate cluster by distinct live kube-system UIDs on every issuance. The
 // lifetime is capped at record expiry, but never below the TokenRequest
@@ -238,9 +238,9 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	if b.remoteTarget == nil && b.controlPlane == nil {
 		return nil, deny(work, v1.CodeAuthorizationUnavailable, errors.New("kubernetes credential issuance is not configured"))
 	}
-	identity := KubernetesTemplateIdentity
-	if read.Record.Approval.Recipe != nil {
-		identity = KubernetesRecipeIdentity
+	identity, err := kubernetesIdentity(read.Operation)
+	if err != nil {
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, err)
 	}
 	namespace, err := b.environmentNamespace(ctx, read.Record.Approval.Environment)
 	if err != nil {
@@ -287,6 +287,19 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		Token: issued.Token, ExpirationTimestamp: issued.ExpirationTimestamp, Endpoint: issued.Endpoint,
 		Namespace: namespace, ServiceAccount: issued.ServiceAccount,
 	}, nil
+}
+
+// kubernetesIdentity selects the deployment identity from the held operation's
+// UCP-written origin only. It never reads the record's approval, so a missing
+// or invalid origin fails closed instead of falling back.
+func kubernetesIdentity(op *execution.Operation) (KubernetesIdentity, error) {
+	if op == nil || !op.Origin.Valid() {
+		return "", errors.New("held operation has no valid origin")
+	}
+	if op.Origin.Kind == execution.OriginRecipe {
+		return KubernetesRecipeIdentity, nil
+	}
+	return KubernetesTemplateIdentity, nil
 }
 
 // environmentNamespace is the record environment's Kubernetes namespace. A

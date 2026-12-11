@@ -275,30 +275,28 @@ tests:
           errorMessage: "global.targetCluster.mountPath and secretKey must not resolve to \"/var/run/radius/tokens/ucp\": Radius authorization mounts a projected ServiceAccount token there"
         template: ucp/deployment.yaml
 
-  - it: allows a target kubeconfig under the token directory when the file is not a token mount path
+  # Under authorization only UCP's credential broker may hold the target kubeconfig, so the chart
+  # refuses it before any mount-path check.
+  - it: refuses a target kubeconfig mount that contains the token mounts in enforce
     set:
       global.rbac.enabled: true
       global.targetCluster.enabled: true
       global.targetCluster.mountPath: /var/run/radius/tokens
       global.targetCluster.secretKey: kubeconfig
     asserts:
-      - notFailedTemplate: {}
-        template: rp/deployment.yaml
-      - notFailedTemplate: {}
-        template: dynamic-rp/deployment.yaml
+      - failedTemplate:
+          errorPattern: 'global.targetCluster.mountPath must not be "/var/run/radius/tokens": it overlaps "/var/run/radius/tokens/[a-z-]+", where Radius authorization mounts a projected ServiceAccount token'
+        template: ucp/deployment.yaml
 
-  - it: allows global.targetCluster.mountPath at a token mount path only UCP uses
+  - it: refuses a target kubeconfig at a token mount path in dryRun
     set:
       global.rbac.dryRun: true
       global.targetCluster.enabled: true
       global.targetCluster.mountPath: /var/run/radius/tokens/applications-rp
     asserts:
-      - notFailedTemplate: {}
+      - failedTemplate:
+          errorMessage: "global.targetCluster.mountPath must not be \"/var/run/radius/tokens/applications-rp\": Radius authorization mounts a projected ServiceAccount token there"
         template: ucp/deployment.yaml
-      - notFailedTemplate: {}
-        template: rp/deployment.yaml
-      - notFailedTemplate: {}
-        template: dynamic-rp/deployment.yaml
 
   - it: allows authorization mount paths for shared settings when authorization is off
     set:

@@ -135,6 +135,28 @@ type CredentialBrokerConfig struct {
 	AWS *CredentialIssuerConfig `yaml:"aws"`
 	// Azure configures the Azure token issuer.
 	Azure *CredentialIssuerConfig `yaml:"azure"`
+	// Kubernetes configures the Kubernetes service account token issuer. Nil disables it.
+	Kubernetes *KubernetesIssuerConfig `yaml:"kubernetes,omitempty"`
+}
+
+// KubernetesIssuerConfig configures the broker's Kubernetes token issuer. It
+// issues TokenRequest tokens for the template and recipe deployment identities
+// with UCP's own in-cluster identity, so it needs no registered credential.
+type KubernetesIssuerConfig struct {
+	// Enabled issues tokens for the deployment identities.
+	Enabled bool `yaml:"enabled"`
+	// RemoteTarget issues tokens on a remote target cluster instead of the
+	// control-plane cluster. Nil issues them on the control-plane cluster.
+	RemoteTarget *RemoteTargetIssuerConfig `yaml:"remoteTarget,omitempty"`
+}
+
+// RemoteTargetIssuerConfig locates the remote target cluster. Only UCP holds
+// its kubeconfig.
+type RemoteTargetIssuerConfig struct {
+	// Kubeconfig is the path of the target cluster kubeconfig mounted into UCP.
+	Kubeconfig string `yaml:"kubeconfig"`
+	// Namespace is the target cluster namespace of the deployment identities.
+	Namespace string `yaml:"namespace"`
 }
 
 // CredentialIssuerConfig configures one broker token issuer.
