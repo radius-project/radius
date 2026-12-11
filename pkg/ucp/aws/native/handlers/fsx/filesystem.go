@@ -103,6 +103,8 @@ func (h *FileSystem) TypeName() string {
 // longer than the default.
 func (h *FileSystem) Options() native.Options {
 	return native.Options{
+		// Cloud Control deletes without the final backup and the OpenZFS delete options this handler uses.
+		Routing:            native.KeepNative,
 		List:               native.ListRegion,
 		Recovery:           native.RecoverByResend,
 		Equivalent:         equivalent,

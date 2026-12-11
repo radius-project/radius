@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -55,6 +57,7 @@ func TestDeploymentStatusSchemaUpgradePreservesSchemas(t *testing.T) {
 	coordinator := status.Properties["coordinator"]
 	delete(coordinator.Properties, "message")
 	delete(coordinator.Properties, "retryAfter")
+	delete(coordinator.Properties, "recordID")
 	coordinator.Properties["futureField"] = apiextensionsv1.JSONSchemaProps{Type: "boolean"}
 	status.Properties["coordinator"] = coordinator
 	before := template.DeepCopy()
@@ -73,9 +76,116 @@ func TestDeploymentStatusSchemaUpgradePreservesSchemas(t *testing.T) {
 	expectedCoordinator := expectedStatus.Properties["coordinator"]
 	expectedCoordinator.Properties["message"] = apiextensionsv1.JSONSchemaProps{Type: "string"}
 	expectedCoordinator.Properties["retryAfter"] = apiextensionsv1.JSONSchemaProps{Type: "string", Format: "date-time"}
+	expectedCoordinator.Properties["recordID"] = apiextensionsv1.JSONSchemaProps{Type: "string"}
 	require.Equal(t, *expected, template.Spec, "only the missing coordinator property may change")
 	require.NoError(t, ensureDeploymentResourceSchema(t.Context(), c))
 	require.Equal(t, 2, patches, "already migrated schemas must not be patched")
+}
+
+func TestC3AuthorizationConditionSchemaUpgrade(t *testing.T) {
+	for _, failure := range []string{"none", "legacy validation", "get denied", "patch denied", "incompatible list", "incompatible keys", "missing list", "missing keys", "incompatible enum", "incompatible minimum", "incompatible minLength", "incompatible maxLength", "incompatible pattern"} {
+		t.Run(failure, func(t *testing.T) {
+			resource, template := deploymentStatusCRDs(t)
+			generated := template.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"]
+			for _, crd := range []*apiextensionsv1.CustomResourceDefinition{resource, template} {
+				delete(crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties, "conditions")
+			}
+			if strings.Contains(failure, "list") || strings.Contains(failure, "keys") {
+				condition := deploymentAuthorizationConditionSchema()
+				switch failure {
+				case "incompatible list":
+					condition.XListType = new("atomic")
+				case "incompatible keys":
+					condition.XListMapKeys = []string{"message"}
+				case "missing list":
+					condition.XListType = nil
+				case "missing keys":
+					condition.XListMapKeys = nil
+				}
+				template.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"] = condition
+			}
+			if failure == "legacy validation" {
+				legacy := generated.DeepCopy()
+				for name, field := range legacy.Items.Schema.Properties {
+					field.Enum, field.MaxLength, field.MinLength, field.Minimum, field.Pattern = nil, nil, nil, nil, ""
+					legacy.Items.Schema.Properties[name] = field
+				}
+				template.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"] = *legacy
+			}
+			if strings.HasPrefix(failure, "incompatible ") && !strings.Contains(failure, "list") && !strings.Contains(failure, "keys") {
+				condition := deploymentAuthorizationConditionSchema()
+				name := "reason"
+				field := condition.Items.Schema.Properties[name]
+				switch failure {
+				case "incompatible enum":
+					name = "status"
+					field = condition.Items.Schema.Properties[name]
+					field.Enum = []apiextensionsv1.JSON{{Raw: []byte(`"True"`)}}
+				case "incompatible minimum":
+					name = "observedGeneration"
+					field = condition.Items.Schema.Properties[name]
+					field.Minimum = new(float64(1))
+				case "incompatible minLength":
+					field.MinLength = new(int64(2))
+				case "incompatible maxLength":
+					field.MaxLength = new(int64(3))
+				case "incompatible pattern":
+					field.Pattern = "^True$"
+				}
+				condition.Items.Schema.Properties[name] = field
+				template.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"] = condition
+			}
+			original := template.DeepCopy()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(resource, template).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, object client.Object, opts ...client.GetOption) error {
+					if failure == "get denied" {
+						return errors.New("condition schema read denied")
+					}
+					return c.Get(ctx, key, object, opts...)
+				},
+				Patch: func(ctx context.Context, c client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if failure == "patch denied" {
+						return errors.New("condition schema write denied")
+					}
+					return c.Patch(ctx, object, patch, opts...)
+				},
+			}).Build()
+			err := ensureDeploymentResourceSchema(t.Context(), c)
+			if failure != "none" && failure != "legacy validation" && !strings.HasPrefix(failure, "missing ") {
+				require.Error(t, err)
+				if failure == "get denied" {
+					return
+				}
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(template), template))
+				require.Equal(t, original.Spec, template.Spec, "failed migration must not replace the installed schema")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(template), template))
+			expected := original.DeepCopy()
+			expected.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["conditions"] = generated
+			for i := range template.Spec.Versions {
+				actual, want := template.Spec.Versions[i].Schema.OpenAPIV3Schema, expected.Spec.Versions[i].Schema.OpenAPIV3Schema
+				stripSchemaDescriptions(actual)
+				stripSchemaDescriptions(want)
+			}
+			require.Equal(t, expected.Spec, template.Spec, "upgrade must match generated validation without replacing unrelated schema")
+			require.NoError(t, ensureDeploymentResourceSchema(t.Context(), c), "repeat migration is idempotent")
+		})
+	}
+
+}
+
+func stripSchemaDescriptions(s *apiextensionsv1.JSONSchemaProps) {
+	s.Description = ""
+	slices.Sort(s.Required)
+	for name, property := range s.Properties {
+		stripSchemaDescriptions(&property)
+		s.Properties[name] = property
+	}
+	if s.Items != nil && s.Items.Schema != nil {
+		stripSchemaDescriptions(s.Items.Schema)
+	}
 }
 
 func TestDeploymentStatusSchemaUpgradeFailure(t *testing.T) {

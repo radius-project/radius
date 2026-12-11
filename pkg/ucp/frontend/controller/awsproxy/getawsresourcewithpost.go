@@ -114,6 +114,14 @@ func (p *GetAWSResourceWithPost) Run(ctx context.Context, w http.ResponseWriter,
 		if err != nil {
 			return identifierError(ctx, &request{id: serviceCtx.ResourceID}, err)
 		}
+		if awsResourceIdentifier == "" && rt.handler != nil && hasEncoder(rt.native) && !rt.native.HandWritten {
+			// The properties may give the primary identifier instead, such as the Id an earlier read returned, which
+			// Cloud Control reads by where it serves the type. A native handler returns its identifier there too.
+			awsResourceIdentifier, err = primaryIdentifierOf(body.Properties, *describeTypeOutput.Schema)
+			if err != nil {
+				return badRequest(err.Error()), nil
+			}
+		}
 		if awsResourceIdentifier == "" && rt.handler != nil {
 			return badRequest(fmt.Sprintf("Set the primary identifier properties of the AWS resource type %s to reference it with existing.", serviceCtx.ResourceTypeInAWSFormat())), nil
 		}

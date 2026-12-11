@@ -451,29 +451,18 @@ func TestSecretMissingSubmissionRecovery(t *testing.T) {
 					require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
 					require.NotNil(t, deployment.Status.Operation)
 				} else {
-					require.Equal(t, coordinatorRetryWaiting, deployment.Status.Coordinator.Phase)
-					require.Nil(t, deployment.Status.Operation)
-					require.NotNil(t, deployment.Status.Coordinator.RetryAfter)
+					require.Equal(t, coordinatorBlocked, deployment.Status.Coordinator.Phase)
+					require.NotNil(t, deployment.Status.Operation)
+					require.Equal(t, attempted, deployment.Status.AttemptedInputRevision)
 					data, err := json.Marshal(deployment.Status)
 					require.NoError(t, err)
 					require.NotContains(t, string(data), "resolved-secret-marker")
-					deployment.Status.Coordinator.RetryAfter = &metav1.Time{Time: time.Now().Add(-time.Minute)}
-					require.NoError(t, c.Status().Update(t.Context(), deployment))
 					if outcome == "delete" {
 						require.NoError(t, c.Delete(t.Context(), deployment))
-						_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(deployment)})
-						require.NoError(t, err)
-						require.Error(t, c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &radapp.DeploymentTemplate{}))
-						require.Equal(t, priorPuts, puts)
-					} else {
-						coordinatorStep(t, r, deployment)
-						require.Equal(t, priorPuts+1, puts)
-						require.Equal(t, coordinatorPutRunning, deployment.Status.Coordinator.Phase)
-						require.Equal(t, "previous-success", deployment.Status.AppliedInputRevision)
-						if restarted {
-							require.NotEqual(t, attempted, deployment.Status.AttemptedInputRevision)
-						}
 					}
+					coordinatorStep(t, r, deployment)
+					require.Contains(t, deployment.Finalizers, DeploymentTemplateFinalizer)
+					require.Equal(t, priorPuts, puts)
 				}
 				for len(events.Events) > 0 {
 					require.NotContains(t, <-events.Events, "resolved-secret-marker")

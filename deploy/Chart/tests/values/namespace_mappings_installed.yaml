@@ -1,0 +1,12 @@
+# Release values stored by an earlier install with two mapped namespaces.
+global:
+  rbac:
+    enabled: true
+    namespaceMappings:
+      team-a:
+        revision: 1
+        resourceGroups: ["/planes/radius/local/resourceGroups/team-a"]
+      team-b:
+        revision: 1
+        resourceGroups: ["/planes/radius/local/resourceGroups/team-b"]
+        environments: ["/planes/radius/local/resourceGroups/team-b/providers/Applications.Core/environments/prod"]

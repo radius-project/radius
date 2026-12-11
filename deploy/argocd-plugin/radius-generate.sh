@@ -211,15 +211,32 @@ main() {
             seen_files+=("${f}")
         done
     else
+        # A failed search must not look like "no .bicep files": that renders
+        # nothing and lets Argo CD prune the live application.
+        local top_level_files nested_file
+        if ! top_level_files="$(find . -maxdepth 1 -type f -name '*.bicep')"; then
+            echo "Error: failed to search $(pwd) for .bicep files" >&2
+            exit 1
+        fi
         while IFS= read -r f; do
             if [[ -n "${f}" ]]; then
                 bicep_files+=("${f#./}")
             fi
-        done < <(find . -maxdepth 1 -type f -name '*.bicep' | LC_ALL=C sort)
+        done < <(printf '%s\n' "${top_level_files}" | LC_ALL=C sort)
 
         if [[ "${#bicep_files[@]}" -eq 0 ]]; then
-            echo "Error: no .bicep files found in $(pwd)" >&2
-            exit 1
+            if ! nested_file="$(find . -type f -name '*.bicep' -print -quit)"; then
+                echo "Error: failed to search subfolders of $(pwd) for .bicep files" >&2
+                exit 1
+            fi
+            if [[ -n "${nested_file}" ]]; then
+                echo "Error: no .bicep files found in $(pwd), but subfolders contain .bicep files; specify the 'bicepFiles' plugin parameter" >&2
+                exit 1
+            fi
+            # Render nothing so Argo CD prunes the DeploymentTemplate when the
+            # application's last .bicep file is removed from Git.
+            echo "No .bicep files found in $(pwd); rendering no manifests" >&2
+            return 0
         fi
 
         if [[ "${#bicep_files[@]}" -gt 1 ]]; then

@@ -124,6 +124,21 @@ rules:
       - patch
       - update
       - watch
+
+  # Recipe-created HorizontalPodAutoscalers are tracked in result.resources
+  # and deleted by dynamic-rp during cleanup.
+  - apiGroups:
+      - autoscaling
+    resources:
+      - horizontalpodautoscalers
+    verbs:
+      - create
+      - delete
+      - get
+      - list
+      - patch
+      - update
+      - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

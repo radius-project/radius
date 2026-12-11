@@ -133,6 +133,29 @@ func deleteOnly() Approval {
 	}
 }
 
+func TestValidateRootInput(t *testing.T) {
+	t.Parallel()
+	hash := InputHashPrefix + strings.Repeat("a", 64)
+	pinned := func() Approval {
+		a := rootApproval()
+		p := testProvenance()
+		a.Submitter, a.Provenance, a.RootInputHash = testController, &p, hash
+		return a
+	}
+	require.NoError(t, ValidateRootInput(rootApproval()), "an approval without a root input")
+	require.NoError(t, ValidateRootInput(pinned()))
+	for name, change := range map[string]func(*Approval){
+		"legacy hash":   func(a *Approval) { a.RootInputHash = "sha256:" + strings.Repeat("a", 64) },
+		"no provenance": func(a *Approval) { a.Provenance = nil },
+		"delete-only":   func(a *Approval) { a.DeleteOnly = true },
+		"nested":        func(a *Approval) { a.ParentRecordID = "11111111-1111-4111-8111-111111111111" },
+	} {
+		a := pinned()
+		change(&a)
+		require.ErrorIs(t, ValidateRootInput(a), &database.ErrInvalid{}, name)
+	}
+}
+
 func TestValidateDeleteOnly(t *testing.T) {
 	t.Parallel()
 	require.NoError(t, ValidateDeleteOnly(deleteOnly()))

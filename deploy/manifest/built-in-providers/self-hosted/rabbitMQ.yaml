@@ -79,21 +79,21 @@ types:
             queue:
               type: string
               default: jobs
-              description: "(Optional) The name of the queue to pre-provision on the broker. The Recipe creates this durable queue on the default virtual host when the broker starts, so it exists before your workload connects. Defaults to `jobs` if not provided."
+              description: "(Optional) The name of the queue to pre-provision on the broker. The Recipe creates this durable queue on the default virtual host when the broker starts, so it exists before your workload connects. The AWS Recipe declares it in a Kubernetes Pod that Radius doesn't wait for, so on AWS the broker reports ready before the queue exists, and clients should declare the queue themselves or retry. Defaults to `jobs` if not provided."
             username:
               type: string
               default: radius
               description: "(Optional) The username the broker is provisioned with and that clients authenticate as. Defaults to `radius` if not provided. Avoid `guest`, which RabbitMQ restricts to loopback connections. The username is not sensitive and is exposed as a read-only connection value."
             password:
               type: string
-              description: "(Optional) The resource ID of the `Radius.Security/secrets` resource that holds the broker password under the data key `password`. Set to `<secretResource>.id`. If omitted, the Kubernetes Recipe generates a random password and returns it through the managed `secrets.password` output."
+              description: "(Optional) The resource ID of the `Radius.Security/secrets` resource that holds the broker password under the data key `password`. Set to `<secretResource>.id`. If omitted, the Kubernetes Recipe generates a random password and returns it through the managed `secrets.password` output. The AWS Recipe requires it."
             host:
               type: string
-              description: (Read Only) The host name used to connect to the broker. Mapped from the recipe's Service DNS name.
+              description: (Read Only) The host name used to connect to the broker. Mapped from the Recipe's output.
               readOnly: true
             port:
               type: integer
-              description: (Read Only) The port used to connect to the broker over AMQP 0-9-1 (5672). Mapped from the recipe's output.
+              description: (Read Only) The port used to connect to the broker over AMQP 0-9-1. Mapped from the Recipe's output. The Kubernetes Recipe uses 5672. The AWS Recipe uses 5671, because Amazon MQ accepts only AMQP over TLS.
               readOnly: true
             secrets:
               type: object

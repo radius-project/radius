@@ -18,6 +18,7 @@ package ucp
 
 import (
 	"bytes"
+	"fmt"
 
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/authz"
@@ -209,6 +210,12 @@ func LoadConfig(bs []byte) (*Config, error) {
 	err := decoder.Decode(&config)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := config.Authorization.NewNamespacePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
+	}
+	if _, err := config.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
 	}
 
 	return &config, nil
