@@ -418,6 +418,30 @@ wait_for("ucp-replacement.ucp.read")
         self.run_collector(command)
         self.assertTrue((self.output / "complete").is_file())
 
+    def test_raw_watch_limit_counts_whitespace_inside_objects(self):
+        command = '''
+wait_for("watch-started")
+with (root / "events").open("a") as f:
+    f.write('{"type":"MODIFIED","object":{' + " " * (17 * 1024 * 1024))
+time.sleep(60)
+'''
+        result = self.run_collector(command, expected=2, timeout=20)
+        self.assertIn("pod watch object exceeded 16 MiB", result)
+        self.assertFalse((self.output / "complete").exists())
+
+    def test_raw_watch_limit_skips_whitespace_between_objects(self):
+        replacement = pod("ucp-replacement")
+        command = f'''
+wait_for("watch-started")
+(root / "ucp-replacement.ucp.log").write_text("replacement\\n")
+with (root / "events").open("a") as f:
+    f.write(" " * (17 * 1024 * 1024))
+event("ADDED", {replacement!r})
+wait_for("ucp-replacement.ucp.read")
+'''
+        self.run_collector(command)
+        self.assertTrue((self.output / "complete").is_file())
+
     def test_malformed_watch_data_fails_closed(self):
         for data in ('{"type": invalid}\n', '{"type": "MODIFIED"'):
             with self.subTest(data=data):
