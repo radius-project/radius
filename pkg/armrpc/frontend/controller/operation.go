@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,7 +27,9 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	sm "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -81,7 +84,6 @@ func (c *Operation[P, T]) GetResourceFromRequest(ctx context.Context, req *http.
 	}
 
 	serviceCtx := v1.ARMRequestContextFromContext(ctx)
-
 	dm, err := c.resourceOptions.RequestConverter(content, serviceCtx.APIVersion)
 	if err != nil {
 		return nil, err
@@ -167,6 +169,38 @@ func (c *Operation[P, T]) PrepareAsyncDeleteOperation(ctx context.Context, resou
 
 func (c *Operation[P, T]) prepareAsyncOperation(ctx context.Context, newResource *T, initialState v1.ProvisioningState, asyncTimeout time.Duration, etag *string, force bool) (rest.Response, error) {
 	serviceCtx := v1.ARMRequestContextFromContext(ctx)
+	held, bound := dataaccess.OperationFromContext(ctx)
+	// Only enforce binds writes to held operations. DryRun issues no execution
+	// records, so it keeps the direct path rather than denying every write.
+	protected := c.options.Authorization.Mode == authz.ModeEnforce ||
+		(c.options.DataAccess != nil && c.options.DataAccess.Mode == authz.ModeEnforce)
+	if bound || protected {
+		if !bound {
+			return nil, &authz.DeniedError{Code: v1.CodeOperationNotAssigned, Action: serviceCtx.OperationType.String(), Target: serviceCtx.ResourceID.String()}
+		}
+		if c.options.DataAccess == nil {
+			return nil, &authz.DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: held.Work.Action, Target: held.Work.ResourceID}
+		}
+		// Routed input admits only the api-version query, and UCP builds the
+		// queue request, so a forced delete cannot be carried on this path.
+		if force {
+			return nil, &authz.DeniedError{Code: v1.CodeOperationInputMismatch, Action: held.Work.Action, Target: held.Work.ResourceID}
+		}
+		lifecycle, ok := c.options.DataAccess.Client.(interface {
+			StartHeldAsync(context.Context, dataaccess.Object, string, time.Duration) (string, error)
+		})
+		if !ok {
+			return nil, &authz.DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: held.Work.Action, Target: held.Work.ResourceID}
+		}
+		P(newResource).SetProvisioningState(initialState)
+		body, err := json.Marshal(newResource)
+		if err != nil {
+			return nil, err
+		}
+		saved, err := lifecycle.StartHeldAsync(ctx, dataaccess.Object{ID: serviceCtx.ResourceID.String(), Data: body}, *etag, asyncTimeout)
+		*etag = saved
+		return nil, err
+	}
 
 	P(newResource).SetProvisioningState(initialState)
 

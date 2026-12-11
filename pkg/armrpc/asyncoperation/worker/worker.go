@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -34,6 +35,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/components/trace"
 	"github.com/radius-project/radius/pkg/logging"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
@@ -62,6 +64,9 @@ const (
 
 // Options configures AsyncRequestProcessorWorker
 type Options struct {
+	// DataAccess is required for record-bound queue messages. When configured,
+	// unbound messages are denied; no legacy status manager/database fallback.
+	DataAccess BoundClient
 	// MaxOperationConcurrency is the maximum concurrency to process async request operation.
 	MaxOperationConcurrency int
 
@@ -89,6 +94,10 @@ type AsyncRequestProcessWorker struct {
 	requestQueue queue.Client
 
 	sem *semaphore.Weighted
+
+	// leaseHeartbeat and claimRetryDelays override the bound-lease defaults in tests.
+	leaseHeartbeat   time.Duration
+	claimRetryDelays []time.Duration
 }
 
 // New creates AsyncRequestProcessWorker server instance.
@@ -160,6 +169,10 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				logging.LogFieldDequeueCount, msgreq.DequeueCount)
 
 			opLogger := ucplog.FromContextOrDiscard(reqCtx)
+			if w.options.DataAccess != nil && op.Execution == nil {
+				opLogger.Error(errors.New("bound operation missing"), "worker data-access refuses legacy queue authority")
+				return
+			}
 
 			armReqCtx, err := op.ARMRequestContext()
 			if err != nil {
@@ -167,10 +180,31 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				return
 			}
 			reqCtx = v1.WithARMRequestContext(reqCtx, armReqCtx)
+			if op.Execution != nil {
+				var completed bool
+				reqCtx, completed, err = w.claimBound(reqCtx, op)
+				if err != nil {
+					opLogger.Error(err, "bound work was not claimed; no legacy fallback")
+					return
+				}
+				if completed {
+					if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
+						opLogger.Error(err, "finish completed bound message")
+					}
+					return
+				}
+			}
 
 			asyncCtrl, err := w.registry.Get(armReqCtx.OperationType)
 			if err != nil {
 				opLogger.Error(err, "failed to get async controller.")
+				if op.Execution != nil {
+					held, _ := dataaccess.OperationFromContext(reqCtx)
+					if err := w.options.DataAccess.Release(reqCtx, held); err != nil {
+						opLogger.Error(err, "release unknown bound controller")
+					}
+					return
+				}
 				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
 					opLogger.Error(err, "failed to finish the message")
 				}
@@ -179,9 +213,30 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 
 			if asyncCtrl == nil {
 				opLogger.Error(nil, "cannot process unknown operation: "+armReqCtx.OperationType.String())
+				if op.Execution != nil {
+					held, _ := dataaccess.OperationFromContext(reqCtx)
+					if err := w.options.DataAccess.Release(reqCtx, held); err != nil {
+						opLogger.Error(err, "release unavailable bound controller")
+					}
+					return
+				}
 				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
 					opLogger.Error(err, "failed to finish the message")
 				}
+
+				return
+			}
+
+			if op.Execution != nil {
+				if msgreq.DequeueCount > w.options.MaxOperationRetryCount {
+					w.completeOperation(reqCtx, msgreq, ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInternal, Message: "bound operation exceeded queue retry limit"}), nil)
+					return
+				}
+				if err := w.updateBound(reqCtx, v1.ProvisioningStateUpdating, nil); err != nil {
+					opLogger.Error(err, "bound updating status denied")
+					return
+				}
+				w.runOperation(reqCtx, msgreq, asyncCtrl)
 				return
 			}
 
@@ -252,6 +307,18 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 	opDone := make(chan struct{}, 1)
 	opStartAt := time.Now()
 
+	// Lease renewal and terminal completion both conditionally write the bound
+	// operation, so they are serialized: a completion waits for any in-flight
+	// renewal, and no renewal starts after completion.
+	var lifecycle sync.Mutex
+	completed := false
+	complete := func(result ctrl.Result) {
+		lifecycle.Lock()
+		defer lifecycle.Unlock()
+		completed = true
+		w.completeOperation(ctx, message, result, asyncCtrl)
+	}
+
 	// Start new go routine to cancel and timeout async operation.
 	go func() {
 		defer func(done chan struct{}) {
@@ -276,7 +343,7 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 						Code:    v1.CodeInternal,
 						Message: fmt.Sprintf("unexpected error while processing async operation: %v", err),
 					})
-					w.completeOperation(ctx, message, failed, asyncCtrl)
+					complete(failed)
 				}
 			}
 		}(opDone)
@@ -303,24 +370,54 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 		// 2. When parent context is canceled or done, we need to requeue the operation to reprocess the request.
 		// Such cases should not call w.completeOperation.
 		if !errors.Is(asyncReqCtx.Err(), context.Canceled) {
-			w.completeOperation(ctx, message, result, asyncCtrl)
+			complete(result)
 		}
 		trace.SetAsyncResultStatus(result, span)
 	}()
 
 	operationTimeoutAfter := time.After(asyncReq.Timeout())
-	messageExtendAfter := w.getMessageExtendDuration(message.NextVisibleAt)
+	// The UCP endpoint grants five minutes; renew independently of message
+	// visibility so queue locks never stand in for execution authority.
+	heartbeatInterval := w.leaseHeartbeat
+	if heartbeatInterval <= 0 {
+		heartbeatInterval = time.Minute
+	}
+	leaseHeartbeat := time.NewTicker(heartbeatInterval)
+	defer leaseHeartbeat.Stop()
+	// A persistent timer: the heartbeat must not restart the queue-lock countdown.
+	messageExtend := time.NewTimer(w.getMessageExtendDuration(message.NextVisibleAt))
+	defer messageExtend.Stop()
 
 	for {
 		select {
-		case <-time.After(messageExtendAfter):
+		case <-leaseHeartbeat.C:
+			if asyncReq.Execution != nil {
+				held, ok := dataaccess.OperationFromContext(ctx)
+				if !ok || w.options.DataAccess == nil {
+					opCancel()
+					logger.Error(errors.New("bound operation context missing"), "execution heartbeat denied")
+					return
+				}
+				lifecycle.Lock()
+				var err error
+				if !completed {
+					err = w.options.DataAccess.Extend(ctx, held)
+				}
+				lifecycle.Unlock()
+				if err != nil {
+					opCancel()
+					logger.Error(err, "execution lease extension denied; retaining queue message")
+					return
+				}
+			}
+		case <-messageExtend.C:
 			if err := w.requestQueue.ExtendMessage(ctx, message); err != nil {
 				logger.Error(err, "fails to extend message lock")
 			} else {
 				logger.Info("Extended message lock duration.", "nextVisibleTime", message.NextVisibleAt.UTC().String())
 				metrics.DefaultAsyncOperationMetrics.RecordExtendedAsyncOperation(ctx, asyncReq)
 			}
-			messageExtendAfter = w.getMessageExtendDuration(message.NextVisibleAt)
+			messageExtend.Reset(w.getMessageExtendDuration(message.NextVisibleAt))
 
 		case <-operationTimeoutAfter:
 			logger.Info("Cancelling async operation.")
@@ -329,7 +426,7 @@ func (w *AsyncRequestProcessWorker) runOperation(ctx context.Context, message *q
 			errMessage := fmt.Sprintf("Operation (%s) has timed out because it was processing longer than %d s.", asyncReq.OperationType, int(asyncReq.Timeout().Seconds()))
 			result := ctrl.NewCanceledResult(errMessage)
 			result.Error.Target = asyncReq.ResourceID
-			w.completeOperation(ctx, message, result, asyncCtrl)
+			complete(result)
 			return
 
 		case <-ctx.Done():
@@ -368,6 +465,16 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 		logger.Error(err, "failed to unmarshal queue message.")
 		return
 	}
+	if req.Execution != nil {
+		if err := w.completeBound(ctx, message, result); err != nil {
+			logger.Error(err, "bound completion failed; no replay or direct cleanup")
+		}
+		return
+	}
+	if w.options.DataAccess != nil {
+		logger.Error(errors.New("bound operation missing"), "worker data-access refuses direct completion")
+		return
+	}
 
 	err := w.updateResourceAndOperationStatus(ctx, asyncCtrl, req, result.ProvisioningState(), result.Error, result.Properties)
 	if err != nil {
@@ -386,6 +493,12 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 }
 
 func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
+	if req.Execution != nil {
+		return w.updateBound(ctx, state, opErr)
+	}
+	if w.options.DataAccess != nil {
+		return errors.New("worker data-access refuses direct status updates")
+	}
 	logger := ucplog.FromContextOrDiscard(ctx)
 
 	rID, err := resources.ParseResource(req.ResourceID)
