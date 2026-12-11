@@ -349,12 +349,12 @@ func (b *initialCertificateInstaller) visitBootstrapPins(ctx context.Context, vi
 
 func (b *initialCertificateInstaller) retireBootstrap(ctx context.Context, kubeContext string, confirmed []UninstallLeftover, purge bool) error {
 	if err := b.visitBootstrapPins(ctx, func(kind string, obj metav1.Object, remove func(metav1.DeleteOptions) error) error {
-		keep, err := b.impl.keepReferencedUCPObject(ctx, kubeContext, b.store.kube, b.store.dynamic, b.store.namespace, kind, obj.GetName())
+		user, err := b.impl.awaitUnreferencedUCPObject(ctx, kubeContext, b.store.kube, b.store.dynamic, b.store.namespace, kind, obj.GetName())
 		if err != nil {
 			return err
 		}
-		if keep {
-			return fmt.Errorf("preserving referenced bootstrap %s %s and its recovery journal", kind, obj.GetName())
+		if user.kind != "" {
+			return fmt.Errorf("preserving referenced bootstrap %s %s and its recovery journal: %s still uses it", kind, obj.GetName(), user)
 		}
 		if confirmed != nil && !matchesConfirmed(confirmed, kind, obj) {
 			return fmt.Errorf("preserving changed or unconfirmed bootstrap %s %s; confirm again", kind, obj.GetName())

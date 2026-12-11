@@ -210,6 +210,44 @@ func (i *Impl) keepReferencedUCPObject(ctx context.Context, kubeContext string, 
 	return true, nil
 }
 
+const (
+	defaultPurgeReferenceTimeout = 2 * time.Minute
+	defaultPurgeReferencePoll    = 2 * time.Second
+)
+
+// awaitUnreferencedUCPObject returns the object that still uses the Secret or ConfigMap, as kind names, as
+// objectUserOf decides, after waiting a bounded time for it to go, and warns about it; it returns the zero objectUser
+// once nothing uses it. Helm returns from an uninstall before the garbage collector deletes the ReplicaSets and Pods
+// of the Deployments it removed, and those still count as users until then, so a caller that would fail on a user
+// waits for them instead.
+func (i *Impl) awaitUnreferencedUCPObject(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, certificates dynamic.Interface, radiusNamespace, kind, name string) (objectUser, error) {
+	timeout, poll := i.purgeReferenceTimeout, i.purgeReferencePoll
+	if timeout <= 0 {
+		timeout = defaultPurgeReferenceTimeout
+	}
+	if poll <= 0 {
+		poll = defaultPurgeReferencePoll
+	}
+	deadline := time.Now().Add(timeout)
+	user, err := objectUserOf(ctx, kubeClient, certificates, radiusNamespace, kind, name)
+	for waited := false; err == nil && user.kind != "" && time.Now().Before(deadline); waited = true {
+		if !waited {
+			i.logInfo("Waiting up to %s for %s to stop using %s %s/%s...", timeout, user, kind, radiusNamespace, name)
+		}
+		select {
+		case <-ctx.Done():
+			return objectUser{}, ctx.Err()
+		case <-time.After(poll):
+		}
+		user, err = objectUserOf(ctx, kubeClient, certificates, radiusNamespace, kind, name)
+	}
+	if err != nil || user.kind == "" {
+		return objectUser{}, err
+	}
+	i.warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name, user)
+	return user, nil
+}
+
 func (i *Impl) warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name string, user objectUser) {
 	i.logInfo("Warning: rad did not delete %s %s/%s, which %s still uses. Once nothing uses it, delete it with %s",
 		kind, radiusNamespace, name, user, kubectlCommand(kubeContext, radiusNamespace, "delete "+strings.ToLower(kind)+" "+name))

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -887,6 +888,9 @@ func TestUninstallPurgeAfterDeleteFailure(t *testing.T) {
 			require.Error(t, err)
 			var removed *RadiusRemovedError
 			require.Equal(t, scenario == "unchanged", errors.As(err, &removed), "%v", err)
+			// Helm already removed the release, so a rerun finds none and cannot purge: the caller needs to know.
+			var refused *PurgeRefusedAfterRemovalError
+			require.Equal(t, scenario != "unchanged", errors.As(err, &refused), "%v", err)
 		})
 	}
 }
@@ -1253,6 +1257,59 @@ func Test_UninstallRadius_KeepsSecretOfForeignCertificate(t *testing.T) {
 			leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
 			require.NoError(t, err)
 			require.Empty(t, leftovers)
+		})
+	}
+}
+
+// Helm returns from the uninstall before the garbage collector removes the ReplicaSets and Pods of the Deployments it
+// deleted, so a purge right after a rollout can still see a Radius Pod that mounts radius-ca. The purge waits, with a
+// bound, for such a reference to go instead of failing, and still refuses a reference that remains.
+func TestPurgeWaitsForReferencesToGo(t *testing.T) {
+	ca := ucpAPIServerTrustSecretName
+	for _, tc := range []struct {
+		name      string
+		listsLeft int
+		wantErr   []string
+	}{
+		{name: "goes", listsLeft: 3},
+		{name: "remains", listsLeft: -1, wantErr: []string{
+			"cannot purge namespace containing referenced Secret " + ca,
+			"Pod old-ucp still uses it",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ca, Namespace: RadiusSystemNamespace,
+				UID: "uid", ResourceVersion: "1", Annotations: trustSecretAnnotations()},
+				Data: map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-ucp", Namespace: RadiusSystemNamespace},
+				Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "ca",
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ca}}}}}}
+			kube := kubefake.NewSimpleClientset(secret, pod)
+			lists := 0
+			kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				lists++
+				if tc.listsLeft >= 0 && lists > tc.listsLeft {
+					return true, &corev1.PodList{}, nil
+				}
+				return false, nil, nil
+			})
+			impl := trustImpl(kube, fakeCertManagerDynamicClient(nil))
+			impl.logger = func(string, ...any) {}
+			impl.purgeReferenceTimeout, impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+			setupUninstallStore(t, impl)
+			store, err := impl.rotationStoreForContext("test-context", RadiusSystemNamespace)
+			require.NoError(t, err)
+
+			confirmed, err := impl.uninstallLeftovers(t.Context(), "test-context", store, true)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				require.Equal(t, []string{"Secret " + RadiusSystemNamespace + "/" + ca}, leftoverNames(confirmed))
+				require.Greater(t, lists, tc.listsLeft, "the purge must recheck the reference until it goes")
+				return
+			}
+			for _, want := range tc.wantErr {
+				require.ErrorContains(t, err, want)
+			}
 		})
 	}
 }

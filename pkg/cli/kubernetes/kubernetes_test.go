@@ -26,10 +26,14 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
+	radiuskubernetes "github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsfake "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -303,4 +307,62 @@ func useEnvKubeconfig(t *testing.T) string {
 	})
 	t.Setenv(clientcmd.RecommendedConfigPathEnvVar, envPath)
 	return explicitPath
+}
+
+// Deleting a CRD only starts the removal of its custom resources, such as the Radius data that resources.ucp.dev
+// stores. A purge that returned before the CRD is gone would let a reinstall create the same CRD and serve that data
+// again, so deleteCRDsWith waits until each CRD is gone.
+func TestDeleteCRDsWaitsForRemoval(t *testing.T) {
+	setCRDDeletionPoll(t, time.Millisecond, time.Second)
+	crd := &apiextensionsv1.CustomResourceDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: "resources.ucp.dev"}}
+	client := apiextensionsfake.NewClientset(crd)
+	// The API server keeps a CRD with its cleanup finalizer until it deletes the custom resources.
+	client.PrependReactor("delete", "customresourcedefinitions", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, nil
+	})
+	gets := 0
+	client.PrependReactor("get", "customresourcedefinitions", func(clienttesting.Action) (bool, runtime.Object, error) {
+		gets++
+		if gets < 3 {
+			return true, crd, nil
+		}
+		return true, nil, apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), crd.Name)
+	})
+	require.NoError(t, deleteCRDsWith(t.Context(), client.ApiextensionsV1().CustomResourceDefinitions(), []string{crd.Name, "missing.ucp.dev"}))
+	require.GreaterOrEqual(t, gets, 3, "the purge must wait until the CRD is gone")
+
+	stuck := apiextensionsfake.NewClientset(crd)
+	stuck.PrependReactor("delete", "customresourcedefinitions", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, nil
+	})
+	setCRDDeletionPoll(t, time.Millisecond, 20*time.Millisecond)
+	err := deleteCRDsWith(t.Context(), stuck.ApiextensionsV1().CustomResourceDefinitions(), []string{crd.Name})
+	require.ErrorContains(t, err, "CustomResourceDefinition resources.ucp.dev was not removed")
+}
+
+func setCRDDeletionPoll(t *testing.T, interval, timeout time.Duration) {
+	previousInterval, previousTimeout := crdDeletionPollInterval, crdDeletionTimeout
+	crdDeletionPollInterval, crdDeletionTimeout = interval, timeout
+	t.Cleanup(func() { crdDeletionPollInterval, crdDeletionTimeout = previousInterval, previousTimeout })
+}
+
+// Purge deletes only the namespaces that Radius created, never a namespace that existed before Radius used it, even
+// when Radius added its managed-by label to that namespace.
+func TestRadiusCreatedNamespaces(t *testing.T) {
+	created := map[string]string{radiuskubernetes.LabelCreatedBy: radiuskubernetes.LabelCreatedByRadius}
+	terminating := meta_v1.Now()
+	f := k8sfake.NewClientset(
+		&v1.Namespace{Name: "app-b", Labels: created},
+		&v1.Namespace{Name: "app-a", Labels: created},
+		&v1.Namespace{Name: "user", Labels: map[string]string{"team": "a"}},
+		&v1.Namespace{Name: "adopted", Labels: map[string]string{radiuskubernetes.LabelManagedBy: radiuskubernetes.LabelManagedByRadiusRP}},
+		&v1.Namespace{Name: "other-creator", Labels: map[string]string{radiuskubernetes.LabelCreatedBy: "someone-else"}},
+		&v1.Namespace{Name: "default", Labels: created},
+		&v1.Namespace{Name: "kube-system", Labels: created},
+		&v1.Namespace{Name: "leaving", Labels: created, DeletionTimestamp: &terminating},
+	)
+
+	namespaces, err := radiusCreatedNamespaces(t.Context(), f)
+	require.NoError(t, err)
+	require.Equal(t, []string{"app-a", "app-b"}, namespaces)
 }

@@ -643,7 +643,7 @@ func Test_UpgradeRadius_BlocksLegacyAggregationMigrationBeforeWrites(t *testing.
 				impl := c.impl(client)
 				before, err := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})
 				require.NoError(t, err)
-				require.ErrorIs(t, u.run(t, impl, []string{"global.rbac.enabled=true"}), errCertificateObserverUnavailable)
+				requireEnableFromOffRefused(t, u.run(t, impl, []string{"global.rbac.enabled=true"}))
 				require.Zero(t, helmCalls)
 				c.requireNotStaged(t)
 				after, err := c.dynamic.Resource(apiServicesResource).Get(t.Context(), ucpAPIServiceName, metav1.GetOptions{})

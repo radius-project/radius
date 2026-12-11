@@ -896,6 +896,162 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	require.NoError(t, newRunner().Run(ctx))
 }
 
+// Purge deletes the namespaces that Radius created for applications, which the Radius API does not list, so a
+// reinstall does not find their resources. The plan lists each namespace once.
+func Test_Run_Purge_DeletesRadiusCreatedNamespaces(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	helmMock := helm.NewMockInterface(ctrl)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	outputMock := &output.MockOutput{}
+	ctx := t.Context()
+	runner := &Runner{
+		Helm:        helmMock,
+		Output:      outputMock,
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		KubeContext: "test-context",
+		AssumeYes:   true,
+		Purge:       true,
+	}
+	namespaces := []string{helm.RadiusSystemNamespace, "app-a", "app-b"}
+
+	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+	helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+	k8sMock.EXPECT().RadiusCreatedNamespaces(ctx, "test-context").Return([]string{"app-a", helm.RadiusSystemNamespace, "app-b"}, nil)
+	uids := map[string]types.UID{}
+	for _, ns := range namespaces {
+		uids[ns] = types.UID(ns + "-uid")
+	}
+	k8sMock.EXPECT().NamespaceUIDs(ctx, "test-context", namespaces).Return(uids, nil)
+	helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+	expectPurgeRecheck(helmMock)
+	k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", kubernetes.CleanupPlan{
+		Namespaces:    namespaces,
+		NamespaceUIDs: uids,
+		APIServices:   []string{ucpAPIServiceName},
+		CRDs:          radiusCRDs,
+	}).Return(nil)
+
+	require.NoError(t, runner.Run(ctx))
+	require.Contains(t, outputMock.Writes, output.LogOutput{Format: "- Kubernetes namespaces: %s", Params: []any{strings.Join(namespaces, ", ")}})
+}
+
+// The namespaces that Radius created are found through Kubernetes, so the purge deletes them even when the Radius API
+// cannot list environments.
+func Test_Run_Purge_DeletesRadiusCreatedNamespacesWithoutRadiusAPI(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	helmMock := helm.NewMockInterface(ctrl)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	runner := &Runner{
+		Helm:        helmMock,
+		Output:      &output.MockOutput{},
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		KubeContext: "test-context",
+		AssumeYes:   true,
+		Purge:       true,
+	}
+
+	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+	helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, errors.New("unreachable"))
+	k8sMock.EXPECT().RadiusCreatedNamespaces(ctx, "test-context").Return([]string{"app-a"}, nil)
+	k8sMock.EXPECT().NamespaceUIDs(ctx, "test-context", []string{helm.RadiusSystemNamespace, "app-a"}).Return(map[string]types.UID{}, nil)
+	helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+	expectPurgeRecheck(helmMock)
+	k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, plan kubernetes.CleanupPlan) error {
+			require.Equal(t, []string{helm.RadiusSystemNamespace, "app-a"}, plan.Namespaces)
+			return nil
+		})
+
+	require.NoError(t, runner.Run(ctx))
+}
+
+// A failure to list the namespaces that Radius created stops the purge before it changes anything.
+func Test_Run_Purge_RadiusCreatedNamespacesFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	helmMock := helm.NewMockInterface(ctrl)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	runner := &Runner{
+		Helm:        helmMock,
+		Output:      &output.MockOutput{},
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		KubeContext: "test-context",
+		AssumeYes:   true,
+		Purge:       true,
+	}
+	listErr := errors.New("forbidden")
+
+	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+	k8sMock.EXPECT().RadiusCreatedNamespaces(ctx, "test-context").Return(nil, listErr)
+
+	require.ErrorIs(t, runner.Run(ctx), listErr)
+}
+
+// When rad refuses the purge after Helm removed Radius, for example because a terminating Pod still mounts a Secret,
+// a rerun finds no Radius release and cannot purge. rad does not purge, but says how to finish once the cause is
+// resolved, unless the recheck finds that the data may now belong to a new installation.
+func Test_Run_Purge_RefusedAfterRadiusRemoved(t *testing.T) {
+	for _, reinstalled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reinstalled=%t", reinstalled), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: "test-context",
+				AssumeYes:   true,
+				Purge:       true,
+			}
+			refusal := errors.New("cannot purge namespace containing referenced Secret radius-ca: Pod radius-system/ucp-0 still uses it")
+
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: reinstalled}, nil),
+			)
+			if !reinstalled {
+				helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), "test-context").Return(nil)
+			}
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			uids := pinNamespaces(k8sMock, helm.RadiusSystemNamespace)
+			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
+				Return(&helm.PurgeRefusedAfterRemovalError{Err: refusal})
+			// Strict mocks fail the test if rad purges.
+
+			err := runner.Run(ctx)
+			require.ErrorIs(t, err, refusal)
+			if reinstalled {
+				require.ErrorContains(t, err, "Radius was installed again")
+				require.NotContains(t, err.Error(), "delete crd")
+				return
+			}
+			require.ErrorContains(t, err, "Resolve the cause above, then")
+			require.ErrorContains(t, err, "Rerunning rad uninstall kubernetes --purge finds no Radius release")
+			require.ErrorContains(t, err, `kubectl --context "test-context" delete crd `+strings.Join(radiusCRDs, " "))
+			require.ErrorContains(t, err, `"preconditions":{"uid":"`+string(uids[helm.RadiusSystemNamespace])+`"}`)
+		})
+	}
+}
+
 // When the purge fails after Helm removed Radius, for example because the kubeconfig selected another context, the
 // error says what a retry cannot finish and how to finish it on the original cluster.
 func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
@@ -933,6 +1089,7 @@ func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
 			helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), resolved).Return(nil)
 			helmMock.EXPECT().CertManagerInstalledByRad(resolved).Return(helm.CertManagerRelease{}, nil).Times(2)
 			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			k8sMock.EXPECT().RadiusCreatedNamespaces(ctx, resolved).Return(nil, nil)
 			k8sMock.EXPECT().NamespaceUIDs(ctx, resolved, gomock.Any()).Return(map[string]types.UID{}, nil)
 			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
 			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
@@ -1023,6 +1180,7 @@ func Test_Run_PendingCertManagerStopsBeforeChanges(t *testing.T) {
 func Test_Run_Purge_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().RadiusCreatedNamespaces(gomock.Any(), "test-context").Return(nil, nil)
 	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
 	client := helm.NewMockInterface(ctrl)
 	promptMock := prompt.NewMockInterface(ctrl)
@@ -1073,7 +1231,8 @@ func Test_Run_Purge_CertManagerChangesDuringConfirmation(t *testing.T) {
 			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
 			ctx := t.Context()
 			k8sMock := kubernetes.NewMockInterface(ctrl)
-			k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
+			k8sMock.EXPECT().RadiusCreatedNamespaces(gomock.Any(), "test-context").Return(nil, nil)
+	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
 
 			gomock.InOrder(
 				client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
@@ -1102,6 +1261,7 @@ func Test_Run_Purge_CertManagerChangesDuringConfirmation(t *testing.T) {
 func Test_Run_Purge_CertManagerRecheckFailsAfterConfirmation(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().RadiusCreatedNamespaces(gomock.Any(), "test-context").Return(nil, nil)
 	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
 	client := helm.NewMockInterface(ctrl)
 	promptMock := prompt.NewMockInterface(ctrl)
@@ -1195,6 +1355,7 @@ func Test_Run_NotInstalled_CertManagerBecomesPendingDuringConfirmation(t *testin
 func Test_Run_Purge_UninstallPreflightStopsBeforeEnvironmentDeletion(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().RadiusCreatedNamespaces(gomock.Any(), "test-context").Return(nil, nil)
 	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
 	client := helm.NewMockInterface(ctrl)
 	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
@@ -1362,6 +1523,7 @@ func pinNamespaces(k8sMock *kubernetes.MockInterface, namespaces ...string) map[
 	for _, ns := range namespaces {
 		uids[ns] = types.UID(ns + "-uid")
 	}
+	k8sMock.EXPECT().RadiusCreatedNamespaces(gomock.Any(), "test-context").Return(nil, nil)
 	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", namespaces).Return(uids, nil)
 	return uids
 }

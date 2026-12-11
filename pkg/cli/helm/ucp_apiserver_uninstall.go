@@ -128,16 +128,18 @@ func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store
 	// addChecked adds obj, unless checkReferences is set and a live workload references obj. Callers check Certificate
 	// targets first, because a Certificate that uninstall deletes with its Secret must not keep the Secret.
 	addChecked := func(kind string, resource schema.GroupVersionResource, obj metav1.Object, checkReferences bool) error {
-		if checkReferences {
-			keep, err := i.keepReferencedUCPObject(ctx, kubeContext, store.kube, nil, ns, kind, obj.GetName())
+		if checkReferences && purge {
+			user, err := i.awaitUnreferencedUCPObject(ctx, kubeContext, store.kube, nil, ns, kind, obj.GetName())
 			if err != nil {
 				return err
 			}
-			if keep {
-				if purge {
-					return fmt.Errorf("cannot purge namespace containing referenced %s %s", kind, obj.GetName())
-				}
-				return nil
+			if user.kind != "" {
+				return fmt.Errorf("cannot purge namespace containing referenced %s %s: %s still uses it", kind, obj.GetName(), user)
+			}
+		} else if checkReferences {
+			keep, err := i.keepReferencedUCPObject(ctx, kubeContext, store.kube, nil, ns, kind, obj.GetName())
+			if err != nil || keep {
+				return err
 			}
 		}
 		if obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetDeletionTimestamp() != nil {
@@ -215,6 +217,19 @@ func (i *Impl) uninstallLeftovers(ctx context.Context, kubeContext string, store
 		f, err := ucpOffLeftoverAfter(ctx, store.kube, store.dynamic, ns, entry, false, issuerDeleted)
 		if err != nil {
 			return nil, err
+		}
+		if purge && f.state == ucpOffSecretReferenced {
+			// A purge fails on a referenced Secret, so it first waits for a Pod of a removed Deployment to go.
+			user, err := i.awaitUnreferencedUCPObject(ctx, kubeContext, store.kube, nil, ns, "Secret", entry.secret)
+			if err != nil {
+				return nil, err
+			}
+			if user.kind != "" {
+				return nil, fmt.Errorf("cannot purge namespace containing referenced Secret %s: %s still uses it", entry.secret, user)
+			}
+			if f, err = ucpOffLeftoverAfter(ctx, store.kube, store.dynamic, ns, entry, false, issuerDeleted); err != nil {
+				return nil, err
+			}
 		}
 		found = append(found, f)
 	}

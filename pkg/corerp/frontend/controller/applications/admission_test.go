@@ -18,6 +18,7 @@ package applications
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
+	"github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -145,7 +147,9 @@ func TestCreateAppScopedNamespace_ControlPlaneNamespace(t *testing.T) {
 			require.NoError(t, nsErr)
 			if tt.targetUID == "external" {
 				require.True(t, apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKey{Name: "radius-system"}, &corev1.Namespace{})))
-				require.Equal(t, (authz.Options{Mode: tt.mode}).PodSecurityLabels("application"), ns.Labels)
+				wantLabels := map[string]string{kubernetes.LabelCreatedBy: kubernetes.LabelCreatedByRadius}
+				maps.Copy(wantLabels, (authz.Options{Mode: tt.mode}).PodSecurityLabels("application"))
+				require.Equal(t, wantLabels, ns.Labels)
 			}
 
 			wouldDeny := logs.FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneNamespace)).FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
