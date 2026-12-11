@@ -72,9 +72,10 @@ test("consumer cutover selects full-version GHCR only for approved ghcr-v1 plans
         actual.experimentalFeaturesEnabled?.ociEnabled,
         ghcr ? true : undefined
       );
-      const prefix = ghcr ?
-        "br:ghcr.io/radius-project/bicep-types-"
-      : "br:biceptypes.azurecr.io/";
+      const prefix =
+        ghcr ?
+          "br:ghcr.io/radius-project/bicep-types-"
+        : "br:biceptypes.azurecr.io/";
       assert.deepEqual(actual.extensions, {
         radius: `${prefix}radius:${version}`,
         aws: `${prefix}aws:${version}`
