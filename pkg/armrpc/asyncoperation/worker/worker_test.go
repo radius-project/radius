@@ -172,6 +172,18 @@ func TestErrorHandling(t *testing.T) {
 				Target:  "/c",
 			},
 		},
+		{
+			err:            fmt.Errorf("issue credential: %w", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: 403, Code: v1.CodeCredentialIssuanceDenied}),
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeCredentialIssuanceDenied, Message: "UCP credential broker denied the request."},
+		},
+		{
+			err:            fmt.Errorf("save: %w", &v1.DownstreamError{Service: "UCP data access", StatusCode: 409, Code: v1.CodeOperationInputMismatch}),
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeOperationInputMismatch, Message: "UCP data access rejected the request because of a conflict."},
+		},
+		{
+			err:            &v1.DownstreamError{Service: "UCP data access", StatusCode: 503, Code: "Unavailable"},
+			expectedArmErr: v1.ErrorDetails{Code: v1.CodeInternal, Message: "UCP data access failed with HTTP 503."},
+		},
 	}
 
 	for _, tt := range tests {

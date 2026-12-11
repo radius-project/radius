@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/azure/armauth"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -73,6 +74,8 @@ type Options struct {
 	// Authorization is the internal component authorization configuration. Controllers that create
 	// environment or application namespaces use it to apply Pod Security labels.
 	Authorization authz.Options
+	// DataAccess selects the shared record-bound store; nil preserves off mode.
+	DataAccess *dataaccess.Resolver
 }
 
 func (o Options) Validate() error {
