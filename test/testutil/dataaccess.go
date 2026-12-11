@@ -32,6 +32,8 @@ type RecordingCaller struct {
 	Reads   []dataaccess.Read
 	Saves   []dataaccess.Save
 	Deletes []dataaccess.Target
+	// Cleanups records field-limited cleanup inventory updates.
+	Cleanups []dataaccess.CleanupInventory
 }
 
 // NewRecordingCaller returns a RecordingCaller whose store holds seed, keyed by ID.
@@ -87,6 +89,39 @@ func (c *RecordingCaller) Save(ctx context.Context, request dataaccess.Save) (*d
 func (c *RecordingCaller) Delete(ctx context.Context, request dataaccess.Target) error {
 	c.Deletes = append(c.Deletes, request)
 	return c.Store.Delete(ctx, request.Target, database.WithETag(request.ETag))
+}
+
+// UpdateCleanupInventory records request and replaces only the cleanup inventory fields in the store.
+func (c *RecordingCaller) UpdateCleanupInventory(ctx context.Context, request dataaccess.CleanupInventory) (*dataaccess.Object, error) {
+	c.Cleanups = append(c.Cleanups, request)
+	obj, err := c.Store.Get(ctx, request.Target)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(obj.Data)
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]any
+	if err := json.Unmarshal(encoded, &data); err != nil {
+		return nil, err
+	}
+	properties, _ := data["properties"].(map[string]any)
+	if properties == nil {
+		return nil, &database.ErrInvalid{Message: "resource has no properties"}
+	}
+	status, _ := properties["status"].(map[string]any)
+	if status == nil {
+		status = map[string]any{}
+	}
+	status["outputResources"] = request.OutputResources
+	status["pendingRecipeDeployments"] = request.PendingRecipeDeployments
+	properties["status"] = status
+	updated := &database.Object{Metadata: database.Metadata{ID: request.Target}, Data: data}
+	if err := c.Store.Save(ctx, updated, database.WithETag(request.ETag)); err != nil {
+		return nil, err
+	}
+	return &dataaccess.Object{ID: updated.ID, ETag: updated.ETag}, nil
 }
 
 // HeldOperation returns a fixed held operation for action on resourceID.

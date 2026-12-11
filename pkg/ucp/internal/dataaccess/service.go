@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/queue"
+	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	executionstore "github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -159,6 +161,81 @@ func (s *Service) UpdateProvisioningState(ctx context.Context, envelope executio
 		return &database.ErrInvalid{Message: "resource store returned invalid metadata"}
 	}
 	return s.patch(ctx, obj, map[string]any{"provisioningState": state})
+}
+
+// UpdateCleanupInventory replaces only properties.status.outputResources and
+// properties.status.pendingRecipeDeployments on the held delete's exact target,
+// preserving every other field. etag must match the stored resource, so a
+// concurrent change is a conflict rather than an overwrite. Returns the new ETag.
+func (s *Service) UpdateCleanupInventory(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target, etag string, outputs []rpv1.OutputResource, pending []string) (string, error) {
+	read, err := s.admit(ctx, envelope, attempt, work, target, UpdateCleanupInventory)
+	if err != nil {
+		return "", err
+	}
+	if etag == "" {
+		return "", &database.ErrInvalid{Message: "cleanup inventory update requires the ETag of the resource read before updating"}
+	}
+	if slices.Contains(pending, "") {
+		return "", &database.ErrInvalid{Message: "pending recipe deployments must be nonempty"}
+	}
+	obj, err := s.database.Get(ctx, target)
+	if err != nil {
+		return "", err
+	}
+	if obj == nil || obj.ETag == "" || !execution.SameID(obj.ID, read.Operation.Approval.ResourceID) {
+		return "", &database.ErrInvalid{Message: "resource store returned invalid metadata"}
+	}
+	if obj.ETag != etag {
+		return "", &database.ErrConcurrency{}
+	}
+	var document map[string]json.RawMessage
+	if err := reencode(obj.Data, &document); err != nil {
+		return "", fmt.Errorf("decode stored object: %w", err)
+	}
+	var properties, status map[string]json.RawMessage
+	if err := json.Unmarshal(document["properties"], &properties); err != nil || properties == nil {
+		return "", &database.ErrInvalid{Message: "stored resource properties must be a JSON object"}
+	}
+	if raw, ok := properties["status"]; ok && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &status); err != nil || status == nil {
+			return "", &database.ErrInvalid{Message: "stored resource status must be a JSON object"}
+		}
+	}
+	if status == nil {
+		status = map[string]json.RawMessage{}
+	}
+	// Mirror ResourceStatus's omitempty fields, so an emptied inventory is removed.
+	if err := setOrDelete(status, "outputResources", outputs, len(outputs)); err != nil {
+		return "", err
+	}
+	if err := setOrDelete(status, "pendingRecipeDeployments", pending, len(pending)); err != nil {
+		return "", err
+	}
+	if properties["status"], err = json.Marshal(status); err != nil {
+		return "", fmt.Errorf("encode status update: %w", err)
+	}
+	if document["properties"], err = json.Marshal(properties); err != nil {
+		return "", fmt.Errorf("encode properties update: %w", err)
+	}
+	obj.Data = document
+	if err := s.database.Save(ctx, obj, database.WithETag(etag)); err != nil {
+		return "", err
+	}
+	return obj.ETag, nil
+}
+
+// setOrDelete encodes value into fields[field], or removes the field when it has no elements.
+func setOrDelete(fields map[string]json.RawMessage, field string, value any, length int) error {
+	if length == 0 {
+		delete(fields, field)
+		return nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Errorf("encode %s update: %w", field, err)
+	}
+	fields[field] = encoded
+	return nil
 }
 
 // StatusUpdate exposes lifecycle fields only. Status IDs, links, location,
