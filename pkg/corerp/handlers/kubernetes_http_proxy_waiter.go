@@ -135,7 +135,7 @@ func (handler *httpProxyWaiter) checkHTTPProxyStatus(ctx context.Context, dynami
 	if isContourHTTPProxyRouteChild(&p) {
 		// This is a route HTTP proxy. We will not validate deployment completion for it and return success here
 		logger.Info(fmt.Sprintf("Not validating the deployment of route HTTP proxy for %s", p.Name))
-		doneCh <- nil
+		sendResult(ctx, doneCh, nil)
 		return true
 	}
 
@@ -153,14 +153,14 @@ func (handler *httpProxyWaiter) checkHTTPProxyStatus(ctx context.Context, dynami
 					}
 				}
 			}
-			doneCh <- errors.New(msg.String())
+			sendResult(ctx, doneCh, errors.New(msg.String()))
 		} else {
-			doneCh <- fmt.Errorf("Failed to deploy HTTP proxy. Description: %s", p.Status.Description)
+			sendResult(ctx, doneCh, fmt.Errorf("Failed to deploy HTTP proxy. Description: %s", p.Status.Description))
 		}
 		return false
 	} else if p.Status.CurrentStatus == HTTPProxyStatusValid {
 		// The HTTPProxy is ready
-		doneCh <- nil
+		sendResult(ctx, doneCh, nil)
 		return true
 	}
 	return false
