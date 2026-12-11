@@ -192,7 +192,10 @@ func ObserveServingCertificate(ctx context.Context, config *rest.Config, target 
 
 func servingHandshakeError(ctx context.Context, err error) error {
 	// Tunnel shutdown can return EOF before TLS reports context cancellation.
-	return fmt.Errorf("exact-pod serving handshake failed: %w", errors.Join(ctx.Err(), err))
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		err = errors.Join(ctxErr, err)
+	}
+	return fmt.Errorf("exact-pod serving handshake failed: %w", err)
 }
 
 func observedServingPod(ctx context.Context, kube kubernetes.Interface, target ServingCertificateTarget) (*corev1.Pod, error) {

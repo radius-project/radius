@@ -74,6 +74,11 @@ func TestServingHandshakeError(t *testing.T) {
 			require.ErrorIs(t, err, io.EOF)
 			if contextErr != nil {
 				require.ErrorIs(t, err, contextErr)
+				for _, handshakeErr := range []error{contextErr, fmt.Errorf("TLS: %w", contextErr)} {
+					err := servingHandshakeError(ctx, handshakeErr)
+					require.ErrorIs(t, err, contextErr)
+					require.EqualError(t, err, "exact-pod serving handshake failed: "+handshakeErr.Error())
+				}
 			} else {
 				require.NotErrorIs(t, err, context.Canceled)
 				require.NotErrorIs(t, err, context.DeadlineExceeded)
