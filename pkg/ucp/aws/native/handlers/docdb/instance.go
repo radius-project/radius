@@ -56,7 +56,8 @@ func (h *Instance) TypeName() string {
 	return instanceType
 }
 
-// Options returns how UCP uses the handler.
+// Options returns how UCP uses the handler. An update or delete of a busy instance waits up to readyTimeout for it to
+// be available.
 func (h *Instance) Options() native.Options {
 	return native.Options{
 		// Cloud Control serves it in every region checked, and does what this handler does.
@@ -65,6 +66,7 @@ func (h *Instance) Options() native.Options {
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "DBInstanceIdentifier",
 		Equivalent:   equivalent,
+		ReadyTimeout: readyTimeout,
 	}
 }
 
@@ -152,7 +154,9 @@ var removedInstanceDefaults = map[string]any{
 	"EnablePerformanceInsights": false,
 }
 
-// Update makes the patch's changes with ModifyDBInstance, applied at once, then adds and removes tags.
+// Update makes the patch's changes with ModifyDBInstance, applied at once, then adds and removes tags. DocumentDB
+// modifies an instance only while it is available, so a busy instance returns NotReady and AWS changes nothing (see
+// busyInstance).
 func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) error {
 	instance, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
@@ -186,11 +190,14 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 		if err := awsapi.Decode(values, input); err != nil {
 			return err
 		}
+		if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+			return notReady("instance", request.Identifier, status)
+		}
 		input.DBInstanceIdentifier = aws.String(request.Identifier)
 		input.ApplyImmediately = aws.Bool(true)
 		calls = append(calls, func() error {
 			_, err := h.api.ModifyDBInstance(ctx, input, opt)
-			return err
+			return h.busyInstance(ctx, request.Region, request.Identifier, err)
 		})
 	}
 	if slices.Contains(changed, "Tags") {
@@ -199,20 +206,48 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 	return awsapi.Calls(calls...)
 }
 
-// Delete deletes the instance. An instance AWS is already deleting had a delete reach AWS before, so the delete
-// succeeds.
-func (h *Instance) Delete(ctx context.Context, region string, identifier string) error {
-	if _, err := h.describe(ctx, region, identifier); err != nil {
+// invalidInstanceState are the codes DocumentDB rejects a call with when the instance's state doesn't allow it.
+var invalidInstanceState = []string{"InvalidDBInstanceState", "InvalidDBInstanceStateFault"}
+
+// busyInstance returns NotReady when err is DocumentDB rejecting a call that changes the instance for its state, the
+// SDK sent the call once, and the instance now reads as busy. It is busyCluster for an instance.
+func (h *Instance) busyInstance(ctx context.Context, region string, identifier string, err error) error {
+	if !awsapi.HasCode(err, invalidInstanceState...) || awsapi.Retried(err) {
 		return err
 	}
-	_, err := h.api.DeleteDBInstance(ctx, &docdb.DeleteDBInstanceInput{DBInstanceIdentifier: aws.String(identifier)}, inRegion(region))
-	if awsapi.HasCode(err, "InvalidDBInstanceState", "InvalidDBInstanceStateFault") {
+	instance, describeErr := h.describe(ctx, region, identifier)
+	if describeErr != nil {
+		return err
+	}
+	if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+		return notReady("instance", identifier, status)
+	}
+	return err
+}
+
+// Delete deletes the instance. An instance AWS is already deleting had a delete reach AWS before, so the delete
+// succeeds. DocumentDB deletes an instance only while it is available, so a busy instance returns NotReady, and AWS
+// changes nothing (see busyInstance).
+func (h *Instance) Delete(ctx context.Context, region string, identifier string) error {
+	instance, err := h.describe(ctx, region, identifier)
+	if err != nil {
+		return err
+	}
+	if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
+		return notReady("instance", identifier, status)
+	}
+	_, err = h.api.DeleteDBInstance(ctx, &docdb.DeleteDBInstanceInput{DBInstanceIdentifier: aws.String(identifier)}, inRegion(region))
+	if awsapi.HasCode(err, invalidInstanceState...) {
 		instance, describeErr := h.describe(ctx, region, identifier)
 		if describeErr != nil {
 			return describeErr
 		}
-		if strings.EqualFold(aws.ToString(instance.DBInstanceStatus), "deleting") {
+		status := aws.ToString(instance.DBInstanceStatus)
+		if strings.EqualFold(status, "deleting") {
 			return nil
+		}
+		if busy(status) && !awsapi.Retried(err) {
+			return notReady("instance", identifier, status)
 		}
 	}
 	return awsapi.NotFound(err, "DBInstanceNotFound", "DBInstanceNotFoundFault")

@@ -25,12 +25,14 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/docdb"
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -49,6 +51,7 @@ func Test_Options(t *testing.T) {
 	require.Equal(t, "DBInstanceIdentifier", instance.Options().NameProperty)
 	for _, o := range []native.Options{cluster.Options(), instance.Options()} {
 		require.Zero(t, o.CreateTimeout+o.UpdateTimeout+o.DeleteTimeout, "UCP waits native.DefaultTimeout, because a restore from a large snapshot can take hours")
+		require.Positive(t, o.ReadyTimeout, "an update or delete of a busy cluster or instance waits for it to be available")
 	}
 
 	options := &docdb.Options{}
@@ -133,9 +136,44 @@ func Test_Cluster_Restore(t *testing.T) {
 	})
 }
 
+// deployed creates the cluster and waits until it is available after its create and first backup, as UCP's create and
+// a later request would see it.
 func deployed(t *testing.T, h *Cluster, properties map[string]any) {
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
 	require.NoError(t, err)
+	waitAvailable(t, func() (string, error) {
+		cluster, err := h.describe(t.Context(), region, identifier)
+		return aws.ToString(cluster.Status), err
+	})
+}
+
+// deployedInstance is deployed for an instance.
+func deployedInstance(t *testing.T, h *Instance, properties map[string]any) {
+	identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+	require.NoError(t, err)
+	waitAvailable(t, func() (string, error) {
+		instance, err := h.describe(t.Context(), region, identifier)
+		return aws.ToString(instance.DBInstanceStatus), err
+	})
+}
+
+// waitAvailable reads the status until it is available twice in a row, as after a new cluster's first backup, and
+// fails the test after a few reads.
+func waitAvailable(t *testing.T, status func() (string, error)) {
+	t.Helper()
+	available := 0
+	for range 6 {
+		s, err := status()
+		require.NoError(t, err)
+		if s != "available" {
+			available = 0
+			continue
+		}
+		if available++; available == 2 {
+			return
+		}
+	}
+	require.Fail(t, "the resource never became available")
 }
 
 func Test_Cluster_Update(t *testing.T) {
@@ -313,8 +351,7 @@ func Test_Instance_Errors(t *testing.T) {
 	require.ErrorContains(t, err, "failed to read the properties")
 	delete(api.errs, "CreateDBInstance")
 
-	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"}})
-	require.NoError(t, err)
+	deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"})
 	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"PromotionTier": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/PromotionTier"}}})
 	require.NoError(t, err, "PromotionTier isn't a property of the type, so it is ignored")
 	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "gone", Patch: jsondiff.Patch{}})
@@ -351,14 +388,13 @@ func Test_Instance_RemovedDefaults(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	addClusters(api.store, "app")
 	h := NewInstance(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{
+	deployedInstance(t, h, map[string]any{
 		"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "AutoMinorVersionUpgrade": false,
 		"EnablePerformanceInsights": true, "PreferredMaintenanceWindow": "sun:05:00-sun:05:30",
-	}})
-	require.NoError(t, err)
+	})
 	api.calls = nil
 
-	err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{}, Patch: jsondiff.Patch{
+	err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{}, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationRemove, Path: "/AutoMinorVersionUpgrade"},
 		{Type: jsondiff.OperationRemove, Path: "/EnablePerformanceInsights"},
 		{Type: jsondiff.OperationRemove, Path: "/PreferredMaintenanceWindow"},
@@ -380,8 +416,7 @@ func Test_Instance_CertificateRotationRestart(t *testing.T) {
 		addClusters(api.store, "app")
 		h := NewInstance(api)
 		properties := map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "CACertificateIdentifier": "rds-ca-2019", "CertificateRotationRestart": restart}
-		_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
-		require.NoError(t, err)
+		deployedInstance(t, h, properties)
 
 		desired := map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "CACertificateIdentifier": "rds-ca-rsa2048-g1", "CertificateRotationRestart": restart}
 		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
@@ -394,8 +429,7 @@ func Test_Instance_CertificateRotationRestart(t *testing.T) {
 	api := newFakeAPI(awsfake.NewCloudControl())
 	addClusters(api.store, "app")
 	h := NewInstance(api)
-	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"}})
-	require.NoError(t, err)
+	deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"})
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"CACertificateIdentifier": "rds-ca-rsa2048-g1"}, Patch: jsondiff.Patch{
 		{Type: jsondiff.OperationAdd, Path: "/CACertificateIdentifier", Value: "rds-ca-rsa2048-g1"},
 	}}))
@@ -512,4 +546,299 @@ func Test_Fake_RejectedModifyQueuesNothing(t *testing.T) {
 	f.failer.FailOn(0, errors.New("throttled"), false)
 	require.ErrorContains(t, modifyInstance(&docdb.ModifyDBInstanceInput{DBInstanceClass: aws.String("db.r6g.large")})(ctx, f), "throttled")
 	require.Empty(t, f.pending)
+}
+
+// busyStatuses are statuses of a cluster or instance that become available again on their own, from the DocumentDB
+// Developer Guide, and one DocumentDB may add later.
+var busyStatuses = []string{
+	"backing-up", "configuring-log-exports", "creating", "failing-over", "maintenance", "migrating", "modifying",
+	"rebooting", "renaming", "resetting-master-credentials", "starting", "upgrading", "a-status-added-later",
+}
+
+// settledStatuses are statuses of a cluster or instance that don't become available without someone acting, so a
+// change keeps AWS's error rather than waiting.
+var settledStatuses = []string{
+	"failed", "inaccessible-encryption-credentials", "incompatible-network", "incompatible-parameters",
+	"incompatible-restore", "migration-failed", "restore-error", "stopped", "stopping", "storage-full",
+}
+
+func requireNotReady(t *testing.T, err error, reason string) {
+	t.Helper()
+	var notReady *native.NotReady
+	require.ErrorAs(t, err, &notReady)
+	require.Contains(t, notReady.Reason, reason)
+}
+
+func requireNotNotReady(t *testing.T, err error) {
+	t.Helper()
+	var notReady *native.NotReady
+	require.False(t, errors.As(err, &notReady), "%v", err)
+}
+
+// retriedFault returns DocumentDB's error code after the SDK sent the call three times (see awsapi.Retried).
+func retriedFault(code string) error {
+	return &retry.MaxAttemptsError{Attempt: 3, Err: fault(code)}
+}
+
+// created creates the cluster and waits for the create as UCP does, until a read shows it available. DocumentDB
+// backs a new cluster up right after that.
+func created(t *testing.T, h *Cluster) {
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"DBClusterIdentifier": "app"}})
+	require.NoError(t, err)
+	for range 5 {
+		progress, err := h.Progress(t.Context(), region, "app", native.OperationCreate)
+		require.NoError(t, err)
+		if progress.Done {
+			return
+		}
+	}
+	require.Fail(t, "the create never finished")
+}
+
+func updateRetention(t *testing.T, h *Cluster) error {
+	return h.Update(t.Context(), native.UpdateRequest{
+		Region:     region,
+		Identifier: "app",
+		Current:    map[string]any{"DBClusterIdentifier": "app", "BackupRetentionPeriod": 1},
+		Desired:    map[string]any{"DBClusterIdentifier": "app", "BackupRetentionPeriod": 7},
+		Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/BackupRetentionPeriod", Value: 7}},
+	})
+}
+
+// Test_Cluster_Busy checks that DocumentDB's rule that it modifies or deletes a cluster only while it is available
+// makes an update or delete of a busy cluster wait (native.NotReady) without changing AWS, and that a cluster that
+// won't become available on its own, or a call AWS may have taken, keeps AWS's error.
+func Test_Cluster_Busy(t *testing.T) {
+	const token = "app-final-20261211-120000"
+
+	for _, status := range busyStatuses {
+		t.Run("a cluster that is "+status+" waits and AWS gets no call", func(t *testing.T) {
+			h, api := newCluster(t)
+			deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+			api.holdStatus(clusterType, "app", status)
+			api.calls = nil
+
+			requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), `the DocumentDB cluster "app" is `+status)
+			requireNotReady(t, updateRetention(t, h), `the DocumentDB cluster "app" is `+status)
+			require.NotContains(t, api.calls, "DeleteDBCluster")
+			require.NotContains(t, api.calls, "ModifyDBCluster")
+			require.Empty(t, api.snapshots)
+		})
+	}
+
+	for _, status := range settledStatuses {
+		t.Run("a cluster that is "+status+" keeps AWS's error", func(t *testing.T) {
+			h, api := newCluster(t)
+			deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+			api.holdStatus(clusterType, "app", status)
+
+			err := h.DeleteWithToken(t.Context(), region, "app", token)
+			requireNotNotReady(t, err)
+			require.ErrorContains(t, err, "InvalidDBClusterStateFault")
+			err = updateRetention(t, h)
+			requireNotNotReady(t, err)
+			require.ErrorContains(t, err, "InvalidDBClusterStateFault")
+		})
+	}
+
+	t.Run("an available cluster is deleted with one snapshot", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token))
+		require.Equal(t, []string{token}, api.snapshots)
+	})
+
+	t.Run("a cluster AWS is already deleting counts as deleted", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		api.holdStatus(clusterType, "app", "deleting")
+		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token))
+		require.Empty(t, api.snapshots)
+	})
+
+	t.Run("a delete right after the create waits for the first backup, then takes one snapshot", func(t *testing.T) {
+		h, api := newCluster(t)
+		created(t, h)
+		requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), "is backing-up")
+		require.Empty(t, api.snapshots)
+
+		require.NoError(t, h.DeleteWithToken(t.Context(), region, "app", token), "the backup ended, so the same delete goes ahead")
+		require.Equal(t, []string{token}, api.snapshots)
+	})
+
+	t.Run("an update right after the create waits for the first backup", func(t *testing.T) {
+		h, api := newCluster(t)
+		created(t, h)
+		requireNotReady(t, updateRetention(t, h), "is backing-up")
+		require.EqualValues(t, 1, api.store.Resource(clusterType, "app")["BackupRetentionPeriod"])
+
+		require.NoError(t, updateRetention(t, h))
+		require.EqualValues(t, 7, api.store.Resource(clusterType, "app")["BackupRetentionPeriod"])
+	})
+
+	t.Run("a backup that starts between the read and the call makes it wait", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		api.calls = nil
+		api.backupBefore = "DeleteDBCluster"
+		requireNotReady(t, h.DeleteWithToken(t.Context(), region, "app", token), "is backing-up")
+		require.Contains(t, api.calls, "DeleteDBCluster", "AWS rejected the delete")
+		require.Empty(t, api.snapshots)
+
+		api.calls = nil
+		api.backupBefore = "ModifyDBCluster"
+		requireNotReady(t, updateRetention(t, h), "is backing-up")
+		require.Contains(t, api.calls, "ModifyDBCluster", "AWS rejected the update")
+	})
+
+	t.Run("a retried call AWS rejects keeps its error", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		api.backupBefore = "DeleteDBCluster"
+		api.errs["DeleteDBCluster"] = retriedFault("InvalidDBClusterStateFault")
+		err := h.DeleteWithToken(t.Context(), region, "app", token)
+		requireNotNotReady(t, err)
+		require.True(t, awsapi.Retried(err), "an earlier attempt may have started the delete, which reads as backing-up")
+
+		api.backupBefore = "ModifyDBCluster"
+		api.errs["ModifyDBCluster"] = retriedFault("InvalidDBClusterStateFault")
+		err = updateRetention(t, h)
+		requireNotNotReady(t, err)
+		require.ErrorContains(t, err, "InvalidDBClusterStateFault")
+	})
+
+	t.Run("a value the update can't send fails without waiting", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		api.holdStatus(clusterType, "app", "backing-up")
+		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Desired: map[string]any{"Port": "x"}, Patch: jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/Port", Value: "x"}}})
+		require.ErrorContains(t, err, "failed to read the properties")
+	})
+
+	t.Run("a tag-only update of a busy cluster is sent", func(t *testing.T) {
+		h, api := newCluster(t)
+		deployed(t, h, map[string]any{"DBClusterIdentifier": "app"})
+		api.holdStatus(clusterType, "app", "backing-up")
+		api.calls = nil
+		err := h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "app", Desired: map[string]any{"Tags": tags("team", "a")}, Patch: jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Tags", Value: tags("team", "a")}}})
+		require.NoError(t, err)
+		require.Contains(t, api.calls, "AddTagsToResource")
+	})
+}
+
+// Test_Instance_Busy is Test_Cluster_Busy for an instance, which DocumentDB also modifies or deletes only while it is
+// available.
+func Test_Instance_Busy(t *testing.T) {
+	newInstance := func(t *testing.T) (*Instance, *fakeAPI) {
+		api := newFakeAPI(awsfake.NewCloudControl())
+		addClusters(api.store, "app")
+		h := NewInstance(api)
+		deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app"})
+		api.calls = nil
+		return h, api
+	}
+	update := func(t *testing.T, h *Instance) error {
+		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
+			{Type: jsondiff.OperationReplace, Path: "/DBInstanceClass", Value: "db.r6g.large"},
+		}})
+	}
+
+	for _, status := range busyStatuses {
+		t.Run("an instance that is "+status+" waits and AWS gets no call", func(t *testing.T) {
+			h, api := newInstance(t)
+			api.holdStatus(instanceType, "one", status)
+			requireNotReady(t, h.Delete(t.Context(), region, "one"), `the DocumentDB instance "one" is `+status)
+			requireNotReady(t, update(t, h), `the DocumentDB instance "one" is `+status)
+			require.NotContains(t, api.calls, "DeleteDBInstance")
+			require.NotContains(t, api.calls, "ModifyDBInstance")
+		})
+	}
+
+	for _, status := range settledStatuses {
+		t.Run("an instance that is "+status+" keeps AWS's error", func(t *testing.T) {
+			h, api := newInstance(t)
+			api.holdStatus(instanceType, "one", status)
+			err := h.Delete(t.Context(), region, "one")
+			requireNotNotReady(t, err)
+			require.ErrorContains(t, err, "InvalidDBInstanceState")
+			err = update(t, h)
+			requireNotNotReady(t, err)
+			require.ErrorContains(t, err, "InvalidDBInstanceState")
+		})
+	}
+
+	t.Run("an instance AWS is already deleting counts as deleted", func(t *testing.T) {
+		h, api := newInstance(t)
+		api.holdStatus(instanceType, "one", "deleting")
+		require.NoError(t, h.Delete(t.Context(), region, "one"))
+	})
+
+	t.Run("a backup that starts between the read and the call makes it wait", func(t *testing.T) {
+		h, api := newInstance(t)
+		api.backupBefore = "DeleteDBInstance"
+		requireNotReady(t, h.Delete(t.Context(), region, "one"), "is backing-up")
+		require.Contains(t, api.calls, "DeleteDBInstance", "AWS rejected the delete")
+
+		api.backupBefore = "ModifyDBInstance"
+		requireNotReady(t, update(t, h), "is backing-up")
+		require.Contains(t, api.calls, "ModifyDBInstance", "AWS rejected the update")
+
+		require.NoError(t, h.Delete(t.Context(), region, "one"), "the backup ended, so the delete goes ahead")
+	})
+
+	t.Run("a retried call AWS rejects keeps its error", func(t *testing.T) {
+		h, api := newInstance(t)
+		api.backupBefore = "DeleteDBInstance"
+		api.errs["DeleteDBInstance"] = retriedFault("InvalidDBInstanceState")
+		err := h.Delete(t.Context(), region, "one")
+		requireNotNotReady(t, err)
+		require.ErrorContains(t, err, "InvalidDBInstanceState")
+
+		api.backupBefore = "ModifyDBInstance"
+		api.errs["ModifyDBInstance"] = retriedFault("InvalidDBInstanceState")
+		err = update(t, h)
+		requireNotNotReady(t, err)
+		require.ErrorContains(t, err, "InvalidDBInstanceState")
+	})
+}
+
+// failingReread is a DocumentDB API whose reads fail after the first, as when the read after AWS rejected a change
+// fails.
+type failingReread struct {
+	*fakeAPI
+	reads int
+}
+
+func (f *failingReread) DescribeDBClusters(ctx context.Context, in *docdb.DescribeDBClustersInput, opts ...func(*docdb.Options)) (*docdb.DescribeDBClustersOutput, error) {
+	if f.reads++; f.reads > 1 {
+		return nil, errors.New("unavailable")
+	}
+	return f.fakeAPI.DescribeDBClusters(ctx, in, opts...)
+}
+
+func (f *failingReread) DescribeDBInstances(ctx context.Context, in *docdb.DescribeDBInstancesInput, opts ...func(*docdb.Options)) (*docdb.DescribeDBInstancesOutput, error) {
+	if f.reads++; f.reads > 1 {
+		return nil, errors.New("unavailable")
+	}
+	return f.fakeAPI.DescribeDBInstances(ctx, in, opts...)
+}
+
+// Test_BusyRereadFails checks that an update AWS rejects for the state of a cluster or instance keeps AWS's error when
+// the read after it fails, because nothing shows the resource is busy.
+func Test_BusyRereadFails(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	addClusters(api.store, "app")
+	api.store.Put(instanceType, "one", map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "Engine": Engine})
+
+	api.errs["ModifyDBCluster"] = fault("InvalidDBClusterStateFault")
+	err := updateRetention(t, NewCluster(&failingReread{fakeAPI: api}))
+	requireNotNotReady(t, err)
+	require.ErrorContains(t, err, "InvalidDBClusterStateFault")
+
+	api.errs["ModifyDBInstance"] = fault("InvalidDBInstanceState")
+	err = NewInstance(&failingReread{fakeAPI: api}).Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: map[string]any{"DBInstanceClass": "db.r6g.large"}, Patch: jsondiff.Patch{
+		{Type: jsondiff.OperationReplace, Path: "/DBInstanceClass", Value: "db.r6g.large"},
+	}})
+	requireNotNotReady(t, err)
+	require.ErrorContains(t, err, "InvalidDBInstanceState")
 }

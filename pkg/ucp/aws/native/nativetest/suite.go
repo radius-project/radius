@@ -230,6 +230,11 @@ type Suite struct {
 	// that sets Options.ReadyTimeout must give it. It is nil for other handlers.
 	Busy func(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) (free func())
 
+	// BusyOperations are the operations Busy makes wait, for a handler whose resource can be busy only once it exists,
+	// such as a DocumentDB cluster, which AWS modifies or deletes only while it is available. nil means create, update,
+	// and delete.
+	BusyOperations []native.Operation
+
 	// AlwaysPresent is true for a setting AWS has for as long as the resource it belongs to exists, such as a bucket's
 	// Requester Pays setting, so a read never reports it missing. UCP takes it over and updates it on the first deploy,
 	// and never calls Create, so the cases that lose a create don't apply, and the worker restart case waits for that
@@ -1435,14 +1440,18 @@ func (s Suite) alwaysPresent(t *testing.T) {
 // busyParent creates, updates, and deletes the resource while its parent is busy, for a handler that sets
 // Options.ReadyTimeout. Each request is accepted and waits, and the worker sends the call once the parent is free. A
 // create whose template sets a write-only value isn't accepted, because UCP never stores one: it gets 409, and the
-// deploy after the parent is free creates the resource.
+// deploy after the parent is free creates the resource. An operation not in BusyOperations runs with the parent free.
+// A delete that waits sends the same delete token on every attempt, so AWS takes one copy of the data.
 func (s Suite) busyParent(t *testing.T) {
 	if s.NewHandler(awsfake.NewCloudControl()).Options().ReadyTimeout == 0 {
 		return
 	}
 	require.NotNil(t, s.Busy, "a handler that sets ReadyTimeout must give Suite.Busy")
 	h := s.newHarness(t)
-	busy := func(properties map[string]any) func() {
+	busy := func(op native.Operation, properties map[string]any) func() {
+		if s.BusyOperations != nil && !slices.Contains(s.BusyOperations, op) {
+			return nil
+		}
 		return s.Busy(h.handler.Handler, h.cc, properties)
 	}
 	requireWaiting := func(resp response, status int) {
@@ -1451,37 +1460,55 @@ func (s Suite) busyParent(t *testing.T) {
 		require.Equal(t, records.StartWaiting, h.record().Properties.StartState)
 	}
 
-	free := busy(s.Properties)
-	resp := h.put(s.Properties)
-	if s.setsWriteOnly(s.Properties) {
+	free := busy(native.OperationCreate, s.Properties)
+	switch {
+	case free == nil:
+		h.deploy(s.Properties)
+	case s.setsWriteOnly(s.Properties):
+		resp := h.put(s.Properties)
 		require.Equal(t, http.StatusConflict, resp.status, resp.raw)
 		require.Nil(t, h.record())
 		free()
 		h.deploy(s.Properties)
-	} else {
-		requireWaiting(resp, http.StatusCreated)
+	default:
+		requireWaiting(h.put(s.Properties), http.StatusCreated)
 		free()
 		h.finish()
 		h.requireDeployed()
 	}
 	requireSubset(t, s.readable(s.Properties), h.stored())
 
-	free = busy(s.Changed)
-	requireWaiting(h.put(s.Changed), http.StatusCreated)
-	free()
-	h.finish()
-	h.requireDeployed()
+	if free = busy(native.OperationUpdate, s.Changed); free == nil {
+		h.deploy(s.Changed)
+	} else {
+		requireWaiting(h.put(s.Changed), http.StatusCreated)
+		free()
+		h.finish()
+		h.requireDeployed()
+	}
 	requireSubset(t, s.readable(s.Changed), h.stored())
 
 	if onDelete := h.onDelete(); onDelete != schemas.OnDeleteDelete && onDelete != schemas.OnDeleteReset {
 		return
 	}
+	free = busy(native.OperationDelete, s.Changed)
+	if free == nil {
+		return
+	}
 	before := h.stored()
-	free = busy(s.Changed)
+	h.handler.mu.Lock()
+	h.handler.tokens = nil
+	h.handler.mu.Unlock()
 	requireWaiting(h.do(awsproxy.NewDeleteAWSResource, http.MethodDelete, h.path(), owner, nil), http.StatusAccepted)
 	free()
 	h.finish()
 	h.requireRemoved(before)
+	if _, ok := h.handler.Handler.(native.DeletePreparer); ok && h.onDelete() == schemas.OnDeleteDelete {
+		require.GreaterOrEqual(t, len(h.handler.tokens), 2, "the delete was sent while the parent was busy, and again once it was free")
+		for _, token := range h.handler.tokens {
+			require.Equal(t, h.handler.tokens[0], token, "every attempt sends the same delete token")
+		}
+	}
 }
 
 // setsWriteOnly reports whether properties set a write-only value.

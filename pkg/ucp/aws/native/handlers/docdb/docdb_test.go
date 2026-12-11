@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -101,6 +102,9 @@ func Test_Suite_Cluster(t *testing.T) {
 		Schema:   schema(t, "aws-docdb-dbcluster.json"),
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			api := newFakeAPI(store)
+			// The suite's cases send a call right after a deploy and expect it to reach AWS, such as a delete whose
+			// response is lost, so a new cluster doesn't back up here. Busy and the handler tests cover a busy cluster.
+			api.firstBackup = false
 			return fs.add(NewCluster(api), api)
 		},
 		IdentifierProperty: "DBClusterIdentifier",
@@ -122,6 +126,10 @@ func Test_Suite_Cluster(t *testing.T) {
 		}),
 		API:           clusterAPI,
 		EmptyRejected: []string{"SnapshotIdentifier", "SourceDBClusterIdentifier"},
+		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
+			return fs.of(h).holdStatus(clusterType, awsapi.String(properties, "DBClusterIdentifier"), "backing-up")
+		},
+		BusyOperations: []native.Operation{native.OperationUpdate, native.OperationDelete},
 	})
 }
 
@@ -158,6 +166,10 @@ func Test_Suite_Instance(t *testing.T) {
 			return &fs.of(h).failer
 		}),
 		API: instanceAPI,
+		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
+			return fs.of(h).holdStatus(instanceType, awsapi.String(properties, "DBInstanceIdentifier"), "maintenance")
+		},
+		BusyOperations: []native.Operation{native.OperationUpdate, native.OperationDelete},
 	})
 }
 

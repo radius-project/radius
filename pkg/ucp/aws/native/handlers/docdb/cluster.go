@@ -92,7 +92,7 @@ func (h *Cluster) TypeName() string {
 }
 
 // Options returns how UCP uses the handler. A restore from a large snapshot can take hours, so UCP waits
-// native.DefaultTimeout.
+// native.DefaultTimeout. An update or delete of a busy cluster waits up to readyTimeout for it to be available.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
 		// Cloud Control deletes a cluster without the final snapshot this handler takes.
@@ -101,6 +101,7 @@ func (h *Cluster) Options() native.Options {
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "DBClusterIdentifier",
 		Equivalent:   equivalent,
+		ReadyTimeout: readyTimeout,
 	}
 }
 
@@ -290,7 +291,9 @@ var removedDefaults = map[string]any{
 	"EnableCloudwatchLogsExports": []any{},
 }
 
-// Update makes the patch's changes with ModifyDBCluster, applied at once, then adds and removes tags.
+// Update makes the patch's changes with ModifyDBCluster, applied at once, then adds and removes tags. DocumentDB
+// modifies a cluster only while it is available, so a busy cluster returns NotReady and AWS changes nothing (see
+// busyCluster).
 func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) error {
 	cluster, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
@@ -317,6 +320,9 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 		if err := awsapi.Decode(awsapi.Without(values, "EnableCloudwatchLogsExports"), input); err != nil {
 			return err
 		}
+		if status := aws.ToString(cluster.Status); busy(status) {
+			return notReady("cluster", request.Identifier, status)
+		}
 		input.DBClusterIdentifier = aws.String(request.Identifier)
 		input.ApplyImmediately = aws.Bool(true)
 		if _, ok := values["EngineVersion"]; ok {
@@ -327,13 +333,31 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 		}
 		calls = append(calls, func() error {
 			_, err := h.api.ModifyDBCluster(ctx, input, opt)
-			return err
+			return h.busyCluster(ctx, request.Region, request.Identifier, err)
 		})
 	}
 	if slices.Contains(changed, "Tags") {
 		calls = append(calls, tagCalls(ctx, h.api, cluster.DBClusterArn, request, opt)...)
 	}
 	return awsapi.Calls(calls...)
+}
+
+// busyCluster returns NotReady when err is DocumentDB rejecting a call that changes the cluster for its state, the SDK
+// sent the call once, and the cluster now reads as busy, such as when a backup started after the handler read it. A
+// retried call may have been taken by an earlier attempt, which also leaves the cluster busy, so its error stays (see
+// awsapi.Retried). Otherwise it returns err.
+func (h *Cluster) busyCluster(ctx context.Context, region string, identifier string, err error) error {
+	if !awsapi.HasCode(err, "InvalidDBClusterStateFault") || awsapi.Retried(err) {
+		return err
+	}
+	cluster, describeErr := h.describe(ctx, region, identifier)
+	if describeErr != nil {
+		return err
+	}
+	if status := aws.ToString(cluster.Status); busy(status) {
+		return notReady("cluster", identifier, status)
+	}
+	return err
 }
 
 // tagCalls returns the calls that add and remove tags to go from the request's current tags to the desired ones.
@@ -421,13 +445,18 @@ func snapshotName(name string) string {
 }
 
 // DeleteWithToken deletes the cluster with a final snapshot named token. A cluster AWS is already deleting had a
-// delete reach AWS before, so the delete succeeds. If AWS can't take the snapshot, it rejects the delete, and the
-// cluster stays.
+// delete reach AWS before, so the delete succeeds. DocumentDB deletes a cluster only while it is available, so a busy
+// cluster, such as one backing-up right after its create, returns NotReady, and AWS changes nothing (see
+// busyCluster). If AWS can't take the snapshot for another reason, it rejects the delete, and the cluster stays.
 func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
-	if _, err := h.describe(ctx, region, identifier); err != nil {
+	cluster, err := h.describe(ctx, region, identifier)
+	if err != nil {
 		return err
 	}
-	_, err := h.api.DeleteDBCluster(ctx, &docdb.DeleteDBClusterInput{
+	if status := aws.ToString(cluster.Status); busy(status) {
+		return notReady("cluster", identifier, status)
+	}
+	_, err = h.api.DeleteDBCluster(ctx, &docdb.DeleteDBClusterInput{
 		DBClusterIdentifier:       aws.String(identifier),
 		FinalDBSnapshotIdentifier: aws.String(snapshotName(token)),
 		SkipFinalSnapshot:         aws.Bool(false),
@@ -437,8 +466,14 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 		if describeErr != nil {
 			return describeErr
 		}
-		if strings.EqualFold(aws.ToString(cluster.Status), "deleting") {
+		status := aws.ToString(cluster.Status)
+		if strings.EqualFold(status, "deleting") {
 			return nil
+		}
+		// An accepted delete reads as backing-up while it takes the final snapshot, so after a retry the busy cluster
+		// may be an earlier attempt's delete.
+		if busy(status) && !awsapi.Retried(err) {
+			return notReady("cluster", identifier, status)
 		}
 	}
 	return awsapi.NotFound(err, "DBClusterNotFoundFault")

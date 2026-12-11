@@ -84,6 +84,43 @@ func Test_Replay_Retries(t *testing.T) {
 		"InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
 }
 
+// Test_Replay_BusyDocDBCluster checks how the DocumentDB cluster handler from All reports AWS rejecting a delete or an
+// update because the cluster is busy, against DocumentDB's error responses. DocumentDB backs a new cluster up right
+// after it is available, and rejects a delete, whose final snapshot needs an available cluster, until the backup ends.
+// A call the SDK sent once changed nothing, so UCP waits for the cluster (native.NotReady). After a retry, an earlier
+// attempt may have started the delete, which also reads as backing-up while it takes the snapshot, so the outcome is
+// unknown.
+func Test_Replay_BusyDocDBCluster(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from DocumentDB's error responses; recording it needs a backup to start between two calls")
+	}
+	s := awsreplay.New(t, "testdata/docdbbusy.json")
+	clusters := retrying(t, s)["AWS::DocDB::DBCluster"]
+	require.NotNil(t, clusters)
+	identifier := s.Input("RADIUS_REC_DOCDB_CLUSTER")
+	deleteCluster := func() error {
+		return clusters.(native.DeletePreparer).DeleteWithToken(t.Context(), awsreplay.Region, identifier, identifier+"-final-20261211-120000")
+	}
+
+	var notReady *native.NotReady
+	require.ErrorAs(t, deleteCluster(), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
+	require.Equal(t, `the DocumentDB cluster "radius-rec-busy" is backing-up, and DocumentDB changes or deletes it only while it is available`, notReady.Reason)
+
+	err := deleteCluster()
+	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
+	requireUnknown(t, awsapi.StartError(err), "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
+
+	err = clusters.Update(t.Context(), native.UpdateRequest{
+		Region:     awsreplay.Region,
+		Identifier: identifier,
+		Current:    map[string]any{"DBClusterIdentifier": identifier, "BackupRetentionPeriod": 1},
+		Desired:    map[string]any{"DBClusterIdentifier": identifier, "BackupRetentionPeriod": 7},
+		Patch:      jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/BackupRetentionPeriod", Value: 7}},
+	})
+	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the update wait")
+	require.Contains(t, notReady.Reason, "is backing-up")
+}
+
 // Test_Replay_Throttles checks that handlers from All that build their own failure from AWS's error report a throttle
 // as a throttled failure, which UCP answers with 429, against each service's throttling response. AWS answers a
 // throttle before it acts on a call, so the outcome follows the attempts: rejected when AWS throttled every attempt,
