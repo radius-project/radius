@@ -116,7 +116,13 @@ func (c *Operation[P, T]) SaveResource(ctx context.Context, id string, in *T, et
 		ID:   id,
 		Data: in,
 	}
-	err := c.DatabaseClient().Save(ctx, nr, database.WithETag(etag))
+	var option database.SaveOptions = database.WithETag(etag)
+	// Callers pass the etag GetResource returned, so an empty etag means the target
+	// was read as absent. Record-bound stores reject unconditional upserts.
+	if _, bound := dataaccess.OperationFromContext(ctx); bound && etag == "" {
+		option = database.WithCreateOnly()
+	}
+	err := c.DatabaseClient().Save(ctx, nr, option)
 	if err != nil {
 		return "", err
 	}

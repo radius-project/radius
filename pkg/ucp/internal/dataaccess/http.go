@@ -146,6 +146,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			err = h.service.DeleteResource(r.Context(), request.Envelope, request.Attempt, request.Work, request.Target, opts...)
 		}
+	case wire.Path + "/cleanup":
+		var request wire.CleanupInventory
+		if err = decodeRequest(w, r, &request); err == nil {
+			var etag string
+			etag, err = h.service.UpdateCleanupInventory(r.Context(), request.Envelope, request.Attempt, request.Work, request.Target, request.ETag, request.OutputResources, request.PendingRecipeDeployments)
+			if err == nil {
+				result = wire.Object{ID: request.Target, ETag: etag}
+			}
+		}
 	case wire.Path + "/state":
 		var request wire.State
 		if err = decodeRequest(w, r, &request); err == nil {
@@ -216,6 +225,9 @@ func validateRequest(r *http.Request, dst any) error {
 		held = &request.Operation
 		target = &request.Target
 	case *wire.State:
+		held = &request.Operation
+		target = &request.Target
+	case *wire.CleanupInventory:
 		held = &request.Operation
 		target = &request.Target
 	case *wire.Status:

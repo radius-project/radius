@@ -6,6 +6,7 @@ package dataaccess
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -106,6 +107,16 @@ func TestOperationStore(t *testing.T) {
 	caller.err = &RemoteError{Status: 409, Details: v1.ErrorDetails{Code: "Conflict"}}
 	err = store.Save(ctx, &database.Object{Metadata: database.Metadata{ID: boundTarget}, Data: map[string]any{}}, database.WithETag("e"))
 	require.ErrorIs(t, err, &database.ErrConcurrency{}, "remote errors are preserved")
+
+	caller.err = &RemoteError{Status: 404, Details: v1.ErrorDetails{Code: v1.CodeNotFound}}
+	_, err = store.Get(ctx, boundTarget)
+	require.True(t, errors.Is(&database.ErrNotFound{ID: boundTarget}, err), "GetResource matches NotFound with reversed errors.Is")
+	err = store.Delete(ctx, boundTarget)
+	require.True(t, errors.Is(&database.ErrNotFound{ID: boundTarget}, err))
+
+	caller.err = &RemoteError{Status: 500, Details: v1.ErrorDetails{Code: v1.CodeInternal}}
+	_, err = store.Get(ctx, boundTarget)
+	require.IsType(t, &RemoteError{}, err, "unmapped failures keep their remote status")
 }
 
 func TestResolver(t *testing.T) {
