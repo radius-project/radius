@@ -64,6 +64,12 @@ type authoring patterns.
 - Treat persistence, queueing, and secrets as shared runtime dependencies rather
   than business logic destinations.
 
+### Resource persistence
+
+`dynamic-rp` keeps its direct database and queue connections in every authorization mode. [`NewOptions`](../../pkg/dynamicrp/options.go) opens both and leaves `Options.DataAccess` nil, so `BaseController.Store(ctx)` returns the shared database and the frontend accepts requests as before. Backend controllers forward `Options.DataAccess` to the controllers they select, so a record-bound store can be installed later without changing them.
+
+UCP's data-access service accepts `dynamic-rp` requests only for the resource types it owns: the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces, plus the exact types in the Helm value `dynamicrp.ownedResourceTypes`. That check applies only to requests sent through the data-access service, which production `dynamic-rp` does not use yet.
+
 ## Change This Safely
 
 ### Scoped `containerImages` Bicep Hook

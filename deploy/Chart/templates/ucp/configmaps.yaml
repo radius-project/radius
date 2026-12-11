@@ -101,6 +101,32 @@ data:
         - component: "bicep-de.{{ .Release.Namespace }}.svc"
           namespaces:
             - Microsoft.Resources
+        - component: "dynamic-rp.{{ .Release.Namespace }}.svc"
+          namespaces:
+            - Radius.AI
+            - Radius.Compute
+            - Radius.Data
+            - Radius.Messaging
+            - Radius.Security
+            - Radius.Storage
+          {{- with .Values.dynamicrp.ownedResourceTypes }}
+          resourceTypes:
+            {{- /* Mirror UCP's startup validators: the ownership router's type syntax, which
+                 rejects empty labels and trailing hyphens, its case-insensitive duplicate check,
+                 and the data-access catalog's reserved System.*, Microsoft.* and AWS.* prefixes. */}}
+            {{- $seen := dict }}
+            {{- range . }}
+            {{- $namespace := lower (splitList "/" .  | first) }}
+            {{- if or (not (regexMatch "^[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?:/[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$" .)) (has $namespace (list "applications.core" "radius.core" "applications.dapr" "applications.datastores" "applications.messaging")) (hasPrefix "system." $namespace) (hasPrefix "microsoft." $namespace) (hasPrefix "aws." $namespace) }}
+            {{- fail (printf "dynamicrp.ownedResourceTypes: %q must be an exact resource type outside the System.*, Microsoft.* and AWS.* namespaces and the namespaces other components own" .) }}
+            {{- end }}
+            {{- if hasKey $seen (lower .) }}
+            {{- fail (printf "dynamicrp.ownedResourceTypes: %q is listed more than once" .) }}
+            {{- end }}
+            {{- $_ := set $seen (lower .) true }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- end }}
       {{- end }}
       {{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
       authenticateDeploymentEngine: true

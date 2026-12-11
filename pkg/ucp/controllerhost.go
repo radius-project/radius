@@ -61,7 +61,7 @@ func buildControllerHost(config *Config, db database.Client, loadConfig func() (
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := authorization.NewCatalog(nil)
+	catalog, err := executionCatalog(config)
 	if err != nil {
 		return nil, fmt.Errorf("create controller catalog: %w", err)
 	}
