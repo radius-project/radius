@@ -2811,3 +2811,12 @@ func Test_Bicep_Execute_RecoversPendingDeployments(t *testing.T) {
 		})
 	}
 }
+
+func TestNewBicepDriverUsesConfiguredClusterAccessResolver(t *testing.T) {
+	resolver := &clusterAccessResolverStub{}
+	d := NewBicepDriver(nil, nil, nil, BicepOptions{ClusterAccessResolver: resolver}).(*bicepDriver)
+	require.Same(t, resolver, d.clusterAccessResolver)
+
+	d = NewBicepDriver(nil, nil, nil, BicepOptions{}).(*bicepDriver)
+	require.NotNil(t, d.clusterAccessResolver)
+}

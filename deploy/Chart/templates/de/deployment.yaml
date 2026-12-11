@@ -79,7 +79,7 @@ spec:
         - name: ssl-certs
           emptyDir: {}
         {{- end }}
-        {{- include "radius.targetCluster.volume" . | nindent 8 }}
+        {{- include "radius.targetCluster.volume" (dict "root" . "component" "de") | nindent 8 }}
       containers:
       - name: de
         image: {{ $image }}
@@ -107,7 +107,7 @@ spec:
           mountPath: /etc/ssl/certs
           readOnly: true
         {{- end }}
-        {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
+        {{- include "radius.targetCluster.volumeMount" (dict "root" . "component" "de") | nindent 8 }}
         env:
         {{- if $auth }}
         - name: RADIUS_INTERNAL_AUTH_POD_UID
@@ -167,7 +167,7 @@ spec:
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
-        {{- include "radius.targetCluster.env" . | nindent 8 }}
+        {{- include "radius.targetCluster.env" (dict "root" . "component" "de") | nindent 8 }}
         ports:
         - containerPort: 6443
           name: bicep-de-api

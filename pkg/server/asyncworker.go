@@ -18,9 +18,13 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
+
+	"k8s.io/client-go/rest"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
@@ -28,11 +32,14 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/builder"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/corerp/backend/deployment"
+	"github.com/radius-project/radius/pkg/corerp/handlers"
 	"github.com/radius-project/radius/pkg/corerp/model"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -80,8 +87,9 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 
 	cfg := w.options.Config
 	// In enforce mode the worker never opens the database; it consumes its own queue for
-	// the bound claim path and enqueues nothing directly.
-	databaseClient, _, err := config.NewProviderDatabase(ctx, &cfg.UCP, cfg.Authorization, cfg.DatabaseProvider)
+	// the bound claim path, enqueues nothing directly, and persists record-bound state and
+	// claims queued work through UCP data access only.
+	databaseClient, client, err := config.NewProviderDatabase(ctx, &cfg.UCP, cfg.Authorization, cfg.DatabaseProvider)
 	if err != nil {
 		return err
 	}
@@ -91,20 +99,11 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 		return err
 	}
 	producer := queueClient
-	if cfg.Authorization.EffectiveMode() == authz.ModeEnforce {
-		producer = config.NewProviderProducerQueue()
-	}
-
-	// In enforce, record-bound persistence and queued work go through
-	// UCP data access only.
-	resolver, client, err := newDataAccessResolver(w.options.Config, databaseClient)
-	if err != nil {
-		return err
-	}
-	w.dataAccess = resolver
 	if client != nil {
+		producer = config.NewProviderProducerQueue()
 		workerOptions.DataAccess = client
 	}
+	w.dataAccess = newDataAccessResolver(cfg.Authorization.EffectiveMode(), client, databaseClient)
 
 	statusManager := statusmanager.New(databaseClient, producer, cfg.Env.RoleLocation)
 
@@ -169,20 +168,47 @@ func (w *AsyncWorker) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize async worker: %w", err)
 	}
 
+	authorization := w.options.Config.Authorization
+	getDeploymentProcessor := func() deployment.DeploymentProcessor {
+		appModel, clients, err := resolveTarget(ctx)
+		if err != nil {
+			// Surface the resolution error to the operation rather than
+			// silently deploying to the control-plane cluster.
+			return deployment.NewFailedDeploymentProcessor(err)
+		}
+		return deployment.NewDeploymentProcessor(appModel, w.dataAccess, clients.RuntimeClient, clients.ClientSet, k8s.RuntimeClient, authorization)
+	}
+	if mode := authorization.EffectiveMode(); mode == authz.ModeEnforce {
+		// In enforce mode the target is reached only with brokered tokens for the operation
+		// each call holds; neither the mounted kubeconfig nor the provider's own identity is used.
+		broker, err := config.NewCredentialBrokerClientFromUCPConfig(&w.options.Config.UCP, authorization)
+		if err != nil {
+			return fmt.Errorf("failed to initialize credential broker client: %w", err)
+		}
+		processor := brokeredDeploymentProcessor(mode, broker, w.options.K8sConfig, func(target *rest.Config) (deployment.DeploymentProcessor, error) {
+			clients, err := kubeutil.NewClients(target)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize target cluster kubernetes clients: %w", err)
+			}
+			// Template tokens are bound only in environment namespaces, so namespaces are not
+			// provisioned with them; the frontend creates environment and application namespaces.
+			appModel, err := model.NewApplicationModel(w.options.Arm, clients.RuntimeClient, clients.ClientSet, clients.DiscoveryClient, clients.DynamicClient,
+				handlers.WithoutNamespaceProvisioning())
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize application model: %w", err)
+			}
+			gateway := gatewayDiscoveryClient(target, w.options.K8sConfig, k8s.RuntimeClient)
+			return deployment.NewDeploymentProcessor(appModel, w.dataAccess, gateway, clients.ClientSet, k8s.RuntimeClient, authorization), nil
+		})
+		getDeploymentProcessor = func() deployment.DeploymentProcessor { return processor }
+	}
+
 	for _, b := range w.handlerBuilder {
 		opts := ctrl.Options{
-			DatabaseClient: w.DatabaseClient,
-			DataAccess:     w.dataAccess,
-			KubeClient:     k8s.RuntimeClient,
-			GetDeploymentProcessor: func() deployment.DeploymentProcessor {
-				appModel, clients, err := resolveTarget(ctx)
-				if err != nil {
-					// Surface the resolution error to the operation rather than
-					// silently deploying to the control-plane cluster.
-					return deployment.NewFailedDeploymentProcessor(err)
-				}
-				return deployment.NewDeploymentProcessor(appModel, w.dataAccess, clients.RuntimeClient, clients.ClientSet, k8s.RuntimeClient, w.options.Config.Authorization)
-			},
+			DatabaseClient:         w.DatabaseClient,
+			DataAccess:             w.dataAccess,
+			KubeClient:             k8s.RuntimeClient,
+			GetDeploymentProcessor: getDeploymentProcessor,
 		}
 
 		err := b.ApplyAsyncHandler(ctx, w.Controllers(), opts)
@@ -221,4 +247,47 @@ func (w *AsyncWorker) deploymentTargetClients(ctx context.Context, controlPlane 
 	}
 
 	return targetClients, nil
+}
+
+// gatewayDiscoveryClient returns the client the deployment processor reads the cluster's public
+// gateway Service with. That Service is in the control-plane namespace, which a brokered template
+// token cannot read, so an in-cluster target uses the provider's control-plane client. A remote
+// target's gateway is on a cluster the provider cannot reach, so discovery is skipped and gateways
+// use RADIUS_PUBLIC_ENDPOINT_OVERRIDE or their own hostname.
+func gatewayDiscoveryClient(target, inCluster *rest.Config, controlPlane runtimeclient.Client) runtimeclient.Client {
+	if target == nil || inCluster == nil || target.Host != inCluster.Host {
+		return nil
+	}
+	return controlPlane
+}
+
+// newDataAccessResolver sets Client only when non-nil so the resolver never holds a typed-nil Caller.
+func newDataAccessResolver(mode authz.Mode, client *dataaccess.Client, direct database.Client) *dataaccess.Resolver {
+	resolver := &dataaccess.Resolver{Mode: mode, Direct: direct}
+	if client != nil {
+		resolver.Client = client
+	}
+	return resolver
+}
+
+// brokeredDeploymentProcessor resolves a deployment processor for each call from the operation
+// held in that call's context. Target clients are built per call because each brokered token is
+// bound to one operation attempt, and the mounted target kubeconfig is never read.
+func brokeredDeploymentProcessor(mode authz.Mode, issuer credentialbroker.KubernetesTokenIssuer, inCluster *rest.Config,
+	build func(*rest.Config) (deployment.DeploymentProcessor, error)) deployment.DeploymentProcessor {
+	mounted := func() (*rest.Config, error) {
+		return nil, errors.New("the mounted target kubeconfig is not used in authorization mode enforce")
+	}
+	return deployment.NewOperationDeploymentProcessor(func(ctx context.Context) (deployment.DeploymentProcessor, error) {
+		var grant *credentialbroker.Grant
+		if op, ok := dataaccess.OperationFromContext(ctx); ok {
+			g := credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work)
+			grant = &g
+		}
+		config, err := credentialbroker.TargetRESTConfigForMode(ctx, mode, mounted, issuer, grant, inCluster)
+		if err != nil {
+			return nil, err
+		}
+		return build(config)
+	})
 }

@@ -71,18 +71,25 @@ var _ driver.Driver = (*bicepDriver)(nil)
 
 // NewBicepDriver creates a new bicep driver instance with the given ARM client options, deployment client, resource client factory, and options.
 func NewBicepDriver(armOptions *arm.ClientOptions, deploymentClient clients.ResourceDeploymentsClient, resourceClientFactory processors.ResourceClientFactory, options BicepOptions) driver.Driver {
+	resolver := options.ClusterAccessResolver
+	if resolver == nil {
+		resolver = clusteraccess.NewResolver()
+	}
 	return &bicepDriver{
 		ArmClientOptions:      armOptions,
 		DeploymentClient:      deploymentClient,
 		resourceClientFactory: resourceClientFactory,
 		options:               options,
-		clusterAccessResolver: clusteraccess.NewResolver(),
+		clusterAccessResolver: resolver,
 	}
 }
 
 type BicepOptions struct {
 	DeleteRetryCount        int
 	DeleteRetryDelaySeconds int
+	// ClusterAccessResolver reaches the recipe's target cluster to delete Kubernetes outputs and
+	// read registry Secrets. Nil uses clusteraccess.NewResolver, which is correct only outside enforce mode.
+	ClusterAccessResolver clusteraccess.ClusterAccessResolver
 }
 
 type bicepDriver struct {

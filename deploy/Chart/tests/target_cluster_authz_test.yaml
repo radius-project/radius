@@ -1,0 +1,158 @@
+suite: test target cluster kubeconfig and credential broker by authorization mode
+templates:
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - de/deployment.yaml
+  - ucp/deployment.yaml
+  - ucp/configmaps.yaml
+release:
+  name: radius
+  namespace: radius-system
+set:
+  global.targetCluster.enabled: true
+tests:
+  - it: mounts the kubeconfig into every consumer but UCP, and brokers nothing, when authorization is off
+    templates: [rp/deployment.yaml, dynamic-rp/deployment.yaml, de/deployment.yaml]
+    asserts:
+      - contains: &kubeconfigVolume
+          path: spec.template.spec.volumes
+          content:
+            name: target-kubeconfig
+            secret:
+              secretName: target-kubeconfig
+              defaultMode: 0444
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_TARGET_KUBECONFIG
+            value: /etc/radius/target-kubeconfig/kubeconfig
+
+  - it: neither mounts the kubeconfig into UCP nor configures the broker when authorization is off
+    asserts:
+      - notContains: &noKubeconfigVolume
+          path: spec.template.spec.volumes
+          content:
+            name: target-kubeconfig
+          any: true
+        template: ucp/deployment.yaml
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: credentialBroker
+        template: ucp/configmaps.yaml
+
+  - it: mounts the kubeconfig into every consumer but UCP, and brokers nothing, in dryRun
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - contains: *kubeconfigVolume
+        template: rp/deployment.yaml
+      - contains: *kubeconfigVolume
+        template: dynamic-rp/deployment.yaml
+      - contains: *kubeconfigVolume
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_TARGET_KUBECONFIG
+            value: /etc/radius/target-kubeconfig/kubeconfig
+        template: de/deployment.yaml
+      - notContains: *noKubeconfigVolume
+        template: ucp/deployment.yaml
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: credentialBroker
+        template: ucp/configmaps.yaml
+
+  - it: mounts the kubeconfig only into UCP and configures the remote target in enforce
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.identityNamespace: radius-identities
+    asserts:
+      - contains: *kubeconfigVolume
+        template: ucp/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: target-kubeconfig
+            mountPath: /etc/radius/target-kubeconfig
+            readOnly: true
+        template: ucp/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_TARGET_KUBECONFIG
+            value: /etc/radius/target-kubeconfig/kubeconfig
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
+        template: ucp/configmaps.yaml
+
+  - it: records the remote-target settings in a UCP pod-template checksum in enforce
+    set:
+      global.rbac.enabled: true
+    template: ucp/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/target-cluster"]
+          value: 1ecaf986a965428bc73ec1525286769a3cdb8ee38ec1f423008b13b1c63bc319
+
+  - it: changes the UCP target-cluster checksum with the identity namespace
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.identityNamespace: radius-identities
+    template: ucp/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/target-cluster"]
+          value: 9d909fb2494a4e4f34550a8a8c4c62a6555285f204afeea06f4d0e7a52651742
+
+  - it: changes the UCP target-cluster checksum with the secret key
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.secretKey: config
+    template: ucp/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/target-cluster"]
+          value: 7011159ea64a535fabd0fe62dc89fbfac9cbda695072d9c77c3787f533437e2a
+
+  - it: gives UCP no target-cluster checksum or environment when it does not mount the kubeconfig
+    template: ucp/deployment.yaml
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/target-cluster"]
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_TARGET_KUBECONFIG
+          any: true
+
+  - it: gives no consumer the kubeconfig or its environment in enforce
+    set:
+      global.rbac.enabled: true
+    templates: [rp/deployment.yaml, dynamic-rp/deployment.yaml, de/deployment.yaml]
+    asserts:
+      - notContains: *noKubeconfigVolume
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: target-kubeconfig
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_TARGET_KUBECONFIG
+          any: true
+
+  - it: issues Kubernetes tokens on the control plane without a target cluster
+    set:
+      global.rbac.enabled: true
+      global.targetCluster.enabled: false
+    asserts:
+      - notContains: *noKubeconfigVolume
+        template: ucp/deployment.yaml
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n\S'
+        template: ucp/configmaps.yaml

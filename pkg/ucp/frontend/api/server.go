@@ -65,6 +65,11 @@ type Service struct {
 	aggregationPodUID          string
 	dataAccess                 http.Handler
 	credentialBroker           http.Handler
+	// componentStores routes component records to the owning component's store. Data access
+	// and the credential broker share it so they read the same records.
+	componentStores *dataaccess.Backends
+	// kubernetesClients builds UCP's in-cluster clients for the broker's Kubernetes issuer.
+	kubernetesClients func() (kubernetesClients, error)
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -83,6 +88,7 @@ func NewService(options *ucp.Options) *Service {
 	return &Service{
 		options:                    options,
 		loadRequestHeaderConfigMap: loadRequestHeaderConfigMap,
+		kubernetesClients:          inClusterKubernetesClients,
 	}
 }
 
