@@ -1013,6 +1013,26 @@ func (d bumpRenewal) Get(ctx context.Context, id string, options ...database.Get
 	return d.Client.Get(ctx, id, options...)
 }
 
+// holdLastSave is a data store whose saves that clear the claim wait until the watcher has read the record more times
+// again, as counted by reads, so the sender's last save always races the watcher's reads.
+type holdLastSave struct {
+	database.Client
+	reads *atomic.Int32
+	more  int32
+}
+
+func (d holdLastSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
+	rec := &datamodel.AWSResource{}
+	if err := obj.As(rec); err == nil && rec.Properties.StartState == "" {
+		for target := d.reads.Load() + d.more; d.reads.Load() < target; {
+			if err := sleep(ctx, time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	return d.Client.Save(ctx, obj, options...)
+}
+
 // Test_SendStart_Lease checks that a worker that sends a call that waited keeps its claim while it is alive, so
 // another delivery never fails the operation, which would let a request remove the record while the call creates the
 // resource, and that a sender that can't keep its claim stops its call.
@@ -1073,15 +1093,17 @@ func Test_SendStart_Lease(t *testing.T) {
 			result ctrl.Result
 			err    error
 		}
+		db := newBumpRenewal(f.db, f.id, 6, 7, 8)
+		// The sender's last save waits until the watcher read the record 8 more times, enough for it to take an
+		// unchanged claim for stopped, so the save always races the watcher.
 		first := make(chan sent, 1)
 		go func() {
-			rec, result, err := f.send(ctx, f.db, records.OperationCreate)
+			rec, result, err := f.send(ctx, holdLastSave{Client: f.db, reads: db.reads, more: 8}, records.OperationCreate)
 			first <- sent{rec, result, err}
 		}()
 		<-held.entered
 
 		stopClock := stepClock(t, records.StaleAfter/8)
-		db := newBumpRenewal(f.db, f.id, 6, 7, 8)
 		second := make(chan sent, 1)
 		go func() {
 			rec, result, err := f.send(ctx, db, records.OperationCreate)
