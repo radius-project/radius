@@ -79,6 +79,11 @@ type Options struct {
 	// Execution serves the execution APIs and binds routed operations. It is nil when
 	// component authorization is off.
 	Execution *execution.Runtime
+
+	// Controller holds the controller execution authority. It is nil, and
+	// controller execution unavailable, when authorization is off or the host
+	// cannot be built.
+	Controller *execution.ControllerHost
 }
 
 // NewOptions creates a new Options instance from the given configuration.
@@ -120,7 +125,11 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	if azure != nil {
 		lookup = azure
 	}
-	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup)
+	// The controller host is built first so the runtime binds controller
+	// deployment PUTs against the same live source verifier that issues their
+	// records. Without a host, controller source records stay disabled.
+	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig, lookup, options.UserAuthorization)
+	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup, controllerSource(options.Controller))
 	if err != nil {
 		return nil, err
 	}

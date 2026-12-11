@@ -63,6 +63,8 @@ func (h *AcceptedPortfolioShare) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *AcceptedPortfolioShare) Options() native.Options {
 	return native.Options{
+		// Cloud Control serves it in every region checked, and does what this handler does.
+		Routing:  native.SwitchToCloudControl,
 		List:     native.ListRegion,
 		Recovery: native.RecoverByIdentifier,
 	}

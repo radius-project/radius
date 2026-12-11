@@ -108,6 +108,11 @@ type Approval struct {
 	// template, expansion digest and property references, each pinned or a
 	// subset of the parent's; its bounds and routes are still parent pairs.
 	NestedDeployment string `json:"nestedDeployment,omitempty"`
+	// RootInputHash is set only on a root controller record UCP issues for a
+	// deployment PUT. It is the canonical input hash (see Input.Hash) of that
+	// PUT, so the controller's later PUT under the record must send the same
+	// method, path, api-version, bound headers and canonical JSON body.
+	RootInputHash string `json:"rootInputHash,omitempty"`
 }
 
 // ContainsPair reports exact action/target membership under canonical ID casing.

@@ -935,8 +935,8 @@ func claimTiming(t *testing.T, renew time.Duration, lease time.Duration) {
 	t.Cleanup(func() { records.ClaimRenewInterval, records.ClaimLease = oldRenew, oldLease })
 }
 
-// renewedPast is a data store whose first reads reads, before they read the record, wait until its claim has a
-// renewal count past the one the previous read saw, so each of those reads sees the claim change.
+// renewedPast is a data store that waits for a newer renewal on every read while the record still shows the
+// sender's claim, and counts how many reads saw a new renewal so a test can wait for the watcher to observe it.
 type renewedPast struct {
 	database.Client
 	reads int32
@@ -949,9 +949,6 @@ func newRenewedPast(db database.Client, reads int32) renewedPast {
 }
 
 func (d renewedPast) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
-	if d.done.Load() >= d.reads {
-		return d.Client.Get(ctx, id, options...)
-	}
 	for wait := time.Now().Add(10 * time.Second); time.Now().Before(wait); {
 		obj, err := d.Client.Get(ctx, id, options...)
 		if err != nil {
@@ -961,14 +958,47 @@ func (d renewedPast) Get(ctx context.Context, id string, options ...database.Get
 		if err := obj.As(rec); err != nil {
 			return nil, err
 		}
+		if rec.Properties.StartState != records.StartSending {
+			return obj, nil
+		}
 		if renewal := int64(rec.Properties.StartRenewal); renewal > d.last.Load() {
 			d.last.Store(renewal)
-			d.done.Add(1)
+			if d.done.Load() < d.reads {
+				d.done.Add(1)
+			}
 			return obj, nil
 		}
 		time.Sleep(time.Millisecond)
 	}
 	return nil, errors.New("the sender didn't renew its claim")
+}
+
+// bumpRenewal advances StartRenewal before each read except for a run of three, so the watcher sees the claim
+// change between reads and has to restart its stale countdown each time.
+type bumpRenewal struct {
+	database.Client
+	store *records.Store
+	id    resources.ID
+	reads *atomic.Int32
+	skip  [3]int32
+}
+
+func newBumpRenewal(db database.Client, id resources.ID, skip ...int32) bumpRenewal {
+	b := bumpRenewal{Client: db, store: records.NewStore(db), id: id, reads: &atomic.Int32{}}
+	copy(b.skip[:], skip)
+	return b
+}
+
+func (d bumpRenewal) Get(ctx context.Context, id string, options ...database.GetOptions) (*database.Object, error) {
+	n := d.reads.Add(1)
+	if n != d.skip[0] && n != d.skip[1] && n != d.skip[2] {
+		rec, etag, err := d.store.Get(ctx, d.id)
+		if err == nil && rec != nil {
+			rec.Properties.StartRenewal++
+			_, _ = d.store.Save(ctx, rec, etag)
+		}
+	}
+	return d.Client.Get(ctx, id, options...)
 }
 
 // Test_SendStart_Lease checks that a worker that sends a call that waited keeps its claim while it is alive, so
@@ -1014,6 +1044,51 @@ func Test_SendStart_Lease(t *testing.T) {
 		require.False(t, records.IsWaiting(rec))
 		require.Empty(t, rec.Properties.StartHolder)
 		require.NotNil(t, f.cc.Resource(startType, rec.Properties.AWSIdentifier), "the record keeps the resource the sender made")
+	})
+
+	t.Run("a watcher restarts its stale countdown when the claim changes", func(t *testing.T) {
+		f := newStartFixture(t, records.OperationCreate)
+		claimTiming(t, time.Hour, time.Hour)
+		held := holdCreate(f)
+		type sent struct {
+			rec    *datamodel.AWSResource
+			result ctrl.Result
+			err    error
+		}
+		first := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(t.Context(), f.db, records.OperationCreate)
+			first <- sent{rec, result, err}
+		}()
+		<-held.entered
+
+		stepClock(t, records.StaleAfter/8)
+		db := newBumpRenewal(f.db, f.id, 6, 7, 8)
+		second := make(chan sent, 1)
+		go func() {
+			rec, result, err := f.send(t.Context(), db, records.OperationCreate)
+			second <- sent{rec, result, err}
+		}()
+		var early *sent
+		require.Eventually(t, func() bool {
+			select {
+			case got := <-second:
+				early = &got
+				return true
+			default:
+			}
+			return db.reads.Load() >= 12
+		}, 10*time.Second, time.Millisecond)
+		if early != nil {
+			require.FailNow(t, "the watcher took a live sender for stopped", "error: %v", early.result.Error)
+		}
+		require.Equal(t, records.StartSending, f.record().Properties.StartState, "the watcher still sees a live sender")
+		close(held.release)
+		for _, got := range []sent{<-first, <-second} {
+			require.NoError(t, got.err)
+			require.Nil(t, got.result.Error)
+			require.NotNil(t, got.rec)
+		}
 	})
 
 	t.Run("a sender whose lease ends stops its call", func(t *testing.T) {

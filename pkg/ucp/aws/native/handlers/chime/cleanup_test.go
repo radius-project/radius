@@ -120,7 +120,7 @@ func Test_Settings_CreateKeepsTheIdentifierOfAnAcceptedPut(t *testing.T) {
 			h := tt.handler(api)
 			api.errs[tt.get] = throttled
 			identifier, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: tt.props})
-			requireUnconfirmed(t, err, "ThrottledClientException")
+			requireUnconfirmed(t, err, true, "ThrottledClientException")
 			require.Equal(t, testVC, identifier)
 		})
 

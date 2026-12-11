@@ -207,7 +207,7 @@ test_static_manifests() {
     grep -Fq 'apiVersion: argoproj.io/v1alpha1' "${PLUGIN_YAML}" || fail "plugin.yaml missing apiVersion"
     grep -Fq 'kind: ConfigManagementPlugin' "${PLUGIN_YAML}" || fail "plugin.yaml missing kind"
     grep -Fq 'name: radius-bicep' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-bicep name"
-    [[ "$(yq '.spec.discover.fileName' "${PLUGIN_YAML}")" == "null" ]] || fail "fileName must not override recursive discovery"
+    [[ "$(yq '.spec.discover' "${PLUGIN_YAML}")" == "null" ]] || fail "plugin.yaml must not define discover; a named plugin must still run after the last .bicep file is removed"
     grep -Fq -- '- radius-generate.sh' "${PLUGIN_YAML}" || fail "plugin.yaml missing radius-generate.sh command"
     for param in resourceGroup bicepFiles; do
         grep -Fq "name: ${param}" "${PLUGIN_YAML}" || fail "plugin.yaml missing parameter ${param}"
@@ -226,7 +226,7 @@ test_static_manifests() {
 }
 
 # ---------------------------------------------------------------------------
-# Test 2: Single-file discovery + golden DeploymentTemplate output
+# Test 2: Single-file golden DeploymentTemplate output
 # ---------------------------------------------------------------------------
 test_single_file_golden() {
     local workdir="${TEST_ROOT}/single-golden"
@@ -283,7 +283,7 @@ EXPECTED
                 "${GENERATE_SCRIPT}"
     )"
     assert_eq "${expected}" "${actual_explicit_single}" "single-file PARAM_BICEPFILES uses ARGOCD_APP_NAME and omits sync-wave"
-    pass "single-file discovery and golden DeploymentTemplate output"
+    pass "single-file golden DeploymentTemplate output"
 }
 
 test_application_identity() {
@@ -307,20 +307,13 @@ test_application_identity() {
     pass "Application and destination namespaces may differ"
 }
 
-test_nested_discovery() {
+test_nested_inputs() {
     local workdir="${TEST_ROOT}/nested"
     mkdir -p "${workdir}/infra" "${workdir}/app"
     printf 'extension radius\n' >"${workdir}/infra/env.bicep"
     printf 'extension radius\n' >"${workdir}/app/main.bicep"
 
-    local arg discovery out
-    local -a discover_command=()
-    while IFS= read -r arg; do
-        discover_command+=("${arg}")
-    done < <(yq -r '.spec.discover.find.command[]' "${PLUGIN_YAML}")
-    [[ "${#discover_command[@]}" -gt 0 ]] || fail "missing discovery command"
-    discovery="$(cd "${workdir}" && "${discover_command[@]}")"
-    [[ -n "${discovery}" ]] || fail "nested-only source was not discovered"
+    local out
     out="$(
         cd "${workdir}" &&
             env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" \
@@ -329,7 +322,7 @@ test_nested_discovery() {
     )"
     assert_contains "${out}" "  name: env.bicep" "nested environment input"
     assert_contains "${out}" "  name: main.bicep" "nested application input"
-    pass "discovery and rendering with only nested Bicep inputs"
+    pass "rendering with only nested Bicep inputs"
 }
 
 wait_for_file() {
@@ -588,22 +581,31 @@ EXPECTED
 }
 
 # ---------------------------------------------------------------------------
+# Removing the last .bicep file renders nothing so Argo CD prunes the application
+# ---------------------------------------------------------------------------
+test_empty_render() {
+    local workdir="${TEST_ROOT}/removed"
+    local stdout_file="${TEST_ROOT}/removed.stdout"
+    local stderr_file="${TEST_ROOT}/removed.stderr"
+    mkdir -p "${workdir}/docs"
+    printf '{}\n' >"${workdir}/bicepconfig.json"
+    printf '{}\n' >"${workdir}/app.parameters.json"
+    printf 'readme\n' >"${workdir}/docs/README.md"
+    (cd "${workdir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" ARGOCD_APP_NAME="argocd_example" PARAM_RESOURCEGROUP="prod-rg" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}") ||
+        fail "expected success when no .bicep files remain"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when no .bicep files remain"
+    assert_contains "$(cat "${stderr_file}")" "rendering no manifests" "notice when no .bicep files remain"
+    pass "empty render when no .bicep files remain"
+}
+
+# ---------------------------------------------------------------------------
 # Test 5: Error handling (clear stderr messages, non-zero exit, empty stdout)
 # ---------------------------------------------------------------------------
 test_error_handling() {
     local stdout_file="${TEST_ROOT}/stdout"
     local stderr_file="${TEST_ROOT}/stderr"
 
-    # 5a. Empty directory (no .bicep files)
-    local empty_dir="${TEST_ROOT}/empty"
-    mkdir -p "${empty_dir}"
-    if (cd "${empty_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
-        fail "expected failure when no .bicep files exist"
-    fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5a)"
-    assert_contains "$(cat "${stderr_file}")" "no .bicep files found" "error message for empty dir"
-
-    # 5b. Multiple .bicep files without bicepFiles parameter
+    # 5a. Multiple .bicep files without bicepFiles parameter
     local multi_err_dir="${TEST_ROOT}/multi-err"
     mkdir -p "${multi_err_dir}"
     printf 'extension radius\n' >"${multi_err_dir}/a.bicep"
@@ -611,48 +613,81 @@ test_error_handling() {
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when multiple .bicep files exist without bicepFiles"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5b)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5a)"
     assert_contains "$(cat "${stderr_file}")" "specify the 'bicepFiles' plugin parameter" "error message for multiple files without bicepFiles"
 
-    # 5c. Non-existent file in bicepFiles
+    # 5b. Non-existent file in bicepFiles
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="a.bicep,missing.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when bicepFiles references a missing file"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5c)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5b)"
     assert_contains "$(cat "${stderr_file}")" "bicep file 'missing.bicep' listed in bicepFiles does not exist" "error message for missing bicepFiles entry"
 
-    # 5d. Missing rad binary
+    # 5c. Missing rad binary
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="/nonexistent/rad" PARAM_BICEPFILES="a.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when rad binary is missing"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5d)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5c)"
     assert_contains "$(cat "${stderr_file}")" "binary not found in PATH" "error message for missing rad binary"
 
-    # 5e. Duplicate basenames in bicepFiles (e.g. infra/main.bicep and app/main.bicep)
+    # 5d. Duplicate basenames in bicepFiles (e.g. infra/main.bicep and app/main.bicep)
     mkdir -p "${multi_err_dir}/infra" "${multi_err_dir}/app"
     printf 'extension radius\n' >"${multi_err_dir}/infra/main.bicep"
     printf 'extension radius\n' >"${multi_err_dir}/app/main.bicep"
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="infra/main.bicep,app/main.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when bicepFiles has duplicate basenames"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5e)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5d)"
     assert_contains "$(cat "${stderr_file}")" "produce duplicate DeploymentTemplate name 'main.bicep'" "error message for duplicate basenames in bicepFiles"
 
-    # 5f. Failure on a later file in multi-file compilation must leave stdout completely empty
+    # 5e. Failure on a later file in multi-file compilation must leave stdout completely empty
     printf 'extension radius\n// FAIL_COMPILATION\n' >"${multi_err_dir}/broken.bicep"
     if (cd "${multi_err_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="a.bicep,broken.bicep" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
         fail "expected failure when second file in bicepFiles fails compilation"
     fi
-    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when later file fails compilation (5f)"
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when later file fails compilation (5e)"
     assert_contains "$(cat "${stderr_file}")" "simulated bicep compilation failure for broken.bicep" "error message for failed second file"
+
+    # 5f. .bicep files only in subfolders without bicepFiles must not render empty and prune the app
+    local nested_only_dir="${TEST_ROOT}/nested-only"
+    mkdir -p "${nested_only_dir}/app"
+    printf 'extension radius\n' >"${nested_only_dir}/app/app.bicep"
+    if (cd "${nested_only_dir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+        fail "expected failure when .bicep files exist only in subfolders without bicepFiles"
+    fi
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5f)"
+    assert_contains "$(cat "${stderr_file}")" "subfolders contain .bicep files" "error message for nested-only .bicep files"
+
+    # 5g. A failed .bicep search must not render empty and prune the app
+    local find_fail_dir="${TEST_ROOT}/find-fail"
+    local real_find
+    real_find="$(command -v find)"
+    mkdir -p "${find_fail_dir}/bin"
+    cat >"${find_fail_dir}/bin/find" <<EOF
+#!/usr/bin/env bash
+if [[ "\${FAIL_FIND}" == "all" || ( "\${FAIL_FIND}" == "recursive" && "\$*" != *-maxdepth* ) ]]; then
+    echo "find: simulated permission denied" >&2
+    exit 1
+fi
+exec "${real_find}" "\$@"
+EOF
+    chmod +x "${find_fail_dir}/bin/find"
+    local mode
+    for mode in all recursive; do
+        if (cd "${find_fail_dir}" && env -i PATH="${find_fail_dir}/bin:${PATH}" RAD_BIN="${MOCK_RAD}" FAIL_FIND="${mode}" "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+            fail "expected failure when the ${mode} .bicep search fails"
+        fi
+        [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty on error (5g, ${mode})"
+        assert_contains "$(cat "${stderr_file}")" "for .bicep files" "error message when the ${mode} .bicep search fails"
+    done
 
     pass "error handling and clean stdout on failure"
 }
 
-# ---------------------------------------------------------------------------
-# Test 6: End-to-end compilation with real 'rad' + 'bicep'
-# ---------------------------------------------------------------------------
-test_real_rad_integration() {
+# resolve_real_tools sets REAL_RAD and REAL_BICEP to runnable binaries, or fails.
+REAL_RAD=""
+REAL_BICEP=""
+resolve_real_tools() {
     local repo_root
     repo_root="$(cd "${SCRIPT_DIR}/../.." && pwd)"
     local host_os="" host_arch=""
@@ -661,19 +696,17 @@ test_real_rad_integration() {
         host_arch="$(go env GOARCH)"
     fi
 
-    local real_rad=""
     local candidate
     for candidate in \
         "${REAL_RAD_BIN:-}" \
         "${repo_root}/dist/${host_os}_${host_arch}/release/rad" \
         "$(command -v rad 2>/dev/null || true)"; do
         if [[ -n "${candidate}" && -x "${candidate}" ]]; then
-            real_rad="${candidate}"
+            REAL_RAD="${candidate}"
             break
         fi
     done
 
-    local real_bicep=""
     for candidate in \
         "${BICEP:-}" \
         "${repo_root}/dist/${host_os}_${host_arch}/release/bicep/bicep" \
@@ -681,17 +714,25 @@ test_real_rad_integration() {
         "${HOME}/.local/bin/bicep" \
         "$(command -v bicep 2>/dev/null || true)"; do
         if [[ -n "${candidate}" && -x "${candidate}" ]] && "${candidate}" --version >/dev/null 2>&1; then
-            real_bicep="${candidate}"
+            REAL_BICEP="${candidate}"
             break
         fi
     done
 
-    if [[ -z "${real_rad}" ]]; then
+    if [[ -z "${REAL_RAD}" ]]; then
         fail "real rad integration test requires a runnable 'rad' binary (run 'make build-rad' or set REAL_RAD_BIN)"
     fi
-    if [[ -z "${real_bicep}" ]]; then
+    if [[ -z "${REAL_BICEP}" ]]; then
         fail "real rad integration test requires a host-compatible 'bicep' binary (run 'make install-bicep' or set BICEP)"
     fi
+}
+
+# ---------------------------------------------------------------------------
+# Test 6: End-to-end compilation with real 'rad' + 'bicep'
+# ---------------------------------------------------------------------------
+test_real_rad_integration() {
+    resolve_real_tools
+    local real_rad="${REAL_RAD}" real_bicep="${REAL_BICEP}"
 
     local workdir="${TEST_ROOT}/real-e2e"
     mkdir -p "${workdir}"
@@ -748,14 +789,234 @@ BICEPPARAM
     pass "real rad + bicep end-to-end compilation"
 }
 
+# ---------------------------------------------------------------------------
+# Test 7: Plugin parameter sources, precedence and list separators
+# ---------------------------------------------------------------------------
+test_parameter_sources() {
+    local workdir="${TEST_ROOT}/param-sources"
+    mkdir -p "${workdir}"
+    printf 'extension radius\n' >"${workdir}/a.bicep"
+    printf 'extension radius\n' >"${workdir}/b.bicep"
+
+    # Each resourceGroup source wins over every source after it, and an empty value falls through.
+    local -a rg_vars=(PARAM_RESOURCEGROUP ARGOCD_ENV_PARAM_RESOURCEGROUP ARGOCD_ENV_RESOURCE_GROUP ARGOCD_ENV_RESOURCEGROUP)
+    local i j out
+    local -a env_args
+    for ((i = 0; i < ${#rg_vars[@]}; i++)); do
+        env_args=()
+        for ((j = 0; j < i; j++)); do
+            env_args+=("${rg_vars[$j]}=")
+        done
+        for ((j = i; j < ${#rg_vars[@]}; j++)); do
+            env_args+=("${rg_vars[$j]}=rg-${j}")
+        done
+        out="$(
+            cd "${workdir}" &&
+                env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="a.bicep" \
+                    "${env_args[@]}" "${GENERATE_SCRIPT}"
+        )"
+        assert_contains "${out}" "scope: /planes/radius/local/resourceGroups/rg-${i}" \
+            "resourceGroup read from ${rg_vars[$i]}"
+    done
+
+    # Each bicepFiles source wins over every source after it. The winning list is space-separated.
+    local -a files_vars=(PARAM_BICEPFILES ARGOCD_ENV_PARAM_BICEPFILES ARGOCD_ENV_BICEP_FILES ARGOCD_ENV_BICEPFILES)
+    for ((i = 0; i < ${#files_vars[@]}; i++)); do
+        env_args=("${files_vars[$i]}=b.bicep a.bicep")
+        for ((j = i + 1; j < ${#files_vars[@]}; j++)); do
+            env_args+=("${files_vars[$j]}=a.bicep")
+        done
+        out="$(
+            cd "${workdir}" &&
+                env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" "${env_args[@]}" "${GENERATE_SCRIPT}"
+        )"
+        assert_eq $'b.bicep\na.bicep' "$(printf '%s\n' "${out}" | yq -N -r '.metadata.name')" \
+            "bicepFiles read from ${files_vars[$i]}"
+    done
+
+    local stdout_file="${TEST_ROOT}/param-sources.stdout"
+    local stderr_file="${TEST_ROOT}/param-sources.stderr"
+    if (cd "${workdir}" && env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES=$' , \n ,' "${GENERATE_SCRIPT}" >"${stdout_file}" 2>"${stderr_file}"); then
+        fail "expected failure when bicepFiles contains only separators"
+    fi
+    [[ ! -s "${stdout_file}" ]] || fail "stdout must be empty when bicepFiles contains only separators"
+    assert_contains "$(cat "${stderr_file}")" "bicepFiles parameter was set but contained no file names" \
+        "error message for blank bicepFiles"
+
+    pass "plugin parameter sources, precedence and separators"
+}
+
+# snapshot_tree prints a checksum of every file under a directory so a render can be
+# checked for side effects on the source checkout.
+snapshot_tree() {
+    (
+        cd "$1" &&
+            find . -type f | LC_ALL=C sort | while IFS= read -r f; do cksum "${f}"; done
+    )
+}
+
+# ---------------------------------------------------------------------------
+# Test 8: A render leaves the source checkout and its bicepconfig.json untouched
+# ---------------------------------------------------------------------------
+test_source_tree_untouched() {
+    local workdir="${TEST_ROOT}/untouched"
+    mkdir -p "${workdir}/app"
+    printf '{"analyzers":{"core":{"enabled":false}}}\n' >"${workdir}/bicepconfig.json"
+    printf 'extension radius\n' >"${workdir}/app/main.bicep"
+    printf 'using '\''main.bicep'\''\n' >"${workdir}/app/main.bicepparam"
+    printf 'extension radius\n' >"${workdir}/env.bicep"
+
+    local before after
+    before="$(snapshot_tree "${workdir}")"
+    (
+        cd "${workdir}" &&
+            env -i PATH="${PATH}" RAD_BIN="${MOCK_RAD}" PARAM_BICEPFILES="env.bicep,app/main.bicep" \
+                "${GENERATE_SCRIPT}" >/dev/null
+    )
+    after="$(snapshot_tree "${workdir}")"
+    assert_eq "${before}" "${after}" "render must not add, change or remove files in the source tree"
+    [[ ! -e "${workdir}/app/bicepconfig.json" ]] ||
+        fail "a fallback bicepconfig.json must not be added below a user's own bicepconfig.json"
+    pass "source tree and user bicepconfig.json left untouched"
+}
+
+# real_render runs the plugin in a directory with real 'rad' and 'bicep'. Extra arguments are
+# environment assignments. Output goes to <dir>/../<name>.stdout and .stderr.
+real_render() {
+    local dir="$1" name="$2"
+    shift 2
+    (
+        cd "${dir}" &&
+            env -i PATH="${PATH}" HOME="${HOME}" RAD_BIN="${REAL_RAD}" BICEP="${REAL_BICEP}" \
+                "$@" "${GENERATE_SCRIPT}" >"${dir}/../${name}.stdout" 2>"${dir}/../${name}.stderr"
+    )
+}
+
+# ---------------------------------------------------------------------------
+# Test 9: DeploymentTemplate contents rendered with real 'rad' + 'bicep'
+# ---------------------------------------------------------------------------
+test_real_rad_manifest_contents() {
+    resolve_real_tools
+    local root="${TEST_ROOT}/real-contents"
+    mkdir -p "${root}/app" "${root}/secret" "${root}/typed" "${root}/broken"
+
+    # A. Scope, pretty-printed template, no empty parameters, deterministic, no side effects.
+    # No bicepconfig.json is present, so the plugin's fallback config is used and removed.
+    cat >"${root}/app/app.bicep" <<'BICEP'
+extension radius
+
+param appName string = 'demo-app'
+
+resource app 'Applications.Core/applications@2023-10-01-preview' = {
+  name: appName
+  properties: {}
+}
+BICEP
+    local before
+    before="$(snapshot_tree "${root}/app")"
+    real_render "${root}/app" first ARGOCD_APP_NAME="orders" PARAM_RESOURCEGROUP="prod-rg" ||
+        fail "real rad render failed: $(cat "${root}/first.stderr")"
+    real_render "${root}/app" second ARGOCD_APP_NAME="orders" PARAM_RESOURCEGROUP="prod-rg" ||
+        fail "real rad re-render failed: $(cat "${root}/second.stderr")"
+    local manifest="${root}/first.stdout"
+
+    assert_eq "/planes/radius/local/resourceGroups/prod-rg" \
+        "$(yq -r '.spec.providerConfig | from_yaml | .radius.value.scope' "${manifest}")" \
+        "providerConfig radius scope uses resourceGroup"
+    assert_eq "/planes/radius/local/resourceGroups/prod-rg" \
+        "$(yq -r '.spec.providerConfig | from_yaml | .deployments.value.scope' "${manifest}")" \
+        "providerConfig deployments scope uses resourceGroup"
+    assert_eq "demo-app" \
+        "$(yq -r '.spec.template | from_yaml | .parameters.appName.defaultValue' "${manifest}")" \
+        "spec.template holds the compiled ARM JSON"
+    local template_line
+    template_line="$(yq -r '.spec.template' "${manifest}" | sed -n 2p)"
+    [[ "${template_line}" == '  "'* ]] ||
+        fail "spec.template must be pretty-printed JSON with one field per line, got line 2: ${template_line}"
+    assert_eq "false" "$(yq -r '.spec | has("parameters")' "${manifest}")" \
+        "spec.parameters omitted when there are no parameters (#13436)"
+    cmp -s "${manifest}" "${root}/second.stdout" ||
+        fail "two renders of the same input must be byte-identical"
+    assert_eq "${before}" "$(snapshot_tree "${root}/app")" "real rad render must leave the source tree unchanged"
+
+    # B. <stem>.parameters.json values reach spec.parameters.
+    printf '{"parameters":{"appName":{"value":"from-parameters-json"}}}\n' >"${root}/app/app.parameters.json"
+    real_render "${root}/app" json ||
+        fail "real rad render with .parameters.json failed: $(cat "${root}/json.stderr")"
+    assert_eq "from-parameters-json" "$(yq -r '.spec.parameters.appName' "${root}/json.stdout")" \
+        ".parameters.json value in spec.parameters"
+
+    # C. A Secret reference becomes spec.parameterReferences and no value is written (#13716).
+    cat >"${root}/secret/app.bicep" <<'BICEP'
+extension radius
+
+@secure()
+param password string
+param appName string
+
+resource app 'Applications.Core/applications@2023-10-01-preview' = {
+  name: appName
+  properties: {}
+}
+BICEP
+    cat >"${root}/secret/app.bicepparam" <<'BICEPPARAM'
+using 'app.bicep'
+
+param appName = 'orders'
+param password = externalInput('radius.secretKeyRef', {name: 'db-credentials', key: 'password'})
+BICEPPARAM
+    real_render "${root}/secret" secret ||
+        fail "real rad render with a Secret reference failed: $(cat "${root}/secret.stderr")"
+    manifest="${root}/secret.stdout"
+    assert_eq '{"password":{"secretKeyRef":{"key":"password","name":"db-credentials"}}}' \
+        "$(yq -o=json -I=0 '.spec.parameterReferences' "${manifest}")" \
+        "Secret reference in spec.parameterReferences"
+    assert_eq '{"appName":"orders"}' "$(yq -o=json -I=0 '.spec.parameters' "${manifest}")" \
+        "only literal values in spec.parameters"
+    if grep -q 'externalInput' "${manifest}"; then
+        fail "rendered manifest must not contain unresolved externalInput expressions"
+    fi
+
+    # D. Non-string parameters fail the render in Phase 1 instead of being dropped (D6).
+    cat >"${root}/typed/app.bicep" <<'BICEP'
+extension radius
+
+param replicas int
+
+output replicas int = replicas
+BICEP
+    printf 'using '\''app.bicep'\''\n\nparam replicas = 3\n' >"${root}/typed/app.bicepparam"
+    if real_render "${root}/typed" typed; then
+        fail "expected failure for a non-string parameter value"
+    fi
+    [[ ! -s "${root}/typed.stdout" ]] || fail "stdout must be empty when a parameter is not a string"
+    assert_contains "$(cat "${root}/typed.stderr")" 'parameter "replicas" must be a string' \
+        "error message for a non-string parameter"
+
+    # E. A Bicep compile error fails the render with empty stdout.
+    printf 'extension radius\n\nresource broken = {\n' >"${root}/broken/app.bicep"
+    if real_render "${root}/broken" broken; then
+        fail "expected failure for a Bicep syntax error"
+    fi
+    [[ ! -s "${root}/broken.stdout" ]] || fail "stdout must be empty when Bicep compilation fails"
+    assert_contains "$(cat "${root}/broken.stderr")" "failed to build template" \
+        "error message for a Bicep syntax error"
+
+    pass "real rad DeploymentTemplate contents"
+}
+
 test_static_manifests
 test_single_file_golden
 test_application_identity
-test_nested_discovery
+test_nested_inputs
+test_empty_render
 test_cache_initialization
 test_parameter_matching
 test_multi_file_sync_waves
 test_error_handling
 test_real_rad_integration
+test_parameter_sources
+test_source_tree_untouched
+test_real_rad_manifest_contents
 
 echo "All ${PASS_COUNT} Argo CD CMP plugin test groups passed."

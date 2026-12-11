@@ -194,7 +194,7 @@ func confirm(ctx context.Context, wait pause, read reader, region string, identi
 	if err != nil {
 		message += " The last read failed: " + err.Error()
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // voiceConnectorExists reports whether AWS has the Voice Connector with id.

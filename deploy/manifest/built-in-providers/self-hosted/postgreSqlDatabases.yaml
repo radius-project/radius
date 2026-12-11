@@ -90,7 +90,7 @@ types:
             initSql:
               type: string
               x-radius-sensitive: true
-              description: "(Optional) SQL script for users, schemas, and seed data. Radius encrypts it at rest and redacts it on reads. Azure runs it after provisioning with a deployment script; it can run again after SQL changes or deployment-script retention expires. Use SQL that is safe to repeat. Kubernetes Bicep mounts it into /docker-entrypoint-initdb.d/ and runs it when PGDATA is empty; changes do not run against existing volumes. Platform script and environment-variable size limits apply. See the Azure Recipe documentation for execution limits."
+              description: "(Optional) SQL script for users, schemas, and seed data. Radius encrypts it at rest and redacts it on reads. Azure runs it after provisioning with a deployment script; it can run again after SQL changes or deployment-script retention expires. Use SQL that is safe to repeat. Kubernetes Bicep mounts it into /docker-entrypoint-initdb.d/ and runs it when PGDATA is empty; changes do not run against existing volumes. Platform script and environment-variable size limits apply. See the Azure Recipe documentation for execution limits. The AWS Recipe rejects a nonempty value."
             tls:
               type: string
               enum: ['required', 'optional']
@@ -103,7 +103,7 @@ types:
                 type: string
                 minLength: 1
                 pattern: '^[a-z][a-z0-9_-]*$'
-              description: "(Optional) PostgreSQL extension names, such as pg_trgm or vector. Azure allow-lists them; the application must create them in each database. See [Azure configuration rules](https://github.com/radius-project/resource-types-contrib/blob/main/Data/postgreSqlDatabases/recipes/azure/README.md#settings-and-operator-overrides) for list merging and operator overrides. Kubernetes creates them on first database initialization; the container image must include each extension."
+              description: "(Optional) PostgreSQL extension names, such as pg_trgm or vector. Azure allow-lists them; the application must create them in each database. See [Azure configuration rules](https://github.com/radius-project/resource-types-contrib/blob/main/Data/postgreSqlDatabases/recipes/azure/README.md#settings-and-operator-overrides) for list merging and operator overrides. Kubernetes creates them on first database initialization; the container image must include each extension. On AWS, RDS allows its supported extensions; the application must create them."
             serverSettings:
               type: object
               default: {}

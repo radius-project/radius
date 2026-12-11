@@ -25,6 +25,7 @@ import (
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	awsclient "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 )
@@ -79,7 +80,11 @@ func getPrimaryIdentifierFromMultiIdentifiers(properties map[string]any, schema 
 			}
 			return "", err
 		}
-		resourceID += properties[propertyName].(string) + "|"
+		value, ok := properties[propertyName].(string)
+		if !ok {
+			return "", &native.Failure{Message: fmt.Sprintf("identifier property %s must be a string", propertyName), ClientError: true}
+		}
+		resourceID += value + "|"
 	}
 
 	resourceID = strings.TrimSuffix(resourceID, "|")

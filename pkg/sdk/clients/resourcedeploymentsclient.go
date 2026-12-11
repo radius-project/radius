@@ -17,15 +17,19 @@ limitations under the License.
 package clients
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	armruntime "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armdeployments/v3"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources/v4"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -199,6 +203,41 @@ func (client *ResourceDeploymentsClientImpl) CreateOrUpdate(ctx context.Context,
 		return nil, runtime.NewResponseError(resp)
 	}
 
+	return runtime.NewPoller[ClientCreateOrUpdateResponse](resp, *client.pipeline, nil)
+}
+
+// CreateOrUpdateRaw sends body unchanged as a deployment PUT with exactly the
+// query api-version=apiVersion, Content-Type application/json and the given
+// extra headers, then returns a poller like CreateOrUpdate. It is sent once:
+// a caller that binds the request to a single-use approval must not have it
+// retried. Use it when the exact request bytes were approved in advance.
+func (client *ResourceDeploymentsClientImpl) CreateOrUpdateRaw(ctx context.Context, resourceID, apiVersion string, body []byte, header http.Header) (Poller[ClientCreateOrUpdateResponse], error) {
+	if !strings.HasPrefix(resourceID, "/") {
+		return nil, fmt.Errorf("error creating or updating a deployment: resourceID must start with a slash")
+	}
+	if _, err := resources.ParseResource(resourceID); err != nil {
+		return nil, fmt.Errorf("invalid resourceID: %v", resourceID)
+	}
+	ctx = policy.WithRetryOptions(ctx, policy.RetryOptions{MaxRetries: -1})
+	req, err := runtime.NewRequest(ctx, http.MethodPut, DeploymentEngineURL(client.baseURI, resourceID))
+	if err != nil {
+		return nil, err
+	}
+	req.Raw().URL.RawQuery = "api-version=" + url.QueryEscape(apiVersion)
+	for name, values := range header {
+		req.Raw().Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
+	}
+	req.Raw().Header["Accept"] = []string{"application/json"}
+	if err := req.SetBody(streaming.NopCloser(bytes.NewReader(body)), "application/json"); err != nil {
+		return nil, err
+	}
+	resp, err := client.pipeline.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if !runtime.HasStatusCode(resp, http.StatusOK, http.StatusCreated, http.StatusAccepted) {
+		return nil, runtime.NewResponseError(resp)
+	}
 	return runtime.NewPoller[ClientCreateOrUpdateResponse](resp, *client.pipeline, nil)
 }
 

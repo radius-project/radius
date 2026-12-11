@@ -61,7 +61,7 @@ Before each upload, the publisher independently hashes the imported root and che
 
 The dedicated read-only App private key is deliberately used on the same runner as candidate code. Candidate code could obtain that key and mint additional tokens within the App's installation permissions; short token lifetime and revocation do not isolate the key. Keep this App narrowly installed and read-only; it must not be the broad reporting App. The broad functional-test App key stays on trusted controller/reporting runners, never candidate tests. Per-suite results keep the existing checks/PR-scoped `GITHUB_TOKEN`, with contents and packages read-only. Cloud tests retain contributor approval and necessary Test-tenant identities. Verify the full new controller path **after merge from protected main**, or in an explicitly approved isolated environment, not by privileged dispatch from a PR ref.
 
-Cloud isolation does not alter upstream release pipelines, tag requirements, artifact or alias behavior, or the ordinary snapshot build architecture. It adds no protected-release-tag precondition. Before the direct main/edge Bicep publisher's registry cutover, retain the separate manual-writer restrictions and cloud credential boundary, restrict elevated workflow definitions and production credentials to trusted publishers, and ensure Test identities have no production rights. GHCR grants are repository-scoped; read-only defaults, `dev/` prefixes and environment names are not package ACLs. These workflows do not configure secrets, registries, or policies, and there is no publisher enablement flag to defer the prerequisites until after cutover.
+Cloud tests do not publish production Bicep extensions. Keep elevated workflow definitions and production write credentials on trusted publishers, including on maintained PR base branches. Test identities must have no production rights. GHCR grants are repository-scoped; read-only defaults, `dev/` prefixes and environment names are not package ACLs. The workflows do not configure secrets, registries or package access.
 
 ## Steps
 
@@ -130,9 +130,9 @@ After a filter change merges, refresh an existing generated release PR through P
 
 ### Main Bicep publishing
 
-**Merging the retirement layer stops production Bicep ACR calls.** `build-main.yaml` publishes Radius types through `__publish-bicep-types.yaml`, with no fallback to external regeneration. It retains the upstream snapshot/edge job graph, main queue, Helm gate and protected `publish-bicep` environment. Do not merge until the consumer and writer-drain gates below are satisfied.
+[`build-main.yaml`](../../../../.github/workflows/build-main.yaml) calls [`__publish-bicep-types.yaml`](../../../../.github/workflows/__publish-bicep-types.yaml) to publish the Radius development tag, `edge`, to GHCR. It uses the main queue, Helm gate and protected `publish-bicep` environment. It does not publish release tags, regenerate types externally or mirror them to production ACR.
 
-The new publisher accepts protected canonical main pushes and manual main runs. Successful `only_changed=true` detection permits a skip; failed/missing detection, unexpected skips, and publication failures fail Build Summary. These main-only requirements do not add a precondition to release-tag publishing.
+The publisher accepts protected canonical main pushes and manual main runs. Successful `only_changed=true` detection permits a skip; failed/missing detection, unexpected skips, and publication failures fail Build Summary. These main-only requirements do not add a precondition to release-tag publishing.
 
 Read-only generation captures a native Bicep OCI tar once, using pinned tools, isolated `ociEnabled=true` configuration, and a local registry without credentials. A fresh trusted uploader validates source/run/artifact identity, native digest verification and the Bicep provider contract, then uses ORAS without executing downloaded code. Standard source/revision annotations retain provenance.
 
@@ -140,16 +140,9 @@ One serialized job publishes `ghcr.io/radius-project/bicep-types-radius:edge` wi
 
 The `bicep-types-radius-<run-id>.tar` snapshot and per-attempt receipts have 30-day retention. Current-main retries reuse the snapshot and original generation evidence without rebuilding. A stale first attempt skips before mutation; a superseded retry fails closed because previous writes may be partial. Inspect the GHCR tag and receipts before recovery from current main; missing/expired snapshots require a new approved run. New receipts contain GHCR evidence only. Historical mirror receipts are not rewritten or accepted as GHCR-only retry state.
 
-#### Before merging the publisher
+#### Package access and upload recovery
 
-1. Retain the upstream read-only snapshot architecture, downstream manual-writer restrictions and cloud credential isolation. Restrict elevated workflow definitions and production authority to trusted code, including maintained PR base branches; repository package grants are not per-workflow ACLs.
-2. Allow the source repository's `GITHUB_TOKEN` to create the canonical package; the trusted uploader requests `packages: write`. No PAT is needed.
-3. Verify required GHCR version/channel/RC/digest references and supported consumers, including the released CLI defaults. Public `edge` alone is insufficient.
-4. Finish unpublished legacy releases and transitional GHCR releases whose tagged workflows still require ACR mirrors. Drain queued/running old main and private receiver work before retiring either source caller. New code cannot revoke old tagged workflow revisions. Preserve the existing release environment and shared credentials; this change performs no live setup.
-
-Follow the [ordered merge and writer handoff](../../contributing-releases/README.md#ordered-merge-and-writer-handoff). After consumer coverage and old work are verified, retire both Radius and AWS source callers, then deploy the private production receiver guard last. Preserve explicit Test targets and unrelated private services.
-
-#### After the first upload
+The source repository's `GITHUB_TOKEN` needs permission to publish the canonical package; the trusted uploader requests `packages: write`. No PAT is needed. Keep snapshot generation read-only and manual writes restricted to trusted publishers.
 
 The first GHCR upload may create a private package. Radius uploads, verifies and persists its digest before checking public visibility and anonymous digest access. Private/internal visibility, lookup failure or failed anonymous access leaves an honest `uploaded` receipt with the GHCR digest and fails the job. A package admin must use **Packages -> bicep-types-radius -> Package settings -> Change visibility -> Public**, then rerun using the original snapshot. Visibility is never changed automatically; `published` requires all three checks.
 
@@ -170,20 +163,11 @@ PATH="$HOME/.local/bin:$PATH" make test-bicep-types-native
 
 The test checks the tool versions against `build/tools.yaml` and uses the committed generated Radius types without regenerating or copying them. It runs the real `capture()` and `prepare()` with native Bicep and ORAS against an owned plaintext registry on a random loopback port. An OCI-disabled control uses the same absolute index path; successful capture exercises the publisher's isolated scratch configuration. It checks the raw archive, native manifest/config/layer digests and bytes, source-only annotation stamping, and original-generation evidence across preparation retries. The owned container, volume and temporary files are removed afterward. No credentials, external registry publishing or global trust changes are used. Ubuntu unit CI installs the tools in a preceding step and runs this target separately from the cloud TLS capture test.
 
-### GHCR consumer cutover
+### Bicep extension consumers
 
-Active Radius configs read `ghcr.io/radius-project/bicep-types-radius` and `ghcr.io/radius-project/bicep-types-aws` with `experimentalFeaturesEnabled.ociEnabled=true`. Development uses `edge`, not the former ACR development `latest`; release channels, full version/RC tags and digest pins retain their meaning. The shared CLI config writer and general Bicep image configs use these defaults; existing user configs are not rewritten. Tagged Bicep image builds instead pass `BICEP_RELEASE_PLAN` and the exact `BICEP_EXTENSION_TAG`: approved `ghcr-v1` plans select GHCR full-version refs with OCI enabled, selector-free legacy plans retain ACR full-version refs, and unknown selectors fail closed. A new CLI release must ship the CLI defaults; already released binaries do not change.
+Active Radius configs read `ghcr.io/radius-project/bicep-types-radius` and `ghcr.io/radius-project/bicep-types-aws` with `experimentalFeaturesEnabled.ociEnabled=true`. Development uses `edge`, not the former ACR development `latest`; release channels, full version/RC tags and digest pins retain their meaning. The shared CLI config writer and general Bicep image configs use these defaults; existing user configs are not rewritten. Tagged Bicep image builds instead pass `BICEP_RELEASE_PLAN` and the exact `BICEP_EXTENSION_TAG`: approved `ghcr-v1` plans select GHCR full-version refs with OCI enabled, selector-free legacy plans retain ACR full-version refs, and unknown selectors fail closed.
 
-Keep the consumer cutover draft until all gates are satisfied:
-
-1. Keep the migration stack based on `main` and preserve its ordered dependencies; each upper PR targets the preceding layer until it lands.
-2. Radius publishers and release integration, plus the actual AWS companion publisher/release changes, are complete.
-3. Both canonical GHCR packages are public and anonymous restore/build succeeds for required `edge`, channel and full version/RC references. Backfill needed old channels and RCs with their exact historical manifest digests before changing pinned consumers; do not rebuild or invent historical provenance.
-4. Verify a newly built CLI's generated configs and arrange a CLI release containing the changes. Do not infer generated defaults or public package availability from a Bicep binary version alone.
-
-Keep ACR resources readable for historical consumers. The final retirement layer removes the compatibility mirror; release parity baselines, design inventories and historical verification remain. Private `TEST_BICEP_TYPES_REGISTRY`/`test/radius`, `testresources`, and unrelated recipe/image registries are not part of this cutover.
-
-Publishing, consumer configuration and retirement land separately. The intermediate publishing layer uses full-version ACR mirrors, the consumer layer switches `ghcr-v1` containers to GHCR, and final retirement removes mirror staging/readback and private promotion together. Legacy config interpretation remains ACR; it does not authorize new publication.
+When changing consumer defaults, inspect the config generated by the target CLI and verify anonymous restore/build against both packages at the references the consumer actually uses. A successful `edge` restore does not verify a channel, full version, RC or digest pin. Preserve exact historical manifest digests for pinned consumers; do not rebuild missing historical artifacts.
 
 The secure CI registry certificate already covers `localhost` and `radius-registry`. Native Bicep OCI publication treats loopback names as HTTP, so Bicep extension and recipe targets use `radius-registry:5000`; Docker/ORAS capture retains `localhost:5000`. The secure Kind action adds the registry's network address to CoreDNS because Docker's alias alone is not visible to pods; workloads retain the existing `global.rootCA.cert` trust mount. Exercise native `bicep publish-extension`, `rad bicep publish-extension`, restore/build and recipe publication with isolated certificates; JSON checks alone do not verify transport. A failed loopback publication does not imply loopback restore fails. Local generic OCI success is not proof that the public GHCR packages or AWS release artifacts exist.
 
@@ -193,7 +177,7 @@ The active production defaults use canonical GHCR refs in the shared CLI/init wr
 
 The long-running workflow migrates canonical production refs in both the temporary released-source root config and its nested dynamic-RP config. Only ACR development `latest` maps to GHCR `edge`; existing GHCR `latest`, exact tags and digest pins keep their meaning. Custom refs, unrelated extensions and formatting are retained; only the nested test config gets the existing private `testresources` and credential settings. This does not edit the release branch or its approved plan. Missing versioned GHCR refs fail rather than falling back to edge.
 
-Remaining production ACR references are intentional and must be classified before retirement:
+Use this inventory to distinguish historical ACR references and Test ACR from active production publishing:
 
 | Class                                                   | Files or surfaces                                                                                                                                               | Required treatment                                                                                                                          |
 |---------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
@@ -203,11 +187,13 @@ Remaining production ACR references are intentional and must be classified befor
 | Exact old-to-new reference migration                    | Long-running workflow's canonical-registry match                                                                                                                | Retain the old hostname only to recognize old released-source configs. It is not a read or publish destination.                             |
 | Test-only or explicit overrides                         | `TEST_BICEP_TYPES_REGISTRY`, private `testresources`, `purge-azure-test-resources.yaml` targeting `test/radius`, custom config/pin tests                        | Outside production extension retirement; retain Test ACR and user-selected references. Unrelated image/recipe registries are also excluded. |
 
-#### Final publishing-retirement dependency
+#### Release producers and finalization
 
-The final retirement PR follows consumer rollout. First establish required canonical version/channel/RC/digest coverage and a CLI/container release that uses it, update supported external consumers, and finish unpublished legacy and transitional mirror-dependent releases. Public `edge` alone is insufficient. Preserve already-published plans, release branches, locks, receipts and read-only reconciliation; stopping publication does not authorize deleting ACR data or shared credentials.
+For each `ghcr-v1` release, the AWS companion workflow publishes the immutable AWS full version. The Radius controller authenticates its generation evidence before creating the Radius tag. The tagged [`build-release.yaml`](../../../../.github/workflows/build-release.yaml) calls [`__publish-release-bicep.yaml`](../../../../.github/workflows/__publish-release-bicep.yaml) to publish the immutable Radius full version and records both digests in `bicep-extension-lock.json`. The [v0.63.0 paired lock](https://github.com/radius-project/radius/releases/download/v0.63.0/bicep-extension-lock.json) identifies the [AWS producer](https://github.com/radius-project/bicep-types-aws/actions/runs/47441579210) and the [Radius tag build](https://github.com/radius-project/radius/actions/runs/47444163166). It is evidence for that release, not a substitute for checking the next one.
 
-The final layer retains GHCR native digest, source, retry and public-access checks; paired locks, AWS evidence, attestation, staged installation, post-approval rechecks and channel/latest eligibility remain required. Published resume authenticates the exact Radius tag/source, retained verified release manifest and existing AWS tag, then requires the same GHCR-only Bicep and transferred Deployment Engine contract as a new release, so a tagged workflow that still uses the retired `azure-octo/radius-publisher` or its App cannot resume. It never recreates the AWS tag or regenerates missing published AWS evidence. Unsupported old contracts fail explicitly. The source retirements precede the private receiver guard; no new identity system or global credential gate is introduced.
+The Radius release finalizer, not either full-version producer, owns both packages' `X.Y` and stable `latest` aliases. After attestation, staged installation and final/patch approval, it rechecks the approved manifest and anonymous access to both full-version tags at the locked digests before moving eligible aliases. RCs do not move stable aliases, and older releases cannot roll them back. See the [Bicep extension release contract](../../contributing-releases/README.md#bicep-extension-release-contract) for receipts and retry rules. Reconciliation needs package read access; finalization needs GHCR write access to both packages, not production Azure credentials.
+
+Published resume authenticates the exact Radius tag/source, retained verified release manifest and existing AWS tag. It does not recreate tags, regenerate missing AWS evidence or run Bicep publication again. Tagged workflows that depend on the retired private publisher cannot resume. Keep ACR readable for historical consumers and preserve published plans, release branches, locks and receipts; read-only reconciliation does not authorize new ACR writes or deletion of historical data or shared credentials.
 
 ## Verification
 

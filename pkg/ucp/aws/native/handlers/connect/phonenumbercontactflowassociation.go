@@ -260,7 +260,7 @@ func (h *PhoneNumberContactFlowAssociation) confirm(ctx context.Context, region 
 	if err != nil {
 		message += " The last read failed: " + err.Error()
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // Create associates the template's flow with the phone number and returns the association's identifier. UCP calls it

@@ -123,6 +123,12 @@ func loadConfig(configPath string) (*ProviderConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to load yaml: %w", err)
 	}
+	if _, err := conf.Authorization.NewNamespacePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
+	}
+	if _, err := conf.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
+	}
 
 	return conf, nil
 }

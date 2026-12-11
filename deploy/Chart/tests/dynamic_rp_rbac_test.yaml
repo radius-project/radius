@@ -1,0 +1,44 @@
+suite: test dynamic resource provider autoscaling permissions
+templates:
+  - dynamic-rp/rbac.yaml
+tests:
+  - it: grants HPA lifecycle access without wildcard API groups or resources
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - autoscaling
+            resources:
+              - horizontalpodautoscalers
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - update
+              - watch
+
+  - it: binds the role to dynamic-rp in the release namespace
+    release:
+      namespace: custom-radius-system
+    documentSelector:
+      path: kind
+      value: ClusterRoleBinding
+    asserts:
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: ClusterRole
+            name: dynamic-rp
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: dynamic-rp
+              namespace: custom-radius-system

@@ -30,6 +30,7 @@ spec:
         checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "dynamic_rp") | sha256sum }}
         {{- end }}
         checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
+        checksum/terraform-loglevel: {{ .Values.global.terraform.loglevel | default "ERROR" | toString | sha256sum }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"

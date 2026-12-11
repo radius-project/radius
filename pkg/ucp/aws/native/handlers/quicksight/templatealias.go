@@ -248,7 +248,7 @@ func (h *TemplateAlias) confirm(ctx context.Context, region string, id aliasID, 
 	case versionless:
 		message += " AWS returned the alias without its TemplateVersionNumber."
 	}
-	return &native.Failure{Message: message, Outcome: native.OutcomeUnknown}
+	return &native.Failure{Message: message, Throttled: awsapi.Throttled(err), Outcome: native.OutcomeUnknown}
 }
 
 // Create creates the alias. When AWS already has it, such as after a create whose response was lost, Create points it

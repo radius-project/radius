@@ -76,6 +76,8 @@ func (h *LoggingOption) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *LoggingOption) Options() native.Options {
 	return native.Options{
+		// This handler's identifier, application|option ID, isn't the one Cloud Control uses.
+		Routing:  native.KeepNative,
 		List:     native.ListRegion,
 		Recovery: native.RecoverBySearch,
 	}

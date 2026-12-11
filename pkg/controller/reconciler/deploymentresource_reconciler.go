@@ -22,8 +22,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/radius-project/radius/pkg/authz"
 	radappiov1alpha3 "github.com/radius-project/radius/pkg/controller/api/radapp.io/v1alpha3"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_kubernetes "github.com/radius-project/radius/pkg/ucp/resources/kubernetes"
@@ -46,6 +48,8 @@ import (
 // DeploymentResourceReconciler maintains passive inventory projections.
 // Only the owning DeploymentTemplate coordinator may dispatch output operations.
 type DeploymentResourceReconciler struct {
+	// Authorization describes the owning dispatcher's policy; this reconciler never dispatches.
+	Authorization    ReconcileAuthorization
 	APIReader        client.Reader
 	Discovery        discovery.DiscoveryInterface
 	KubernetesClient dynamic.Interface
@@ -73,7 +77,7 @@ func requestRejected(err error) bool {
 
 // Reconcile never sends a DELETE or polls an operation, including legacy tokens.
 // The template watch handles requests and adopts legacy operations durably.
-func (r *DeploymentResourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *DeploymentResourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, resultErr error) {
 	child := &radappiov1alpha3.DeploymentResource{}
 	reader := r.APIReader
 	if reader == nil {
@@ -81,6 +85,15 @@ func (r *DeploymentResourceReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 	if err := reader.Get(ctx, req.NamespacedName, child); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	defer func() {
+		if resultErr == nil && child.DeletionTimestamp == nil && r.Authorization.Options.EffectiveMode() != authz.ModeOff {
+			// The owner may be denied before it can touch this tracker.
+			result.RequeueAfter = 30 * time.Second
+		}
+	}()
+	if err := r.reconcileAuthorization(ctx, reader, child); err != nil {
+		return ctrl.Result{}, err
 	}
 	if child.DeletionTimestamp != nil {
 		return r.reconcileDelete(ctx, reader, child)

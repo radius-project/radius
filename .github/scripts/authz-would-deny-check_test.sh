@@ -79,7 +79,7 @@ assert_output_not_contains() {
 }
 
 # A kubectl stub that serves pod inventory and logs from fixture directories.
-#   MOCK_PODS       "<pod>\t<uid>\t<container>=<restarts> ...", one pod per line.
+#   MOCK_PODS       "<pod>\t<uid>\tpart-of=<label>\tspec=<container> ...\t<container>=<restarts> ...", one pod per line.
 #   MOCK_LOGS       directory with <pod>.log (current) and <pod>.<container>.previous.log files.
 #   MOCK_CALLS      file that records every invocation.
 mkdir -p "${TEST_ROOT}/bin"
@@ -191,11 +191,190 @@ OUTPUT="$(AUTHZ_WOULD_DENY_ALLOWLIST="${FIXTURES}/allowlist-all.txt" \
     bash "${SCRIPT}" --logs-dir "${FIXTURES}/would-deny" 2>&1)" || STATUS=$?
 assert_status 0
 
-echo "Test: the default allowlist has no entries"
+echo "Test: the default allowlist does not admit unrelated denials"
 STATUS=0
 OUTPUT="$(env -u AUTHZ_WOULD_DENY_ALLOWLIST bash "${SCRIPT}" --logs-dir "${FIXTURES}/would-deny" 2>&1)" || STATUS=$?
 assert_status 1
 assert_output_contains "Found 2 authorization would-deny log line(s)"
+
+echo "Test: C3 rollout exceptions admit only tracked portable fixtures"
+mkdir -p "${TEST_ROOT}/controller-rollout"
+for pair in \
+    'controller/reconcile|dt-env-ns/dt-env' \
+    'controller/reconcile|dt-module-ns/dt-module' \
+    'controller/reconcile|dt-recipe-ns/dt-recipe' \
+    'controller/reconcile|flux-basic/flux-basic.bicep' \
+    'controller/reconcile|flux-complex/flux-complex.bicep' \
+    'controller/gitops|flux-system/flux-basic-repo' \
+    'controller/gitops|flux-system/flux-complex-repo'; do
+    IFS='|' read -r action target <<<"${pair}"
+    for code in AuthorizationFailed AuthorizationUnavailable; do
+        printf '[pod/controller] {"serviceName": "controller", "authzWouldDeny": true, "authzCode": "%s", "authzAction": "%s", "authzTarget": "%s"}\n' \
+            "${code}" "${action}" "${target}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 0
+        assert_output_contains "allowed (radius-project/radius#13674)"
+    done
+done
+
+echo "Test: C3 rollout exceptions do not hide nearby regressions"
+for pair in \
+    'controller/reconcile|dt-env-ns/dt-env' \
+    'controller/reconcile|flux-basic/flux-basic.bicep' \
+    'controller/gitops|flux-system/flux-basic-repo'; do
+    for change in component code action namespace name suffix; do
+        component=controller
+        code=AuthorizationFailed
+        IFS='|' read -r action target <<<"${pair}"
+        case "${change}" in
+            component) component=ucp ;;
+            code) code=AdmissionPolicyDenied ;;
+            action)
+                if [[ "${action}" == controller/reconcile ]]; then
+                    action=controller/gitops
+                else
+                    action=controller/reconcile
+                fi
+                ;;
+            namespace) target="other/${target#*/}" ;;
+            name) target="${target%/*}/unexpected" ;;
+            suffix) target="${target}-extra" ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s"}\n' \
+            "${component}" "${code}" "${action}" "${target}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 1
+        assert_output_contains "Found 1 authorization would-deny log line(s)"
+    done
+done
+
+echo "Test: C3 tracker deletion exceptions match observed codes and namespaces"
+readonly TRACKER_HASH=0123456789abcdef0123456789abcdef0123456789abcdef01234567
+for pair in \
+    'AuthorizationUnavailable|dt-env-ns' \
+    'AuthorizationUnavailable|dt-module-ns' \
+    'AuthorizationUnavailable|dt-recipe-ns' \
+    'AuthorizationUnavailable|flux-basic' \
+    'AuthorizationUnavailable|flux-complex' \
+    'AuthorizationFailed|flux-complex'; do
+    IFS='|' read -r code namespace <<<"${pair}"
+    for spacing in '' ' '; do
+        printf '[pod/controller] {"serviceName":%s"controller","controllerKind":%s"DeploymentResource","authzWouldDeny":true,"authzCode":%s"%s","authzAction":%s"controller/reconcile","authzTarget":%s"%s/output-%s"}\n' \
+            "${spacing}" "${spacing}" "${spacing}" "${code}" \
+            "${spacing}" "${spacing}" "${namespace}" "${TRACKER_HASH}" \
+            >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 0
+        assert_output_contains "allowed (radius-project/radius#13674)"
+    done
+done
+
+echo "Test: C3 tracker deletion exceptions reject nearby regressions"
+for change in namespace nonhex uppercase short long suffix kind missing-kind action code service \
+    failed-dt-env-ns failed-dt-module-ns failed-dt-recipe-ns failed-flux-basic; do
+    component=controller
+    kind='"controllerKind":"DeploymentResource",'
+    code=AuthorizationUnavailable
+    action=controller/reconcile
+    namespace=flux-complex
+    hash="${TRACKER_HASH}"
+    case "${change}" in
+        namespace) namespace=other ;;
+        nonhex) hash="g${hash:1}" ;;
+        uppercase) hash="A${hash:1}" ;;
+        short) hash="${hash:1}" ;;
+        long) hash="${hash}0" ;;
+        suffix) hash="${hash}-extra" ;;
+        kind) kind='"controllerKind":"DeploymentTemplate",' ;;
+        missing-kind) kind='' ;;
+        action) action=controller/gitops ;;
+        code) code=ExecutionRecordNotActive ;;
+        service) component=ucp ;;
+        failed-*) code=AuthorizationFailed; namespace="${change#failed-}" ;;
+    esac
+    printf '{"serviceName":"%s",%s"authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s/output-%s"}\n' \
+        "${component}" "${kind}" "${code}" "${action}" "${namespace}" "${hash}" \
+        >"${TEST_ROOT}/controller-rollout/pod.log"
+    run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+        --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+    assert_status 1
+    assert_output_contains "Found 1 authorization would-deny log line(s)"
+done
+
+echo "Test: C9 source exceptions admit only the exact fixture source denials"
+for repo in flux-basic-repo flux-complex-repo; do
+    for change in none untrusted service code action target rule; do
+        service=controller
+        code=ExecutionRecordNotActive
+        action=controller/gitops
+        target="flux-system/${repo}"
+        rule=
+        want=1
+        case "${change}" in
+            none) want=0 ;;
+            untrusted) code=AuthorizationFailed rule=gitops-source want=0 ;;
+            service) service=ucplogger ;;
+            code) code=AdmissionPolicyDenied ;;
+            action) action=controller/reconcile ;;
+            target) target="flux-system/${repo}-extra" ;;
+            rule) rule=gitops-source ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status "${want}"
+    done
+done
+
+echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"
+G=/planes/radius/local/resourcegroups
+D=providers/Microsoft.Resources/deployments/deploymenttemplate-55abf84bee2f4d53a874d3e34a7bd1b0-252492cf
+for case in \
+    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
+    "PUT|${G}/flux-complex/${D}|componentStandingPermission/controller" \
+    "PUT|${G}/dt-env|componentStandingPermission/controller" \
+    "DELETE|${G}/dt-recipe/providers/Applications.Datastores/redisCaches/dt-recipe-recipe|controllerSourceRecord" \
+    "DELETE|${G}/flux-complex/providers/Applications.Core/containers/flux-complex-container-2|componentStandingPermission/controller"; do
+    IFS='|' read -r action target rule <<<"${case}"
+    printf '[pod/ucp] {"serviceName":"ucplogger","authzWouldDeny":true,"authzCode":"AuthorizationFailed","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+        "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+    run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+        --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+    assert_status 0
+    assert_output_contains "allowed (radius-project/radius#13674)"
+done
+
+echo "Test: C6 UCP rollout exceptions do not hide nearby regressions"
+for case in \
+    "PUT|${G}/dt-recipe/${D}|controllerSourceRecord" \
+    "PUT|${G}/dt-env|componentStandingPermission/controller" \
+    "DELETE|${G}/dt-env/providers/Applications.Core/environments/dt-env-env|controllerSourceRecord"; do
+    for change in service code action rule group name; do
+        service=ucplogger
+        code=AuthorizationFailed
+        IFS='|' read -r action target rule <<<"${case}"
+        case "${change}" in
+            service) service=controller ;;
+            code) code=AuthorizationUnavailable ;;
+            action) [[ "${action}" == PUT ]] && action=DELETE || action=PUT ;;
+            rule) rule=componentStandingPermission/applications-rp ;;
+            group) target="${target/\/dt-/\/other-}" ;;
+            name) target="${target}x" ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status 1
+        assert_output_contains "Found 1 authorization would-deny log line(s)"
+    done
+done
 
 echo "Test: allowlist entries must reference an issue"
 run_check --logs-dir "${FIXTURES}/clean" --allowlist "${FIXTURES}/allowlist-missing-issue.txt"
@@ -237,7 +416,7 @@ cp "${FIXTURES}/would-deny/dynamic-rp-6f7a8b9c0-klmno.previous.log" \
     "${MOCK_DIR}/dynamic-rp-6f7a8b9c0-klmno.dynamic-rp.previous.log"
 : >"${MOCK_CALLS}"
 export MOCK_LOGS="${MOCK_DIR}"
-export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tucp=0 \napplications-rp-5c6d7e8f9-fghij\tapp-uid\tapplications-rp=0 \ndynamic-rp-6f7a8b9c0-klmno\tdynamic-uid\tdynamic-rp=2 sidecar=0 \n'
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \napplications-rp-5c6d7e8f9-fghij\tapp-uid\tpart-of=radius\tspec=applications-rp \tapplications-rp=0 \ndynamic-rp-6f7a8b9c0-klmno\tdynamic-uid\tpart-of=radius\tspec=dynamic-rp sidecar \tdynamic-rp=2 sidecar=0 \n'
 run_check --namespace custom-ns
 assert_status 1
 assert_output_contains "would-deny: applications-rp-5c6d7e8f9-fghij: "
@@ -257,7 +436,7 @@ fi
 echo "Test: cluster mode passes when no pod logged a would-deny line"
 rm "${MOCK_DIR}/applications-rp-5c6d7e8f9-fghij.log" "${MOCK_DIR}/dynamic-rp-6f7a8b9c0-klmno.dynamic-rp.previous.log"
 cp "${FIXTURES}/clean/applications-rp-5c6d7e8f9-fghij.log" "${MOCK_DIR}/applications-rp-5c6d7e8f9-fghij.log"
-export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tucp=0 \napplications-rp-5c6d7e8f9-fghij\tapp-uid\tapplications-rp=0 \n'
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \napplications-rp-5c6d7e8f9-fghij\tapp-uid\tpart-of=radius\tspec=applications-rp \tapplications-rp=0 \n'
 run_check
 assert_status 0
 assert_output_contains "No authorization would-deny log lines found"
@@ -268,23 +447,53 @@ else
 fi
 
 echo "Test: one readable pod cannot hide another pod's log failure"
-export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tucp=0 \npending-pod\tpending-uid\tpending=0 \n'
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \npending-pod\tpending-uid\tpart-of=radius\tspec=pending \tpending=0 \n'
 run_check
 assert_status 2
 assert_output_contains "could not read logs for pod pending-pod"
 assert_output_not_contains "No authorization would-deny"
 
 echo "Test: cluster mode fails when no pod logs can be read"
-export MOCK_PODS='pending-pod\tpending-uid\tpending=0 \n'
+export MOCK_PODS='pending-pod\tpending-uid\tpart-of=radius\tspec=pending \tpending=0 \n'
 run_check
 assert_status 2
 assert_output_contains "could not read logs for pod pending-pod"
 
 echo "Test: missing previous logs fail even when current logs are readable"
-export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tucp=1 \n'
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=1 \n'
 run_check
 assert_status 2
 assert_output_contains "could not read previous logs for container ucp"
+
+echo "Test: pods outside Radius are skipped, even with missing previous logs"
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \ncontour-1\tcontour-uid\tpart-of=\tspec=contour \tcontour=1 \n'
+: >"${MOCK_CALLS}"
+run_check
+assert_status 0
+assert_output_contains "Read logs from 1 pod(s)"
+if grep -Fq "logs contour-1" "${MOCK_CALLS}"; then
+    fail_test "logs must not be read from pods outside Radius"
+else
+    pass_test
+fi
+
+echo "Test: a Radius component without the Radius label fails"
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=\tspec=ucp \tucp=0 \n'
+run_check
+assert_status 2
+assert_output_contains "runs Radius component ucp without the app.kubernetes.io/part-of=radius label"
+
+echo "Test: an unlabeled Radius component without container statuses fails"
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \nucp-starting\tstarting-uid\tpart-of=\tspec=ucp \t\n'
+run_check
+assert_status 2
+assert_output_contains "pod ucp-starting runs Radius component ucp without the app.kubernetes.io/part-of=radius label"
+
+echo "Test: cluster mode fails when the namespace has no Radius pods"
+export MOCK_PODS='contour-1\tcontour-uid\tpart-of=contour\tspec=contour \tcontour=0 \n'
+run_check
+assert_status 2
+assert_output_contains "no Radius pods found in namespace radius-system"
 
 echo "Test: failure to list pods cannot pass"
 export MOCK_INVENTORY_FAILURE=true
@@ -300,7 +509,7 @@ assert_status 2
 assert_output_contains "no pods found in namespace radius-system"
 
 echo "Test: --cluster combines cluster logs with --logs-dir"
-export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tucp=0 \n'
+export MOCK_PODS='ucp-7d9f8b6c4-abcde\tucp-uid\tpart-of=radius\tspec=ucp \tucp=0 \n'
 : >"${MOCK_CALLS}"
 run_check --cluster --logs-dir "${FIXTURES}/would-deny"
 assert_status 1
@@ -372,7 +581,7 @@ rm "${TEST_ROOT}/bin/grep"
 echo "Test: all four live components must report dryRun"
 export MOCK_PODS=''
 for component in ucp applications-rp dynamic-rp controller; do
-    MOCK_PODS+="${component}-pod"$'\t'"${component}-uid"$'\t'"${component}=0 "$'\n'
+    MOCK_PODS+="${component}-pod"$'\t'"${component}-uid"$'\tpart-of=radius\tspec='"${component} "$'\t'"${component}=0 "$'\n'
     printf '{"message":"authz mode=dryRun","authzMode":"dryRun"}\n' \
         >"${MOCK_DIR}/${component}-pod.${component}.log"
     cp "${MOCK_DIR}/${component}-pod.${component}.log" \
@@ -494,7 +703,7 @@ run_check --require-dry-run
 assert_status 0
 
 echo "Test: a healthy replica cannot hide another replica in off mode"
-MOCK_PODS+='controller-other'$'\tother-uid\tcontroller=0 \n'
+MOCK_PODS+='controller-other'$'\tother-uid\tpart-of=radius\tspec=controller \tcontroller=0 \n'
 cp "${MOCK_DIR}/controller-pod.log" "${MOCK_DIR}/controller-other.log"
 printf 'INFO controller authz mode=off {"authzMode": "off"}\n' \
     >"${MOCK_DIR}/controller-other.controller.log"
@@ -505,7 +714,7 @@ assert_output_contains "controller-other/controller did not start in dryRun"
 echo "Test: repeated ucp replicas cannot count as four different components"
 MOCK_PODS=''
 for replica in 1 2 3 4; do
-    MOCK_PODS+="ucp-${replica}"$'\t'"ucp-${replica}-uid"$'\tucp=0 \n'
+    MOCK_PODS+="ucp-${replica}"$'\t'"ucp-${replica}-uid"$'\tpart-of=radius\tspec=ucp \tucp=0 \n'
     cp "${MOCK_DIR}/ucp-pod.log" "${MOCK_DIR}/ucp-${replica}.log"
     cp "${MOCK_DIR}/ucp-pod.log" "${MOCK_DIR}/ucp-${replica}.ucp.log"
 done
