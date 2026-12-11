@@ -16,7 +16,7 @@ const channel = "0.63",
   target = `release/${channel}`;
 const actor = { login: "radius-release[bot]", type: "Bot", id: 123 };
 
-// Use actual Git objects for the input, signed proposal and rebase merge.
+// Use actual Git objects for the input, signed proposal and squash merge.
 // Only GitHub's identity/signature/rules and PR transport are simulated.
 function fixture(t, state = "wrong") {
   const dir = mkdtempSync(join(tmpdir(), "aws-pin-test-"));
@@ -82,6 +82,9 @@ function fixture(t, state = "wrong") {
     signed: true,
     actor,
     committer: "web-flow",
+    landedSigned: true,
+    landedActor: actor,
+    landedCommitter: "web-flow",
     rules: true,
     build: "success",
     blockedPolls: 0
@@ -164,17 +167,25 @@ function fixture(t, state = "wrong") {
       },
       users: { getByUsername: async () => result(actor) },
       repos: {
-        getCommit: async ({ ref }) =>
-          result({
+        getCommit: async ({ ref }) => {
+          // The squash is what GitHub creates; everything else is the proposal.
+          const landed = ref === pull?.merge_commit_sha;
+          return result({
             sha: ref,
-            author: config.actor,
-            committer: { login: config.committer },
+            author: landed ? config.landedActor : config.actor,
+            committer: {
+              login: landed ? config.landedCommitter : config.committer
+            },
             parents: [{ sha: git("rev-parse", `${ref}^`) }],
             commit: {
+              message: git("log", "-1", "--format=%B", ref),
               tree: { sha: git("rev-parse", `${ref}^{tree}`) },
-              verification: { verified: config.signed }
+              verification: {
+                verified: landed ? config.landedSigned : config.signed
+              }
             }
-          }),
+          });
+        },
         async compareCommitsWithBasehead({ basehead }) {
           const [from, to] = basehead.split("...");
           const ancestor = (a, b) => {
@@ -218,22 +229,37 @@ function fixture(t, state = "wrong") {
           return result(pull);
         },
         get: async () => result(pull),
-        async merge({ sha, merge_method }) {
+        async merge({ sha, merge_method, commit_title, commit_message }) {
           assert.equal(sha, pull.head.sha);
-          assert.equal(merge_method, "rebase");
+          assert.equal(merge_method, "squash");
+          assert.equal(
+            commit_title,
+            `chore(release): pin Radius for ${version} (#42)`
+          );
+          assert.match(
+            commit_message,
+            /^Signed-off-by: radius-release\[bot\] <123\+radius-release\[bot\]@users\.noreply\.github\.com>$/
+          );
+          if (config.mergeStatus)
+            throw Object.assign(new Error("Merge method not allowed"), {
+              status: config.mergeStatus
+            });
           calls.push("merge");
           const tip = git("rev-parse", `refs/heads/${target}`);
           const tree = git(
             "rev-parse",
             `${config.badMerge ? tip : sha}^{tree}`
           );
+          // GitHub's default would use the PR body; only the passed message is kept.
           const landed = git(
             "commit-tree",
             tree,
             "-p",
             tip,
             "-m",
-            "rebased by GitHub"
+            config.dropSignoff ? commit_title : (
+              `${commit_title}\n\n${commit_message}`
+            )
           );
           git("update-ref", `refs/heads/${target}`, landed, tip);
           Object.assign(pull, {
@@ -349,7 +375,7 @@ test("legacy final inspection still validates the RC-to-final boundary", async (
   assert.deepEqual(f.calls, []);
 });
 
-test("first RC corrects the wrong-repository SHA; replay adopts the exact rebase result", async (t) => {
+test("first RC corrects the wrong-repository SHA; replay adopts the exact signed squash result", async (t) => {
   const f = fixture(t);
   f.config.dropResponse = true;
   f.config.blockedPolls = 2;
@@ -362,6 +388,10 @@ test("first RC corrects the wrong-repository SHA; replay adopts the exact rebase
   assert.equal(f.git("rev-parse", `${landed}:radius`), product);
   assert.equal(f.git("rev-parse", `${landed}^`), f.base);
   assert.equal(f.git("diff", "--name-only", f.base, landed), "radius");
+  assert.match(
+    f.git("log", "-1", "--format=%B", landed),
+    /^chore\(release\): pin Radius for v0\.63\.0-rc\.1 \(#42\)\n\nSigned-off-by: radius-release\[bot\] </
+  );
   assert.deepEqual(frozen.slice(0, 2), f.siblings.slice(0, 2));
   assert.equal(frozen[2].sourceRef, "main");
   assert.equal(
@@ -444,6 +474,66 @@ for (const [description, options, failure] of [
     if (options.rules === false) assert.deepEqual(f.calls, []);
   });
 }
+
+for (const [description, options, failure] of [
+  [
+    "an unsigned squash",
+    { landedSigned: false },
+    /did not land as a verified commit authored by the release App/
+  ],
+  [
+    "a squash authored by someone else",
+    { landedActor: { login: "someone", type: "User" } },
+    /did not land as a verified commit authored by the release App/
+  ],
+  [
+    "a squash committed by an unexpected signer",
+    { landedCommitter: "contributor" },
+    /did not land as a verified commit authored by the release App/
+  ],
+  [
+    "a squash without the release App sign-off",
+    { dropSignoff: true },
+    /lost the release App sign-off/
+  ],
+  [
+    "an unsigned squash after a lost merge response",
+    { landedSigned: false, dropResponse: true },
+    /did not land as a verified commit authored by the release App/
+  ]
+]) {
+  test(`AWS pin is not released with ${description}, even when retried`, async (t) => {
+    const f = fixture(t);
+    Object.assign(f.config, options);
+    await assert.rejects(f.approve(), failure);
+    assert.equal(f.siblings[2].sourceCommit, f.base);
+    const calls = ["ref", "commit", "ref", "pr", "merge"];
+    assert.deepEqual(f.calls, calls);
+    // The rejected merge already moved the release branch to the landed pin.
+    await assert.rejects(f.approve(), failure);
+    assert.deepEqual(f.calls, calls);
+  });
+}
+
+test("a merge method rejected by the AWS ruleset names the squash requirement", async (t) => {
+  const f = fixture(t);
+  f.config.mergeStatus = 405;
+  await assert.rejects(
+    f.approve(),
+    /not squash-merged: Merge method not allowed.*ruleset must allow squash/
+  );
+  assert.ok(!f.calls.includes("merge"));
+});
+
+test("an already landed historical pin is reused without checking or re-signing it", async (t) => {
+  const f = fixture(t);
+  f.config.signed = f.config.landedSigned = false;
+  const frozen = f.plan();
+  const pinned = f.child(f.base, "original\n", product);
+  f.git("branch", target, pinned);
+  assert.equal(await f.approve(frozen), pinned);
+  assert.deepEqual(f.calls, []);
+});
 
 test("tampered product or expected tree and intervening backports cannot cause a pin write", async (t) => {
   const f = fixture(t);
