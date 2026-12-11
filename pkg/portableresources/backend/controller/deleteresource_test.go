@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
 	"uuid"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -139,7 +138,7 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 
 			msc.EXPECT().
 				Get(gomock.Any(), gomock.Any()).
-				Return(&database.Object{Data: data}, tt.getErr).
+				Return(&database.Object{Metadata: database.Metadata{ETag: "incarnation-etag"}, Data: data}, tt.getErr).
 				Times(1)
 
 			if tt.getErr == nil {
@@ -167,8 +166,11 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 						Times(1)
 
 					msc.EXPECT().
-						Delete(gomock.Any(), gomock.Any()).
-						Return(tt.scDelErr).
+						Delete(gomock.Any(), gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ context.Context, _ string, opts ...database.DeleteOptions) error {
+							require.Equal(t, "incarnation-etag", database.NewDeleteConfig(opts...).ETag)
+							return tt.scDelErr
+						}).
 						Times(1)
 				}
 			}
@@ -215,7 +217,7 @@ func TestDeleteResource_Run_InvalidApplicationID(t *testing.T) {
 					"provisioningState":    "Failed",
 				},
 			}}, nil)
-			db.EXPECT().Delete(gomock.Any(), failedExtenderID).Return(nil)
+			db.EXPECT().Delete(gomock.Any(), failedExtenderID, gomock.Any()).Return(nil)
 
 			remove, err := NewDeleteResource(ctrl.Options{DatabaseClient: db},
 				processors.ResourceProcessor[*corerpdm.Extender, corerpdm.Extender](&extprocessor.Processor{}),
@@ -242,7 +244,7 @@ func TestDeleteResource_Run_InvalidApplicationID(t *testing.T) {
 				"recipe":      map[string]any{"name": "default"},
 			},
 		}}, nil)
-		db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+		db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).Return(nil)
 		eng := engine.NewMockEngine(mctrl)
 		eng.EXPECT().Delete(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, opts engine.DeleteOptions) error {
 			// Terraform recipe state is keyed by the application name, so the engine must see the stored ID.
@@ -387,7 +389,7 @@ func TestDeleteResource_Run_RuntimeConfiguration(t *testing.T) {
 				return nil
 			})
 			if tt.wantNamespace != "" {
-				db.EXPECT().Delete(gomock.Any(), TestResourceID).Return(nil)
+				db.EXPECT().Delete(gomock.Any(), TestResourceID, gomock.Any()).Return(nil)
 			}
 			processor := &runtimeRecordingProcessor{}
 

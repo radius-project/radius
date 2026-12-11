@@ -12,6 +12,7 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 )
 
 // Caller is the record-bound subset of Client used by provider stores.
@@ -22,6 +23,20 @@ type Caller interface {
 }
 
 var _ Caller = (*Client)(nil)
+
+// CleanupCaller is the optional field-limited cleanup inventory update.
+type CleanupCaller interface {
+	UpdateCleanupInventory(ctx context.Context, request CleanupInventory) (*Object, error)
+}
+
+var _ CleanupCaller = (*Client)(nil)
+
+// CleanupInventoryStore persists only a resource's recipe cleanup inventory,
+// conditioned on etag, and returns the new ETag. Record-bound stores implement
+// it because a held delete may update this inventory but not replace the resource.
+type CleanupInventoryStore interface {
+	SaveCleanupInventory(ctx context.Context, id, etag string, outputs []rpv1.OutputResource, pending []string) (string, error)
+}
 
 type operationKey struct{}
 
@@ -93,7 +108,7 @@ func (s *operationStore) Get(ctx context.Context, id string, _ ...database.GetOp
 	parent := s.op
 	obj, err := s.caller.Get(ctx, Read{Target: id, Parent: &parent})
 	if err != nil {
-		return nil, err
+		return nil, storeError(id, err)
 	}
 	return databaseObject(obj)
 }
@@ -117,7 +132,7 @@ func (s *operationStore) Save(ctx context.Context, obj *database.Object, options
 		ETag:       cfg.ETag,
 	})
 	if err != nil {
-		return err
+		return storeError(obj.ID, err)
 	}
 	obj.ETag = saved.ETag
 	return nil
@@ -125,7 +140,44 @@ func (s *operationStore) Save(ctx context.Context, obj *database.Object, options
 
 func (s *operationStore) Delete(ctx context.Context, id string, options ...database.DeleteOptions) error {
 	cfg := database.NewDeleteConfig(options...)
-	return s.caller.Delete(ctx, Target{Operation: s.op, Target: id, ETag: cfg.ETag})
+	return storeError(id, s.caller.Delete(ctx, Target{Operation: s.op, Target: id, ETag: cfg.ETag}))
+}
+
+// SaveCleanupInventory sends the field-limited cleanup inventory update for the held operation.
+func (s *operationStore) SaveCleanupInventory(ctx context.Context, id, etag string, outputs []rpv1.OutputResource, pending []string) (string, error) {
+	if etag == "" {
+		return "", &database.ErrInvalid{Message: "cleanup inventory update requires an ETag"}
+	}
+	caller, ok := s.caller.(CleanupCaller)
+	if !ok {
+		return "", &authz.DeniedError{Code: v1.CodeAuthorizationUnavailable, Action: s.op.Work.Action, Target: id}
+	}
+	saved, err := caller.UpdateCleanupInventory(ctx, CleanupInventory{
+		Operation: s.op, Target: id, ETag: etag, OutputResources: outputs, PendingRecipeDeployments: pending,
+	})
+	if err != nil {
+		return "", storeError(id, err)
+	}
+	return saved.ETag, nil
+}
+
+// storeError converts UCP's mapped store failures to the concrete database
+// errors, because callers such as GetResource match them with
+// errors.Is(&database.ErrNotFound{...}, err), which never consults RemoteError.Is.
+func storeError(id string, err error) error {
+	remote, ok := errors.AsType[*RemoteError](err)
+	if !ok {
+		return err
+	}
+	switch remote.Details.Code {
+	case v1.CodeNotFound:
+		return &database.ErrNotFound{ID: id}
+	case "Conflict":
+		return &database.ErrConcurrency{}
+	case v1.CodeInvalidRequestContent:
+		return &database.ErrInvalid{Message: remote.Details.Message}
+	}
+	return err
 }
 
 func databaseObject(obj *Object) (*database.Object, error) {

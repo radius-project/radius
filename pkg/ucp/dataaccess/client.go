@@ -137,6 +137,18 @@ func (c *Client) Delete(ctx context.Context, request Target) error {
 	return c.call(ctx, "delete", request, nil)
 }
 
+// UpdateCleanupInventory changes only the target's recipe cleanup inventory.
+func (c *Client) UpdateCleanupInventory(ctx context.Context, request CleanupInventory) (*Object, error) {
+	var result Object
+	if err := c.call(ctx, "cleanup", request, &result); err != nil {
+		return nil, err
+	}
+	if !execution.SameID(result.ID, request.Target) || result.ETag == "" {
+		return nil, errors.New("data access cleanup inventory update returned invalid resource metadata; outcome may be unknown")
+	}
+	return &result, nil
+}
+
 // SetState changes only provisioning state.
 func (c *Client) SetState(ctx context.Context, request State) error {
 	_, err := c.setState(ctx, request)
