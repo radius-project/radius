@@ -22,7 +22,7 @@ import (
 // Enqueue publishes only current held work to its assigned component's queue.
 // It never accepts a queue name or independently supplied async/resource ID.
 func (s *Service) Enqueue(ctx context.Context, request wire.Enqueue) error {
-	op, id, err := s.admitStatus(ctx, request.Envelope, request.Attempt, request.Work)
+	op, id, err := s.admitStatus(ctx, request.Envelope, request.Attempt, request.Work, false)
 	if err != nil {
 		return err
 	}
