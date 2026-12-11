@@ -758,18 +758,22 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
   const unitTestRun = job(source, "unit-test-run");
   assert.match(unitTestRun, /^    if: always\(\)$/m);
   assert.match(unitTestRun, /^    name: Unit Test Run$/m);
-  const needs = unitTestRun
-    .match(/^    needs:\s*\[([^\]]*)\]/m)[1]
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean);
-  const otherJobs = [
-    ...source.split(/^jobs:\n/m)[1].matchAll(/^  ([a-z][\w-]*):\n/gm)
-  ]
-    .map(([, name]) => name)
-    .filter((name) => name !== "unit-test-run");
+  // Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
+  const yq = spawnSync(
+    "yq",
+    ["-o=json", ".jobs", "../workflows/unit-tests.yaml"],
+    { cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: "utf8" }
+  );
+  assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
+  const jobs = JSON.parse(yq.stdout);
+  const otherJobs = Object.keys(jobs).filter(
+    (name) => name !== "unit-test-run"
+  );
   assert.ok(otherJobs.includes("changes"));
-  assert.deepEqual([...needs].sort(), [...otherJobs].sort());
+  assert.deepEqual(
+    [jobs["unit-test-run"].needs].flat().sort(),
+    otherJobs.sort()
+  );
   const check = step(unitTestRun, "Check unit test results");
   assert.match(
     check,
