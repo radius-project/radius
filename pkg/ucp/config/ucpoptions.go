@@ -17,14 +17,17 @@ limitations under the License.
 package config
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/loadedtrust"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/sdk"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"k8s.io/client-go/rest"
 )
 
@@ -65,6 +68,30 @@ func (o UCPOptions) WithRPIdentityHandler(next http.Handler, authorization authz
 		return mtls.WithInternalIdentityClient(next, authorization, component, conn.Client(), conn.Endpoint())
 	}
 	return mtls.WithInternalIdentityClient(next, authorization, component, nil, "")
+}
+
+// StartLoadedTrustReporting reports the component's loaded trust to UCP until ctx
+// ends, over the same direct business connection and transport as its UCP calls.
+// It does nothing in Off. A Kubernetes connection does not reach UCP's internal
+// listener, so nothing is reported and observers read the component as missing.
+func (o UCPOptions) StartLoadedTrustReporting(ctx context.Context, authorization authz.Options, component, podUID string, conn sdk.Connection) error {
+	if authorization.EffectiveMode() == authz.ModeOff {
+		return nil
+	}
+	if o.Kind != UCPConnectionKindDirect || conn == nil {
+		ucplog.FromContextOrDiscard(ctx).Info("Loaded-trust reporting requires a direct UCP connection; this component reads as missing", "component", component)
+		return nil
+	}
+	producer, err := loadedtrust.NewProducer(loadedtrust.ProducerOptions{Component: component, Authorization: authorization, PodUID: podUID})
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust reporting: %w", err)
+	}
+	send, err := loadedtrust.NewHTTPSender(authorization, conn.Client(), conn.Endpoint())
+	if err != nil {
+		return fmt.Errorf("failed to initialize loaded-trust reporting: %w", err)
+	}
+	go producer.Run(ctx, send)
+	return nil
 }
 
 // NewConnectionFromUCPConfig creates a Connection for UCP endpoint. It checks if the connection kind is direct and if so,

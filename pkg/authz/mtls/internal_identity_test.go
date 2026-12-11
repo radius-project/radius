@@ -125,7 +125,7 @@ func TestInternalIdentityCommonRequestPath(t *testing.T) {
 				require.Equal(t, mode, receipt.Upstream.Mode)
 				require.Equal(t, "system:serviceaccount:"+testNamespace+":applications-rp", receipt.Upstream.Caller)
 				require.Equal(t, challenge, receipt.Upstream.Challenge)
-				require.True(t, validProofUUID(receipt.PodUID) && validProofUUID(receipt.BootID))
+				require.True(t, ValidUUID(receipt.PodUID) && ValidUUID(receipt.BootID))
 
 				for _, invalidCase := range []struct {
 					token  string

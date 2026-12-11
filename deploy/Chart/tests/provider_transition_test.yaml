@@ -48,7 +48,7 @@ tests:
               fieldRef:
                 fieldPath: metadata.uid
         template: de/deployment.yaml
-  - it: projects external receipt identity without a controller listener identity
+  - it: projects external receipt identity
     set:
       global.rbac.dryRun: true
       global.rbac.tls.provider: external
@@ -61,9 +61,3 @@ tests:
               fieldRef:
                 fieldPath: metadata.uid
         template: ucp/deployment.yaml
-      - notContains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: RADIUS_POD_UID
-          any: true
-        template: controller/deployment.yaml

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/armrpc/authentication"
@@ -109,6 +110,11 @@ func (s *Service) Start(ctx context.Context, opt Options) error {
 	}
 	if s.Options.Config.Authorization.EffectiveMode() != authz.ModeOff {
 		server.Handler, err = s.Options.Config.UCP.WithRPIdentityHandler(server.Handler, s.Options.Config.Authorization, opt.ReceiverName, s.Options.UCPConnection)
+		if err != nil {
+			return err
+		}
+		err = s.Options.Config.UCP.StartLoadedTrustReporting(ctx, s.Options.Config.Authorization, opt.ReceiverName,
+			os.Getenv(mtls.PodUIDEnv), s.Options.UCPConnection)
 		if err != nil {
 			return err
 		}
