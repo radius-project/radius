@@ -23,7 +23,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/containers/azcontainerregistry"
-	"github.com/radius-project/radius/pkg/rp/util"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/retry"
@@ -47,6 +46,10 @@ func NewAzureWorkloadIdentity(clientID string, tenantID string) AuthClient {
 // The function returns a remote.Client that can authenticate and interact with the container registry
 // using the obtained refresh token.
 func (wi *azureWorkloadIdentity) GetAuthClient(ctx context.Context, templatePath string) (remote.Client, error) {
+	if _, err := acrRegistry(templatePath); err != nil {
+		return nil, err
+	}
+
 	opt := &azidentity.WorkloadIdentityCredentialOptions{
 		ClientID: wi.clientID,
 		TenantID: wi.tenantID,
@@ -69,12 +72,16 @@ func (wi *azureWorkloadIdentity) GetAuthClient(ctx context.Context, templatePath
 
 // exchangeForACRClient takes options so that tests can replace the transport.
 func (wi *azureWorkloadIdentity) exchangeForACRClient(ctx context.Context, templatePath string, aadToken string, options *azcontainerregistry.AuthenticationClientOptions) (remote.Client, error) {
-	registryName, err := util.RegistryName(templatePath)
+	registryName, err := acrRegistry(templatePath)
 	if err != nil {
 		return nil, err
 	}
 
-	ac, err := azcontainerregistry.NewAuthenticationClient(fmt.Sprintf("https://%s", registryName), options)
+	clientOptions := *options
+	if clientOptions.Transport == nil {
+		clientOptions.Transport = newACRHTTPClient(registryName)
+	}
+	ac, err := azcontainerregistry.NewAuthenticationClient(fmt.Sprintf("https://%s", registryName), &clientOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +94,16 @@ func (wi *azureWorkloadIdentity) exchangeForACRClient(ctx context.Context, templ
 	if err != nil {
 		return nil, err
 	}
+	if rt.RefreshToken == nil || *rt.RefreshToken == "" {
+		return nil, fmt.Errorf("ACR token exchange returned no refresh token")
+	}
+
+	registryClient := newACRHTTPClient(registryName)
+	registryClient.Transport = retry.NewTransport(registryClient.Transport)
 
 	// Return a new auth.Client using the retrieved refresh token for ACR
 	return &auth.Client{
-		Client: retry.DefaultClient,
+		Client: registryClient,
 		Credential: auth.StaticCredential(registryName, auth.Credential{
 			RefreshToken: *rt.RefreshToken,
 		}),

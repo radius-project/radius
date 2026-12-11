@@ -542,3 +542,39 @@ func Test_GetRegistrySecrets(t *testing.T) {
 		})
 	}
 }
+
+func Test_GetRegistrySecrets_WorkloadIdentityHostBinding(t *testing.T) {
+	t.Parallel()
+	const secretID = "/planes/radius/local/resourcegroups/default/providers/Applications.Core/secretStores/acr"
+	identity := recipes.SecretData{
+		Type: "azureWorkloadIdentity",
+		Data: map[string]string{"clientId": "configured-client", "tenantId": "configured-tenant"},
+	}
+	configuration := recipes.Configuration{
+		RecipeConfig: datamodel.RecipeConfigProperties{
+			Bicep: datamodel.BicepConfigProperties{
+				Authentication: map[string]datamodel.RegistrySecretConfig{
+					"myreg.azurecr.io": {Secret: secretID},
+				},
+			},
+		},
+	}
+	for _, tt := range []struct {
+		path string
+		want recipes.SecretData
+	}{
+		{path: "myreg.azurecr.io/recipe:v1", want: identity},
+		{path: "https://myreg.azurecr.io/recipe:v1", want: identity},
+		{path: "otherreg.azurecr.io/recipe:v1"},
+		{path: "sub.myreg.azurecr.io/recipe:v1"},
+		{path: "myreg.azurecr.io.attacker.example/recipe:v1"},
+		{path: "myreg.azurecr.io:443/recipe:v1"},
+		{path: "myreg.privatelink.azurecr.io/recipe:v1"},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			t.Parallel()
+			got := GetRegistrySecrets(configuration, tt.path, map[string]recipes.SecretData{secretID: identity})
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

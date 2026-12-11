@@ -397,7 +397,13 @@ func (u *Updater) fetch(ctx context.Context, destination *url.URL) (*trackedReso
 	if err != nil {
 		return nil, err
 	}
-	response, err := u.Client.Do(request)
+	// Retain the component-aware transport, but never let a downstream response
+	// turn a resource read into a request to another endpoint.
+	client := *u.Client
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("tracked resource redirects are not allowed")
+	}
+	response, err := client.Do(request)
 	if err != nil {
 		return nil, err
 	}
