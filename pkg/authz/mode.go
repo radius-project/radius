@@ -70,6 +70,13 @@ type Options struct {
 	// Mode is the authorization mode. Defaults to ModeOff when unset.
 	Mode Mode `yaml:"mode,omitempty"`
 
+	// NamespaceMappings is the administrator-owned upper bound for controller targets.
+	NamespaceMappings NamespaceMappings `yaml:"namespaceMappings,omitempty"`
+
+	// GitOpsSources are the administrator-trusted Flux GitRepositories and the namespaces each
+	// may write DeploymentTemplates to. Only the controller uses them.
+	GitOpsSources GitOpsSources `yaml:"gitopsSources,omitempty"`
+
 	// TLSProvider selects Radius server TLS or HTTP protected by the operator's encryption.
 	// Both providers authenticate callers with receiver-scoped ServiceAccount tokens.
 	TLSProvider TLSProvider `yaml:"tlsProvider,omitempty"`

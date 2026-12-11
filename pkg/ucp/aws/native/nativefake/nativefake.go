@@ -180,11 +180,13 @@ type operation struct {
 	reset bool
 }
 
-// New returns a Handler for typeName that keeps its resources in store.
+// New returns a Handler for typeName that keeps its resources in store. Its Opts switch to Cloud Control wherever
+// Cloud Control can create the type.
 func New(typeName string, store *awsfake.CloudControl) *Handler {
 	return &Handler{
 		Name:          typeName,
 		Store:         store,
+		Opts:          native.Options{Routing: native.SwitchToCloudControl},
 		Errors:        map[string]error{},
 		LostResponses: map[string]error{},
 		Failures:      map[native.Operation]*native.Failure{},
@@ -239,6 +241,17 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 	running := &operation{op: op, waits: h.Waits}
 	h.running[identifier] = running
 	return running
+}
+
+// SetRunning makes Progress report op on the resource with the identifier as running for waits more calls, like an
+// operation another client, such as Cloud Control, started.
+func (h *Handler) SetRunning(identifier string, op native.Operation, waits int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running == nil {
+		h.running = map[string]*operation{}
+	}
+	h.running[identifier] = &operation{op: op, waits: waits}
 }
 
 // FailOn makes the next Update fail with err at its call-th AWS call, counting from 0, after the calls before it took
@@ -633,7 +646,15 @@ func (s scoped) managed(managed []map[string]any) map[string]bool {
 	return out
 }
 
+// ReadScoped reads the parent the identifier names, or, for an identifier that names none, such as before a create of
+// a type whose identifier AWS generates, the parent the first of managed that sets one names, as a real handler does.
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+	for _, properties := range managed {
+		if identifier != "" {
+			break
+		}
+		identifier, _ = properties[s.Store.Identifiers[s.Name]].(string)
+	}
 	props, err := s.Read(ctx, region, identifier)
 	if err != nil || managed == nil {
 		return props, err
@@ -659,20 +680,35 @@ func (s scoped) Create(ctx context.Context, request native.CreateRequest) (strin
 		return "", err
 	}
 	identifier := fmt.Sprint(request.Properties[s.Store.Identifiers[s.Name]])
-	current := s.Store.Resource(s.Name, identifier)
-	if current == nil {
-		s.Store.Put(s.Name, identifier, request.Properties)
-		return created(identifier, s.lostResponse("Create"))
-	}
-	have := s.members(current)
-	list, _ := current[s.member].([]any)
+	// The members the read before the create didn't show are the ones the create adds, in one AWS call, which the
+	// handler reports as a real one does (see awsapi.ChangeMembers).
+	adds := []any{}
 	for _, m := range s.members(request.Properties) {
-		if !slices.Contains(have, m) {
-			list = append(list, m)
+		if !slices.Contains(s.members(request.Current), m) {
+			adds = append(adds, m)
 		}
 	}
-	current[s.member] = list
-	s.Store.Put(s.Name, identifier, current)
+	add := awsapi.MemberCall{Adds: adds, Call: func() error {
+		current := s.Store.Resource(s.Name, identifier)
+		if current == nil {
+			s.Store.Put(s.Name, identifier, request.Properties)
+			return nil
+		}
+		have := s.members(current)
+		list, _ := current[s.member].([]any)
+		for _, m := range s.members(request.Properties) {
+			if !slices.Contains(have, m) {
+				list = append(list, m)
+			}
+		}
+		current[s.member] = list
+		s.Store.Put(s.Name, identifier, current)
+		return nil
+	}}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Properties[members.Parent], add); err != nil {
+		return "", err
+	}
 	return created(identifier, s.lostResponse("Create"))
 }
 
@@ -748,7 +784,7 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 		calls = append(calls, call)
 	}
 	members := s.membersOf()
-	if err := awsapi.ChangeMembers(members, request, request.Desired[members.Parent], calls...); err != nil {
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Desired[members.Parent], calls...); err != nil {
 		return err
 	}
 	if failWith != nil {

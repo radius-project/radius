@@ -395,6 +395,36 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 	return existing, nil
 }
 
+// sourceRootOperationNamespace scopes the root operation ID of a controller
+// source record's deployment.
+var sourceRootOperationNamespace = uuid.MustParse("0c9e4b71-5a2d-4e83-b6f0-8d17a3c2e954")
+
+// sourceRootOperationID derives the one root operation ID a controller source
+// record's deployment PUT may create, so the record binds at most once.
+func sourceRootOperationID(recordID string) string {
+	return uuid.NewSHA1(sourceRootOperationNamespace, []byte(recordID)).String()
+}
+
+// createSourceRoot creates a source record's deployment operation under its
+// derived ID with a create-only write, so a second PUT under the record fails
+// even when the first one's operation has finished.
+func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, error) {
+	key, err := model.OperationKey(sourceRootOperationID(recordID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Get(ctx, key); err == nil {
+		return nil, fmt.Errorf("%w: the source record is already bound", ErrNotActive)
+	} else if !errors.Is(err, &database.ErrNotFound{}) {
+		return nil, fmt.Errorf("read execution operation: %w", err)
+	}
+	op, _, err := s.insertOperation(ctx, recordID, etag, sourceRootOperationID(recordID), approval, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
+}
+
 // childOperationNamespace scopes derived child operation IDs.
 var childOperationNamespace = uuid.MustParse("6f0d3c8e-2b4a-4f61-9a57-3e1c0b7d9a24")
 
@@ -725,7 +755,10 @@ func validateApproval(a model.Approval) error {
 			return err
 		}
 	}
-	return model.ValidateDeleteOnly(a)
+	if err := model.ValidateDeleteOnly(a); err != nil {
+		return err
+	}
+	return model.ValidateRootInput(a)
 }
 
 func validateQueueWaitLimit(limit *time.Duration) error {

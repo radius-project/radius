@@ -25,16 +25,22 @@ package resource_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"uuid"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/resources/armresources/v4"
+	backoff "github.com/sethvargo/go-retry"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
+	"github.com/radius-project/radius/pkg/retry"
 	"github.com/radius-project/radius/test/functional-portable/corerp"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/radius-project/radius/test/step"
@@ -111,8 +117,13 @@ func Test_TerraformRecipe_AzureResourceGroup(t *testing.T) {
 					require.NoError(t, err)
 					require.NotEmpty(t, secret.Data, "Terraform state must remain available for destroy")
 
-					group, err := groups.Get(ctx, groupName, nil)
-					require.NoError(t, err)
+					var group armresources.ResourceGroupsClientGetResponse
+					err = waitForAzureResourceGroup(ctx, true, func(ctx context.Context) error {
+						var err error
+						group, err = groups.Get(ctx, groupName, nil)
+						return err
+					})
+					require.NoError(t, err, "Terraform apply must create the Azure resource group within %s", azureResourceGroupWait)
 					require.NotNil(t, group.ID)
 					require.Equal(t, "/subscriptions/"+subscription+"/resourceGroups/"+groupName, *group.ID)
 				},
@@ -133,12 +144,79 @@ func Test_TerraformRecipe_AzureResourceGroup(t *testing.T) {
 			ct.PostDeleteVerify = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
 				resourceID := "/planes/radius/local/resourcegroups/kind-radius/providers/Applications.Core/extenders/" + name
 				corerp.TestSecretDeletion(t, ctx, ct, appName, envName, resourceID, secretNamespace, secretPrefix)
-				_, err := groups.Get(ctx, groupName, nil)
-				require.True(t, isNotFoundResponse(err), "Terraform destroy must remove the Azure resource group: %v", err)
+				err := waitForAzureResourceGroup(ctx, false, func(ctx context.Context) error {
+					_, err := groups.Get(ctx, groupName, nil)
+					return err
+				})
+				require.NoError(t, err, "Terraform destroy must remove the Azure resource group within %s", azureResourceGroupWait)
 			}
 			ct.FastCleanup = false
 			ct.RunSerial = true
 			ct.Test(t)
+		})
+	}
+}
+
+// azureResourceGroupWait bounds how long a resource group check waits for Azure. Resource Manager
+// reads can trail a completed create or delete by about a minute.
+const azureResourceGroupWait = 3 * time.Minute
+
+// waitForAzureResourceGroup calls getGroup until it reports the group as present (wantExists) or
+// absent (HTTP 404). Errors other than 404 fail immediately.
+func waitForAzureResourceGroup(ctx context.Context, wantExists bool, getGroup func(context.Context) error) error {
+	retryer := retry.NewRetryer(&retry.RetryConfig{
+		BackoffStrategy: backoff.NewConstant(5 * time.Second),
+		MaxDuration:     azureResourceGroupWait,
+	})
+	return retryer.RetryFunc(ctx, func(ctx context.Context) error {
+		err := getGroup(ctx)
+		switch {
+		case err != nil && !isNotFoundResponse(err):
+			return err
+		case wantExists && err != nil:
+			return retry.RetryableError(fmt.Errorf("resource group not found: %w", err))
+		case !wantExists && err == nil:
+			return retry.RetryableError(errors.New("resource group still exists"))
+		}
+		return nil
+	})
+}
+
+func TestWaitForAzureResourceGroup(t *testing.T) {
+	notFound := &azcore.ResponseError{StatusCode: 404, ErrorCode: "ResourceGroupNotFound"}
+	forbidden := &azcore.ResponseError{StatusCode: 403, ErrorCode: "AuthorizationFailed"}
+	// Every attempt from the first through the last one that starts within the wait.
+	allAttempts := int(azureResourceGroupWait/(5*time.Second)) + 1
+	tests := []struct {
+		name         string
+		wantExists   bool
+		responses    []error // the last response repeats
+		wantErr      string
+		wantAttempts int
+	}{
+		{name: "present after a stale 404", wantExists: true, responses: []error{notFound, notFound, nil}, wantAttempts: 3},
+		{name: "absent after a stale read", wantExists: false, responses: []error{nil, nil, notFound}, wantAttempts: 3},
+		{name: "already absent", wantExists: false, responses: []error{notFound}, wantAttempts: 1},
+		{name: "never created", wantExists: true, responses: []error{notFound}, wantErr: "resource group not found: ", wantAttempts: allAttempts},
+		{name: "never deleted", wantExists: false, responses: []error{nil}, wantErr: "resource group still exists", wantAttempts: allAttempts},
+		{name: "other errors are not retried", wantExists: true, responses: []error{forbidden}, wantErr: "AuthorizationFailed", wantAttempts: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attempts := 0
+				err := waitForAzureResourceGroup(t.Context(), tt.wantExists, func(context.Context) error {
+					response := tt.responses[min(attempts, len(tt.responses)-1)]
+					attempts++
+					return response
+				})
+				if tt.wantErr == "" {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, tt.wantErr)
+				}
+				require.Equal(t, tt.wantAttempts, attempts)
+			})
 		})
 	}
 }

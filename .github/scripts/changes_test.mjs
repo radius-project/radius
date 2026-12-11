@@ -160,6 +160,15 @@ for (const eventName of filteringEvents) {
     [["docs/contributing/README.md"], true],
     [[".github/skills/radius-code-review/SKILL.md"], true],
     [["docs/diagram.svg"], true],
+    [
+      [
+        "eng/design-notes/gitops/spec.md",
+        "eng/design-notes/gitops/spec/architecture.svg",
+        "eng/design-notes/gitops/spec/architecture.excalidraw"
+      ],
+      true
+    ],
+    [["docs/diagrams/architecture.excalidraw"], true],
     [["LICENSE"], true],
     [[".github/linters/config.yaml"], true],
     [[".github/configs/label-actions.yaml"], true],

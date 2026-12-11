@@ -69,6 +69,23 @@ func identifierValues(properties map[string]any, identifiers []string) ([]string
 	return values, nil
 }
 
+// primaryIdentifierOf returns the values of the schema's primary identifier in properties, joined with "|", or "" when
+// the properties don't give all of them.
+func primaryIdentifierOf(properties map[string]any, schema string) (string, error) {
+	var identifiers readIdentifierSchema
+	if err := json.Unmarshal([]byte(schema), &identifiers); err != nil {
+		return "", err
+	}
+	values, err := identifierValues(properties, identifiers.PrimaryIdentifier)
+	var missing *ucpaws.AWSMissingPropertyError
+	if errors.As(err, &missing) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return strings.Join(values, "|"), nil
+}
+
 func (p *GetAWSResourceWithPost) resolveReadIdentifier(ctx context.Context, properties map[string]any, schema, resourceType, region string) (string, *cloudcontrol.GetResourceOutput, armrpc_rest.Response, error) {
 	var identifiers readIdentifierSchema
 	if err := json.Unmarshal([]byte(schema), &identifiers); err != nil {

@@ -403,10 +403,14 @@ func Updatable(t *testing.T, schema string) []string {
 
 // runSwitchCases runs the cases that create a resource with one handler, then use the other.
 func (s Suite) runSwitchCases(t *testing.T, nameProperty string) {
-	t.Run("create natively, then use Cloud Control", func(t *testing.T) { s.switchHandlers(t, true, "") })
+	then := "then use Cloud Control"
+	if s.NewHandler(awsfake.NewCloudControl()).Options().Routing == native.KeepNative {
+		then = "then keep the native handler where Cloud Control can create the type"
+	}
+	t.Run("create natively, "+then, func(t *testing.T) { s.switchHandlers(t, true, "") })
 	t.Run("create with Cloud Control, then use the native handler", func(t *testing.T) { s.switchHandlers(t, false, "") })
 	if nameProperty != "" {
-		t.Run("create natively without the name, then use Cloud Control", func(t *testing.T) { s.switchHandlers(t, true, nameProperty) })
+		t.Run("create natively without the name, "+then, func(t *testing.T) { s.switchHandlers(t, true, nameProperty) })
 		t.Run("create with Cloud Control without the name, then use the native handler", func(t *testing.T) { s.switchHandlers(t, false, nameProperty) })
 	}
 }
@@ -1494,13 +1498,21 @@ func (s Suite) setsWriteOnly(properties map[string]any) bool {
 // switchHandlers creates a resource with one handler, and then reads, updates, and deletes it with the other, as when
 // a region gains or loses Cloud Control support for the type. When nameProperty is set, the templates leave it out:
 // the native handler generates a name that fits the type's rules, and Cloud Control names the resource itself.
+//
+// A type whose handler keeps it (native.KeepNative) never switches to Cloud Control. Created natively, the native
+// handler still serves every call once Cloud Control can create the type. Created with Cloud Control, as an older UCP
+// that switched every type did, the native handler serves every later call while Cloud Control can still create it.
 func (s Suite) switchHandlers(t *testing.T, nativeFirst bool, nameProperty string) {
 	h := s.newHarness(t)
+	keeps := h.handler.Handler.Options().Routing == native.KeepNative
 	properties, changed := s.Properties, s.Changed
 	if nameProperty != "" {
 		properties, changed = without(properties, nameProperty), without(changed, nameProperty)
 	}
 	h.useNative(nativeFirst)
+	if keeps && !nativeFirst {
+		h.handler.setRouting(native.SwitchToCloudControl)
+	}
 	h.deploy(properties)
 	switch {
 	case nameProperty != "" && nativeFirst:
@@ -1510,7 +1522,12 @@ func (s Suite) switchHandlers(t *testing.T, nativeFirst bool, nameProperty strin
 		require.Equal(t, s.Identifier, h.record().Properties.AWSIdentifier)
 	}
 
-	h.useNative(!nativeFirst)
+	if keeps && !nativeFirst {
+		require.Empty(t, h.handler.reset(), "Cloud Control creates the resource")
+		h.handler.setRouting(native.RoutingUndeclared)
+	} else {
+		h.useNative(!nativeFirst)
+	}
 	h.handler.reset()
 	h.cc.Calls()
 
@@ -1524,9 +1541,15 @@ func (s Suite) switchHandlers(t *testing.T, nativeFirst bool, nameProperty strin
 	before := h.stored()
 	h.remove()
 	h.requireRemoved(before)
-	if nativeFirst {
+	switch {
+	case keeps:
+		require.Empty(t, h.cc.Calls(), "the native handler keeps serving the type where Cloud Control can create it")
+		if _, ok := h.handler.Handler.(native.DeletePreparer); ok && h.onDelete() == schemas.OnDeleteDelete {
+			require.Len(t, h.handler.tokens, 1, "the delete sends the handler's delete token, such as a final snapshot's name")
+		}
+	case nativeFirst:
 		require.Empty(t, h.handler.reset(), "Cloud Control serves every call after the switch")
-	} else {
+	default:
 		require.Empty(t, h.cc.Calls(), "the native handler serves every call after the switch")
 	}
 }
@@ -3035,6 +3058,28 @@ type recorder struct {
 
 	// afterUpdate, when set, runs once, after the next Update call returns.
 	afterUpdate func()
+
+	// routing, when set, replaces the handler's Options().Routing, as for an older UCP that switched every type to
+	// Cloud Control where it can create it.
+	routing native.Routing
+}
+
+// Options returns the handler's options, with routing when it is set.
+func (r *recorder) Options() native.Options {
+	options := r.Handler.Options()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.routing != native.RoutingUndeclared {
+		options.Routing = r.routing
+	}
+	return options
+}
+
+// setRouting sets routing (see recorder.routing).
+func (r *recorder) setRouting(routing native.Routing) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.routing = routing
 }
 
 func (r *recorder) note(method string) {
@@ -3266,8 +3311,12 @@ type scoped struct {
 	r *recorder
 }
 
+// ReadScoped fails with a server error when lose set a loss for "Read", which never reaches the handler.
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
 	s.r.note("Read")
+	if _, lost := s.r.takeLoss("Read"); lost {
+		return nil, errLost
+	}
 	return s.r.Handler.(native.ScopedReader).ReadScoped(ctx, region, identifier, managed)
 }
 

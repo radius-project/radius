@@ -1,6 +1,7 @@
 package tooling
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,22 +30,72 @@ func TestLoadRepositoryManifest(t *testing.T) {
 	}
 }
 
+func TestRepositoryVersionFiles(t *testing.T) {
+	t.Parallel()
+
+	repositoryRoot := filepath.Join("..", "..")
+	manifest, err := LoadManifest(filepath.Join(repositoryRoot, "build", "tools.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tool := range manifest.Tools {
+		if len(tool.VersionFiles) == 0 {
+			continue
+		}
+		t.Run(tool.Name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			originals := make(map[string][]byte)
+			for _, versionFile := range tool.VersionFiles {
+				path := filepath.FromSlash(versionFile.Path)
+				if _, exists := originals[path]; exists {
+					continue
+				}
+				contents, err := os.ReadFile(filepath.Join(repositoryRoot, path))
+				if err != nil {
+					t.Fatalf("read version consumer %s: %v", path, err)
+				}
+				destination := filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(destination, contents, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				originals[path] = contents
+			}
+
+			if err := SyncVersionFiles(root, tool); err != nil {
+				t.Fatal(err)
+			}
+			for path, original := range originals {
+				generated, err := os.ReadFile(filepath.Join(root, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(generated, original) {
+					t.Errorf("%s differs from the tool manifest; run make update-tools", path)
+				}
+			}
+		})
+	}
+}
+
 func TestLoadManifestRejectsUnknownFields(t *testing.T) {
 	contents, err := os.ReadFile(filepath.Join("..", "..", "build", "tools.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid := strings.Replace(string(contents), "update: false", "updat: false", 1)
-	if invalid == string(contents) {
-		t.Fatal("test fixture does not contain update: false")
-	}
+	invalid := append(contents, []byte("\nunknownField: true\n")...)
 	path := filepath.Join(t.TempDir(), "tools.yaml")
-	if err := os.WriteFile(path, []byte(invalid), 0o644); err != nil {
+	if err := os.WriteFile(path, invalid, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	_, err = LoadManifest(path)
-	if err == nil || !strings.Contains(err.Error(), "field updat not found") {
+	if err == nil || !strings.Contains(err.Error(), "field unknownField not found") {
 		t.Fatalf("LoadManifest() error = %v, want unknown-field error", err)
 	}
 }

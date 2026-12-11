@@ -208,8 +208,10 @@ type Cleaner interface {
 // without those whose removal AWS confirmed, and with those the update may have added: members the read before the
 // update didn't show, whose own add succeeded, may have applied, or was being sent. Update calls
 // UpdateRequest.Checkpoint before each call that adds members, with them, and after each removal AWS confirmed, without
-// it, and a failed Update reports what the alias owns in Failure.Owned (see awsapi.ChangeMembers). Once a deploy
-// succeeds, the alias owns the members its template lists.
+// it, and a failed Update reports what the alias owns in Failure.Owned (see awsapi.ChangeMembers). Its Create does the
+// same from CreateRequest.Owned, adding only the members CreateRequest.Current doesn't list, so a failed or lost create
+// never owns a member the parent had before either. Once a deploy succeeds, the alias owns the members its template
+// lists.
 type ScopedReader interface {
 	// ReadScoped returns the properties of the resource with the identifier, with only the members that one of
 	// managed lists, or ErrNotFound when the parent has none of them. managed is nil when UCP has no record of the
@@ -285,6 +287,17 @@ type CreateRequest struct {
 	// search can match resources other aliases manage, because AWS accepts duplicates, leaves those out before it
 	// counts the matches, so they don't make the search ambiguous.
 	Held func(ctx context.Context, identifier string) (bool, error)
+
+	// Current, for a handler that implements ScopedReader, is what ReadScoped returned for the members Properties list,
+	// read before the create, or nil when the parent had none of them. A create adds only the members it doesn't list,
+	// so a member the parent had before, such as one added outside Radius, never becomes the alias's this way. It is
+	// nil outside UCP's request, such as in a test, and then every member counts as new.
+	Current map[string]any
+
+	// Owned and Checkpoint are as in UpdateRequest, for a create of a handler that implements ScopedReader. Owned is
+	// empty for a new create, and the members the lost create may have added when UCP sends it again.
+	Owned      []map[string]any
+	Checkpoint func(owned []map[string]any) error
 }
 
 // Recovery is how UCP finds a create it lost after AWS accepted it, such as when UCP stopped before it saved the
@@ -411,10 +424,9 @@ type Failure struct {
 	// possibly applied.
 	Outcome Outcome
 
-	// Owned, for a failed Update of a handler that implements ScopedReader, are the members the alias owns after the
-	// failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't say: UCP
-	// keeps what the last UpdateRequest.Checkpoint saved, or what the alias owned before when Outcome is
-	// OutcomeRejected.
+	// Owned, for a failed Create or Update of a handler that implements ScopedReader, are the members the alias owns
+	// after the failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't
+	// say: UCP keeps what the last Checkpoint saved, or what the alias owned before when Outcome is OutcomeRejected.
 	Owned []map[string]any
 }
 
@@ -442,11 +454,32 @@ const (
 	ListParent
 )
 
+// Routing is what UCP does with a type a native handler serves in a region where Cloud Control can create it.
+type Routing int
+
+const (
+	// RoutingUndeclared is the zero value. NewRegistry rejects it for a type that has a CloudFormation type.
+	RoutingUndeclared Routing = iota
+
+	// SwitchToCloudControl makes Cloud Control serve the type in every region where it can create it. Declare it only
+	// when Cloud Control's handler does everything the native handler does, including on delete.
+	SwitchToCloudControl
+
+	// KeepNative makes the native handler serve the type in every region, such as one whose delete takes a final
+	// snapshot that Cloud Control's delete doesn't take.
+	KeepNative
+)
+
 // DefaultTimeout is how long UCP waits for an operation when the handler sets no timeout for it.
 const DefaultTimeout = 2 * time.Hour
 
 // Options describe how UCP uses a handler.
 type Options struct {
+	// Routing is what UCP does in a region where Cloud Control can create the type. A type that has a CloudFormation
+	// type must declare it, so a handler never loses what only it does, such as a final snapshot on delete, when AWS
+	// adds Cloud Control support for the type. A hand-written type always uses its handler, so UCP ignores it.
+	Routing Routing
+
 	// List is how the type can be listed.
 	List ListSupport
 
