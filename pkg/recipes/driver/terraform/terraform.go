@@ -53,7 +53,7 @@ var _ driver.Driver = (*terraformDriver)(nil)
 // NewTerraformDriver creates a new instance of driver to execute a Terraform recipe.
 func NewTerraformDriver(ucpConn sdk.Connection, secretProvider *secretprovider.SecretProvider, options TerraformOptions, kubernetesClients kubernetesclientprovider.KubernetesClientProvider) driver.Driver {
 	return &terraformDriver{
-		terraformExecutor: terraform.NewExecutor(ucpConn, secretProvider, kubernetesClients),
+		terraformExecutor: terraform.NewExecutor(ucpConn, secretProvider, kubernetesClients).WithCloudCredentials(options.CloudCredentials),
 		options:           options,
 	}
 }
@@ -65,6 +65,10 @@ type TerraformOptions struct {
 
 	// LogLevel is the log level for Terraform execution. Valid values: TRACE, DEBUG, INFO, WARN, ERROR, OFF. Default: ERROR.
 	LogLevel string
+
+	// CloudCredentials selects how state cleanup authenticates to cloud storage. The zero value is
+	// authorization mode off, which reads the registered UCP credential, as does dryRun.
+	CloudCredentials terraform.CloudCredentials
 }
 
 // terraformDriver represents a driver to interact with Terraform Recipe - deploy recipe, delete resources, etc.
