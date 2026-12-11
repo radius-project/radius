@@ -184,8 +184,7 @@ func Test_ScheduledAction_Create(t *testing.T) {
 }
 
 // Test_ScheduledAction_CreateConflict checks a create AWS answers with ConflictException for an action it doesn't
-// have: it is busy with another change, so UCP answers 409, and when the read that would tell fails, the outcome is
-// unknown.
+// have: AWS changed nothing, so UCP answers 409, and when the read that would tell fails, the outcome is unknown.
 func Test_ScheduledAction_CreateConflict(t *testing.T) {
 	api := newScheduleAPI()
 	api.errs["CreateScheduledAction"] = fault(conflict, "busy")
@@ -194,7 +193,7 @@ func Test_ScheduledAction_CreateConflict(t *testing.T) {
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.Conflict)
-	require.Contains(t, failure.Message, "The namespace analytics is busy")
+	require.Contains(t, failure.Message, "AWS answered the create of the scheduled action with a conflict, so it changed nothing")
 
 	api.errs["GetScheduledAction"] = fault("ThrottlingException", "slow down")
 	id, err = NewScheduledAction(api).Create(t.Context(), native.CreateRequest{Region: region, Properties: schedule})

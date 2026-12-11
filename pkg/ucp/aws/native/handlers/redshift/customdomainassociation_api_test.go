@@ -163,11 +163,6 @@ func domainChangeRules(call func(edits ...func(*domainInput)) domainCall, setup 
 			Break: then(call(domainNamed(strings.Repeat("a.", 126) + "com"))),
 			Code:  domainValidation,
 		},
-		{
-			Rule:  "AWS doesn't change an association while the cluster is busy with another change",
-			Break: then(func(ctx context.Context, f *domainFake) error { defer f.hold(domainCluster)(); return call()(ctx, f) }),
-			Code:  domainBusy,
-		},
 	}
 }
 

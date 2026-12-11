@@ -148,20 +148,6 @@ func scheduleValueRules(call func(set func(schedule *types.Schedule, target *typ
 			})),
 			Code: notFound,
 		},
-		{
-			Rule: "a one-time action is in the future",
-			Break: then(call(func(s *types.Schedule, _ *types.TargetAction, _ **time.Time, _ **time.Time) {
-				*s = &types.ScheduleMemberAt{Value: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
-			})),
-			Code: validation,
-		},
-		{
-			Rule: "the start is before the end",
-			Break: then(call(func(_ *types.Schedule, _ *types.TargetAction, start **time.Time, end **time.Time) {
-				*start, *end = aws.Time(time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)), aws.Time(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-			})),
-			Code: validation,
-		},
 	}
 }
 

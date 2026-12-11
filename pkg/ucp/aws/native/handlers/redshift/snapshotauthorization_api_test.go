@@ -152,7 +152,9 @@ var snapshotAPI = map[string]nativetest.Call{
 			},
 		},
 		Unclear: snapshotChangeUnclear + " The page doesn't say how soon AWS lists an account it authorized; the fake lists " +
-			"it at once.",
+			"it at once. The management guide says only manual snapshots can be shared, without the error code; the fake " +
+			"answers InvalidClusterSnapshotState. The page doesn't say whether sharing an encrypted snapshot needs a KMS " +
+			"permission of the caller.",
 	},
 	"RevokeSnapshotAccess": {
 		Doc: snapshotReference + "API_RevokeSnapshotAccess.html",

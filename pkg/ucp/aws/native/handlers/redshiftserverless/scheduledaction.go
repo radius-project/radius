@@ -445,9 +445,25 @@ func (h *ScheduledAction) Create(ctx context.Context, request native.CreateReque
 		}
 	}
 	if err != nil {
-		return created(name, rejected("The namespace "+aws.ToString(in.namespace), err))
+		return created(name, scheduleRejected("create", err))
 	}
 	return name, nil
+}
+
+// scheduleRejected returns the error of a create or an update AWS answered with err. ConflictException, which the API
+// reference names without saying when, means AWS changed nothing, so UCP answers 409 and the caller deploys again. A
+// ConflictException after the SDK retried the call isn't: an earlier attempt whose answer was lost may have made the
+// change, so its outcome is unknown.
+func scheduleRejected(what string, err error) error {
+	if awsapi.HasCode(err, conflict) && !awsapi.Retried(err) {
+		return &native.Failure{
+			Message:     fmt.Sprintf("AWS answered the %s of the scheduled action with a conflict, so it changed nothing. Deploy again: %s", what, err.Error()),
+			ClientError: true,
+			Conflict:    true,
+			Outcome:     native.OutcomeRejected,
+		}
+	}
+	return awsapi.Rejected(err)
 }
 
 // Update sends the properties the template changed. AWS has no call that removes StartTime or EndTime, so a template
@@ -494,7 +510,7 @@ func (h *ScheduledAction) Update(ctx context.Context, request native.UpdateReque
 		}
 	}
 	_, err := h.api.UpdateScheduledAction(ctx, update, inRegion(request.Region), noRetry)
-	return rejected("The scheduled action "+request.Identifier, awsapi.NotFound(err, notFound))
+	return scheduleRejected("update", awsapi.NotFound(err, notFound))
 }
 
 // Delete deletes the scheduled action.
