@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -341,8 +342,24 @@ func Test_DynamicResourceController_Run(t *testing.T) {
 				db.EXPECT().Get(gomock.Any(), resourceID).Return(resourceWithSize(3), nil)
 			},
 			want: ctrl.NewFailedResult(v1.ErrorDetails{
-				Code:    v1.CodeInvalidRequestContent,
-				Message: `code InvalidRequestContent: err Schema validation failed: resource data validation failed: Error at "size": value must be a string`,
+				Code: v1.CodeInvalidRequestContent,
+				// The code is already carried in Code; it is no longer repeated
+				// in the message by stringifying the whole ErrClientRP.
+				Message: `Schema validation failed: resource data validation failed: Error at "size": value must be a string`,
+			}),
+		},
+		{
+			// A database failure is not the request's fault: it must not come
+			// back as InvalidRequestContent.
+			name:         "dependency failure reading the resource",
+			resourceType: recipeResourceType,
+			method:       v1.OperationPut,
+			setupDB: func(db *database.MockClient, resourceID string) {
+				db.EXPECT().Get(gomock.Any(), resourceID).Return(nil, errors.New("database unavailable"))
+			},
+			want: ctrl.NewFailedResult(v1.ErrorDetails{
+				Code:    v1.CodeInternal,
+				Message: "failed to access and validate resource data: database unavailable",
 			}),
 		},
 		{
