@@ -75,6 +75,11 @@ func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) (any, error) 
 			if err != nil {
 				return nil, err
 			}
+			if claim.Outcome == executionstore.ClaimCompleted {
+				if err := h.service.RepairFinishedDeleteStatus(ctx, claim.Operation); err != nil {
+					return nil, err
+				}
+			}
 			return &wire.ClaimResult{Outcome: string(claim.Outcome), Attempt: claim.Attempt(),
 				AsyncOperationID: claim.Operation.AsyncOperationID, Result: claim.Operation.Result}, nil
 		})

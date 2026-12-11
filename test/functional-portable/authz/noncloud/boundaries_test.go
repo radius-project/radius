@@ -80,12 +80,9 @@ func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
 // finalizer with DeletionAuthorized=True/CleanupInProgress while UCP revokes its work and
 // deletes only the outputs UCP recorded for that template UID, then releases it. A
 // recreated template or namespace, or a non-terminating template, is refused with
-// ExecutionRecordNotActive (403) and keeps its finalizer and outputs. This skip is the
-// Enforce activation gate: replace it with cluster-backed cases for exact-UID output
-// deletion, held-lease and pending-create recovery, retry after a UCP failure, and
-// finalizer release only after durable receipts.
+// ExecutionRecordNotActive (403) and keeps its finalizer and outputs.
 func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
-	t.Skip("activation gate: requires Stack D isolation readiness, its owned-output delete executor and cluster-backed cases for exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, and finalizer release only after durable receipts; until then UCP reports every enforce source deletion as AuthorizationUnavailable (503)")
+	t.Skip("not yet runnable in Enforce: the cluster-backed cases (exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, finalizer release only after durable receipts) need a DeploymentTemplate deployed through the engine in enforce, blocked by radius-project/deployment-engine#764 (R12/R14), and a UCP fault-injection hook the functional harness lacks; the lifecycle is covered by pkg/ucp/internal/execution controller deletion unit and envtest suites")
 }
 
 // Expected: a provider writing to the data-access service for an operation it is not

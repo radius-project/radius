@@ -109,7 +109,7 @@ func newServiceFixture(t *testing.T, method string) *serviceFixture {
 	f.startOperation(t, record.ID, etag, strings.ToLower(resourceID))
 	catalog, err := authorization.NewCatalog([]authorization.Registration{{Type: "Contoso.Test/widgets"}})
 	require.NoError(t, err)
-	f.options = Options{Database: f.db, Reader: f.reader, Inventory: f.store, Identity: contextIdentity{}, Catalog: catalog, Location: "local", Now: func() time.Time { return f.now }}
+	f.options = Options{Database: f.db, Reader: f.reader, Inventory: f.store, Identity: contextIdentity{}, Catalog: catalog, Location: "local", Now: func() time.Time { return f.now }, ComponentMode: authz.ModeEnforce}
 	f.service, err = NewService(f.options)
 	require.NoError(t, err)
 	return f
@@ -263,11 +263,7 @@ func TestServiceMutations(t *testing.T) {
 }
 
 func TestServiceDeleteRequiresOneConditionalDelete(t *testing.T) {
-	seed := func(t *testing.T, f *serviceFixture) *database.Object {
-		obj := &database.Object{Metadata: database.Metadata{ID: resourceID}, Data: map[string]any{"provisioningState": "Deleting"}}
-		require.NoError(t, f.db.Client.Save(t.Context(), obj, database.WithCreateOnly()))
-		return obj
-	}
+	seed := seedDeleteTarget
 	t.Run("unconditional delete is rejected without a backend delete", func(t *testing.T) {
 		f := newServiceFixture(t, "DELETE")
 		seed(t, f)
@@ -291,13 +287,19 @@ func TestServiceDeleteRequiresOneConditionalDelete(t *testing.T) {
 		require.NoError(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(replacement.ETag)))
 		require.Equal(t, 2, f.db.deletes)
 	})
-	t.Run("backend outcome is forwarded unchanged", func(t *testing.T) {
+	t.Run("backend outcome is forwarded", func(t *testing.T) {
 		for _, backendErr := range []error{&database.ErrNotFound{ID: resourceID}, errors.New("backend unavailable")} {
 			f := newServiceFixture(t, "DELETE")
 			obj := seed(t, f)
 			f.db.deleteErr = backendErr
 			err := f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(obj.ETag))
-			require.Same(t, backendErr, err)
+			if errors.Is(backendErr, &database.ErrNotFound{}) {
+				require.Same(t, backendErr, err)
+			} else {
+				// An ambiguous outcome keeps its cause and reports the pending inventory.
+				require.ErrorIs(t, err, backendErr)
+				require.ErrorContains(t, err, "inventory remains pending")
+			}
 			require.Equal(t, 1, f.db.deletes)
 		}
 	})
