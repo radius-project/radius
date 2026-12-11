@@ -482,6 +482,46 @@ func RunTest(t *testing.T, client database.Client, clear func(t *testing.T)) {
 		require.NotNil(t, obj1Get)
 	})
 
+	// ETags must never repeat across resource incarnations: a delete conditioned on
+	// a deleted incarnation's ETag must not delete an identical replacement.
+	t.Run("recreated_identical_resource_gets_new_etag", func(t *testing.T) {
+		clear(t)
+
+		first := createObject(Resource1ID, Data1)
+		require.NoError(t, client.Save(ctx, &first, database.WithCreateOnly()))
+		require.NotEmpty(t, first.ETag)
+		require.NoError(t, client.Delete(ctx, Resource1ID.String(), database.WithETag(first.ETag)))
+
+		replacement := createObject(Resource1ID, Data1)
+		require.NoError(t, client.Save(ctx, &replacement, database.WithCreateOnly()))
+		require.NotEqual(t, first.ETag, replacement.ETag)
+
+		err := client.Delete(ctx, Resource1ID.String(), database.WithETag(first.ETag))
+		require.ErrorIs(t, err, &database.ErrConcurrency{})
+
+		stored, err := client.Get(ctx, Resource1ID.String())
+		require.NoError(t, err)
+		require.Equal(t, replacement.ETag, stored.ETag)
+		require.JSONEq(t, string(MarshalOrPanic(Data1)), string(MarshalOrPanic(stored.Data)))
+	})
+
+	t.Run("save_identical_content_gets_new_etag", func(t *testing.T) {
+		clear(t)
+
+		obj := createObject(Resource1ID, Data1)
+		require.NoError(t, client.Save(ctx, &obj))
+		previous := obj.ETag
+
+		require.NoError(t, client.Save(ctx, &obj, database.WithETag(previous)))
+		require.NotEqual(t, previous, obj.ETag)
+
+		err := client.Delete(ctx, Resource1ID.String(), database.WithETag(previous))
+		require.ErrorIs(t, err, &database.ErrConcurrency{})
+		stored, err := client.Get(ctx, Resource1ID.String())
+		require.NoError(t, err)
+		require.Equal(t, obj.ETag, stored.ETag)
+	})
+
 	t.Run("delete_cannot_delete_missing_resource_with_not_matching_etag", func(t *testing.T) {
 		clear(t)
 

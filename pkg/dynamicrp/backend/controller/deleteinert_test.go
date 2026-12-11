@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"testing"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
@@ -45,8 +46,16 @@ func Test_InertDeleteController_Run(t *testing.T) {
 		ResourceID: "/planes/radius/testing/resourceGroups/test-group/providers/Applications.Test/exampleResources/my-example",
 	}
 
-	// Controller needs to call delete on the resource.
-	databaseClient.EXPECT().Delete(gomock.Any(), request.ResourceID).Return(nil).Times(1)
+	// The controller deletes exactly the incarnation it read.
+	gomock.InOrder(
+		databaseClient.EXPECT().Get(gomock.Any(), request.ResourceID).
+			Return(&database.Object{Metadata: database.Metadata{ID: request.ResourceID, ETag: "incarnation-etag"}}, nil).Times(1),
+		databaseClient.EXPECT().Delete(gomock.Any(), request.ResourceID, gomock.Any()).
+			DoAndReturn(func(_ context.Context, _ string, opts ...database.DeleteOptions) error {
+				require.Equal(t, "incarnation-etag", database.NewDeleteConfig(opts...).ETag)
+				return nil
+			}).Times(1),
+	)
 
 	result, err := controller.Run(t.Context(), request)
 	require.NoError(t, err)

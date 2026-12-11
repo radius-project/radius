@@ -13,16 +13,19 @@ data:
     environment:
       name: self-hosted
       roleLocation: "global"
+    {{- /* In enforce mode the provider's only store is UCP's data-access service. */}}
+    {{- if ne (include "radius.authz.mode" .) "enforce" }}
     databaseProvider:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        {{- include "radius.database.postgresql" (dict "ctx" . "name" "dynamic_rp") | nindent 8 }}
+        {{- include "radius.database.postgresql" (dict "root" . "component" "dynamic-rp" "env" "POSTGRES_PASSWORD") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
         context: ""
         namespace: "radius-system"
+    {{- end }}
     {{- end }}
     queueProvider:
       provider: "apiserver"

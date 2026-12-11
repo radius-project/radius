@@ -220,6 +220,11 @@ func (r *Runtime) Missing(api string) error {
 	if !ok {
 		return fmt.Errorf("unknown execution API %q", api)
 	}
+	return r.missing(api, required)
+}
+
+// missing reports, as API api, the adapters in required that r lacks.
+func (r *Runtime) missing(api string, required []string) error {
 	var missing []string
 	for _, adapter := range required {
 		if r == nil || !r.present(adapter) {
@@ -254,13 +259,17 @@ func (r *Runtime) Status() Status {
 }
 
 func (r *Runtime) authority() (*Authority, error) {
-	return NewAuthority(AuthorityOptions{
+	return NewAuthority(r.authorityOptions())
+}
+
+func (r *Runtime) authorityOptions() AuthorityOptions {
+	return AuthorityOptions{
 		Store: r.options.Store, Catalog: r.options.Catalog, Identities: ContextIdentities{},
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
 		Submitter: r.options.Submitter, Controller: r.options.Controller, Now: r.options.Now,
 		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
 		SlotKey: r.options.SlotKey,
-	})
+	}
 }
 
 func (r *Runtime) provider() (*ProviderAuthority, error) {
@@ -289,8 +298,13 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // for the deployment (see bindDeployment). Either is bound as
 // WithRoutedOperation binds it, with its path, so the envelope transport
 // attaches the new envelope, including under a downstream path base. Any
-// failure returns a response and req must not be forwarded. In dryRun a
-// deployment PUT is previewed and forwarded unbound; any other request, and
+// failure returns a response and req must not be forwarded. A direct write,
+// one a caller other than a verified component sends straight to a
+// provider-owned resource on a radius plane, is bound to a direct record and
+// its one operation (see Runtime.bindDirect), which end with the provider's
+// synchronous response or its worker's completion (see
+// Runtime.directFinalizer). In dryRun a deployment PUT or direct write is
+// previewed and forwarded unbound; any other request, and
 // every request outside enforce and dryRun, is returned unbound.
 // Verified submitter mutations without any callback header are denied before
 // root or callback dispatch in enforce, and reported in dryRun.
@@ -328,6 +342,10 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		r.previewDeployment(req, escapedPath)
 		return req, nil
 	}
+	if mode == authz.ModeDryRun && !named && directCandidate(req, escapedPath) {
+		r.previewDirect(req, escapedPath)
+		return req, nil
+	}
 	if mode != authz.ModeEnforce {
 		return req, nil
 	}
@@ -340,6 +358,22 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		op, finish, reader, err = r.bindCallback(req, anchor, anchorErr, escapedPath)
 	case deploymentCandidate(req, escapedPath):
 		op, err = r.bindDeployment(req, escapedPath)
+	case directCandidate(req, escapedPath):
+		// As for a deployment, an incomplete runtime denies the write: it
+		// cannot tell whether a provider owns the target.
+		if err = r.missingDirect(); err != nil {
+			break
+		}
+		route, direct, rerr := r.directRoute(req, escapedPath)
+		if rerr == nil && !direct {
+			return req, nil
+		}
+		if err = rerr; err == nil {
+			op, err = r.bindDirect(req, route)
+		}
+		if err == nil {
+			finish = r.directFinalizer(op.RecordID, op.ID)
+		}
 	default:
 		return req, nil
 	}

@@ -11,28 +11,94 @@ metadata:
 data:
   init-db.sh: |
     #!/bin/bash
-    set -e
+    # Creates or reconciles one least-privilege role and database per Radius component, each with
+    # its own password. PostgreSQL runs it on first start; the postStart hook reruns it with
+    # --reconcile on every start, so upgrades and rotated Secrets converge. Connections use the
+    # local socket as the superuser. The ConfigMap is mounted executable, so PostgreSQL executes
+    # rather than sources it on first start, and exit ends only this script.
+    #
+    # RADIUS_PROVIDER_DATABASE_LOGIN is "revoked" in enforce mode and "allowed" otherwise. Revoked
+    # provider roles are NOLOGIN and their sessions are ended, so in enforce mode no provider can
+    # write its database directly, whatever its binary version. UCP checks this before enforce.
+    # In enforce mode UCP's own ucp role reads and writes the provider databases for its
+    # data-access service, so UCP never signs in as a revoked provider role; otherwise the ucp
+    # role has no access to them.
+    set -euo pipefail
 
-    RESOURCE_PROVIDERS=("ucp" "applications_rp" "dynamic_rp")
+    PROVIDER_LOGIN="${RADIUS_PROVIDER_DATABASE_LOGIN:?}"
+    case "$PROVIDER_LOGIN" in
+        allowed) PROVIDER_ROLE_LOGIN=LOGIN ;;
+        revoked) PROVIDER_ROLE_LOGIN=NOLOGIN ;;
+        *) echo "RADIUS_PROVIDER_DATABASE_LOGIN must be allowed or revoked, not $PROVIDER_LOGIN" >&2; exit 1 ;;
+    esac
 
-    for RESOURCE_PROVIDER in "${RESOURCE_PROVIDERS[@]}"; do
-        echo "Creating database and user for $RESOURCE_PROVIDER"
-        psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
-            DO \$\$
-            BEGIN
-                IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$RESOURCE_PROVIDER') THEN
-                    CREATE USER $RESOURCE_PROVIDER WITH PASSWORD '$POSTGRES_PASSWORD';
-                END IF;
-            END
-            \$\$;
-            SELECT 'CREATE DATABASE $RESOURCE_PROVIDER OWNER $RESOURCE_PROVIDER' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '$RESOURCE_PROVIDER')\gexec
-            GRANT ALL PRIVILEGES ON DATABASE $RESOURCE_PROVIDER TO $RESOURCE_PROVIDER;
+    if [[ "${1:-}" == "--reconcile" ]]; then
+        for _ in $(seq 1 60); do
+            pg_isready --quiet --username "$POSTGRES_USER" && break
+            sleep 2
+        done
+    fi
+
+    declare -A PASSWORDS=(
+        ["ucp"]="${UCP_DATABASE_PASSWORD:?}"
+        ["applications_rp"]="${APPLICATIONS_RP_DATABASE_PASSWORD:?}"
+        ["dynamic_rp"]="${DYNAMIC_RP_DATABASE_PASSWORD:?}"
+    )
+    declare -A LOGINS=([ucp]=LOGIN [applications_rp]=$PROVIDER_ROLE_LOGIN [dynamic_rp]=$PROVIDER_ROLE_LOGIN)
+    declare -A PROVIDERS=([ucp]=off [applications_rp]=on [dynamic_rp]=on)
+    MEDIATED=off
+    [[ "$PROVIDER_LOGIN" == revoked ]] && MEDIATED=on
+    PROVIDER_ROLES="'applications_rp', 'dynamic_rp'"
+
+    # endProviderSessions ends provider sessions until none remain. pg_terminate_backend only
+    # signals, so it polls; a session that authenticated just before NOLOGIN committed is caught by
+    # a later pass.
+    endProviderSessions() {
+        local remaining=unknown
+        for _ in $(seq 1 30); do
+            remaining=$(psql -tAq -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+                -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE usename IN ($PROVIDER_ROLES)") || remaining=unknown
+            [[ "$remaining" == 0 ]] && return 0
+            psql -tAq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+                -c "SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE usename IN ($PROVIDER_ROLES)" >/dev/null || true
+            sleep 1
+        done
+        echo "Provider database sessions remain after revocation: $remaining" >&2
+        return 1
+    }
+
+    for attempt in 1 2 3 4 5; do
+        failed=0
+        for ROLE in ucp applications_rp dynamic_rp; do
+            echo "Reconciling database and role for $ROLE"
+            psql -v ON_ERROR_STOP=1 -v role="$ROLE" -v password="${PASSWORDS[$ROLE]}" -v maindb="$POSTGRES_DB" \
+                -v login="${LOGINS[$ROLE]}" -v provider="${PROVIDERS[$ROLE]}" -v mediated="$MEDIATED" \
+                --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-'EOSQL' || failed=1
+            -- New roles start without login; the ALTER below grants it only where the mode allows.
+            SELECT format('CREATE ROLE %I NOLOGIN', :'role') WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = :'role')\gexec
+            ALTER ROLE :"role" WITH :login NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'password';
+            -- Revoke before terminating, so an ended session cannot reconnect.
+            SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE usename = :'role' AND :'login' = 'NOLOGIN';
+            SELECT format('CREATE DATABASE %I', :'role') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'role')\gexec
+            -- The superuser owns the database, so the component role cannot drop it (for example from
+            -- template1, which admits every role). This also converges databases created with the role as owner.
+            ALTER DATABASE :"role" OWNER TO CURRENT_USER;
+            -- Only the owning role may connect to a component database.
+            -- Earlier charts granted ALL on the database; GRANT only adds, so revoke direct grants first.
+            REVOKE ALL ON DATABASE :"role" FROM PUBLIC, :"role";
+            GRANT CONNECT, TEMPORARY ON DATABASE :"role" TO :"role";
+            \if :provider
+            \if :mediated
+            GRANT CONNECT ON DATABASE :"role" TO ucp;
+            \else
+            REVOKE ALL ON DATABASE :"role" FROM ucp;
+            \endif
+            \endif
+            REVOKE ALL ON DATABASE :"maindb" FROM PUBLIC;
+            REVOKE ALL ON DATABASE postgres FROM PUBLIC;
     EOSQL
-    done
-
-    for RESOURCE_PROVIDER in "${RESOURCE_PROVIDERS[@]}"; do
-        echo "Creating tables in database $RESOURCE_PROVIDER"
-        psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$RESOURCE_PROVIDER" <<-EOSQL
+            psql -v ON_ERROR_STOP=1 -v role="$ROLE" -v provider="${PROVIDERS[$ROLE]}" -v mediated="$MEDIATED" \
+                --username "$POSTGRES_USER" --dbname "$ROLE" <<-'EOSQL' || failed=1
             CREATE TABLE IF NOT EXISTS resources (
                 id TEXT PRIMARY KEY NOT NULL,
                 original_id TEXT NOT NULL,
@@ -44,10 +110,35 @@ data:
                 resource_data JSONB NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_resource_query ON resources (resource_type, root_scope);
-            -- The table is created by the superuser, so grant the per-RP user the privileges it
-            -- needs to read and write its own data (matches build/scripts/start-radius.sh).
-            GRANT ALL PRIVILEGES ON TABLE resources TO "$RESOURCE_PROVIDER";
-            GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO "$RESOURCE_PROVIDER";
+            -- The superuser owns the table, so the component role can read and write rows but
+            -- cannot alter, truncate or drop it.
+            ALTER TABLE resources OWNER TO CURRENT_USER;
+            -- Earlier charts granted ALL on the table and sequences; GRANT only adds, so revoke
+            -- direct grants first so upgraded installations converge on the restricted set.
+            REVOKE ALL ON TABLE resources FROM PUBLIC, :"role";
+            REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"role";
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE resources TO :"role";
+            -- The database owner owns public, and a schema owner can drop anything in it.
+            ALTER SCHEMA public OWNER TO CURRENT_USER;
+            REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+            GRANT USAGE ON SCHEMA public TO :"role";
+            \if :provider
+            \if :mediated
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE resources TO ucp;
+            GRANT USAGE ON SCHEMA public TO ucp;
+            \else
+            REVOKE ALL ON TABLE resources FROM ucp;
+            REVOKE ALL ON SCHEMA public FROM ucp;
+            \endif
+            \endif
     EOSQL
+        done
+        if [[ $failed == 0 && "$PROVIDER_LOGIN" == revoked ]]; then
+            endProviderSessions || failed=1
+        fi
+        [[ $failed == 0 ]] && exit 0
+        echo "Reconciliation attempt $attempt failed; retrying" >&2
+        sleep 3
     done
+    exit 1
 {{- end }}

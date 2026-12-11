@@ -30,7 +30,7 @@ spec:
         radius.io/profiler-enabled: {{ .Values.ucp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
-        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | sha256sum }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "root" . "component" "ucp" "env" "POSTGRES_PASSWORD") | sha256sum }}
         {{- end }}
         checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
         checksum/caller-authentication: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | sha256sum }}
@@ -83,12 +83,10 @@ spec:
           value: '/var/tls/cert'
         - name: PORT
           value: '9443'
-        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
-        - name: POSTGRES_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "radius.database.secretName" . | quote }}
-              key: POSTGRES_PASSWORD
+        {{- if .Values.database.enabled }}
+        {{- with include "radius.database.passwordEnvEntry" (dict "root" $ "component" "ucp" "env" "POSTGRES_PASSWORD") }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- end }}
         {{- if .Values.global.rootCA.cert }}
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}

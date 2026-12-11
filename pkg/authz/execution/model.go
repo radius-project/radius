@@ -113,6 +113,12 @@ type Approval struct {
 	// PUT, so the controller's later PUT under the record must send the same
 	// method, path, api-version, bound headers and canonical JSON body.
 	RootInputHash string `json:"rootInputHash,omitempty"`
+	// Direct marks a root record UCP issues for one user write that a client
+	// sends straight to a resource provider rather than through a deployment.
+	// It approves exactly that write: one bound that is also its one route,
+	// and no deployment bounds, bodies, recipe, provenance or parent. The
+	// submitter is the provider that owns the target. See ValidateDirect.
+	Direct bool `json:"direct,omitempty"`
 }
 
 // ContainsPair reports exact action/target membership under canonical ID casing.

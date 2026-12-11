@@ -134,11 +134,18 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 	return nil
 }
 
-// DeleteResource deletes only the exact persisted operation resource.
+// DeleteResource deletes only the exact persisted operation resource incarnation.
+// Exactly one conditional delete is issued with the caller's nonempty ETag,
+// which the caller read before deciding to delete. The backend outcome is
+// returned unchanged: ErrConcurrency means nothing was deleted. This method
+// never refetches the ETag or retries.
 func (s *Service) DeleteResource(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target string, options ...database.DeleteOptions) error {
 	_, err := s.admit(ctx, envelope, attempt, work, target, DeleteResource)
 	if err != nil {
 		return err
+	}
+	if database.NewDeleteConfig(options...).ETag == "" {
+		return &database.ErrInvalid{Message: "data access delete requires the nonempty ETag of the resource read before deleting"}
 	}
 	return s.database.Delete(ctx, target, options...)
 }
@@ -241,8 +248,9 @@ func setOrDelete(fields map[string]json.RawMessage, field string, value any, len
 // StatusUpdate exposes lifecycle fields only. Status IDs, links, location,
 // request identity, start time and timestamps are never supplied by the caller.
 type StatusUpdate struct {
-	State v1.ProvisioningState
-	Error *v1.ErrorDetails
+	State      v1.ProvisioningState
+	Error      *v1.ErrorDetails
+	Properties map[string]any
 }
 
 // CreateStatus creates the current operation's server-derived Accepted status.
@@ -333,6 +341,9 @@ func (s *Service) UpdateStatus(ctx context.Context, envelope execution.Envelope,
 	}
 	if update.Error != nil {
 		fields["error"] = update.Error
+	}
+	if update.Properties != nil {
+		fields["properties"] = update.Properties
 	}
 	return s.patch(ctx, obj, fields)
 }

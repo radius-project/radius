@@ -28,7 +28,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        {{- include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | nindent 8 }}
+        {{- include "radius.database.postgresql" (dict "root" . "component" "ucp" "env" "POSTGRES_PASSWORD") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -45,6 +45,55 @@ data:
       apiserver:
         context: ""
         namespace: "radius-system"
+
+    {{- if eq (include "radius.authz.mode" .) "enforce" }}
+
+    # Each provider's store and queue. Only UCP holds this access and RBAC; providers reach
+    # them through UCP's data-access service, which routes by the owner in routing.componentOwners.
+    # UCP signs in to the provider databases with its own role, because enforce revokes the provider roles' logins.
+    dataAccess:
+      backends:
+        {{- range list "applications-rp" "dynamic-rp" }}
+        - component: "{{ . }}.{{ $.Release.Namespace }}.svc"
+          databaseProvider:
+          {{- if $.Values.database.enabled }}
+            provider: "postgresql"
+            postgresql:
+              url: "{{ include "radius.database.url" (dict "root" $ "component" "ucp" "database" . "env" "POSTGRES_PASSWORD") }}"
+          {{- else }}
+            provider: "apiserver"
+            apiserver:
+              context: ""
+              namespace: "radius-system"
+          {{- end }}
+        {{- end }}
+
+    dataAccessQueues:
+      {{- range $component, $queue := dict "applications-rp" "radius" "dynamic-rp" "dynamic-rp" }}
+      "{{ $component }}.{{ $.Release.Namespace }}.svc":
+        provider: "apiserver"
+        name: "{{ $queue }}"
+        apiserver:
+          context: ""
+          namespace: "radius-system"
+      {{- end }}
+
+    # UCP verifies these provider write paths are revoked before it activates enforce.
+    providerRevocation:
+      kubernetes:
+        storeNamespace: "radius-system"
+        serviceAccounts:
+          {{- range list "applications-rp" "dynamic-rp" }}
+          - namespace: "{{ $.Release.Namespace }}"
+            name: "{{ . }}"
+          {{- end }}
+      {{- if $.Values.database.enabled }}
+      postgresql:
+        roles:
+          - "applications_rp"
+          - "dynamic_rp"
+      {{- end }}
+    {{- end }}
 
     profilerProvider:
       enabled: {{ .Values.ucp.profilerEnabled | default false }}

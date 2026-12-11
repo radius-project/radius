@@ -45,6 +45,7 @@ func TestDefaultSyncDelete(t *testing.T) {
 		{"sync-delete-non-existing-resource", "", &database.ErrNotFound{}, nil, false, http.StatusNoContent},
 		{"sync-delete-existing-resource-blocked-by-filter", "", nil, nil, true, http.StatusConflict},
 		{"sync-delete-fails-resource-notfound", "", nil, &database.ErrNotFound{}, false, http.StatusNoContent},
+		{"sync-delete-concurrent-change-conflicts", "", nil, &database.ErrConcurrency{}, false, http.StatusConflict},
 	}
 
 	for _, tt := range deleteCases {
@@ -64,16 +65,19 @@ func TestDefaultSyncDelete(t *testing.T) {
 			mds.EXPECT().
 				Get(gomock.Any(), gomock.Any()).
 				Return(&database.Object{
-					ID:   appDataModel.ID,
-					Data: appDataModel,
+					Metadata: database.Metadata{ID: appDataModel.ID, ETag: "incarnation-etag"},
+					Data:     appDataModel,
 				}, tt.getErr).
 				Times(1)
 
 			if tt.getErr == nil && !tt.rejectedByFilter {
 
 				mds.EXPECT().
-					Delete(gomock.Any(), gomock.Any()).
-					Return(tt.deleteErr).
+					Delete(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ string, options ...database.DeleteOptions) error {
+						require.Equal(t, "incarnation-etag", database.NewDeleteConfig(options...).ETag, "deletes exactly the incarnation it read")
+						return tt.deleteErr
+					}).
 					Times(1)
 			}
 

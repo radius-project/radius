@@ -240,6 +240,22 @@ func ValidateRootInput(a Approval) error {
 	return nil
 }
 
+// ValidateDirect checks the stored shape of a direct record. Violations
+// return database.ErrInvalid.
+func ValidateDirect(a Approval) error {
+	if !a.Direct {
+		return nil
+	}
+	if len(a.Bounds) != 1 || len(a.Routes) != 1 || a.Routes[0] != a.Bounds[0] ||
+		!slices.Equal(a.Actions, []string{a.Bounds[0].Action}) || !slices.Equal(a.Targets, []string{a.Bounds[0].Target}) ||
+		a.Application != "" || a.Environment != "" || a.TemplateDigest != "" || a.ExpansionDigest != "" ||
+		len(a.PropertyReferences) != 0 || len(a.Bodies) != 0 || a.Recipe != nil || a.ParentRecordID != "" ||
+		a.Provenance != nil || a.DeleteOnly || a.NestedDeployment != "" || a.RootInputHash != "" {
+		return &database.ErrInvalid{Message: "execution direct record is malformed"}
+	}
+	return nil
+}
+
 // sameProvenance reports exact equality, including absence.
 func sameProvenance(a, b *Provenance) bool { return reflect.DeepEqual(a, b) }
 

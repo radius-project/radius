@@ -114,12 +114,8 @@ func verifiedTokenContext(t *testing.T, now time.Time, component string) context
 }
 
 func TestContextIdentityComposesActualDataAuthority(t *testing.T) {
-	identity, err := NewContextIdentity("radius-system")
-	require.NoError(t, err)
-	f := newServiceFixture(t, "PUT")
-	f.options.Identity = identity
-	f.service, err = NewService(f.options)
-	require.NoError(t, err)
+	h := newHTTPFixture(t, "PUT", nil)
+	f, r := h.m, h.r
 	ctx := verifiedTokenContext(t, f.now, "dynamic-rp")
 	require.NoError(t, f.service.SaveResource(ctx, f.env, f.attempt, f.work, outputObject(f), database.WithCreateOnly()))
 	other := verifiedTokenContext(t, f.now, "applications-rp")
@@ -129,11 +125,8 @@ func TestContextIdentityComposesActualDataAuthority(t *testing.T) {
 	denialCode(t, f.service.SaveResource(ctx, f.env, f.attempt, f.work, outputObject(f), database.WithCreateOnly()), v1.CodeExecutionRecordNotActive)
 	require.Equal(t, 1, f.db.saves)
 
-	r := newReadFixture(t)
-	r.options.Identity = identity
-	r.rebuild(t)
 	ctx = verifiedTokenContext(t, r.now, "dynamic-rp")
-	_, err = r.reader.GetResource(ctx, executionstore.DependencyRead{Target: readResource})
+	_, err := r.reader.GetResource(ctx, executionstore.DependencyRead{Target: readResource})
 	require.NoError(t, err)
 	_, err = r.reader.GetResource(ctx, r.request)
 	require.NoError(t, err)
@@ -145,12 +138,8 @@ func TestContextIdentityComposesActualDataAuthority(t *testing.T) {
 }
 
 func TestContextIdentityDryRunUnavailableKeysNeverGrantsStorage(t *testing.T) {
-	f := newServiceFixture(t, "PUT")
-	identity, err := NewContextIdentity("radius-system")
-	require.NoError(t, err)
-	f.options.Identity = identity
-	f.service, err = NewService(f.options)
-	require.NoError(t, err)
+	h := newHTTPFixture(t, "PUT", nil)
+	f, r := h.m, h.r
 	verifier, err := token.New(token.Config{
 		Namespace: "radius-system", Audience: "ucp", Now: func() time.Time { return f.now },
 		Keys: identityKeySource{err: errors.New("signing keys unavailable")},
@@ -175,9 +164,6 @@ func TestContextIdentityDryRunUnavailableKeysNeverGrantsStorage(t *testing.T) {
 	require.False(t, ok)
 	denialCode(t, f.service.SaveResource(request.Context(), f.env, f.attempt, f.work, outputObject(f), database.WithCreateOnly()), v1.CodeInvalidAuthenticationInfo)
 	require.Zero(t, f.db.saves)
-	r := newReadFixture(t)
-	r.options.Identity = identity
-	r.rebuild(t)
 	for _, read := range []executionstore.DependencyRead{{Target: readResource}, r.request} {
 		obj, err := r.reader.GetResource(request.Context(), read)
 		denialCode(t, err, v1.CodeInvalidAuthenticationInfo)

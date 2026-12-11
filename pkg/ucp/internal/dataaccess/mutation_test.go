@@ -41,6 +41,8 @@ func TestCheckMutation(t *testing.T) {
 		{"write cannot update cleanup inventory", "Contoso.Test/widgets/write", resourceID, resourceID, UpdateCleanupInventory, false},
 		{"cleanup inventory is exact target", "Contoso.Test/widgets/delete", resourceID, resourceID + "2", UpdateCleanupInventory, false},
 		{"case insensitive", "contoso.test/WIDGETS/WRITE", resourceID, strings.ToUpper(resourceID), SaveResource, true},
+		{"unicode fold target", "Contoso.Test/widgets/write", resourceID, strings.Replace(resourceID, "/widgets/", "/widgetſ/", 1), SaveResource, false},
+		{"unicode fold action", "Contoso.Test/widgetſ/write", resourceID, resourceID, SaveResource, false},
 		{"other resource", "Contoso.Test/widgets/write", resourceID, resourceID + "2", SaveResource, false},
 		{"other scope", "Contoso.Test/widgets/write", resourceID, strings.Replace(resourceID, "/team/", "/other/", 1), SaveResource, false},
 		{"status is not target", "Contoso.Test/widgets/write", resourceID, "/planes/radius/local/providers/Contoso.Test/locations/local/operationstatuses/status", SaveResource, false},

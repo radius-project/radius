@@ -18,45 +18,27 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/authz"
-	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
+	"github.com/radius-project/radius/test/testutil"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
 const dataAccessTarget = "/planes/radius/local/resourceGroups/g/providers/Radius.Compute/containers/c"
 
-var heldOperation = dataaccess.Operation{
-	Envelope: execution.Envelope{RecordID: "record", OperationID: "operation"},
-	Attempt:  execution.Attempt{ID: "attempt", Generation: 1},
-	Work:     execution.RoutedWork{ResourceID: dataAccessTarget, Action: "DELETE"},
-}
+var heldOperation = testutil.HeldOperation(dataAccessTarget, "DELETE")
 
-type recordingCaller struct {
-	reads   []dataaccess.Read
-	deletes []dataaccess.Target
-}
-
-func (r *recordingCaller) Get(_ context.Context, request dataaccess.Read) (*dataaccess.Object, error) {
-	r.reads = append(r.reads, request)
-	return &dataaccess.Object{ID: request.Target, ETag: "etag", Data: json.RawMessage(`{"name":"c"}`)}, nil
-}
-
-func (r *recordingCaller) Save(context.Context, dataaccess.Save) (*dataaccess.Object, error) {
-	panic("unexpected save")
-}
-
-func (r *recordingCaller) Delete(_ context.Context, request dataaccess.Target) error {
-	r.deletes = append(r.deletes, request)
-	return nil
+func newCaller(t *testing.T) (*testutil.RecordingCaller, string) {
+	caller, err := testutil.NewRecordingCaller(t.Context(), map[string]any{dataAccessTarget: map[string]any{"name": "c"}})
+	require.NoError(t, err)
+	return caller, caller.ETag(t.Context(), dataAccessTarget)
 }
 
 // enforcedOptions returns controller options whose direct database fails the test on any call.
@@ -70,7 +52,7 @@ func enforcedOptions(t *testing.T, caller dataaccess.Caller) ctrl.Options {
 func Test_InertDeleteController_DataAccess(t *testing.T) {
 	for _, mode := range []authz.Mode{authz.ModeEnforce} {
 		t.Run(string(mode), func(t *testing.T) {
-			caller := &recordingCaller{}
+			caller, etag := newCaller(t)
 			opts := enforcedOptions(t, caller)
 			opts.DataAccess.Mode = mode
 			controller, err := NewInertDeleteController(opts)
@@ -81,18 +63,18 @@ func Test_InertDeleteController_DataAccess(t *testing.T) {
 			var denied *authz.DeniedError
 			require.ErrorAs(t, err, &denied, "no held operation never falls back to the database")
 			require.Equal(t, v1.CodeOperationNotAssigned, denied.Code)
-			require.Empty(t, caller.deletes)
+			require.Empty(t, caller.Deletes)
 
 			result, err := controller.Run(dataaccess.WithOperation(t.Context(), heldOperation), request)
 			require.NoError(t, err)
 			require.Equal(t, ctrl.Result{}, result)
-			require.Equal(t, []dataaccess.Target{{Operation: heldOperation, Target: dataAccessTarget}}, caller.deletes)
+			require.Equal(t, []dataaccess.Target{{Operation: heldOperation, Target: dataAccessTarget, ETag: etag}}, caller.Deletes, "deletes exactly the incarnation it read")
 		})
 	}
 }
 
 func Test_DynamicResourceController_DataAccess(t *testing.T) {
-	caller := &recordingCaller{}
+	caller, _ := newCaller(t)
 	opts := enforcedOptions(t, caller)
 	c, err := NewDynamicResourceController(opts, nil, nil, nil, nil)
 	require.NoError(t, err)
@@ -101,13 +83,13 @@ func Test_DynamicResourceController_DataAccess(t *testing.T) {
 	_, err = controller.getResourceDataFromStorage(t.Context(), dataAccessTarget)
 	var denied *authz.DeniedError
 	require.ErrorAs(t, err, &denied)
-	require.Empty(t, caller.reads)
+	require.Empty(t, caller.Reads)
 
 	data, err := controller.getResourceDataFromStorage(dataaccess.WithOperation(t.Context(), heldOperation), dataAccessTarget)
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"name": "c"}, data)
 	parent := heldOperation
-	require.Equal(t, []dataaccess.Read{{Target: dataAccessTarget, Parent: &parent}}, caller.reads)
+	require.Equal(t, []dataaccess.Read{{Target: dataAccessTarget, Parent: &parent}}, caller.Reads)
 
 	// Every selected controller inherits the record-bound store.
 	name := "Radius.Compute/containers"

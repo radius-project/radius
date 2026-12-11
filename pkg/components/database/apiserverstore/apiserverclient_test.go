@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -380,7 +381,8 @@ func Test_APIServer_Client(t *testing.T) {
 		require.NoError(t, client.Save(ctx, &database.Object{ID: shared.Resource1ID.String(), Data: shared.Data1}, database.WithCreateOnly()))
 		got, err = client.Get(ctx, shared.Resource1ID.String())
 		require.NoError(t, err)
-		require.Equal(t, etag.New(shared.MarshalOrPanic(shared.Data1)), got.ETag)
+		require.Equal(t, shared.Data1, got.Data)
+		require.NotEqual(t, etag.New(shared.MarshalOrPanic(shared.Data1)), got.ETag, "every write gets a fresh storage version")
 	})
 
 	t.Run("save_scope_and_validate_kubernetes_object", func(t *testing.T) {
@@ -458,12 +460,12 @@ func Test_APIServer_Client(t *testing.T) {
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data3)},
 			},
 			{
-				ID:   shared.Resource2ID.String(),
-				ETag: etag.New(shared.MarshalOrPanic(shared.Data2)),
+				ID: shared.Resource2ID.String(),
+				// The store writes a fresh, never-reused version.
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data2)},
 			},
 		}
-		require.Equal(t, expectedEntries, resource.Entries)
+		requireEntries(t, expectedEntries, resource.Entries)
 
 		// Now we should be able to get resource 3 directly. We can't get resource 2 directly because we stored it
 		// with the wrong name on purpose.
@@ -562,12 +564,12 @@ func Test_APIServer_Client(t *testing.T) {
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data2)},
 			},
 			{
-				ID:   shared.Resource1ID.String(),
-				ETag: etag.New(shared.MarshalOrPanic(shared.Data1)),
+				ID: shared.Resource1ID.String(),
+				// The store writes a fresh, never-reused version.
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data1)},
 			},
 		}
-		require.Equal(t, expectedEntries, resource.Entries)
+		requireEntries(t, expectedEntries, resource.Entries)
 	})
 
 	t.Run("save_with_update_conflict", func(t *testing.T) {
@@ -652,12 +654,12 @@ func Test_APIServer_Client(t *testing.T) {
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data1)},
 			},
 			{
-				ID:   shared.Resource1ID.String(),
-				ETag: etag.New(shared.MarshalOrPanic(shared.Data1)),
+				ID: shared.Resource1ID.String(),
+				// The store writes a fresh, never-reused version.
 				Data: &runtime.RawExtension{Raw: shared.MarshalOrPanic(shared.Data1)},
 			},
 		}
-		require.Equal(t, expectedEntries, resource.Entries)
+		requireEntries(t, expectedEntries, resource.Entries)
 	})
 
 	t.Run("delete_with_update_conflict", func(t *testing.T) {
@@ -1225,4 +1227,19 @@ func Test_CreateLabelSelector_ScopeQuery(t *testing.T) {
 	}
 	set = assignLabels(&resource)
 	require.True(t, selector.Matches(set))
+}
+
+// requireEntries compares entries exactly. An expected entry without an ETag was
+// written by the store, so its ETag must be a nonempty storage version.
+func requireEntries(t *testing.T, expected []ucpv1alpha1.ResourceEntry, actual []ucpv1alpha1.ResourceEntry) {
+	t.Helper()
+	require.Len(t, actual, len(expected))
+	actual = slices.Clone(actual)
+	for i := range expected {
+		if expected[i].ETag == "" {
+			require.Regexp(t, `^32-[0-9a-f]{64}$`, actual[i].ETag)
+			actual[i].ETag = ""
+		}
+	}
+	require.Equal(t, expected, actual)
 }

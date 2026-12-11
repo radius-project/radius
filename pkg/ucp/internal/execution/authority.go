@@ -468,6 +468,9 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	if parent == nil {
 		return nil, denial(v1.CodeAuthorizationUnavailable, req, nil)
 	}
+	if parent.Approval.Direct {
+		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
+	}
 	now := a.options.Now()
 	if !parent.Active(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
@@ -1074,6 +1077,10 @@ func (a *Authority) anchor(ctx context.Context, component string, anchor Callbac
 	}
 	now := a.options.Now()
 	record, op := read.Record, read.Operation
+	// A direct record approves one provider write and anchors no callbacks.
+	if record.Approval.Direct {
+		return nil, denial(v1.CodeOperationNotAssigned, req, nil)
+	}
 	if !record.Active(now) {
 		return nil, denial(v1.CodeExecutionRecordNotActive, req, nil)
 	}

@@ -148,11 +148,7 @@ func TestServiceCreateStatusDeleteOnlyRetainsCurrentInventoryChecks(t *testing.T
 
 func TestServiceCreateStatusAuthenticatedContextAndCatalog(t *testing.T) {
 	f := newServiceFixture(t, "PUT")
-	identity, err := NewContextIdentity("radius-system")
-	require.NoError(t, err)
-	f.options.Identity = identity
-	f.service, err = NewService(f.options)
-	require.NoError(t, err)
+	f.useContextIdentity(t)
 	ctx := verifiedTokenContext(t, f.now, "dynamic-rp")
 	require.NoError(t, f.service.CreateStatus(ctx, f.env, f.attempt, f.work))
 	require.Equal(t, 1, f.db.saves)

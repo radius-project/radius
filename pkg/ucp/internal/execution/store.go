@@ -714,7 +714,9 @@ func validSlotRef(ref model.SlotRef, bodies []model.ApprovedBody) bool {
 }
 
 func validateApproval(a model.Approval) error {
-	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
+	// A direct record approves one write outside any deployment, so it has
+	// no application, environment or template; ValidateDirect checks its shape.
+	if !nonempty(a.Subject, a.Submitter) || (!a.Direct && !nonempty(a.Application, a.Environment, a.TemplateDigest)) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
 		return invalid("execution approval fields are required")
 	}
@@ -756,6 +758,9 @@ func validateApproval(a model.Approval) error {
 		}
 	}
 	if err := model.ValidateDeleteOnly(a); err != nil {
+		return err
+	}
+	if err := model.ValidateDirect(a); err != nil {
 		return err
 	}
 	return model.ValidateRootInput(a)
