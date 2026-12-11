@@ -40,6 +40,7 @@ import (
 	"github.com/radius-project/radius/pkg/sdk/clients"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
 // Options holds the configuration options and shared services for the DyanmicRP server.
@@ -49,6 +50,9 @@ import (
 type Options struct {
 	// Config is the configuration for the server.
 	Config *Config
+
+	// DataAccess is the record-bound store resolver for backend controllers. It is nil in off mode.
+	DataAccess *dataaccess.Resolver
 
 	// DatabaseProvider provides access to the database.
 	DatabaseProvider *databaseprovider.DatabaseProvider

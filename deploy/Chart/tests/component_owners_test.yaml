@@ -1,25 +1,32 @@
 suite: test component ownership routing
 templates:
   - ucp/configmaps.yaml
+  - ucp/deployment.yaml
 release:
   name: radius
   namespace: radius-system
 tests:
   - it: omits the component ownership table when authorization is off
+    template: ucp/configmaps.yaml
     asserts:
       - notMatchRegex:
           path: data["ucp-config.yaml"]
           pattern: 'componentOwners'
 
   - it: renders the component ownership table in dry-run mode
+    template: ucp/configmaps.yaml
     set:
       global.rbac.dryRun: true
     asserts:
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^routing:\n  defaultDownstreamEndpoint: "http://dynamic-rp\.radius-system:8082"\n  componentOwners:\n    - component: "applications-rp\.radius-system\.svc"\n      namespaces:\n        - Applications\.Core\n        - Radius\.Core\n        - Applications\.Dapr\n        - Applications\.Datastores\n        - Applications\.Messaging\n    - component: "bicep-de\.radius-system\.svc"\n      namespaces:\n        - Microsoft\.Resources\n'
+          pattern: '(?m)^routing:\n  defaultDownstreamEndpoint: "http://dynamic-rp\.radius-system:8082"\n  componentOwners:\n    - component: "applications-rp\.radius-system\.svc"\n      namespaces:\n        - Applications\.Core\n        - Radius\.Core\n        - Applications\.Dapr\n        - Applications\.Datastores\n        - Applications\.Messaging\n    - component: "bicep-de\.radius-system\.svc"\n      namespaces:\n        - Microsoft\.Resources\n    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n        - Radius\.AI\n        - Radius\.Compute\n        - Radius\.Data\n        - Radius\.Messaging\n        - Radius\.Security\n        - Radius\.Storage\n'
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'resourceTypes'
 
   - it: renders owners in the release namespace in enforce mode
+    template: ucp/configmaps.yaml
     release:
       namespace: radius-test
     set:
@@ -31,6 +38,119 @@ tests:
       - matchRegex:
           path: data["ucp-config.yaml"]
           pattern: '- component: "bicep-de\.radius-test\.svc"'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '- component: "dynamic-rp\.radius-test\.svc"'
       - notMatchRegex:
           path: data["ucp-config.yaml"]
           pattern: 'radius-system\.svc'
+
+  - it: assigns operator-listed exact dynamic types to dynamic-rp
+    template: ucp/configmaps.yaml
+    set:
+      global.rbac.enabled: true
+      dynamicrp.ownedResourceTypes: [Contoso.Example/widgets]
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^    - component: "dynamic-rp\.radius-system\.svc"\n      namespaces:\n(        - Radius\.[A-Za-z]+\n){6}      resourceTypes:\n        - "Contoso\.Example/widgets"\n'
+
+  - it: does not render dynamic-rp ownership when authorization is off
+    template: ucp/configmaps.yaml
+    set:
+      dynamicrp.ownedResourceTypes: [Contoso.Example/widgets]
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: 'Contoso\.Example'
+
+  - it: rejects an owned type that another component owns
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Applications.Core/containers]}
+    asserts:
+      - failedTemplate: {errorPattern: 'dynamicrp.ownedResourceTypes: "Applications.Core/containers" must be an exact resource type'}
+
+  - it: rejects a wildcard owned type
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Contoso.Example/*]}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects a namespace as an owned type
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Contoso.Example]}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+
+  - it: rejects Contoso.Example/widgets-, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['Contoso.Example/widgets-']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects Contoso..Example/widgets, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['Contoso..Example/widgets']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects Contoso-.Example/widgets, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['Contoso-.Example/widgets']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects Microsoft.Example/widgets, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['Microsoft.Example/widgets']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects AWS.Example/widgets, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['AWS.Example/widgets']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects Microsoft.Resources/deployments, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['Microsoft.Resources/deployments']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects System.Example/widgets, which UCP rejects at startup
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: ['System.Example/widgets']}
+    asserts:
+      - failedTemplate: {errorPattern: 'must be an exact resource type'}
+
+  - it: rejects an owned type listed twice
+    template: ucp/configmaps.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Contoso.Example/widgets, contoso.example/WIDGETS]}
+    asserts:
+      - failedTemplate: {errorPattern: '"contoso.example/WIDGETS" is listed more than once'}
+
+  - it: renders no ownership checksum without owned types or when authorization is off
+    template: ucp/deployment.yaml
+    set: {dynamicrp.ownedResourceTypes: [Contoso.Example/widgets]}
+    asserts:
+      - notExists: {path: 'spec.template.metadata.annotations["checksum/component-owners"]'}
+
+  - it: rolls UCP when the owned types change
+    template: ucp/deployment.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Contoso.Example/widgets]}
+    asserts:
+      - equal: {path: 'spec.template.metadata.annotations["checksum/component-owners"]', value: &owners 96f2c969868d8470548641881d84b1f5e4e920c46b7c70d95d6dae7b786606ec}
+
+  - it: changes the ownership checksum when a type is added
+    template: ucp/deployment.yaml
+    set: {global.rbac.enabled: true, dynamicrp.ownedResourceTypes: [Contoso.Example/widgets, Contoso.Example/gadgets]}
+    asserts:
+      - notEqual: {path: 'spec.template.metadata.annotations["checksum/component-owners"]', value: *owners}
+
+  - it: removes the ownership checksum when every type is removed
+    template: ucp/deployment.yaml
+    set: {global.rbac.enabled: true}
+    asserts:
+      - notExists: {path: 'spec.template.metadata.annotations["checksum/component-owners"]'}
