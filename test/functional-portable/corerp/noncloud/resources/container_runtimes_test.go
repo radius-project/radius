@@ -26,6 +26,7 @@ import (
 	"github.com/radius-project/radius/test/validation"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -94,6 +95,9 @@ func Test_Container_YAMLManifest(t *testing.T) {
 		},
 	})
 
+	// The kubernetesNamespace extension deploys into the namespace RPTest creates, which Radius
+	// did not create for the environment, so bind the environment's template identity there.
+	test.PreSetup = rp.NewWorkspaceEnvironmentNamespacePreSetup(appNamespace)
 	test.Test(t)
 }
 
@@ -145,6 +149,9 @@ func Test_Container_YAMLManifest_SideCar(t *testing.T) {
 		},
 	})
 
+	// The kubernetesNamespace extension deploys into the namespace RPTest creates, which Radius
+	// did not create for the environment, so bind the environment's template identity there.
+	test.PreSetup = rp.NewWorkspaceEnvironmentNamespacePreSetup(appNamespace)
 	test.Test(t)
 }
 
@@ -190,10 +197,13 @@ func Test_Container_pod_patching(t *testing.T) {
 					deploy.Spec.Template.Spec.Containers[1].Name,
 				})
 
-				require.True(t, deploy.Spec.Template.Spec.HostNetwork)
+				require.Equal(t, []corev1.HostAlias{{IP: "127.0.0.1", Hostnames: []string{"podpatch.local"}}}, deploy.Spec.Template.Spec.HostAliases)
 			},
 		},
 	})
 
+	// The kubernetesNamespace extension deploys into the namespace RPTest creates, which Radius
+	// did not create for the environment, so bind the environment's template identity there.
+	test.PreSetup = rp.NewWorkspaceEnvironmentNamespacePreSetup(appNamespace)
 	test.Test(t)
 }

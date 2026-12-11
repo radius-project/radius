@@ -159,6 +159,9 @@ func Test_DynamicRP_SensitiveFieldEncryption(t *testing.T) {
 		},
 	})
 
+	// The template's environment claims the namespace RPTest creates for the test.
+	test.PreSetup = rp.NewEnvironmentNamespacePreSetup("udt-sensitive-env", appNamespace)
+
 	test.Test(t)
 }
 

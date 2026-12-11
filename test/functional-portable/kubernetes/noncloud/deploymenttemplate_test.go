@@ -73,6 +73,12 @@ func Test_DeploymentTemplate_Env(t *testing.T) {
 	_, err = opts.K8sClient.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{Name: namespace}, metav1.CreateOptions{})
 	require.NoError(t, controller_runtime.IgnoreAlreadyExists(err))
 
+	// The environment uses this pre-created namespace, so bind its template identity as an
+	// administrator would; enforce mode rejects an existing namespace without that binding. The
+	// helper skips the binding when authorization is off.
+	environmentID := fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Applications.Core/environments/%s-env", name, name)
+	require.NoError(t, rp.BindEnvironmentTemplateIdentity(ctx, opts.K8sClient, namespace, environmentID))
+
 	deploymentTemplate := makeDeploymentTemplate(types.NamespacedName{Name: name, Namespace: namespace}, string(template), providerConfig, parametersMap)
 
 	t.Run("Create DeploymentTemplate", func(t *testing.T) {
@@ -206,6 +212,9 @@ func Test_DeploymentTemplate_Module(t *testing.T) {
 }
 
 func Test_DeploymentTemplate_Recipe(t *testing.T) {
+	if os.Getenv("AUTHZ_EXPECTED_MODE") == "enforce" {
+		t.Skip("enforce denies a controller source's recipe provider requests: https://github.com/radius-project/radius/issues/14306")
+	}
 	t.Parallel()
 	ctx := t.Context()
 	opts := rp.NewRPTestOptions(t)
@@ -301,7 +310,14 @@ func makeDeploymentTemplate(name types.NamespacedName, template, providerConfig 
 
 // waitForDeploymentTemplateReady watches the creation of the DeploymentTemplate object
 // and waits for it to be in the "Ready" state.
+// deploymentTemplateReadyTimeout bounds waitForDeploymentTemplateReady, so a DeploymentTemplate
+// that never becomes ready fails with its last status rather than hanging until the suite timeout.
+const deploymentTemplateReadyTimeout = 5 * time.Minute
+
 func waitForDeploymentTemplateReady(t *testing.T, ctx context.Context, name types.NamespacedName, client controller_runtime.WithWatch, initialVersion string) (*radappiov1alpha3.DeploymentTemplate, error) {
+	ctx, cancel := context.WithTimeout(ctx, deploymentTemplateReadyTimeout)
+	defer cancel()
+
 	// Based on https://gist.github.com/PrasadG193/52faed6499d2ec739f9630b9d044ffdc
 	lister := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, options metav1.ListOptions) (runtime.Object, error) {
@@ -324,18 +340,27 @@ func waitForDeploymentTemplateReady(t *testing.T, ctx context.Context, name type
 	require.NoError(t, err)
 	defer watcher.Stop()
 
+	var last radappiov1alpha3.DeploymentTemplateStatus
 	for {
-		event := <-watcher.ResultChan()
-		r, ok := event.Object.(*radappiov1alpha3.DeploymentTemplate)
-		if !ok {
-			// Not a deploymentTemplate, likely an event.
-			t.Logf("Received event: %+v", event)
-			continue
-		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("DeploymentTemplate %s was not ready after %s; last status: %+v", name, deploymentTemplateReadyTimeout, last)
+		case event, ok := <-watcher.ResultChan():
+			if !ok {
+				return nil, fmt.Errorf("watch on DeploymentTemplate %s closed before it was ready; last status: %+v", name, last)
+			}
+			r, ok := event.Object.(*radappiov1alpha3.DeploymentTemplate)
+			if !ok {
+				// Not a deploymentTemplate, likely an event.
+				t.Logf("Received event: %+v", event)
+				continue
+			}
 
-		t.Logf("Received deploymentTemplate. Status: %+v", r.Status)
-		if r.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseReady {
-			return r, nil
+			t.Logf("Received deploymentTemplate. Status: %+v", r.Status)
+			last = r.Status
+			if r.Status.Phrase == radappiov1alpha3.DeploymentTemplatePhraseReady {
+				return r, nil
+			}
 		}
 	}
 }

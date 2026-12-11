@@ -30,9 +30,10 @@ import (
 	"github.com/radius-project/radius/test/rp"
 )
 
-// RunRegression runs the direct Applications.Core API regressions in both the
-// ordinary Core RP suite and the authorization mode suite.
+// RunRegression runs the direct resource API regressions. Its only entry point is the Core RP
+// suite, which CI runs in each authorization mode.
 func RunRegression(t *testing.T) {
+	t.Run("resourceTypes", testResourceTypes)
 	t.Run("secretStores", testSecretStores)
 }
 

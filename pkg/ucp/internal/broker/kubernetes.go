@@ -314,6 +314,9 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		return nil, denyScope(work, err)
 	}
 	environment, err := b.environmentNamespace(ctx, approval.Environment)
+	if pending, ok := unsavedEnvironmentNamespace(identity, read.Record.Approval, approval.Environment); ok && errors.Is(err, &database.ErrNotFound{}) {
+		environment, err = pending, nil
+	}
 	if err != nil {
 		return nil, denyScope(work, err)
 	}
@@ -332,6 +335,14 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		!slices.Contains(approval.KubernetesNamespaces, namespace) &&
 		(application.name == "" || !slices.Contains(approval.KubernetesNamespaces, application.name)) {
 		return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("the deployment has no approved Kubernetes extension resource in the environment or application namespace"))
+	}
+	// The deployment engine deploys a Kubernetes extension resource only in the namespace the
+	// token names, so a deployment whose resources UCP approved only in its application's
+	// namespace, such as a provider-requested recipe's, is issued for that namespace.
+	tokenNamespace := namespace
+	if identity == KubernetesTemplateIdentity && application.name != "" && len(approval.KubernetesNamespaces) > 0 &&
+		!slices.Contains(approval.KubernetesNamespaces, namespace) && slices.Contains(approval.KubernetesNamespaces, application.name) {
+		tokenNamespace = application.name
 	}
 
 	// Compare cluster identities for the control-plane namespace so that the
@@ -377,7 +388,7 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	}
 	return &credentialbroker.KubernetesToken{
 		Token: issued.Token, ExpirationTimestamp: issued.ExpirationTimestamp, Endpoint: issued.Endpoint,
-		Namespace: namespace, ServiceAccount: issued.ServiceAccount,
+		Namespace: tokenNamespace, ServiceAccount: issued.ServiceAccount,
 	}, nil
 }
 
@@ -392,6 +403,30 @@ func kubernetesIdentity(op *execution.Operation) (KubernetesIdentity, error) {
 		return KubernetesRecipeIdentity, nil
 	}
 	return KubernetesTemplateIdentity, nil
+}
+
+// unsavedEnvironmentNamespace returns the namespace UCP approved for the template identity's
+// Kubernetes extension resources when the record's own deployment writes its one environment,
+// so the engine can deploy them before that write is saved, as it does in Off. Preflight
+// approved the namespace as the one that write names. It applies only when the record names
+// exactly that environment, routes its write, and approved exactly one namespace; any other
+// record, such as one whose environment was deleted, still needs the saved environment. The
+// namespace has no recorded UID, so the template identity is bound there only if an
+// administrator bound it, as a Radius.Core environment's namespace already requires.
+func unsavedEnvironmentNamespace(identity KubernetesIdentity, record execution.Approval, environmentID string) (resolvedNamespace, bool) {
+	if identity != KubernetesTemplateIdentity || len(record.KubernetesNamespaces) != 1 {
+		return resolvedNamespace{}, false
+	}
+	environments := record.EnvironmentIDs()
+	if len(environments) != 1 || !execution.SameID(environments[0], environmentID) {
+		return resolvedNamespace{}, false
+	}
+	id, err := resources.ParseResource(environmentID)
+	if err != nil || !isEnvironmentType(strings.ToLower(id.Type())) ||
+		!execution.ContainsPair(record.Routes, strings.ToLower(id.Type())+"/write", environmentID) {
+		return resolvedNamespace{}, false
+	}
+	return resolvedNamespace{name: record.KubernetesNamespaces[0]}, true
 }
 
 // resolvedNamespace is an environment's or application's resolved namespace and the UID

@@ -22,7 +22,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/radius-project/radius/test/rp"
 	"github.com/stretchr/testify/require"
@@ -53,12 +52,21 @@ func newCLIWithoutDefaultEnvironment(t *testing.T, options rp.RPTestOptions) *ra
 	return radcli.NewCLI(t, tempConfigFile.Name())
 }
 
-func createKubernetesNamespace(ctx context.Context, t *testing.T, options rp.RPTestOptions, namespace string) {
+// createEnvironmentNamespace creates namespace for the Radius.Core environment environmentID and
+// binds the environment's template identity there in dryRun and enforce, which enforce requires
+// before the environment can claim a namespace Radius did not create.
+func createEnvironmentNamespace(ctx context.Context, t *testing.T, options rp.RPTestOptions, namespace, environmentID string) {
 	t.Helper()
 
 	client, err := rp.DeploymentTargetK8sClient(options)
 	require.NoError(t, err, "failed to build deployment-target Kubernetes client")
-	require.NoError(t, kubernetes.EnsureNamespace(ctx, client, namespace), "failed to create namespace %s", namespace)
+	require.NoError(t, rp.PrepareEnvironmentNamespace(ctx, client, namespace, environmentID), "failed to prepare namespace %s", namespace)
+}
+
+// radiusCoreEnvironmentID returns the ID of Radius.Core environment name in resource group group
+// of the local plane.
+func radiusCoreEnvironmentID(group, name string) string {
+	return fmt.Sprintf("/planes/radius/local/resourceGroups/%s/providers/Radius.Core/environments/%s", group, name)
 }
 
 func deleteKubernetesNamespace(ctx context.Context, t *testing.T, options rp.RPTestOptions, namespace string) {

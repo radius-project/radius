@@ -200,4 +200,19 @@ func TestResetIgnoredLegacyProvider(t *testing.T) {
 	require.NoError(t, testProviderSelection(&Impl{}, options, selected, providerTestValues("radius"), true))
 	options.RadiusReleaseChart = selected
 	require.ErrorIs(t, testProviderSelection(&Impl{}, options, selected, providerTestValues("radius"), true), errResetDiscardsStoredProvider)
+	require.ErrorIs(t, testProviderSelection(&Impl{}, options, selected, map[string]any{}, true), errResetDiscardsStoredProvider)
+}
+
+func TestResetRestatingStoredProvider(t *testing.T) {
+	selected := certificateTestChart(t)
+	for _, provider := range []string{"radius", "external"} {
+		t.Run(provider, func(t *testing.T) {
+			options := ClusterOptions{RadiusInstalled: true, RadiusReleaseChart: selected, RadiusReleaseValues: providerTestValues(provider), ResetValues: true}
+			require.NoError(t, testProviderSelection(&Impl{}, options, selected, providerTestValues(provider), true), "--set restating the stored provider")
+
+			options.TLS.Provider = provider
+			enabled := map[string]any{"global": map[string]any{"rbac": map[string]any{"enabled": true}}}
+			require.NoError(t, testProviderSelection(&Impl{}, options, selected, enabled, true), "--tls-provider restating the stored provider")
+		})
+	}
 }

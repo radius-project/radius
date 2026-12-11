@@ -406,6 +406,10 @@ AUTHZ_WOULD_DENY_ARGS ?=
 authz-would-deny-check: ## Fails if a Radius pod in the current kube context logged an authorization dry-run would-deny line
 	@bash ./.github/scripts/authz-would-deny-check.sh --require-dry-run --namespace "$(AUTHZ_NAMESPACE)" $(AUTHZ_WOULD_DENY_ARGS)
 
+.PHONY: authz-denied-check
+authz-denied-check: ## Fails if a Radius pod in the current kube context logged an authorization enforce denial
+	@bash ./.github/scripts/authz-would-deny-check.sh --mode enforce --require-startup --namespace "$(AUTHZ_NAMESPACE)" $(AUTHZ_WOULD_DENY_ARGS)
+
 .PHONY: test-functional-ucp-cloud
 test-functional-ucp-cloud: ## Runs UCP functional tests that require cloud resources
 	CGO_ENABLED=1 $(GOTEST_TOOL) ./test/functional-portable/ucp/cloud/... -timeout ${TEST_TIMEOUT} -v -parallel 5 $(GOTEST_OPTS)

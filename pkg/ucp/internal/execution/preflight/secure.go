@@ -152,6 +152,50 @@ func MaskedSlotDigest(body []byte, securePaths, runtimePaths []string) (string, 
 	return digestBytes(canonicalBytes(n)), nil
 }
 
+// InlineSlots returns body with the runtime value at each path in values
+// replaced by the JSON value values holds for it, and the slots of those
+// paths removed, so the result pins those values as approved content. Each
+// path must be one of body's runtime slots. The values must leave the secure
+// values as they are and add no runtime values.
+func InlineSlots(body Body, values map[string][]byte) (Body, error) {
+	n, err := parseJSON(body.Content)
+	if err != nil {
+		return Body{}, err
+	}
+	remaining := make([]RuntimeSlot, 0, len(body.RuntimeSlots))
+	for _, slot := range body.RuntimeSlots {
+		raw, ok := values[slot.Path]
+		if !ok {
+			remaining = append(remaining, slot)
+			continue
+		}
+		value, err := parseJSON(raw)
+		if err != nil {
+			return Body{}, fmt.Errorf("inlined value at %q: %w", slot.Path, err)
+		}
+		if n, err = maskAt(n, strings.Split(slot.Path[1:], "/"), value); err != nil {
+			return Body{}, fmt.Errorf("inlined path %q: %w", slot.Path, err)
+		}
+	}
+	if len(remaining)+len(values) != len(body.RuntimeSlots) {
+		return Body{}, errors.New("inlined path is not a runtime value of the body")
+	}
+	content := canonicalBytes(n)
+	digest, secure, runtime, err := PinSlotBody(content)
+	if err != nil {
+		return Body{}, err
+	}
+	paths := make([]string, len(remaining))
+	for i, slot := range remaining {
+		paths[i] = slot.Path
+	}
+	slices.Sort(paths)
+	if !slices.Equal(secure, body.SecurePaths) || !slices.Equal(runtime, paths) {
+		return Body{}, errors.New("inlined values change the body's secure or runtime values")
+	}
+	return Body{Content: content, Digest: digest, SecurePaths: body.SecurePaths, RuntimeSlots: remaining}, nil
+}
+
 // PathsOverlap reports whether two of paths are equal or one names a value
 // inside the other.
 func PathsOverlap(paths []string) bool {
@@ -173,9 +217,9 @@ func CanonicalArray(items [][]byte) []byte {
 
 // SlotValue is a JSON value a runtime slot carries or reads. Canonical is its
 // canonical JSON. Renderings holds, for each render mode of a combined slot
-// (model.RenderFormat, model.RenderConcat) the deployment engine renders the
-// value in, the text it renders. String reports whether the value is a JSON
-// string.
+// (model.RenderFormat, model.RenderConcat, model.RenderString) the deployment
+// engine renders the value in, the text it renders. String reports whether
+// the value is a JSON string.
 type SlotValue struct {
 	Canonical  []byte
 	Renderings map[string]string
@@ -228,6 +272,9 @@ func SlotValues(document []byte, paths []string) ([]*SlotValue, error) {
 		if text, ok := n.renderConcat(); ok {
 			value.Renderings[model.RenderConcat] = text
 		}
+		if text, ok := n.renderString(); ok {
+			value.Renderings[model.RenderString] = text
+		}
 		values[i] = value
 	}
 	return values, nil
@@ -274,6 +321,20 @@ func (n *node) renderFormat() (string, bool) {
 		return "", false
 	}
 	return strings.ReplaceAll(buf.String(), `"`, "'"), true
+}
+
+// renderString returns the text string() renders an object or array as: its
+// compact JSON as Newtonsoft.Json writes it, keeping key order. Any other
+// value has none, so a slot that reads one is denied.
+func (n *node) renderString() (string, bool) {
+	if n.kind != 'o' && n.kind != 'a' {
+		return "", false
+	}
+	var buf strings.Builder
+	if !n.newtonsoft(&buf) {
+		return "", false
+	}
+	return buf.String(), true
 }
 
 func dotnetBool(v bool) string {

@@ -1,5 +1,7 @@
+// Write to the namespace Radius resolves for the resource: in enforce mode a
+// recipe may write only to its environment's or application's namespace.
 extension kubernetes with {
-  namespace: 'default'
+  namespace: context.runtime.kubernetes.namespace
   kubeConfig: ''
 } as kubernetes
 

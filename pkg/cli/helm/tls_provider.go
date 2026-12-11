@@ -28,7 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var errResetDiscardsStoredProvider = errors.New("--reset-values cannot discard stored TLS provider settings")
+var errResetDiscardsStoredProvider = errors.New("--reset-values cannot discard stored TLS provider settings; restate the stored provider with --tls-provider or --set global.rbac.tls.provider to reset other values")
 
 var errProviderObservationUnavailable = errors.New("TLS provider transition blocked before mutation: production loaded-trust reporting and authorized observation are unavailable for Radius callers (including the trust-only controller), engine UCP trust, UCP downstream authorities and every aggregation cache; receiver readiness also lacks approved CLI credentials; do not mint component tokens, extract credentials, forward API bearer tokens or bypass the gate")
 
@@ -109,11 +109,11 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if err := options.TLS.ValidateFlags(nil); err != nil {
 		return nil, chartAuthSettings{}, err
 	}
-	_, stored, err := providerValue(options.RadiusReleaseValues)
+	storedProvider, stored, err := providerValue(options.RadiusReleaseValues)
 	if err != nil {
 		return nil, chartAuthSettings{}, err
 	}
-	_, explicit, err := providerValue(current)
+	explicitProvider, explicit, err := providerValue(current)
 	if err != nil {
 		return nil, chartAuthSettings{}, err
 	}
@@ -126,7 +126,9 @@ func (i *Impl) prepareTLSProvider(options ClusterOptions, selected *chart.Chart,
 	if options.TLS.Provider != "" && explicit {
 		return nil, chartAuthSettings{}, errors.New("--tls-provider cannot be combined with global.rbac.tls.provider overrides")
 	}
-	if options.ResetValues && stored && storedProviderHonored(options.RadiusReleaseChart) {
+	// Resetting values discards nothing when the same command restates the stored provider.
+	restated := explicit && explicitProvider == storedProvider || options.TLS.Provider != "" && options.TLS.Provider == storedProvider
+	if options.ResetValues && stored && !restated && storedProviderHonored(options.RadiusReleaseChart) {
 		return nil, chartAuthSettings{}, errResetDiscardsStoredProvider
 	}
 	overrides := current

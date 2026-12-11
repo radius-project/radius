@@ -201,9 +201,10 @@ func requireOperationChangedConflict(t *testing.T, err error, target string) {
 	requireHTTPCode(t, rec, http.StatusConflict, v1.CodeConflict)
 }
 
-// TestFinishedDeleteRecoveryRaces checks that a holder write losing its
-// conditional save on the completed-delete paths is a retryable conflict,
-// never an unavailable store, and leaves the known success intact.
+// TestFinishedDeleteRecoveryRaces checks that a claim losing its conditional
+// save on the completed-delete paths is a retryable conflict, never an
+// unavailable store, that the holder's evidence write retries its lost save,
+// and that both leave the known success intact.
 func TestFinishedDeleteRecoveryRaces(t *testing.T) {
 	setup := func(t *testing.T) (*Store, *time.Time, model.Envelope, model.RoutedWork, model.Attempt, string) {
 		s, now := fixture(t)
@@ -291,11 +292,10 @@ func TestFinishedDeleteRecoveryRaces(t *testing.T) {
 			_, err := s.ExtendLease(t.Context(), env, worker, attempt, DefaultLeaseDuration)
 			require.NoError(t, err)
 		}}
-		err := s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil)
+		require.NoError(t, s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil),
+			"the holder's write retries from a fresh read")
 		s.db = db
-		requireOperationChangedConflict(t, err, "/leases/complete")
-		require.Nil(t, stored(t, s, env).Operation.FinishedDelete)
-		require.NoError(t, s.FinishDelete(t.Context(), env, worker, attempt, ownedResource, token, nil), "the holder may retry")
+		require.NotNil(t, stored(t, s, env).Operation.FinishedDelete)
 		*now = now.Add(DefaultLeaseDuration + LeaseReclaimMargin)
 		replay, err := s.ClaimOperation(t.Context(), env, worker, work, DefaultLeaseDuration)
 		require.NoError(t, err)

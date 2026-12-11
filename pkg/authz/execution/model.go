@@ -205,16 +205,17 @@ type ApprovedBody struct {
 // engine fills while it runs. A whole-value slot is filled from the output
 // Source, Action and Output name (see SlotRef). A combined slot instead has
 // Parts and is filled with the string the engine renders from them, the way
-// Render names (see RenderFormat and RenderConcat). UCP
+// Render names (see RenderFormat, RenderConcat and RenderString). UCP
 // checks the value against the output evidence it recorded on the callback
 // operations of the outputs' sources.
 type BodySlot struct {
-	Path   string     `json:"path"`
-	Source string     `json:"source,omitempty"`
-	Action string     `json:"action,omitempty"`
-	Output string     `json:"output,omitempty"`
-	Parts  []SlotPart `json:"parts,omitempty"`
-	Render string     `json:"render,omitempty"`
+	Path       string     `json:"path"`
+	Source     string     `json:"source,omitempty"`
+	SourceKind string     `json:"sourceKind,omitempty"`
+	Action     string     `json:"action,omitempty"`
+	Output     string     `json:"output,omitempty"`
+	Parts      []SlotPart `json:"parts,omitempty"`
+	Render     string     `json:"render,omitempty"`
 }
 
 // How the deployment engine renders the outputs of a combined slot.
@@ -229,30 +230,47 @@ const (
 	// is an array is instead the arrays of its outputs joined in order, and
 	// each of its outputs must be an array.
 	RenderConcat = "concat"
+	// RenderString renders as string() does an object or array: its compact
+	// JSON in key order, as Newtonsoft.Json writes it. Any other value has
+	// no rendering. A slot in this mode has exactly one part, an output.
+	RenderString = "string"
 )
 
 // ValidRender reports whether render is a combined slot's render mode.
-func ValidRender(render string) bool { return render == RenderFormat || render == RenderConcat }
+func ValidRender(render string) bool {
+	return render == RenderFormat || render == RenderConcat || render == RenderString
+}
 
 // SlotPart is literal Text, or the output Source, Action and Output name (see
 // SlotRef), rendered as the deployment engine renders a value into a string.
 type SlotPart struct {
-	Text   string `json:"text,omitempty"`
-	Source string `json:"source,omitempty"`
-	Action string `json:"action,omitempty"`
-	Output string `json:"output,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Source     string `json:"source,omitempty"`
+	SourceKind string `json:"sourceKind,omitempty"`
+	Action     string `json:"action,omitempty"`
+	Output     string `json:"output,omitempty"`
 }
 
-// SlotRef names the value at Output, a JSON Pointer. With no Action it is in
-// the resource representation of Source, the target of a PUT body of the
-// same approval that the body's work depends on. With an Action it is in the
-// response of POST Source/Action, a list action the work depends on, and is
-// secret: UCP keeps only keyed digests of it.
+// SlotRef names the value at Output, a JSON Pointer. With no Action and no
+// SourceKind it is in the resource representation of Source, the target of a
+// PUT body of the same approval that the body's work depends on. With
+// SourceKind SlotSourceRead it is in the response of a planned GET of Source,
+// an existing resource the work depends on and the approval never writes.
+// With an Action it is in the response of POST Source/Action, a list action
+// the work depends on, and is secret: UCP keeps only keyed digests of it.
 type SlotRef struct {
-	Source string
-	Action string
-	Output string
+	Source     string
+	SourceKind string
+	Action     string
+	Output     string
 }
+
+// SlotSourceRead is the SourceKind of an output read from the first 200
+// response to a planned GET of an existing resource.
+const SlotSourceRead = "read"
+
+// ValidSlotSourceKind reports whether kind is a SlotRef's SourceKind.
+func ValidSlotSourceKind(kind string) bool { return kind == "" || kind == SlotSourceRead }
 
 // ListOutputsWithSecureValues is the action of a nested deployment that
 // returns its outputs, secure ones included.
@@ -261,18 +279,21 @@ const ListOutputsWithSecureValues = "listOutputsWithSecureValues"
 // Secret reports whether r reads a list action's response.
 func (r SlotRef) Secret() bool { return r.Action != "" }
 
+// Read reports whether r reads the response to a planned GET of Source.
+func (r SlotRef) Read() bool { return r.SourceKind == SlotSourceRead }
+
 // Ref reports whether p reads an output rather than literal text.
 func (p SlotPart) Ref() bool { return p.Source != "" }
 
 // SlotRef returns the output p reads.
 func (p SlotPart) SlotRef() SlotRef {
-	return SlotRef{Source: p.Source, Action: p.Action, Output: p.Output}
+	return SlotRef{Source: p.Source, SourceKind: p.SourceKind, Action: p.Action, Output: p.Output}
 }
 
 // Refs returns the outputs s reads, in order.
 func (s BodySlot) Refs() []SlotRef {
 	if s.Parts == nil {
-		return []SlotRef{{Source: s.Source, Action: s.Action, Output: s.Output}}
+		return []SlotRef{{Source: s.Source, SourceKind: s.SourceKind, Action: s.Action, Output: s.Output}}
 	}
 	var refs []SlotRef
 	for _, part := range s.Parts {
@@ -285,7 +306,7 @@ func (s BodySlot) Refs() []SlotRef {
 
 // Equal reports whether s and other are the same slot.
 func (s BodySlot) Equal(other BodySlot) bool {
-	return s.Path == other.Path && s.Source == other.Source && s.Action == other.Action &&
+	return s.Path == other.Path && s.Source == other.Source && s.SourceKind == other.SourceKind && s.Action == other.Action &&
 		s.Output == other.Output && s.Render == other.Render && slices.Equal(s.Parts, other.Parts)
 }
 
