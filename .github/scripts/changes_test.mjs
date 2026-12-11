@@ -753,6 +753,35 @@ test("Build Check includes change detection failures and cancellations", () => {
   }
 });
 
+test("Unit Test Run needs every unit test job and fails on change detection failures and cancellations", () => {
+  const source = consumers["unit-tests.yaml"];
+  const unitTestRun = job(source, "unit-test-run");
+  assert.match(unitTestRun, /^    if: always\(\)$/m);
+  assert.match(unitTestRun, /^    name: Unit Test Run$/m);
+  const needs = unitTestRun
+    .match(/^    needs:\s*\[([^\]]*)\]/m)[1]
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const otherJobs = [
+    ...source.split(/^jobs:\n/m)[1].matchAll(/^  ([a-z][\w-]*):\n/gm)
+  ]
+    .map(([, name]) => name)
+    .filter((name) => name !== "unit-test-run");
+  assert.ok(otherJobs.includes("changes"));
+  assert.deepEqual([...needs].sort(), [...otherJobs].sort());
+  const check = step(unitTestRun, "Check unit test results");
+  assert.match(
+    check,
+    /if: needs\.changes\.result != 'success' \|\| contains\(needs\.\*\.result, 'failure'\) \|\| contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+  assert.match(check, /exit 1/);
+  assert.match(
+    step(unitTestRun, "Unit tests succeeded"),
+    /needs\.changes\.result == 'success' && !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+});
+
 test("Lint keeps its required status and release tests without running unrelated tools", () => {
   const lint = job(consumers["lint.yaml"], "lint");
   assert.match(lint, /^    name: Lint$/m);

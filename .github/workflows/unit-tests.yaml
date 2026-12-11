@@ -426,3 +426,32 @@ jobs:
           CGO_ENABLED: 0
           RADIUS_TEST_RAD_BINARY: ${{ runner.temp }}\rad-windowless-test.exe
         run: go test ./pkg/process ./pkg/cli/style ./test/windowless -count=1 -timeout=2m
+
+  # One check that reports the result of every job in this workflow, for the main ruleset to require. Skipped jobs
+  # pass, so changes that skip the tests still report a green check. Add new jobs to needs.
+  unit-test-run:
+    if: always()
+    name: Unit Test Run
+    needs:
+      [
+        changes,
+        go-mod-download-tests,
+        unit-tests,
+        ucp-unit-tests,
+        cli-helm-unit-tests,
+        script-tests,
+        windows-cli-tests
+      ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check unit test results
+        if: needs.changes.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: |
+          echo "::error::Change detection or a unit test job did not succeed"
+          exit 1
+
+      - name: Unit tests succeeded
+        if: ${{ needs.changes.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        run: echo "All unit test jobs succeeded or were skipped"
