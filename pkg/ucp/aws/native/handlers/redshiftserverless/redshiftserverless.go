@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package redshiftserverless has the native handlers for Amazon Redshift Serverless usage limits, managed VPC
-// endpoints, and custom domain associations, which have no CloudFormation type.
+// endpoints, custom domain associations, and scheduled actions, which have no CloudFormation type.
 //
 // A change to a usage limit or a custom domain also changes the workgroup it belongs to, which reports MODIFYING until
 // it is done, and Redshift Serverless rejects some changes while a workgroup is MODIFYING. So these handlers wait for

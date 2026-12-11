@@ -1,0 +1,69 @@
+{
+  "source": "api-reference",
+  "inputs": {
+    "RADIUS_REC_CONSUMER": "444455556666",
+    "RADIUS_REC_SNAPSHOT_ARN": "arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot"
+  },
+  "interactions": [
+    {
+      "service": "Redshift",
+      "operation": "DescribeClusterSnapshots",
+      "request": "Action=DescribeClusterSnapshots&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeClusterSnapshotsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <DescribeClusterSnapshotsResult>\n    <Snapshots>\n      <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n      </Snapshot>\n    </Snapshots>\n  </DescribeClusterSnapshotsResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0101</RequestId>\n  </ResponseMetadata>\n</DescribeClusterSnapshotsResponse>\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "AuthorizeSnapshotAccess",
+      "request": "Action=AuthorizeSnapshotAccess&AccountWithRestoreAccess=444455556666&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<AuthorizeSnapshotAccessResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <AuthorizeSnapshotAccessResult>\n    <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n        <AccountsWithRestoreAccess>\n          <AccountWithRestoreAccess>\n            <AccountId>444455556666</AccountId>\n          </AccountWithRestoreAccess>\n        </AccountsWithRestoreAccess>\n    </Snapshot>\n  </AuthorizeSnapshotAccessResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0102</RequestId>\n  </ResponseMetadata>\n</AuthorizeSnapshotAccessResponse>\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeClusterSnapshots",
+      "request": "Action=DescribeClusterSnapshots&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeClusterSnapshotsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <DescribeClusterSnapshotsResult>\n    <Snapshots>\n      <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n        <AccountsWithRestoreAccess>\n          <AccountWithRestoreAccess>\n            <AccountId>444455556666</AccountId>\n          </AccountWithRestoreAccess>\n        </AccountsWithRestoreAccess>\n      </Snapshot>\n    </Snapshots>\n  </DescribeClusterSnapshotsResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0103</RequestId>\n  </ResponseMetadata>\n</DescribeClusterSnapshotsResponse>\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeClusterSnapshots",
+      "request": "Action=DescribeClusterSnapshots&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeClusterSnapshotsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <DescribeClusterSnapshotsResult>\n    <Snapshots>\n      <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n        <AccountsWithRestoreAccess>\n          <AccountWithRestoreAccess>\n            <AccountId>444455556666</AccountId>\n          </AccountWithRestoreAccess>\n        </AccountsWithRestoreAccess>\n      </Snapshot>\n    </Snapshots>\n  </DescribeClusterSnapshotsResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0104</RequestId>\n  </ResponseMetadata>\n</DescribeClusterSnapshotsResponse>\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "RevokeSnapshotAccess",
+      "request": "Action=RevokeSnapshotAccess&AccountWithRestoreAccess=444455556666&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<RevokeSnapshotAccessResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <RevokeSnapshotAccessResult>\n    <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n    </Snapshot>\n  </RevokeSnapshotAccessResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0105</RequestId>\n  </ResponseMetadata>\n</RevokeSnapshotAccessResponse>\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeClusterSnapshots",
+      "request": "Action=DescribeClusterSnapshots&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeClusterSnapshotsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <DescribeClusterSnapshotsResult>\n    <Snapshots>\n      <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>123456789012</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n      </Snapshot>\n    </Snapshots>\n  </DescribeClusterSnapshotsResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0106</RequestId>\n  </ResponseMetadata>\n</DescribeClusterSnapshotsResponse>\n"
+    }
+  ]
+}

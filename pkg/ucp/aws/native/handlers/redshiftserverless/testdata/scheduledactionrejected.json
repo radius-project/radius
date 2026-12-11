@@ -1,0 +1,19 @@
+{
+  "source": "api-reference",
+  "inputs": {
+    "RADIUS_REC_SCHEDULER_ROLE": "arn:aws:iam::123456789012:role/radius-rec-scheduler"
+  },
+  "interactions": [
+    {
+      "service": "Redshift Serverless",
+      "operation": "CreateScheduledAction",
+      "request": "{\"namespaceName\":\"radius-rec-missing\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 2 * * ? *)\"},\"scheduledActionDescription\":\"Radius recording\",\"scheduledActionName\":\"radius-rec-nightly\",\"startTime\":1893456000,\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"retentionPeriod\":1,\"snapshotNamePrefix\":\"radius-rec\"}}}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"__type\":\"ResourceNotFoundException\",\"message\":\"Namespace radius-rec-missing not found\",\"resourceName\":\"radius-rec-missing\"}"
+    }
+  ]
+}

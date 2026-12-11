@@ -1,0 +1,90 @@
+{
+  "source": "api-reference",
+  "inputs": {
+    "RADIUS_REC_NAMESPACE": "radius-rec-namespace",
+    "RADIUS_REC_SCHEDULER_ROLE": "arn:aws:iam::123456789012:role/radius-rec-scheduler"
+  },
+  "interactions": [
+    {
+      "service": "Redshift Serverless",
+      "operation": "CreateScheduledAction",
+      "request": "{\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 2 * * ? *)\"},\"scheduledActionDescription\":\"Radius recording\",\"scheduledActionName\":\"radius-rec-nightly\",\"startTime\":1893456000,\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"retentionPeriod\":1,\"snapshotNamePrefix\":\"radius-rec\"}}}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 2 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"ACTIVE\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\",\"nextInvocations\":[1893463200]}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "GetScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 2 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"ACTIVE\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\",\"nextInvocations\":[1893463200]}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "GetScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 2 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"ACTIVE\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\",\"nextInvocations\":[1893463200]}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "UpdateScheduledAction",
+      "request": "{\"enabled\":false,\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"DISABLED\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\"}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "GetScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"DISABLED\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\"}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "GetScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"DISABLED\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\"}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "DeleteScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"scheduledAction\":{\"scheduledActionName\":\"radius-rec-nightly\",\"namespaceName\":\"radius-rec-namespace\",\"roleArn\":\"arn:aws:iam::123456789012:role/radius-rec-scheduler\",\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},\"targetAction\":{\"createSnapshot\":{\"namespaceName\":\"radius-rec-namespace\",\"snapshotNamePrefix\":\"radius-rec\",\"retentionPeriod\":1}},\"startTime\":1893456000,\"state\":\"DISABLED\",\"scheduledActionUuid\":\"0f7c1a52-3c1b-4d5e-9a8f-1b2c3d4e5f60\",\"scheduledActionDescription\":\"Radius recording\"}}"
+    },
+    {
+      "service": "Redshift Serverless",
+      "operation": "GetScheduledAction",
+      "request": "{\"scheduledActionName\":\"radius-rec-nightly\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1",
+        "X-Amzn-Errortype": "ResourceNotFoundException"
+      },
+      "body": "{\"__type\":\"ResourceNotFoundException\",\"message\":\"Scheduled action radius-rec-nightly not found\"}"
+    }
+  ]
+}
