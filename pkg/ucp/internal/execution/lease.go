@@ -145,7 +145,7 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	received, err := work.Input.Hash()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInputMismatch, err)
+		return nil, &inputMismatchError{reason: ReasonInputInvalid, cause: err}
 	}
 	read, err := s.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
 	if err != nil {
@@ -158,11 +158,11 @@ func (s *Store) ClaimOperation(ctx context.Context, envelope model.Envelope, com
 	}
 	if !model.ContainsPair(record.Approval.Bounds, op.Approval.Action, op.Approval.ResourceID) ||
 		!model.ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
-		return nil, ErrInputMismatch
+		return nil, &inputMismatchError{reason: ReasonRouteNotInRecord}
 	}
 	if !model.SameID(op.Approval.ResourceID, work.ResourceID) || !model.SameID(op.Approval.Action, work.Action) ||
 		op.Approval.InputHash != received {
-		return nil, ErrInputMismatch
+		return nil, &inputMismatchError{reason: ReasonInputDiffers, fields: mismatchedWork(op, work)}
 	}
 	switch op.Status {
 	case model.OperationCancelled:

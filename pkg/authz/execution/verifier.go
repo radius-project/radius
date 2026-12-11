@@ -285,8 +285,26 @@ func verifiedCaller(ctx context.Context, identity ComponentIdentity, work Routed
 	return caller, nil
 }
 
+// Denial reasons shared by UCP and receivers. Each is a closed-set rule name
+// that is safe to return to an authenticated caller; pkg/ucp/internal/execution
+// defines the rest.
+const (
+	ReasonInputDiffers        = "input-differs"
+	ReasonInputInvalid        = "input-invalid"
+	ReasonLegacyInputHash     = "legacy-input-hash"
+	ReasonWorkDiffers         = "work-differs" // routed resource or action differs
+	ReasonOutsideRecordBounds = "outside-record-bounds"
+	ReasonRouteNotInRecord    = "route-not-in-record"
+)
+
 func deny(work RoutedWork, code string, cause error) error {
-	err := &authz.DeniedError{Code: code, Action: work.Input.Method, Target: work.Input.Path}
+	return denyDetail(work, code, "", nil, cause)
+}
+
+// denyDetail is deny with a closed-set reason and the names of mismatched
+// input fields.
+func denyDetail(work RoutedWork, code, reason string, fields []string, cause error) error {
+	err := &authz.DeniedError{Code: code, Action: work.Input.Method, Target: work.Input.Path, Reason: reason, Fields: fields}
 	if cause != nil {
 		return fmt.Errorf("%w: %w", err, cause)
 	}
@@ -305,7 +323,7 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	if !c.held {
 		var err error
 		if received, err = work.Input.Hash(); err != nil {
-			return nil, deny(work, v1.CodeOperationInputMismatch, err)
+			return nil, denyDetail(work, v1.CodeOperationInputMismatch, ReasonInputInvalid, nil, err)
 		}
 	}
 	read, err := c.reader.GetOperation(ctx, envelope.RecordID, envelope.OperationID)
@@ -334,10 +352,10 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
 	}
 	if !ValidInputHash(op.Approval.InputHash) {
-		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
+		return nil, denyDetail(work, v1.CodeOperationInputMismatch, ReasonLegacyInputHash, nil, nil)
 	}
 	if !SameID(op.Approval.ResourceID, work.ResourceID) || !SameID(op.Approval.Action, work.Action) {
-		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
+		return nil, denyDetail(work, v1.CodeGrantScopeExceeded, ReasonWorkDiffers, nil, nil)
 	}
 	// Receivers admit terminal work and known successful deletes only for
 	// completion replay. Holder checks use it only for a finished delete's
@@ -351,15 +369,16 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 	}
 	if scopeErr != nil {
 		if errors.Is(scopeErr, ErrOutsideBounds) {
-			return nil, deny(work, v1.CodeGrantScopeExceeded, scopeErr)
+			return nil, denyDetail(work, v1.CodeGrantScopeExceeded, ReasonOutsideRecordBounds, nil, scopeErr)
 		}
 		return nil, deny(work, v1.CodeAuthorizationUnavailable, scopeErr)
 	}
 	if !ContainsPair(record.Approval.Routes, op.Approval.Action, op.Approval.ResourceID) {
-		return nil, deny(work, v1.CodeGrantScopeExceeded, fmt.Errorf("%w: the operation is not an executable route of its record", ErrOutsideBounds))
+		return nil, denyDetail(work, v1.CodeGrantScopeExceeded, ReasonRouteNotInRecord, nil,
+			fmt.Errorf("%w: the operation is not an executable route of its record", ErrOutsideBounds))
 	}
 	if !c.held && op.Approval.InputHash != received {
-		return nil, deny(work, v1.CodeOperationInputMismatch, nil)
+		return nil, denyDetail(work, v1.CodeOperationInputMismatch, ReasonInputDiffers, MismatchedInputFields(op, work.Input), nil)
 	}
 	return read, nil
 }

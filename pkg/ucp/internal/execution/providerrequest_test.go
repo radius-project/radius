@@ -162,6 +162,7 @@ func TestProviderRequestRecipe(t *testing.T) {
 	op := routedOp(out)
 	require.NotNil(t, op)
 	require.Empty(t, op.ParentOperationID, "the engine runs the recipe as a root deployment")
+	requireInputFields(t, h.r.options.Store, op, h.next.req)
 	require.Equal(t, h.f.component, op.Approval.AssignedComponent)
 	nested := h.nestedRecord(t, op)
 	require.Equal(t, h.record.ID, nested.Approval.ParentRecordID)
@@ -600,6 +601,7 @@ func TestProviderRequestDirectManagedSecretDelete(t *testing.T) {
 	require.NotEqual(t, parent.RecordID, op.RecordID)
 	require.Equal(t, testOwner, op.Approval.AssignedComponent)
 	require.Equal(t, model.ManagedSecretDeleteAction, op.Approval.Action)
+	requireInputFields(t, f.store, op, out)
 	record, _, err := f.store.GetRecord(t.Context(), op.RecordID)
 	require.NoError(t, err)
 	bound := []model.ActionTarget{{Action: model.ManagedSecretDeleteAction, Target: strings.ToLower(managedSecretPath(t))}}

@@ -528,6 +528,12 @@ type Operation struct {
 	// approved body digest UCP matched the request to, or the canonical
 	// digest of an unpinned body. UCP derives it; an empty body has none.
 	BodyDigest string `json:"bodyDigest,omitempty"`
+	// InputFields are truncated digests of each field of the input UCP bound
+	// the operation to (see Input.FieldDigests); the body and recipe
+	// parameters record only their presence. They are diagnostic only: a
+	// mismatched claim or receipt names the fields that differ. Operations
+	// stored before they were recorded have none.
+	InputFields InputFieldDigests `json:"inputFields,omitempty"`
 	// Outputs are digests of the values a succeeded callback operation's
 	// resource returned at the outputs its record's body slots read, sorted
 	// by Output. UCP pins them once, from the response the engine consumed:

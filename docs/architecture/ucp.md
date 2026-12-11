@@ -212,6 +212,32 @@ A direct operation cannot be widened. It cannot anchor a deployment callback, ha
 
 Child-operation input bodies are limited to 4 MiB before admission; the larger execution API request limit accommodates both the parent and child input plus their metadata. Provider-write isolation and the non-enforce confirmation token are separate prerequisites: the staging gate does not implement credential revocation or infer isolation from the token.
 
+#### Denial diagnostics
+
+An execution denial carries a **reason** wherever UCP knows the rule that failed: a stable identifier defined in [reasons.go](../../pkg/ucp/internal/execution/reasons.go) and [verifier.go](../../pkg/authz/execution/verifier.go). Examples include `body-not-approved` (preflight resolution returned `ErrUnplannedBody`), `route-not-planned`, `check-not-approved`, `bounds-invalid`, `bounds-mismatch`, `plan-empty`, `outside-record-bounds`, `work-differs`, `input-differs`, `input-invalid`, `callback-header-missing`, `source-record-missing` and `source-record-invalid`. An input mismatch also names the **fields** that differ, never their values:
+
+- `resourceId` and `action` for routed work;
+- the bound input fields `method`, `path`, `apiVersion`, `ifMatch`, `ifNoneMatch`, `contentType`, `systemData`, `recipe` and `force` (a DELETE's `force=true`, bound only when set);
+- `sensitiveInput`, which stands in for both the body and the recipe parameters.
+
+To name the fields, UCP stores `Operation.InputFields` with each operation it binds: a 4-hex-digit (16-bit) SHA-256 prefix of each field. A field differs when its digest differs. The body and recipe parameters can carry secrets, so UCP stores only their presence (`absent` or `json`), never a digest a guessed value could be checked against. UCP adds `sensitiveInput` when the request carries a body or recipe parameters, or when no other field differs but the input hash does. That depends only on the caller's own request and on what the other named fields already show, so no sequence of requests can learn which sensitive field differs, or whether one does. The full input hash stays the only enforcement check. An operation stored before this field existed reports the reason without fields.
+
+Responses and logs carry different detail:
+
+| Detail                                     | Response                                                   | Log                                    |
+|--------------------------------------------|------------------------------------------------------------|----------------------------------------|
+| Reason                                     | `GrantScopeExceeded` and `OperationInputMismatch` only     | When known (`authzReason`)             |
+| Mismatched field names                     | `OperationInputMismatch` only, at most 16 identifier names | When stored (`authzFields`)            |
+| Caller identity                            | Never                                                      | When verified (`authzCaller`)          |
+| Cause                                      | Never                                                      | Vetted sentinel text and Go type only  |
+| Field values, digests, record IDs, bodies  | Never                                                      | Never                                  |
+
+The `authz.Apply` decision log keys its code, action and target as `authzCode`, `authzAction` and `authzTarget`; the execution API's `Execution API denied request` log uses `code`, `action` and `target`. Both add the detail fields above. The execution log's `cause` joins only the messages of fixed sentinel errors in the cause chain, and `causeType` names the Go type of its innermost error, so downstream response text never reaches the log. A dryRun `Execution approval preview` logs the verified caller as `authzCaller` and, when it would be denied, its reason as `authzReason`.
+
+Both response codes reach only an authenticated caller that the record already names, so the detail reveals nothing to an unauthenticated caller. The caller is a component's canonical name, or `<type>:<subject>` for a Kubernetes user or workload; the execution API logs `unknown` when it has no verified identity. Groups are never logged. DryRun would-deny entries carry the same log fields.
+
+`rad` prints hints only for authorization errors, keyed on the ARM error code, including when a command wraps the error in a friendly message or the workspace connection health check returns it. Other `503` responses, such as the Kubernetes aggregation layer's response while UCP restarts, keep their own message. The health check error unwraps to the response's `azcore.ResponseError`. When the response carries an ARM error, `rad` prints its status, code and message instead of the generic response description. A `503 AuthorizationUnavailable`, from the health check or any command, gets a hint that UCP refused because it could not confirm authorization, which is usually temporary, and that points to the UCP logs. The hint names the workspace's Kubernetes context, not the ambient one.
+
 #### Controller source issuance
 
 `POST /sources/issue`, `POST /sources/delete` and `POST /sources/prune` are the only execution routes the `controller` component may call. Component authorization classifies them as their own route family and grants the controller `POST` on them alone. The controller polls its deployments through its Radius read grant and has no worker, lease, child-operation or callback grant. The request names a `radapp.io` `DeploymentTemplate` by namespace, name and UID, and carries the exact deployment `PUT` the controller will send: method, path without the path base, `api-version`, `Content-Type` and body. Its wire types live in [`pkg/authz/kubernetes/issue.go`](../../pkg/authz/kubernetes/issue.go) so both sides share them. UCP accepts only a JSON `PUT` of a `Microsoft.Resources/deployments` path with `api-version=2020-10-01` and a body within `MaxRoutedBodyBytes`. The path must already use the routing segments UCP's path middleware produces, such as `resourcegroups`, because the runtime hashes the normalized request; any other form is `400`. It rebuilds that request with no other header, so its execution input hash is the hash of the request the controller sends when that request adds only unbound headers.

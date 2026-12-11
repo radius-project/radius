@@ -188,7 +188,7 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	if err != nil || len(checks) != 1 {
 		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(checks[0].Target), checks[0].Permission, executor, input)
+	binding, fields, err := bindInput(strings.ToLower(checks[0].Target), checks[0].Permission, executor, input)
 	if err != nil {
 		return nil, nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -212,7 +212,7 @@ func (r *Runtime) bindProviderRequest(req *http.Request, anchor CallbackAnchor, 
 	if _, ok := plannedRoute(r.options.Catalog, nested.Approval, checks[0]); !ok {
 		return cleanup(deny(v1.CodeGrantScopeExceeded, method, target, nil))
 	}
-	nestedOp, _, err := r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+	nestedOp, _, err := r.options.Store.CreateBoundOperation(ctx, nested.ID, nestedETag, binding, fields)
 	if err != nil {
 		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
 	}
@@ -567,7 +567,7 @@ func (r *Runtime) issueDirectDelete(req *http.Request, anchor CallbackAnchor, ve
 	if err != nil || !model.ValidComponentName(executor) || executor == r.options.Submitter {
 		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, executor, input)
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, executor, input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -590,7 +590,7 @@ func (r *Runtime) issueDirectDelete(req *http.Request, anchor CallbackAnchor, ve
 		return nil, deny(code, method, target, err)
 	}
 	revoke := func() { r.revokeRecord(ctx, record.ID, "Failed to revoke an unbound direct delete") }
-	op, _, err := r.options.Store.CreateOperation(ctx, record.ID, etag, binding)
+	op, _, err := r.options.Store.CreateBoundOperation(ctx, record.ID, etag, binding, fields)
 	if err != nil {
 		revoke()
 		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)

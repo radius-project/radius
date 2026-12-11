@@ -155,13 +155,13 @@ func (r *Runtime) deploymentRoute(req *http.Request, escapedPath string) (deploy
 
 func (r *Runtime) bindRoot(ctx context.Context, record *model.Record, etag string, route deploymentRoute, method, target string) (*model.Operation, error) {
 	if _, ok := plannedRoute(r.options.Catalog, record.Approval, route.check); !ok {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil)
 	}
-	binding, err := model.BindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)
+	binding, fields, err := bindInput(strings.ToLower(route.check.Target), route.check.Permission, route.component, route.input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	op, _, err := r.options.Store.CreateOperation(ctx, record.ID, etag, binding)
+	op, _, err := r.options.Store.CreateBoundOperation(ctx, record.ID, etag, binding, fields)
 	if err != nil {
 		code := v1.CodeAuthorizationUnavailable
 		if errors.Is(err, ErrNotActive) || errors.Is(err, &database.ErrConcurrency{}) {

@@ -313,6 +313,60 @@ func TestInputFromRequest(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 }
 
+// A forced delete (rad resource delete --force) binds force=true in the form
+// the client encodes it. Force is part of the input, so the provider cannot
+// receive a forced delete under an unforced approval, and an unforced input
+// hashes as it did before force was bound.
+func TestInputFromRequestBindsForceDelete(t *testing.T) {
+	t.Parallel()
+	const query = "?api-version=2023-10-01-preview"
+	read := func(method, target string) (Input, error) {
+		return InputFromRequest(httptest.NewRequest(method, testPath+target, nil), "", 1024)
+	}
+	forced, err := read(http.MethodDelete, query+"&force=true")
+	require.NoError(t, err)
+	require.True(t, forced.Force)
+	require.Equal(t, http.MethodDelete, forced.Method)
+	require.Equal(t, "2023-10-01-preview", forced.APIVersion)
+	plain, err := read(http.MethodDelete, query)
+	require.NoError(t, err)
+	require.False(t, plain.Force)
+
+	forcedHash, err := forced.Hash()
+	require.NoError(t, err)
+	plainHash, err := plain.Hash()
+	require.NoError(t, err)
+	require.NotEqual(t, plainHash, forcedHash)
+
+	for name, tc := range map[string]struct{ method, target string }{
+		"force on put":      {http.MethodPut, query + "&force=true"},
+		"force on post":     {http.MethodPost, query + "&force=true"},
+		"force false":       {http.MethodDelete, query + "&force=false"},
+		"force uppercase":   {http.MethodDelete, query + "&force=TRUE"},
+		"force first":       {http.MethodDelete, "?force=true&" + query[1:]},
+		"repeated force":    {http.MethodDelete, query + "&force=true&force=true"},
+		"force and extra":   {http.MethodDelete, query + "&force=true&x=1"},
+		"force without api": {http.MethodDelete, "?force=true"},
+	} {
+		_, err := read(tc.method, tc.target)
+		require.ErrorIs(t, err, ErrInvalidInput, name)
+	}
+
+	put := testInput(approvedBody)
+	put.Force = true
+	_, err = put.Hash()
+	require.ErrorIs(t, err, ErrInvalidInput, "force binds only a DELETE")
+
+	stored, err := forced.FieldDigests()
+	require.NoError(t, err)
+	require.Contains(t, stored, "force")
+	require.Equal(t, []string{"force"}, MismatchedInputFields(&Operation{InputFields: stored, Approval: OperationApproval{InputHash: forcedHash}}, plain))
+	storedPlain, err := plain.FieldDigests()
+	require.NoError(t, err)
+	require.NotContains(t, storedPlain, "force")
+	require.Equal(t, []string{"force"}, MismatchedInputFields(&Operation{InputFields: storedPlain, Approval: OperationApproval{InputHash: plainHash}}, forced))
+}
+
 func TestBindInput(t *testing.T) {
 	t.Parallel()
 	in := testInput(`{}`)
@@ -438,4 +492,96 @@ func TestInputHashBindsRecipeReference(t *testing.T) {
 	in.Recipe = &RecipeReference{Reference: "bad\xffutf8"}
 	_, err := in.Hash()
 	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+func TestInputFieldDigestsNameChangedFields(t *testing.T) {
+	t.Parallel()
+	approved := testInput(`{"location":"global","password":"sentinel-1"}`)
+	stored, err := approved.FieldDigests()
+	require.NoError(t, err)
+	require.Len(t, stored, 10)
+	for name, digest := range stored {
+		switch name {
+		case "body":
+			require.Equal(t, "json", digest)
+		case "recipeParameters":
+			require.Equal(t, "absent", digest)
+		default:
+			require.Len(t, digest, inputFieldDigestLength, name)
+		}
+	}
+	// A sensitive field stores no digest, so a guessed value cannot be tested
+	// against the stored operation.
+	other, err := testInput(`{"location":"global","password":"sentinel-2"}`).FieldDigests()
+	require.NoError(t, err)
+	require.Equal(t, stored, other)
+	hash, err := approved.Hash()
+	require.NoError(t, err)
+	op := &Operation{InputFields: stored, Approval: OperationApproval{InputHash: hash}}
+
+	changed := testInput(`{"location":"east"}`)
+	changed.IfMatch = `"e2"`
+	changed.Recipe = &RecipeReference{Reference: "example.azurecr.io/recipes/redis@sha256:" + strings.Repeat("a", 64)}
+
+	tests := map[string]struct {
+		op   *Operation
+		in   Input
+		want []string
+	}{
+		"insignificant encoding":   {op, testInput(` { "password" : "sentinel-1", "location" : "global" } `), nil},
+		"changed fields":           {op, changed, []string{"ifMatch", "recipe", SensitiveInputField}},
+		"changed body only":        {op, testInput(`{"location":"east","password":"sentinel-1"}`), []string{SensitiveInputField}},
+		"body removed":             {op, testInput(``), []string{SensitiveInputField}},
+		"body removed and ifMatch": {op, func() Input { in := testInput(``); in.IfMatch = `"e2"`; return in }(), []string{"ifMatch"}},
+		"no stored digests":        {&Operation{}, changed, nil},
+		"invalid input":            {op, Input{Method: "get"}, nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, MismatchedInputFields(tt.op, tt.in))
+		})
+	}
+
+	_, err = Input{Method: "get"}.FieldDigests()
+	require.ErrorIs(t, err, ErrInvalidInput)
+}
+
+// TestMismatchedInputFieldsHideSensitiveChanges replays the same requests
+// against operations whose sensitive inputs differ in different ways: fixing
+// the named fields one response at a time must yield the same responses, so
+// the sequence cannot show which sensitive field differs.
+func TestMismatchedInputFieldsHideSensitiveChanges(t *testing.T) {
+	t.Parallel()
+	request := func(body, parameters, ifMatch string) Input {
+		in := testInput(body)
+		in.IfMatch = ifMatch
+		in.Recipe = &RecipeReference{Reference: approvedRecipe}
+		in.RecipeParameters = []byte(parameters)
+		return in
+	}
+	bound := func(body, parameters string) *Operation {
+		in := request(body, parameters, `"e1"`)
+		fields, err := in.FieldDigests()
+		require.NoError(t, err)
+		hash, err := in.Hash()
+		require.NoError(t, err)
+		return &Operation{InputFields: fields, Approval: OperationApproval{InputHash: hash}}
+	}
+	const body, parameters = `{"password":"sentinel-1"}`, `{"size":1}`
+	ops := map[string]*Operation{
+		"body differs":      bound(`{"password":"sentinel-2"}`, parameters),
+		"parameters differ": bound(body, `{"size":2}`),
+		"both differ":       bound(`{"password":"sentinel-2"}`, `{"size":2}`),
+	}
+	sequence := []Input{request(body, parameters, `"e2"`), request(body, parameters, `"e1"`)}
+	want := [][]string{{"ifMatch", SensitiveInputField}, {SensitiveInputField}}
+	for name, op := range ops {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for i, in := range sequence {
+				require.Equal(t, want[i], MismatchedInputFields(op, in), "request %d", i)
+			}
+		})
+	}
 }

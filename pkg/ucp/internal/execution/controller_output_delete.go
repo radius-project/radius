@@ -244,7 +244,7 @@ func (b *outputDeleteBinding) bind(req *http.Request, escapedPath string) (*http
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, b.owner, input)
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, b.owner, input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
@@ -253,7 +253,7 @@ func (b *outputDeleteBinding) bind(req *http.Request, escapedPath string) (*http
 	if err != nil {
 		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, err)
 	}
-	op, _, err := b.store.CreateOperation(ctx, b.recordID, etag, binding)
+	op, _, err := b.store.CreateBoundOperation(ctx, b.recordID, etag, binding, fields)
 	if op != nil {
 		// A committed operation must be cancelled if the delete is not sent.
 		b.op = op

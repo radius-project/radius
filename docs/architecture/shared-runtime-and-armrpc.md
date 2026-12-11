@@ -143,6 +143,9 @@ The Helm setting `global.rbac.tls.provider` selects `authz.Options.TLSProvider`,
   server's allowed list get `403 AuthorizationFailed`. `applications-rp` and
   `dynamic-rp` allow only the `ucp` identity.
 
+Denials are logged with the caller and reason; see
+[UCP denial diagnostics](ucp.md#denial-diagnostics).
+
 Signing keys are unavailable when none have loaded yet, when 15 minutes have
 passed since the last successful fetch, or when the last successful fetch
 returned no usable key. A failed refresh alone does not cause a `503`: the

@@ -147,16 +147,16 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
 	if input.Recipe != nil && !reflect.DeepEqual(input.Recipe, approval.Recipe) {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonRecipeNotApproved, method, target, nil)
 	}
 	checks, err := mapRoute(a.options.Catalog, Route{Method: method, Path: target})
 	if err != nil || len(checks) != 1 {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotMapped, method, target, err)
 	}
 	check := checks[0]
 	// Child work must be an executable route; prerequisites never authorize it.
 	if !model.ContainsPair(approval.Routes, check.Permission, check.Target) {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil)
 	}
 	httpReq, err := childRequest(ctx, input)
 	if err != nil {
@@ -165,21 +165,21 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	bounds, extra, err := a.options.Work.Callback(ctx, CallbackWork{Record: held.Record, Anchor: held.Operation, Request: httpReq,
 		Outputs: evidenceFor(a.options.Store, a.options.Catalog, a.options.SlotKey, held.Record.ID)})
 	if errors.Is(err, ErrUnplannedBody) {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonBodyNotApproved, method, target, err)
 	}
 	if err != nil {
 		return nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	expected := approvedBounds(approval)
 	if !validBounds(bounds) || !reflect.DeepEqual(bounds, expected) {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonBoundsMismatch, method, target, nil)
 	}
 	if _, ok := plannedRoute(a.options.Catalog, approval, check); !ok {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonRouteNotPlanned, method, target, nil)
 	}
 	for _, c := range extra {
 		if !contains(a.options.Catalog, approval, c) {
-			return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+			return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonCheckNotApproved, method, target, nil)
 		}
 	}
 	checks = append(checks, extra...)
@@ -210,7 +210,7 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, deny(v1.CodeExecutionRecordNotActive, method, target, nil)
 	}
 	if !reflect.DeepEqual(latest.Approval, approval) {
-		return nil, deny(v1.CodeGrantScopeExceeded, method, target, nil)
+		return nil, denyReason(v1.CodeGrantScopeExceeded, ReasonApprovalChanged, method, target, nil)
 	}
 	if _, err := model.CheckAncestors(ctx, a.options.Store, latest, a.options.Now()); err != nil {
 		return nil, deny(model.AncestorDenialCode(err), method, target, err)
@@ -224,11 +224,11 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 	if err := checkDeleteOnly(ctx, a.options.Store, latest.Approval, checks, method, target); err != nil {
 		return nil, err
 	}
-	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
+	binding, fields, err := bindInput(strings.ToLower(check.Target), check.Permission, component, input)
 	if err != nil {
 		return nil, deny(v1.CodeOperationInputMismatch, method, target, err)
 	}
-	child, err := a.options.Store.createChildOperation(ctx, latest.ID, etag, binding, req.Parent.Envelope.OperationID)
+	child, err := a.options.Store.createChildOperation(ctx, latest.ID, etag, binding, fields, req.Parent.Envelope.OperationID)
 	if err != nil {
 		code := v1.CodeAuthorizationUnavailable
 		if errors.Is(err, ErrNotActive) || errors.Is(err, &database.ErrConcurrency{}) {

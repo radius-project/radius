@@ -144,6 +144,7 @@ func (r *Runtime) BindAWSPlaneRequest(req *http.Request, pathBase string) (*http
 			}
 			err := authz.Apply(req.Context(), r.Mode(), authz.Decision{
 				Code: v1.CodeExecutionRecordNotActive, Action: action, Target: req.URL.Path,
+				Caller: caller, Reason: ReasonCallbackHeaderMissing,
 			})
 			if err != nil {
 				return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
