@@ -94,8 +94,16 @@ func Test_WaitForRequest(t *testing.T) {
 
 func Test_IsClientError(t *testing.T) {
 	require.True(t, (&RequestStatus{Code: "NotUpdatable"}).IsClientError())
+	require.True(t, (&RequestStatus{Code: "UnauthorizedTaggingOperation"}).IsClientError())
 	require.False(t, (&RequestStatus{Code: "InternalFailure"}).IsClientError())
 	require.False(t, (&RequestStatus{Code: "Throttling"}).IsClientError())
+}
+
+func Test_RequestStatus_IsThrottled(t *testing.T) {
+	require.True(t, (&RequestStatus{Code: "Throttling"}).IsThrottled())
+	require.False(t, (&RequestStatus{Code: "ServiceLimitExceeded"}).IsThrottled())
+	require.False(t, (&RequestStatus{Code: "InternalFailure"}).IsThrottled())
+	require.False(t, (&RequestStatus{}).IsThrottled())
 }
 
 func Test_IsClientFault(t *testing.T) {
