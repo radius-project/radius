@@ -796,7 +796,8 @@ jobs:
       - name: Run authz enforce-mode tests
         # The authz leg installs dryRun above. Switch the same installation to enforce and rerun
         # the internal authentication boundary tests, the controller namespace mapping boundary,
-        # the admission policy rules, and the shared Applications.Core regression suite.
+        # the template and recipe identity boundary, the admission policy rules, and the shared
+        # Applications.Core regression suite.
         id: authz-enforce-tests
         if: ${{ !cancelled() && matrix.name == 'authz-noncloud' && steps.functional-tests.outcome == 'success' }}
         run: |
@@ -817,7 +818,7 @@ jobs:
             --set global.rbac.dryRun=false --set global.rbac.enabled=true \
             --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
           kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ControllerNamespaceMapping)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
+          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
         env:
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}

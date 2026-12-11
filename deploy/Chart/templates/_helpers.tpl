@@ -364,7 +364,7 @@ serviceaccount.yaml templates and the Secrets the chart creates or reads, includ
 external database password Secret.
 */}}
 {{- define "radius.authz.controlPlaneServiceAccounts" -}}
-{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" | toJson -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" "radius-recipe" | toJson -}}
 {{- end -}}
 
 {{- define "radius.authz.controlPlaneSecrets" -}}
@@ -439,13 +439,27 @@ annotation, so changing any of them rolls the pods.
 {{- end -}}
 
 {{/*
-Usernames whose requests the admission policy validates, as a JSON list.
-TODO(D7): default to the application-template identity once the broker issues it.
+Namespace of the per-environment template ServiceAccounts UCP creates (global/deployment-identities.yaml).
+*/}}
+{{- define "radius.authz.templateNamespace" -}}
+{{- (((.Values.global.rbac | default dict).identities | default dict).templateNamespace | default "radius-deployers") -}}
+{{- end -}}
+
+{{/*
+Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
+default: the policy always checks the broker-issued template identities by username prefix
+(radius.authz.templateIdentityPrefix) and applications-rp.
 */}}
 {{- define "radius.authz.applicationIdentities" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
-{{- $identities := $admission.applicationIdentities | default (list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace)) -}}
-{{- $identities | toJson -}}
+{{- $admission.applicationIdentities | default list | toJson -}}
+{{- end -}}
+
+{{/*
+Username prefix of every per-environment template identity UCP issues tokens for.
+*/}}
+{{- define "radius.authz.templateIdentityPrefix" -}}
+{{- printf "system:serviceaccount:%s:radius-template-" (include "radius.authz.templateNamespace" .) -}}
 {{- end -}}
 
 {{/*

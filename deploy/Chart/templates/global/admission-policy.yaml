@@ -3,8 +3,8 @@ Keeps application workloads away from the Radius control plane: rejects (enforce
 audits (dryRun) workloads in the control-plane namespace, naming the rule in the message.
 Rendered only when authorization is not off and the cluster serves ValidatingAdmissionPolicy
 (Kubernetes 1.30+).
-TODO: bicep-de is bound to cluster-admin and can edit or delete this policy; scope it when
-the broker issues template identities.
+The broker-issued template identity cannot change this policy. bicep-de keeps its cluster-admin
+binding until the deployment engine deploys with broker-issued tokens, and can still change it.
 */ -}}
 {{- $mode := include "radius.authz.mode" . -}}
 {{- if and (ne $mode "off") (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}
@@ -28,14 +28,17 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["deployments"]
-  # Every workload an application identity writes, labeled or not: applications-rp renders
-  # Applications.Core containers and runs Terraform recipes with its own service account, and
-  # object labels are caller-controlled. Radius's own install uses other identities.
-  # TODO: Bicep Kubernetes resources are written by bicep-de and are not matched; match the
-  # application-template identity once the broker issues it.
+  # Every workload a broker-issued template identity, an additional application identity or
+  # applications-rp writes, labeled or not: applications-rp renders Applications.Core containers
+  # with its own identity, and object labels are caller-controlled. The recipe identity and
+  # Radius's own install are not matched.
+  {{- $applicationsRP := printf "system:serviceaccount:%s:applications-rp" .Release.Namespace | toJson }}
   matchConditions:
     - name: application-identity
-      expression: {{ printf "request.userInfo.username in %s" (include "radius.authz.applicationIdentities" .) | quote }}
+      expression: >-
+        request.userInfo.username.startsWith({{ include "radius.authz.templateIdentityPrefix" . | toJson }}) ||
+        request.userInfo.username in {{ include "radius.authz.applicationIdentities" . }} ||
+        request.userInfo.username == {{ $applicationsRP }}
   variables:
     - name: controlPlaneNamespace
       expression: {{ .Release.Namespace | toJson | squote }}

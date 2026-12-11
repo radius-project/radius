@@ -1,0 +1,208 @@
+{{- /* Binds the ucp ServiceAccount to the named Role or ClusterRole. */ -}}
+{{- define "radius.authz.ucpBinding" -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: {{ .kind }}Binding
+metadata:
+  name: {{ .name }}
+  {{- if eq .kind "Role" }}
+  namespace: {{ .namespace }}
+  {{- end }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: {{ .kind }}
+  name: {{ .name }}
+subjects:
+  - kind: ServiceAccount
+    name: ucp
+    namespace: {{ .namespace }}
+{{- end -}}
+{{- /*
+Identities the UCP credential broker issues short-lived Kubernetes tokens for (TokenRequest), so
+templates and recipes deploy without the engine's standing permissions. No identity mounts a
+token; only UCP can request one.
+- Each environment deploys application templates as its own ServiceAccount
+  "radius-template-<hash of the environment ID>" in global.rbac.identities.templateNamespace
+  (default radius-deployers). UCP creates it on the first token request and removes it, with its
+  bindings, in a periodic sweep after the environment is deleted. ClusterRole radius-template is
+  never bound cluster-wide: UCP binds it with RoleBinding "radius-template" in the environment
+  namespace and in application namespaces Radius created for that environment, so a template
+  cannot change ClusterRoles, namespaces (including their labels) or admission policies, nor
+  write to another environment's namespaces. It has no rbac.authorization.k8s.io access, so a
+  template cannot create Roles or RoleBindings that would outlive its token, and its verbs exclude
+  escalate, bind and impersonate. The admission policy checks these identities.
+- radius-recipe deploys approved recipes, bound to global.rbac.identities.recipeClusterRole by
+  ClusterRoleBinding "radius-recipe-<role>". roleRef is immutable, so the name follows the role and
+  changing it replaces the binding on upgrade.
+Rendered only in authorization mode enforce; off and dryRun use no brokered identities.
+*/ -}}
+{{- if eq (include "radius.authz.mode" .) "enforce" }}
+{{- $identities := (.Values.global.rbac | default dict).identities | default dict }}
+{{- $recipeRole := $identities.recipeClusterRole | default "cluster-admin" }}
+{{- $verbs := list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection" }}
+{{- $templateNamespace := include "radius.authz.templateNamespace" . }}
+{{- if or (eq $templateNamespace .Release.Namespace) (hasPrefix "kube-" $templateNamespace) (eq $templateNamespace "default") }}
+{{- fail "global.rbac.identities.templateNamespace must be a dedicated namespace, not the release namespace, default or a kube-* namespace" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-recipe
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $templateNamespace }}
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-template
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+rules:
+  # Explicit namespaced core resources: a wildcard would include the namespace object itself,
+  # which RBAC treats as belonging to its own namespace.
+  - apiGroups: [""]
+    resources:
+      - configmaps
+      - endpoints
+      - events
+      - persistentvolumeclaims
+      - pods
+      - pods/attach
+      - pods/eviction
+      - pods/exec
+      - pods/log
+      - pods/portforward
+      - podtemplates
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - secrets
+      - serviceaccounts
+      - serviceaccounts/token
+      - services
+    verbs: {{ $verbs | toJson }}
+  # Read-only access to the namespace object. Bound by a RoleBinding, it reaches only the bound
+  # namespace itself; the Kubernetes provider reads it before a namespaced save.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups:
+      - apps
+      - autoscaling
+      - batch
+      - coordination.k8s.io
+      - discovery.k8s.io
+      - events.k8s.io
+      - networking.k8s.io
+      - policy
+    resources: ["*"]
+    verbs: {{ $verbs | toJson }}
+  {{- with $identities.templateAdditionalRules }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radius-recipe-{{ $recipeRole }}
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $recipeRole }}
+subjects:
+  - kind: ServiceAccount
+    name: radius-recipe
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-token-issuer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["radius-recipe"]
+    verbs: ["create"]
+---
+{{ include "radius.authz.ucpBinding" (dict "kind" "Role" "name" "radius-ucp-token-issuer" "namespace" .Release.Namespace) }}
+---
+# UCP creates, issues tokens for and deletes the per-environment template ServiceAccounts here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-template-identities
+  namespace: {{ $templateNamespace }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-ucp-template-identities
+  namespace: {{ $templateNamespace }}
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-ucp-template-identities
+subjects:
+  - kind: ServiceAccount
+    name: ucp
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-ucp-template-binder
+  labels:
+    app.kubernetes.io/name: ucp
+    app.kubernetes.io/part-of: radius
+rules:
+  # UCP keeps RoleBinding radius-template in environment namespaces and the application
+  # namespaces Radius created, and deletes a deleted environment's bindings. It may reference
+  # only the radius-template ClusterRole: RBAC rejects any other role UCP does not already hold.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create", "get", "list", "update", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["radius-template"]
+    verbs: ["bind"]
+  # Reads Namespace UIDs: kube-system tells a separate target cluster from an alias, and an
+  # application namespace is bound only while its UID matches the one Radius recorded.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+---
+{{ include "radius.authz.ucpBinding" (dict "kind" "ClusterRole" "name" "radius-ucp-template-binder" "namespace" .Release.Namespace) }}
+{{- end }}
