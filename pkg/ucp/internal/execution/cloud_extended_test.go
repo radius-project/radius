@@ -28,7 +28,7 @@ func TestDeriveDeleteOnlyCloudOutput(t *testing.T) {
 	source := issueSource(t, a)
 	w := claimOn(t, f.store, source, etagOf(t, f.store, source.ID), "aws.s3/bucket/write", bucket)
 	w.prepare(t, f.store, bucket)
-	_, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, bucket, w.preparationID)
+	_, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, bucket, w.preparationID, model.OutputScope{})
 	require.NoError(t, err)
 	_, err = f.store.RevokeNamespace(t.Context(), sourceCluster, sourceProvenance().Namespace,
 		func(model.Approval) bool { return false })

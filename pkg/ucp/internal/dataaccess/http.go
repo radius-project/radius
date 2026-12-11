@@ -53,8 +53,108 @@ func NewHandler(service *Service, reader *ResourceReader, identity *ContextIdent
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	serve(w, r, h.identity, func() (any, error) { return h.dispatch(w, r) })
+}
+
+func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request) (any, error) {
+	ctx := r.Context()
+	switch r.URL.Path {
+	case wire.Path + "/extend":
+		return call(w, r, func(request wire.Operation) (any, error) {
+			_, err := h.leases.Extend(ctx, request.Envelope, request.Attempt)
+			return nil, err
+		})
+	case wire.Path + "/complete":
+		return call(w, r, func(request wire.Complete) (any, error) {
+			_, err := h.leases.Complete(ctx, request.Envelope, request.Attempt, request.State, request.Result)
+			return nil, err
+		})
+	case wire.Path + "/claim":
+		return call(w, r, func(request wire.ClaimRequest) (any, error) {
+			claim, err := h.claim(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+			return &wire.ClaimResult{Outcome: string(claim.Outcome), Attempt: claim.Attempt(),
+				AsyncOperationID: claim.Operation.AsyncOperationID, Result: claim.Operation.Result}, nil
+		})
+	case wire.Path + "/release":
+		return call(w, r, func(request wire.Operation) (any, error) {
+			return nil, h.leases.Release(ctx, request.Envelope, request.Attempt)
+		})
+	case wire.Path + "/enqueue":
+		return call(w, r, func(request wire.Enqueue) (any, error) { return nil, h.service.Enqueue(ctx, request) })
+	case wire.Path + "/get":
+		return call(w, r, func(request wire.Read) (any, error) {
+			if request.Target == "" {
+				return nil, &database.ErrInvalid{Message: "target is required"}
+			}
+			read := executionstore.DependencyRead{Target: request.Target}
+			if request.Parent != nil {
+				read.Parent = &executionstore.ParentWork{Envelope: request.Parent.Envelope, Attempt: request.Parent.Attempt, Work: request.Parent.Work}
+			}
+			return wireObject(h.reader.GetResource(ctx, read))
+		})
+	case wire.Path + "/save":
+		return call(w, r, func(request wire.Save) (any, error) {
+			if len(request.Object.Data) == 0 || bytes.Equal(bytes.TrimSpace(request.Object.Data), []byte("null")) || request.Object.ETag != "" {
+				return nil, &database.ErrInvalid{Message: "object data is required; concurrency belongs in the save condition"}
+			}
+			obj := &database.Object{Metadata: database.Metadata{ID: request.Object.ID}, Data: request.Object.Data}
+			opts := []database.SaveOptions{}
+			if request.CreateOnly {
+				opts = append(opts, database.WithCreateOnly())
+			}
+			if request.ETag != "" {
+				opts = append(opts, database.WithETag(request.ETag))
+			}
+			return wireObject(obj, h.service.SaveResource(ctx, request.Envelope, request.Attempt, request.Work, obj, opts...))
+		})
+	case wire.Path + "/delete":
+		return call(w, r, func(request wire.Target) (any, error) {
+			opts := []database.DeleteOptions{}
+			if request.ETag != "" {
+				opts = append(opts, database.WithETag(request.ETag))
+			}
+			return nil, h.service.DeleteResource(ctx, request.Envelope, request.Attempt, request.Work, request.Target, opts...)
+		})
+	case wire.Path + "/cleanup":
+		return call(w, r, func(request wire.CleanupInventory) (any, error) {
+			etag, err := h.service.UpdateCleanupInventory(ctx, request.Envelope, request.Attempt, request.Work, request.Target, request.ETag, request.OutputResources, request.PendingRecipeDeployments)
+			if err != nil {
+				return nil, err
+			}
+			return wire.Object{ID: request.Target, ETag: etag}, nil
+		})
+	case wire.Path + "/state":
+		return call(w, r, func(request wire.State) (any, error) {
+			etag, err := h.service.UpdateProvisioningStateIf(ctx, request.Envelope, request.Attempt, request.Work, request.Target, request.ETag, request.State)
+			if err != nil {
+				return nil, err
+			}
+			return &wire.Object{ID: request.Target, ETag: etag}, nil
+		})
+	case wire.Path + "/status/create":
+		return call(w, r, func(request wire.Operation) (any, error) {
+			return nil, h.service.CreateStatus(ctx, request.Envelope, request.Attempt, request.Work)
+		})
+	case wire.Path + "/status/update":
+		return call(w, r, func(request wire.Status) (any, error) {
+			return nil, h.service.UpdateStatus(ctx, request.Envelope, request.Attempt, request.Work,
+				StatusUpdate{State: request.State, Error: request.Error, Properties: request.Properties})
+		})
+	}
+	return nil, errUnknownOperation
+}
+
+// errUnknownOperation is answered with 404 after the shared request checks.
+var errUnknownOperation = errors.New("unknown data access operation")
+
+// serve applies the shared authentication, method and response contract of
+// the data-access routes around one operation.
+func serve(w http.ResponseWriter, r *http.Request, identity *ContextIdentity, operation func() (any, error)) {
 	w.Header().Set("Cache-Control", "no-store")
-	if _, ok := h.identity.VerifiedComponent(r.Context()); !ok {
+	if _, ok := identity.VerifiedComponent(r.Context()); !ok {
 		writeError(w, r, &authz.DeniedError{Code: v1.CodeInvalidAuthenticationInfo, Action: r.Method, Target: r.URL.Path})
 		return
 	}
@@ -67,125 +167,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &database.ErrInvalid{Message: "query parameters are not supported"})
 		return
 	}
-	var result any
-	var err error
-	switch r.URL.Path {
-	case wire.Path + "/extend":
-		var request wire.Operation
-		if err = decodeRequest(w, r, &request); err == nil {
-			_, err = h.leases.Extend(r.Context(), request.Envelope, request.Attempt)
-		}
-	case wire.Path + "/complete":
-		var request wire.Complete
-		if err = decodeRequest(w, r, &request); err == nil {
-			_, err = h.leases.Complete(r.Context(), request.Envelope, request.Attempt, request.State, request.Result)
-		}
-	case wire.Path + "/claim":
-		var request wire.ClaimRequest
-		if err = decodeRequest(w, r, &request); err == nil {
-			var claim *executionstore.Claim
-			claim, err = h.claim(r.Context(), request)
-			if err == nil {
-				result = &wire.ClaimResult{Outcome: string(claim.Outcome), Attempt: claim.Attempt(),
-					AsyncOperationID: claim.Operation.AsyncOperationID, Result: claim.Operation.Result}
-			}
-		}
-	case wire.Path + "/release":
-		var request wire.Operation
-		if err = decodeRequest(w, r, &request); err == nil {
-			err = h.leases.Release(r.Context(), request.Envelope, request.Attempt)
-		}
-	case wire.Path + "/enqueue":
-		var request wire.Enqueue
-		if err = decodeRequest(w, r, &request); err == nil {
-			err = h.service.Enqueue(r.Context(), request)
-		}
-	case wire.Path + "/get":
-		var request wire.Read
-		if err = decodeRequest(w, r, &request); err == nil {
-			if request.Target == "" {
-				err = &database.ErrInvalid{Message: "target is required"}
-			} else {
-				read := executionstore.DependencyRead{Target: request.Target}
-				if request.Parent != nil {
-					read.Parent = &executionstore.ParentWork{Envelope: request.Parent.Envelope, Attempt: request.Parent.Attempt, Work: request.Parent.Work}
-				}
-				var obj *database.Object
-				obj, err = h.reader.GetResource(r.Context(), read)
-				if err == nil {
-					result, err = wireObject(obj)
-				}
-			}
-		}
-	case wire.Path + "/save":
-		var request wire.Save
-		if err = decodeRequest(w, r, &request); err == nil {
-			if len(request.Object.Data) == 0 || bytes.Equal(bytes.TrimSpace(request.Object.Data), []byte("null")) || request.Object.ETag != "" {
-				err = &database.ErrInvalid{Message: "object data is required; concurrency belongs in the save condition"}
-			} else {
-				obj := &database.Object{Metadata: database.Metadata{ID: request.Object.ID}, Data: request.Object.Data}
-				opts := []database.SaveOptions{}
-				if request.CreateOnly {
-					opts = append(opts, database.WithCreateOnly())
-				}
-				if request.ETag != "" {
-					opts = append(opts, database.WithETag(request.ETag))
-				}
-				err = h.service.SaveResource(r.Context(), request.Envelope, request.Attempt, request.Work, obj, opts...)
-				if err == nil {
-					result, err = wireObject(obj)
-				}
-			}
-		}
-	case wire.Path + "/delete":
-		var request wire.Target
-		if err = decodeRequest(w, r, &request); err == nil {
-			opts := []database.DeleteOptions{}
-			if request.ETag != "" {
-				opts = append(opts, database.WithETag(request.ETag))
-			}
-			err = h.service.DeleteResource(r.Context(), request.Envelope, request.Attempt, request.Work, request.Target, opts...)
-		}
-	case wire.Path + "/cleanup":
-		var request wire.CleanupInventory
-		if err = decodeRequest(w, r, &request); err == nil {
-			var etag string
-			etag, err = h.service.UpdateCleanupInventory(r.Context(), request.Envelope, request.Attempt, request.Work, request.Target, request.ETag, request.OutputResources, request.PendingRecipeDeployments)
-			if err == nil {
-				result = wire.Object{ID: request.Target, ETag: etag}
-			}
-		}
-	case wire.Path + "/state":
-		var request wire.State
-		if err = decodeRequest(w, r, &request); err == nil {
-			var etag string
-			etag, err = h.service.UpdateProvisioningStateIf(r.Context(), request.Envelope, request.Attempt, request.Work, request.Target, request.ETag, request.State)
-			if err == nil {
-				result = &wire.Object{ID: request.Target, ETag: etag}
-			}
-		}
-	case wire.Path + "/status/create":
-		var request wire.Operation
-		if err = decodeRequest(w, r, &request); err == nil {
-			err = h.service.CreateStatus(r.Context(), request.Envelope, request.Attempt, request.Work)
-		}
-	case wire.Path + "/status/update":
-		var request wire.Status
-		if err = decodeRequest(w, r, &request); err == nil {
-			err = h.service.UpdateStatus(r.Context(), request.Envelope, request.Attempt, request.Work, StatusUpdate{State: request.State, Error: request.Error})
-		}
-	default:
+	result, err := operation()
+	switch {
+	case errors.Is(err, errUnknownOperation):
 		writeJSON(w, r, http.StatusNotFound, v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeNotFound, Message: "Unknown data access operation"}})
-		return
-	}
-	if err != nil {
+	case err != nil:
 		writeError(w, r, err)
-		return
+	case result == nil:
+		writeJSON(w, r, http.StatusOK, struct{}{})
+	default:
+		writeJSON(w, r, http.StatusOK, result)
 	}
-	if result == nil {
-		result = struct{}{}
+}
+
+// call decodes and validates a request of type T before running do.
+func call[T any](w http.ResponseWriter, r *http.Request, do func(T) (any, error)) (any, error) {
+	var request T
+	if err := decodeRequest(w, r, &request); err != nil {
+		return nil, err
 	}
-	writeJSON(w, r, http.StatusOK, result)
+	return do(request)
 }
 
 func decodeRequest(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -248,6 +249,17 @@ func validateRequest(r *http.Request, dst any) error {
 	case *wire.ClaimRequest:
 		envelope = &request.Envelope
 		work = &request.Work
+	case *wire.OwnedRead:
+		target = &request.Target
+	case *wire.List:
+		if request.ResourceType == "" || request.RootScope == "" {
+			return &database.ErrInvalid{Message: "list requires a root scope and resource type"}
+		}
+	case *wire.StatusDelete:
+		held = &request.Operation
+		target = &request.Target
+	case *wire.AuthorityRequest:
+		envelope = &request.Envelope
 	default:
 		return &database.ErrInvalid{Message: "unsupported data-access request"}
 	}
@@ -289,7 +301,11 @@ func validateRequest(r *http.Request, dst any) error {
 	return nil
 }
 
-func wireObject(obj *database.Object) (*wire.Object, error) {
+// wireObject encodes obj unless err reports that the operation producing it failed.
+func wireObject(obj *database.Object, err error) (*wire.Object, error) {
+	if err != nil {
+		return nil, err
+	}
 	data, err := json.Marshal(obj.Data)
 	if err != nil {
 		return nil, fmt.Errorf("encode provider state: %w", err)

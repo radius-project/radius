@@ -244,7 +244,12 @@ func (s *Store) PrepareCreate(ctx context.Context, envelope model.Envelope, comp
 // with the same preparation ID after a source-bound confirmation returns the
 // stored entry unchanged. A refused confirmation never publishes ownership
 // for this preparation.
-func (s *Store) RecordOwnedOutput(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, resourceID, preparationID string) (*model.OwnedOutput, error) {
+//
+// The entry's application and environment are the record's when it names one
+// of each. Otherwise they are the ones scope, read from the saved resource,
+// names when the record approved them; an application or environment
+// resource is its own.
+func (s *Store) RecordOwnedOutput(ctx context.Context, envelope model.Envelope, component string, attempt model.Attempt, resourceID, preparationID string, scope model.OutputScope) (*model.OwnedOutput, error) {
 	w, err := s.checkHolderWrite(ctx, envelope, component, attempt, resourceID)
 	if err != nil {
 		return nil, err
@@ -267,13 +272,14 @@ func (s *Store) RecordOwnedOutput(ctx context.Context, envelope model.Envelope, 
 				return nil, nil
 			}
 		default:
+			application, environment := outputAttribution(approval, resourceID, scope)
 			out := &model.OwnedOutput{
 				ID:          model.OwnedOutputID(resourceID),
 				ResourceID:  resourceID,
 				Origin:      approval.Provenance.Ref(),
 				Subject:     approval.Subject,
-				Application: approval.Application,
-				Environment: approval.Environment,
+				Application: application,
+				Environment: environment,
 				Evidence: model.CreationEvidence{
 					RecordID:      w.holder.RecordID,
 					OperationID:   w.holder.OperationID,
@@ -528,4 +534,35 @@ func (s *Store) recordFinishedDelete(ctx context.Context, token model.PendingDel
 	op.FinishedDelete = &token
 	_, err = s.saveHeld(ctx, read)
 	return err
+}
+
+// outputAttribution returns the application and environment an owned output
+// belongs to. See RecordOwnedOutput.
+func outputAttribution(approval model.Approval, resourceID string, scope model.OutputScope) (string, string) {
+	application, environment := approval.Application, approval.Environment
+	applications, environments := approval.ApplicationIDs(), approval.EnvironmentIDs()
+	for _, candidate := range []string{scope.Application, resourceID} {
+		if id := approvedID(applications, candidate); id != "" {
+			application = id
+		}
+	}
+	for _, candidate := range []string{scope.Environment, resourceID} {
+		if id := approvedID(environments, candidate); id != "" {
+			environment = id
+		}
+	}
+	return application, environment
+}
+
+// approvedID returns the member of ids that is id, in its approved form.
+func approvedID(ids []string, id string) string {
+	if id == "" {
+		return ""
+	}
+	for _, candidate := range ids {
+		if model.SameID(candidate, id) {
+			return candidate
+		}
+	}
+	return ""
 }

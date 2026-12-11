@@ -710,7 +710,7 @@ func TestControllerAuthorityAdapters(t *testing.T) {
 	})
 	t.Run("deterministic expansion failures remain caller errors", func(t *testing.T) {
 		for _, cause := range []error{
-			ErrMalformedDeployment, ErrUnsupportedDeploymentVersion, ErrPlanScope,
+			ErrMalformedDeployment, ErrUnsupportedDeploymentVersion,
 			ErrUnboundPropertyWrite, ErrUnreportedBody, ErrRuntimeSlot,
 		} {
 			t.Run(cause.Error(), func(t *testing.T) {

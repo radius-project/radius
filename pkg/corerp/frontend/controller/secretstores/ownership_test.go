@@ -268,7 +268,7 @@ func TestDeleteRadiusSecret_OwnershipAndRecordDeletion(t *testing.T) {
 			db := database.NewMockClient(gomock.NewController(t))
 			db.EXPECT().Get(gomock.Any(), testSecretID).Return(rpctest.FakeStoreObject(store), nil)
 			if tt.wantRecordGone {
-				db.EXPECT().Delete(gomock.Any(), testSecretID).Return(nil)
+				db.EXPECT().Delete(gomock.Any(), testSecretID, gomock.Any()).Return(nil)
 			}
 			ctl, err := defaultoperation.NewDefaultSyncDelete[*datamodel.SecretStore](
 				controller.Options{KubeClient: client, DatabaseClient: db, Authorization: authzOptions(authz.ModeEnforce)},

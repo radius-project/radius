@@ -83,7 +83,7 @@ func (w *sourceWrite) prepare(t *testing.T, s *Store, resourceID string) {
 }
 
 func (w sourceWrite) confirm(s *Store, resourceID string) (*model.OwnedOutput, error) {
-	return s.RecordOwnedOutput(context.Background(), w.envelope, worker, w.attempt, resourceID, w.preparationID)
+	return s.RecordOwnedOutput(context.Background(), w.envelope, worker, w.attempt, resourceID, w.preparationID, model.OutputScope{})
 }
 
 func (w sourceWrite) abort(s *Store, resourceID string, saveErr error) error {
@@ -256,7 +256,7 @@ func TestCreateProtocolRejections(t *testing.T) {
 			conflict := &database.ErrConcurrency{}
 			_, err := s.PrepareCreate(t.Context(), w.envelope, component, w.attempt, resourceID)
 			require.ErrorIs(t, err, tc.expected)
-			_, err = s.RecordOwnedOutput(t.Context(), w.envelope, component, w.attempt, resourceID, w.preparationID)
+			_, err = s.RecordOwnedOutput(t.Context(), w.envelope, component, w.attempt, resourceID, w.preparationID, model.OutputScope{})
 			require.ErrorIs(t, err, tc.expected)
 			require.ErrorIs(t, s.AbortCreate(t.Context(), w.envelope, component, w.attempt, resourceID, w.preparationID, conflict), tc.expected)
 			require.Equal(t, before, entryOf(t, s, ownedResource), "a rejected call changes no inventory")
@@ -997,7 +997,7 @@ func TestDeleteProtocolRejections(t *testing.T) {
 		// The original successful creator's confirmation must not bypass a
 		// delete. Evidence omits the lease proof, so it cannot act as a holder.
 		_, err = s.RecordOwnedOutput(t.Context(), model.Envelope{RecordID: w.Evidence.RecordID, OperationID: w.Evidence.OperationID},
-			worker, model.Attempt{ID: w.Evidence.AttemptID, Generation: w.Evidence.Generation}, ownedResource, w.Evidence.PreparationID)
+			worker, model.Attempt{ID: w.Evidence.AttemptID, Generation: w.Evidence.Generation}, ownedResource, w.Evidence.PreparationID, model.OutputScope{})
 		require.ErrorIs(t, err, ErrNotLeaseHolder)
 		token, err = prepareInventoryDelete(t, s, nil)
 		require.NoError(t, err)

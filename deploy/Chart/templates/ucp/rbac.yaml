@@ -27,6 +27,16 @@ rules:
       - get
       - list
       - update
+  {{- if eq (include "radius.authz.mode" .) "enforce" }}
+
+  # UCP asks the authorizer whether providers can still write the store before it activates enforce.
+  - apiGroups:
+      - authorization.k8s.io
+    resources:
+      - subjectaccessreviews
+    verbs:
+      - create
+  {{- end }}
 
   - apiGroups:
       - api.ucp.dev

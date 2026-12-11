@@ -19,7 +19,7 @@ import (
 // publishedFixture saves the resource and creates the held operation's status.
 func publishedFixture(t *testing.T) (*httpFixture, wire.Operation, func(string, any) (int, []byte)) {
 	t.Helper()
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	m := h.m
 	call := func(suffix string, input any) (int, []byte) {
 		response := h.post(t, verifiedTokenContext(t, m.now, "dynamic-rp"), suffix, input)

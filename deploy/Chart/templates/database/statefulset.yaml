@@ -55,6 +55,21 @@ spec:
             secretKeyRef:
               name: database-secret
               key: POSTGRES_PASSWORD
+        {{- range include "radius.database.components" . | fromJsonArray }}
+        - name: {{ include "radius.database.passwordEnv" . }}
+          valueFrom:
+            secretKeyRef:
+              name: {{ include "radius.database.secretName" . }}
+              key: password
+        {{- end }}
+        # Changing the mode changes this pod template, so the database restarts and the postStart
+        # hook revokes or restores provider logins.
+        - name: RADIUS_PROVIDER_DATABASE_LOGIN
+          value: {{ if eq (include "radius.authz.mode" .) "enforce" }}revoked{{ else }}allowed{{ end }}
+        lifecycle:
+          postStart:
+            exec:
+              command: [/bin/bash, /docker-entrypoint-initdb.d/init-db.sh, --reconcile]
         ports:
         - containerPort: 5432
           name: postgres
@@ -68,6 +83,9 @@ spec:
       - name: initdb-scripts
         configMap:
           name: database-initdb
+          # Executable, so the image's entrypoint runs init-db.sh in its own shell instead of
+          # sourcing it; sourcing would let its exit stop the entrypoint before PostgreSQL starts.
+          defaultMode: 0755
         
   volumeClaimTemplates:
   - metadata:

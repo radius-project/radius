@@ -121,7 +121,7 @@ func (w *AsyncRequestProcessWorker) claimBound(ctx context.Context, request *ctr
 	return dataaccess.WithOperation(ctx, held), false, nil
 }
 
-func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
+func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
 	held, ok := dataaccess.OperationFromContext(ctx)
 	if !ok || w.options.DataAccess == nil {
 		return errors.New("record-bound status update requires a current UCP data-access claim")
@@ -132,7 +132,7 @@ func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.Pr
 	} else if err != nil {
 		return err
 	}
-	return w.options.DataAccess.UpdateStatus(ctx, dataaccess.Status{Operation: held, State: state, Error: opErr})
+	return w.options.DataAccess.UpdateStatus(ctx, dataaccess.Status{Operation: held, State: state, Error: opErr, Properties: properties})
 }
 
 func (w *AsyncRequestProcessWorker) completeBound(ctx context.Context, message *queue.Message, result ctrl.Result) error {
@@ -155,7 +155,7 @@ func (w *AsyncRequestProcessWorker) completeBound(ctx context.Context, message *
 	default:
 		return fmt.Errorf("nonterminal worker result %s cannot complete execution", result.ProvisioningState())
 	}
-	if err := w.updateBound(ctx, result.ProvisioningState(), result.Error); err != nil {
+	if err := w.updateBound(ctx, result.ProvisioningState(), result.Error, result.Properties); err != nil {
 		return err
 	}
 	body, err := json.Marshal(struct {

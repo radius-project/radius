@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	controller_runtime "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -59,17 +60,21 @@ type Service struct {
 func (s *Service) Init(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
 
-	s.DatabaseProvider = databaseprovider.FromOptions(s.Options.Config.DatabaseProvider)
-	qp := queueprovider.New(s.Options.Config.QueueProvider)
-
-	databaseClient, err := s.DatabaseProvider.GetClient(ctx)
+	// In enforce mode the frontend never opens the database or queue: it reads its owned
+	// types and writes held operations through UCP data access, which also enqueues.
+	cfg := s.Options.Config
+	databaseClient, dataAccess, err := config.NewProviderDatabase(ctx, &cfg.UCP, cfg.Authorization, cfg.DatabaseProvider)
 	if err != nil {
 		return err
 	}
+	s.DatabaseProvider = databaseprovider.FromClient(databaseClient)
 
-	reqQueueClient, err := qp.GetClient(ctx)
-	if err != nil {
-		return err
+	reqQueueClient := config.NewProviderProducerQueue()
+	if dataAccess == nil {
+		reqQueueClient, err = queueprovider.New(cfg.QueueProvider).GetClient(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	s.OperationStatusManager = manager.New(databaseClient, reqQueueClient, s.Options.Config.Env.RoleLocation)
 	s.KubeClient, err = kubeutil.NewRuntimeClient(s.Options.K8sConfig)

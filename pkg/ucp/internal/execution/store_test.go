@@ -257,8 +257,15 @@ func TestInvalidCreation(t *testing.T) {
 	for _, mutate := range []func(*model.Approval){
 		func(a *model.Approval) { a.Subject = "" },
 		func(a *model.Approval) { a.Submitter = "" },
-		func(a *model.Approval) { a.Application = "" },
-		func(a *model.Approval) { a.Environment = "" },
+		func(a *model.Approval) { a.Application, a.Provenance = "", &model.Provenance{} },
+		func(a *model.Approval) { a.Environment, a.Provenance = "", &model.Provenance{} },
+		func(a *model.Approval) { a.Environments = []string{"/other"} },
+		func(a *model.Approval) { a.Environments = []string{a.Environment, "/other"} },
+		func(a *model.Approval) { a.Applications = []string{"/a", "/A"} },
+		func(a *model.Approval) { a.CloudEnvironment = a.Environment },
+		func(a *model.Approval) {
+			a.Environment, a.Environments, a.CloudEnvironment = "", []string{"/e", "/f"}, "/g"
+		},
 		func(a *model.Approval) { a.Actions = nil },
 		func(a *model.Approval) { a.Targets = []string{""} },
 		func(a *model.Approval) { a.TemplateDigest = "" },
@@ -286,6 +293,26 @@ func TestInvalidCreation(t *testing.T) {
 	}
 	_, _, err := s.CreateRecord(t.Context(), approval(), *now)
 	require.Error(t, err)
+
+	environmentOnly := approval()
+	environmentOnly.Application = ""
+	_, _, err = s.CreateRecord(t.Context(), environmentOnly, time.Time{})
+	require.NoError(t, err, "a deployment of only an environment has no application")
+
+	multiple := approval()
+	multiple.Application, multiple.Environment = "", ""
+	multiple.Applications, multiple.Environments = []string{"/a", "/b"}, []string{"/e", "/f"}
+	_, _, err = s.CreateRecord(t.Context(), multiple, time.Time{})
+	require.NoError(t, err, "a deployment may name several applications and environments")
+
+	multiple.CloudEnvironment = "/f"
+	_, _, err = s.CreateRecord(t.Context(), multiple, time.Time{})
+	require.NoError(t, err, "raw cloud work of several environments uses the one its providerConfig selected")
+
+	unscoped := approval()
+	unscoped.Application, unscoped.Environment = "", ""
+	_, _, err = s.CreateRecord(t.Context(), unscoped, time.Time{})
+	require.NoError(t, err, "a deployment may name no application or environment")
 }
 
 func TestRecordQueueWaitLimitPersistence(t *testing.T) {

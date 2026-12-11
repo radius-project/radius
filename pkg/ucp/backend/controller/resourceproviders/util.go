@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -136,4 +137,75 @@ func updateResourceProviderSummaryWithETag(ctx context.Context, client database.
 	logger.Info("Updated resource provider summary", "id", summaryID.String(), "data", summary)
 
 	return nil
+}
+
+// readDeleteETag returns the ETag of the record a delete operation targets.
+// Delete controllers read it before any side effect so their final delete
+// removes only the incarnation they started on. An empty ETag means the
+// record no longer exists.
+func readDeleteETag(ctx context.Context, client database.Client, id string) (string, error) {
+	obj, err := client.Get(ctx, id)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return obj.ETag, nil
+}
+
+// deleteOwnership is embedded in the resource provider delete controllers.
+// It implements ctrl.OwnershipChecker for operations whose conditional
+// delete found a changed record. The record may be a replacement, and it
+// stores no owning operation, so the controller remembers those operations
+// and the worker leaves the record's provisioning state alone for them.
+// Controllers are shared across operations, so the set is keyed by
+// operation ID and each entry is consumed by the ownership check.
+type deleteOwnership struct {
+	superseded sync.Map
+}
+
+// OwnsResource reports false for an operation whose conditional delete
+// conflicted, and true otherwise.
+func (o *deleteOwnership) OwnsResource(_ *database.Object, request *ctrl.Request) (bool, error) {
+	_, superseded := o.superseded.LoadAndDelete(request.OperationID)
+	return !superseded, nil
+}
+
+// requireRecordUnchanged fails the operation as a conflict, like
+// deleteRecordWithETag, if the request's record no longer has etag: a PUT
+// replaced or created it after the delete started, and the summary metadata
+// now describes that record. A record that is gone, or never existed (an
+// empty etag), leaves nothing for the summary to describe.
+func requireRecordUnchanged(ctx context.Context, client database.Client, owners *deleteOwnership, request *ctrl.Request, etag string) (ctrl.Result, error) {
+	current, err := readDeleteETag(ctx, client, request.ResourceID)
+	if err != nil {
+		return ctrl.Result{}, err
+	} else if current == "" || current == etag {
+		return ctrl.Result{}, nil
+	}
+
+	owners.superseded.Store(request.OperationID, struct{}{})
+	return conflictResult(request.ResourceID, fmt.Sprintf("%s changed during delete; nothing was deleted", request.ResourceID)), nil
+}
+
+// deleteRecordWithETag makes exactly one conditional delete of the request's
+// record. A record that changed after etag was read fails the operation as a
+// conflict without requeueing, because a retry would read and delete the
+// replacement, and owners records that the operation no longer owns it. A
+// record that is already gone completes the delete.
+func deleteRecordWithETag(ctx context.Context, client database.Client, owners *deleteOwnership, request *ctrl.Request, etag string) (ctrl.Result, error) {
+	if etag == "" {
+		return ctrl.Result{}, nil
+	}
+	id := request.ResourceID
+	err := client.Delete(ctx, id, database.WithETag(etag))
+	switch {
+	case err == nil, errors.Is(err, &database.ErrNotFound{}):
+		return ctrl.Result{}, nil
+	case errors.Is(err, &database.ErrConcurrency{}):
+		owners.superseded.Store(request.OperationID, struct{}{})
+		return conflictResult(id, fmt.Sprintf("%s changed during delete; nothing was deleted", id)), nil
+	default:
+		return ctrl.Result{}, err
+	}
 }

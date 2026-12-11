@@ -17,10 +17,10 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
-
 	"uuid"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
@@ -73,7 +73,7 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 
 			msc.EXPECT().
 				Get(gomock.Any(), gomock.Any()).
-				Return(&database.Object{}, tt.getErr).
+				Return(&database.Object{Metadata: database.Metadata{ETag: "incarnation-etag"}}, tt.getErr).
 				Times(1)
 
 			if tt.getErr == nil {
@@ -84,8 +84,11 @@ func TestDeleteResourceRun_20231001Preview(t *testing.T) {
 
 				if tt.dpDelErr == nil {
 					msc.EXPECT().
-						Delete(gomock.Any(), gomock.Any()).
-						Return(tt.scDelErr).
+						Delete(gomock.Any(), gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ context.Context, _ string, opts ...database.DeleteOptions) error {
+							require.Equal(t, "incarnation-etag", database.NewDeleteConfig(opts...).ETag)
+							return tt.scDelErr
+						}).
 						Times(1)
 				}
 			}

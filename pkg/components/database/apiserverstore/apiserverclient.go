@@ -996,7 +996,7 @@ func convert(obj *database.Object) (*ucpv1alpha1.ResourceEntry, error) {
 
 	resource := ucpv1alpha1.ResourceEntry{
 		ID:   obj.ID,
-		ETag: etag.New(raw), // Don't trust the ETag on the object, it's likely unset.
+		ETag: etag.NewVersion(raw), // Don't trust the ETag on the object; every write gets a fresh version.
 		Data: &runtime.RawExtension{Raw: raw},
 	}
 

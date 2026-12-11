@@ -20,54 +20,20 @@ import (
 	"context"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
-	"github.com/radius-project/radius/pkg/ucp/datamodel"
-	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-var _ ctrl.Controller = (*APIVersionDeleteController)(nil)
+var (
+	_ ctrl.Controller       = (*APIVersionDeleteController)(nil)
+	_ ctrl.OwnershipChecker = (*APIVersionDeleteController)(nil)
+)
 
 // APIVersionDeleteController is the async operation controller to perform DELETE operations on API versions.
 type APIVersionDeleteController struct {
 	ctrl.BaseController
+	deleteOwnership
 }
 
 // Run implements the controller interface.
 func (c *APIVersionDeleteController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	id, summaryID, err := resourceProviderSummaryIDFromRequest(request)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = updateResourceProviderSummaryWithETag(ctx, c.DatabaseClient(), summaryID, summaryNotFoundIgnore, c.updateSummary(id))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
-}
-
-func (c *APIVersionDeleteController) updateSummary(id resources.ID) func(summary *datamodel.ResourceProviderSummary) error {
-	return func(summary *datamodel.ResourceProviderSummary) error {
-		if summary.Properties.ResourceTypes == nil {
-			return nil
-		}
-
-		resourceTypeName := resolveResourceTypeKey(summary.Properties.ResourceTypes, id.Truncate().Name())
-		resourceTypeEntry, ok := summary.Properties.ResourceTypes[resourceTypeName]
-		if !ok {
-			// If we get here, the resource type entry doesn't exist! This is fine.
-			return nil
-		}
-
-		apiVersionName := id.Name()
-		delete(resourceTypeEntry.APIVersions, apiVersionName)
-		summary.Properties.ResourceTypes[resourceTypeName] = resourceTypeEntry
-
-		return nil
-	}
+	return deleteSummaryChild(ctx, c.DatabaseClient(), &c.deleteOwnership, request, apiVersionSummaryEntry, nil)
 }

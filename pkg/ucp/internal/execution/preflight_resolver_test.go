@@ -100,6 +100,7 @@ func TestPreflightResolverExpand(t *testing.T) {
 	expected := pt.Respond(pfDeployment, body, pfOperations())
 	require.Equal(t, WorkBounds{
 		Application: pfApplication, Environment: pfEnvironment,
+		Applications: []string{pfApplication}, Environments: []string{pfEnvironment},
 		TemplateDigest: input.Digest, ExpansionDigest: expected.ExpansionDigest,
 	}, plan.Bounds)
 	require.Equal(t, []Route{
@@ -323,6 +324,8 @@ func TestPreflightResolverCanonicalIdentity(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*pt.Result)
 		deny   string
+		// applications is the number of applications an accepted plan names.
+		applications int
 	}{
 		"ASCII deployment case": {change: func(r *pt.Result) {
 			r.Deployment.ID = strings.ToUpper(r.Deployment.ID)
@@ -345,7 +348,7 @@ func TestPreflightResolverCanonicalIdentity(t *testing.T) {
 			r.Deployment.Operations[0].ID = str(pfApplication + "s")
 			r.Deployment.Operations[1].References[0].ID = str(pfApplication + "s")
 			r.Deployment.Operations = append(r.Deployment.Operations, pt.Op(preflight.KindWrite, pfApplication+"\u017f"))
-		}, deny: ErrPlanScope.Error()},
+		}, applications: 2},
 		"Kelvin canonical applications": {change: func(r *pt.Result) {
 			r.Deployment.Operations[0].ID = str(pfApplication + "key")
 			r.Deployment.Operations[1].References[0].ID = str(pfApplication + "key")
@@ -368,6 +371,9 @@ func TestPreflightResolverCanonicalIdentity(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotEmpty(t, plan.Requests)
+			if tc.applications != 0 {
+				require.Len(t, plan.Bounds.Applications, tc.applications)
+			}
 		})
 	}
 }
@@ -607,16 +613,6 @@ func TestPreflightResolverDenies(t *testing.T) {
 		"dependency with malformed id": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
 			ops[1].References = append(ops[1].References, pt.Ref(preflight.ReferenceDependency, "web"))
 			return ops
-		})},
-		"no environment": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
-			ops[0].References = []pt.Reference{}
-			return ops
-		})},
-		"two applications": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
-			return append(ops, pt.Op(preflight.KindRead, pfApplication+"2"))
-		})},
-		"two environments": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
-			return append(ops, pt.Op(preflight.KindRead, pfEnvironment+"2"))
 		})},
 		"input digest mismatch": {mutate: func(r *pt.Result) {
 			r.InputDigest = "sha256:" + strings.Repeat("0", 64)
@@ -1029,7 +1025,10 @@ func TestPreflightAuthorityEngineErrors(t *testing.T) {
 	}
 }
 
-func TestPreflightAuthorityAssociationsAreCallerError(t *testing.T) {
+// A root deployment may name more, or fewer, applications and environments
+// than one of each. A nested record may name only its parent's, and one that
+// names another is refused without echoing the template.
+func TestPreflightAuthorityAssociationScopes(t *testing.T) {
 	const secret = "secret-association-name"
 	for _, missing := range []bool{false, true} {
 		for _, kind := range []string{"application", "environment"} {
@@ -1056,26 +1055,22 @@ func TestPreflightAuthorityAssociationsAreCallerError(t *testing.T) {
 				parent, err := a.Issue(t.Context(), authorityRequest())
 				require.NoError(t, err)
 				a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
-				for api, issue := range map[string]func(*http.Request) (*model.Record, error){
-					"root": func(req *http.Request) (*model.Record, error) {
-						return a.Issue(t.Context(), req)
-					},
-					"nested": func(req *http.Request) (*model.Record, error) {
-						return a.IssueNested(t.Context(), parent.ID, req)
-					},
-				} {
-					req := pfRequest(pfBody(secret))
-					record, err := issue(req)
-					require.Nil(t, record, api)
-					require.ErrorIs(t, err, ErrPlanScope, api)
-					w := httptest.NewRecorder()
-					require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
-					requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
-					require.Contains(t, w.Body.String(), "exactly one application and one environment")
-					require.NotContains(t, w.Body.String(), secret)
-					require.NotContains(t, w.Body.String(), "Try again later")
-					require.Empty(t, w.Header().Get("Retry-After"))
+				a.options.Environments = &fakeEnvironments{applicationEnvironment: pfEnvironment}
+
+				record, err := a.Issue(t.Context(), pfRequest(pfBody(secret)))
+				require.NoError(t, err)
+				require.NotNil(t, record)
+				if missing {
+					return
 				}
+				req := pfRequest(pfBody(secret))
+				record, err = a.IssueNested(t.Context(), parent.ID, req)
+				require.Nil(t, record)
+				requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+				w := httptest.NewRecorder()
+				require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
+				require.Equal(t, http.StatusForbidden, w.Code)
+				require.NotContains(t, w.Body.String(), secret)
 			})
 		}
 	}
@@ -1094,6 +1089,195 @@ func TestPreflightAuthorityAssociationsAreCallerError(t *testing.T) {
 		requireHTTPCode(t, w, http.StatusServiceUnavailable, v1.CodeAuthorizationUnavailable)
 		require.NotContains(t, w.Body.String(), secret)
 	})
+}
+
+// An Enforce deployment is accepted in the shapes Off deploys: any number of
+// applications and environments, including none. A template that references
+// an existing application also names the environment UCP reads from that
+// application's stored record.
+func TestPreflightAuthorityDeploymentScope(t *testing.T) {
+	const (
+		otherApplication  = pfScope + "/providers/Applications.Core/applications/other"
+		otherEnvironment  = pfScope + "/providers/Applications.Core/environments/other"
+		radiusEnvironment = pfScope + "/providers/Radius.Core/environments/env"
+	)
+	container := func(refs ...string) pt.Operation {
+		op := pt.Op(preflight.KindWrite, pfContainer)
+		for _, ref := range refs {
+			op.References = append(op.References, pt.Ref(preflight.ReferenceDependency, ref))
+		}
+		return op
+	}
+	writtenApplication := func(refs ...string) pt.Operation {
+		op := pt.Op(preflight.KindWrite, pfApplication)
+		for _, ref := range refs {
+			op.References = append(op.References, pt.Ref(preflight.ReferenceRead, ref))
+		}
+		return op
+	}
+	for name, tc := range map[string]struct {
+		ops []pt.Operation
+		// stored is the environment the existing application's record names.
+		stored    string
+		storedErr error
+		noReader  bool
+		// application and environment are the issued bounds; an empty
+		// environment expects a denial.
+		application, environment string
+		// applications and environments are the issued sets when the
+		// bounds name several.
+		applications, environments []string
+		reads                      []string
+		status                     int
+		code                       string
+		err                        error
+		message                    string
+	}{
+		"existing application by ID": {
+			ops: []pt.Operation{container(pfApplication)}, stored: pfEnvironment,
+			application: pfApplication, environment: pfEnvironment, reads: []string{pfApplication},
+		},
+		"existing application with its own environment": {
+			ops: []pt.Operation{container(pfApplication, pfEnvironment)}, stored: strings.Replace(pfEnvironment, "/resourceGroups/", "/RESOURCEGROUPS/", 1),
+			application: pfApplication, environment: pfEnvironment, reads: []string{pfApplication},
+		},
+		"existing application in another environment": {
+			ops: []pt.Operation{container(pfApplication, otherEnvironment)}, stored: pfEnvironment, reads: []string{pfApplication},
+			application: pfApplication, environments: []string{otherEnvironment, pfEnvironment},
+		},
+		"existing application that does not exist": {
+			ops: []pt.Operation{container(pfApplication)}, storedErr: ErrApplicationNotFound, reads: []string{pfApplication},
+			status: http.StatusBadRequest, code: v1.CodeInvalid, err: ErrApplicationNotFound, message: "application does not exist",
+		},
+		"existing application whose record names no environment": {
+			ops: []pt.Operation{container(pfApplication)}, stored: pfScope + "/providers/Applications.Core/containers/env", reads: []string{pfApplication},
+			status: http.StatusBadRequest, code: v1.CodeInvalid, err: ErrApplicationEnvironment, message: "names no environment",
+		},
+		"existing application read unavailable": {
+			ops: []pt.Operation{container(pfApplication)}, storedErr: errors.New("secret-transport-failure"), reads: []string{pfApplication},
+			status: http.StatusServiceUnavailable, code: v1.CodeAuthorizationUnavailable,
+		},
+		"existing application without a reader": {
+			ops: []pt.Operation{container(pfApplication)}, noReader: true,
+			status: http.StatusServiceUnavailable, code: v1.CodeAuthorizationUnavailable,
+		},
+		"environment only": {
+			ops:         []pt.Operation{pt.Op(preflight.KindWrite, pfEnvironment)},
+			environment: pfEnvironment,
+		},
+		"Radius.Core environment only": {
+			ops:         []pt.Operation{pt.Op(preflight.KindWrite, radiusEnvironment)},
+			environment: radiusEnvironment,
+		},
+		"written application with its environment": {
+			ops:         []pt.Operation{writtenApplication(pfEnvironment), container(pfApplication)},
+			application: pfApplication, environment: pfEnvironment,
+		},
+		"written application without an environment": {
+			ops:         []pt.Operation{writtenApplication(), container(pfApplication)},
+			application: pfApplication,
+		},
+		"written and existing applications": {
+			ops: []pt.Operation{writtenApplication(pfEnvironment), container(pfApplication, otherApplication)}, stored: pfEnvironment,
+			reads: []string{otherApplication}, applications: []string{pfApplication, otherApplication}, environment: pfEnvironment,
+		},
+		"two existing applications": {
+			ops: []pt.Operation{container(pfApplication, otherApplication)}, stored: pfEnvironment,
+			reads: []string{pfApplication, otherApplication}, applications: []string{pfApplication, otherApplication}, environment: pfEnvironment,
+		},
+		"two environments": {
+			ops:          []pt.Operation{pt.Op(preflight.KindWrite, pfEnvironment), pt.Op(preflight.KindWrite, otherEnvironment)},
+			environments: []string{pfEnvironment, otherEnvironment},
+		},
+		"shared resource with neither application nor environment": {
+			ops: []pt.Operation{pt.Op(preflight.KindRead, pfSecret)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			a.options.Work = pfResolver(t, pfEngine(t, func() []pt.Operation { return tc.ops }, nil), *f.now)
+			environments := &fakeEnvironments{applicationEnvironment: tc.stored, applicationErr: tc.storedErr}
+			if !tc.noReader {
+				a.options.Environments = environments
+			}
+			req := pfRequest(pfBody("secret-scope"))
+			record, err := a.Issue(t.Context(), req)
+			require.Equal(t, tc.reads, environments.applicationReads)
+			if tc.status == 0 {
+				require.NoError(t, err)
+				require.Equal(t, tc.application, record.Approval.Application)
+				require.Equal(t, tc.environment, record.Approval.Environment)
+				if tc.applications == nil && tc.application != "" {
+					tc.applications = []string{tc.application}
+				}
+				if tc.environments == nil && tc.environment != "" {
+					tc.environments = []string{tc.environment}
+				}
+				require.Equal(t, tc.applications, record.Approval.Applications)
+				require.Equal(t, tc.environments, record.Approval.Environments)
+				return
+			}
+			require.Nil(t, record)
+			if tc.err != nil {
+				require.ErrorIs(t, err, tc.err)
+			}
+			w := httptest.NewRecorder()
+			require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
+			requireHTTPCode(t, w, tc.status, tc.code)
+			require.Contains(t, w.Body.String(), tc.message)
+			require.NotContains(t, w.Body.String(), "secret-")
+		})
+	}
+}
+
+// With environment A already deployed, a template that reads A and creates
+// environment B with an application in B is approved with both environments
+// when the caller may write B, and denied without creating a record when the
+// caller may not write B or the application in it.
+func TestPreflightAuthorityNewEnvironmentBesideExisting(t *testing.T) {
+	const (
+		environmentB = pfScope + "/providers/Applications.Core/environments/b"
+		applicationB = pfScope + "/providers/Applications.Core/applications/b"
+	)
+	ops := func() []pt.Operation {
+		app := pt.Op(preflight.KindWrite, applicationB)
+		app.References = []pt.Reference{pt.Ref(preflight.ReferenceRead, environmentB)}
+		container := pt.Op(preflight.KindWrite, pfScope+"/providers/Applications.Core/containers/b")
+		container.References = []pt.Reference{pt.Ref(preflight.ReferenceDependency, applicationB)}
+		return []pt.Operation{
+			pt.Op(preflight.KindRead, pfEnvironment),
+			pt.Op(preflight.KindWrite, environmentB),
+			app, container,
+		}
+	}
+	for name, denied := range map[string]string{
+		"approved":                  "",
+		"no write on environment B": environmentB,
+		"no write on application B": applicationB,
+		"no read on environment A":  pfEnvironment,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
+			a.options.Environments = &fakeEnvironments{}
+			f.deniedTarget = denied
+			req := pfRequest(pfBody("secret-new-environment"))
+			record, err := a.Issue(t.Context(), req)
+			if denied == "" {
+				require.NoError(t, err)
+				require.Equal(t, applicationB, record.Approval.Application)
+				require.Equal(t, []string{applicationB}, record.Approval.Applications)
+				require.ElementsMatch(t, []string{pfEnvironment, environmentB}, record.Approval.Environments)
+				require.Empty(t, record.Approval.Environment, "no single environment bounds the plan")
+				return
+			}
+			require.Error(t, err)
+			require.Nil(t, record, "a denied plan creates no record")
+			w := httptest.NewRecorder()
+			require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
+			requireHTTPCode(t, w, http.StatusForbidden, v1.CodeAuthorizationFailed)
+		})
+	}
 }
 
 // A gateway or settings write that names a credential is approved with the
@@ -1395,6 +1579,7 @@ func TestPreflightAuthorityPropertyReferences(t *testing.T) {
 	server := pfEngine(t, pfLegacyOperations, nil)
 	f, a := newAuthorityFixture(t)
 	a.options.Work = pfResolver(t, server, *f.now)
+	a.options.Environments = &fakeEnvironments{applicationEnvironment: pfEnvironment}
 	record, err := a.Issue(t.Context(), pfRequest(pfBody("s1")))
 	require.NoError(t, err)
 	require.Len(t, record.Approval.PropertyReferences, 3)

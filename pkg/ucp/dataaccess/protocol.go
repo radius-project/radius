@@ -77,6 +77,8 @@ type Status struct {
 	Operation
 	State v1.ProvisioningState `json:"state"`
 	Error *v1.ErrorDetails     `json:"error,omitempty"`
+	// Properties are the worker result's properties, which the completed operation's status returns.
+	Properties map[string]any `json:"properties,omitempty"`
 }
 
 // ClaimRequest asks UCP to claim already-bound work as the authenticated caller.

@@ -232,8 +232,9 @@ func TestPreflightResolverDeploymentEngineCloudResponses(t *testing.T) {
 				require.Contains(t, plan.Requests, Route{Method: http.MethodPut, Path: scope + "/providers/Applications.Core/applications/nestedapp"})
 				return
 			}
-			_, err := expand(t, request, string(c.Response))
-			require.ErrorIs(t, err, ErrPlanScope, "an expansion with no application is not a Radius deployment")
+			noApplication, err := expand(t, request, string(c.Response))
+			require.NoError(t, err, "an expansion with no application is an environment-only deployment")
+			require.Empty(t, noApplication.Bounds.Applications)
 
 			plan, err := expand(t, request, withApplication(t, c.Response))
 			require.NoError(t, err)
@@ -355,7 +356,7 @@ func TestPreflightAuthorityCloudReferenceScope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, a := newAuthorityFixture(t)
 			a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
-			a.options.Environments = &fakeEnvironments{scope: tc.scope}
+			a.options.Environments = &fakeEnvironments{scope: tc.scope, applicationEnvironment: pfEnvironment}
 			record, err := a.Issue(t.Context(), pfRequest(pfBody("s1")))
 			if tc.code != "" {
 				requireAuthorityCode(t, err, tc.code)

@@ -253,7 +253,6 @@ func TestDeploymentApprovalTrigger(t *testing.T) {
 		"delete":      httptest.NewRequest(http.MethodDelete, "http://bicep-de"+deploymentTarget+"?api-version="+deploymentAPIVersion, nil),
 		"get":         httptest.NewRequest(http.MethodGet, "http://bicep-de"+deploymentTarget+"?api-version="+deploymentAPIVersion, nil),
 		"post":        httptest.NewRequest(http.MethodPost, "http://bicep-de"+deploymentTarget+"/cancel?api-version="+deploymentAPIVersion, nil),
-		"container":   httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, strings.NewReader("{}")),
 		"other plane": httptest.NewRequest(http.MethodPut, "http://bicep-de/planes/aws/aws/accounts/1/regions/r/providers/Microsoft.Resources/deployments/app?api-version="+deploymentAPIVersion, nil),
 	}
 	for name, req := range unchanged {

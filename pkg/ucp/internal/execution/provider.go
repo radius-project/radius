@@ -136,7 +136,8 @@ func (a *ProviderAuthority) CreateChildOperation(ctx context.Context, req ChildR
 		return nil, err
 	}
 	approval := held.Record.Approval
-	if executor := held.Operation.Approval.AssignedComponent; executor == approval.Submitter || executor == a.options.Submitter {
+	// A direct record approves only its own write, so it has no children.
+	if executor := held.Operation.Approval.AssignedComponent; approval.Direct || executor == approval.Submitter || executor == a.options.Submitter {
 		return nil, deny(v1.CodeAuthorizationFailed, method, target, nil)
 	}
 	if err := checkSource(ctx, a.options.Controller, approval, method, target); err != nil {

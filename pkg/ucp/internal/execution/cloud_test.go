@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -118,13 +119,27 @@ func TestEnvironmentCloudScope(t *testing.T) {
 
 type fakeEnvironments struct {
 	scope CloudScope
-	err   error
-	reads []string
+	// scopes, when set, are each environment's scope by ID; others have none.
+	scopes map[string]CloudScope
+	err    error
+	reads  []string
+
+	applicationEnvironment string
+	applicationErr         error
+	applicationReads       []string
 }
 
 func (f *fakeEnvironments) CloudScope(_ context.Context, environment string) (CloudScope, error) {
 	f.reads = append(f.reads, environment)
+	if f.scopes != nil {
+		return f.scopes[environment], f.err
+	}
 	return f.scope, f.err
+}
+
+func (f *fakeEnvironments) ApplicationEnvironment(_ context.Context, application string) (string, error) {
+	f.applicationReads = append(f.applicationReads, application)
+	return f.applicationEnvironment, f.applicationErr
 }
 
 func TestAuthorityCloudPlan(t *testing.T) {
@@ -171,5 +186,104 @@ func TestAuthorityCloudPlan(t *testing.T) {
 		f.denied = true
 		_, err := a.Issue(t.Context(), authorityRequest())
 		requireAuthorityCode(t, err, v1.CodeAuthorizationFailed)
+	})
+}
+
+// TestAuthorityCloudEnvironment covers a deployment that names several
+// environments and plans raw cloud work, which names no environment: its
+// credential is the one environment whose providers match the providerConfig.
+func TestAuthorityCloudEnvironment(t *testing.T) {
+	awsWrite := cloudAWSScope + "/providers/AWS.S3/Bucket/b1"
+	awsA := "/planes/aws/aws/accounts/123456789012/regions/us-east-1"
+	awsB := "/planes/aws/aws/accounts/210987654321/regions/us-west-2"
+	multi := func(f *authorityFixture) (string, string) {
+		envA := f.bounds.Environment
+		envB := authorityScope + "/providers/Applications.Core/environments/envb"
+		f.plan.Bounds.Environment, f.plan.Bounds.Environments = "", []string{envA, envB}
+		f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: awsWrite})
+		return envA, envB
+	}
+
+	t.Run("providerConfig selects one environment", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		envA, envB := multi(f)
+		f.plan.AWSScope = awsA
+		a.options.Environments = &fakeEnvironments{scopes: map[string]CloudScope{envA: {AWS: awsA}, envB: {AWS: awsB}}}
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Equal(t, envA, record.Approval.CloudEnvironment)
+		require.Empty(t, record.Approval.Environment)
+	})
+
+	t.Run("an environment the template writes is selected by its written scope", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		envA, envB := multi(f)
+		f.plan.AWSScope = awsB
+		f.plan.EnvironmentScopes = map[string]CloudScope{strings.ToLower(envB): {AWS: awsB}}
+		environments := &fakeEnvironments{scopes: map[string]CloudScope{envA: {AWS: awsA}}}
+		a.options.Environments = environments
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Equal(t, envB, record.Approval.CloudEnvironment)
+		require.Equal(t, []string{envA}, environments.reads)
+	})
+
+	t.Run("the only environment that declares the cloud", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		envA, envB := multi(f)
+		a.options.Environments = &fakeEnvironments{scopes: map[string]CloudScope{envA: {}, envB: {AWS: awsB}}}
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Equal(t, envB, record.Approval.CloudEnvironment)
+	})
+
+	for name, tc := range map[string]struct {
+		awsScope string
+		scopes   func(envA, envB string) map[string]CloudScope
+	}{
+		"no environment matches the providerConfig": {awsScope: "/planes/aws/aws/accounts/999999999999/regions/eu-west-1",
+			scopes: func(envA, envB string) map[string]CloudScope {
+				return map[string]CloudScope{envA: {AWS: awsA}, envB: {AWS: awsB}}
+			}},
+		"no environment declares the cloud": {
+			scopes: func(envA, envB string) map[string]CloudScope { return map[string]CloudScope{envA: {}, envB: {}} }},
+		"several environments match": {
+			scopes: func(envA, envB string) map[string]CloudScope {
+				return map[string]CloudScope{envA: {AWS: awsA}, envB: {AWS: awsB}}
+			}},
+		"several environments match the providerConfig": {awsScope: awsA,
+			scopes: func(envA, envB string) map[string]CloudScope {
+				return map[string]CloudScope{envA: {AWS: awsA}, envB: {AWS: awsA}}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			envA, envB := multi(f)
+			f.plan.AWSScope = tc.awsScope
+			a.options.Environments = &fakeEnvironments{scopes: tc.scopes(envA, envB)}
+			_, err := a.Issue(t.Context(), authorityRequest())
+			requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
+		})
+	}
+
+	t.Run("a single environment needs no cloud environment", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: awsWrite})
+		a.options.Environments = &fakeEnvironments{scope: CloudScope{AWS: awsA}}
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Empty(t, record.Approval.CloudEnvironment)
+	})
+
+	t.Run("a plan without cloud work selects none", func(t *testing.T) {
+		f, a := newAuthorityFixture(t)
+		envA, envB := multi(f)
+		f.plan.Requests = f.plan.Requests[:1]
+		environments := &fakeEnvironments{scopes: map[string]CloudScope{envA: {AWS: awsA}, envB: {AWS: awsA}}}
+		a.options.Environments = environments
+		record, err := a.Issue(t.Context(), authorityRequest())
+		require.NoError(t, err)
+		require.Empty(t, record.Approval.CloudEnvironment)
+		require.Empty(t, environments.reads)
 	})
 }

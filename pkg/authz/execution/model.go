@@ -68,13 +68,26 @@ type RecipeReference struct {
 // The identity layer maps verified audience-bound ServiceAccount tokens to those
 // names; neither tokens nor client certificates are persisted approval authority.
 type Approval struct {
-	Subject     string         `json:"subject"`
-	Submitter   string         `json:"submitter"`
-	Application string         `json:"application"`
-	Environment string         `json:"environment"`
-	Actions     []string       `json:"actions"`
-	Targets     []string       `json:"targets"`
-	Bounds      []ActionTarget `json:"bounds,omitempty"`
+	Subject   string `json:"subject"`
+	Submitter string `json:"submitter"`
+	// Application and Environment are set only when the approved work names
+	// exactly one application and one environment. Applications and
+	// Environments list every application and environment a deployment record's
+	// expansion names, which may be none or several; a record written before
+	// they existed has only the single values. See ApplicationIDs.
+	Application  string   `json:"application"`
+	Environment  string   `json:"environment"`
+	Applications []string `json:"applications,omitempty"`
+	Environments []string `json:"environments,omitempty"`
+	// CloudEnvironment is set only on a deployment record that names several
+	// environments and plans cloud work. It is the one environment whose
+	// cloud providers match the deployment's providerConfig, chosen by UCP at
+	// issuance. The broker uses its cloud credential for a work item, such as
+	// a raw AWS or Azure resource, that names no environment of its own.
+	CloudEnvironment string         `json:"cloudEnvironment,omitempty"`
+	Actions          []string       `json:"actions"`
+	Targets          []string       `json:"targets"`
+	Bounds           []ActionTarget `json:"bounds,omitempty"`
 	// Routes are the Bounds the approved plan's own resource requests map
 	// to. A callback or child request must map to one of them; other Bounds
 	// are semantic checks, such as using the environment, that authorize no
@@ -113,6 +126,34 @@ type Approval struct {
 	// PUT, so the controller's later PUT under the record must send the same
 	// method, path, api-version, bound headers and canonical JSON body.
 	RootInputHash string `json:"rootInputHash,omitempty"`
+	// Direct marks a root record UCP issues for one user write that a client
+	// sends straight to a resource provider rather than through a deployment.
+	// It approves exactly that write: one bound that is also its one route,
+	// and no deployment bounds, bodies, recipe, provenance or parent. The
+	// submitter is the provider that owns the target. See ValidateDirect.
+	Direct bool `json:"direct,omitempty"`
+}
+
+// ApplicationIDs returns every application the approved work names.
+func (a Approval) ApplicationIDs() []string {
+	return scopeIDs(a.Applications, a.Application)
+}
+
+// EnvironmentIDs returns every environment the approved work names.
+func (a Approval) EnvironmentIDs() []string {
+	return scopeIDs(a.Environments, a.Environment)
+}
+
+func scopeIDs(set []string, single string) []string {
+	if len(set) > 0 || single == "" {
+		return set
+	}
+	return []string{single}
+}
+
+// ContainsID reports whether ids contains id under canonical ID casing.
+func ContainsID(ids []string, id string) bool {
+	return slices.ContainsFunc(ids, func(candidate string) bool { return SameID(candidate, id) })
 }
 
 // ContainsPair reports exact action/target membership under canonical ID casing.

@@ -20,42 +20,20 @@ import (
 	"context"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
-	"github.com/radius-project/radius/pkg/ucp/datamodel"
-	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
-var _ ctrl.Controller = (*LocationDeleteController)(nil)
+var (
+	_ ctrl.Controller       = (*LocationDeleteController)(nil)
+	_ ctrl.OwnershipChecker = (*LocationDeleteController)(nil)
+)
 
 // LocationDeleteController is the async operation controller to perform DELETE operations on locations.
 type LocationDeleteController struct {
 	ctrl.BaseController
+	deleteOwnership
 }
 
 // Run implements the controller interface.
 func (c *LocationDeleteController) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	id, summaryID, err := resourceProviderSummaryIDFromRequest(request)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = updateResourceProviderSummaryWithETag(ctx, c.DatabaseClient(), summaryID, summaryNotFoundIgnore, c.updateSummary(id))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	err = c.DatabaseClient().Delete(ctx, request.ResourceID)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
-}
-
-func (c *LocationDeleteController) updateSummary(id resources.ID) func(summary *datamodel.ResourceProviderSummary) error {
-	return func(summary *datamodel.ResourceProviderSummary) error {
-		locationName := id.Name()
-		delete(summary.Properties.Locations, locationName)
-
-		return nil
-	}
+	return deleteSummaryChild(ctx, c.DatabaseClient(), &c.deleteOwnership, request, locationSummaryEntry, nil)
 }

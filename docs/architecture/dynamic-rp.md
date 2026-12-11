@@ -66,9 +66,11 @@ type authoring patterns.
 
 ### Resource persistence
 
-`dynamic-rp` keeps its direct database and queue connections in every authorization mode. [`NewOptions`](../../pkg/dynamicrp/options.go) opens both and leaves `Options.DataAccess` nil, so `BaseController.Store(ctx)` returns the shared database and the frontend accepts requests as before. Backend controllers forward `Options.DataAccess` to the controllers they select, so a record-bound store can be installed later without changing them.
+When UCP's authorization mode is `enforce`, `dynamic-rp` holds no database or queue connection of its own. [`initProviderBackends`](../../pkg/dynamicrp/options.go) builds the UCP data-access client at startup and fails startup on invalid configuration; there is no direct-database fallback. Its store is the UCP [component store](ucp.md#provider-data-access-and-backend-isolation), and the status manager's queue denies every enqueue. In `off` and `dryRun` modes the frontend, worker, and controllers keep the shared database and queue, because `dryRun` issues no execution records to hold. Each layer writes only under an operation UCP assigned to `dynamic-rp` for that exact resource:
 
-UCP's data-access service accepts `dynamic-rp` requests only for the resource types it owns: the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces, plus the exact types in the Helm value `dynamicrp.ownedResourceTypes`. That check applies only to requests sent through the data-access service, which production `dynamic-rp` does not use yet.
+- **Frontend.** [`initialize`](../../pkg/dynamicrp/frontend/service.go) installs `FrontendIngress`. Every `PUT` or `DELETE` must come from UCP and carry a valid execution envelope; the ingress claims it with `ClaimFrontend` before any controller runs. The async `PUT` and `DELETE` controllers then start the held operation with `StartHeldAsync` instead of saving the record and enqueueing. Reads pass through and use the component store.
+- **Worker.** The worker processes only messages that name a UCP operation and refuses legacy messages. It claims each message, extends the lease while the controller runs, writes the resource state and operation status, and completes the operation through UCP.
+- **Controllers.** Backend controllers call `BaseController.Store(ctx)`, and saves must be conditional (`WithETag` or `WithCreateOnly`).
 
 ## Change This Safely
 

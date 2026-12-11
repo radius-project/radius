@@ -28,6 +28,10 @@ type Input struct {
 	// AzureResourceManager provider configuration names, or nil when it names
 	// none.
 	Azure *AzureScope
+	// AWS is the lowercased /planes/aws/aws/accounts/<account>/regions/<region>
+	// scope the deployment's AWS provider configuration names, or empty when
+	// it names none.
+	AWS string
 }
 
 var (
@@ -103,10 +107,14 @@ func ParseInput(body []byte) (Input, error) {
 	if err != nil {
 		return Input{}, err
 	}
+	aws, err := awsScope(values["providerConfig"])
+	if err != nil {
+		return Input{}, err
+	}
 	digest := &node{kind: 'o', keys: propertiesKeys, items: []*node{values["mode"], parameters, values["providerConfig"], template}}
 	var buf bytes.Buffer
 	digest.canonical(&buf)
-	return Input{Digest: digestBytes(buf.Bytes()), SecureParameterNames: secure, Azure: azure}, nil
+	return Input{Digest: digestBytes(buf.Bytes()), SecureParameterNames: secure, Azure: azure, AWS: aws}, nil
 }
 
 // azureScope returns the subscription and resource group that the
@@ -117,55 +125,81 @@ func ParseInput(body []byte) (Input, error) {
 // segments and the case of the segment names. The engine uses the first such
 // entry, so more than one is rejected rather than depend on its order.
 func azureScope(config *node) (*AzureScope, error) {
+	scope, err := providerScope(config, "AzureResourceManager")
+	if err != nil || scope == "" {
+		return nil, err
+	}
+	segments := strings.FieldsFunc(scope, func(r rune) bool { return r == '/' })
+	if len(segments) != 4 || !strings.EqualFold(segments[0], "subscriptions") || !strings.EqualFold(segments[2], "resourceGroups") ||
+		strings.TrimSpace(segments[1]) == "" || strings.TrimSpace(segments[3]) == "" {
+		return nil, errors.New("deployment AzureResourceManager provider scope must be /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}")
+	}
+	return &AzureScope{SubscriptionID: segments[1], ResourceGroupName: segments[3]}, nil
+}
+
+// awsScope returns the lowercased UCP scope that the providerConfig entry of
+// type AWS names in value.scope, read like azureScope. A scope must be
+// /planes/aws/aws/accounts/<account>/regions/<region>.
+func awsScope(config *node) (string, error) {
+	scope, err := providerScope(config, "AWS")
+	if err != nil || scope == "" {
+		return "", err
+	}
+	segments := strings.FieldsFunc(scope, func(r rune) bool { return r == '/' })
+	if len(segments) != 7 || !strings.EqualFold(segments[0], "planes") || !strings.EqualFold(segments[1], "aws") ||
+		!strings.EqualFold(segments[2], "aws") || !strings.EqualFold(segments[3], "accounts") || !strings.EqualFold(segments[5], "regions") ||
+		strings.TrimSpace(segments[4]) == "" || strings.TrimSpace(segments[6]) == "" {
+		return "", errors.New("deployment AWS provider scope must be /planes/aws/aws/accounts/{accountId}/regions/{region}")
+	}
+	return strings.ToLower("/planes/aws/aws/accounts/" + segments[4] + "/regions/" + segments[6]), nil
+}
+
+// providerScope returns value.scope of the providerConfig entry whose type is
+// kind, ignoring case, or "" when none names a non-blank scope. The engine
+// uses the first such entry, so more than one is rejected rather than depend
+// on its order.
+func providerScope(config *node, kind string) (string, error) {
 	if config.kind == 'z' {
-		return nil, nil
+		return "", nil
 	}
 	if config.kind != 'o' {
-		return nil, errors.New("deployment providerConfig must be an object")
+		return "", errors.New("deployment providerConfig must be an object")
 	}
 	var found *node
 	for _, entry := range config.items {
 		if entry.kind != 'o' {
 			continue
 		}
-		kind, err := entry.field("type")
+		t, err := entry.field("type")
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		if kind == nil || kind.kind != 's' || !strings.EqualFold(kind.text, "AzureResourceManager") {
+		if t == nil || t.kind != 's' || !strings.EqualFold(t.text, kind) {
 			continue
 		}
 		if found != nil {
-			return nil, errors.New("deployment providerConfig names more than one AzureResourceManager provider")
+			return "", fmt.Errorf("deployment providerConfig names more than one %s provider", kind)
 		}
 		found = entry
 	}
 	if found == nil {
-		return nil, nil
+		return "", nil
 	}
 	value, err := found.field("value")
 	if err != nil || value == nil || value.kind == 'z' {
-		return nil, err
+		return "", err
 	}
 	if value.kind != 'o' {
-		return nil, errors.New("deployment AzureResourceManager provider value must be an object")
+		return "", fmt.Errorf("deployment %s provider value must be an object", kind)
 	}
 	scope, err := value.field("scope")
 	if err != nil || scope == nil || scope.kind == 'z' {
-		return nil, err
+		return "", err
 	}
 	if scope.kind != 's' {
-		return nil, errors.New("deployment AzureResourceManager provider scope must be a string")
+		return "", fmt.Errorf("deployment %s provider scope must be a string", kind)
 	}
-	if strings.TrimSpace(scope.text) == "" {
-		return nil, nil
-	}
-	segments := strings.FieldsFunc(scope.text, func(r rune) bool { return r == '/' })
-	if len(segments) != 4 || !strings.EqualFold(segments[0], "subscriptions") || !strings.EqualFold(segments[2], "resourceGroups") ||
-		strings.TrimSpace(segments[1]) == "" || strings.TrimSpace(segments[3]) == "" {
-		return nil, errors.New("deployment AzureResourceManager provider scope must be /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}")
-	}
-	return &AzureScope{SubscriptionID: segments[1], ResourceGroupName: segments[3]}, nil
+	return strings.TrimSpace(scope.text), nil
 }
 
 // onlyKeys rejects keys that are not a case variant of an allowed key, and

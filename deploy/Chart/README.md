@@ -200,7 +200,7 @@ The token is not proof of backend isolation. This layer additionally requires a 
 
 ### Dynamic RP resource type ownership
 
-When `global.rbac.enabled` is set, UCP's data-access service accepts Dynamic RP requests only for the resource types Dynamic RP owns. Dynamic RP still keeps its direct database and queue connections in every mode, so this check applies only to requests sent through the data-access service. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
+When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
 
 ```bash
 rad install kubernetes \
@@ -208,7 +208,17 @@ rad install kubernetes \
   --set 'dynamicrp.ownedResourceTypes={Contoso.Example/widgets}'
 ```
 
-The list accepts exact types only, not namespaces or wildcards, and cannot name a type that another component owns, a type in the `System.*`, `Microsoft.*` or `AWS.*` namespaces, or the same type twice. Registering a resource type does not add it: UCP's data-access service and execution runtime fail closed for an unlisted custom type until the list includes it. Changing the list rolls the UCP pods so the change takes effect. The setting has no effect when authorization is off.
+The list accepts exact types only, not namespaces or wildcards, and cannot name a type that another component owns, a type in the `System.*`, `Microsoft.*` or `AWS.*` namespaces, or the same type twice. Registering a resource type does not add it: UCP fails closed for an unlisted custom type until the list includes it. Changing the list rolls the UCP pods so the change takes effect. The setting has no effect when authorization is off.
+
+### Store, queue and database isolation
+
+When `global.rbac.enabled` is set, Applications RP and Dynamic RP hold no store or database credentials. They reach their data through UCP's internal listener, which the chart sets in `ucp.dataAccessEndpoint`, and UCP's configuration names each provider's store in `dataAccess.backends` and queue in `dataAccessQueues`. The providers' service accounts keep only `get`, `list`, `update` and `delete` on `queuemessages` and lose access to `ucp.dev` `resources`. Synchronous writes that have no execution record, such as `Applications.Core` application and environment PUTs, are denied. In DryRun they keep their own stores, queues and database credentials, because DryRun issues no execution records for them to hold. [Provider data access and backend isolation](../../docs/architecture/ucp.md#provider-data-access-and-backend-isolation) describes the design and its remaining gaps.
+
+With `database.enabled`, UCP, Applications RP and Dynamic RP each have their own PostgreSQL role and database. In Enforce, each role also has its own password Secret (`database-ucp`, `database-applications-rp` and `database-dynamic-rp`, key `password`), and `database-secret` holds only the superuser credential. In off and DryRun, every role keeps the shared `database-secret` password that earlier charts used, so rolling back to such a chart keeps database access. To roll back from Enforce, first upgrade with authorization off, which restores the shared password, and then roll back. Each role can use only its own database's `resources` rows, and the superuser owns each database and its `public` schema, so a component role cannot drop them. An upgrade keeps existing passwords, and the database pod reconciles roles on every start. In Enforce, the database pod sets the `applications_rp` and `dynamic_rp` roles to `NOLOGIN` and ends their sessions, and grants the `ucp` role row access to their databases so UCP's data-access service can serve them without the provider Secrets; off and DryRun restore the provider logins and remove that `ucp` access. Switching modes restarts the database pod. UCP's `providerRevocation` configuration and its SubjectAccessReview permission let it confirm that revocation before it activates Enforce.
+
+Applications RP and Dynamic RP keep cluster-wide Secret access in every mode, so recipes that read or list Secrets work as before. Outside off mode, on Kubernetes 1.30 and later, the `radius-control-plane-secrets` ValidatingAdmissionPolicy stops them from creating, updating or deleting the Radius control-plane Secrets in the release namespace (deny in Enforce, warn and audit in DryRun); they can still get and list them. In Enforce, the encryption-key rotation CronJob runs as its own `radius-key-rotation` ServiceAccount; otherwise it runs as `dynamic-rp`, so in DryRun its key writes produce policy warnings and audit entries.
+
+An external PostgreSQL server (`database.external.host`), with password or Azure Entra sign-in, is supported in off and DryRun. Rendering fails in Enforce, because the chart cannot give each component its own credentials or revoke provider logins on a server it does not manage.
 
 ### Custom Container Registry
 
