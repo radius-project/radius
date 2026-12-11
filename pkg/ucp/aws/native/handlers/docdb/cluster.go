@@ -243,7 +243,7 @@ func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (str
 		_, err = h.api.CreateDBCluster(ctx, input, opt)
 	}
 	if err != nil {
-		return "", err
+		return "", awsapi.Rejected(err)
 	}
 	return identifier, nil
 }
@@ -333,7 +333,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 	if slices.Contains(changed, "Tags") {
 		calls = append(calls, tagCalls(ctx, h.api, cluster.DBClusterArn, request, opt)...)
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.Rejected(awsapi.Calls(calls...))
 }
 
 // tagCalls returns the calls that add and remove tags to go from the request's current tags to the desired ones.
@@ -441,7 +441,7 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 			return nil
 		}
 	}
-	return awsapi.NotFound(err, "DBClusterNotFoundFault")
+	return awsapi.Rejected(awsapi.NotFound(err, "DBClusterNotFoundFault"))
 }
 
 // List returns every DocumentDB cluster in the region. Clusters of other products are left out.
