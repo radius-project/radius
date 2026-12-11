@@ -107,7 +107,7 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 	}
 
 	options := proxy.ReverseProxyOptions{
-		RoundTripper: otelhttp.NewTransport(http.DefaultTransport),
+		RoundTripper: otelhttp.NewTransport(proxy.RestoreTrailers(http.DefaultTransport)),
 	}
 
 	refererURL := url.URL{

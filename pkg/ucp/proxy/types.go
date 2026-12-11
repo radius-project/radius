@@ -113,6 +113,28 @@ func rewrite(target *url.URL, directors []DirectorFunc) func(*httputil.ProxyRequ
 		pr.Out.Header["X-Forwarded-For"] = pr.In.Header["X-Forwarded-For"]
 		pr.SetXForwarded()
 
+		// httputil.ReverseProxy clones the inbound request before its body has
+		// been read, and Request.Clone deep-copies Trailer, so the outbound map
+		// holds only the announced keys with empty values. Point the outbound
+		// request at the inbound trailer map instead: the server fills it in
+		// when the body reaches EOF, which is before the transport writes the
+		// outbound trailer, so the client's values reach the downstream plane.
+		//
+		// The alias alone is not enough. A RoundTripper below this one may clone
+		// the request again - otelhttp.NewTransport does - and copy the map back
+		// to empty values. Carry the live map on the context, which survives a
+		// clone, so RestoreTrailers can put it on the request that is sent. The
+		// context may already carry a live map from a caller that cloned the
+		// inbound request before the proxy saw it, and that map is the one the
+		// server fills in, so it wins over pr.In's copy.
+		if pr.In.Trailer != nil {
+			pr.Out.Trailer = pr.In.Trailer
+			if LiveTrailer(pr.Out.Context()) == nil {
+				// ReverseProxy reads pr.Out back after Rewrite returns.
+				pr.Out = pr.Out.WithContext(WithLiveTrailer(pr.Out.Context(), pr.In.Trailer))
+			}
+		}
+
 		for _, director := range directors {
 			director(pr.Out)
 		}

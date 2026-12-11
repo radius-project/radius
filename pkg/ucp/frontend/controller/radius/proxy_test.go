@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/trackedresource"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -669,6 +670,42 @@ func Test_ProxyController_PrepareProxyRequest(t *testing.T) {
 		require.Equal(t, "https", proxyReq.Header.Get("X-Forwarded-Proto"))
 		require.Equal(t, "https://localhost:9443/path/base/planes/radius/local/resourceGroups/test-group/providers/System.TestRP?test=yes", proxyReq.Header.Get("Referer"))
 		require.Equal(t, "yes", proxyReq.Header.Get("Copied"))
+	})
+
+	t.Run("preserves the live trailer map", func(t *testing.T) {
+		// A trailer's values only exist once the request body reaches EOF, and Request.Clone
+		// deep-copies Trailer, so the clone would carry the announced key with an empty value.
+		// The clone has to point back at the inbound request's own map, and carry it on the
+		// context for the RoundTripper that finally sends the request.
+		originalURL, err := url.Parse("http://localhost:9443/path/base/planes/radius/local/resourceGroups/test-group/providers/System.TestRP")
+		require.NoError(t, err)
+		originalReq := &http.Request{
+			Host:    originalURL.Host,
+			Header:  http.Header{},
+			Trailer: http.Header{"X-Safe": nil},
+			URL:     originalURL}
+
+		p, _, _, _, _ := createController(t)
+		proxyReq, err := p.PrepareProxyRequest(t.Context(), originalReq, downstream, relativePath)
+		require.NoError(t, err)
+		require.NotNil(t, proxyReq)
+
+		// The server fills the inbound map in when the body hits EOF, which is after this call.
+		originalReq.Trailer.Set("X-Safe", "v1")
+		require.Equal(t, "v1", proxyReq.Trailer.Get("X-Safe"), "the clone must share the inbound trailer map")
+		require.Equal(t, "v1", proxy.LiveTrailer(proxyReq.Context()).Get("X-Safe"), "the live map must reach the transport through the context")
+	})
+
+	t.Run("no trailer announced", func(t *testing.T) {
+		originalURL, err := url.Parse("http://localhost:9443/path/base/planes/radius/local/resourceGroups/test-group/providers/System.TestRP")
+		require.NoError(t, err)
+		originalReq := &http.Request{Host: originalURL.Host, Header: http.Header{}, URL: originalURL}
+
+		p, _, _, _, _ := createController(t)
+		proxyReq, err := p.PrepareProxyRequest(t.Context(), originalReq, downstream, relativePath)
+		require.NoError(t, err)
+		require.Nil(t, proxyReq.Trailer)
+		require.Nil(t, proxy.LiveTrailer(proxyReq.Context()))
 	})
 
 	t.Run("invalid downstream URL", func(t *testing.T) {

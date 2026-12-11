@@ -23,6 +23,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -58,6 +59,11 @@ func NewDownstreamTransport(config *Config) (http.RoundTripper, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Below every transport that clones the request. execution.NewEnvelopeTransport
+	// calls Request.Clone, which deep-copies the announced trailer while its values
+	// are still empty, so restoring above it would be undone in dryRun and enforce.
+	// The mtls transports below here copy with WithContext and keep the live map.
+	transport = proxy.RestoreTrailers(transport)
 	if config.Authorization.EffectiveMode() != authz.ModeOff {
 		transport, err = execution.NewEnvelopeTransport(transport, config.Authorization.Namespace, components)
 		if err != nil {
