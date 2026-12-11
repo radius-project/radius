@@ -63,7 +63,12 @@ func getDataModel(id resources.ID) (v1.DataModelInterface, error) {
 // Run checks if the resource exists, renders the resource, deploys the resource, applies the
 // deployment output to the resource, deletes any resources that are no longer needed, and saves the resource.
 func (c *CreateOrUpdateResource) Run(ctx context.Context, request *ctrl.Request) (ctrl.Result, error) {
-	obj, err := c.DatabaseClient().Get(ctx, request.ResourceID)
+	store, err := c.Store(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	obj, err := store.Get(ctx, request.ResourceID)
 	if err != nil && !errors.Is(&database.ErrNotFound{ID: request.ResourceID}, err) {
 		return ctrl.Result{}, err
 	}
@@ -126,7 +131,7 @@ func (c *CreateOrUpdateResource) Run(ctx context.Context, request *ctrl.Request)
 		ID:   request.ResourceID,
 		Data: deploymentDataModel,
 	}
-	err = c.DatabaseClient().Save(ctx, nr, database.WithETag(obj.ETag))
+	err = store.Save(ctx, nr, database.WithETag(obj.ETag))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

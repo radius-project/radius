@@ -60,6 +60,11 @@ func (s *APIService) Run(ctx context.Context) error {
 		return err
 	}
 
+	dataAccess, _, err := newDataAccessResolver(s.Options.Config, databaseClient)
+	if err != nil {
+		return err
+	}
+
 	address := fmt.Sprintf("%s:%d", s.Options.Config.Server.Host, s.Options.Config.Server.Port)
 	return s.Start(ctx, server.Options{
 		Location: s.Options.Config.Env.RoleLocation,
@@ -78,6 +83,7 @@ func (s *APIService) Run(ctx context.Context) error {
 					KubeClient:     s.KubeClient,
 					StatusManager:  s.OperationStatusManager,
 					Authorization:  s.Options.Config.Authorization,
+					DataAccess:     dataAccess,
 				}
 
 				validator, err := builder.NewOpenAPIValidator(ctx, opts.PathBase, b.Namespace())
