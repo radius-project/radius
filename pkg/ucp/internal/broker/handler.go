@@ -43,6 +43,14 @@ func NewHandler(broker *Broker) http.Handler {
 		token, err := broker.AzureToken(r.Context(), request.Grant, request.Scope)
 		respond(w, r, token, err)
 	})
+	mux.HandleFunc(credentialbroker.KubernetesTokenPath, func(w http.ResponseWriter, r *http.Request) {
+		var request credentialbroker.KubernetesTokenRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		token, err := broker.KubernetesToken(r.Context(), request.Grant)
+		respond(w, r, token, err)
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Tokens and denials are per operation attempt; nothing is cacheable.
 		w.Header().Set("Cache-Control", "no-store")

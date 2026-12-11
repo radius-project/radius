@@ -3,8 +3,9 @@
 
 // Package credentialbroker defines the wire contract and client for UCP's
 // credential broker. The broker is the only component that resolves registered
-// AWS and Azure credentials; callers receive short-lived tokens, never the
-// registered secret, and only for the operation they currently hold.
+// AWS and Azure credentials and the remote target kubeconfig; callers receive
+// short-lived tokens, never the registered secret or kubeconfig, and only for
+// the operation they currently hold.
 package credentialbroker
 
 import (

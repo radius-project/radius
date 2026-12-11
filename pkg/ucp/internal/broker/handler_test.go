@@ -48,6 +48,13 @@ func TestHandler(t *testing.T) {
 			Grant: f.grant, Scope: credentialbroker.AzureResourceManagerScope,
 		})
 		require.Equal(t, "arm-token", responseBody[credentialbroker.AzureToken](t, response, http.StatusOK).Token)
+
+		remote := newRemoteFixture(t, remoteConfig{})
+		response = serve(t, remote.brokerFixture, remote.ctx, http.MethodPost, credentialbroker.KubernetesTokenPath,
+			credentialbroker.KubernetesTokenRequest{Grant: remote.grant})
+		token := responseBody[credentialbroker.KubernetesToken](t, response, http.StatusOK)
+		require.Equal(t, "issued-radius-template", token.Token)
+		require.Equal(t, testEndpoint, token.Endpoint)
 	})
 
 	t.Run("maps denials to ARM errors", func(t *testing.T) {
@@ -60,6 +67,11 @@ func TestHandler(t *testing.T) {
 			Grant: f.grant, Scope: credentialbroker.AzureResourceManagerScope,
 		})
 		require.Equal(t, v1.CodeExecutionRecordNotActive, responseBody[v1.ErrorResponse](t, response, http.StatusForbidden).Error.Code)
+
+		remote := newRemoteFixture(t, remoteConfig{target: clusterWithKubeSystem(controlPlaneUID, nil)})
+		response = serve(t, remote.brokerFixture, remote.ctx, http.MethodPost, credentialbroker.KubernetesTokenPath,
+			credentialbroker.KubernetesTokenRequest{Grant: remote.grant})
+		require.Equal(t, v1.CodeCredentialIssuanceDenied, responseBody[v1.ErrorResponse](t, response, http.StatusForbidden).Error.Code)
 	})
 
 	t.Run("hides issuer failures", func(t *testing.T) {

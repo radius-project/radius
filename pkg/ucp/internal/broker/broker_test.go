@@ -18,6 +18,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
+	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	executionstore "github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/stretchr/testify/require"
@@ -258,14 +259,18 @@ func denialCode(t *testing.T, err error, code string) {
 }
 
 func TestNewRejectsInvalidOptions(t *testing.T) {
-	f := newFixture(t, fixtureConfig{})
+	f := newRemoteFixture(t, remoteConfig{})
 	for name, edit := range map[string]func(*Options){
-		"database":           func(o *Options) { o.Database = nil },
-		"reader":             func(o *Options) { o.Reader = nil },
-		"identity":           func(o *Options) { o.Identity = nil },
-		"now":                func(o *Options) { o.Now = nil },
-		"issuers":            func(o *Options) { o.AWS, o.Azure = nil, nil },
-		"short AWS duration": func(o *Options) { o.MaxAWSDuration = 5 * time.Minute },
+		"database":                     func(o *Options) { o.Database = nil },
+		"reader":                       func(o *Options) { o.Reader = nil },
+		"identity":                     func(o *Options) { o.Identity = nil },
+		"now":                          func(o *Options) { o.Now = nil },
+		"issuers":                      func(o *Options) { o.AWS, o.Azure, o.ControlPlane, o.RemoteTarget = nil, nil, nil, nil },
+		"short AWS duration":           func(o *Options) { o.MaxAWSDuration = 5 * time.Minute },
+		"short Kubernetes duration":    func(o *Options) { o.MaxKubernetesDuration = 5 * time.Minute },
+		"remote target in off mode":    func(o *Options) { o.Authorization.Mode = authz.ModeOff },
+		"remote target in dryRun mode": func(o *Options) { o.Authorization.Mode = authz.ModeDryRun },
+		"remote target in unset mode":  func(o *Options) { o.Authorization.Mode = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			options := f.options
@@ -274,6 +279,12 @@ func TestNewRejectsInvalidOptions(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+
+	// A caller-supplied separation claim is never trusted.
+	t.Setenv(kubeutil.TargetKubeconfigEnvVar, "")
+	f.rebuild(t, func(o *Options) { o.Authorization.TargetClusterIsDistinct = true })
+	_, err := f.broker.KubernetesToken(f.ctx, f.grant)
+	denialCode(t, err, v1.CodeCredentialIssuanceDenied)
 }
 
 func TestAWSToken(t *testing.T) {
@@ -428,8 +439,12 @@ func TestHolderCheckDenials(t *testing.T) {
 					_, err := f.broker.AzureToken(f.ctx, f.grant, credentialbroker.AzureResourceManagerScope)
 					return err
 				},
+				func(f *brokerFixture) error { _, err := f.broker.KubernetesToken(f.ctx, f.grant); return err },
 			} {
-				f := newFixture(t, fixtureConfig{})
+				kubernetes := &fakeControlPlaneIssuer{}
+				f := newFixture(t, fixtureConfig{options: func(o *Options) {
+					o.Authorization, o.ControlPlane = authz.Options{Mode: authz.ModeEnforce}, kubernetes
+				}})
 				tc.edit(t, f)
 				err := issue(f)
 				var denied *authz.DeniedError
@@ -441,6 +456,7 @@ func TestHolderCheckDenials(t *testing.T) {
 				}
 				require.Empty(t, f.aws.requests)
 				require.Empty(t, f.azure.requests)
+				require.Empty(t, kubernetes.requests)
 			}
 		})
 	}
