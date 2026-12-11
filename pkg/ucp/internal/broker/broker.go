@@ -2,7 +2,8 @@
 // Licensed under the Apache License, Version 2.0.
 
 // Package broker is UCP's token-only credential broker. It is the only place
-// that resolves registered AWS and Azure credentials for operation work. Each
+// that resolves registered AWS and Azure credentials and the remote target
+// kubeconfig for operation work. Each
 // request is admitted by the shared assigned-caller holder check; the broker
 // then issues a temporary token scoped by the execution record's environment.
 //
@@ -80,6 +81,25 @@ type Options struct {
 	// MaxAWSDuration caps AWS token lifetime. Zero uses DefaultMaxAWSDuration.
 	MaxAWSDuration time.Duration
 
+	// Authorization is the installation's authorization configuration. Its
+	// control-plane namespace is never issued a Kubernetes token on the
+	// control-plane cluster. TargetClusterIsDistinct is ignored: separation is
+	// proven by TargetAuthorization on each issuance.
+	Authorization authz.Options
+	// TargetAuthorization proves whether the deployment target is a separate
+	// cluster. Nil uses kubeutil.DeploymentTargetAuthorization with
+	// RemoteTarget's clients. Tests may replace it.
+	TargetAuthorization TargetAuthorizationFunc
+	// ControlPlane issues tokens on the control-plane cluster. Nil disables it.
+	ControlPlane KubernetesIssuer
+	// RemoteTarget issues tokens on the remote target cluster from the
+	// broker's target kubeconfig. When set it is used instead of ControlPlane.
+	// It requires Enforce.
+	RemoteTarget *RemoteTarget
+	// MaxKubernetesDuration caps Kubernetes token lifetime. Zero uses
+	// DefaultMaxKubernetesDuration.
+	MaxKubernetesDuration time.Duration
+
 	Now func() time.Time
 }
 
@@ -94,12 +114,19 @@ type Broker struct {
 	azure       azcore.TokenCredential
 	maxDuration time.Duration
 	now         func() time.Time
+
+	authz                 authz.Options
+	targetAuthorization   TargetAuthorizationFunc
+	controlPlane          KubernetesIssuer
+	remoteTarget          *RemoteTarget
+	maxKubernetesDuration time.Duration
 }
 
 var (
-	_ credentialbroker.AWSTokenIssuer      = (*Broker)(nil)
-	_ credentialbroker.AzureTokenIssuer    = (*Broker)(nil)
-	_ credentialbroker.AWSPlaneTokenIssuer = (*Broker)(nil)
+	_ credentialbroker.AWSTokenIssuer        = (*Broker)(nil)
+	_ credentialbroker.AzureTokenIssuer      = (*Broker)(nil)
+	_ credentialbroker.KubernetesTokenIssuer = (*Broker)(nil)
+	_ credentialbroker.AWSPlaneTokenIssuer   = (*Broker)(nil)
 )
 
 // New rejects missing dependencies rather than defaulting them.
@@ -110,8 +137,21 @@ func New(options Options) (*Broker, error) {
 	if options.Now == nil {
 		return nil, errors.New("credential broker requires a clock")
 	}
-	if options.AWS == nil && options.Azure == nil {
-		return nil, errors.New("credential broker requires an AWS or Azure issuer")
+	if options.AWS == nil && options.Azure == nil && options.ControlPlane == nil && options.RemoteTarget == nil {
+		return nil, errors.New("credential broker requires an AWS, Azure or Kubernetes issuer")
+	}
+	if options.RemoteTarget != nil && options.Authorization.EffectiveMode() != authz.ModeEnforce {
+		return nil, errors.New("brokered remote target credentials require authorization mode enforce")
+	}
+	if options.MaxKubernetesDuration == 0 {
+		options.MaxKubernetesDuration = DefaultMaxKubernetesDuration
+	}
+	if options.MaxKubernetesDuration < minKubernetesDuration {
+		return nil, fmt.Errorf("credential broker Kubernetes duration must be at least %s", minKubernetesDuration)
+	}
+	options.Authorization.TargetClusterIsDistinct = false
+	if options.TargetAuthorization == nil {
+		options.TargetAuthorization = options.RemoteTarget.authorize
 	}
 	if options.MaxAWSDuration == 0 {
 		options.MaxAWSDuration = DefaultMaxAWSDuration
@@ -126,6 +166,9 @@ func New(options Options) (*Broker, error) {
 	return &Broker{
 		database: options.Database, reader: options.Reader, inventory: options.Inventory, verifier: verifier, aws: options.AWS, azure: options.Azure,
 		maxDuration: options.MaxAWSDuration, now: options.Now,
+		authz: options.Authorization, targetAuthorization: options.TargetAuthorization,
+		controlPlane: options.ControlPlane, remoteTarget: options.RemoteTarget,
+		maxKubernetesDuration: options.MaxKubernetesDuration,
 	}, nil
 }
 

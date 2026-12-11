@@ -30,10 +30,21 @@ type awsScope struct {
 
 // environmentProviders is the subset of Applications.Core and Radius.Core
 // environment properties the broker reads. Applications.Core stores a scope
-// ID; Radius.Core stores its parts.
+// ID; Radius.Core stores its parts. Applications.Core stores its Kubernetes
+// namespace under compute; Radius.Core under providers.
 type environmentProviders struct {
 	Properties struct {
+		Compute struct {
+			Kubernetes *struct {
+				Namespace    string `json:"namespace"`
+				NamespaceUID string `json:"namespaceUid"`
+			} `json:"kubernetes"`
+		} `json:"compute"`
 		Providers struct {
+			Kubernetes *struct {
+				Namespace    string `json:"namespace"`
+				NamespaceUID string `json:"namespaceUid"`
+			} `json:"kubernetes"`
 			AWS *struct {
 				Scope     string `json:"scope"`
 				AccountID string `json:"accountId"`
@@ -159,6 +170,11 @@ type resourceReferences struct {
 	Properties struct {
 		Environment string `json:"environment"`
 		Application string `json:"application"`
+		Status      struct {
+			OutputResources []struct {
+				ID string `json:"id"`
+			} `json:"outputResources"`
+		} `json:"status"`
 	} `json:"properties"`
 }
 
@@ -172,7 +188,8 @@ type resourceReferences struct {
 // A delete or action uses the stored target's. An application without an
 // environment resolves to its stored application's environment, and an
 // environment and application that disagree are denied. A direct record whose
-// target names no environment is denied.
+// target names no environment is denied. A delete whose application was
+// deleted first resolves through its outputs' namespace (see orphanEnvironment).
 func (b *Broker) scopedApproval(ctx context.Context, read *execution.OperationRead, work execution.RoutedWork) (execution.Approval, error) {
 	approval := read.Record.Approval
 	if !approval.Direct {
@@ -208,13 +225,18 @@ func (b *Broker) scopedApproval(ctx context.Context, read *execution.OperationRe
 			return execution.Approval{}, errors.New("direct target's application is not an application resource")
 		}
 		owner, err := b.readReferences(ctx, id.String())
-		if errors.Is(err, &database.ErrNotFound{}) {
-			return execution.Approval{}, fmt.Errorf("direct target's application not found: %w", err)
-		}
-		if err != nil {
-			return execution.Approval{}, err
-		}
+		deleted := errors.Is(err, &database.ErrNotFound{})
 		switch {
+		case deleted && work.Input.Method == http.MethodDelete && environment == "":
+			if environment, err = b.orphanEnvironment(ctx, approval.Bounds[0].Target, id.Name(), refs); err != nil {
+				return execution.Approval{}, err
+			}
+		case deleted && work.Input.Method == http.MethodDelete:
+			// The stored target names its environment; its application is gone.
+		case deleted:
+			return execution.Approval{}, fmt.Errorf("direct target's application not found: %w", err)
+		case err != nil:
+			return execution.Approval{}, err
 		case environment == "":
 			environment = owner.Properties.Environment
 		case !strings.EqualFold(environment, owner.Properties.Environment):
@@ -250,4 +272,59 @@ func (b *Broker) readReferences(ctx context.Context, id string) (resourceReferen
 		return resourceReferences{}, fmt.Errorf("decode %s: %w", parsed.Type(), err)
 	}
 	return refs, nil
+}
+
+// environmentNamespaceFields are the database fields that hold an
+// environment's Kubernetes namespace.
+var environmentNamespaceFields = []struct{ resourceType, field string }{
+	{"Applications.Core/environments", "properties.compute.kubernetes.namespace"},
+	{"Radius.Core/environments", "properties.providers.kubernetes.namespace"},
+}
+
+// orphanEnvironment resolves the environment of a direct delete whose
+// application was deleted first. The target's provider-written Kubernetes
+// outputs must all be in one namespace, and that namespace must be the default
+// <environment namespace>-<application> namespace of exactly one environment in
+// the plane. Only Applications.* resources qualify: their providers write
+// status and never accept it from a client. A target whose application used a
+// kubernetesNamespace override cannot be resolved and is denied.
+func (b *Broker) orphanEnvironment(ctx context.Context, target, application string, refs resourceReferences) (string, error) {
+	unresolved := errors.New("direct target's application was deleted and its environment cannot be resolved")
+	id, err := resources.ParseResource(target)
+	if err != nil || !strings.HasPrefix(strings.ToLower(id.Type()), "applications.") {
+		return "", unresolved
+	}
+	namespace := ""
+	for _, output := range refs.Properties.Status.OutputResources {
+		parsed, err := resources.ParseResource(output.ID)
+		if err != nil || !parsed.IsUCPQualified() || !strings.EqualFold(parsed.ScopeSegments()[0].Type, "kubernetes") {
+			continue
+		}
+		ns := parsed.FindScope("namespaces")
+		if ns == "" || (namespace != "" && ns != namespace) {
+			return "", unresolved
+		}
+		namespace = ns
+	}
+	envNamespace, ok := strings.CutSuffix(namespace, "-"+application)
+	if !ok || envNamespace == "" {
+		return "", unresolved
+	}
+	var owners []string
+	for _, claim := range environmentNamespaceFields {
+		result, err := b.database.Query(ctx, database.Query{
+			RootScope: id.PlaneScope(), ScopeRecursive: true, ResourceType: claim.resourceType,
+			Filters: []database.QueryFilter{{Field: claim.field, Value: envNamespace}},
+		})
+		if err != nil {
+			return "", fmt.Errorf("%w: query environments: %w", errScopeUnavailable, err)
+		}
+		for _, item := range result.Items {
+			owners = append(owners, item.ID)
+		}
+	}
+	if len(owners) != 1 {
+		return "", unresolved
+	}
+	return owners[0], nil
 }
