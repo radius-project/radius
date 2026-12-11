@@ -398,14 +398,19 @@ time.sleep(60)
 
     def test_raw_watch_limit_resets_for_each_object(self):
         replacement = pod("ucp-replacement")
-        replacement["metadata"]["annotations"] = {
-            "escaped": 'braces } { [ ] and quotes " and backslash \\',
-        }
+        objects = (self.initial, replacement)
+        # The last escape is followed by ordinary bytes, then the closing
+        # quote. A limiter that kept the escape past those bytes would skip
+        # the quote, so the first object would never end or reset the limit.
+        for current in objects:
+            current["metadata"]["annotations"] = {
+                "escaped": 'braces } { [ ] quotes " backslash \\ newline \n',
+            }
         command = f'''
 wait_for("watch-started")
 (root / "ucp-replacement.ucp.log").write_text("replacement\\n")
 with (root / "events").open("a") as f:
-    for current in ({self.initial!r}, {replacement!r}):
+    for current in {objects!r}:
         encoded = json.dumps({{"type": "ADDED", "object": current}})
         f.write(encoded[:-1] + " " * (9 * 1024 * 1024) + "}}\\n")
 wait_for("ucp-replacement.ucp.read")
