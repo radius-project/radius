@@ -31,6 +31,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
 	azure_credential_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials/azure"
 	planes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/planes"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"github.com/radius-project/radius/pkg/validator"
 )
 
@@ -200,6 +201,17 @@ func executionProxyAdmission(options *ucp.Options) func(http.Handler) http.Handl
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			out := req.Clone(req.Context())
+
+			// Request.Clone deep-copies Trailer, and a trailer's values only exist once the
+			// request body reaches EOF, which is after admission runs, so the clone would
+			// carry the announced keys with empty values for the rest of the request.
+			// Point it back at the inbound request's own map, and carry that map on the
+			// context, which survives the clones the proxy takes further down.
+			if req.Trailer != nil {
+				out.Trailer = req.Trailer
+				out = out.WithContext(proxy.WithLiveTrailer(out.Context(), req.Trailer))
+			}
+
 			out.URL.Path = middleware.GetRelativePath(options.Config.Server.PathBase, req.URL.Path)
 			escapedPath := middleware.GetRelativePath(options.Config.Server.PathBase, req.URL.EscapedPath())
 			if out.URL.RawPath != "" {
