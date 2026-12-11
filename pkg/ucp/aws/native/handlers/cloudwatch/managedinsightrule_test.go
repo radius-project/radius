@@ -144,6 +144,10 @@ func waitRule(t *testing.T, h *ManagedInsightRule, identifier string, op native.
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
 		}
+		// UCP's worker reads a create AWS doesn't list yet again, within the handler's CreateVisibility.
+		if op == native.OperationCreate && errors.Is(err, native.ErrNotFound) {
+			continue
+		}
 		require.NoError(t, err)
 		if p.Done {
 			require.Nil(t, p.Failure)
@@ -238,37 +242,39 @@ func Test_ManagedInsightRule_FirstLook(t *testing.T) {
 	require.ErrorIs(t, h.Delete(t.Context(), region, id), native.ErrNotFound)
 }
 
-// Test_ManagedInsightRule_ListLag checks what happens if AWS lists a new rule only after a while, which its docs don't
-// rule out. A create's progress reads again for up to listReads reads, so a short delay still finishes the create.
-// After that UCP takes a create AWS doesn't list as one that never reached AWS, so the create fails asking for another
-// deploy. That deploy finds the rule, or sends the create again, which AWS takes as the same rule, so AWS never has two.
-func Test_ManagedInsightRule_ListLag(t *testing.T) {
+// endpointPages is how many pages a read of endpointService's rules lists when it doesn't find the rule it looks for.
+var endpointPages = (len(ruleTemplates[endpointService]) + rulePageSize - 1) / rulePageSize
+
+// Test_ManagedInsightRule_CreateLooksOnce checks that a create's progress lists the resource's rules once: while AWS
+// doesn't list the new rule yet, it returns ErrNotFound after one read, which UCP reads again within the handler's
+// CreateVisibility, and once AWS lists it, the create is done.
+func Test_ManagedInsightRule_CreateLooksOnce(t *testing.T) {
 	h, api := newRuleHandler()
-	api.createLag = listReads - 1
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(rejectedConnections)})
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
 	require.NoError(t, err)
+	lists := api.calls["ListManagedInsightRules"]
+	for i := range api.createLag {
+		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, lists+(i+1)*endpointPages, api.calls["ListManagedInsightRules"], "one read per progress")
+	}
 	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
+}
 
-	// A rule AWS doesn't list within listReads reads.
-	h, api = newRuleHandler()
-	api.createLag = listReads + 2
-	properties := with(ruleTemplate(newConnections), map[string]any{"Tags": tags("team", "a")})
-	id, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
+// Test_ManagedInsightRule_CreateReadError checks that a create's progress returns a failed read's error after one read,
+// not ErrNotFound, so UCP doesn't take it as a rule AWS doesn't list.
+func Test_ManagedInsightRule_CreateReadError(t *testing.T) {
+	h, api := newRuleHandler()
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
 	require.NoError(t, err)
+	lists := api.calls["ListManagedInsightRules"]
+	api.errs["ListManagedInsightRules"] = &smithy.GenericAPIError{Code: "Throttling", Message: "slow down", Fault: smithy.FaultClient}
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
-	require.ErrorIs(t, err, native.ErrNotFound)
-
-	// The next deploy reads AWS, which may still not list the rule, and sends the create again.
-	_, err = h.Read(t.Context(), region, id)
-	require.ErrorIs(t, err, native.ErrNotFound)
-	again, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties})
-	require.NoError(t, err)
-	require.Equal(t, id, again)
-	waitRule(t, h, id, native.OperationCreate)
-	require.Len(t, api.store.List(managedInsightRuleType), 1)
-	require.Equal(t, tags("team", "a"), api.store.Resource(managedInsightRuleType, id)["Tags"], "AWS keeps the first create's tags")
+	require.ErrorContains(t, err, "Throttling")
+	require.NotErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, lists+1, api.calls["ListManagedInsightRules"])
 }
 
 // Test_ManagedInsightRule_CreateAgain checks that a create sent again, as UCP does after it lost the first, makes no
@@ -802,27 +808,27 @@ func Test_ManagedInsightRule_CreateDisabledThrottled(t *testing.T) {
 	require.True(t, failure.Throttled)
 }
 
-// Test_ManagedInsightRule_CreateProgressCanceled checks that a create's progress, which reads again while AWS doesn't
-// list the new rule, reads nothing once the request is canceled, and returns the cancellation.
-func Test_ManagedInsightRule_CreateProgressCanceled(t *testing.T) {
+// Test_ManagedInsightRule_CreateDisabledCanceled checks that a create that disables its new rule, and reads again while
+// AWS doesn't list it, reads nothing once the request is canceled, and fails as partly applied with the cancellation.
+func Test_ManagedInsightRule_CreateDisabledCanceled(t *testing.T) {
+	properties := with(ruleTemplate(newConnections), map[string]any{"State": ruleDisabled})
 	h, api := newRuleHandler()
 	api.createLag = listReads + 2
-	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: ruleTemplate(newConnections)})
-	require.NoError(t, err)
-
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	lists := api.calls["ListManagedInsightRules"]
-	_, err = h.Progress(ctx, region, id, native.OperationCreate)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, lists, api.calls["ListManagedInsightRules"])
+	_, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	requireRuleFailure(t, err, native.OutcomePartial, context.Canceled.Error())
+	require.Zero(t, api.calls["ListManagedInsightRules"])
 
 	// Canceled after the first read.
+	h, api = newRuleHandler()
+	api.createLag = listReads + 2
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	api.onList = cancel
-	_, err = h.Progress(ctx, region, id, native.OperationCreate)
-	require.ErrorIs(t, err, context.Canceled)
+	_, err = h.Create(ctx, native.CreateRequest{Region: region, Properties: properties})
+	requireRuleFailure(t, err, native.OutcomePartial, context.Canceled.Error())
+	require.Equal(t, endpointPages, api.calls["ListManagedInsightRules"], "one read, of every page")
 }
 
 // Test_ManagedInsightRule_ConfirmCanceledBeforeRead checks that a request canceled before confirm starts reads nothing,

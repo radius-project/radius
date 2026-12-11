@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
@@ -84,6 +85,12 @@ const (
 	// registrationConsumerPrefix is what the data share association of a registration puts before the consumer
 	// account.
 	registrationConsumerPrefix = "DataCatalog/"
+
+	// registrationCreateVisibility is how long after RegisterNamespace AWS may still not list the registration once
+	// the cluster, or the serverless namespace and workgroup, is free (native.Options.CreateVisibility). AWS doesn't
+	// document it. AWS lists a serverless registration only once the namespace is free, observed 10 to 20 seconds after
+	// the call, so 30 seconds covers that; not verified for a provisioned cluster.
+	registrationCreateVisibility = 30 * time.Second
 )
 
 // NamespaceRegistration serves AWS::Redshift::NamespaceRegistration: a provisioned cluster or a serverless namespace
@@ -112,7 +119,7 @@ func (h *NamespaceRegistration) TypeName() string {
 // Options returns how UCP uses the handler. AWS accepts a registration it already has, so UCP sends a lost create
 // again when it can't find it.
 func (h *NamespaceRegistration) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateVisibility: registrationCreateVisibility}
 }
 
 // registrationOnce makes the SDK send a call once. A register or deregister whose response is lost may have taken
@@ -488,11 +495,12 @@ func (h *NamespaceRegistration) List(ctx context.Context, region string) ([]nati
 	return nil, fmt.Errorf("%s can't be listed", registrationType)
 }
 
-// Progress reads the registration. A create waits until AWS lists the registration and the cluster, or the
+// Progress reads the registration once. A create waits until AWS lists the registration and the cluster, or the
 // serverless namespace and workgroup, is free again. AWS lists a serverless registration only once the workgroup is
-// free, so a registration AWS doesn't list is still being made while the cluster or workgroup is busy, and is gone
-// once it is free: the next deploy registers it again. A delete waits until AWS no longer lists it and the cluster
-// or namespace is free, so the next change to it isn't rejected.
+// free, so a registration AWS doesn't list is still being made while the cluster or workgroup is busy. Once it is
+// free, a create AWS doesn't list returns ErrNotFound: UCP reads again while AWS may not list it yet
+// (native.Options.CreateVisibility), and otherwise the next deploy registers it again. A delete waits until AWS no
+// longer lists it and the cluster or namespace is free, so the next change to it isn't rejected.
 func (h *NamespaceRegistration) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	r, err := splitRegistration(identifier)
 	if err != nil {

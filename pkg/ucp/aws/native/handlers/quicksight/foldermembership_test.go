@@ -33,9 +33,7 @@ import (
 
 func newMembershipHandler() (*FolderMembership, *fakeAPI) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	h := NewFolderMembership(api)
-	h.wait = noWait
-	return h, api
+	return NewFolderMembership(api), api
 }
 
 // requireRejected checks that err is a failure AWS applied none of: a rejected client failure, or a client fault from
@@ -65,13 +63,17 @@ func requireConflict(t *testing.T, err error) {
 	require.Contains(t, failure.Message, "dependsOn")
 }
 
-// wait reads the operation's progress until it finishes, as UCP's worker does.
+// wait reads the operation's progress until it finishes, as UCP's worker does. A create AWS doesn't show yet is read
+// again, as the worker does within the handler's CreateVisibility.
 func wait(t *testing.T, h native.Handler, identifier string, op native.Operation) {
 	t.Helper()
 	for range 10 {
 		p, err := h.Progress(t.Context(), region, identifier, op)
 		if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
 			return
+		}
+		if op == native.OperationCreate && errors.Is(err, native.ErrNotFound) {
+			continue
 		}
 		require.NoError(t, err)
 		if p.Done {
@@ -355,26 +357,33 @@ func Test_FolderMembership_UnsupportedTypes(t *testing.T) {
 	require.Empty(t, api.calls)
 }
 
-// Test_FolderMembership_ListLag checks that a create's progress waits for a folder that lists a new member only after
-// a few reads, instead of taking it as a create AWS never got.
-func Test_FolderMembership_ListLag(t *testing.T) {
+// Test_FolderMembership_CreateLooksOnce checks that a create's progress lists the folder once: while the folder
+// doesn't list the new member yet, it returns ErrNotFound after one read, which UCP reads again within the handler's
+// CreateVisibility, and once the folder lists it, the create is done.
+func Test_FolderMembership_CreateLooksOnce(t *testing.T) {
 	h, api := newMembershipHandler()
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
 	require.NoError(t, err)
+	for i := range settleReads {
+		_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, i+1, api.calls["ListFolderMembers"], "one read per progress")
+	}
 	p, err := h.Progress(t.Context(), region, id, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, p.Done)
 	require.Equal(t, settleReads+1, api.calls["ListFolderMembers"])
 }
 
-// Test_FolderMembership_NeverListed checks that a create's progress gives up after createReads reads of a folder that
-// never lists the member, and returns ErrNotFound, so UCP sends the create again.
-func Test_FolderMembership_NeverListed(t *testing.T) {
+// Test_FolderMembership_CreateReadError checks that a create's progress returns a failed read's error after one read,
+// not ErrNotFound, so UCP doesn't take it as a member AWS doesn't show.
+func Test_FolderMembership_CreateReadError(t *testing.T) {
 	h, api := newMembershipHandler()
-	api.neverShow = true
 	id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: membershipTemplate()})
 	require.NoError(t, err)
+	api.errs["ListFolderMembers"] = fault("ThrottlingException", "slow down")
 	_, err = h.Progress(t.Context(), region, id, native.OperationCreate)
-	require.ErrorIs(t, err, native.ErrNotFound)
-	require.Equal(t, createReads, api.calls["ListFolderMembers"])
+	require.ErrorContains(t, err, "ThrottlingException")
+	require.NotErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, 1, api.calls["ListFolderMembers"])
 }

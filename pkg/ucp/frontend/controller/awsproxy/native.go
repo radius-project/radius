@@ -685,20 +685,26 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 	case identifier == "":
 		var resp armrpc_rest.Response
 		var err error
-		identifier, etag, resp, err = e.findReserved(ctx, r, rec, etag)
+		var unseen time.Duration
+		identifier, unseen, etag, resp, err = e.findReserved(ctx, r, rec, etag)
 		if resp != nil || err != nil {
 			return resp, err
+		}
+		if identifier == "" && unseen > 0 {
+			return notShownYet(r, "Deploy", unseen), nil
 		}
 		if identifier == "" {
 			return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
 		}
 	}
-	progress, err := r.handler.Progress(ctx, r.region, identifier, native.OperationCreate)
+	progress, found, unseen, err := createProgress(ctx, r, rec, identifier)
 	switch {
-	case errors.Is(err, native.ErrNotFound):
-		return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
 	case err != nil:
 		return handleError(ctx, r.id, err)
+	case !found && unseen > 0:
+		return notShownYet(r, "Deploy", unseen), nil
+	case !found:
+		return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
 	case !progress.Done:
 		rec.Properties.PendingFingerprints = nil
 		if _, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, uuid.New().String()); err != nil {
@@ -727,16 +733,52 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 	if r.managed, resp, err = e.ownManaged(ctx, r, rec, identifier, properties); resp != nil || err != nil {
 		return resp, err
 	}
-	current, err := e.readResource(ctx, r, identifier)
-	if err != nil {
+	// A read can show a create later than Progress does, such as a describe that lags behind a list.
+	current, unseen, err := e.readShown(ctx, r, rec, identifier)
+	switch {
+	case err != nil:
 		return handleError(ctx, r.id, err)
-	}
-	if current == nil {
+	case current == nil && unseen > 0:
+		// The record isn't saved, so it still holds the create the next request finds.
+		return notShownYet(r, "Deploy", unseen), nil
+	case current == nil:
 		// Deleted outside Radius since the create: create it again.
 		rec.Properties.AWSIdentifier = ""
 		return e.create(ctx, r, rec, etag, "", properties, deploy, typeInfo, parsed, secrets)
 	}
 	return e.update(ctx, r, rec, etag, current, identifier, properties, deploy, typeInfo, parsed, secrets)
+}
+
+// readShown reads the resource with the identifier, as readResource does. A read that doesn't find it is read again
+// while AWS may not show the record's last create yet (see lookUntilShown): unseen is then how much longer that can
+// last, during which the caller must not take the resource as deleted outside Radius. A record of Cloud Control reads
+// once.
+func (e *engine) readShown(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (current *cloudcontrol.GetResourceOutput, unseen time.Duration, err error) {
+	if r.handler == nil {
+		current, err = e.readResource(ctx, r, identifier)
+		return current, 0, err
+	}
+	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
+		var err error
+		current, err = e.readResource(ctx, r, identifier)
+		return current != nil, err
+	})
+	return current, unseen, err
+}
+
+// createProgress reads how far the record's first create of the resource with the identifier has got, with the
+// handler's Progress. found is false when AWS has no such resource: unseen is then how much longer AWS may not show
+// the create (see lookUntilShown), during which the caller must not take it as never made.
+func createProgress(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string) (progress native.Progress, found bool, unseen time.Duration, err error) {
+	found, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
+		var err error
+		progress, err = r.handler.Progress(ctx, r.region, identifier, native.OperationCreate)
+		if errors.Is(err, native.ErrNotFound) {
+			return false, nil
+		}
+		return true, err
+	})
+	return progress, found, unseen, err
 }
 
 // findCreate finds the resource of the record's first create with the handler's Find, for a handler whose Recovery is
@@ -803,12 +845,14 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 	identifier := rec.Properties.AWSIdentifier
 	if identifier == "" {
 		var err error
+		var unseen time.Duration
 		pending := rec.Properties.PendingLastApplied
 		start := copySets(rec.Properties.OwnedMembers)
 		if r.handler.Options().Recovery == native.RecoverByResend {
 			identifier, err = e.resendCreate(ctx, r, rec, pending, true, &etag)
+			records.MarkCreateSent(rec)
 		} else {
-			identifier, err = e.findCreate(ctx, r, rec, pending)
+			identifier, unseen, err = e.findShown(ctx, r, rec)
 		}
 		var other *native.OtherProductError
 		if errors.As(err, &other) {
@@ -817,6 +861,10 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 			rec.Properties.AWSIdentifier = e.identifierToKeep(ctx, r, identifier)
 			settleMembers(r, rec, start, err)
 			return keep(err)
+		}
+		if identifier == "" && unseen > 0 {
+			keepCreate()
+			return "", notShownYet(r, "Delete", unseen), nil
 		}
 		if identifier == "" {
 			return removed()
@@ -830,12 +878,18 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 		}
 	}
 
-	progress, err := r.handler.Progress(ctx, r.region, identifier, native.OperationCreate)
+	progress, found, unseen, err := createProgress(ctx, r, rec, identifier)
 	switch {
 	case isGoneForDelete(err):
 		return removed()
 	case err != nil:
 		return keep(err)
+	case !found && unseen == 0:
+		return removed()
+	case !found:
+		rec.Properties.AWSIdentifier = identifier
+		keepCreate()
+		return "", notShownYet(r, "Delete", unseen), nil
 	}
 	rec.Properties.AWSIdentifier = identifier
 	if !progress.Done {
@@ -875,8 +929,11 @@ func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.
 	if resp, err := resendMembers(r, rec, deploy, parsed); resp != nil || err != nil {
 		return "", "", resp, err
 	}
+	records.MarkCreateSent(rec)
 	return e.recoverReserved(ctx, r, rec, etag, func(etag *string) (string, error) {
-		return e.resendCreate(ctx, r, rec, properties, false, etag)
+		identifier, err := e.resendCreate(ctx, r, rec, properties, false, etag)
+		records.MarkCreateSent(rec)
+		return identifier, err
 	}, func(rec *datamodel.AWSResource) {
 		// AWS did nothing with a resend it rejected, so the template's members were never added: the pending values go
 		// back to the lost create's, and a later DELETE sends only those again.
@@ -886,14 +943,32 @@ func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.
 
 // findReserved finds the resource of the record's first create with the handler's Find, for a handler whose Recovery
 // is RecoverBySearch, while the record is reserved (see recoverReserved). It returns the identifier, or "" when AWS has
-// none, and the record's new ETag. A handler that doesn't search calls nothing in AWS, so the record isn't reserved.
-func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, string, armrpc_rest.Response, error) {
+// none, with how much longer AWS may not show the create (see findShown), and the record's new ETag. A handler that
+// doesn't search calls nothing in AWS, so the record isn't reserved.
+func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, time.Duration, string, armrpc_rest.Response, error) {
 	if !searches(r) {
-		return "", etag, nil, nil
+		return "", 0, etag, nil, nil
 	}
-	return e.recoverReserved(ctx, r, rec, etag, func(*string) (string, error) {
-		return e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
+	var unseen time.Duration
+	identifier, etag, resp, err := e.recoverReserved(ctx, r, rec, etag, func(*string) (string, error) {
+		var identifier string
+		var err error
+		identifier, unseen, err = e.findShown(ctx, r, rec)
+		return identifier, err
 	}, nil)
+	return identifier, unseen, etag, resp, err
+}
+
+// findShown finds the resource of the record's first create with the handler's Find (see findCreate), with the
+// record's pending values. When Find finds nothing, unseen is how much longer AWS may not show the create (see
+// lookUntilShown), during which the caller must not take it as never made.
+func (e *engine) findShown(ctx context.Context, r *request, rec *datamodel.AWSResource) (identifier string, unseen time.Duration, err error) {
+	_, unseen, err = lookUntilShown(ctx, r, rec.Properties.CreateSentAt, func(ctx context.Context) (bool, error) {
+		var err error
+		identifier, err = e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
+		return identifier != "", err
+	})
+	return identifier, unseen, err
 }
 
 // recoverReserved runs find, a call that finds the resource of the record's lost first create and can change AWS,

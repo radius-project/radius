@@ -74,7 +74,9 @@ func (h *IdentityNotificationTopic) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *IdentityNotificationTopic) Options() native.Options {
-	return options()
+	o := options()
+	o.CreateVisibility = createVisibility
+	return o
 }
 
 // Identifier returns Identity and NotificationType, joined with "|". An identity's ARN, a notification type SES
@@ -205,7 +207,9 @@ func desired(properties map[string]any) (string, bool, error) {
 }
 
 // Create sets the topic, then the headers setting when SES has another, and returns the identifier. SES takes the
-// headers setting only while a topic is set. A failure after the topic is set is partly applied.
+// headers setting only while a topic is set, so the create waits until a read shows the topic before it reads the
+// headers setting, which SES may keep from a topic cleared earlier. A failure after the topic is set is partly
+// applied.
 func (h *IdentityNotificationTopic) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, _ := h.Identifier(request.Properties)
 	if _, _, err := notification(identifier); err != nil {

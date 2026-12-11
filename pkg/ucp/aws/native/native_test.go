@@ -18,6 +18,7 @@ package native_test
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
@@ -315,6 +316,21 @@ func Test_NewRegistry_Scoped(t *testing.T) {
 	require.EqualError(t, err, "the native handler for the AWS type AWS::IAM::UserToGroupAddition reads only the members it manages, so it can't set ReadyTimeout")
 	_, err = native.NewRegistry(catalog, h)
 	require.NoError(t, err)
+}
+
+func Test_NewRegistry_CreateVisibility(t *testing.T) {
+	catalog := schemas.Catalog{Native: map[string]string{"AWS::Test::Late": `{}`}}
+	h := nativefake.New("AWS::Test::Late", awsfake.NewCloudControl())
+	for _, window := range []time.Duration{0, time.Second, native.MaxCreateVisibility} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.NoError(t, err)
+	}
+	for _, window := range []time.Duration{-time.Second, native.MaxCreateVisibility + time.Second} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.EqualError(t, err, fmt.Sprintf("the native handler for the AWS type AWS::Test::Late sets CreateVisibility to %s, but it must be from 0 to 2m0s", window))
+	}
 }
 
 func Test_NewRegistry_Members(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 const (
@@ -91,6 +93,18 @@ type ghost struct {
 	reads int
 }
 
+// createSettleTime is how long after a create the list may still not show the new rule, however few reads came in
+// between. AWS's list lags behind a create in time, so a rule shows after createLag reads or createSettleTime,
+// whichever comes first, and a lag UCP waits out in time never adds reads to it.
+const createSettleTime = 5 * time.Second
+
+// pendingRule is a created rule the list doesn't show yet: the next reads reads of its resource's rules don't, until
+// shownAt.
+type pendingRule struct {
+	reads   int
+	shownAt time.Time
+}
+
 // fakeRuleAPI is an in-memory CloudWatch API for managed Contributor Insights rules, with the STS call that gives the
 // current account. It keeps rules in an awsfake store, keyed by their identifier, in the type's property format, so
 // the suite's Cloud Control sees the same rules. It rejects the requests CloudWatch's API reference says AWS rejects
@@ -99,8 +113,8 @@ type ghost struct {
 //   - After a rule is enabled or disabled, ListManagedInsightRules shows its old state for stateLag more lists, 1 by
 //     default, so the first read after a change never shows it.
 //   - A deleted rule stays in ListManagedInsightRules for ruleSettleReads reads of its resource's rules, though the rule
-//     calls already see the change. A created rule stays out of the list for createLag
-//     reads, 2 by default, so the first reads after a create never show it (see Test_ManagedInsightRule_ListLag).
+//     calls already see the change. A created rule stays out of the list for createLag reads, 2 by default, within
+//     createSettleTime, so the first reads after a create never show it (see Test_ManagedInsightRule_CreateLooksOnce).
 //   - PutManagedInsightRules reports a rule it can't make, for a resource or template it doesn't have, or past the
 //     quota, as a failure in a 200 response, and so do the calls that take rule names for a name it doesn't have.
 //   - ListManagedInsightRules rejects a resource it has no templates for, or one in gone, as deleted, with
@@ -111,9 +125,9 @@ type fakeRuleAPI struct {
 
 	mu sync.Mutex
 
-	// pending holds how many more reads of its resource's rules a created rule stays out of the list, and ghosts the
-	// deleted rules the list still shows. createLag is how many reads a new rule stays out of the list.
-	pending   map[string]int
+	// pending holds the created rules the list doesn't show yet, and ghosts the deleted rules the list still shows.
+	// createLag is how many reads a new rule stays out of the list.
+	pending   map[string]*pendingRule
 	ghosts    map[string]*ghost
 	createLag int
 
@@ -154,7 +168,7 @@ var (
 func newFakeRuleAPI(store *awsfake.CloudControl) *fakeRuleAPI {
 	return &fakeRuleAPI{
 		store:     store,
-		pending:   map[string]int{},
+		pending:   map[string]*pendingRule{},
 		ghosts:    map[string]*ghost{},
 		calls:     map[string]int{},
 		errs:      map[string]error{},
@@ -363,7 +377,7 @@ func (f *fakeRuleAPI) PutManagedInsightRules(ctx context.Context, in *cloudwatch
 			p := map[string]any{"ResourceARN": resource, "TemplateName": template, "State": ruleEnabled, "RuleName": fakeRuleName(resource, template), "Tags": tagList(r.Tags)}
 			f.store.Put(managedInsightRuleType, identifier, p)
 			if f.createLag > 0 {
-				f.pending[identifier] = f.createLag
+				f.pending[identifier] = &pendingRule{reads: f.createLag, shownAt: records.Now().Add(createSettleTime)}
 			}
 			delete(f.ghosts, identifier)
 		}
@@ -454,7 +468,7 @@ func (f *fakeRuleAPI) listed(identifier string) *types.ManagedRuleState {
 		return g.state
 	}
 	p := f.rule(identifier)
-	if p == nil || f.pending[identifier] > 0 {
+	if p == nil || f.unlisted(identifier) {
 		return nil
 	}
 	state := p["State"].(string)
@@ -467,15 +481,23 @@ func (f *fakeRuleAPI) listed(identifier string) *types.ManagedRuleState {
 	return &types.ManagedRuleState{RuleName: aws.String(p["RuleName"].(string)), State: aws.String(state)}
 }
 
+// unlisted reports whether the list doesn't show the created rule with the identifier yet.
+func (f *fakeRuleAPI) unlisted(identifier string) bool {
+	p, ok := f.pending[identifier]
+	if ok && !records.Now().Before(p.shownAt) {
+		delete(f.pending, identifier)
+		return false
+	}
+	return ok
+}
+
 // settle counts a read of the resource's rules toward the changes that list doesn't show yet.
 func (f *fakeRuleAPI) settle(resource string) {
 	prefix := resource + "|"
-	for identifier, n := range f.pending {
+	for identifier, p := range f.pending {
 		if strings.HasPrefix(identifier, prefix) {
-			if n <= 1 {
+			if p.reads--; p.reads <= 0 {
 				delete(f.pending, identifier)
-			} else {
-				f.pending[identifier] = n - 1
 			}
 		}
 	}

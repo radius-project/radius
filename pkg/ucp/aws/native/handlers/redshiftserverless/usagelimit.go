@@ -20,6 +20,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
@@ -38,6 +39,12 @@ const (
 
 	// maxAmount is the largest Amount the handler sends: the largest integer a JSON number holds exactly.
 	maxAmount = 1 << 53
+
+	// usageLimitCreateVisibility is how long after CreateUsageLimit GetUsageLimit and ListUsageLimits may still not
+	// show the new limit (native.Options.CreateVisibility). AWS accepts two limits with the same values, so a Find that
+	// misses a lost create within it must not make UCP create a second one. AWS doesn't document how soon Redshift
+	// Serverless shows a new usage limit; not verified against AWS.
+	usageLimitCreateVisibility = 30 * time.Second
 )
 
 var (
@@ -65,7 +72,7 @@ func (h *UsageLimit) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *UsageLimit) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverBySearch}
+	return native.Options{List: native.ListRegion, Recovery: native.RecoverBySearch, CreateVisibility: usageLimitCreateVisibility}
 }
 
 // Identifier checks the template's values, so UCP rejects one AWS wouldn't take before any AWS call, and returns

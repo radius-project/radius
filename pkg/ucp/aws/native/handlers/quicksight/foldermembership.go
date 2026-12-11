@@ -51,13 +51,12 @@ var (
 // membership, so every property is create-only, and UCP rejects a change with 400 before any AWS call. The identifier
 // is known before the create, so a lost create is found by it.
 type FolderMembership struct {
-	api  API
-	wait pause
+	api API
 }
 
 // NewFolderMembership returns the handler for Quick Sight folder memberships.
 func NewFolderMembership(api API) *FolderMembership {
-	return &FolderMembership{api: api, wait: sleep}
+	return &FolderMembership{api: api}
 }
 
 // TypeName returns AWS::QuickSight::FolderMembership.
@@ -67,7 +66,7 @@ func (h *FolderMembership) TypeName() string {
 
 // Options returns how UCP uses the handler. AWS lists members only by folder, so the type can't be listed.
 func (h *FolderMembership) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateTimeout: timeout, UpdateTimeout: timeout, DeleteTimeout: timeout}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateTimeout: timeout, UpdateTimeout: timeout, DeleteTimeout: timeout, CreateVisibility: createVisibility}
 }
 
 // membershipID names a membership: an asset of a type in a folder of an account.
@@ -263,8 +262,10 @@ func (h *FolderMembership) List(ctx context.Context, region string) ([]native.Re
 	return nil, nil
 }
 
-// Progress reads the folder's members. A create is done once the folder lists the asset (see createProgress), and a
-// delete once it doesn't, when Progress returns ErrNotFound. An update changes nothing.
+// Progress reads the folder's members once. A create is done once the folder lists the asset, and returns ErrNotFound
+// while it doesn't, which UCP reads again while AWS may not show the create yet (see native.Options.CreateVisibility).
+// A delete is done once the folder doesn't list the asset, when Progress returns ErrNotFound. An update changes
+// nothing.
 func (h *FolderMembership) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
@@ -273,14 +274,11 @@ func (h *FolderMembership) Progress(ctx context.Context, region string, identifi
 	if err != nil {
 		return native.Progress{}, err
 	}
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) error {
-			_, err := h.find(ctx, region, id)
-			return err
-		})
-	}
 	if _, err := h.find(ctx, region, id); err != nil {
 		return native.Progress{}, err
+	}
+	if op == native.OperationCreate {
+		return native.Progress{Done: true, State: "found"}, nil
 	}
 	return native.Progress{State: "listed", Waiting: "not listed"}, nil
 }

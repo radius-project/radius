@@ -30,13 +30,9 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 )
 
-// recordedHandler returns the handler for a replay test, which waits between lists only while it records.
+// recordedHandler returns the handler for a replay test.
 func recordedHandler(t *testing.T, s *awsreplay.Session) *WorkspaceServiceAccount {
-	h := NewWorkspaceServiceAccount(grafana.NewFromConfig(s.Config(t.Context())))
-	if !s.Recording() {
-		h.listEvery = 0
-	}
-	return h
+	return NewWorkspaceServiceAccount(grafana.NewFromConfig(s.Config(t.Context())))
 }
 
 // waitProgress reads the progress of op on the service account until it is done, and returns its last error.

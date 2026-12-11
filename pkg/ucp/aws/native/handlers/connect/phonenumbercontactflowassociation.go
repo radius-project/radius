@@ -20,7 +20,6 @@ package connect
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -52,6 +51,10 @@ const (
 
 	// timeout is how long UCP waits for any operation.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a create ListFlowAssociations may still not show the association. AWS doesn't
+	// document how soon ListFlowAssociations shows a new association; not verified against AWS.
+	createVisibility = 30 * time.Second
 )
 
 // API is the part of the Amazon Connect client the handler uses.
@@ -121,12 +124,13 @@ func (h *PhoneNumberContactFlowAssociation) TypeName() string {
 // identifier is known before the create.
 func (h *PhoneNumberContactFlowAssociation) Options() native.Options {
 	return native.Options{
-		List:          native.ListNone,
-		Recovery:      native.RecoverByIdentifier,
-		Equivalent:    equivalent,
-		CreateTimeout: timeout,
-		UpdateTimeout: timeout,
-		DeleteTimeout: timeout,
+		List:             native.ListNone,
+		Recovery:         native.RecoverByIdentifier,
+		Equivalent:       equivalent,
+		CreateTimeout:    timeout,
+		UpdateTimeout:    timeout,
+		DeleteTimeout:    timeout,
+		CreateVisibility: createVisibility,
 	}
 }
 
@@ -238,9 +242,9 @@ func (h *PhoneNumberContactFlowAssociation) associate(ctx context.Context, regio
 }
 
 // confirm reads the association until a read shows flow, for up to confirmReads reads. AWS accepted the change, but
-// until a read shows it, a later deploy could read the earlier flow, and the worker could take a create that no read
-// shows yet as gone. So when no read shows it, confirm returns a failure whose outcome is unknown, which keeps the
-// template's values as possibly applied, and the next deploy reads the association again.
+// until a read shows it, a later deploy could read the earlier flow. So when no read shows it, confirm returns a
+// failure whose outcome is unknown, which keeps the template's values as possibly applied, and the next deploy reads
+// the association again.
 func (h *PhoneNumberContactFlowAssociation) confirm(ctx context.Context, region string, identifier string, flow string) error {
 	var err error
 	for i := range confirmReads {
@@ -299,10 +303,10 @@ func (h *PhoneNumberContactFlowAssociation) List(ctx context.Context, region str
 	return nil, fmt.Errorf("the AWS type %s can't be listed", associationType)
 }
 
-// Progress reports a create as done once a read finds the association, and an update as done, because the update
-// already waited until a read showed it. A create whose response UCP lost never waited, so a read that doesn't find
-// the association gets up to confirmReads tries before Progress returns ErrNotFound, which makes UCP send the create
-// again, or a DELETE remove only the record. A delete is done once a read no longer finds the association.
+// Progress reports a create as done once a read finds the association, and returns ErrNotFound while none does, and an
+// update as done, because the update already waited until a read showed it. A create whose response UCP lost never
+// waited, so a read may not find the association yet; UCP takes that as not shown for up to createVisibility
+// (native.Options.CreateVisibility). A delete is done once a read no longer finds the association.
 func (h *PhoneNumberContactFlowAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	switch op {
 	case native.OperationUpdate:
@@ -313,19 +317,7 @@ func (h *PhoneNumberContactFlowAssociation) Progress(ctx context.Context, region
 		}
 		return native.Progress{State: "associated", Waiting: "disassociated"}, nil
 	}
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			h.wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if _, err = h.Read(ctx, region, identifier); !errors.Is(err, native.ErrNotFound) {
-			break
-		}
-	}
-	if err != nil {
+	if _, err := h.Read(ctx, region, identifier); err != nil {
 		return native.Progress{}, err
 	}
 	return native.Progress{Done: true}, nil

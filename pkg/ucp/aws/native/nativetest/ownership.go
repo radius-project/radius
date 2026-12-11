@@ -24,7 +24,6 @@ import (
 	"net/http"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -235,8 +234,7 @@ func (o Ownership) heldAfterStop(t *testing.T, call int, member string, stale bo
 	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
 	require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
 	if stale {
-		t.Cleanup(func() { records.Now = time.Now })
-		records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+		h.later()
 	}
 
 	resp = h.putAt(otherPath(h), o.Holds(member))
@@ -248,7 +246,6 @@ func (o Ownership) heldAfterStop(t *testing.T, call int, member string, stale bo
 	}
 	require.Contains(t, []int{http.StatusOK, http.StatusCreated}, resp.status, resp.raw)
 	h.deployEventually(o.Last)
-	records.Now = time.Now
 	require.Contains(t, o.members(h, h.identifier()), member, "the rollback leaves the member the other alias holds")
 }
 
@@ -397,7 +394,6 @@ func (o Ownership) runCreates(t *testing.T) {
 			for _, member := range unsent {
 				o.Add(h.cc, member)
 			}
-			records.Now = time.Now
 			before := o.present(h)
 			h.removeEventually()
 			require.Nil(t, h.record())
@@ -444,8 +440,7 @@ func (o Ownership) stoppedCreate(t *testing.T) *harness {
 	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
 	require.Equal(t, records.OperationCreate, h.record().Properties.PendingOperation, "the create is still reserved")
 	require.ElementsMatch(t, o.CreateCalls[0].Adds, o.saved(h))
-	t.Cleanup(func() { records.Now = time.Now })
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	return h
 }
 
@@ -501,8 +496,7 @@ func (o Ownership) stoppedBetween(t *testing.T, call int) (*harness, []string, [
 	for _, member := range outside {
 		o.Add(h.cc, member)
 	}
-	t.Cleanup(func() { records.Now = time.Now })
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	return h, owned, last
 }
 
@@ -536,8 +530,7 @@ func (o Ownership) stoppedUpdate(t *testing.T) (*harness, []string, []string) {
 		owned = unionMembers(withoutMembers(owned, c.Removes), c.Adds)
 	}
 	require.ElementsMatch(t, owned, o.saved(h), "the record owns the members of every call")
-	t.Cleanup(func() { records.Now = time.Now })
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	return h, owned, last
 }
 
@@ -547,7 +540,6 @@ func (o Ownership) rollback(h *harness, owned []string, last []string) {
 	t := h.t
 	before := o.members(h, h.identifier())
 	h.deployEventually(o.Last)
-	records.Now = time.Now
 	want := unionMembers(withoutMembers(before, withoutMembers(owned, last)), last)
 	require.ElementsMatch(t, want, o.members(h, h.identifier()), "the rollback removes the members the update may have added, and only those")
 	require.Contains(t, o.members(h, h.identifier()), o.Outside)
@@ -627,8 +619,7 @@ func (o Ownership) runEmptied(t *testing.T, name string, emptied map[string]any)
 				h.finish()
 			}
 			if stopped {
-				t.Cleanup(func() { records.Now = time.Now })
-				records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+				h.later()
 			}
 			if !o.KeepOnDelete {
 				h.removeEventually()

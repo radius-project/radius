@@ -547,7 +547,21 @@ type Options struct {
 	// a parent (ScopedReader) can't set it, because its delete needs the members other aliases hold, which UCP reads
 	// at the request.
 	ReadyTimeout time.Duration
+
+	// CreateVisibility is how long after a create AWS may still not show the resource to Find, Progress, or Read, such
+	// as a list that lags a few seconds behind a create. Zero means AWS shows a create as soon as it accepts it. It is
+	// at most MaxCreateVisibility.
+	//
+	// Within it, UCP takes a lookup of the record's lost or running create that finds nothing as "not shown yet", not
+	// as "never made": the worker keeps polling, and a PUT or DELETE that recovers the create looks again for the rest
+	// of it, within a short budget, and otherwise gets 409 and keeps the record. It never sends the create again or
+	// removes the record then. A handler doesn't wait for a create to show itself; it declares the lag here.
+	CreateVisibility time.Duration
 }
+
+// MaxCreateVisibility is the longest Options.CreateVisibility a handler can set, so a PUT or DELETE that recovers a
+// lost create gets 409 for at most this long.
+const MaxCreateVisibility = 2 * time.Minute
 
 // Timeout returns how long UCP waits for op.
 func (o Options) Timeout(op Operation) time.Duration {

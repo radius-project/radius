@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
@@ -76,9 +77,14 @@ func (h *DataShareConsumerAssociation) TypeName() string {
 	return dataShareConsumerType
 }
 
+// dataShareConsumerCreateVisibility is how long after AssociateDataShareConsumer DescribeDataSharesForConsumer may
+// still not show the association ACTIVE (native.Options.CreateVisibility). AWS doesn't document how soon Redshift
+// shows a new association; not verified against AWS.
+const dataShareConsumerCreateVisibility = 30 * time.Second
+
 // Options returns how UCP uses the handler. Associating again is safe: AWS answers with the same association.
 func (h *DataShareConsumerAssociation) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier, CreateVisibility: dataShareConsumerCreateVisibility}
 }
 
 // dataShareConsumer is what a consumer association associates a data share with: exactly one of the entire account, a
@@ -455,9 +461,10 @@ func (h *DataShareConsumerAssociation) List(ctx context.Context, region string) 
 	return out, nil
 }
 
-// Progress reads the association. A create or an update is done once it is ACTIVE. AWS associates at once, and an
-// association that isn't ACTIVE reads the same whether or not a create was sent, so a create that doesn't find it
-// fails, and the next deploy associates again. A delete is done once it is gone.
+// Progress reads the association once. A create or an update is done once it is ACTIVE. An association that isn't
+// ACTIVE reads the same whether or not a create was sent, so a create that doesn't find it returns ErrNotFound: UCP
+// reads again while AWS may not show it yet (native.Options.CreateVisibility), and otherwise the next deploy
+// associates again. A delete is done once it is gone.
 func (h *DataShareConsumerAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	_, _, a, err := h.association(ctx, region, identifier)
 	if err != nil {
