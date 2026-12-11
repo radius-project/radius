@@ -26,7 +26,9 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/backends"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/credentials"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
 const (
@@ -80,6 +82,9 @@ func (e executor) resolveBackendAuth(ctx context.Context, backend *datamodel.Ter
 	if err := backend.Validate(); err != nil {
 		return backends.CloudBackendAuth{}, err
 	}
+	if !e.cloudCredentials.registered() {
+		return e.resolveBrokeredBackendAuth(ctx, backend, env)
+	}
 	switch backend.Type {
 	case backends.BackendS3:
 		provider, err := e.awsCredentialProvider()
@@ -106,18 +111,57 @@ func (e executor) resolveBackendAuth(ctx context.Context, backend *datamodel.Ter
 	}
 }
 
-func setAWSBackendAuth(c *credentials.AWSCredential, workingDir string, env map[string]string) (backends.CloudBackendAuth, error) {
-	// Reject rather than remove endpoints: providers share this environment, and removing
-	// an emulator endpoint could silently redirect provider operations to real AWS.
-	// This applies to both credential modes, because an override redirects state traffic
-	// and the IRSA token exchange regardless of where authentication is configured.
+// resolveBrokeredBackendAuth authenticates the backend in authorization mode enforce. S3
+// receives a temporary credential the broker issues for the held operation, delivered through the
+// execution environment like a registered AccessKey. The registered credential is never read.
+// azurerm fails closed: the broker issues only Azure Resource Manager tokens, which cannot
+// authorize Blob state access.
+func (e executor) resolveBrokeredBackendAuth(ctx context.Context, backend *datamodel.TerraformBackend, env map[string]string) (backends.CloudBackendAuth, error) {
+	mode := e.cloudCredentials.Mode
+	switch backend.Type {
+	case backends.BackendS3:
+		if err := rejectAWSEndpointOverrides(env); err != nil {
+			return backends.CloudBackendAuth{}, err
+		}
+		op, ok := dataaccess.OperationFromContext(ctx)
+		if !ok {
+			return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend credentials in authorization mode %q require a held operation", mode)
+		}
+		if e.cloudCredentials.Broker == nil {
+			return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend credentials in authorization mode %q require a credential broker", mode)
+		}
+		token, err := e.cloudCredentials.Broker.AWSToken(ctx, credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work))
+		if err != nil {
+			return backends.CloudBackendAuth{}, fmt.Errorf("requesting brokered s3 backend credentials: %w", err)
+		}
+		setAWSEnvironmentCredentials(env, token.AccessKeyID, token.SecretAccessKey, token.SessionToken)
+		return backends.CloudBackendAuth{}, nil
+	case backends.BackendAzureRM:
+		return backends.CloudBackendAuth{}, fmt.Errorf("azurerm backend credentials are not available in authorization mode %q: the credential broker issues only Azure Resource Manager access tokens, which cannot authorize Blob state access", mode)
+	default:
+		return backends.CloudBackendAuth{}, fmt.Errorf("unsupported Terraform backend type")
+	}
+}
+
+// rejectAWSEndpointOverrides rejects rather than removes endpoints: providers share this
+// environment, and removing an emulator endpoint could silently redirect provider operations to
+// real AWS. This applies to every credential mode, because an override redirects state traffic and
+// the IRSA token exchange regardless of where authentication is configured.
+func rejectAWSEndpointOverrides(env map[string]string) error {
 	for _, key := range []string{
 		"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_S3_ENDPOINT",
 		"AWS_ENDPOINT_URL_STS", "AWS_STS_ENDPOINT",
 	} {
 		if env[key] != "" {
-			return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend does not support endpoint override %s; remove it from the execution environment before using Radius-managed S3 state storage", key)
+			return fmt.Errorf("s3 backend does not support endpoint override %s; remove it from the execution environment before using Radius-managed S3 state storage", key)
 		}
+	}
+	return nil
+}
+
+func setAWSBackendAuth(c *credentials.AWSCredential, workingDir string, env map[string]string) (backends.CloudBackendAuth, error) {
+	if err := rejectAWSEndpointOverrides(env); err != nil {
+		return backends.CloudBackendAuth{}, err
 	}
 	if c == nil {
 		return backends.CloudBackendAuth{}, fmt.Errorf("s3 backend requires registered default AWS credentials")
@@ -151,6 +195,13 @@ func setAWSBackendAuth(c *credentials.AWSCredential, workingDir string, env map[
 	}
 
 	// AccessKey holds a secret, which must not be written into on-disk backend configuration.
+	setAWSEnvironmentCredentials(env, c.AccessKeyCredential.AccessKeyID, c.AccessKeyCredential.SecretAccessKey, "")
+	return backends.CloudBackendAuth{}, nil
+}
+
+// setAWSEnvironmentCredentials makes the given static or temporary credential the only one the
+// execution environment selects. sessionToken is empty for a long-lived access key.
+func setAWSEnvironmentCredentials(env map[string]string, accessKeyID, secretAccessKey, sessionToken string) {
 	for _, key := range []string{
 		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN",
 		"AWS_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_PROFILE", "AWS_DEFAULT_PROFILE",
@@ -167,9 +218,11 @@ func setAWSBackendAuth(c *credentials.AWSCredential, workingDir string, env map[
 	env["AWS_CONFIG_FILE"] = os.DevNull
 	env["AWS_SHARED_CONFIG_FILE"] = os.DevNull
 	env["AWS_EC2_METADATA_DISABLED"] = "true"
-	env["AWS_ACCESS_KEY_ID"] = c.AccessKeyCredential.AccessKeyID
-	env["AWS_SECRET_ACCESS_KEY"] = c.AccessKeyCredential.SecretAccessKey
-	return backends.CloudBackendAuth{}, nil
+	env["AWS_ACCESS_KEY_ID"] = accessKeyID
+	env["AWS_SECRET_ACCESS_KEY"] = secretAccessKey
+	if sessionToken != "" {
+		env["AWS_SESSION_TOKEN"] = sessionToken
+	}
 }
 
 // writeAWSBackendConfigFile renders the AWS shared configuration file that the generated s3 backend

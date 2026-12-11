@@ -33,6 +33,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	goretry "github.com/sethvargo/go-retry"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/kubernetesclient/kubernetesclientprovider"
 	"github.com/radius-project/radius/pkg/components/metrics"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -46,6 +47,7 @@ import (
 	recipes_util "github.com/radius-project/radius/pkg/recipes/util"
 	"github.com/radius-project/radius/pkg/retry"
 	"github.com/radius-project/radius/pkg/sdk"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/credentials"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"go.opentelemetry.io/otel/attribute"
@@ -84,6 +86,35 @@ func NewExecutor(ucpConn sdk.Connection, secretProvider *secretprovider.SecretPr
 	return &executor{ucpConn: ucpConn, secretProvider: secretProvider, kubernetesClients: kubernetesClients}
 }
 
+// CloudCredentials selects how recipe execution authenticates to the cloud: the AWS and azurerm
+// provider configuration, the S3 and azurerm state backends, and state cleanup. The zero value is
+// authorization mode off, which reads the registered UCP credential, as does dryRun. Enforce uses
+// only temporary AWS tokens that Broker issues for the operation the worker holds, and fails closed
+// for Azure.
+type CloudCredentials struct {
+	Mode   authz.Mode
+	Broker credentialbroker.AWSTokenIssuer
+}
+
+// registered reports whether recipe execution reads the registered UCP credential. Only enforce
+// brokers tokens: dryRun binds no execution records, so a grant would never be held.
+func (c CloudCredentials) registered() bool { return c.Mode != authz.ModeEnforce }
+
+// terraformProviders returns the UCP-configured Terraform providers. Off and dryRun build them
+// from registered UCP credentials; enforce uses only broker tokens for the held operation.
+func (e *executor) terraformProviders() map[string]providers.Provider {
+	if e.cloudCredentials.registered() {
+		return providers.GetUCPConfiguredTerraformProviders(e.ucpConn, e.secretProvider)
+	}
+	return providers.GetBrokeredTerraformProviders(e.cloudCredentials.Mode, e.cloudCredentials.Broker)
+}
+
+// WithCloudCredentials returns e configured to authenticate its cloud requests with c.
+func (e *executor) WithCloudCredentials(c CloudCredentials) *executor {
+	e.cloudCredentials = c
+	return e
+}
+
 type executor struct {
 	// ucpConn represents the configuration needed to connect to UCP, required to fetch cloud provider credentials.
 	ucpConn sdk.Connection
@@ -96,6 +127,9 @@ type executor struct {
 
 	awsCredentials   credentials.CredentialProvider[credentials.AWSCredential]
 	azureCredentials credentials.CredentialProvider[credentials.AzureCredential]
+
+	// cloudCredentials selects how Terraform providers, backends and state cleanup authenticate.
+	cloudCredentials CloudCredentials
 
 	// deleteStateObject removes a cloud backend's state object after destroy. It is overridden in
 	// tests so that they do not reach a real bucket or container.
@@ -440,7 +474,7 @@ func (e *executor) generateConfig(ctx context.Context, tf *tfexec.Terraform, opt
 
 	// Generate Terraform providers configuration for required providers and add it to the Terraform configuration.
 	logger.Info(fmt.Sprintf("Adding provider config for required providers %+v", loadedModule.RequiredProviders))
-	if err := tfConfig.AddProviders(ctx, loadedModule.RequiredProviders, providers.GetUCPConfiguredTerraformProviders(e.ucpConn, e.secretProvider),
+	if err := tfConfig.AddProviders(ctx, loadedModule.RequiredProviders, e.terraformProviders(),
 		options.EnvConfig, options.Secrets); err != nil {
 		return nil, err
 	}

@@ -39,15 +39,17 @@ creates a logger, builds the server, and hands execution to shared hosting.
 
 ## Core Packages
 
-| Package             | Responsibility                                 |
-|---------------------|------------------------------------------------|
-| `pkg/ucp/frontend`  | HTTP handlers, route registration, API surface |
-| `pkg/ucp/proxy`     | request forwarding and proxy helpers           |
-| `pkg/ucp/aws`       | AWS-specific adaptation logic                  |
-| `pkg/ucp/resources` | UCP resource ID parsing and construction       |
-| `pkg/ucp/datamodel` | version-agnostic UCP storage model             |
-| `pkg/ucp/server`    | service startup and hosting integration        |
-| `pkg/ucp/config`    | runtime configuration types                    |
+| Package                    | Responsibility                                 |
+|----------------------------|------------------------------------------------|
+| `pkg/ucp/frontend`         | HTTP handlers, route registration, API surface |
+| `pkg/ucp/proxy`            | request forwarding and proxy helpers           |
+| `pkg/ucp/aws`              | AWS-specific adaptation logic                  |
+| `pkg/ucp/resources`        | UCP resource ID parsing and construction       |
+| `pkg/ucp/datamodel`        | version-agnostic UCP storage model             |
+| `pkg/ucp/server`           | service startup and hosting integration        |
+| `pkg/ucp/config`           | runtime configuration types                    |
+| `pkg/ucp/internal/broker`  | token-only credential broker                   |
+| `pkg/ucp/credentialbroker` | credential broker wire types and client        |
 
 ## How It Works
 
@@ -324,6 +326,59 @@ Every request from a verified component on the internal port must also match tha
 | `ucp` and unlisted components   | Nothing                                                                                                                        |
 
 The controller has no standing resource or resource-group write: it may mutate only through a resource-group deployment `PUT` with exactly one `X-Radius-Execution-Record`, which the execution runtime then binds to an issued [source record](#controller-deployments). Because the controller mints no records in `dryRun`, its header-less deployment and resource-group `PUT`s are logged as would-deny there and forwarded.
+
+### Credential broker
+
+[`broker.Broker`](../../pkg/ucp/internal/broker/broker.go) is meant to be the only component that resolves registered UCP AWS and Azure credentials for operation work. It is hosted in UCP next to data access and uses the same verified `ComponentIdentity` (in production, `dataaccess.ContextIdentity` over the internal listener's token or mTLS identity). It has no API that returns a registered secret, no anonymous path and no authorization-mode bypass.
+
+A consumer presents a [`credentialbroker.Grant`](../../pkg/ucp/credentialbroker/types.go): the operation envelope, its claimed attempt and the routed work, including every input field the bound hash covers. Each request runs these steps in order, and nothing reaches a cloud issuer before the first three succeed:
+
+1. `AssignedCallerVerifier.VerifyAssignedCaller`: the verified caller is the assigned holder of a running operation with an unexpired lease of the presented attempt and generation, the input matches the bound hash, `CheckWorkScope` admits the work, and the record is active and unexpired.
+2. Scope: the broker reads the `Applications.Core` or `Radius.Core` environment that UCP bound to the operation's own work item, never one the caller names, and takes its AWS account, or requires an Azure provider. An AWS target may be in any account or region, and the token is issued for the target's region; the issued principal must still be in the environment's account. An Azure target may be in any subscription or resource group. A delete-only AWS operation also uses the environment's account. When its environment or the environment's AWS provider is gone, it uses its inventoried target's account instead, so cleanup of a resource in another account is denied once the environment is deleted. A missing environment or provider is otherwise `CredentialIssuanceDenied`; an unreadable one is `AuthorizationUnavailable`.
+3. Issuance through the registered credential.
+
+| Provider | Token                                                                                                                                                                                                 | Scope limit                                                                                                                                | Lifetime                                                                                  |
+|----------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------|
+| AWS      | [`STSIssuer`](../../pkg/ucp/internal/broker/sts.go): `GetFederationToken` with an allow-all session policy for an IAM user access key, or `AssumeRoleWithWebIdentity` with no session policy for IRSA | None beyond the STS limits below: the token carries the registered identity's permissions. The issued account must equal the environment's | Record expiry, at most one hour by default, but never below the STS minimum of 15 minutes |
+| Azure    | Azure Resource Manager token from the registered identity (`UCPCredential`); no other scope is issued                                                                                                 | None: the token carries every permission of the registered identity                                                                        | Set by Entra ID, typically 60–90 minutes; the broker cannot shorten it                    |
+
+Authorization happens at issuance. An issued token stays valid until it expires even after the record is revoked, the lease is reclaimed or the operation ends; revocation stops new tokens only. Consumer adapters re-request through the broker on refresh, which repeats the holder check. Neither token is limited to a region, service, action or resource, so a holder can use it for anything the registered identity may do until it expires.
+
+`GetFederationToken` grants nothing without a session policy, so the broker passes one that allows every action on every resource; it also rejects role and root credentials, so an access key credential must belong to an IAM user. AWS restricts federation-token sessions regardless of the policy: they cannot call IAM API operations and cannot call STS operations other than `GetCallerIdentity`. With a registered access key, a brokered token therefore cannot create or change IAM roles, policies or users, and cannot `sts:AssumeRole` into another account, so Terraform recipes that provision IAM resources or configure an `assume_role` fail in `enforce` mode. IRSA tokens are role sessions and have neither restriction. Register an IRSA credential for those recipes.
+
+[`NewHandler`](../../pkg/ucp/internal/broker/handler.go) serves `POST /internal/credentials/aws/token` and `POST /internal/credentials/azure/token` with `Cache-Control: no-store`. It accepts a request body of up to two base64-encoded `MaxRoutedBodyBytes` values (the request body and recipe parameters) plus 64 KiB of grant metadata. Denials are ARM errors with the status from `authz.StatusForCode`; issuer failures are a generic HTTP 500. The handler authenticates nothing itself. [`credentialbroker.NewClient(origin, authz.Options)`](../../pkg/ucp/credentialbroker/client.go) mirrors `dataaccess.NewClient`: it takes UCP's internal origin with no path, rejects `off` mode and an origin scheme that does not match the TLS provider, presents the caller's projected token through `mtls.NewClientTransport(options, "ucp", host)` pinned to that exact authority, accepts no token argument and does not follow redirects. `aws.CredentialsProviderForMode` keeps the registered credential in `off` and `dryRun` modes; `enforce` requires a broker and grant and never falls back to registered credentials.
+
+In `enforce` mode, [`initializeCredentialBroker`](../../pkg/ucp/frontend/api/credentialbroker.go) builds the broker over UCP's database, from which it reads both execution records and environments, and `internalServer` routes every path under `/internal/credentials` to it, behind the internal-identity middleware. In `off` and `dryRun` modes UCP builds no broker and ignores its configuration: `dryRun` binds no execution records, so components keep their standing credentials and nothing can be denied. In `off` the paths fall through to the normal routes; in `dryRun` they answer `503 ExecutionEnforcementRequired` with `Cache-Control: no-store`, so a caller with a lease left by an earlier `enforce` epoch is refused rather than issued a token. The paths are never served on the aggregation endpoint.
+
+Any internal component identity (`ucp`, `applications-rp`, `dynamic-rp`, `controller` and `bicep-de`) can call the endpoints, but the holder check limits each token to the operation's assigned component; any other caller gets 403 `OperationNotAssigned`. The UCP configuration must set both cloud issuers explicitly:
+
+```yaml
+credentialBroker:
+  aws:
+    enabled: true
+  azure:
+    enabled: false
+```
+
+In `enforce` mode, startup fails if the `aws` or `azure` block is missing, if the authorization namespace is empty, or if an enabled cloud issuer runs without `identity.authMethod: UCPCredential`. With no enabled issuer UCP builds no broker, and the token paths return HTTP 503. In `enforce` mode the chart enables `aws` and leaves `azure` disabled, because no Azure consumer can use a brokered token. Enabling an issuer grants tokens to whichever component holds an operation.
+
+Terraform recipe execution takes its credential mode and broker client from `TerraformOptions.CloudCredentials`. The Applications RP and Dynamic RP drivers do not set it yet, so they run with the zero value, which is `off`, and keep reading registered credentials. With `CloudCredentials` in `enforce` mode, Terraform recipe execution never reads registered credentials: every AWS request uses a token for the operation the worker installed with `dataaccess.WithOperation`, and each consumer fails before contacting AWS when no operation or broker is present:
+
+- [`providers.GetBrokeredTerraformProviders`](../../pkg/recipes/terraform/config/providers/brokered.go) renders `access_key`, `secret_key` and `token` into the `aws` provider block. The region comes from the Environment's AWS scope, or from the token when the Environment has none.
+- [`resolveBackendAuth`](../../pkg/recipes/terraform/backend_credentials.go) gives the S3 backend `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in the execution environment, after the same sanitizing as a registered access key.
+- S3 state cleanup in [`backend_cleanup.go`](../../pkg/recipes/terraform/backend_cleanup.go) uses a refreshing broker credential provider. Cleanup is best effort, so a refusal leaves the state object in place and is logged.
+
+Terraform does not refresh the static provider or backend credential, so a plan or apply that runs past the token's expiration (at most one hour) fails partway. The `azurerm` provider, the `azurerm` backend and Azure Storage state cleanup fail closed in `enforce` mode: the broker issues only an Azure Resource Manager access token, which the `azurerm` provider cannot consume and which cannot authorize Blob state access. Azure recipes therefore have no brokered path until the broker issues a scope or credential type they accept. A recipe that sets its own `azurerm` provider configuration in the Environment's recipe configuration skips the generated block.
+
+UCP's own AWS plane, which calls Cloud Control, is meant to use [`Broker.AWSPlaneToken`](../../pkg/ucp/internal/broker/awsplane.go) in-process. UCP's record check on AWS-plane requests binds a [`credentialbroker.AWSPlaneWork`](../../pkg/ucp/credentialbroker/types.go) (record ID, AWS-plane resource ID and routed action) to the request context through an `AWSPlaneBinding`. The caller is UCP by construction, so the broker checks no component identity and no operation lease. It re-reads the record and issues only when all of these hold:
+
+- The record and its ancestors are active and not past `expiresAt`.
+- The action and resource are an approved pair in the record's `targets`. A delete-only record also needs a current inventory entry.
+- The issued principal is in the environment's AWS account. The resource may be in another account or region, and the token is issued for the resource's region.
+
+The token has the same permissions and lifetime as an operation token. [`ConfigureAWSPlaneCredentials`](../../pkg/ucp/aws/awsplanecredentialprovider.go) leaves the registered credential in `off` and `dryRun` modes, because component `dryRun` binds no records. In `enforce` it replaces `aws.Config.Credentials` with an `AWSPlaneCredentialProvider` that returns `ErrNoBoundRecord` for a call with no bound record and never falls back to the registered credential. It is deliberately not wrapped in the SDK's `CredentialsCache`, which every request shares and which would reuse one record's token for another, so each AWS SDK call is a new STS request. Nothing calls `ConfigureAWSPlaneCredentials` yet: UCP's AWS-plane clients keep the registered credential provider.
+
+Run the focused tests with `go test ./pkg/ucp/internal/broker/... ./pkg/ucp/credentialbroker/... ./pkg/ucp/aws ./pkg/recipes/terraform/...` and `go test ./pkg/ucp/frontend/api -run CredentialBroker`.
 
 ### User Authorization Policy Lifecycle
 
