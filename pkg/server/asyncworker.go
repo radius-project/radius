@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/backend/deployment"
 	"github.com/radius-project/radius/pkg/corerp/model"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -41,6 +42,9 @@ type AsyncWorker struct {
 
 	options        hostoptions.HostOptions
 	handlerBuilder []builder.Builder
+
+	// dataAccess resolves the store for record-bound resource reads and writes.
+	dataAccess *dataaccess.Resolver
 }
 
 // NewAsyncWorker creates new service instance to run AsyncRequestProcessWorker.
@@ -84,6 +88,17 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 	queueClient, err := queueProvider.GetClient(ctx)
 	if err != nil {
 		return err
+	}
+
+	// In enforce, record-bound persistence and queued work go through
+	// UCP data access only.
+	resolver, client, err := newDataAccessResolver(w.options.Config, databaseClient)
+	if err != nil {
+		return err
+	}
+	w.dataAccess = resolver
+	if client != nil {
+		workerOptions.DataAccess = client
 	}
 
 	statusManager := statusmanager.New(databaseClient, queueClient, w.options.Config.Env.RoleLocation)
@@ -152,6 +167,7 @@ func (w *AsyncWorker) Run(ctx context.Context) error {
 	for _, b := range w.handlerBuilder {
 		opts := ctrl.Options{
 			DatabaseClient: w.DatabaseClient,
+			DataAccess:     w.dataAccess,
 			KubeClient:     k8s.RuntimeClient,
 			GetDeploymentProcessor: func() deployment.DeploymentProcessor {
 				appModel, clients, err := resolveTarget(ctx)
@@ -160,7 +176,7 @@ func (w *AsyncWorker) Run(ctx context.Context) error {
 					// silently deploying to the control-plane cluster.
 					return deployment.NewFailedDeploymentProcessor(err)
 				}
-				return deployment.NewDeploymentProcessor(appModel, w.DatabaseClient, clients.RuntimeClient, clients.ClientSet, k8s.RuntimeClient, w.options.Config.Authorization)
+				return deployment.NewDeploymentProcessor(appModel, w.dataAccess, clients.RuntimeClient, clients.ClientSet, k8s.RuntimeClient, w.options.Config.Authorization)
 			},
 		}
 

@@ -38,6 +38,7 @@ import (
 	pr_renderers "github.com/radius-project/radius/pkg/portableresources/renderers"
 	"github.com/radius-project/radius/pkg/resourcemodel"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_azure "github.com/radius-project/radius/pkg/ucp/resources/azure"
 	resources_kubernetes "github.com/radius-project/radius/pkg/ucp/resources/kubernetes"
@@ -1050,4 +1051,30 @@ func Test_FailedDeploymentProcessor_AllMethodsReturnError(t *testing.T) {
 
 	_, err = p.FetchSecrets(ctx, ResourceData{})
 	require.ErrorIs(t, err, sentinel)
+}
+
+func Test_getResourceDataByID_RecordBound(t *testing.T) {
+	depID := resources.MustParse("/planes/radius/local/resourceGroups/g/providers/Applications.Core/volumes/v")
+	caller, err := testutil.NewRecordingCaller(t.Context(), map[string]any{depID.String(): map[string]any{"id": depID.String(), "properties": map[string]any{}}})
+	require.NoError(t, err)
+	// The direct store has no expectations: any call fails the test.
+	direct := database.NewMockClient(gomock.NewController(t))
+	resolver := &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: caller, Direct: direct}
+	dp := NewDeploymentProcessor(model.ApplicationModel{}, resolver, nil, nil, nil, authz.Options{}).(*deploymentProcessor)
+
+	t.Run("no held operation is denied", func(t *testing.T) {
+		_, err := dp.getResourceDataByID(t.Context(), depID)
+		var denied *authz.DeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Empty(t, caller.Reads)
+	})
+
+	t.Run("held operation reads through data access", func(t *testing.T) {
+		op := testutil.HeldOperation(depID.String(), "PUT")
+		_, err := dp.getResourceDataByID(dataaccess.WithOperation(t.Context(), op), depID)
+		require.NoError(t, err)
+		require.Len(t, caller.Reads, 1)
+		require.Equal(t, depID.String(), caller.Reads[0].Target)
+		require.Equal(t, &op, caller.Reads[0].Parent)
+	})
 }
