@@ -39,7 +39,9 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/backends"
 	"github.com/radius-project/radius/pkg/recipes/terraform/config/providers"
 	ucpaws "github.com/radius-project/radius/pkg/ucp/aws"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/credentials"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -192,16 +194,13 @@ func (e *executor) deleteCloudStateObject(ctx context.Context, settings *datamod
 }
 
 func (e *executor) deleteS3State(ctx context.Context, settings *datamodel.TerraformBackend, key string) error {
-	provider, err := e.awsCredentialProvider()
+	credentialsProvider, err := e.s3CleanupCredentials(ctx)
 	if err != nil {
 		return err
 	}
-
-	// Reuse UCP's credential provider so cleanup authenticates exactly like the backend did,
-	// including the IRSA token exchange.
 	options := s3.Options{
 		Region:      settings.Region,
-		Credentials: aws.NewCredentialsCache(ucpaws.NewUCPCredentialProvider(provider, 0)),
+		Credentials: aws.NewCredentialsCache(credentialsProvider),
 	}
 	if e.stateEndpointOverride != "" {
 		options.BaseEndpoint = aws.String(e.stateEndpointOverride)
@@ -281,6 +280,12 @@ func s3ResponseStatus(err error) int {
 }
 
 func (e *executor) deleteAzureState(ctx context.Context, settings *datamodel.TerraformBackend, auth backends.CloudBackendAuth, key string) error {
+	if !e.cloudCredentials.registered() {
+		// The broker issues only Azure Resource Manager tokens. Blob access needs a storage
+		// token, and reading the registered credential here would bypass the broker.
+		return fmt.Errorf("state cleanup from Azure Storage is unavailable in authorization mode %q: the credential broker does not issue storage tokens", e.cloudCredentials.Mode)
+	}
+
 	// Resolve the cloud from the same variable the azurerm backend uses, so cleanup always targets
 	// the endpoint Terraform actually wrote to. Guessing public Azure here would silently orphan
 	// state on every sovereign-cloud installation.
@@ -377,6 +382,26 @@ func azureCloudForEnvironment(environment string) (cloud.Configuration, string, 
 	default:
 		return cloud.Configuration{}, "", fmt.Errorf("unsupported ARM_ENVIRONMENT %q for azurerm backend state cleanup", environment)
 	}
+}
+
+// s3CleanupCredentials returns the credentials for S3 state cleanup. Off and dryRun reuse
+// UCP's registered credential so cleanup authenticates exactly like the backend did, including the
+// IRSA token exchange. Enforce uses only broker tokens for the operation the worker holds, and never
+// read the registered credential.
+func (e *executor) s3CleanupCredentials(ctx context.Context) (aws.CredentialsProvider, error) {
+	if e.cloudCredentials.registered() {
+		provider, err := e.awsCredentialProvider()
+		if err != nil {
+			return nil, err
+		}
+		return ucpaws.NewUCPCredentialProvider(provider, 0), nil
+	}
+	op, ok := dataaccess.OperationFromContext(ctx)
+	if !ok {
+		return nil, fmt.Errorf("S3 state cleanup in authorization mode %q requires a held operation", e.cloudCredentials.Mode)
+	}
+	grant := credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work)
+	return ucpaws.CredentialsProviderForMode(e.cloudCredentials.Mode, nil, e.cloudCredentials.Broker, &grant)
 }
 
 // awsCredentialProvider returns the configured provider, or builds the default UCP-backed one.

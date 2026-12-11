@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/datamodel/converter"
 	aws_frontend "github.com/radius-project/radius/pkg/ucp/frontend/aws"
@@ -63,6 +64,7 @@ type Service struct {
 	aggregationProof           *mtls.AggregationProof
 	aggregationPodUID          string
 	dataAccess                 http.Handler
+	credentialBroker           http.Handler
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -296,6 +298,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.initializeDataAccess(ctx); err != nil {
 		return fmt.Errorf("initialize internal data access: %w", err)
 	}
+	if err := s.initializeCredentialBroker(ctx); err != nil {
+		return fmt.Errorf("initialize credential broker: %w", err)
+	}
 	// Capture shared routes before adding aggregation-only identity headers or
 	// TLS policy. Internal component traffic must not attest the API-server route.
 	internal := s.internalServer(service)
@@ -367,6 +372,22 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 				return
 			}
 			s.dataAccess.ServeHTTP(w, r)
+			return
+		}
+		if s.options.Config.Authorization.EffectiveMode() != authz.ModeOff && credentialbroker.IsPath(r.URL.Path) {
+			// Only enforce claims operations. Components keep standing credentials in dryRun,
+			// so the broker refuses there even for a lease left by an earlier enforce epoch.
+			if s.options.Config.Authorization.EffectiveMode() != authz.ModeEnforce {
+				w.Header().Set("Cache-Control", "no-store")
+				response := execution.ErrorResponse(r.Context(), execution.ErrEnforcementRequired, r.Method, r.URL.Path)
+				_ = response.Apply(r.Context(), w, r)
+				return
+			}
+			if s.credentialBroker == nil {
+				http.Error(w, "Credential broker is not enabled", http.StatusServiceUnavailable)
+				return
+			}
+			s.credentialBroker.ServeHTTP(w, r)
 			return
 		}
 		sharedHandler.ServeHTTP(w, r)
