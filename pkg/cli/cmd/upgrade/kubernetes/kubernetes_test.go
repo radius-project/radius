@@ -70,9 +70,10 @@ func TestCertificateRotationHelp(t *testing.T) {
 	var help strings.Builder
 	cmd.SetOut(&help)
 	require.NoError(t, cmd.Help())
-	assert.Contains(t, help.String(), "Replacing component images does not enable CA rotation or recovery in this CLI.")
-	assert.NotContains(t, help.String(), "--ca-rotation-phase recover")
-	assert.NotContains(t, help.String(), "recover performs")
+	assert.Contains(t, help.String(), "Replacing component images does not rotate or recover a CA.")
+	assert.Contains(t, help.String(), "radius-project/radius#14047")
+	assert.Contains(t, help.String(), "from issuance onward the lifecycle is forward-only")
+	assert.Contains(t, help.String(), "Recovery after CA expiry or\ncompromise is not supported.")
 }
 
 func Test_Validate(t *testing.T) {

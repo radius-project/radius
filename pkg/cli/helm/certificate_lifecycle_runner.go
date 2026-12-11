@@ -50,6 +50,8 @@ type certificateLifecycleExecutor struct {
 	// Host fixtures replace operations, not observation authority in production.
 	applyPhaseFixture func(context.Context) error
 	commitFixture     func(context.Context) (int, error)
+	// observeLoadedTrust replaces only the transport; the barrier predicate is never replaced.
+	observeLoadedTrust loadedTrustObserveFunc
 }
 
 func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotationPhase) error {
@@ -59,9 +61,6 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 	w := e.writer
 	if w == nil || w.observeLoaded == nil || w.observeServing == nil {
 		return errCertificateObserverUnavailable
-	}
-	if !slices.Contains([]rotationPhase{rotationPublish, rotationAdopt, rotationIssue, rotationRetire}, requested) {
-		return errors.New("token/CSI lifecycle supports publish, adopt, issue and explicit retire; legacy outage recovery is not a token/CSI protocol")
 	}
 	ctx, cancel := context.WithTimeout(ctx, effectiveTimeout(e.options.Radius.Timeout))
 	defer cancel()
@@ -80,8 +79,7 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 				return err
 			}
 			if recorded.ID != w.state.ID {
-				if requested != rotationPublish || recorded.Phase != rotationComplete ||
-					recorded.Execution == nil || recorded.Execution.FinalReleaseVersion == 0 {
+				if requested != rotationPublish || !recorded.finished() {
 					return errors.New("only a fully reconciled lifecycle can be replaced by a new publish intent")
 				}
 				if err := w.store.checkCertificateLifecycleRecovery(ctx, w.journal); err != nil {
@@ -95,11 +93,24 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 		if err := w.check(ctx); err != nil {
 			return err
 		}
+		if err := admitCertificatePhase(w.state, requested); err != nil {
+			return err
+		}
+		if requested == rotationRecover {
+			return e.recover(ctx)
+		}
 		if w.state.Phase == rotationComplete {
 			return e.finish(ctx)
 		}
 		if slices.Index(rotationPhases, w.state.Phase) > slices.Index(rotationPhases, requested) {
-			return w.check(ctx)
+			if err := w.check(ctx); err != nil {
+				return err
+			}
+			if e.impl != nil {
+				e.impl.logInfo("CA rotation %s is already in phase %s; requested phase %s has nothing to do. Resume with --ca-rotation-phase %s.",
+					w.state.ID, w.state.Phase, requested, w.state.Phase)
+			}
+			return nil
 		}
 		if requested == rotationPublish && w.state.Phase == certificatePrepare {
 			if err := w.prepareTarget(ctx, e.target, e.imports, e.impl); err != nil {
@@ -120,9 +131,6 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 			if err := e.advance(ctx, rotationRetire); err != nil {
 				return err
 			}
-		}
-		if w.state.Phase != requested {
-			return fmt.Errorf("certificate lifecycle is in %s; requested %s cannot skip or replay a different phase", w.state.Phase, requested)
 		}
 		switch requested {
 		case rotationPublish:
@@ -159,20 +167,13 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 			}
 			return e.advance(ctx, rotationReady)
 		case rotationRetire:
-			for _, name := range []string{"internal", "aggregation"} {
-				if w.state.Planes[name].Affected {
-					if err := w.publishSource(ctx, name, w.state.ID+"/complete"); err != nil {
-						return err
-					}
-					if err := w.reconcileAggregationTrust(ctx); err != nil {
-						return err
-					}
-				}
-			}
-			if err := e.wait(ctx, "APIService old-anchor removal", w.checkAggregationTrust); err != nil {
+			if err := e.publishAffectedSources(ctx, "/complete", "APIService old-anchor removal"); err != nil {
 				return err
 			}
 			if err := e.waitForEvidence(ctx); err != nil {
+				return err
+			}
+			if err := e.wait(ctx, "retired internal CA unloaded by every consumer", w.observeAs(rotationComplete)); err != nil {
 				return err
 			}
 			if err := e.advance(ctx, rotationComplete); err != nil {
@@ -182,6 +183,98 @@ func (e *certificateLifecycleExecutor) run(ctx context.Context, requested rotati
 		}
 		return errors.New("unsupported certificate execution phase")
 	})
+}
+
+// recover abandons a lifecycle before issuance. Recovery restores old-only trust
+// sources and records reverted only after every consumer is observed on old-only
+// trust; otherwise the journal stays resumable in recovering. From issuance onward
+// target-signed leaves may exist, so the lifecycle is forward-only.
+func (e *certificateLifecycleExecutor) recover(ctx context.Context) error {
+	w := e.writer
+	switch w.state.Phase {
+	case rotationReverted:
+		return w.check(ctx)
+	case rotationRecovering:
+	default:
+		if err := e.advance(ctx, rotationRecovering); err != nil {
+			return err
+		}
+	}
+	if err := e.publishAffectedSources(ctx, "/recover", "APIService target-anchor removal"); err != nil {
+		return err
+	}
+	if err := e.wait(ctx, "abandoned target CA unloaded by every consumer", w.observeAs(rotationReverted)); err != nil {
+		return err
+	}
+	return e.advance(ctx, rotationReverted)
+}
+
+// admitCertificatePhase is the pure phase admission shared by --preflight-only and
+// execution, so a read-only check never accepts a request that execution vetoes.
+func admitCertificatePhase(state certificateLifecycle, requested rotationPhase) error {
+	if !slices.Contains([]rotationPhase{rotationPublish, rotationAdopt, rotationIssue, rotationRetire, rotationRecover}, requested) {
+		return errors.New("token/CSI lifecycle supports publish, adopt, issue, explicit retire and recover before issuance")
+	}
+	phase := state.Phase
+	if requested == rotationRecover {
+		switch {
+		case phase == rotationRecovering || phase == rotationReverted:
+			return nil
+		case phase == certificatePrepare:
+			return errors.New("certificate lifecycle is still preparing; resume --ca-rotation-phase publish before recovering")
+		case phase == rotationComplete:
+			return errors.New("certificate lifecycle is complete; recovery is forward-only from issue onward: start a new lifecycle with publish")
+		case phase == rotationReady || phase == rotationRetire:
+			return fmt.Errorf("certificate lifecycle is in %s; recovery is forward-only from issue onward: resume with --ca-rotation-phase retire", phase)
+		case state.issuanceStarted():
+			return errors.New("certificate issuance has started; recovery is forward-only from issue onward: resume with --ca-rotation-phase issue")
+		}
+		return nil
+	}
+	switch {
+	case phase == rotationRecovering:
+		return errors.New("certificate lifecycle is recovering; resume with --ca-rotation-phase recover")
+	case phase == rotationReverted:
+		return errors.New("certificate lifecycle is reverted; start a new lifecycle with publish")
+	case phase == rotationComplete, slices.Index(rotationPhases, phase) > slices.Index(rotationPhases, requested),
+		requested == rotationPublish && phase == certificatePrepare, requested == rotationRetire && phase == rotationReady, phase == requested:
+		return nil
+	}
+	return fmt.Errorf("certificate lifecycle is in %s; requested %s cannot skip or replay a different phase", phase, requested)
+}
+
+// checkCertificateLifecycleFinishable refuses, before the first write of a step, an
+// internal-plane lifecycle that production cannot carry past that step.
+func checkCertificateLifecycleFinishable(state certificateLifecycle, requested rotationPhase) error {
+	if !state.Planes["internal"].Affected {
+		return nil
+	}
+	if requested == rotationPublish && state.Phase == certificatePrepare && internalSourceHandoffRequired(state) {
+		return errors.New("CA lifecycle blocked before mutation: changing selfSigned internal trust requires a signer-source handoff that is not yet implemented (#14047)")
+	}
+	if requested == rotationIssue && state.Phase == rotationIssue && !state.issuanceStarted() {
+		if err := checkLifecycleServingObservable(state); err != nil {
+			return fmt.Errorf("issuance could not reach ready; recover before issuance with --ca-rotation-phase recover: %w", err)
+		}
+	}
+	return nil
+}
+
+// publishAffectedSources publishes each affected plane's source at the lifecycle
+// revision with suffix, converges APIService trust, and waits for anchorWait.
+func (e *certificateLifecycleExecutor) publishAffectedSources(ctx context.Context, suffix, anchorWait string) error {
+	w := e.writer
+	for _, name := range []string{"internal", "aggregation"} {
+		if w.state.Planes[name].Affected {
+			if err := w.publishSource(ctx, name, w.state.ID+suffix); err != nil {
+				return err
+			}
+			if err := w.reconcileAggregationTrust(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return e.wait(ctx, anchorWait, w.checkAggregationTrust)
 }
 
 func (e *certificateLifecycleExecutor) advance(ctx context.Context, phase rotationPhase) error {
@@ -194,18 +287,43 @@ func (e *certificateLifecycleExecutor) advance(ctx context.Context, phase rotati
 }
 
 func (e *certificateLifecycleExecutor) wait(ctx context.Context, description string, check func(context.Context) error) error {
+	return pollUntil(ctx, description, e.writer.check, check)
+}
+
+// pollUntil retries check until it succeeds, guard fails or ctx ends. On timeout it
+// reports the last check error seen before the deadline, since a check cut short by
+// the deadline would otherwise hide why the earlier checks failed.
+func pollUntil(ctx context.Context, description string, guard, check func(context.Context) error) error {
 	var last error
 	err := wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		if err := e.writer.check(ctx); err != nil {
+		if err := guard(ctx); err != nil {
 			return false, err
 		}
-		last = check(ctx)
-		return last == nil, nil
+		result := check(ctx)
+		if result == nil {
+			return true, nil
+		}
+		if last == nil || ctx.Err() == nil {
+			last = result
+		}
+		return false, nil
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", description, errors.Join(err, last))
 	}
 	return nil
+}
+
+// observeAs checks loaded trust against the journal as if it had reached phase.
+func (w *certificateExecutionWriter) observeAs(phase rotationPhase) func(context.Context) error {
+	return func(ctx context.Context) error {
+		next, err := cloneCertificateLifecycle(w.state)
+		if err != nil {
+			return err
+		}
+		next.Phase = phase
+		return w.observeLoaded(ctx, next)
+	}
 }
 
 func (e *certificateLifecycleExecutor) waitForEvidence(ctx context.Context) error {

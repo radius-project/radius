@@ -31,6 +31,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -146,11 +147,18 @@ func decodeCertificateLifecycle(journal *corev1.ConfigMap, namespace, release st
 	return state, state.validate(now)
 }
 
+// finished reports whether the lifecycle is fully reconciled, so a new publish intent may replace it.
+func (state certificateLifecycle) finished() bool {
+	return state.Execution != nil &&
+		(state.Phase == rotationComplete && state.Execution.FinalReleaseVersion != 0 || state.Phase == rotationReverted)
+}
+
 func (state certificateLifecycle) validate(now time.Time) error {
 	id, err := uuid.Parse(state.ID)
 	if state.SchemaVersion != 4 || err != nil || id == uuid.Nil || id.String() != state.ID ||
 		state.Namespace == "" || state.Release == "" || state.CreatedAt.IsZero() || state.CreatedAt.After(now) ||
-		!(slices.Contains(rotationPhases, state.Phase) || state.Phase == certificatePrepare) ||
+		!(slices.Contains(rotationPhases, state.Phase) || state.Phase == certificatePrepare ||
+			state.Phase == rotationRecovering || state.Phase == rotationReverted) ||
 		!slices.Contains([]string{"radius", "external"}, state.Provider) ||
 		!slices.Contains([]string{"selfSigned", "caSecret", "issuerRef"}, state.Mode) {
 		return errors.New("invalid CA lifecycle identity, phase or provider")
@@ -248,7 +256,12 @@ func (plane certificateLifecyclePlane) validate(name string, phase rotationPhase
 	if err != nil || len(old) != 1 {
 		return errors.New("each plane requires its own previous dedicated anchor")
 	}
-	_, next, err := mtls.TrustBundleDigest(plane.NewCA, now)
+	digestTarget := func(bundle []byte) (string, []string, error) { return mtls.TrustBundleDigest(bundle, now) }
+	if phase == rotationRecovering || phase == rotationReverted {
+		// An abandoned target may expire without bricking the journal that withdrew it.
+		digestTarget = rotationHistoricalDigest
+	}
+	_, next, err := digestTarget(plane.NewCA)
 	if err != nil || len(next) != 1 || plane.Affected == slices.Equal(old, next) {
 		return errors.New("affected plane must select a distinct currently valid CA; unaffected plane must preserve its CA")
 	}
@@ -256,7 +269,16 @@ func (plane certificateLifecyclePlane) validate(name string, phase rotationPhase
 		return errors.New("local signer public DER pin differs from the target CA")
 	}
 	want := plane.NewCA
-	if plane.Affected && phase != rotationRetire && phase != rotationComplete {
+	if plane.Affected && (phase == rotationRecovering || phase == rotationReverted) {
+		if _, _, err := mtls.TrustBundleDigest(plane.OldCA, now); err != nil {
+			return errors.New("recovery cannot restore an expired previous CA")
+		}
+		want = plane.OldCA
+		// A recovering plane keeps its overlap until its own source CAS restores old-only trust.
+		if phase == rotationRecovering && exactCertificateSet(plane.Source.Bundle, want, now) != nil {
+			want = append(append([]byte{}, plane.OldCA...), plane.NewCA...)
+		}
+	} else if plane.Affected && phase != rotationRetire && phase != rotationComplete {
 		if _, _, err := mtls.TrustBundleDigest(plane.OldCA, now); err != nil {
 			return errors.New("overlap cannot contain an expired old CA")
 		}
@@ -329,6 +351,19 @@ func certificateRotationPlanes(provider, scope string) ([]string, error) {
 	}
 }
 
+// recordedTargetSelection captures the public selection the flags made: an
+// imported CA is recorded by its create-only Secret name, never by its files.
+func recordedTargetSelection(options CertificateOptions, target *certificateTarget) *certificateTargetSelection {
+	selection := &certificateTargetSelection{CASecret: options.CASecret, CertIssuer: options.CertIssuer}
+	if options.CACert != "" {
+		selection.CASecret = target.SigningSecret
+	}
+	if options.CertIssuer != "" && (options.CABundle != "" || options.caBundlePEM != nil) {
+		selection.CABundle = stringValue(certificateValues(target.Values)["caBundle"])
+	}
+	return selection
+}
+
 func (i *Impl) runCertificateRotation(ctx context.Context, options ClusterOptions, kubeContext string, readOnly bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -353,17 +388,6 @@ func (i *Impl) runCertificateRotation(ctx context.Context, options ClusterOption
 	}
 	options.RadiusInstalled = true
 	options.RadiusReleaseValues = copyValues(release.Config)
-	values := copyValues(release.Config)
-	target, imports, err := i.prepareCertificateTarget(ctx, options, release.Chart, values, kubeContext)
-	if err != nil {
-		return err
-	}
-	if options.Certificates.RotateCA && target.Mode != "selfSigned" {
-		return errors.New("--rotate-ca only replaces Radius-owned selfSigned CAs; select a distinct staged BYO signer instead")
-	}
-	if _, err := certificateRotationPlanes(target.Provider, ""); err != nil {
-		return err
-	}
 	store, err := i.rotationStoreForContext(kubeContext, options.Radius.Namespace)
 	if err != nil {
 		return err
@@ -393,12 +417,40 @@ func (i *Impl) runCertificateRotation(ctx context.Context, options ClusterOption
 	if release.Chart.Metadata == nil || release.Chart.Metadata.Annotations["radius.io/ca-rotation-protocol"] != "4" {
 		return errors.New("CA rotation requires an installed schema4-capable chart; first upgrade the chart without changing its CA selection")
 	}
-	if journal == nil || state.Phase == rotationComplete && state.Execution != nil &&
-		state.Execution.FinalReleaseVersion != 0 && requested == rotationPublish {
+	replan := journal == nil || requested == rotationPublish && state.finished()
+	selection := options
+	if !replan && !options.Certificates.Specified() && !options.Certificates.RotateCA {
+		// Helm keeps the baseline until the final reconciliation, so a resume
+		// without flags replays the journaled public selection.
+		if state.Execution == nil || state.Execution.TargetSelection == nil {
+			return errors.New("the recorded lifecycle has no durable target selection; resume it with the CLI version that started it")
+		}
+		state.Execution.TargetSelection.apply(&selection.Certificates)
+		selection.Certificates.RotationPhase = ""
+	}
+	values := copyValues(release.Config)
+	target, imports, err := i.prepareCertificateTarget(ctx, selection, release.Chart, values, kubeContext)
+	if err != nil {
+		return err
+	}
+	if options.Certificates.RotateCA && target.Mode != "selfSigned" {
+		return errors.New("--rotate-ca only replaces Radius-owned selfSigned CAs; select a distinct staged BYO signer instead")
+	}
+	if _, err := certificateRotationPlanes(target.Provider, ""); err != nil {
+		return err
+	}
+	if replan || state.Phase == certificatePrepare {
+		// No Helm revision of this lifecycle exists yet; phase renders pin the deployed one.
+		if release.Info == nil || release.Info.Status != releasecommon.StatusDeployed {
+			return errors.New("CA rotation requires the latest Radius release revision to be deployed; recover the failed or pending revision first")
+		}
+	}
+	if replan {
 		state, err = store.planCertificateLifecycle(ctx, release, release.Chart, target, "")
 		if err != nil {
 			return fmt.Errorf("cannot plan the selected certificate transition: %w", err)
 		}
+		state.Execution.TargetSelection = recordedTargetSelection(options.Certificates, target)
 	} else if state.Execution == nil {
 		return errors.New("the recorded lifecycle has no executable token/CSI resource intent")
 	}
@@ -409,16 +461,28 @@ func (i *Impl) runCertificateRotation(ctx context.Context, options ClusterOption
 	if err != nil || targetHash != state.Execution.TargetValuesSHA256 {
 		return errors.New("retry changed the recorded certificate target values")
 	}
-	// No Lease, imported Secret, journal or source write is permitted before a
-	// complete observation mechanism and authorized access have been supplied.
-	// Schema2 UCP-server-trust evidence is not an all-authority implementation.
+	// No Lease, imported Secret, journal or source write is permitted until every
+	// barrier of the lifecycle is observable. The preflight only reads.
 	writer := &certificateExecutionWriter{store: store, state: state, journal: journal}
-	if readOnly {
-		return errCertificateObserverUnavailable
-	}
 	executor := &certificateLifecycleExecutor{writer: writer, impl: i, options: options,
-		selected: release.Chart, target: target, imports: imports, kubeContext: kubeContext}
-	writer.observeServing = executor.observeServing
+		selected: release.Chart, target: target, imports: imports, kubeContext: kubeContext,
+		observeLoadedTrust: i.observeLoadedTrust}
+	if err := admitCertificatePhase(state, requested); err != nil {
+		return err
+	}
+	if err := checkCertificateLifecycleFinishable(state, requested); err != nil {
+		return err
+	}
+	if err := writer.preflight(ctx); err != nil {
+		return fmt.Errorf("CA lifecycle blocked before mutation: %w", err)
+	}
+	if err := executor.preflightLoaded(ctx, state); err != nil {
+		return fmt.Errorf("CA lifecycle blocked before mutation: %w", err)
+	}
+	if readOnly {
+		return nil
+	}
+	writer.observeLoaded, writer.observeServing = executor.observeLoaded, executor.observeServing
 	return executor.run(ctx, requested)
 }
 
