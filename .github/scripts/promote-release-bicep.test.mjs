@@ -191,7 +191,11 @@ test("draft preflight rejects uploaded null before selecting recovery inputs", a
       },
       core: {
         getInput: (name) => {
-          assert.notEqual(state, "uploaded", "Recovery inputs must not be read");
+          assert.notEqual(
+            state,
+            "uploaded",
+            "Recovery inputs must not be read"
+          );
           return inputs[name];
         },
         setOutput: (name, value) => (outputs[name] = value)
