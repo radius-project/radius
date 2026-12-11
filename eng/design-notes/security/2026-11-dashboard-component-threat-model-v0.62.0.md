@@ -235,6 +235,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** M (Medium). A reachable guest can read application topology and metadata; this scenario does not establish access to credentials or write operations.
 
+**Starting access:** Network.
+
 **Description:** An operator exposes F1/F3 beyond its intended trusted users, including through a forwarded port or ingress.
 
 **Impact:** Resource, environment, schema and relationship information may be disclosed without an individual login. An attacker can use application dependencies and topology to select targets for a later attack.
@@ -246,6 +248,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ### DASH-02: A stolen backend credential grants broad Radius authority
 
 **Severity:** H (High). Possession of the backend token grants broad Radius operations through its wildcard Kubernetes role.
+
+**Starting access:** Reader.
 
 **Description:** An attacker obtains the Dashboard service-account token and calls the Kubernetes API with it. The chart grants that identity wildcard verbs on wildcard `api.ucp.dev` resources, beyond the frontend's GET requests.
 
@@ -259,6 +263,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** H (High). Network interception or endpoint impersonation can expose API credentials or alter resource information.
 
+**Starting access:** Network.
+
 **Description:** A party able to observe the HTTP browser path or intercept F5 obtains or changes data. The overlay's skipped certificate verification weakens endpoint authentication.
 
 **Impact:** Metadata disclosure, altered displayed state, or exposure of credentials sent to a spoofed API endpoint.
@@ -270,6 +276,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ### DASH-04: Stored resource data attacks the display boundary
 
 **Severity:** M (Medium). A resource author can supply misleading or oversized display data; script execution additionally requires an unverified rendering failure.
+
+**Starting access:** Resource author.
 
 **Description:** A resource author inserts hostile text, links or large content into data returned at F9.
 
@@ -283,6 +291,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** H (High). The released defaults stack four weak controls on one identity with wildcard Radius API access, so one reachable client or network actor has a short path to broad authority. The combined High rating is an assessment of the default install, not a confirmed exploit.
 
+**Starting access:** Network.
+
 **Description:** The released chart enables Dashboard by default and configures guest sign-in (`NODE_ENV=development`). Browser and backend traffic is HTTP, the Kubernetes plugin sets `skipTLSVerify: true`, and the backend service account has wildcard verbs on wildcard `api.ucp.dev` resources. A client that reaches the Dashboard (forwarded port, ingress, or a workload that can reach the Service) needs no individual login. A network actor between the backend and the API endpoint can read or spoof traffic. Either path ends at the one shared service-account identity.
 
 **Impact:** Disclosure of Radius topology and metadata. If a guest session can reach non-read operations through the backend proxy, broad Radius changes under the Dashboard service account. That last step is not verified; see DASH-02 and the restricted tracking item.
@@ -294,6 +304,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ### DASH-08: A web page in a user's browser sends cross-origin requests to the backend
 
 **Severity:** M (Medium). The path needs a victim browser that can reach the backend, and it is unverified. Impact grows to High if a guest request can reach write operations (see DASH-02).
+
+**Starting access:** Browser.
 
 **Description:** A hostile web page in a browser that can reach the Dashboard backend (for example through a forwarded port or `localhost`) sends requests to it. The three questions below are separate and each depends on a condition that was not tested.
 

@@ -126,6 +126,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). Changed local or automation configuration can direct mutating or restore operations toward an unintended installation.
 
+**Starting access:** Local.
+
 **Description:** A local file writer or automation configuration changes F2 so a mutating command reaches an unintended cluster, scope or endpoint.
 
 **Impact:** Resource changes, credential disclosure to a wrong endpoint, or backup/restore of the wrong installation.
@@ -137,6 +139,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### CLI-02: A local or downloaded tool executes hostile code
 
 **Severity:** H (High). A substituted tool runs with workstation or CI-runner access to files and deployment credentials.
+
+**Starting access:** Local.
 
 **Description:** An actor changes a configured binary, executable override, authentication plugin or downloaded tool used in F3.
 
@@ -150,6 +154,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). Changed installation content can replace control-plane code or obtain elevated cluster permissions.
 
+**Starting access:** Operator.
+
 **Description:** An operator installs a changed chart, image, hook or values set through F5.
 
 **Impact:** Elevated cluster access, exposed services, weakened policy, or replaced control-plane code.
@@ -161,6 +167,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### CLI-04: Graphs, parameters or diagnostics disclose secrets
 
 **Severity:** H (High). Artifact or diagnostic readers can obtain credentials retained in graph properties, parameters or tool output.
+
+**Starting access:** Reader.
 
 **Description:** A reader obtains F10 output, generated graph files, CI logs or temporary inputs that include author-provided sensitive values.
 
@@ -174,6 +182,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). Access to an unencrypted archive can disclose secrets retained in database dumps or Terraform state.
 
+**Starting access:** Reader.
+
 **Description:** A registry/local-file reader accesses database dumps or Terraform state at F6-F8.
 
 **Impact:** Disclosure of deployment data and any secrets retained in those formats.
@@ -186,6 +196,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). An archive publisher or incorrect snapshot selection can replace control-plane state and change later infrastructure operations.
 
+**Starting access:** Publisher.
+
 **Description:** A party able to publish the selected archive supplies validly packaged but malicious/outdated data, or automation selects the wrong snapshot for F9.
 
 **Impact:** Resource-state replacement, loss of deployment tracking, unintended later operations, or restore outage.
@@ -197,6 +209,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### CLI-08: Shared archive operations lose history or exhaust resources
 
 **Severity:** M (Medium). Concurrent publishing or a large archive can lose snapshot updates or exhaust runner capacity without gaining additional authority.
+
+**Starting access:** Local.
 
 **Description:** Separate writers update the same archive, or a large valid archive consumes workstation/runner capacity.
 

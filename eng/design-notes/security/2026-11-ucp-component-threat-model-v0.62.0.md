@@ -223,6 +223,8 @@ F1-F2 are the normal aggregated path. F3 is a distinct network entry point and m
 
 ## Threats
 
+**Starting access:** each threat records the minimum access an attacker needs, so readers can rank threats that share a severity. Levels, from broadest to narrowest: *Network* (any workload that reaches a service), *Browser* (a remote web page or network observer), *Reader* (reads logs, state or Kubernetes objects), *Resource author* (submits resources or parameters), *Kubernetes writer* (writes Radius or source objects), *Publisher* (changes recipes, schemas, charts or artifacts), *Operator* (installs or configures), *Local* (workstation user or file writer). Severity still follows the scale below.
+
 **Severity scale:** H (High) means broad infrastructure authority, credential/secret disclosure, cross-application changes, or loss of required recovery data. M (Medium) means bounded service disruption, limited data exposure, or weakened detection. L (Low) means limited, recoverable local effects without sensitive-data or authority loss. Ratings consider the stated attacker access and released controls; optional mitigations are not assumed active. These are qualitative threat-model ratings for review, not CVSS scores or confirmed findings. Shared threats take the rating in their owner's linked definition.
 
 ### Shared threat index
@@ -245,6 +247,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Severity:** H (High). A reachable workload can invoke privileged resource operations outside the intended Kubernetes entry checks.
 
+**Starting access:** Network.
+
 **Description:** A workload with network access sends requests directly to UCP or an RP instead of using F1-F2.
 
 **Impact:** The workload could invoke resource operations under Radius service authority without the Kubernetes API checks expected by the operator.
@@ -256,6 +260,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 ### UCP-02: Provider or plane configuration redirects privileged requests
 
 **Severity:** H (High). A configuration writer can redirect sensitive payloads or operations that use Radius-held cloud credentials.
+
+**Starting access:** Kubernetes writer.
 
 **Description:** A principal able to change provider registration, routing state, service discovery or connection configuration directs internal requests to an unintended endpoint. This covers UCP's F4-F5, an impersonating Applications RP, and redirection of a controller's Radius connection.
 
@@ -269,6 +275,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Severity:** H (High). An actor on an internal network path can disclose deployment inputs or alter privileged resource operations.
 
+**Starting access:** Network.
+
 **Description:** An actor able to observe or alter an internal service network path reads or modifies HTTP traffic, including UCP's F4-F5 and Applications RP's F1. Captured requests may also be replayed against a reachable endpoint; the result depends on the operation and current resource state.
 
 **Impact:** Disclosure of deployment inputs and unauthorized or failed resource operations.
@@ -280,6 +288,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 ### UCP-04: Store or credential access exposes authority beyond one application
 
 **Severity:** H (High). Store or credential access can expose cloud authority and alter shared resource or queue state.
+
+**Starting access:** Reader.
 
 **Description:** A principal with access to F7 reads cloud credentials or changes resource/queue data used by workers.
 
@@ -293,9 +303,11 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Severity:** H (High). A permitted API caller can cause infrastructure changes or costs beyond the caller's intended scope.
 
+**Starting access:** Resource author.
+
 **Description:** A user granted Radius API access submits operations that exceed the authority the operator intended for that user. The caller can be the user directly, a controller acting on an object/source change, or a backend such as Dashboard acting with a shared service identity.
 
-**Impact:** Resource creation, deletion, or cost under a shared cloud identity.
+**Impact:** Resource creation, deletion, or cost under a shared cloud identity. Kubernetes authority is also in scope: the `applications-rp` and `dynamic-rp` ClusterRoles grant cluster-wide `create`, `update`, `patch` and `delete` on Pods and `get`, `list` and `watch` on Secrets (and other core objects). An actor who controls an RP process, or recipe code running under that identity, holds authority close to cluster-admin.
 
 **Mitigation:** Treat broad Radius API access and the inputs that exercise it as privileged. Restrict deployment CRD/source writers, recipe/provider publishers and identity/role configuration. Separate trust groups and installations where needed and constrain cloud identities. RECIPE-02 owns recipe parameter scope; CTRL-02 owns source-selected namespace/resource-group targets; DASH-02 owns stolen Dashboard credentials.
 
@@ -310,6 +322,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Severity:** M (Medium). Reachable clients can disrupt shared request capacity or read operational data; this scenario does not itself grant cloud authority.
 
+**Starting access:** Network.
+
 **Description:** A reachable client repeats list/deploy/poll requests, submits costly schema/property lookups or queues resource operations and retries. Frontend fan-out and RP workers amplify the work. Querying metrics can also consume capacity or disclose operational data.
 
 **Impact:** CPU/memory or queue pressure, delayed operations, and operational information disclosure.
@@ -321,6 +335,8 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 ### UCP-07: Shared service identities weaken attribution
 
 **Severity:** M (Medium). Missing user attribution weakens detection and incident investigation without independently granting access.
+
+**Starting access:** Operator.
 
 **Description:** An operator cannot reliably connect F4-F8 actions to the original user when internal services act with their own credentials. Controller source/object authors, Dashboard guests and recipe initiators can all be hidden behind shared identities.
 
@@ -334,7 +350,9 @@ Similar impact alone does not make two threats duplicates. Dashboard's guest aut
 
 **Severity:** H (High). A reachable workload that submits forged deployment requests or resource callbacks can drive operations under Radius service authority.
 
-**Description:** UCP sends deployment requests to the Deployment Engine (DE) over HTTP (F5). The DE listens on plain HTTP port `6443` ([DE chart][de]), so a workload on the Pod network path can read or change those requests, or send forged ones directly to the DE. The DE calls back into UCP at `https://ucp.radius-system:443` (F6). The released chart sets HTTPS for this callback. TLS on that call protects it on the wire only if the DE verifies the UCP certificate, and this review did not confirm that. The UCP listener does not identify the caller as the DE, so any workload that reaches UCP can send the same callback requests (see UCP-01). DE internals stay out of scope.
+**Starting access:** Network.
+
+**Description:** UCP sends deployment requests to the Deployment Engine (DE) over HTTP (F5). The DE listens on plain HTTP port `6443` ([DE chart][de]), so a workload on the Pod network path can read or change those requests, or send forged ones directly to the DE. The DE calls back into UCP at `https://ucp.radius-system:443` (F6). The released chart sets HTTPS for this callback. TLS on that call protects it on the wire only if the DE verifies the UCP certificate, and a default install gives the DE no trust root for it: the chart signs the UCP certificate with its own `ucp-ca` and puts only that CA in the APIService `caBundle`. The DE Pod gets a root CA only when `global.rootCA` is set. Treat the callback as unverified by default. The UCP listener does not identify the caller as the DE, so any workload that reaches UCP can send the same callback requests (see UCP-01). DE internals stay out of scope.
 
 **Impact:** Disclosure of deployment inputs; forged or altered resource operations and status results; actions under Radius-held cloud credentials.
 

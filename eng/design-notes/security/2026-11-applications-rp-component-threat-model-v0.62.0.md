@@ -251,6 +251,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 **Severity:** M (Medium). A permitted author can affect workload resources; the stated access remains bounded by the admitted Pod identity and policy.
 
+**Starting access:** Resource author.
+
 **Description:** A permitted application author submits an untrusted image or manifest settings through F1, leading to F7. The resulting container executes application-supplied code; Radius does not determine that the code is safe.
 
 **Impact:** Code runs with the resulting Pod identity and its allowed access to secrets, network, CPU and memory. It can disclose accessible credentials, consume cluster capacity, or change resources its identity is permitted to manage.
@@ -263,6 +265,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 
 **Severity:** H (High). Access to retained application credentials can grant cloud or registry permissions.
 
+**Starting access:** Reader.
+
 **Description:** A reader of F3/F5 application state, rendered workload data or RP diagnostics obtains sensitive application values. Shared control-plane credential access is [UCP-04](2026-11-ucp-component-threat-model-v0.62.0.md#ucp-04-store-or-credential-access-exposes-authority-beyond-one-application); Terraform backend state is [RECIPE-04](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-04-state-leaks-is-replaced-or-is-lost).
 
 **Impact:** Application credential disclosure or use of cloud/registry permissions.
@@ -274,6 +278,8 @@ The linked entries own the shared threats' impact, mitigation and status. The [U
 ### APP-06: Target selection or gateway settings cross an unintended boundary
 
 **Severity:** H (High). A configuration writer can cross an application namespace boundary or expose a workload without its intended access controls.
+
+**Starting access:** Kubernetes writer.
 
 **Description:** A configuration writer changes the application namespace or gateway settings used in F7/F9. Changes to the target kubeconfig are covered by [RECIPE-05](2026-11-recipe-execution-threat-model-v0.62.0.md#recipe-05-target-credentials-redirect-execution), including the RP's rendered-resource path.
 

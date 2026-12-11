@@ -189,6 +189,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** H (High). An approved source contributor can direct controller authority toward a namespace or resource group outside the contributor's intended scope.
 
+**Starting access:** Kubernetes writer.
+
 **Description:** A contributor changes namespace/resource-group selections in the Flux configuration consumed at F5-F6.
 
 **Impact:** Desired state could be created in a scope that the contributor could not write directly, subject to controller and backend permissions.
@@ -200,6 +202,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ### CTRL-03: An artifact source is substituted
 
 **Severity:** H (High). Control of the trusted artifact status or producer can substitute deployment content executed under controller/backend authority.
+
+**Starting access:** Publisher.
 
 **Description:** A party able to change Flux artifact status or its trusted producer supplies a malicious archive and corresponding digest.
 
@@ -213,6 +217,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 
 **Severity:** M (Medium). The scenario requires changes to protected Kubernetes connection or trust configuration and affects reconciliation data and availability.
 
+**Starting access:** Operator.
+
 **Description:** An actor able to change the controller's Kubernetes API endpoint, credentials or certificate trust directs F4 toward an unintended API server. Radius-service redirection and internal HTTP traffic at F8 use UCP-02/UCP-03 in the Shared threats table.
 
 **Impact:** Template/parameter disclosure, false reconciliation results, or outage.
@@ -224,6 +230,8 @@ The linked entries own the shared threats' impact, mitigation and status. Use th
 ### CTRL-06: Deployment data leaks through Kubernetes state or diagnostics
 
 **Severity:** H (High). A reader of generated state or diagnostics can obtain embedded deployment credentials when those values are present.
+
+**Starting access:** Reader.
 
 **Description:** A reader of generated template objects, status, events, logs, or diagnostics obtains values supplied at F1/F5/F10.
 

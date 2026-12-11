@@ -31,7 +31,7 @@ Assets include cloud/registry credentials, kubeconfigs, module and provider code
 
 The [Terraform executor][execute] prepares the process environment and backend settings before fetching modules, then performs init/apply or destroy. It starts with the current process environment and applies configured overrides/secrets. It is not a separate per-tenant container.
 
-The [installer][install] uses a shared Terraform binary and per-execution working directories. Chart startup pre-download is enabled by default and pins Terraform `1.16.5`; a custom download URL can override that source. This replaces the old model's unqualified latest-version download statement, not the need to trust downloaded tools.
+The [installer][install] uses a shared Terraform binary and per-execution working directories. Chart startup pre-download is enabled by default and pins Terraform `1.16.5`; a custom download URL can override that source. This replaces the old model's unqualified latest-version download statement, not the need to trust downloaded tools. The default `terraform-init` container downloads the binary with `wget` and unzips it with no checksum or signature check, and the runtime reuses that binary after `terraform version` runs. Only the `hc-install` fallback verifies HashiCorp's signature. Treat the default init path as unverified: it relies on TLS and on the download source.
 
 The [cluster resolver][cluster] uses `RADIUS_TARGET_KUBECONFIG` when supplied, otherwise the local/control-plane strategy. An invalid injected kubeconfig returns an error instead of falling back to another cluster. Terraform's default Kubernetes state backend remains in the control plane.
 
@@ -86,9 +86,9 @@ The [chart][deployment] sets these for the `buildkitd` container (image `moby/bu
 | `--oci-worker-no-process-sandbox` | Set                                                         | Build steps run without BuildKit's per-step process sandbox, so they are not separated from the daemon user inside the container. |
 | Other containers in the Pod       | `allowPrivilegeEscalation: false`; Dynamic RP runs non-root | The weaker settings apply to the sidecar only. Containers in one Pod still share the network namespace and mounted volumes.       |
 
-The chart comments state that the Pod passes Pod Security Admission (PSA) `privileged` mode but not `baseline`. They also state that the non-rootless image with `hostUsers: false` passes `baseline` but cannot build images, and that this is an upstream BuildKit gap. The namespace therefore must allow the `privileged` PSA level when BuildKit is on. The sidecar only starts when an operator sets `dynamicrp.buildkit.enabled=true`.
+The chart comments state that the Pod passes Pod Security Admission (PSA) `privileged` mode but not `baseline`. They also state that the non-rootless image with `hostUsers: false` passes `baseline` but cannot build images, and that this is an upstream BuildKit gap. The namespace therefore must allow the `privileged` PSA level when BuildKit is on. PSA applies per namespace, so turning this sidecar on means `radius-system` cannot enforce `baseline` for any Pod, not only `dynamic-rp`. The sidecar only starts when an operator sets `dynamicrp.buildkit.enabled=true`.
 
-The product management and engineering team leaders accepted this risk. The reviewed source and chart do not record that decision, so this statement comes from the maintainers of this model.
+The product management and engineering team leaders accepted this risk. The reviewed source and chart do not record that decision, so this statement comes from the maintainers of this model. The acceptance was recorded in this model on 2026-12-01; the leaders' own decision date is not in the reviewed sources. Reopen the decision when rootless BuildKit passes the PSA `baseline` level, when the chart changes these security settings, or at the yearly model review.
 
 | Process                          | Files and credentials available through the reviewed code/chart                                                                                                                                                                                                                                                                                                               |
 |----------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -96,7 +96,7 @@ The product management and engineering team leaders accepted this risk. The revi
 | Image-build script in Dynamic RP | Inherits the Dynamic RP environment except that `DOCKER_CONFIG` and `RADIUS_EXEC_OUTPUT` are replaced. It shares the container's file access, including `/var/secrets/encryption`, an injected target kubeconfig, and the optional read-only `/var/radius/build-contexts` mount. The driver writes selected registry credentials to a temporary Docker config for the script. |
 | BuildKit daemon                  | The chart mounts read-only `/etc/radius/buildkit` and writable `/home/user/.local/share/buildkit`. It does not mount the encryption Secret or local-context PVC into this container. The script sends build context and any requested session data through `buildctl`.                                                                                                        |
 
-These are separate processes with different mounts. They still share Pod networking. Check the rendered Pod for service-account tokens or other injected volumes and the API permissions those credentials grant. This review did not test which session credentials a hostile build step could obtain.
+These are separate processes with different mounts. They still share Pod networking. The chart does not set `automountServiceAccountToken: false` on the Pod or the ServiceAccount, so Kubernetes mounts the `dynamic-rp` service-account token into `buildkitd` as well. That identity has cluster-wide `create` on Pods and `get` on Secrets (see UCP-05). When Azure Workload Identity is on (`global.azureWorkloadIdentity.enabled`), the webhook also injects its token into every container, including `buildkitd`. This review did not test which session credentials a hostile build step could obtain.
 
 ## Assumptions
 
@@ -159,6 +159,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). A changed executable artifact can use the execution identity to alter infrastructure or disclose secrets.
 
+**Starting access:** Publisher.
+
 **Description:** A party able to change a selected recipe, module or provider source supplies different executable content at F2/F3.
 
 **Impact:** Arbitrary actions within execution identity permissions, disclosure of accessible secrets, or outage/cost.
@@ -170,6 +172,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### RECIPE-02: Valid parameters misuse shared infrastructure authority
 
 **Severity:** H (High). A resource author can use accepted parameters to cause cross-application changes within shared execution permissions.
+
+**Starting access:** Resource author.
 
 **Description:** A resource author selects values that cause the approved recipe to act outside the intended resource group, namespace or cloud scope.
 
@@ -183,9 +187,11 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). Executable content shares RP container access to cloud, Kubernetes and registry credentials.
 
+**Starting access:** Publisher.
+
 **Description:** A malicious Terraform module/provider or image-build script reads the environment and files of the RP container where it runs.
 
-**Impact:** Cloud, Kubernetes or registry credential disclosure and lateral actions.
+**Impact:** Cloud, Kubernetes or registry credential disclosure and lateral actions. Recipe code runs as UID 65532, the same user that writes `/terraform/.terraform-global/terraform` in the shared `emptyDir`. A malicious provider or `local-exec` can replace that binary, and every later recipe in the same Pod then runs the replacement. This gives cross-recipe persistence until the Pod restarts.
 
 **Mitigation:** Limit trusted publishers, identities and environment variables; apply egress policy. Proposed control (not released): run Terraform in a dedicated non-root executor sidecar with narrowly scoped cloud and Kubernetes credentials, only the required mounts, and a permission-restricted Unix-domain socket for execution requests. The aim is that recipes, providers and `local-exec` provisioners do not inherit RP credentials or RP-only files. A sidecar and socket alone are not a sandbox. Shared Pod networking, service-account token mounts and isolation between executions also need design.
 
@@ -194,6 +200,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### RECIPE-04: State leaks, is replaced, or is lost
 
 **Severity:** H (High). Backend access or loss can disclose secrets, alter lifecycle actions or remove state needed for recovery.
+
+**Starting access:** Reader.
 
 **Description:** A state-store reader/writer accesses F7 or an operator loses the backend data required for safe lifecycle operations.
 
@@ -207,6 +215,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Severity:** H (High). A target/backend configuration writer can redirect infrastructure operations or disclose credentials to an unintended endpoint.
 
+**Starting access:** Kubernetes writer.
+
 **Description:** A principal able to change the injected target kubeconfig or backend configuration redirects execution at F6/F7. The same target kubeconfig can redirect supported Applications RP rendering paths to an unintended workload cluster.
 
 **Impact:** Deployment to an unintended cluster or exposure of state/credentials to an unintended endpoint.
@@ -217,7 +227,9 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 ### RECIPE-06: Image builds cross a stronger trust boundary than expected
 
-**Severity:** M (Medium). Opted-in builds share daemon capacity and supplied session data; RP credential access or a builder escape is not established.
+**Severity:** H (High). Opted-in builds run hostile steps without a process sandbox, under `Unconfined` seccomp, in a container that holds the mounted `dynamic-rp` service-account token. A step that reaches that token acts with the RP's cluster-wide Pod and Secret authority. This is a risk rating from released settings, not a demonstrated exploit.
+
+**Starting access:** Publisher.
 
 **Description:** A build source supplies hostile steps to the shared BuildKit daemon at F9. Unlike the script in RECIPE-03, those steps run inside the builder's execution environment.
 
@@ -225,11 +237,13 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 
 **Mitigation:** Keep BuildKit disabled unless needed; approve sources/recipes; separate trust groups; restrict registry identity and local context PVC contents.
 
-**Status:** The chart runs a rootless daemon with the mounts listed above and a loopback listener. The RP, not the daemon, mounts local build contexts read-only. Registry settings come from recipe registration. Unconfined profiles, privilege escalation and disabled process sandbox remain limitations; no escape or build-step credential access was tested.
+**Status:** The chart runs a rootless daemon with the mounts listed above and a loopback listener. The RP, not the daemon, mounts local build contexts read-only. Registry settings come from recipe registration. Unconfined profiles, privilege escalation and disabled process sandbox remain limitations. BuildKit's rootless documentation says `--oci-worker-no-process-sandbox` lets a build step kill any process in the daemon container, and, with a permissive seccomp profile, use ptrace on it. With `Unconfined` seccomp, a build step can therefore plausibly reach the daemon's mounted `dynamic-rp` token. This path was not exercised in a running cluster.
 
 ### RECIPE-07: Concurrent execution exhausts shared capacity
 
 **Severity:** M (Medium). Expensive permitted executions consume shared workers, memory, disk and budget, delaying other operations.
+
+**Starting access:** Resource author.
 
 **Description:** Repeated or expensive recipes, provider downloads or image builds consume RP memory, disk, queue slots or infrastructure budget.
 
@@ -242,6 +256,8 @@ Use the [UCP control matrix](2026-11-ucp-component-threat-model-v0.62.0.md#share
 ### RECIPE-08: Outputs and diagnostics disclose secrets or obscure actions
 
 **Severity:** H (High). Recipe output, errors or logs can expose emitted credentials to API or diagnostic readers.
+
+**Starting access:** Publisher.
 
 **Description:** A recipe emits a credential as an ordinary output/error or writes it to a log. The shared-identity attribution part previously included here is tracked only as UCP-07 in the Shared threats table.
 
