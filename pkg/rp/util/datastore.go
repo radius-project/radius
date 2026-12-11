@@ -40,7 +40,7 @@ func FetchScopeResource(ctx context.Context, databaseClient database.Client, sco
 	}
 
 	res, err := databaseClient.Get(ctx, id.String())
-	if errors.Is(&database.ErrNotFound{ID: id.String()}, err) {
+	if errors.Is(err, &database.ErrNotFound{}) {
 		return v1.NewClientErrInvalidRequest(fmt.Sprintf("linked resource %s does not exist", scopeID))
 	}
 	if err != nil {
