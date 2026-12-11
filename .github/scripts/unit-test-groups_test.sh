@@ -140,4 +140,22 @@ shard_2="$(shard_args test-cli-helm-shard-2)"
 [[ "${shard_1#-run }" == "${shard_2#-skip }" ]] || fail "the shards must use the same expression"
 [[ "${shard_1#-run }" =~ ^\'\^\(.+\)\$\'$ ]] || fail "the shard expression must be anchored as '^(...)\$': ${shard_1}"
 
+# 5. Each unit test job in unit-tests.yaml runs the make targets that the checks above rely on. A step in a parallel
+# group counts too.
+command -v yq >/dev/null 2>&1 || fail "yq is required to read unit-tests.yaml (make install-yq)"
+job_commands() {
+    yq -r ".jobs[\"$1\"].steps[] | (.run, .parallel[]?.run) | select(. != null)" "${SCRIPT_DIR}/../workflows/unit-tests.yaml"
+}
+require_command() {
+    local job="$1" command="$2" commands
+    commands="$(job_commands "${job}")"
+    grep -Eq "^[[:space:]]*${command}[[:space:]]*$" <<<"${commands}" \
+        || fail "the ${job} job in unit-tests.yaml must run '${command}'"
+}
+require_command unit-tests "make test"
+require_command ucp-unit-tests "make test-unit-ucp"
+require_command ucp-unit-tests "make test-authorization-full-size"
+require_command cli-helm-unit-tests "make test-cli-helm-shard-1"
+require_command cli-helm-unit-tests "make test-cli-helm-shard-2"
+
 echo "unit test groups tests passed"
