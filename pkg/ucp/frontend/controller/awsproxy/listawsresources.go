@@ -18,9 +18,13 @@ package awsproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	http "net/http"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	armrpc_rest "github.com/radius-project/radius/pkg/armrpc/rest"
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
@@ -29,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/servicecontext"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
@@ -76,6 +81,7 @@ func (p *ListAWSResources) Run(ctx context.Context, w http.ResponseWriter, req *
 		TypeName: new(serviceCtx.ResourceTypeInAWSFormat()),
 	}, cloudControlOpts...)
 	if err != nil {
+		logCloudControlListFailure(ctx, err, serviceCtx.ResourceTypeInAWSFormat(), region)
 		return ucpaws.HandleAWSError(ctx, err)
 	}
 
@@ -107,6 +113,28 @@ func (p *ListAWSResources) Run(ctx context.Context, w http.ResponseWriter, req *
 		"value": items,
 	}
 	return armrpc_rest.NewOKResponse(body), nil
+}
+
+func logCloudControlListFailure(ctx context.Context, err error, resourceType, region string) {
+	logger := ucplog.FromContextOrDiscard(ctx).WithValues(
+		"awsService", "CloudControl",
+		"awsOperation", "ListResources",
+		"awsResourceType", resourceType,
+		"awsRegion", region)
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) {
+		logger = logger.WithValues("awsErrorCode", apiErr.ErrorCode())
+	}
+	var responseErr *smithyhttp.ResponseError
+	if errors.As(err, &responseErr) && responseErr.Response != nil && responseErr.Response.Response != nil {
+		logger = logger.WithValues("awsHTTPStatusCode", responseErr.HTTPStatusCode())
+	}
+	var awsResponseErr *awshttp.ResponseError
+	if errors.As(err, &awsResponseErr) {
+		logger = logger.WithValues("awsRequestID", awsResponseErr.ServiceRequestID())
+	}
+	// Log only metadata: AWS errors can include resource properties or other sensitive values.
+	logger.Info("AWS Cloud Control list failed")
 }
 
 // listNative lists the resources of a type a native handler serves, without the values at the write-only paths. The
