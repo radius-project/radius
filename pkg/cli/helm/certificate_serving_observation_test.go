@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,38 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 )
+
+func TestServingHandshakeError(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"canceled", "deadline", "active"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			var contextErr error
+			switch scenario {
+			case "canceled":
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx, contextErr = canceled, context.Canceled
+			case "deadline":
+				expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+				ctx, contextErr = expired, context.DeadlineExceeded
+			}
+
+			// Force the losing TLS error after the context has already ended.
+			err := servingHandshakeError(ctx, io.EOF)
+			require.ErrorIs(t, err, io.EOF)
+			if contextErr != nil {
+				require.ErrorIs(t, err, contextErr)
+			} else {
+				require.NotErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, context.DeadlineExceeded)
+				require.EqualError(t, err, "exact-pod serving handshake failed: EOF")
+			}
+		})
+	}
+}
 
 func TestAggregationServingInventory(t *testing.T) {
 	t.Parallel()

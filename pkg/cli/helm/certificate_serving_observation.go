@@ -67,6 +67,7 @@ type ServingCertificateObservation struct {
 
 // ObserveServingCertificate sends no workload HTTP request or bearer token. API
 // credentials authenticate only the outer exact-pod tunnel and inventory reads.
+// Handshake errors preserve cancellation and deadline errors from ctx.
 func ObserveServingCertificate(ctx context.Context, config *rest.Config, target ServingCertificateTarget) (ServingCertificateObservation, error) {
 	var result ServingCertificateObservation
 	if err := ctx.Err(); err != nil {
@@ -158,7 +159,7 @@ func ObserveServingCertificate(ctx context.Context, config *rest.Config, target 
 	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: tlsConfig}
 	conn, err := dialer.DialContext(ctx, "tcp", address.Host)
 	if err != nil {
-		return result, fmt.Errorf("exact-pod serving handshake failed: %w", err)
+		return result, servingHandshakeError(ctx, err)
 	}
 	if err := conn.Close(); err != nil {
 		return result, err
@@ -187,6 +188,11 @@ func ObserveServingCertificate(ctx context.Context, config *rest.Config, target 
 		}
 	}
 	return result, nil
+}
+
+func servingHandshakeError(ctx context.Context, err error) error {
+	// Tunnel shutdown can return EOF before TLS reports context cancellation.
+	return fmt.Errorf("exact-pod serving handshake failed: %w", errors.Join(ctx.Err(), err))
 }
 
 func observedServingPod(ctx context.Context, kube kubernetes.Interface, target ServingCertificateTarget) (*corev1.Pod, error) {
