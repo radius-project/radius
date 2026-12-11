@@ -307,6 +307,11 @@ dynamicrp:
     # How long the async worker waits before polling again after finding its queue empty,
     # such as "2s". Empty keeps the 200ms default. See the chart README.
     dequeueInterval: ""
+  # Exact custom resource types, such as "Contoso.Example/widgets", that dynamic-rp may persist
+  # through UCP data access when global.rbac.enabled is true. Radius.AI, Radius.Compute, Radius.Data,
+  # Radius.Messaging, Radius.Security and Radius.Storage are always owned. Wildcards and namespaces
+  # are not accepted; a custom type not listed here fails closed. See the chart README.
+  ownedResourceTypes: []
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.
