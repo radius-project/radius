@@ -15,6 +15,20 @@ To install the chart with the release name `radius` from a source checkout:
 helm upgrade --wait --install radius deploy/Chart -n radius-system
 ```
 
+### Changing values with standalone Helm 4 after a rad install
+
+New `rad` installs apply chart resources under the `helm` field manager, the default for a Helm 4 executable named `helm`. You can change chart values with an ordinary `helm upgrade`; conflicts with independent field owners still surface. Helm 3 client-side releases do not need a field-manager handoff.
+
+Older `rad` installs can leave chart fields owned by `rad`. An unchanged-values Helm upgrade does not transfer exclusive ownership. If a changed-value upgrade reports `conflict with "rad"`, either continue using `rad upgrade kubernetes` or hand off the named chart object before retrying standalone Helm. For example, from a source checkout with Bash, `kubectl` and `jq`:
+
+```bash
+bash deploy/migrate-helm-field-manager.sh "$CONTEXT" radius-system radius configmap/applications-rp-config
+```
+
+Set `CONTEXT` to the intended Kubernetes context; the helper rejects an empty context. It checks the release name and namespace and updates only the legacy `rad` apply entry, leaving values, direct updates, subresources and other managers alone. If `helm` already has an apply entry, the helper removes the old entry only when `helm` owns every field `rad` still owns. On refusal, or a conflict with another manager, inspect the ownership before proceeding; do not use `--force-conflicts` as a release-wide migration. If the object changed concurrently, review it and rerun. Repeat only for affected chart objects.
+
+When upgrading a v0.62.0 installation, `rad upgrade kubernetes` automatically hands off the old `dynamic-rp` Deployment port (TCP 5443) so Helm can replace it with TCP 8082. A plain Helm upgrade does not run this step. If another manager also owns the old port, coordinate with that owner before retrying; the automatic handoff does not remove its fields.
+
 ### Upgrading with component authorization settings
 
 The v0.62.0 chart described `global.rbac.enabled` and `global.rbac.dryRun` as reserved settings with no runtime effect. In this chart, setting either one to `true` creates cert-manager Issuers and Certificates, so an upgrade that retains either setting now requires cert-manager v1.20.0 or later. With both settings `false` (the default), the chart does not create these resources and does not require cert-manager.

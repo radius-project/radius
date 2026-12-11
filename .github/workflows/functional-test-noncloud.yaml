@@ -425,8 +425,7 @@ jobs:
           # cluster. The Radius control plane stays on the first ("kind") cluster;
           # application resources must land on this "external" cluster. This runs
           # before "Install Radius" so the control plane can be installed with the
-          # target-cluster mount enabled (avoiding a post-install helm upgrade,
-          # which conflicts with the field manager rad install uses).
+          # target-cluster mount enabled, avoiding an extra post-install upgrade.
           kind create cluster --name external
 
           # Two kubeconfigs are derived from the same external cluster:
@@ -802,7 +801,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
-          # Keep rad's field manager and stored image/registry values from the initial install.
+          # Keep the stored image/registry values from the initial install.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true
           kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
