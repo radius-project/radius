@@ -19,6 +19,7 @@ package common
 import (
 	"github.com/radius-project/radius/pkg/cli/objectformats"
 	"github.com/radius-project/radius/pkg/cli/output"
+	"golang.org/x/text/cases"
 )
 
 // WorkspaceFormat returns a FormatterOptions object which contains a list of columns to be used for displaying
@@ -50,4 +51,33 @@ func WorkspaceFormat() output.FormatterOptions {
 			},
 		},
 	}
+}
+
+// CurrentWorkspaceTransformer marks the current (default) workspace in a list of workspaces. It is applied to the
+// workspace name and returns "*" when the name is the current workspace and an empty string otherwise.
+type CurrentWorkspaceTransformer struct {
+	// Current is the name of the current workspace.
+	Current string
+}
+
+// Transform returns "*" when input is the current workspace and an empty string otherwise.
+func (t *CurrentWorkspaceTransformer) Transform(input string) string {
+	if t.Current != "" && cases.Fold().String(input) == cases.Fold().String(t.Current) {
+		return "*"
+	}
+
+	return ""
+}
+
+// WorkspaceListFormat returns the FormatterOptions used by "rad workspace list". It has the columns of WorkspaceFormat
+// plus a CURRENT column that marks the workspace named current.
+func WorkspaceListFormat(current string) output.FormatterOptions {
+	options := WorkspaceFormat()
+	options.Columns = append(options.Columns, output.Column{
+		Heading:     "CURRENT",
+		JSONPath:    "{ .Name }",
+		Transformer: &CurrentWorkspaceTransformer{Current: current},
+	})
+
+	return options
 }

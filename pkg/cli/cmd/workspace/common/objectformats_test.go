@@ -43,3 +43,70 @@ func Test_WorkspaceFormat(t *testing.T) {
 	expected := "WORKSPACE  KIND        KUBECONTEXT   GROUP       ENVIRONMENT\ntest       kubernetes  test-context  test-group  test\n"
 	require.Equal(t, expected, buffer.String())
 }
+
+func Test_WorkspaceListFormat(t *testing.T) {
+	objs := []workspaces.Workspace{
+		{
+			Name:        "dev",
+			Connection:  map[string]any{"kind": workspaces.KindKubernetes, "context": "dev-context"},
+			Scope:       "/planes/radius/local/resourceGroups/dev-group",
+			Environment: "/planes/radius/local/resourceGroups/dev-group/providers/Applications.Core/environments/dev",
+		},
+		{
+			Name:        "test",
+			Connection:  map[string]any{"kind": workspaces.KindKubernetes, "context": "test-context"},
+			Scope:       "/planes/radius/local/resourceGroups/test-group",
+			Environment: "/planes/radius/local/resourceGroups/test-group/providers/Applications.Core/environments/test",
+		},
+	}
+
+	buffer := &bytes.Buffer{}
+	err := output.Write(output.FormatTable, objs, buffer, WorkspaceListFormat("test"))
+	require.NoError(t, err)
+
+	expected := "WORKSPACE  KIND        KUBECONTEXT   GROUP       ENVIRONMENT  CURRENT\ndev        kubernetes  dev-context   dev-group   dev          \ntest       kubernetes  test-context  test-group  test         *\n"
+	require.Equal(t, expected, buffer.String())
+}
+
+func Test_CurrentWorkspaceTransformer(t *testing.T) {
+	tests := []struct {
+		name     string
+		current  string
+		input    string
+		expected string
+	}{
+		{name: "exact match", current: "test", input: "test", expected: "*"},
+		{name: "mixed-case default", current: "Test", input: "test", expected: "*"},
+		{name: "unicode folding", current: "Straße", input: "strasse", expected: "*"},
+		{name: "no default", current: "", input: "test", expected: ""},
+		{name: "default not in list", current: "missing", input: "test", expected: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			transformer := &CurrentWorkspaceTransformer{Current: tt.current}
+			require.Equal(t, tt.expected, transformer.Transform(tt.input))
+		})
+	}
+}
+
+func Test_WorkspaceListFormat_JSONUnchanged(t *testing.T) {
+	objs := []workspaces.Workspace{
+		{
+			Name:        "dev",
+			Connection:  map[string]any{"kind": workspaces.KindKubernetes, "context": "dev-context"},
+			Scope:       "/planes/radius/local/resourceGroups/dev-group",
+			Environment: "/planes/radius/local/resourceGroups/dev-group/providers/Applications.Core/environments/dev",
+		},
+	}
+
+	withCurrent := &bytes.Buffer{}
+	err := output.Write(output.FormatJson, objs, withCurrent, WorkspaceListFormat("dev"))
+	require.NoError(t, err)
+
+	withoutCurrent := &bytes.Buffer{}
+	err = output.Write(output.FormatJson, objs, withoutCurrent, WorkspaceFormat())
+	require.NoError(t, err)
+
+	require.Equal(t, withoutCurrent.String(), withCurrent.String())
+}
