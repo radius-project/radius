@@ -273,7 +273,7 @@ A controller prevents that by implementing `OwnershipChecker` in [controller.go]
 
 Skipping the resource-state write does not skip the controller. When the worker picks up an operation that no longer owns its resource, it skips the `Updating` write but still calls the controller's `Run`. The controller must handle that case itself, for example by returning a canceled result.
 
-Only AWS resources use this today. `AwaitController` in [await.go](../../pkg/ucp/backend/controller/awsresources/await.go) handles AWS PUT and DELETE operations and owns a record while the record's request token matches the operation ID. All other controllers use the default.
+Only AWS resources use this today. `AwaitController` in [await.go](../../pkg/ucp/backend/controller/awsresources/await.go) handles AWS PUT and DELETE operations and owns a record while the record's request token matches the operation ID. All other controllers use the default. The worker's state write changes only `provisioningState` on the resource it read, so it keeps what the controller saved before it, such as the send time `AwaitController.Run` saves with its own ETag on an AWS record an older UCP saved mid-create, before its heartbeat or the operation's result writes the record.
 
 ## How Services Use This Framework
 
