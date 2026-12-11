@@ -176,6 +176,7 @@ func (p *GetAWSResourceWithPost) findReadIdentifier(ctx context.Context, propert
 	for {
 		page, err := p.awsClients.CloudControl.ListResources(ctx, input, opts...)
 		if err != nil {
+			logCloudControlListFailure(ctx, err, resourceType, region)
 			response, err := ucpaws.HandleAWSError(ctx, err)
 			return "", response, err
 		}

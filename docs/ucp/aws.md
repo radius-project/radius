@@ -16,7 +16,7 @@ With UCP, we want to support ARM-RPC protocol for clients even for systems such 
 
 ### Diagnosing Cloud Control list failures
 
-When a Cloud Control `ListResources` call fails, UCP writes an info-level `AWS Cloud Control list failed` entry with `awsService`, `awsOperation`, `awsResourceType`, and `awsRegion`. If the SDK provides them, the entry also includes `awsErrorCode`, `awsHTTPStatusCode`, and `awsRequestID`. The entry uses the current request's logger, so its existing correlation and trace fields are retained.
+When a Cloud Control `ListResources` call fails, including the list fallback of a POST `:get` read, UCP writes an info-level `AWS Cloud Control list failed` entry with `awsService`, `awsOperation`, `awsResourceType`, and `awsRegion`. If the SDK provides them, the entry also includes `awsErrorCode`, `awsHTTPStatusCode`, and `awsRequestID`. The entry uses the current request's logger, so its existing correlation and trace fields are retained.
 
 Use the region and outer Cloud Control request ID to trace the failed AWS call. The entry does not include raw errors, request or response bodies, headers, or resource properties. A missing status or request ID means the error did not provide that metadata; it is not evidence that AWS accepted or rejected the call. Logging does not change the response or retry the request.
 
