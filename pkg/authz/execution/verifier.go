@@ -197,16 +197,32 @@ func NewAssignedCallerVerifier(reader Reader, identity ComponentIdentity, now fu
 // operation after VerifyFromUCP and before its first broker or data-access
 // call, so every later hop uses this one holder check.
 func (v *AssignedCallerVerifier) VerifyAssignedCaller(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork) (*OperationRead, error) {
+	return v.verifyHolder(ctx, envelope, attempt, work, false)
+}
+
+// VerifyAssignedCompletion is VerifyAssignedCaller for the live holder's
+// terminal status publication. It additionally admits an operation with
+// FinishedDelete evidence, checking only stored replay bounds because the
+// successful delete removed the live inventory entry. Callers must not mutate
+// resources through it; it never admits a non-running operation or another
+// attempt.
+func (v *AssignedCallerVerifier) VerifyAssignedCompletion(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork) (*OperationRead, error) {
+	return v.verifyHolder(ctx, envelope, attempt, work, true)
+}
+
+func (v *AssignedCallerVerifier) verifyHolder(ctx context.Context, envelope Envelope, attempt Attempt, work RoutedWork, completion bool) (*OperationRead, error) {
 	caller, err := verifiedCaller(ctx, v.identity, work)
 	if err != nil {
 		return nil, err
 	}
-	read, err := v.check.verify(ctx, envelope, work, caller)
+	check := v.check
+	check.completion = completion
+	read, err := check.verify(ctx, envelope, work, caller)
 	if err != nil {
 		return nil, err
 	}
 	op := read.Operation
-	if op.FinishedDelete != nil || op.Status != OperationRunning || op.Lease == nil || !op.Lease.HeldBy(caller, attempt, v.check.now()) {
+	if (op.FinishedDelete != nil && !completion) || op.Status != OperationRunning || op.Lease == nil || !op.Lease.HeldBy(caller, attempt, v.check.now()) {
 		return nil, deny(work, v1.CodeOperationNotAssigned, nil)
 	}
 	return read, nil
@@ -219,6 +235,9 @@ type inputCheck struct {
 	inventory OwnedOutputGetter
 	now       func() time.Time
 	self      string
+	// completion admits a holder's FinishedDelete operation under replay
+	// scope for status publication only.
+	completion bool
 }
 
 // newInputCheck leaves self empty for the assigned-caller mode, which compares
@@ -291,9 +310,11 @@ func (c inputCheck) verify(ctx context.Context, envelope Envelope, work RoutedWo
 		return nil, deny(work, v1.CodeGrantScopeExceeded, nil)
 	}
 	// Receivers admit terminal work and known successful deletes only for
-	// completion replay. Holder checks never use this exception.
+	// completion replay. Holder checks use it only for a finished delete's
+	// status publication.
 	var scopeErr error
-	if c.self != "" && (op.Status == OperationSucceeded || op.Status == OperationFailed || op.FinishedDelete != nil) {
+	if (c.self != "" && (op.Status == OperationSucceeded || op.Status == OperationFailed || op.FinishedDelete != nil)) ||
+		(c.completion && op.FinishedDelete != nil) {
 		scopeErr = CheckReplayScope(record.Approval, op.Approval.Action, op.Approval.ResourceID)
 	} else {
 		scopeErr = CheckWorkScope(ctx, c.inventory, record.Approval, op.Approval.Action, op.Approval.ResourceID)

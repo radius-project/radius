@@ -38,6 +38,10 @@ type Options struct {
 	Now       func() time.Time
 	// Queues are trusted startup routes indexed by assigned component.
 	Queues map[string]queue.Client
+	// ComponentMode is UCP's component authorization mode, not the user policy
+	// mode. Enforce brackets resource deletes with the inventory delete
+	// protocol; Off and DryRun skip it. Empty fails closed to Enforce.
+	ComponentMode authz.Mode
 }
 
 // Service is the always-checking provider-state mutation authority.
@@ -55,6 +59,8 @@ type Service struct {
 	location  string
 	now       func() time.Time
 	queues    map[string]queue.Client
+	// bracketDeletes is true only in component Enforce.
+	bracketDeletes bool
 }
 
 // NewService rejects missing dependencies and non-segment locations.
@@ -65,6 +71,13 @@ func NewService(options Options) (*Service, error) {
 	if options.Location == "" || strings.TrimSpace(options.Location) != options.Location ||
 		strings.ContainsAny(options.Location, "/\\?#%") || options.Location == "." || options.Location == ".." {
 		return nil, errors.New("data access requires a location path segment")
+	}
+	mode := options.ComponentMode
+	if mode == "" {
+		mode = authz.ModeEnforce
+	}
+	if mode != authz.ModeOff && mode != authz.ModeDryRun && mode != authz.ModeEnforce {
+		return nil, fmt.Errorf("data access requires a known component mode, got %q", options.ComponentMode)
 	}
 	verifier, err := execution.NewAssignedCallerVerifier(options.Reader, options.Identity, options.Now)
 	if err != nil {
@@ -79,7 +92,7 @@ func NewService(options Options) (*Service, error) {
 	}
 	return &Service{
 		database: options.Database, inventory: options.Inventory, verifier: verifier, catalog: options.Catalog,
-		location: options.Location, now: options.Now, queues: queues,
+		location: options.Location, now: options.Now, queues: queues, bracketDeletes: mode == authz.ModeEnforce,
 	}, nil
 }
 
@@ -87,8 +100,9 @@ func NewService(options Options) (*Service, error) {
 // target's normal concurrency options. Output is not the approved input body.
 // Create-only saves prepare inventory first, then confirm successful creation
 // or abort only a definitive conflict. Other errors leave pending inventory.
-// Confirmation failure reports the saved resource and preserves the cause;
-// this method never retries or rolls back Save.
+// Confirmation failure reports the saved resource and preserves the cause,
+// except for a NotFound or Concurrency identity, which would misread as no
+// write; this method never retries or rolls back Save.
 // Exactly one condition is required: CreateOnly or a nonempty ETag for a
 // genuine existing-target update. Unconditional upserts are not supported.
 func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, obj *database.Object, options ...database.SaveOptions) error {
@@ -128,7 +142,7 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 	if createOnly {
 		_, err := s.inventory.RecordOwnedOutput(ctx, envelope, component, attempt, target, preparation)
 		if err != nil {
-			return fmt.Errorf("resource saved but owned-output inventory failed (no rollback or resource retry): %w", err)
+			return fmt.Errorf("resource saved but owned-output inventory failed (no rollback or resource retry): %w", afterWrite(err))
 		}
 	}
 	return nil
@@ -136,29 +150,77 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 
 // DeleteResource deletes only the exact persisted operation resource incarnation.
 // Exactly one conditional delete is issued with the caller's nonempty ETag,
-// which the caller read before deciding to delete. The backend outcome is
-// returned unchanged: ErrConcurrency means nothing was deleted. This method
-// never refetches the ETag or retries.
+// which the caller read before deciding to delete. This method never refetches
+// the ETag or retries.
+//
+// In component Enforce the delete is bracketed by the inventory delete
+// protocol: a failed PrepareDelete stops it, and a definitive outcome (success,
+// ErrNotFound or ErrConcurrency) is passed to FinishDelete with the exact token,
+// after which the backend outcome is returned unchanged. Any other backend
+// outcome leaves the entry pending without a finish. A finish failure is
+// returned without the backend's NotFound or Concurrency identity, so callers
+// cannot mistake it for an already-deleted or no-write result. Off and DryRun
+// return the backend outcome unchanged with no inventory writes.
 func (s *Service) DeleteResource(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target string, options ...database.DeleteOptions) error {
-	_, err := s.admit(ctx, envelope, attempt, work, target, DeleteResource)
+	read, err := s.admit(ctx, envelope, attempt, work, target, DeleteResource)
 	if err != nil {
 		return err
 	}
 	if database.NewDeleteConfig(options...).ETag == "" {
 		return &database.ErrInvalid{Message: "data access delete requires the nonempty ETag of the resource read before deleting"}
 	}
-	return s.database.Delete(ctx, target, options...)
+	if !s.bracketDeletes {
+		return s.database.Delete(ctx, target, options...)
+	}
+	component, inventoryTarget := read.Operation.Approval.AssignedComponent, read.Operation.Approval.ResourceID
+	token, err := s.inventory.PrepareDelete(ctx, envelope, component, attempt, inventoryTarget)
+	if err != nil {
+		return fmt.Errorf("prepare delete inventory before resource delete: %w", err)
+	}
+	deleteErr := s.database.Delete(ctx, target, options...)
+	if deleteErr != nil && !errors.Is(deleteErr, &database.ErrNotFound{}) && !errors.Is(deleteErr, &database.ErrConcurrency{}) {
+		return fmt.Errorf("resource delete outcome unknown; inventory remains pending (no finish or resource retry): %w", deleteErr)
+	}
+	if finishErr := s.inventory.FinishDelete(ctx, envelope, component, attempt, inventoryTarget, token, deleteErr); finishErr != nil {
+		finishErr = afterWrite(finishErr)
+		if deleteErr == nil {
+			return fmt.Errorf("resource deleted but inventory finish failed (no retry): %w", finishErr)
+		}
+		return fmt.Errorf("resource delete returned %v; inventory finish failed (no retry): %w", deleteErr, finishErr)
+	}
+	return deleteErr
+}
+
+// afterWrite hides the NotFound and Concurrency identities of an inventory
+// failure that follows a resource write or definitive delete outcome. Holder
+// writes that lose a race return ErrOperationChanged wrapping ErrConcurrency;
+// surfaced as-is, that would read as a no-write 409 although the resource
+// changed. Other identities, such as a lost lease, are preserved.
+func afterWrite(err error) error {
+	if errors.Is(err, &database.ErrNotFound{}) || errors.Is(err, &database.ErrConcurrency{}) {
+		return errors.New(err.Error())
+	}
+	return err
 }
 
 // UpdateProvisioningState changes only the worker's top-level provisioningState
 // projection, preserving provider-specific fields and the target's ETag.
+// After the holder's delete finished, the resource is known to be gone, so
+// this returns ErrNotFound without a backend read and the worker publishes
+// terminal status only.
 func (s *Service) UpdateProvisioningState(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target string, state v1.ProvisioningState) error {
-	read, err := s.admit(ctx, envelope, attempt, work, target, SetProvisioningState)
+	read, err := s.verifier.VerifyAssignedCompletion(ctx, envelope, attempt, work)
 	if err != nil {
+		return err
+	}
+	if err := CheckMutation(s.catalog, read.Operation.Approval, target, SetProvisioningState); err != nil {
 		return err
 	}
 	if err := validateState(state); err != nil {
 		return err
+	}
+	if read.Operation.FinishedDelete != nil {
+		return &database.ErrNotFound{ID: target}
 	}
 	obj, err := s.database.Get(ctx, target)
 	if err != nil {
@@ -257,7 +319,7 @@ type StatusUpdate struct {
 // It requires a real holder and never overwrites an existing status, enqueues
 // work, retries a save or deletes status after an ambiguous backend failure.
 func (s *Service) CreateStatus(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork) error {
-	op, statusID, err := s.admitStatus(ctx, envelope, attempt, work)
+	op, statusID, err := s.admitStatus(ctx, envelope, attempt, work, false)
 	if err != nil {
 		return err
 	}
@@ -286,9 +348,14 @@ func (s *Service) admit(ctx context.Context, envelope execution.Envelope, attemp
 }
 
 // admitStatus admits a lifecycle update of the held operation and returns the
-// operation and its server-derived status ID.
-func (s *Service) admitStatus(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork) (*execution.Operation, string, error) {
-	read, err := s.verifier.VerifyAssignedCaller(ctx, envelope, attempt, work)
+// operation and its server-derived status ID. completion also admits the
+// holder after its delete finished, for terminal status publication.
+func (s *Service) admitStatus(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, completion bool) (*execution.Operation, string, error) {
+	verify := s.verifier.VerifyAssignedCaller
+	if completion {
+		verify = s.verifier.VerifyAssignedCompletion
+	}
+	read, err := verify(ctx, envelope, attempt, work)
 	if err != nil {
 		return nil, "", err
 	}
@@ -312,7 +379,7 @@ func (s *Service) statusID(resourceID, operationID string) (string, error) {
 // UpdateStatus updates an existing status associated with the persisted
 // AsyncOperationID. It neither creates status nor grants preclaim authority.
 func (s *Service) UpdateStatus(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, update StatusUpdate) error {
-	op, statusID, err := s.admitStatus(ctx, envelope, attempt, work)
+	op, statusID, err := s.admitStatus(ctx, envelope, attempt, work, true)
 	if err != nil {
 		return err
 	}

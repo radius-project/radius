@@ -69,6 +69,8 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	mutations, err := dataaccess.NewService(dataaccess.Options{
 		Database: backends, Reader: store.Reader, Inventory: store, Identity: identity,
 		Catalog: catalog, Location: s.options.Config.Environment.RoleLocation, Now: time.Now, Queues: queues,
+		// The component mode, not the user policy mode, decides delete bracketing.
+		ComponentMode: mode,
 	})
 	if err != nil {
 		return err
