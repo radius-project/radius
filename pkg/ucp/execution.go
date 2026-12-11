@@ -80,7 +80,7 @@ func NewExecutionRuntime(config *Config, db database.Client, policy *authorizati
 	if mode == authz.ModeOff {
 		return nil, nil
 	}
-	catalog, err := authorization.NewCatalog(nil)
+	catalog, err := executionCatalog(config)
 	if err != nil {
 		return nil, fmt.Errorf("create execution catalog: %w", err)
 	}

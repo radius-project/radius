@@ -64,6 +64,14 @@ type authoring patterns.
 - Treat persistence, queueing, and secrets as shared runtime dependencies rather
   than business logic destinations.
 
+### Resource persistence
+
+When UCP's authorization mode is `enforce`, `dynamic-rp` holds no database or queue connection of its own. [`initProviderBackends`](../../pkg/dynamicrp/options.go) builds the UCP data-access client at startup and fails startup on invalid configuration; there is no direct-database fallback. Its store is the UCP [component store](ucp.md#provider-data-access-and-backend-isolation), and the status manager's queue denies every enqueue. In `off` and `dryRun` modes the frontend, worker, and controllers keep the shared database and queue, because `dryRun` issues no execution records to hold. Each layer writes only under an operation UCP assigned to `dynamic-rp` for that exact resource:
+
+- **Frontend.** [`initialize`](../../pkg/dynamicrp/frontend/service.go) installs `FrontendIngress`. Every `PUT` or `DELETE` must come from UCP and carry a valid execution envelope; the ingress claims it with `ClaimFrontend` before any controller runs. The async `PUT` and `DELETE` controllers then start the held operation with `StartHeldAsync` instead of saving the record and enqueueing. Reads pass through and use the component store.
+- **Worker.** The worker processes only messages that name a UCP operation and refuses legacy messages. It claims each message, extends the lease while the controller runs, writes the resource state and operation status, and completes the operation through UCP.
+- **Controllers.** Backend controllers call `BaseController.Store(ctx)`, and saves must be conditional (`WithETag` or `WithCreateOnly`).
+
 ## Change This Safely
 
 ### Scoped `containerImages` Bicep Hook

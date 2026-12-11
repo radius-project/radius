@@ -198,6 +198,18 @@ A UCP that ran Off or DryRun logs a latch token, and UCP in Enforce rejects exec
 
 The token is not proof of backend isolation. This layer additionally requires a live isolation-readiness check before starting or reusing an enforce epoch. Production intentionally supplies no check yet: execution mutation APIs return `503 AuthorizationUnavailable` until Stack D (#13680) supplies it, even with a correct confirmation token. Do not start a recovery transition expecting the token alone to enable these APIs; `GET /status` remains available for inspection.
 
+### Dynamic RP resource type ownership
+
+When `global.rbac.enabled` is set, UCP lets Dynamic RP persist only the resource types it owns. In DryRun, Dynamic RP keeps its direct store. Dynamic RP always owns the `Radius.AI`, `Radius.Compute`, `Radius.Data`, `Radius.Messaging`, `Radius.Security` and `Radius.Storage` namespaces. To let Dynamic RP persist a user-defined resource type, list its exact name in `dynamicrp.ownedResourceTypes`:
+
+```bash
+rad install kubernetes \
+  --set global.rbac.enabled=true \
+  --set 'dynamicrp.ownedResourceTypes={Contoso.Example/widgets}'
+```
+
+The list accepts exact types only, not namespaces or wildcards, and cannot name a type that another component owns, a type in the `System.*`, `Microsoft.*` or `AWS.*` namespaces, or the same type twice. Registering a resource type does not add it: UCP fails closed for an unlisted custom type until the list includes it. Changing the list rolls the UCP pods so the change takes effect. The setting has no effect when authorization is off.
+
 ### Custom Container Registry
 
 By default, Radius pulls container images from GitHub Container Registry (ghcr.io). For air-gapped environments or when using private registries, you can configure a custom container registry using the `global.imageRegistry` parameter.
