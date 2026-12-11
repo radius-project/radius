@@ -76,6 +76,8 @@ func (h *TrialComponent) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *TrialComponent) Options() native.Options {
 	return native.Options{
+		// Cloud Control can't create it in any region checked, so its behavior can't be compared with this handler's.
+		Routing:    native.KeepNative,
 		List:       native.ListRegion,
 		Recovery:   native.RecoverByIdentifier,
 		Equivalent: equivalent,
@@ -174,9 +176,32 @@ func timeOf(properties map[string]any, name string) (*time.Time, error) {
 	return &t, nil
 }
 
+// nonEmpty are the strings an update can't set to "", with what to set instead: DisplayName needs a character, and
+// StartTime and EndTime a date and time. UpdateTrialComponent can't clear them, so treating "" as left out would leave
+// AWS's value and read as changed on every deploy. A create rejects only DisplayName, because it leaves out a time set
+// to "", which then reads as unset.
+var nonEmpty = map[string]string{
+	"DisplayName": "set a name, or leave it out",
+	"StartTime":   "set a date and time in RFC 3339 format, such as 2026-01-02T15:04:05Z, or leave it out",
+	"EndTime":     "set a date and time in RFC 3339 format, such as 2026-01-02T15:04:05Z, or leave it out",
+}
+
+// checkNonEmpty rejects the first of names, in order, that is in nonEmpty and that p sets to "".
+func checkNonEmpty(p map[string]any, names []string) error {
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if want, ok := nonEmpty[name]; ok && awsapi.SetsEmpty(p, name) {
+			return awsapi.Empty(name, want)
+		}
+	}
+	return nil
+}
+
 // Create creates the trial component.
 func (h *TrialComponent) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
+	if err := checkNonEmpty(p, []string{"DisplayName"}); err != nil {
+		return "", err
+	}
 	input := &sagemaker.CreateTrialComponentInput{}
 	if err := awsapi.Decode(awsapi.Without(p, append([]string{"Tags"}, timeProperties...)...), input); err != nil {
 		return "", err
@@ -223,9 +248,12 @@ func (h *TrialComponent) Update(ctx context.Context, request native.UpdateReques
 // updateInput returns the UpdateTrialComponent input for the request's changes, or nil when none of them needs it.
 func updateInput(request native.UpdateRequest) (*sagemaker.UpdateTrialComponentInput, error) {
 	changed := awsapi.Changed(request)
+	if err := checkNonEmpty(request.Desired, changed); err != nil {
+		return nil, err
+	}
 	input := &sagemaker.UpdateTrialComponentInput{TrialComponentName: aws.String(request.Identifier)}
 	update := false
-	if name := awsapi.String(request.Desired, "DisplayName"); name != "" && slices.Contains(changed, "DisplayName") {
+	if name, ok := request.Desired["DisplayName"].(string); ok && slices.Contains(changed, "DisplayName") {
 		input.DisplayName, update = aws.String(name), true
 	}
 	if status, ok := request.Desired["Status"].(map[string]any); ok && slices.Contains(changed, "Status") {

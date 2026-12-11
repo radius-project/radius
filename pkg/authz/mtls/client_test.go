@@ -40,6 +40,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/idna"
 
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -87,6 +88,151 @@ func TestNewUpgradeTransport_Off(t *testing.T) {
 	require.Same(t, plain, rt)
 }
 
+func TestNewUpgradeTransport_EngineProviders(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []authz.TLSProvider{authz.TLSProviderRadius, authz.TLSProviderExternal} {
+		for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+			t.Run(string(provider)+"/"+string(mode), func(t *testing.T) {
+				t.Parallel()
+				ca := newCA(t)
+				options := authz.Options{Mode: mode, TLSProvider: provider, Namespace: testNamespace}
+				if provider == authz.TLSProviderRadius {
+					options.CertificateDirectory = t.TempDir()
+					options.CADirectory = options.CertificateDirectory
+					writeFiles(t, options.CertificateDirectory, ca.issue(t, certOptions{uris: spiffeURIs("bicep-de")}), ca.pem)
+				}
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				require.NoError(t, err)
+				srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					id, ok := authz.IdentityFromContext(r.Context())
+					require.True(t, ok)
+					require.Equal(t, "ucp."+testNamespace+".svc", id.String())
+					require.Empty(t, r.Header.Get("Authorization"))
+					w.WriteHeader(http.StatusNoContent)
+				})}
+				done := make(chan error, 1)
+				serverOptions := options
+				go func() {
+					done <- Serve(t.Context(), srv, ln, serverOptions, Receiver{Name: "bicep-de", AllowedCallers: []string{"ucp"}, KeySource: &staticKeys{}})
+				}()
+				t.Cleanup(func() {
+					_ = srv.Close()
+					require.ErrorIs(t, <-done, http.ErrServerClosed)
+				})
+
+				options.TokenDirectory = t.TempDir()
+				writeToken(t, options.TokenDirectory, "bicep-de", mintToken(t, "ucp", "bicep-de"))
+				plain := &recordingTransport{}
+				rt, err := NewUpgradeTransport(options, plain, []string{"bicep-de"}, "http://bicep-de."+testNamespace+".svc:6443")
+				require.NoError(t, err)
+				upgraded := rt.(*upgradeTransport)
+				var transport *http.Transport
+				switch engine := upgraded.secure["bicep-de"].(type) {
+				case *clientTransport:
+					transport = engine.Transport
+				case *externalTransport:
+					transport = engine.Transport
+				default:
+					t.Fatalf("unexpected engine transport %T", engine)
+				}
+				dial := transport.DialContext
+				transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return dial(ctx, network, ln.Addr().String())
+				}
+				c := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+				t.Cleanup(transport.CloseIdleConnections)
+				for _, host := range []string{"bicep-de", "bicep-de." + testNamespace, "bicep-de." + testNamespace + ".svc"} {
+					request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+":6443/deployments", nil)
+					require.NoError(t, err)
+					request.Header.Set("Authorization", "Bearer must-not-be-forwarded")
+					request.Header["authorization"] = []string{"Bearer also-must-not-be-forwarded"}
+					response, err := c.Do(request)
+					require.NoError(t, err)
+					require.NoError(t, response.Body.Close())
+					require.Equal(t, http.StatusNoContent, response.StatusCode)
+					require.Equal(t, "Bearer must-not-be-forwarded", request.Header.Get("Authorization"))
+					require.Equal(t, "http", request.URL.Scheme)
+				}
+				require.Empty(t, plain.urls, "never fall back to the unauthenticated transport")
+			})
+		}
+	}
+}
+
+func TestExternalClientTransport_RotationAndErrors(t *testing.T) {
+	t.Parallel()
+	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+	options.CertificateDirectory, options.CADirectory = "/does-not-exist", "/does-not-exist"
+	writeToken(t, options.TokenDirectory, "ucp", "first-token")
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Header.Get("Authorization"))
+	}))
+	defer srv.Close()
+	rt, err := NewClientTransport(options, "ucp", srv.Listener.Addr().String())
+	require.NoError(t, err, "external must not read certificate or CA material")
+	c := &http.Client{Transport: rt}
+	defer c.CloseIdleConnections()
+	for _, value := range []string{"first-token", "rotated-token-with-different-length"} {
+		writeToken(t, options.TokenDirectory, "ucp", value)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, nil)
+		require.NoError(t, err)
+		req.Header = nil
+		response, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Nil(t, req.Header)
+	}
+
+	require.Equal(t, []string{"Bearer first-token", "Bearer rotated-token-with-different-length"}, got)
+	require.NoError(t, os.Remove(filepath.Join(options.TokenDirectory, "ucp", TokenFile)))
+	_, err = c.Get(srv.URL)
+	require.ErrorContains(t, err, "failed to read ServiceAccount token")
+	_, err = c.Get("https://ucp." + testNamespace + ".svc:9444")
+	require.ErrorContains(t, err, "requires http")
+	require.Len(t, got, 2)
+	options.TLSProvider = "typo"
+	_, err = NewClientTransport(options, "ucp")
+	require.ErrorContains(t, err, "invalid TLS provider")
+}
+
+func TestTokenTransportRejectClosesBody(t *testing.T) {
+	const authority = "ucp.custom.svc:12345"
+	token := newTokenFile(filepath.Join(t.TempDir(), "missing"))
+	external := &externalTransport{token: token, authorities: []string{authority}}
+	for _, tt := range []struct {
+		rt              http.RoundTripper
+		url, host, want string
+	}{
+		{external, "https://" + authority, "", "requires http"},
+		{external, "http://ucp.custom.svc:12346", "", "unconfigured destination"},
+		{external, "http://elsewhere:12345", "", "unconfigured destination"},
+		{external, "http://" + authority, "elsewhere", "unconfigured destination"},
+		{external, "http://" + authority, "", "failed to read ServiceAccount token"},
+	} {
+		pr, pw := io.Pipe()
+		req, err := http.NewRequest(http.MethodPut, tt.url, pr)
+		require.NoError(t, err)
+		req.Host = tt.host
+		_, err = tt.rt.RoundTrip(req)
+		require.ErrorContains(t, err, tt.want)
+		// Close the writer so a leak returns EOF rather than blocking.
+		require.NoError(t, pw.Close())
+		_, err = pr.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.ErrClosedPipe)
+	}
+}
+
+// TestNewClientTransport_ClientOnly checks that a caller without a server certificate needs only
+// the CA directory.
+func TestNewClientTransport_ClientOnly(t *testing.T) {
+	ca := newCA(t)
+	options := clientOptions(t, ca.pem, authz.ModeEnforce)
+	options.CertificateDirectory = ""
+	_, err := NewClientTransport(options, "ucp")
+	require.NoError(t, err)
+}
+
 func TestNewClientTransport_ConfigErrors(t *testing.T) {
 	ca := newCA(t)
 	valid := clientOptions(t, ca.pem, authz.ModeEnforce)
@@ -97,9 +243,9 @@ func TestNewClientTransport_ConfigErrors(t *testing.T) {
 		receiver string
 		want     string
 	}{
-		{name: "missing certificate directory", modify: func(o *authz.Options) { o.CertificateDirectory = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
-		{name: "missing token directory", modify: func(o *authz.Options) { o.TokenDirectory = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
-		{name: "missing namespace", modify: func(o *authz.Options) { o.Namespace = "" }, want: "requires certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing CA directory", modify: func(o *authz.Options) { o.CertificateDirectory, o.CADirectory = "", "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing token directory", modify: func(o *authz.Options) { o.TokenDirectory = "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
+		{name: "missing namespace", modify: func(o *authz.Options) { o.Namespace = "" }, want: "requires caDirectory or certificateDirectory, tokenDirectory, and namespace"},
 		{name: "missing receiver", receiver: "-", want: "receiver is required"},
 		{name: "no CA bundle", modify: func(o *authz.Options) { o.CertificateDirectory, o.CADirectory = t.TempDir(), "" }, want: "failed to load CA bundle"},
 		{name: "no CA bundle in CA directory", modify: func(o *authz.Options) { o.CADirectory = t.TempDir() }, want: "failed to load CA bundle"},
@@ -146,8 +292,13 @@ func TestUpgradeTransport_Routing(t *testing.T) {
 				"http://applications-rp.radius-system:5443/a",
 				"http://dynamic-rp.radius-system.svc:8082/a",
 				"https://dynamic-rp.radius-system:8082/a",
+				"http://dynamic-rp.radius-system.svc.cluster.local:8082/a",
+				"http://DYNAMIC-RP.radius-system:8082/a",
+				"http://applications-rp.radius-system.svc.cluster.local.:5443/a",
 				"http://bicep-de.radius-system:6443/a",
 				"http://applications-rp.other:5443/a",
+				"http://applications-rp.radius-systemx:5443/a",
+				"http://applications-rp.radius-system.svcx:5443/a",
 				"https://example.com/a",
 			} {
 				req, err := http.NewRequest(http.MethodGet, u, nil)
@@ -162,10 +313,15 @@ func TestUpgradeTransport_Routing(t *testing.T) {
 				"https://applications-rp.radius-system:5443/a",
 				"https://dynamic-rp.radius-system.svc:8082/a",
 				"https://dynamic-rp.radius-system:8082/a",
+				"https://dynamic-rp.radius-system.svc.cluster.local:8082/a",
+				"https://DYNAMIC-RP.radius-system:8082/a",
+				"https://applications-rp.radius-system.svc.cluster.local.:5443/a",
 			}, secure.urls)
 			require.Equal(t, []string{
 				"http://bicep-de.radius-system:6443/a",
 				"http://applications-rp.other:5443/a",
+				"http://applications-rp.radius-systemx:5443/a",
+				"http://applications-rp.radius-system.svcx:5443/a",
 				"https://example.com/a",
 			}, plain.urls)
 		})
@@ -502,7 +658,10 @@ func TestTokenFile(t *testing.T) {
 // dialTo sends every connection of the transport for host to addr.
 func dialTo(t *testing.T, rt http.RoundTripper, host, addr string) {
 	t.Helper()
-	secure := rt.(*upgradeTransport).secure[host].(*clientTransport)
+	upgraded := rt.(*upgradeTransport)
+	_, component, err := NormalizeComponentHost(host, upgraded.namespace, upgraded.components)
+	require.NoError(t, err)
+	secure := upgraded.secure[component].(*clientTransport)
 	secure.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
@@ -511,7 +670,7 @@ func dialTo(t *testing.T, rt http.RoundTripper, host, addr string) {
 
 // TestClientTransport_RotationMidHandshake rotates the client's CA bundle to a new CA while
 // the server is handling the client hello. The connection must finish with the bundle it
-// started with, and the next connection must use the new bundle.
+// started with, but must not enter the HTTP pool after that bundle is retired.
 func TestClientTransport_RotationMidHandshake(t *testing.T) {
 	oldCA, newCA := newCA(t), newCA(t)
 	options := clientOptions(t, oldCA.pem, authz.ModeEnforce)
@@ -534,8 +693,11 @@ func TestClientTransport_RotationMidHandshake(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	var received atomic.Int32
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			received.Add(1)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() { _ = srv.Serve(ln) }()
@@ -550,12 +712,16 @@ func TestClientTransport_RotationMidHandshake(t *testing.T) {
 	t.Cleanup(transport.CloseIdleConnections)
 	client := &http.Client{Transport: transport}
 
-	require.Equal(t, http.StatusOK, send(t, client, "https://applications-rp.radius-system.svc:5443/", ""))
+	resp, err := client.Get("https://applications-rp.radius-system.svc:5443/")
+	if resp != nil {
+		require.NoError(t, resp.Body.Close())
+	}
+	require.ErrorContains(t, err, "retired")
 
 	// A new connection uses the rotated bundle, which does not trust the old server.
-	transport.CloseIdleConnections()
 	_, err = client.Get("https://applications-rp.radius-system.svc:5443/")
 	require.ErrorContains(t, err, "unknown authority")
+	require.Zero(t, received.Load(), "neither request may reach the retired peer")
 }
 
 func expiringCA(t *testing.T, parent *testCA, notAfter time.Time) testCA {
@@ -721,7 +887,11 @@ func TestClientTransport_PeerExpiresOnOpenConnection(t *testing.T) {
 						require.NoError(t, err)
 						require.False(t, reused, "renewal must replace the expired peer connection")
 					} else {
-						require.ErrorContains(t, err, "certificate has expired")
+						if kind == "root" {
+							requireCode(t, err, authz.CodeCertificateExpired)
+						} else {
+							require.ErrorContains(t, err, "certificate has expired")
+						}
 					}
 					if http2 {
 						_, err := io.Copy(io.Discard, stream.Body)
@@ -893,4 +1063,467 @@ func get(c *http.Client, url string) (int, error) {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode, nil
+}
+
+func TestNormalizeComponentHostIDNA(t *testing.T) {
+	for _, host := range []string{
+		"applications-rp.radius-system",
+		"ａｐｐｌｉｃａｔｉｏｎｓ-rp.radius-system",
+		"applications-rp\u3002radius-system",
+		"applications\u00ad-rp.radius-system.svc.cluster.local",
+	} {
+		_, component, err := NormalizeComponentHost(host, "radius-system", []string{"applications-rp"})
+		require.NoError(t, err, host)
+		require.Equal(t, "applications-rp", component, host)
+	}
+	_, component, err := NormalizeComponentHost("applications-rp.other", "radius-system", []string{"applications-rp"})
+	require.NoError(t, err)
+	require.Empty(t, component)
+	_, _, err = NormalizeComponentHost("applications-rp\u200d.radius-system", "radius-system", []string{"applications-rp"})
+	require.Error(t, err, "invalid IDNA must fail before classification")
+}
+
+// TestNewUpgradeTransport_ExternalEndpointFQDN checks that the external provider accepts an
+// endpoint spelled with the cluster domain, and the short aliases, as configured authorities.
+func TestNewUpgradeTransport_ExternalEndpointFQDN(t *testing.T) {
+	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+	writeToken(t, options.TokenDirectory, "dynamic-rp", mintToken(t, "ucp", "dynamic-rp"))
+	fqdn := "dynamic-rp." + testNamespace + ".svc.cluster.local:8082"
+	rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"dynamic-rp"}, "http://"+fqdn)
+	require.NoError(t, err)
+	external, ok := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+	require.True(t, ok)
+	require.Contains(t, external.authorities, fqdn)
+	require.Contains(t, external.authorities, "dynamic-rp:8082")
+	require.Contains(t, external.authorities, "dynamic-rp."+testNamespace+".svc:8082")
+
+	// A trailing dot names the same host on either side of the comparison, but the request
+	// dials the configured endpoint, never a short or rooted alias.
+	for _, tc := range []struct{ configured, requested, dialed string }{
+		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", dialed: fqdn},
+		{configured: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", requested: fqdn, dialed: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082"},
+		{configured: fqdn, requested: "dynamic-rp.:8082", dialed: fqdn},
+		{configured: fqdn, requested: "DYNAMIC-RP." + testNamespace + ".:8082", dialed: fqdn},
+		// A short alias may resolve elsewhere through the search list, so it dials the configured endpoint.
+		{configured: fqdn, requested: "dynamic-rp:8082", dialed: fqdn},
+		{configured: fqdn, requested: "dynamic-rp." + testNamespace + ".svc:8082", dialed: fqdn},
+		// A full name of a configured short endpoint dials the configured endpoint.
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: fqdn, dialed: "dynamic-rp." + testNamespace + ":8082"},
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: "dynamic-rp." + testNamespace + ".svc.cluster.local.:8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
+		{configured: "dynamic-rp." + testNamespace + ":8082", requested: "ｄｙｎａｍｉｃ-rp." + testNamespace + ":8082", dialed: "dynamic-rp." + testNamespace + ":8082"},
+	} {
+		t.Run(tc.requested, func(t *testing.T) {
+			recorder := &recordingTransport{}
+			rt, err := NewUpgradeTransport(options, recorder, []string{"dynamic-rp"}, "http://"+tc.configured)
+			require.NoError(t, err)
+			external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+			reached := errors.New("reached the network")
+			var dialed string
+			external.Transport = &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+				dialed = addr
+				return nil, reached
+			}}
+			req, err := http.NewRequest(http.MethodGet, "http://"+tc.requested+"/", nil)
+			require.NoError(t, err)
+			requested := req.URL.String()
+			resp, err := rt.RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.ErrorIs(t, err, reached)
+			require.Equal(t, tc.dialed, dialed)
+			require.Equal(t, requested, req.URL.String(), "caller's request is unchanged")
+		})
+	}
+
+	t.Run("full name at another port", func(t *testing.T) {
+		rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"dynamic-rp"}, "http://dynamic-rp."+testNamespace+":8082")
+		require.NoError(t, err)
+		external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+		external.Transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			t.Fatal("an unconfigured port must not be dialed")
+			return nil, nil
+		}}
+		req, err := http.NewRequest(http.MethodGet, "http://dynamic-rp."+testNamespace+".svc.cluster.local:9999/", nil)
+		require.NoError(t, err)
+		_, err = rt.RoundTrip(req)
+		require.ErrorContains(t, err, "refuses unconfigured destination")
+	})
+}
+
+// TestNewUpgradeTransport_ExternalEndpointsSharePort checks that, with two configured endpoints for
+// one component at the same port, an exact configured authority dials itself in either order and an
+// alias that names both is refused.
+func TestNewUpgradeTransport_ExternalEndpointsSharePort(t *testing.T) {
+	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+	writeToken(t, options.TokenDirectory, "dynamic-rp", mintToken(t, "ucp", "dynamic-rp"))
+	local := "dynamic-rp." + testNamespace + ".svc.cluster.local:8082"
+	remote := "dynamic-rp." + testNamespace + ".svc.remote.example:8082"
+	svc := "dynamic-rp." + testNamespace + ".svc:8082"
+
+	// dial sends a request for host through a transport configured with endpoints and returns
+	// the address dialed, or "" with the error when the request is refused.
+	dial := func(t *testing.T, host string, endpoints ...string) (string, error) {
+		rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"dynamic-rp"}, endpoints...)
+		require.NoError(t, err)
+		external := rt.(*upgradeTransport).secure["dynamic-rp"].(*externalTransport)
+		reached := errors.New("reached the network")
+		var dialed string
+		external.Transport = &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			dialed = addr
+			return nil, reached
+		}}
+		req, err := http.NewRequest(http.MethodGet, "http://"+host+"/", nil)
+		require.NoError(t, err)
+		resp, err := rt.RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if errors.Is(err, reached) {
+			return dialed, nil
+		}
+		require.Empty(t, dialed)
+		return "", err
+	}
+
+	for _, tc := range []struct{ configured [2]string }{{[2]string{local, remote}}, {[2]string{remote, local}}} {
+		endpoints := []string{"http://" + tc.configured[0], "http://" + tc.configured[1]}
+		t.Run(tc.configured[0], func(t *testing.T) {
+			for requested, want := range map[string]string{
+				local:  local,
+				remote: remote,
+				"DYNAMIC-RP." + testNamespace + ".svc.remote.example.:8082": remote,
+			} {
+				dialed, err := dial(t, requested, endpoints...)
+				require.NoError(t, err, requested)
+				require.Equal(t, want, dialed, requested)
+			}
+			for _, ambiguous := range []string{"dynamic-rp:8082", svc, "dynamic-rp." + testNamespace + ".svc.other.example:8082"} {
+				_, err := dial(t, ambiguous, endpoints...)
+				require.ErrorContains(t, err, "refuses unconfigured destination", ambiguous)
+			}
+		})
+	}
+
+	t.Run("exact authority wins over another endpoint's alias", func(t *testing.T) {
+		for _, order := range [][]string{{svc, local}, {local, svc}} {
+			for _, host := range []string{svc, local} {
+				dialed, err := dial(t, host, "http://"+order[0], "http://"+order[1])
+				require.NoError(t, err)
+				require.Equal(t, host, dialed)
+			}
+			// Another qualified spelling names both endpoints, so it is refused without dialing.
+			_, err := dial(t, "dynamic-rp."+testNamespace+".svc.other.example:8082", "http://"+order[0], "http://"+order[1])
+			require.ErrorContains(t, err, "refuses unconfigured destination")
+		}
+	})
+}
+
+// TestUpgradeTransport_IDNAEquivalentHosts checks that a component name spelled in a form net/http
+// maps to the component's ASCII name before dialing never takes the plain transport.
+func TestUpgradeTransport_IDNAEquivalentHosts(t *testing.T) {
+	equivalent := []string{
+		"http://ａｐｐｌｉｃａｔｉｏｎｓ-rp.radius-system:5443/a",
+		"http://applications-rp\u3002radius-system:5443/a",
+		"http://applications\u00ad-rp.radius-system.svc.cluster.local:5443/a",
+	}
+	for _, u := range equivalent {
+		reached := errors.New("reached the network")
+		var dialed string
+		dialer := &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+			dialed = addr
+			return nil, reached
+		}}
+		req, err := http.NewRequest(http.MethodGet, u, nil)
+		require.NoError(t, err)
+		_, err = dialer.RoundTrip(req)
+		require.ErrorIs(t, err, reached)
+		require.True(t, strings.HasPrefix(dialed, "applications-rp.radius-system"), "net/http dials %q for %s", dialed, u)
+	}
+
+	ca := newCA(t)
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			plain, secure := &recordingTransport{}, &recordingTransport{}
+			rt, err := NewUpgradeTransport(clientOptions(t, ca.pem, mode), plain, []string{"applications-rp"})
+			require.NoError(t, err)
+			rt.(*upgradeTransport).secure["applications-rp"] = secure
+			for _, u := range equivalent {
+				req, err := http.NewRequest(http.MethodGet, u, nil)
+				require.NoError(t, err)
+				_, err = rt.RoundTrip(req)
+				require.NoError(t, err)
+			}
+			require.Empty(t, plain.urls)
+			require.Len(t, secure.urls, len(equivalent))
+
+			// A host net/http cannot convert would be dialed as spelled, so it is refused.
+			body := &closeRecorder{Reader: strings.NewReader("body")}
+			req, err := http.NewRequest(http.MethodGet, "http://applications-rp\u200d.radius-system:5443/a", body)
+			require.NoError(t, err)
+			_, err = rt.RoundTrip(req)
+			require.Error(t, err)
+			require.Empty(t, plain.urls)
+			require.True(t, body.closed.Load())
+		})
+	}
+}
+
+// TestNewUpgradeTransport_ExternalEndpointsShareAlias checks that, when several configured
+// endpoints spell one component, a request for a configured authority dials that authority in
+// either declaration order, and a short alias that names more than one endpoint is refused rather
+// than sent to whichever endpoint was declared first.
+func TestNewUpgradeTransport_ExternalEndpointsShareAlias(t *testing.T) {
+	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+	writeToken(t, options.TokenDirectory, "bicep-de", mintToken(t, "ucp", "bicep-de"))
+	remote := "bicep-de." + testNamespace + ".svc.east.example:6443"
+	local := "bicep-de:6443"
+	relative := "bicep-de." + testNamespace + ".svc:6443"
+	rooted := "bicep-de." + testNamespace + ".svc.:6443"
+
+	for _, tc := range []struct {
+		name              string
+		endpoints         []string
+		requested, dialed string
+	}{
+		{name: "explicit after alias owner", endpoints: []string{remote, local}, requested: local, dialed: local},
+		{name: "explicit before alias owner", endpoints: []string{local, remote}, requested: local, dialed: local},
+		{name: "fqdn with short endpoint", endpoints: []string{local, remote}, requested: remote, dialed: remote},
+		{name: "unique alias", endpoints: []string{remote}, requested: "bicep-de." + testNamespace + ":6443", dialed: remote},
+		// A rooted name skips the resolver search list, so it is a different dial target from its relative spelling.
+		{name: "relative beside rooted", endpoints: []string{rooted, relative}, requested: relative, dialed: relative},
+		{name: "rooted beside relative", endpoints: []string{relative, rooted}, requested: rooted, dialed: rooted},
+		{name: "unconfigured spelling of two targets", endpoints: []string{relative, rooted}, requested: "BICEP-DE." + testNamespace + ".SVC:6443", dialed: relative},
+		// An alias of two endpoints stays refused even when it is the relative form of a rooted endpoint.
+		{name: "ambiguous relative of rooted", endpoints: []string{rooted, remote}, requested: relative},
+		{name: "ambiguous relative of rooted reversed", endpoints: []string{remote, rooted}, requested: relative},
+		// A configured spelling that is also an alias of another endpoint dials itself, but its
+		// rooted form is ambiguous.
+		{name: "configured relative shared with fqdn", endpoints: []string{relative, remote}, requested: relative, dialed: relative},
+		{name: "rooted form of shared relative", endpoints: []string{relative, remote}, requested: rooted},
+		{name: "rooted form of shared relative reversed", endpoints: []string{remote, relative}, requested: rooted},
+		{name: "ambiguous alias", endpoints: []string{remote, "bicep-de." + testNamespace + ".svc.west.example:6443"}, requested: local},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var endpoints []string
+			for _, e := range tc.endpoints {
+				endpoints = append(endpoints, "http://"+e)
+			}
+			rt, err := NewUpgradeTransport(options, &recordingTransport{}, []string{"bicep-de"}, endpoints...)
+			require.NoError(t, err)
+			external := rt.(*upgradeTransport).secure["bicep-de"].(*externalTransport)
+			reached := errors.New("reached the network")
+			var dialed string
+			external.Transport = &http.Transport{DialContext: func(_ context.Context, _ string, addr string) (net.Conn, error) {
+				dialed = addr
+				return nil, reached
+			}}
+			req, err := http.NewRequest(http.MethodGet, "http://"+tc.requested+"/", nil)
+			require.NoError(t, err)
+			resp, err := rt.RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if tc.dialed == "" {
+				require.ErrorContains(t, err, "refuses unconfigured destination")
+				require.Empty(t, dialed)
+				return
+			}
+			require.ErrorIs(t, err, reached)
+			require.Equal(t, tc.dialed, dialed)
+		})
+	}
+}
+
+func TestNewUpgradeTransport_ExternalEffectivePorts(t *testing.T) {
+	t.Parallel()
+	east := "bicep-de." + testNamespace + ".svc.east.example"
+	west := "bicep-de." + testNamespace + ".svc.west.example"
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		for _, tc := range []struct {
+			name      string
+			endpoints []string
+			refused   []string
+			allowed   map[string]string
+		}{
+			{
+				name: "default port ambiguity", endpoints: []string{east, west + ":80"},
+				refused: []string{"bicep-de", "bicep-de:80", "bicep-de:080", "bicep-de." + testNamespace + ".svc:80"},
+				allowed: map[string]string{east: east, west + ":80": west + ":80"},
+			},
+			{
+				name: "padded port ambiguity", endpoints: []string{east + ":6443", west + ":06443"},
+				refused: []string{"bicep-de:6443", "bicep-de:06443"},
+				allowed: map[string]string{east + ":6443": east + ":6443", west + ":06443": west + ":06443"},
+			},
+			{
+				name: "repeated destination", endpoints: []string{east, east},
+				allowed: map[string]string{"bicep-de": east, "bicep-de:80": east, "bicep-de:080": east},
+			},
+			{
+				name: "same destination different port spelling", endpoints: []string{east, east + ":80"},
+				allowed: map[string]string{east: east, east + ":80": east + ":80", "bicep-de": east, "bicep-de:080": east},
+			},
+			{
+				name: "empty port", endpoints: []string{east + ":"},
+				allowed: map[string]string{east + ":": east, east: east, "bicep-de:80": east},
+			},
+			{
+				name: "rooted empty port", endpoints: []string{east + ".:"},
+				allowed: map[string]string{east + ".:": east + ".", east + ".": east + ".", "bicep-de:80": east + "."},
+			},
+		} {
+			for _, reversed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/reversed=%t", mode, tc.name, reversed), func(t *testing.T) {
+					t.Parallel()
+					options := authz.Options{Mode: mode, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+					writeToken(t, options.TokenDirectory, "bicep-de", "engine-token")
+					var endpoints []string
+					for i := range tc.endpoints {
+						if reversed {
+							i = len(tc.endpoints) - 1 - i
+						}
+
+						endpoints = append(endpoints, "http://"+tc.endpoints[i])
+					}
+					plain := &recordingTransport{}
+					rt, err := NewUpgradeTransport(options, plain, []string{"bicep-de"}, endpoints...)
+					require.NoError(t, err)
+					external := rt.(*upgradeTransport).secure["bicep-de"].(*externalTransport)
+					var dialed string
+					hosts := make(chan string, 1)
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						hosts <- r.Host
+						w.WriteHeader(http.StatusNoContent)
+					}))
+					t.Cleanup(server.Close)
+					dialer := &net.Dialer{}
+					external.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						dialed = addr
+						return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+					}}
+					t.Cleanup(external.CloseIdleConnections)
+					client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+					for _, host := range tc.refused {
+						dialed = ""
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/", nil)
+						require.NoError(t, err)
+						response, err := client.Do(request)
+						if response != nil {
+							require.NoError(t, response.Body.Close())
+						}
+						require.ErrorContains(t, err, "refuses unconfigured destination", host)
+						require.Empty(t, dialed, host)
+						require.Empty(t, hosts, "no receiver sees an ambiguous request")
+					}
+					for host, target := range tc.allowed {
+						// Equivalent configured destinations retain the first spelling for aliases.
+						if reversed && tc.name == "same destination different port spelling" && (host == "bicep-de" || strings.HasPrefix(host, "bicep-de:")) {
+							target = east + ":80"
+						}
+						request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+"/", nil)
+						require.NoError(t, err)
+						response, err := client.Do(request)
+						require.NoError(t, err, host)
+						require.NoError(t, response.Body.Close())
+						require.Equal(t, http.StatusNoContent, response.StatusCode)
+						address := target
+						if !strings.Contains(address, ":") {
+							address += ":80"
+						}
+						require.Equal(t, address, dialed, host)
+						select {
+						case got := <-hosts:
+							require.Equal(t, target, got, host)
+						default:
+							t.Fatal("response completed without reaching the receiver")
+						}
+					}
+					require.Empty(t, plain.urls)
+				})
+			}
+		}
+	}
+}
+
+func TestNewUpgradeTransport_ExternalUnicodeDestinations(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		for _, labels := range [][2]string{{"\u03bf\u03c2", "\u03bf\u03c3"}, {"\u0130", "i"}} {
+			for _, reversed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/%s/reversed=%t", mode, labels[0], labels[1], reversed), func(t *testing.T) {
+					t.Parallel()
+					options := authz.Options{Mode: mode, TLSProvider: authz.TLSProviderExternal, Namespace: testNamespace, TokenDirectory: t.TempDir()}
+					writeToken(t, options.TokenDirectory, "bicep-de", "test-engine-token")
+					hosts := []string{
+						"bicep-de." + testNamespace + ".svc." + labels[0] + ":6443",
+						"bicep-de." + testNamespace + ".svc." + labels[1] + ":6443",
+					}
+					if reversed {
+						hosts[0], hosts[1] = hosts[1], hosts[0]
+					}
+					plain := &recordingTransport{}
+					rt, err := NewUpgradeTransport(options, plain, []string{"bicep-de"}, "http://"+hosts[0], "http://"+hosts[1])
+					require.NoError(t, err)
+					external := rt.(*upgradeTransport).secure["bicep-de"].(*externalTransport)
+					type received struct{ host, body, token string }
+					seen := make(chan received, 1)
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						body, err := io.ReadAll(r.Body)
+						if err != nil {
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						seen <- received{r.Host, string(body), r.Header.Get("Authorization")}
+						w.WriteHeader(http.StatusNoContent)
+					}))
+					t.Cleanup(server.Close)
+					var dialed string
+					dialer := &net.Dialer{}
+					external.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+						dialed = addr
+						return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+					}}
+					t.Cleanup(external.CloseIdleConnections)
+					client := &http.Client{Transport: rt, Timeout: 5 * time.Second}
+					for _, host := range hosts {
+						for _, requested := range []string{host, "BICEP-DE." + strings.TrimPrefix(host, "bicep-de.")} {
+							const body = `{"parameters":{"secret":{"value":"harmless-sentinel"}}}`
+							request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+requested+"/preflight", strings.NewReader(body))
+							require.NoError(t, err)
+							response, err := client.Do(request)
+							require.NoError(t, err)
+							require.NoError(t, response.Body.Close())
+							require.Equal(t, http.StatusNoContent, response.StatusCode)
+							// HTTP uses different IDNA profiles for dialing and the Host header.
+							name, port, err := net.SplitHostPort(host)
+							require.NoError(t, err)
+							wantDial, err := idna.Lookup.ToASCII(name)
+							require.NoError(t, err)
+							wantHost, err := idna.ToASCII(name)
+							require.NoError(t, err)
+							require.Equal(t, net.JoinHostPort(wantDial, port), dialed, requested)
+							select {
+							case got := <-seen:
+								require.Equal(t, received{net.JoinHostPort(wantHost, port), body, "Bearer test-engine-token"}, got, requested)
+							default:
+								t.Fatal("response completed without receiver dispatch")
+							}
+						}
+					}
+					dialed = ""
+					request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://bicep-de:6443/preflight", strings.NewReader("must-not-arrive"))
+					require.NoError(t, err)
+					response, err := client.Do(request)
+					if response != nil {
+						require.NoError(t, response.Body.Close())
+					}
+					require.ErrorContains(t, err, "refuses unconfigured destination")
+					require.Empty(t, dialed)
+					require.Empty(t, seen)
+					require.Empty(t, plain.urls)
+				})
+			}
+		}
+	}
 }

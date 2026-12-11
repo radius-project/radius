@@ -1,10 +1,10 @@
 {
   "resources": {
     "Radius.AI/models@2025-08-01-preview": {
-      "$ref": "types.json#/19"
+      "$ref": "types.json#/22"
     },
     "Radius.AI/search@2025-08-01-preview": {
-      "$ref": "types.json#/37"
+      "$ref": "types.json#/41"
     }
   },
   "resourceFunctions": {},

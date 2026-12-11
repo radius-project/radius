@@ -50,9 +50,15 @@ func rejected(format string, args ...any) error {
 	return &native.Failure{Message: fmt.Sprintf(format, args...), ClientError: true, Outcome: native.OutcomeRejected}
 }
 
-// notFoundOrRejected returns err as ErrNotFound when it has code, and otherwise as awsapi.Rejected does, for a read or
-// a reset, where a resource AWS doesn't have is not an error. The SDK leaves the fault of most S3 and S3 Control
-// errors unknown, such as InvalidRequest or AccessDenied.
+// notFoundOrRejected returns err as ErrNotFound when it has code, and otherwise as awsapi.Rejected does, for a reset,
+// where a resource AWS doesn't have is not an error. The SDK leaves the fault of most S3 and S3 Control errors unknown,
+// such as InvalidRequest or AccessDenied.
 func notFoundOrRejected(err error, code string) error {
 	return awsapi.Rejected(awsapi.NotFound(err, code))
+}
+
+// readFailed returns the error of a read as notFoundOrRejected does, sorted by AWS's last answer, because a read
+// changes nothing however the SDK retried it.
+func readFailed(err error, code string) error {
+	return awsapi.RejectedRead(awsapi.NotFound(err, code))
 }

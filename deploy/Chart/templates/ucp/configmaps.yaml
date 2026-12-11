@@ -3,6 +3,8 @@ kind: ConfigMap
 metadata:
   name: ucp-config
   namespace: "{{ .Release.Namespace }}"
+  annotations:
+    radius.io/tls-provider: {{ include "radius.authz.tls.provider" . | quote }}
   labels:
     app.kubernetes.io/name: ucp
     app.kubernetes.io/part-of: radius
@@ -26,7 +28,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://ucp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/ucp?sslmode=disable"
+        {{- include "radius.database.postgresql" (dict "ctx" . "name" "ucp") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -45,7 +47,7 @@ data:
         namespace: "radius-system"
 
     profilerProvider:
-      enabled: true
+      enabled: {{ .Values.ucp.profilerEnabled | default false }}
       port: 6060
     initialization:
       planes:
@@ -57,7 +59,11 @@ data:
               Applications.Dapr: "http://applications-rp.radius-system:5443"
               Applications.Datastores: "http://applications-rp.radius-system:5443"
               Applications.Messaging: "http://applications-rp.radius-system:5443"
+              {{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
+              Microsoft.Resources: "{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://bicep-de.{{ .Release.Namespace }}.svc:6443"
+              {{- else }}
               Microsoft.Resources: "http://bicep-de.radius-system:6443"
+              {{- end }}
             kind: "UCPNative"
         - id: "/planes/aws/aws"
           properties:
@@ -71,25 +77,47 @@ data:
     workerServer:
       dequeueInterval: {{ . | quote }}
     {{- end }}
+    {{- with dig "executionModeFence" "confirmNonEnforceStopped" "" .Values.ucp }}
+
+    executionModeFence:
+      confirmNonEnforceStopped: {{ . | quote }}
+    {{- end }}
 
     ucp:
       kind: kubernetes
     
     routing:
       defaultDownstreamEndpoint: "http://dynamic-rp.radius-system:8082"
+      {{- if ne (include "radius.authz.mode" .) "off" }}
+      {{- /* Owners for internal component authorization. Route URLs never assign ownership. */}}
+      componentOwners:
+        - component: "applications-rp.{{ .Release.Namespace }}.svc"
+          namespaces:
+            - Applications.Core
+            - Radius.Core
+            - Applications.Dapr
+            - Applications.Datastores
+            - Applications.Messaging
+        - component: "bicep-de.{{ .Release.Namespace }}.svc"
+          namespaces:
+            - Microsoft.Resources
+      {{- end }}
+      {{- if eq (include "radius.de.internalAuth.enabled" .) "true" }}
+      authenticateDeploymentEngine: true
+      {{- end }}
 
     metricsProvider:
       enabled: true
       serviceName: "ucp"
       prometheus:
         path: "/metrics"
-        port: 9090
+        port: {{ .Values.global.prometheus.port }}
 
     logging:
       level: "info"
       json: true
 
-    {{- with include "radius.authz.serverConfig" . | trim }}{{ . | nindent 4 }}{{- end }}
+    {{- with include "radius.authz.controllerServerConfig" . | trim }}{{ . | nindent 4 }}{{- end }}
 
     {{- if and .Values.global.zipkin .Values.global.zipkin.url }}
     tracerProvider:

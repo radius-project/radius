@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/cli/clierrors"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/retry"
 	goretry "github.com/sethvargo/go-retry"
@@ -66,8 +67,7 @@ var (
 	// three attempts that each take the whole attempt timeout.
 	chartPullRetryWindow = 3 * time.Minute
 
-	// helmChartPullBackoff returns the backoff for one chart pull. Each pull needs a new backoff because the
-	// retry window starts when the backoff is created. Tests can replace it.
+	// helmChartPullBackoff returns the backoff for one chart pull. Tests can replace it.
 	helmChartPullBackoff = newChartPullBackoff
 
 	// logChartPull shows the user that a chart pull is retrying. Tests can replace it.
@@ -82,17 +82,16 @@ func chartPullAttemptTimeout() time.Duration {
 }
 
 // newChartPullBackoff waits one second before the first retry and doubles the delay up to ten seconds, with
-// 10% jitter. It allows at most ten retries, and only within chartPullRetryWindow.
+// 10% jitter. It allows at most ten retries. The pull's retryer limits them to chartPullRetryWindow.
 func newChartPullBackoff() goretry.Backoff {
 	b := goretry.NewExponential(time.Second)
 	b = goretry.WithCappedDuration(10*time.Second, b)
 	b = goretry.WithJitterPercent(10, b)
-	b = goretry.WithMaxRetries(10, b)
-	return goretry.WithMaxDuration(chartPullRetryWindow, b)
+	return goretry.WithMaxRetries(10, b)
 }
 
 // Helm's HTTP getter returns status failures as plain errors, not typed errors.
-var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch https?://\S+ : (408|429|500|502|503|504)( .*)?$`)
+var transientHelmHTTPError = regexp.MustCompile(`^failed to fetch (https?://\S+) : (408|429|500|502|503|504|618)( .*)?$`)
 
 // ChartOptions describes the options for a Helm chart.
 type ChartOptions struct {
@@ -227,7 +226,7 @@ func (helmAction *HelmActionImpl) HelmChartFromContainerRegistry(ctx context.Con
 	backoff := reportRetries(helmChartPullBackoff(), func() {
 		logChartPull("Downloading the %s chart failed (attempt %d), retrying: %v", releaseName, attempt, attemptErr)
 	})
-	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: backoff})
+	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: backoff, MaxDuration: chartPullRetryWindow})
 	err = retryer.RetryFunc(ctx, func(context.Context) error {
 		attempt++
 		attemptOpts := pullopts
@@ -290,7 +289,8 @@ func isTransientHelmChartError(err error) bool {
 	}
 
 	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if transientHelmHTTPError.MatchString(cause.Error()) {
+		match := transientHelmHTTPError.FindStringSubmatch(cause.Error())
+		if match != nil && (match[2] != "618" || githubReleaseAssetURL.MatchString(match[1])) {
 			return true
 		}
 	}
@@ -308,16 +308,20 @@ func isTransientHelmStatus(status int) bool {
 }
 
 func (helmAction *HelmActionImpl) ApplyHelmChart(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) error {
-	_, _, err := helmAction.applyHelmChartRelease(kubeContext, helmChart, helmConf, options, vals)
+	_, _, err := helmAction.applyHelmChartRelease(context.Background(), kubeContext, helmChart, helmConf, options, vals)
 	return err
 }
 
 // applyHelmChartRelease is ApplyHelmChart that also reports whether Helm applied the chart, which it does not when
 // the chart is installed and Reinstall is not set, and returns the release Helm applied, or nil when it applied none.
-func (helmAction *HelmActionImpl) applyHelmChartRelease(kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
+func (helmAction *HelmActionImpl) applyHelmChartRelease(ctx context.Context, kubeContext string, helmChart *chart.Chart, helmConf *helm.Configuration, options ChartOptions, vals map[string]any) (bool, *releasev1.Release, error) {
 	chartInstalled, _, err := helmAction.QueryRelease(kubeContext, options.ReleaseName, options.Namespace)
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to query Helm release, err: %w", err)
+	}
+	// Helm does not take the caller's context, so stop here when it was canceled during the lookup.
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
 	}
 
 	if !chartInstalled {
@@ -351,6 +355,15 @@ func (helmAction *HelmActionImpl) QueryRelease(kubeContext, releaseName, namespa
 
 // queryReleaseValues is QueryRelease that also returns the user-supplied values Helm upgrade will reuse.
 func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, namespace string) (bool, string, map[string]any, error) {
+	installed, version, baseline, err := helmAction.queryReleaseBaseline(kubeContext, releaseName, namespace)
+	if baseline == nil {
+		return installed, version, nil, err
+	}
+	return installed, version, baseline.Config, err
+}
+
+// queryReleaseBaseline returns the chart and Config from the same revision Helm reuses.
+func (helmAction *HelmActionImpl) queryReleaseBaseline(kubeContext, releaseName, namespace string) (bool, string, *releasev1.Release, error) {
 	release, err := helmAction.getRelease(kubeContext, releaseName, namespace)
 	if err != nil || release == nil {
 		return false, "", nil, err
@@ -364,7 +377,7 @@ func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, n
 	// deployed revision, falling back to the latest revision when none is deployed. A nil Info is treated as
 	// deployed so the history lookup only happens after a failed or pending revision.
 	if release.Info == nil || release.Info.Status == releasecommon.StatusDeployed {
-		return true, version, release.Config, nil
+		return true, version, release, nil
 	}
 	helmConf, err := initHelmConfig(&genericclioptions.ConfigFlags{Namespace: &namespace, Context: &kubeContext})
 	if err != nil {
@@ -372,19 +385,19 @@ func (helmAction *HelmActionImpl) queryReleaseValues(kubeContext, releaseName, n
 	}
 	history, err := helmAction.HelmClient.RunHelmHistory(helmConf, releaseName)
 	if err != nil {
-		return false, "", nil, fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return false, "", nil, fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
-	return true, version, reusedReleaseValues(release, history), nil
+	return true, version, reusedRelease(release, history), nil
 }
 
-// reusedReleaseValues applies Helm upgrade's release selection to history, which is in ascending revision order.
-func reusedReleaseValues(latest *releasev1.Release, history []*releasev1.Release) map[string]any {
+// reusedRelease applies Helm upgrade's release selection to history, which is in ascending revision order.
+func reusedRelease(latest *releasev1.Release, history []*releasev1.Release) *releasev1.Release {
 	for _, rel := range slices.Backward(history) {
 		if rel.Info != nil && rel.Info.Status == releasecommon.StatusDeployed {
-			return rel.Config
+			return rel
 		}
 	}
-	return latest.Config
+	return latest
 }
 
 func releaseAppVersion(release *releasev1.Release) (string, error) {
@@ -411,7 +424,7 @@ func (helmAction *HelmActionImpl) getRelease(kubeContext, releaseName, namespace
 		// Release not found is not an error - it just means it's not installed
 		return nil, nil
 	} else if err != nil {
-		return nil, fmt.Errorf("failed to run helm get for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return nil, fmt.Errorf("failed to run helm get for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	return release, nil
@@ -456,7 +469,7 @@ func (helmAction *HelmActionImpl) GetPreviousReleaseVersion(kubeContext, release
 	// Get release history
 	releases, err := helmAction.HelmClient.RunHelmHistory(helmConf, releaseName)
 	if err != nil {
-		return "", fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, kubeContext, err)
+		return "", fmt.Errorf("failed to get helm history for release %s in namespace %s (context: %s): %w", releaseName, namespace, clikubernetes.KubeContextName(kubeContext), err)
 	}
 
 	// Find the most recent deployed or superseded release
@@ -482,8 +495,11 @@ func (helmAction *HelmActionImpl) LoadChart(chartPath string) (*chart.Chart, err
 // initHelmConfig initializes a helm configuration object and sets the backend storage driver to use kubernetes secrets,
 // returning the configuration object and an error if one occurs.
 func initHelmConfig(flags *genericclioptions.ConfigFlags) (*helm.Configuration, error) {
-	// If context is empty string, set it to nil to let Helm detect in-cluster config
-	if flags.Context != nil && *flags.Context == "" {
+	// An unnamed context lets Helm detect in-cluster config.
+	if flags.Context != nil && clikubernetes.IsUnnamedKubeContext(*flags.Context) {
+		if _, err := clikubernetes.SelectKubeContext(*flags.Context); err != nil {
+			return nil, err
+		}
 		flags.Context = nil
 	}
 
@@ -513,14 +529,18 @@ func newChartPullSettings(stateDir string) *cli.EnvSettings {
 // reportRetries returns a backoff that calls report before each retry. A retryer asks its backoff for a delay only
 // after an attempt fails with a retryable error, and it retries unless the backoff stops it.
 func reportRetries(b goretry.Backoff, report func()) goretry.Backoff {
-	return goretry.BackoffFunc(func() (time.Duration, bool) {
-		delay, stop := b.Next()
+	return func(attempt uint64) (time.Duration, bool) {
+		delay, stop := b(attempt)
 		if !stop {
 			report()
 		}
 		return delay, stop
-	})
+	}
 }
+
+// newChartPullTransport returns Helm's default registry transport for one chart pull attempt. Tests replace it to send
+// requests to a fake registry.
+var newChartPullTransport = func() http.RoundTripper { return registry.NewTransport(false) }
 
 // newChartPullRegistryClient returns a registry client for one attempt to pull a chart from an OCI registry.
 // Each of its requests times out after requestTimeout, and all of them end at the attempt's deadline.
@@ -531,7 +551,7 @@ func newChartPullRegistryClient(requestTimeout time.Duration, deadline time.Time
 		registry.ClientOptEnableCache(true),
 		registry.ClientOptHTTPClient(&http.Client{
 			Transport: &deadlineTransport{
-				next:     registry.NewTransport(false),
+				next:     newChartPullTransport(),
 				deadline: deadline,
 			},
 			Timeout: requestTimeout,

@@ -34,7 +34,8 @@ type Type struct {
 	Schema string
 
 	// HandWritten is true for a type with no CloudFormation type. UCP always serves it with the handler. Otherwise,
-	// UCP serves it with the handler only where Cloud Control can't create it.
+	// UCP serves it with the handler where Cloud Control can't create it, and elsewhere as the handler's
+	// Options().Routing says.
 	HandWritten bool
 
 	// NameRules are the rules for the name UCP generates when the template leaves out Options().NameProperty, or nil
@@ -58,7 +59,9 @@ type Registry struct {
 // NewRegistry returns a Registry of handlers, each with its schema and metadata from catalog. A handler with no
 // schema, two handlers for one type, a RecoverBySearch handler that isn't a Finder, a type whose onDelete is reset
 // with a handler that isn't a Resetter, a name property the schema doesn't define as a string, or whose rules no
-// generated name fits, and a hand-written schema whose list handler doesn't match whether the handler lists, fail.
+// generated name fits, a hand-written schema whose list handler doesn't match whether the handler lists, a handler
+// that reads only the members it manages and sets ReadyTimeout, a handler of a type that has a CloudFormation type
+// that doesn't declare Options().Routing, and a reset type whose handler switches to Cloud Control, fail.
 func NewRegistry(catalog schemas.Catalog, handlers ...Handler) (*Registry, error) {
 	r := &Registry{types: map[string]*Type{}}
 	for _, h := range handlers {
@@ -89,6 +92,9 @@ func NewRegistry(catalog schemas.Catalog, handlers ...Handler) (*Registry, error
 		if _, ok := h.(Resetter); t.Metadata.OnDelete == schemas.OnDeleteReset && !ok {
 			return nil, fmt.Errorf("the AWS type %s resets on delete, but its native handler has no Reset method", name)
 		}
+		if err := checkRouting(t); err != nil {
+			return nil, fmt.Errorf("the native handler for the AWS type %s %w", name, err)
+		}
 		_, reads := h.(ScopedReader)
 		_, deletes := h.(ScopedDeleter)
 		if reads != deletes {
@@ -97,6 +103,9 @@ func NewRegistry(catalog schemas.Catalog, handlers ...Handler) (*Registry, error
 		opts := h.Options()
 		if opts.Members != nil && (!reads || opts.Members.Parent == "" || opts.Members.List == "") {
 			return nil, fmt.Errorf("the native handler for the AWS type %s names members, so it must have ReadScoped, a parent, and a list", name)
+		}
+		if opts.ReadyTimeout > 0 && reads {
+			return nil, fmt.Errorf("the native handler for the AWS type %s reads only the members it manages, so it can't set ReadyTimeout", name)
 		}
 		if _, ok := h.(Finder); opts.Recovery == RecoverBySearch && !ok {
 			return nil, fmt.Errorf("the native handler for the AWS type %s finds a lost create by search, but has no Find method", name)
@@ -129,6 +138,26 @@ func lookup(schemas map[string]string, typeName string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// checkRouting checks that the handler of a type that has a CloudFormation type declares whether it keeps serving the
+// type where Cloud Control can create it, and keeps a type whose onDelete is reset, because only a native handler
+// resets.
+func checkRouting(t *Type) error {
+	if t.HandWritten {
+		return nil
+	}
+	switch t.Handler.Options().Routing {
+	case KeepNative:
+		return nil
+	case SwitchToCloudControl:
+		if t.Metadata.OnDelete == schemas.OnDeleteReset {
+			return fmt.Errorf("must set Options().Routing to KeepNative, because its type resets on delete, which Cloud Control can't do")
+		}
+		return nil
+	default:
+		return fmt.Errorf("must set Options().Routing to KeepNative or SwitchToCloudControl, to say whether it keeps serving the type where Cloud Control can create it")
+	}
 }
 
 // checkListHandler checks that a hand-written schema lists the permissions of a list exactly when its handler can list.

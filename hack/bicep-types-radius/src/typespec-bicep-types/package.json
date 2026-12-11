@@ -43,12 +43,12 @@
   },
   "devDependencies": {
     "@azure-tools/typespec-azure-resource-manager": "^0.74.0",
-    "@types/node": "^26.6.5",
-    "@typespec/compiler": "^1.18.0",
+    "@types/node": "^26.6.11",
+    "@typespec/compiler": "^1.18.1",
     "@typespec/http": "^1.18.0",
     "@typespec/openapi": "^1.18.0",
     "@typespec/versioning": "^0.88.0",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

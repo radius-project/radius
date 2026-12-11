@@ -12,14 +12,18 @@ import (
 	"sync/atomic"
 
 	"github.com/go-logr/logr"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
+	inputparameters "github.com/radius-project/radius/pkg/controller/parameters"
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"go.yaml.in/yaml/v3"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,16 +38,23 @@ import (
 const (
 	deploymentTemplateRepositoryField = "spec.repository"
 	radiusConfigFileName              = "radius-gitops-config.yaml"
-	armJSONParametersKeyName          = "parameters"
 )
 
 // FluxController watches GitRepository objects for revision changes
 // and processes the artifacts fetched from the Source Controller.
-// It reads the git repository configuration, builds the bicep files.
-// specified in the configuration, and creates DeploymentTemplate objects
-// on the cluster.
+// It builds the Bicep files specified in the configuration and creates
+// DeploymentTemplate objects on the cluster. In Enforce it processes only
+// administrator-trusted sources; see authorizeFluxSource and preflightFluxConfig.
 type FluxController struct {
 	client.Client
+	// Authorization is administrator-owned reconcile policy.
+	Authorization ReconcileAuthorization
+	// SourceReader must bypass the manager cache.
+	SourceReader client.Reader
+	// EventRecorder reports GitOps authorization failures on the source.
+	EventRecorder record.EventRecorder
+	// FileReferences lists every file a Bicep compile of file reads; see BicepFileReferences.
+	FileReferences func(ctx context.Context, file string) ([]string, error)
 	Bicep          bicep.Interface
 	FileSystem     filesystem.FileSystem
 	ArchiveFetcher ArchiveFetcher
@@ -162,12 +173,27 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.Get(ctx, req.NamespacedName, &repository); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	enforce := r.Authorization.Options.EffectiveMode() == authz.ModeEnforce
+	grant, stop, err := r.authorizeFluxSource(ctx, &repository)
+	if stop || err != nil {
+		return ctrl.Result{}, err
+	}
+	namespaceUID, err := r.verifyFluxSource(ctx, &repository)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Check if the Artifact field is set
 	artifact := repository.Status.Artifact
 	if artifact == nil {
 		logger.Info("No artifact found for GitRepository", "name", repository.Name)
 		return ctrl.Result{}, nil
+	}
+	if r.Authorization.Options.EffectiveMode() != authz.ModeOff && !fluxArtifactCurrent(&repository) {
+		if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationUnavailable,
+			"The GitRepository artifact is not Ready for the current generation, so it may come from an earlier source URL."+r.fluxRevisionOutcome()); err != nil {
+			return ctrl.Result{}, stopOnDenial(err)
+		}
 	}
 
 	logger.Info("New revision detected", "revision", artifact.Revision)
@@ -214,6 +240,9 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		logger.Error(err, "failed to parse radius-gitops-config.yaml")
 		return ctrl.Result{}, err
 	}
+	if err := r.preflightFluxConfig(ctx, &repository, grant, namespaceUID, tmpDir, radiusConfig.Config); err != nil {
+		return ctrl.Result{}, stopOnDenial(err)
+	}
 
 	// Run bicep build on all bicep files specified in radius-gitops-config.yaml
 	for _, bicepFile := range radiusConfig.Config {
@@ -243,10 +272,10 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		}
 
 		// If the bicepparams file is specified, run bicep build-params on it
-		var armJSONParameters map[string]any
+		var parameterDocument inputparameters.Document
 		if paramFileName != "" {
 			logger.Info("Running bicep build-params", "name", paramFileName)
-			armJSONParameters, err = r.runBicepBuildParams(ctx, tmpDir, paramFileName)
+			parameterDocument, err = r.runBicepBuildParams(ctx, tmpDir, paramFileName)
 			if err != nil {
 				logger.Error(err, "failed to run bicep build-params")
 				return ctrl.Result{}, err
@@ -275,8 +304,20 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		// Now we should create (or update) each DeploymentTemplate for the bicep files
 		// specified in the git repository.
 		logger.Info("Creating or updating DeploymentTemplate", "name", bicepFile.Name)
-		parameters := convertFromARMJSONParameters(armJSONParameters)
-		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, repository.Name)
+		parameters, references, err := inputparameters.Translate(parameterDocument)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if len(references) != 0 {
+			if err := inputparameters.Validate(template, parameters, references); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		verifiedUID, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		err = r.createOrUpdateDeploymentTemplate(ctx, bicepFile.Name, namespace, template, string(marshalledProviderConfig), parameters, references, &repository, verifiedUID)
 		if err != nil {
 			logger.Error(err, "failed to create or update deployment template")
 			return ctrl.Result{}, err
@@ -298,7 +339,34 @@ func (r *FluxController) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	// For all of the DeploymentTemplates on the cluster, check if the bicep file
 	// that it was created from is still present in config. If not, delete the DeploymentTemplate.
 	for _, deploymentTemplate := range deploymentTemplates.Items {
-		if !isSpecifiedInConfig(deploymentTemplate.Name, radiusConfig.Config) {
+		// Enforce never prunes: template annotations and spec.repository are editable, so they
+		// cannot authorize a delete. Orphans stay under their namespace mapping until deleted.
+		if enforce {
+			if !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) && fluxSourceMatches(&deploymentTemplate, &repository, namespaceUID) {
+				logger.Info("Enforce does not prune DeploymentTemplates; delete this one explicitly if it is no longer needed",
+					"templateNamespace", deploymentTemplate.Namespace, "template", deploymentTemplate.Name)
+			}
+			continue
+		}
+		specified := isSpecifiedInConfig(deploymentTemplate.Name, radiusConfig.Config)
+		if specified && !fluxTemplateInConfig(&deploymentTemplate, radiusConfig.Config) {
+			logger.Info("Config destination no longer matches template", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+			if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationFailed,
+				"Config destination does not match a template; Off/DryRun preserve filename-only prune membership in compatibility mode."); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+		if !specified {
+			if !fluxSourceMatches(&deploymentTemplate, &repository, namespaceUID) {
+				logger.Info("Cannot verify ownership for template prune", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+				if err := r.fluxDecision(ctx, &repository, v1.CodeAuthorizationFailed,
+					"Cannot verify template prune ownership; Off/DryRun retain legacy compatibility."); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			if _, err := r.verifyFluxContinuity(ctx, &repository, namespaceUID); err != nil {
+				return ctrl.Result{}, err
+			}
 			// The DeploymentTemplate is not specified in the config, so we should delete it
 			logger.Info("Deleting DeploymentTemplate", "name", deploymentTemplate.Name)
 			if err := r.Client.Delete(ctx, &deploymentTemplate); err != nil {
@@ -337,7 +405,7 @@ func (r *FluxController) runBicepBuild(ctx context.Context, filepath, filename s
 	return string(contents), nil
 }
 
-func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, filename string) (map[string]any, error) {
+func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, filename string) (inputparameters.Document, error) {
 	logger := ucplog.FromContextOrDiscard(ctx)
 
 	bicepParamsFile := path.Join(filepath, filename)
@@ -348,78 +416,63 @@ func (r *FluxController) runBicepBuildParams(ctx context.Context, filepath, file
 	_, err := r.Bicep.Call("build-params", bicepParamsFile, "--outfile", outfile)
 	if err != nil {
 		logger.Error(err, "failed to run bicep build-params")
-		return map[string]any{}, err
+		return inputparameters.Document{}, err
 	}
 
 	// Read the contents of the generated .parameters.json file
 	contents, err := r.FileSystem.ReadFile(outfile)
 	if err != nil {
 		logger.Error(err, "failed to read bicep build-params output")
-		return nil, err
+		return inputparameters.Document{}, err
 	}
 
-	params := make(map[string]any)
-	err = json.Unmarshal(contents, &params)
-	if err != nil {
-		logger.Error(err, "failed to unmarshal bicep build-params output")
-		return nil, err
-	}
-
-	if params[armJSONParametersKeyName] == nil {
-		return nil, fmt.Errorf("parameters field not found in bicep build-params output")
-	}
-
-	if _, ok := params[armJSONParametersKeyName].(map[string]any); !ok {
-		typeGot := fmt.Sprintf("%T", params[armJSONParametersKeyName])
-		return nil, fmt.Errorf("unexpected format for parameters field in bicep build-params output, got %s", typeGot)
-	}
-
-	parameters := params[armJSONParametersKeyName].(map[string]any)
-
-	return parameters, nil
+	return inputparameters.Parse(contents)
 }
 
 // createOrUpdateDeploymentTemplate creates or updates a DeploymentTemplate object in the cluster
 // with the given spec.
-func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, fileName, namespace, template, providerConfig string, parameters map[string]string, repository string) error {
+func (r *FluxController) createOrUpdateDeploymentTemplate(ctx context.Context, fileName, namespace, template, providerConfig string, parameters map[string]string, references map[string]radappiov1alpha3.ParameterReference, repository *sourcev1.GitRepository, namespaceUID string) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	if r.Authorization.Options.EffectiveMode() == authz.ModeEnforce && (namespaceUID == "" || repository.UID == "") {
+		return r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable,
+			fmt.Sprintf("GitRepository continuity is unknown; Enforce does not write %s/%s without a source binding.", namespace, fileName))
+	}
 
 	// Try to get the DeploymentTemplate object from the cluster
 	deploymentTemplate := radappiov1alpha3.DeploymentTemplate{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: fileName}, &deploymentTemplate)
-	if err != nil {
-		if client.IgnoreNotFound(err) != nil {
-			// Error getting the DeploymentTemplate object that is not a NotFound error
-			logger.Error(err, "unable to get deployment template")
+	if client.IgnoreNotFound(err) != nil {
+		logger.Error(err, "unable to get deployment template")
+		return err
+	}
+	creating := err != nil
+	matches := fluxSourceMatches(&deploymentTemplate, repository, namespaceUID)
+	if !creating && !matches {
+		logger.Info("Cannot verify template update ownership", "template", client.ObjectKeyFromObject(&deploymentTemplate))
+	}
+	if creating {
+		deploymentTemplate.Name, deploymentTemplate.Namespace = fileName, namespace
+	} else if !matches && (namespace == repository.Namespace || r.Authorization.Options.EffectiveMode() == authz.ModeEnforce) {
+		if err := r.fluxDecision(ctx, repository, v1.CodeAuthorizationFailed,
+			"Cannot verify template update ownership; Off/DryRun retain legacy compatibility."); err != nil {
 			return err
 		}
-
-		// If the DeploymentTemplate doesn't exist, create it
-		deploymentTemplate := &radappiov1alpha3.DeploymentTemplate{
-			Name:      fileName,
-			Namespace: namespace,
-			Spec: radappiov1alpha3.DeploymentTemplateSpec{
-				Template:       template,
-				Parameters:     parameters,
-				ProviderConfig: providerConfig,
-				Repository:     repository,
-			},
-		}
-		if err := r.Client.Create(ctx, deploymentTemplate); err != nil {
+	}
+	deploymentTemplate.Spec = radappiov1alpha3.DeploymentTemplateSpec{
+		Template:            template,
+		Parameters:          parameters,
+		ParameterReferences: references,
+		ProviderConfig:      providerConfig,
+		Repository:          repository.Name,
+	}
+	bindFluxSource(&deploymentTemplate, repository, namespaceUID)
+	if creating {
+		if err := r.Client.Create(ctx, &deploymentTemplate); err != nil {
 			logger.Error(err, "unable to create deployment template")
 			return err
 		}
-
 		logger.Info("Created Deployment Template", "name", deploymentTemplate.Name)
 		return nil
-	}
-
-	// If the DeploymentTemplate already exists, update it
-	deploymentTemplate.Spec = radappiov1alpha3.DeploymentTemplateSpec{
-		Template:       template,
-		Parameters:     parameters,
-		ProviderConfig: providerConfig,
-		Repository:     repository,
 	}
 	if err := r.Client.Update(ctx, &deploymentTemplate); err != nil {
 		logger.Error(err, "unable to update deployment template")

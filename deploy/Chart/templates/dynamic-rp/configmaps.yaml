@@ -17,7 +17,7 @@ data:
     {{- if .Values.database.enabled }}
       provider: "postgresql"
       postgresql:
-        url: "postgresql://dynamic_rp:${POSTGRES_PASSWORD}@database.{{ .Release.Namespace }}:5432/dynamic_rp?sslmode=disable"
+        {{- include "radius.database.postgresql" (dict "ctx" . "name" "dynamic_rp") | nindent 8 }}
     {{- else }}
       provider: "apiserver"
       apiserver:
@@ -35,9 +35,9 @@ data:
       serviceName: "dynamic-rp"
       prometheus:
         path: "/metrics"
-        port: 9092
+        port: {{ .Values.global.prometheus.port }}
     profilerProvider:
-      enabled: true
+      enabled: {{ .Values.dynamicrp.profilerEnabled | default false }}
       port: 6062
     secretProvider:
       provider: kubernetes
@@ -70,3 +70,4 @@ data:
       deleteRetryDelaySeconds: 60
     terraform:
       path: "/terraform"
+      logLevel: {{ .Values.global.terraform.loglevel | default "ERROR" | quote }}

@@ -270,8 +270,12 @@ collect_cli_assets() {
     mkdir -p "${assets_dir}"
     expected_assets="$(
         jq -c '[
-            .cliAssets[]
-            | .name, (.name + ".sha256")
+            (.cliAssets[] | .name, (.name + ".sha256")),
+            (if any(.images[]; .name == "argocd-plugin") then
+                "argocd-cm-patch.yaml",
+                "argocd-repo-server-patch.yaml",
+                "argocd-values.yaml"
+            else empty end)
         ] | sort' "${TARGETS_FILE}"
     )"
     expected_sboms="$(jq -c '[
@@ -281,6 +285,8 @@ collect_cli_assets() {
         --argjson expected "${expected_assets}" \
         --argjson sboms "${expected_sboms}" '
         ($expected + $sboms + [
+            "argocd-plugin-image-digests.json",
+            "argocd-plugin-image-intent.json",
             "bicep-extension-lock.json",
             "bicep-image-digests.json",
             "bicep-image-intent.json",
@@ -895,6 +901,10 @@ main() {
             gh api -H 'Accept: application/vnd.github.raw+json' \
                 "/repos/${repository}/contents/.github/release-plans/${tag}.yaml?ref=${source_commit}" |
                 yq -o=json '.' >"${PLAN_FILE}"
+            # A pinned AWS source ships from its receipt, not the committed base.
+            jq -e 'all(.siblingRepositories[] | select(.name == "bicep-types-aws");
+                has("radiusPin") | not)' "${PLAN_FILE}" >/dev/null ||
+                fail "a pinned AWS release requires the receipt-resolved --plan-file"
         fi
     fi
 

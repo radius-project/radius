@@ -16,12 +16,13 @@ This guide explains how to investigate an issue labeled [`flaky-test`](https://g
 
 Read the issue body for the exact test name (for example `Test_CLI_Delete/Validate_rad_app_delete_with_non_empty_resources`), the suite it belongs to, and any linked CI run. Match the suite to its workflow file so you know where to pull history from:
 
-| Suite                  | Workflow                                                                                       | Command                           |
-|------------------------|------------------------------------------------------------------------------------------------|-----------------------------------|
-| Unit / integration     | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test`                       |
-| Functional (non-cloud) | [`functional-test-noncloud.yaml`](../../../../.github/workflows/functional-test-noncloud.yaml) | `make test-functional-*-noncloud` |
-| Functional (cloud)     | [`functional-test-cloud.yaml`](../../../../.github/workflows/functional-test-cloud.yaml)       | `make test-functional-*-cloud`    |
-| Nightly `rad` CLI      | [`nightly-rad-CLI-tests.yaml`](../../../../.github/workflows/nightly-rad-CLI-tests.yaml)       | n/a (scheduled)                   |
+| Suite                  | Workflow                                                                                       | Command                                                                                       |
+|------------------------|------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------|
+| Unit / integration     | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test`, `make test-unit-ucp`, `make test-cli-helm-shard-1`, `make test-cli-helm-shard-2` |
+| Workflow and tooling   | [`unit-tests.yaml`](../../../../.github/workflows/unit-tests.yaml)                             | `make test-scripts`                                                                           |
+| Functional (non-cloud) | [`functional-test-noncloud.yaml`](../../../../.github/workflows/functional-test-noncloud.yaml) | `make test-functional-*-noncloud`                                                             |
+| Functional (cloud)     | [`functional-test-cloud.yaml`](../../../../.github/workflows/functional-test-cloud.yaml)       | `make test-functional-*-cloud`                                                                |
+| Nightly `rad` CLI      | [`nightly-rad-CLI-tests.yaml`](../../../../.github/workflows/nightly-rad-CLI-tests.yaml)       | n/a (scheduled)                                                                               |
 
 ### 2. Measure how often the flake hits
 
@@ -73,7 +74,7 @@ List the realistic fix options with trade-offs, then recommend one:
   })
   ```
 
-  Use `retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: ...})` when the default backoff (1s initial interval, exponential, 10 retries, 60s max duration) does not fit the operation. Only wrap the specific flaky call in `retry.RetryableError`; do not swallow non-retryable assertion failures.
+  Use `retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: ..., MaxDuration: ...})` when the default (1s initial interval, exponential, 10 retries, 60s max duration) does not fit the operation. `MaxDuration` stops new attempts after that long but doesn't cancel a running one; zero means no limit. Only wrap the specific flaky call in `retry.RetryableError`; do not swallow non-retryable assertion failures.
 - **Test defect caused by a race/ordering assumption** → fix the test's synchronization (wait for the actual condition instead of a fixed sleep, use a channel/`sync.WaitGroup`, or serialize the dependent steps) rather than adding a retry around a logically incorrect assertion.
 - **Known non-hermetic external dependency** (for example a shared cluster or third-party registry outage) → note it, link the umbrella tracking issue if one exists, and consider whether a retry or a more hermetic replacement (local fixture, mock) is the better long-term fix.
 

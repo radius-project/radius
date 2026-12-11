@@ -107,6 +107,8 @@ func (h *Cluster) TypeName() string {
 // make a start take much longer, so UCP waits native.DefaultTimeout.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
+		// Cloud Control serves it in every region checked; this handler's cleanup only removes a tag its own create adds.
+		Routing:            native.SwitchToCloudControl,
 		List:               native.ListRegion,
 		Recovery:           native.RecoverBySearch,
 		Equivalent:         equivalent,
@@ -430,6 +432,24 @@ func apiNames(v any) any {
 	return v
 }
 
+// instancesTemplate is the Instances property in the schema's format, with the API's type for each group and fleet,
+// which the schema names by role rather than listing, so checkInstances finds their enums.
+type instancesTemplate struct {
+	Instances struct {
+		types.JobFlowInstancesConfig
+		MasterInstanceGroup, CoreInstanceGroup types.InstanceGroupConfig
+		TaskInstanceGroups                     []types.InstanceGroupConfig
+		MasterInstanceFleet, CoreInstanceFleet types.InstanceFleetConfig
+		TaskInstanceFleets                     []types.InstanceFleetConfig
+	}
+}
+
+// checkInstances returns the failure for instances, the Instances property or the part of it an update changes, when
+// it sets an enum, such as a group's Market, to "".
+func checkInstances(instances any) error {
+	return awsapi.CheckEnums(map[string]any{"Instances": apiNames(asMap(instances))}, &instancesTemplate{})
+}
+
 // decode sets out, an EMR SDK struct, from properties in the schema's format.
 func decode(properties map[string]any, out any) error {
 	return awsapi.Decode(apiNames(properties).(map[string]any), out)
@@ -452,6 +472,9 @@ func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (str
 	p := request.Properties
 	input := &emr.RunJobFlowInput{}
 	if err := decode(awsapi.Without(p, "Instances", "Tags", "AdditionalInfo"), input); err != nil {
+		return "", err
+	}
+	if err := checkInstances(p["Instances"]); err != nil {
 		return "", err
 	}
 	instances, err := instancesInput(p["Instances"])
@@ -771,7 +794,17 @@ func (h *Cluster) instanceCalls(ctx context.Context, request native.UpdateReques
 	// With a managed scaling policy, EMR sets the instance counts and target capacities itself, so the template's
 	// values are where the cluster starts, not values to restore.
 	scaled := request.Desired["ManagedScalingPolicy"] != nil
-	for _, key := range changedKeys(request.Patch, current, desired) {
+	keys := changedKeys(request.Patch, current, desired)
+	changed := map[string]any{}
+	for _, key := range keys {
+		if value, ok := desired[key]; ok {
+			changed[key] = value
+		}
+	}
+	if err := checkInstances(changed); err != nil {
+		return nil, nil, err
+	}
+	for _, key := range keys {
 		switch key {
 		case "TerminationProtected":
 			protected := boolOr(desired[key], false)
@@ -808,7 +841,7 @@ func (h *Cluster) instanceCalls(ctx context.Context, request native.UpdateReques
 			resizes = append(resizes, changes.resizes...)
 			unscaled = append(unscaled, changes.unscaled...)
 		case "MasterInstanceFleet", "CoreInstanceFleet", "TaskInstanceFleets":
-			if !scaled || removesField(request.Patch, request.Current, key, capacities) || !covers(without(desired[key], capacities...), without(current[key], capacities...), false) {
+			if !scaled || removesField(request.Patch, request.Current, key, capacities) || !coversWithout(desired[key], current[key], capacities...) {
 				unsupported = append(unsupported, "Instances/"+key)
 			}
 		default:
@@ -945,7 +978,7 @@ func groupResizes(key string, desired any, groups []types.InstanceGroup, cluster
 	for i := range want {
 		matches[i] = make([]bool, len(have))
 		for j := range have {
-			matches[i][j] = covers(withoutCount(want[i]), withoutCount(group(have[j], clusterID)), false)
+			matches[i][j] = coversWithout(want[i], group(have[j], clusterID), "InstanceCount")
 		}
 	}
 	pairs, ok := matching(matches)
@@ -972,10 +1005,67 @@ func groupResizes(key string, desired any, groups []types.InstanceGroup, cluster
 	return out, true
 }
 
-// withoutCount returns an instance group, in the schema's format or as group returns it, as JSON without its
-// InstanceCount, so two groups can be compared by everything else.
-func withoutCount(v any) any {
-	return without(v, "InstanceCount")
+// coversWithout reports whether aws, an instance group or fleet as AWS has it, or a list of them, covers template, the
+// template's, apart from the properties names. The template's "" stays, so covers matches it only to a value AWS
+// doesn't have, including in the AWS item a list's matching picks.
+func coversWithout(template any, aws any, names ...string) bool {
+	return covers(templateWithout(template, names...), without(aws, names...), false)
+}
+
+// templateWithout is without for the template's value: it leaves out unset values and empty lists and objects, as a
+// read leaves them out of AWS's, but keeps "".
+func templateWithout(v any, names ...string) any {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var out any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	out = dropUnset(out)
+	if list, ok := out.([]any); ok {
+		for i, item := range list {
+			list[i] = awsapi.Without(asMap(item), names...)
+		}
+		return list
+	}
+	return awsapi.Without(asMap(out), names...)
+}
+
+// dropUnset returns v without nil values, or empty lists and objects, at any depth.
+func dropUnset(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, value := range t {
+			if value = dropUnset(value); isUnset(value) {
+				delete(t, k)
+			} else {
+				t[k] = value
+			}
+		}
+	case []any:
+		out := []any{}
+		for _, value := range t {
+			if value = dropUnset(value); !isUnset(value) {
+				out = append(out, value)
+			}
+		}
+		return out
+	}
+	return v
+}
+
+func isUnset(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
+	}
+	return false
 }
 
 // capacities are the properties of an instance fleet that managed scaling changes.

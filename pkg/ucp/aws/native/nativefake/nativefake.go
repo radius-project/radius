@@ -33,6 +33,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
 var _ native.Handler = (*Handler)(nil)
@@ -102,13 +103,26 @@ type Handler struct {
 	ProductProperty string
 	Product         string
 
+	// OnStart, when set, runs at the start of each Create, Update, Delete, and Reset call, outside the handler's lock.
+	// Tests use it to send another request while a call is in flight.
+	OnStart func()
+
 	mu      sync.Mutex
 	calls   []Call
 	running map[string]*operation
 
-	// failOn is the call of the next Update that fails, and failWith the error it fails with.
-	failOn   int
-	failWith error
+	// failOn is the call of the next Update that fails, and failWith the error it fails with. failAfter, for a
+	// handler Scoped returns, makes the call take effect first. afterCall, for a handler Scoped returns, runs once the
+	// afterCallAt-th call of the next Update took effect.
+	failOn      int
+	failWith    error
+	failAfter   bool
+	afterCallAt int
+	afterCall   func()
+	// beforeCall, for a handler Scoped returns, runs when the beforeCallAt-th call of the next Update starts, after
+	// UCP saved the members the alias owns for it.
+	beforeCallAt int
+	beforeCall   func()
 
 	// tags maps a client token to the resource the create sent with it made.
 	tags map[string]string
@@ -116,6 +130,31 @@ type Handler struct {
 	// deletes counts the delete tokens DeleteTokens made, and copies are the tokens deletes took a copy with.
 	deletes int
 	copies  map[string]bool
+
+	// busy is how many more start calls report that the parent is busy (see SetBusy).
+	busy int
+}
+
+// BusyReason is the reason a busy start call gives (see SetBusy).
+const BusyReason = `the parent "parent-1" is busy`
+
+// startCalls are the methods that start an operation, which report a busy parent (see SetBusy).
+var startCalls = []string{"Create", "Update", "Delete", "Reset"}
+
+// SetBusy makes the next n start calls (Create, Update, Delete, DeleteWithToken, and Reset) return a
+// *native.NotReady with BusyReason and change nothing, like an AWS service that rejects a change while the
+// resource's parent is busy. A negative n makes every start call do so, until SetBusy(0).
+func (h *Handler) SetBusy(n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.busy = n
+}
+
+// onStart runs OnStart.
+func (h *Handler) onStart() {
+	if h.OnStart != nil {
+		h.OnStart()
+	}
 }
 
 // Call is a call the handler received.
@@ -141,11 +180,13 @@ type operation struct {
 	reset bool
 }
 
-// New returns a Handler for typeName that keeps its resources in store.
+// New returns a Handler for typeName that keeps its resources in store. Its Opts switch to Cloud Control wherever
+// Cloud Control can create the type.
 func New(typeName string, store *awsfake.CloudControl) *Handler {
 	return &Handler{
 		Name:          typeName,
 		Store:         store,
+		Opts:          native.Options{Routing: native.SwitchToCloudControl},
 		Errors:        map[string]error{},
 		LostResponses: map[string]error{},
 		Failures:      map[native.Operation]*native.Failure{},
@@ -178,6 +219,12 @@ func (h *Handler) Calls() []Call {
 
 func (h *Handler) record(call Call) error {
 	h.calls = append(h.calls, call)
+	if h.busy != 0 && slices.Contains(startCalls, call.Method) {
+		if h.busy > 0 {
+			h.busy--
+		}
+		return &native.NotReady{Reason: BusyReason}
+	}
 	return h.Errors[call.Method]
 }
 
@@ -196,13 +243,48 @@ func (h *Handler) start(identifier string, op native.Operation) *operation {
 	return running
 }
 
+// SetRunning makes Progress report op on the resource with the identifier as running for waits more calls, like an
+// operation another client, such as Cloud Control, started.
+func (h *Handler) SetRunning(identifier string, op native.Operation, waits int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.running == nil {
+		h.running = map[string]*operation{}
+	}
+	h.running[identifier] = &operation{op: op, waits: waits}
+}
+
 // FailOn makes the next Update fail with err at its call-th AWS call, counting from 0, after the calls before it took
 // effect. A failure at the first call returns err. A later one returns a native.Failure with native.OutcomePartial,
 // and one at a call after the last, native.OutcomeApplied.
 func (h *Handler) FailOn(call int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.failOn, h.failWith = call, err
+	h.failOn, h.failWith, h.failAfter = call, err, false
+}
+
+// AfterCall runs fn once the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns took
+// effect, such as to stop UCP between calls.
+func (h *Handler) AfterCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.afterCallAt, h.afterCall = call, fn
+}
+
+// BeforeCall runs fn when the call-th AWS call, counting from 0, of the next Update of a handler Scoped returns starts,
+// after UCP saved the members the alias owns for it, such as to stop UCP before it sends the call.
+func (h *Handler) BeforeCall(call int, fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeCallAt, h.beforeCall = call, fn
+}
+
+// FailAfter makes the next Update of a handler Scoped returns fail with err at its call-th AWS call, counting from 0,
+// after the call took effect, as when its response is lost.
+func (h *Handler) FailAfter(call int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.failOn, h.failWith, h.failAfter = call, err, true
 }
 
 // otherProduct returns a native.OtherProductError when the stored resource belongs to another product.
@@ -245,6 +327,7 @@ func (h *Handler) read(identifier string) (map[string]any, bool) {
 // Create stores the resource and starts its create. With RecoverByResend, a client token it has seen returns the
 // resource the first create made, when the store still has it.
 func (h *Handler) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.record(Call{Method: "Create", Properties: request.Properties, ClientToken: request.ClientToken}); err != nil {
@@ -307,6 +390,7 @@ func (h *Handler) Find(ctx context.Context, request native.CreateRequest) (strin
 
 // Update applies the patch to the stored resource and starts its update.
 func (h *Handler) Update(ctx context.Context, request native.UpdateRequest) error {
+	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	patch := []map[string]any{}
@@ -346,20 +430,24 @@ func (h *Handler) Update(ctx context.Context, request native.UpdateRequest) erro
 	return h.lostResponse("Update")
 }
 
-// failedCall returns the error of an update whose call-th of total calls failed with err.
+// failedCall returns the error of an update whose call-th of total calls failed with err. A throttle is throttled, not
+// a client error, as awsapi.Calls reports it.
 func (h *Handler) failedCall(call int, total int, err error) error {
+	throttled := ucp_aws.IsThrottled(err)
+	client := ucp_aws.IsClientFault(err) && !throttled
 	switch {
 	case call == 0:
 		return err
 	case call < total:
-		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomePartial}
+		return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, total, err), ClientError: client, Throttled: throttled, Outcome: native.OutcomePartial}
 	default:
-		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeApplied}
+		return &native.Failure{Message: fmt.Sprintf("every change was made, then a call failed: %s", err), ClientError: client, Throttled: throttled, Outcome: native.OutcomeApplied}
 	}
 }
 
 // Delete starts deleting the resource.
 func (h *Handler) Delete(ctx context.Context, region string, identifier string) error {
+	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.record(Call{Method: "Delete", Identifier: identifier}); err != nil {
@@ -377,6 +465,7 @@ func (h *Handler) Delete(ctx context.Context, region string, identifier string) 
 
 // Reset sets the resource to ResetTo, or removes it when ResetTo is nil, and starts a delete that keeps it.
 func (h *Handler) Reset(ctx context.Context, region string, identifier string) error {
+	h.onStart()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.record(Call{Method: "Reset", Identifier: identifier}); err != nil {
@@ -533,6 +622,11 @@ type scoped struct {
 	member string
 }
 
+// membersOf names the members of the parent, whose identifier property is the parent.
+func (s scoped) membersOf() *native.Members {
+	return &native.Members{Parent: s.Store.Identifiers[s.Name], List: s.member}
+}
+
 func (s scoped) members(properties map[string]any) []string {
 	out := []string{}
 	list, _ := properties[s.member].([]any)
@@ -552,7 +646,15 @@ func (s scoped) managed(managed []map[string]any) map[string]bool {
 	return out
 }
 
+// ReadScoped reads the parent the identifier names, or, for an identifier that names none, such as before a create of
+// a type whose identifier AWS generates, the parent the first of managed that sets one names, as a real handler does.
 func (s scoped) ReadScoped(ctx context.Context, region string, identifier string, managed []map[string]any) (map[string]any, error) {
+	for _, properties := range managed {
+		if identifier != "" {
+			break
+		}
+		identifier, _ = properties[s.Store.Identifiers[s.Name]].(string)
+	}
 	props, err := s.Read(ctx, region, identifier)
 	if err != nil || managed == nil {
 		return props, err
@@ -578,20 +680,35 @@ func (s scoped) Create(ctx context.Context, request native.CreateRequest) (strin
 		return "", err
 	}
 	identifier := fmt.Sprint(request.Properties[s.Store.Identifiers[s.Name]])
-	current := s.Store.Resource(s.Name, identifier)
-	if current == nil {
-		s.Store.Put(s.Name, identifier, request.Properties)
-		return created(identifier, s.lostResponse("Create"))
-	}
-	have := s.members(current)
-	list, _ := current[s.member].([]any)
+	// The members the read before the create didn't show are the ones the create adds, in one AWS call, which the
+	// handler reports as a real one does (see awsapi.ChangeMembers).
+	adds := []any{}
 	for _, m := range s.members(request.Properties) {
-		if !slices.Contains(have, m) {
-			list = append(list, m)
+		if !slices.Contains(s.members(request.Current), m) {
+			adds = append(adds, m)
 		}
 	}
-	current[s.member] = list
-	s.Store.Put(s.Name, identifier, current)
+	add := awsapi.MemberCall{Adds: adds, Call: func() error {
+		current := s.Store.Resource(s.Name, identifier)
+		if current == nil {
+			s.Store.Put(s.Name, identifier, request.Properties)
+			return nil
+		}
+		have := s.members(current)
+		list, _ := current[s.member].([]any)
+		for _, m := range s.members(request.Properties) {
+			if !slices.Contains(have, m) {
+				list = append(list, m)
+			}
+		}
+		current[s.member] = list
+		s.Store.Put(s.Name, identifier, current)
+		return nil
+	}}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Properties[members.Parent], add); err != nil {
+		return "", err
+	}
 	return created(identifier, s.lostResponse("Create"))
 }
 
@@ -617,42 +734,61 @@ func (s scoped) Update(ctx context.Context, request native.UpdateRequest) error 
 			changes = append(changes, change{m, false})
 		}
 	}
-	removals := len(changes)
 	for _, m := range desired {
 		if !slices.Contains(current, m) {
 			changes = append(changes, change{m, true})
 		}
 	}
-	failOn, failWith := s.failOn, s.failWith
-	s.failWith = nil
-	fail := func(call int) error {
-		if call < removals {
-			return &native.Failure{Message: fmt.Sprintf("call %d of %d failed: %s", call+1, len(changes), failWith), ClientError: ucp_aws.IsClientFault(failWith), Outcome: native.OutcomeRejected}
-		}
-		return s.failedCall(call, len(changes), failWith)
-	}
+	failOn, failWith, failAfter := s.failOn, s.failWith, s.failAfter
+	afterCallAt, afterCall := s.afterCallAt, s.afterCall
+	beforeCallAt, beforeCall := s.beforeCallAt, s.beforeCall
+	s.failWith, s.afterCall, s.beforeCall = nil, nil, nil
+	// Each change is one AWS call, which the handler makes and reports as a real one does (see awsapi.ChangeMembers).
+	calls := []awsapi.MemberCall{}
 	for i, c := range changes {
-		if failWith != nil && i == failOn {
-			return fail(i)
-		}
-		props := s.Store.Resource(s.Name, request.Identifier)
-		if props == nil {
-			return native.ErrNotFound
-		}
-		list := []any{}
-		for _, m := range s.members(props) {
-			if m != c.member {
-				list = append(list, m)
+		call := awsapi.MemberCall{Call: func() error {
+			if beforeCall != nil && i == beforeCallAt {
+				beforeCall()
 			}
-		}
+			if failWith != nil && i == failOn && !failAfter {
+				return failWith
+			}
+			props := s.Store.Resource(s.Name, request.Identifier)
+			if props == nil {
+				return native.ErrNotFound
+			}
+			list := []any{}
+			for _, m := range s.members(props) {
+				if m != c.member {
+					list = append(list, m)
+				}
+			}
+			if c.add {
+				list = append(list, c.member)
+			}
+			props[s.member] = list
+			s.Store.Put(s.Name, request.Identifier, props)
+			if afterCall != nil && i == afterCallAt {
+				afterCall()
+			}
+			if failWith != nil && i == failOn && failAfter {
+				return failWith
+			}
+			return nil
+		}}
 		if c.add {
-			list = append(list, c.member)
+			call.Adds = []any{c.member}
+		} else {
+			call.Removes = []any{c.member}
 		}
-		props[s.member] = list
-		s.Store.Put(s.Name, request.Identifier, props)
+		calls = append(calls, call)
+	}
+	members := s.membersOf()
+	if err := awsapi.ChangeMembers(members, request.Owned, request.Checkpoint, request.Desired[members.Parent], calls...); err != nil {
+		return err
 	}
 	if failWith != nil {
-		return fail(failOn)
+		return s.failedCall(failOn, len(changes), failWith)
 	}
 	return s.lostResponse("Update")
 }

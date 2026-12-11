@@ -44,6 +44,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	armrpc_controller "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/inmemory"
 	"github.com/radius-project/radius/pkg/components/queue"
@@ -56,6 +57,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/backend/controller/awsresources"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
 
@@ -278,27 +280,34 @@ func (h *harness) finish() []ctrl.Result {
 		armCtx, err := req.ARMRequestContext()
 		require.NoError(h.t, err)
 
-		h.setState(req.ResourceID, v1.ProvisioningStateUpdating)
-		controller, err := awsresources.NewAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), armCtx.OperationType.Method)
+		off := execution.NewRuntime(execution.RuntimeOptions{ComponentMode: authz.ModeOff})
+		controller, err := awsresources.NewBoundAwaitController(ctrl.Options{DatabaseClient: h.db}, h.clients(), off, armCtx.OperationType.Method)
 		require.NoError(h.t, err)
+		h.setState(controller, req, v1.ProvisioningStateUpdating)
 		result, err := controller.Run(h.t.Context(), req)
 		require.NoError(h.t, err)
-		h.setState(req.ResourceID, result.ProvisioningState())
+		h.setState(controller, req, result.ProvisioningState())
 		id, err := resources.ParseResource(req.ResourceID)
 		require.NoError(h.t, err)
-		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error))
+		require.NoError(h.t, h.sm.Update(h.t.Context(), id, req.OperationID, result.ProvisioningState(), nil, result.Error, result.Properties))
 		require.NoError(h.t, h.queue.FinishMessage(h.t.Context(), msg))
 		results = append(results, result)
 	}
 }
 
-// setState sets the record's provisioning state the way the async worker does.
-func (h *harness) setState(id string, state v1.ProvisioningState) {
-	obj, err := h.db.Get(h.t.Context(), id)
+// setState sets the record's provisioning state the way the async worker does: only while the operation req still
+// owns the record.
+func (h *harness) setState(controller ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState) {
+	obj, err := h.db.Get(h.t.Context(), req.ResourceID)
 	if errors.Is(err, &database.ErrNotFound{}) {
 		return
 	}
 	require.NoError(h.t, err)
+	owns, err := controller.(ctrl.OwnershipChecker).OwnsResource(obj, req)
+	require.NoError(h.t, err)
+	if !owns {
+		return
+	}
 	obj.Data.(map[string]any)["provisioningState"] = string(state)
 	require.NoError(h.t, h.db.Save(h.t.Context(), obj, database.WithETag(obj.ETag)))
 }
@@ -832,15 +841,18 @@ func (h *harness) withFailingQueue() { h.sm = failingQueue{h.sm} }
 
 func Test_Create_FailurePaths(t *testing.T) {
 	// A client fault on the first attempt, with a client token this request generated, means AWS did nothing.
-	for name, rejection := range map[string]error{
-		"invalid":   awsError(&smithy.GenericAPIError{Code: "ValidationException", Message: "bad", Fault: smithy.FaultClient}),
-		"throttled": throttled(),
+	for name, rejection := range map[string]struct {
+		err    error
+		status int
+	}{
+		"invalid":   {awsError(&smithy.GenericAPIError{Code: "ValidationException", Message: "bad", Fault: smithy.FaultClient}), http.StatusBadRequest},
+		"throttled": {throttled(), http.StatusTooManyRequests},
 	} {
 		t.Run("AWS rejects the first attempt: "+name, func(t *testing.T) {
 			h := newHarness(t)
-			h.cc.Errors["CreateResource"] = rejection
+			h.cc.Errors["CreateResource"] = rejection.err
 			resp := h.put(vpcPath, map[string]any{"CidrBlock": "bad"})
-			require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+			require.Equal(t, rejection.status, resp.status, resp.raw)
 			require.Nil(t, h.record(vpcPath))
 		})
 	}
@@ -857,7 +869,7 @@ func Test_Create_FailurePaths(t *testing.T) {
 		h.cc.Errors["CreateResource"] = throttled()
 		h.cc.Calls()
 		resp := h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"})
-		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "Rate exceeded")
 		calls := h.cc.Calls()
 		require.Equal(t, []string{"CreateResource"}, operations(calls))
@@ -1089,7 +1101,7 @@ func Test_Get(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, resp.status)
 	require.Equal(t, v1.CodeNotFound, resp.code())
 
-	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 	require.Equal(t, http.StatusInternalServerError, h.get(vpcPath).status)
 }
 
@@ -1116,7 +1128,7 @@ func Test_ReadAndSaveErrors(t *testing.T) {
 
 	t.Run("reading AWS fails", func(t *testing.T) {
 		h := newHarness(t)
-		h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+		h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 		require.Equal(t, http.StatusInternalServerError, h.put(bktPath, map[string]any{"BucketName": "assets"}).status)
 		require.Nil(t, h.record(bktPath))
 	})
@@ -1334,7 +1346,7 @@ func Test_Put_RequestTokenNotUUID(t *testing.T) {
 func Test_Put_ReadingKnownResourceFails(t *testing.T) {
 	h := newHarness(t)
 	h.saveRecord(vpcPath, func(rec *datamodel.AWSResource) { rec.Properties.AWSIdentifier = "vpc-1" })
-	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+	h.cc.Errors["GetResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 	require.Equal(t, http.StatusInternalServerError, h.put(vpcPath, map[string]any{"CidrBlock": "10.0.0.0/16"}).status)
 	require.Equal(t, []string{"GetResource"}, operations(h.cc.Calls()))
 }
@@ -1483,7 +1495,7 @@ func Test_Reservation_Recovery(t *testing.T) {
 			rec.Properties.PendingOperation = records.OperationDelete
 			rec.SetProvisioningState(v1.ProvisioningStateDeleting)
 		})
-		h.cc.Errors["DeleteResource"] = awsError(&smithy.GenericAPIError{Code: "Throttling", Message: "slow", Fault: smithy.FaultServer})
+		h.cc.Errors["DeleteResource"] = awsError(&smithy.GenericAPIError{Code: "InternalFailure", Message: "unavailable", Fault: smithy.FaultServer})
 		stale(t)
 		require.Equal(t, http.StatusInternalServerError, h.put(vpcPath, map[string]any{}).status)
 		rec := h.record(vpcPath)
@@ -1591,7 +1603,7 @@ func Test_Delete_UncertainCreate(t *testing.T) {
 		token := h.record(vpcPath).Properties.ClientToken
 		h.cc.Errors["CreateResource"] = throttled()
 		resp := h.delete(vpcPath, testOwner)
-		require.Equal(t, http.StatusBadRequest, resp.status, resp.raw)
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
 		require.Contains(t, resp.message(), "Rate exceeded")
 		require.Equal(t, []string{"CreateResource"}, operations(h.cc.Calls()))
 		rec := h.record(vpcPath)
@@ -2085,7 +2097,7 @@ func Test_Put_UncertainCreateWithWriteOnly_Fingerprints(t *testing.T) {
 		h := acceptedCreate(t, original)
 		template := map[string]any{"Size": "large", "Password": "rotated"}
 		h.cc.Errors["CreateResource"] = throttled()
-		require.Equal(t, http.StatusBadRequest, h.put(credentialPath, template).status)
+		require.Equal(t, http.StatusTooManyRequests, h.put(credentialPath, template).status)
 		delete(h.cc.Errors, "CreateResource")
 		h.cc.Calls()
 
@@ -2097,7 +2109,7 @@ func Test_Put_UncertainCreateWithWriteOnly_Fingerprints(t *testing.T) {
 	t.Run("a resend AWS rejected keeps the fingerprints of the create", func(t *testing.T) {
 		h := acceptedCreate(t, original)
 		h.cc.Errors["CreateResource"] = throttled()
-		require.Equal(t, http.StatusBadRequest, h.put(credentialPath, map[string]any{"Size": "large", "Password": "rotated"}).status)
+		require.Equal(t, http.StatusTooManyRequests, h.put(credentialPath, map[string]any{"Size": "large", "Password": "rotated"}).status)
 		delete(h.cc.Errors, "CreateResource")
 		h.cc.Calls()
 

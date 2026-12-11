@@ -70,9 +70,22 @@ func Test_Boundary_OperationInputMismatch(t *testing.T) {
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
-// group or environment is rejected with AuthorizationFailed (403) before any change starts.
+// group is rejected with AuthorizationFailed (403) before any operation starts, or logged as a
+// would-deny in dryRun. Requires a global.rbac.namespaceMappings entry for mappedNamespace.
 func Test_Boundary_ControllerNamespaceMapping(t *testing.T) {
-	t.Skip("enabled by C3")
+	testControllerNamespaceMapping(t)
+}
+
+// Expected, in enforce with user RBAC off: deleting a DeploymentTemplate keeps its
+// finalizer with DeletionAuthorized=True/CleanupInProgress while UCP revokes its work and
+// deletes only the outputs UCP recorded for that template UID, then releases it. A
+// recreated template or namespace, or a non-terminating template, is refused with
+// ExecutionRecordNotActive (403) and keeps its finalizer and outputs. This skip is the
+// Enforce activation gate: replace it with cluster-backed cases for exact-UID output
+// deletion, held-lease and pending-create recovery, retry after a UCP failure, and
+// finalizer release only after durable receipts.
+func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
+	t.Skip("activation gate: requires Stack D isolation readiness, its owned-output delete executor and cluster-backed cases for exact-UID output deletion, held-lease and pending-create recovery, retry after a UCP failure, and finalizer release only after durable receipts; until then UCP reports every enforce source deletion as AuthorizationUnavailable (503)")
 }
 
 // Expected: a provider writing to the data-access service for an operation it is not
@@ -85,4 +98,11 @@ func Test_Boundary_UnassignedDataAccessWrite(t *testing.T) {
 // namespace-limited template identity with AuthorizationFailed (403).
 func Test_Boundary_TemplateClusterRoleDenied(t *testing.T) {
 	t.Skip("enabled by D7")
+}
+
+// Expected: with --tls-provider external, a ServiceAccount token issued for one receiver
+// and replayed to another component is rejected with InvalidAuthenticationInfo (401)
+// because the audience does not match.
+func Test_Boundary_ExternalModeTokenReplay(t *testing.T) {
+	t.Skip("enabled by A11")
 }

@@ -29,13 +29,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
-// now returns the current time. Tests replace it.
-var now = time.Now
+// Now returns the current time. Tests replace it.
+var Now = time.Now
 
 // timedOut means the handler's timeout passed before the operation finished.
 type timedOut struct {
@@ -63,7 +64,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 	region := id.FindScope(resources_aws.ScopeRegions)
 	nativeOp := native.Operation(op)
 	timeout := t.Handler.Options().Timeout(nativeOp)
-	deadline := now().Add(timeout)
+	deadline := Now().Add(timeout)
 	interval := ucp_aws.MinPollInterval
 	for {
 		var progress native.Progress
@@ -92,7 +93,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 		if progress.Done {
 			return progress, nil
 		}
-		if !now().Before(deadline) {
+		if !Now().Before(deadline) {
 			return progress, &timedOut{timeout: timeout, progress: progress}
 		}
 
@@ -107,7 +108,7 @@ func (c *AwaitController) waitNative(ctx context.Context, id resources.ID, ident
 
 // cleanup lets a handler that puts on a resource what it needs only for a while (native.Cleaner) remove it, after
 // finishNative saved the finished create on the record. A failure is only logged: the next deploy asks again.
-func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifier string, createToken string) {
+func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, rec *datamodel.AWSResource) {
 	t := c.clients.Native.Lookup(resources_aws.ToAWSResourceType(id))
 	if t == nil {
 		return
@@ -116,7 +117,18 @@ func (c *AwaitController) cleanup(ctx context.Context, id resources.ID, identifi
 	if !ok {
 		return
 	}
-	if err := cleaner.Cleanup(ctx, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
+	// Cleanup mutates AWS even when polling legacy accepted work was allowed unbound.
+	work := execution.AWSPlaneWork{ResourceID: strings.ToLower(id.String()), Action: execution.AWSPlaneAction(id, execution.AWSPlaneWrite)}
+	if saved := rec.Properties.Execution; saved != nil && saved.RequestToken == rec.Properties.RequestToken && saved.Action == work.Action {
+		work.RecordID = saved.RecordID
+	}
+	bound, err := c.bindWork(ctx, work)
+	if err != nil {
+		ucplog.FromContextOrDiscard(ctx).Error(err, "Skipped mutating AWS cleanup without current write authority; the next deploy tries again", "alias", id.Name())
+		return
+	}
+	identifier, createToken := rec.Properties.AWSIdentifier, rec.Properties.ClientToken
+	if err := cleaner.Cleanup(bound, id.FindScope(resources_aws.ScopeRegions), identifier, createToken); err != nil {
 		ucplog.FromContextOrDiscard(ctx).Error(err, "Failed to clean up the AWS resource after its create; the next deploy tries again", "alias", id.Name(), "awsIdentifier", identifier)
 	}
 }

@@ -48,7 +48,8 @@ write_pipeline() {
     cp "${ROOT}/.github/scripts/release-parity-manifest.sh" \
         "${ROOT}/.github/scripts/publish-sibling-releases.mjs" \
         "${ROOT}/.github/scripts/collect-release-bicep.mjs" \
-        "${ROOT}/.github/scripts/promote-release-bicep.mjs" "${REPO}/.github/scripts/"
+        "${ROOT}/.github/scripts/promote-release-bicep.mjs" \
+        "${ROOT}/.github/scripts/render-argocd-install-files.sh" "${REPO}/.github/scripts/"
     # Both run on tag pushes without publishing a release.
     printf '%s\n' 'on:' '  push:' '    paths: [setup.yaml]' > "${WORKFLOWS}/setup.yml"
     printf '%s\n' 'on: [push, pull_request]' > "${WORKFLOWS}/lint.yaml"
@@ -114,13 +115,28 @@ main() {
 
     write_pipeline
     expect pass "current release pipeline beside non-publishing push workflows"
+    expect pass "pinned published source requires receipt-aware build workflow" \
+        HEAD --require-aws-pin-receipt
+    yq -i '(.jobs."finalize-release".steps[] |
+        select(.name == "Promote locked Bicep extensions")).env.INPUT_PLAN_FILE =
+        "dist/verification/plan.json"' "${WORKFLOWS}/build-release.yaml"
+    expect pass "legacy published GHCR source retains historical plan path"
+    expect "does not enforce the publication gate for GHCR-only Bicep" \
+        "pinned published source rejects historical plan path" HEAD --require-aws-pin-receipt
     local intended="${REPO}/intended-targets.json"
     cp "${ROOT}/.github/release-parity/targets.json" "${intended}"
     TEST_EXPECTED_TARGETS="${intended}" expect pass "matching intended targets"
+    expect "cannot validate a frozen first RC" \
+        "GHCR first RC cannot use an old tagged validator" HEAD --frozen-first-rc
+    mkdir -p "${REPO}/.github/scripts"
+    cp "${SCRIPT_DIR}/validate-release-controller-plan.sh" "${REPO}/.github/scripts/"
+    expect pass "GHCR first RC can validate its signed source at the tag" HEAD --frozen-first-rc
+    rm "${REPO}/.github/scripts/validate-release-controller-plan.sh"
     use_legacy_contract
     TEST_EXPECTED_TARGETS="${intended}" expect "source targets differ" "legacy source rejects intended GHCR plan"
     cp "${REPO}/.github/release-parity/targets.json" "${intended}"
     TEST_EXPECTED_TARGETS="${intended}" expect pass "same legacy source accepts matching legacy plan"
+    TEST_EXPECTED_TARGETS="${intended}" expect pass "retained ACR plan does not run the GHCR validator" HEAD --frozen-first-rc
     TEST_EXPECTED_TARGETS="${intended}" expect "retired Bicep ACR writer" \
         "matching selector-free source cannot start new publication" HEAD --require-current-bicep
     write_pipeline
@@ -367,6 +383,14 @@ main() {
     cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${REPO}/.github/scripts/"
     REQUIRE_BICEP_RECIPES=true expect pass "new finals require the recipe coordinator" HEAD --require-sibling-releases
 
+    local coordinator="${REPO}/.github/scripts/coordinate-release.mjs"
+    printf '\nconst retired = { workflow: "upmerge.yaml" };\n' >>"${coordinator}"
+    expect pass "published resume keeps its tagged upmerge coordinator"
+    expect "still coordinates retired docs and samples upmerges" \
+        "new release cannot use an upmerge coordinator" HEAD --require-current-coordination
+    cp "${ROOT}/.github/scripts/coordinate-release.mjs" "${coordinator}"
+    expect pass "current coordinator needs no upmerge" HEAD --require-current-coordination
+
     rm "${REPO}/.github/scripts/coordinate-release.mjs"
     REQUIRE_BICEP_RECIPES=true expect "does not coordinate the Bicep recipe publisher" \
         "new final cannot use an old coordination script"
@@ -375,6 +399,40 @@ main() {
     expect pass "existing plans need no recipe coordinator"
     REQUIRE_BICEP_RECIPES=true expect "has no final Bicep recipe coordinator" \
         "new final cannot use an old tagged workflow"
+
+    local argocd_mutations=(
+        'del(.jobs."build-and-push-argocd-plugin-image")'
+        '.jobs."build-and-push-remaining-images".strategy.matrix.image += ["argocd-plugin"]'
+        '.jobs."build-and-push-argocd-plugin-image".needs -= ["build-and-push-bicep-types"]'
+        '.jobs."build-and-push-argocd-plugin-image".if = "github.repository == \x27radius-project/radius\x27"'
+        'del(.jobs."build-and-push-argocd-plugin-image".steps[] | select(.name == "Attach Argo CD install files"))'
+        '(.jobs."build-and-push-argocd-plugin-image".steps[] | select(.name == "Attach Argo CD install files")).env.INPUT_FILES = "[\"dist/argocd-install/argocd-values.yaml\"]"'
+        '(.jobs."build-and-push-argocd-plugin-image".steps[] | select(.name == "Attach Argo CD install files")).env.INPUT_IMMUTABLE = "false"'
+        'del(.jobs."build-and-push-argocd-plugin-image".steps[] | select(.name == "Render Argo CD install files"))'
+        'del(.jobs."build-and-push-argocd-plugin-image".steps[] | select(.name == "Publish immutable Argo CD plugin image").env.BICEP_RELEASE_PLAN)'
+    )
+    for mutation in "${argocd_mutations[@]}"; do
+        write_pipeline
+        yq -i "${mutation}" "${WORKFLOWS}/build-release.yaml"
+        expect "does not publish the Argo CD plugin image and install files" \
+            "Argo CD plugin release contract: ${mutation}"
+    done
+    write_pipeline
+    yq -i '.jobs."attest-release".if |= sub("needs.build-and-push-argocd-plugin-image.result == \x27success\x27"; "true")' \
+        "${WORKFLOWS}/build-release.yaml"
+    expect "does not enforce the attestation gate" "attestation must wait for the Argo CD plugin image"
+    write_pipeline
+    yq -i '.jobs."attest-release".needs -= ["build-and-push-argocd-plugin-image"]' \
+        "${WORKFLOWS}/build-release.yaml"
+    expect "does not enforce the attestation gate" "attestation must need the Argo CD plugin image job"
+    write_pipeline
+    rm "${REPO}/.github/scripts/render-argocd-install-files.sh"
+    expect "has no Argo CD install file renderer" "Argo CD install files need their renderer"
+    yq -i -o=json 'del(.images[] | select(.name == "argocd-plugin"))' \
+        "${REPO}/.github/release-parity/targets.json"
+    yq -i 'del(.jobs."build-and-push-argocd-plugin-image".steps[] |
+        select(.name == "Attach Argo CD install files"))' "${WORKFLOWS}/build-release.yaml"
+    expect pass "releases without the plugin target need no Argo CD install files"
 
     if ((FAIL > 0)); then
         echo "Release build contract tests failed: ${PASS} passed, ${FAIL} failed"

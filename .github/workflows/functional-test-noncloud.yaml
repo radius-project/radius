@@ -27,6 +27,10 @@ on:
         description: Branch to run the workflow on
         required: true
         default: main
+      control-plane-profiling:
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
+        type: boolean
+        default: false
       test-profile:
         description: Full coverage or path-gated PR selection (manual runs retain full coverage)
         type: choice
@@ -159,11 +163,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Build artifacts from the same ref the tests job checks out so the
+          # Build artifacts from the same source the tests job checks out so the
           # compiled artifacts match the source under test. On workflow_dispatch
-          # that is the "branch" input; otherwise it is the triggering ref (which
-          # for schedule/repository_dispatch is the default branch).
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.ref }}
+          # that is the "branch" input; otherwise it is the triggering commit.
+          # Use the commit, not the ref: the merge queue deletes its temporary
+          # branch when it discards an entry, and main can move during a run.
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.sha }}
           persist-credentials: false
 
       - name: Setup Go
@@ -183,7 +188,7 @@ jobs:
             test/testrp
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -297,11 +302,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Check out the same ref the build job built its artifacts from so the
+          # Check out the same source the build job built its artifacts from so the
           # source under test matches those artifacts. On workflow_dispatch that is
-          # the "branch" input; otherwise it is the triggering ref (which for
-          # schedule/repository_dispatch is the default branch).
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.ref }}
+          # the "branch" input; otherwise it is the triggering commit (see the
+          # build job's checkout for why it is not the ref).
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.inputs.branch) || github.sha }}
           persist-credentials: false
 
       - name: Checkout samples repo
@@ -420,8 +425,7 @@ jobs:
           # cluster. The Radius control plane stays on the first ("kind") cluster;
           # application resources must land on this "external" cluster. This runs
           # before "Install Radius" so the control plane can be installed with the
-          # target-cluster mount enabled (avoiding a post-install helm upgrade,
-          # which conflicts with the field manager rad install uses).
+          # target-cluster mount enabled, avoiding an extra post-install upgrade.
           kind create cluster --name external
 
           # Two kubeconfigs are derived from the same external cluster:
@@ -495,9 +499,20 @@ jobs:
       - name: Enable the authorization dry run
         # Installs the authz leg with a non-default authorization mode so its smoke test verifies
         # that every component reads the mode from the Helm values. The authz dry-run legs use it
-        # so the "Check for authorization would-deny logs" step can find false positives.
+        # so the "Check for authorization would-deny logs" step can find false positives. The authz
+        # leg also maps the namespace that Test_Boundary_ControllerNamespaceMapping uses; the
+        # enforce-mode reinstall keeps that stored value.
         if: matrix.name == 'authz-noncloud' || matrix.authzDryRun
-        run: echo "AUTHZ_INSTALL_ARGS=--set global.rbac.dryRun=true" >> "${GITHUB_ENV}"
+        run: |
+          args="--set global.rbac.dryRun=true"
+          if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
+            # Quoted because the install step runs the command through eval.
+            args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
+            args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
+          fi
+          echo "AUTHZ_INSTALL_ARGS=${args}" >> "${GITHUB_ENV}"
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
 
       - name: Wait for Deployment Engine image to be available
         # When this run was triggered by deployment-engine's publish dispatch, DE_TAG
@@ -557,6 +572,9 @@ jobs:
 
           RAD_COMMAND="rad install kubernetes \
                  --chart ${RADIUS_CHART_LOCATION} \
+                 --set ucp.profilerEnabled=${PROFILING} \
+                 --set rp.profilerEnabled=${PROFILING} \
+                 --set dynamicrp.profilerEnabled=${PROFILING} \
                  --set rp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/applications-rp,rp.tag=${REL_VERSION} \
                  --set dynamicrp.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/dynamic-rp,dynamicrp.tag=${REL_VERSION} \
                  --set controller.image=${LOCAL_REGISTRY_NAME}:${LOCAL_REGISTRY_PORT}/controller,controller.tag=${REL_VERSION} \
@@ -649,6 +667,7 @@ jobs:
           rad workspace show
 
         env:
+          PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
           USE_CERT_FILE: "true"
           TEMP_CERT_DIR: ${{ steps.create-local-registry.outputs.temp-cert-dir }}
 
@@ -775,17 +794,18 @@ jobs:
 
       - name: Run authz enforce-mode tests
         # The authz leg installs dryRun above. Switch the same installation to enforce and rerun
-        # the internal authentication boundary tests and the shared Applications.Core regression suite.
+        # the internal authentication boundary tests, the controller namespace mapping boundary,
+        # the admission policy rules, and the shared Applications.Core regression suite.
         id: authz-enforce-tests
         if: ${{ !cancelled() && matrix.name == 'authz-noncloud' && steps.functional-tests.outcome == 'success' }}
         run: |
           set -euo pipefail
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
-          # Keep rad's field manager and stored image/registry values from the initial install.
+          # Keep the stored image/registry values from the initial install.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true
           kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_ApplicationsCoreRegression)\$\$'"
+          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ControllerNamespaceMapping)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
         env:
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}

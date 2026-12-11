@@ -13,6 +13,7 @@ types:
           environment: environment
           application: myApplication.id
           model: 'gpt-5-mini'
+          modelVersion: '2025-08-07'
         }
       }
       ```
@@ -55,6 +56,19 @@ types:
       `model.properties.secrets.name` as the `secretName` and `apiKey` as the key
       in an explicitly authored `secretKeyRef`.
 
+      On Amazon Bedrock the recipe creates nothing and returns no API key. The
+      platform engineer picks the Bedrock model, and the recipe replaces `model`
+      with its Bedrock model ID or inference profile ID. `modelVersion` is not
+      used. The connection injects these variables:
+
+      - CONNECTION_LLM_MODEL (the Bedrock model ID)
+      - CONNECTION_LLM_ENDPOINT (the Bedrock Runtime endpoint)
+      - CONNECTION_LLM_REGION
+
+      The container gets AWS credentials for the model from its own IAM role,
+      which an AWS SDK finds through its default credential chain. Call the
+      model with a Bedrock Runtime client, such as the Converse API.
+
     apiVersions:
       '2025-08-01-preview':
         schema:
@@ -69,10 +83,22 @@ types:
             model:
               type: string
               default: gpt-5-mini
-              description: "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided."
+              description: "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided. The Amazon Bedrock recipe replaces it with the Bedrock model ID that the platform engineer configured."
+            modelVersion:
+              type: string
+              default: "2025-08-07"
+              description: "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region."
             endpoint:
               type: string
               description: "(Read Only) The base URL used to call the model inference endpoint. Mapped from the recipe module's output."
+              readOnly: true
+            region:
+              type: string
+              description: "(Read Only) The AWS Region to call Amazon Bedrock in. Set by the Amazon Bedrock recipe."
+              readOnly: true
+            awsIamPolicy:
+              type: string
+              description: "(Read Only) The JSON IAM policy that lets a connected container call the Amazon Bedrock model. Set by the Amazon Bedrock recipe. The AWS EKS containers recipe adds it to the container's IAM role."
               readOnly: true
             secrets:
               type: object

@@ -55,6 +55,15 @@ type AWSResourceProperties struct {
 	// fails, so the previous LastApplied stays.
 	PendingLastApplied map[string]any `json:"pendingLastApplied"`
 
+	// OwnedMembers, for a native handler whose resource is some members of a parent (native.ScopedReader), are the
+	// members the alias owns, as property sets the handler reads them by, while an update is in progress or after one
+	// failed: UCP saves the members the alias owns when the update starts, the handler saves them again before each
+	// call that adds members and after each confirmed removal (native.UpdateRequest.Checkpoint), and UCP saves those it
+	// owns once the update fails. While it isn't nil, UCP reads, updates, and deletes the members it lists instead of
+	// those LastApplied lists. It is cleared once a deploy succeeds, and saved without omitempty so an empty list stays
+	// distinct from nil.
+	OwnedMembers []map[string]any `json:"ownedMembers"`
+
 	// UnresolvedPaths are paths of LastApplied, like the keys of FlattenProperties in pkg/aws/operations, whose value
 	// isn't confirmed in AWS: an operation that changed them failed partway, or UCP can't tell how it ended, and its
 	// values were kept as possibly applied. AWS may still hold values LastApplied no longer has at these paths, such
@@ -125,11 +134,44 @@ type AWSResourceProperties struct {
 	// or nil until then. While it is nil, each deploy of the record asks the handler again.
 	CleanedUpAt *time.Time `json:"cleanedUpAt,omitempty"`
 
+	// StartState is set while a native handler's first call of the operation in progress waits for AWS to take it,
+	// because the handler reported that something the resource depends on is busy (see native.NotReady): "waiting"
+	// when nothing reached AWS, and "sending" while the worker's call may be in flight. It is empty once AWS took the
+	// call, and for an operation that never waited. StartReason is the last reason the handler gave.
+	StartState  string `json:"startState,omitempty"`
+	StartReason string `json:"startReason,omitempty"`
+
+	// StartHolder names the worker that claimed the call (StartState "sending"), and StartRenewal counts how often it
+	// renewed the claim while it sends. Another worker that finds the call claimed waits until it sees the claim stop
+	// changing for records.StaleAfter, because its sender may still run.
+	StartHolder  string `json:"startHolder,omitempty"`
+	StartRenewal int    `json:"startRenewal,omitempty"`
+
+	// StartPatch and StartCurrent are the patch and the properties AWS had, without write-only or secret values, of
+	// a waiting native update, which the worker sends. They are cleared once AWS took the call.
+	StartPatch   []map[string]any `json:"startPatch,omitempty"`
+	StartCurrent map[string]any   `json:"startCurrent,omitempty"`
+
 	// LastRequestToken is the request token of the last operation that finished, and LastRequestError is its error,
 	// or nil when it succeeded. A redelivered operation that already finished reports this result instead of polling
 	// AWS again.
 	LastRequestToken string           `json:"lastRequestToken,omitempty"`
 	LastRequestError *v1.ErrorDetails `json:"lastRequestError,omitempty"`
+
+	// Execution is the execution record work of the request that queued the operation RequestToken names, or nil
+	// when that request was not bound to a record. The backend binds the operation to it only while its RequestToken
+	// is still the record's. It grants nothing: the backend checks the record again first.
+	Execution *AWSExecution `json:"execution,omitempty"`
+}
+
+// AWSExecution is the execution record work a queued AWS operation continues.
+type AWSExecution struct {
+	// RecordID is the execution record that approved the request.
+	RecordID string `json:"recordId"`
+	// Action is the approved AWS-plane action, such as aws.s3/bucket/write.
+	Action string `json:"action"`
+	// RequestToken is the operation the request queued.
+	RequestToken string `json:"requestToken"`
 }
 
 // AWSFingerprints are keyed fingerprints of write-only property values, such as passwords. The values themselves are

@@ -32,6 +32,10 @@ commit="$(yq -o=json -I=0 'to_entries' "${1:?Expected a final plan}" | jq -ers '
 scratch="$(mktemp -d)"
 trap 'rm -rf "${scratch}"' EXIT
 git init -q --bare "${scratch}"
+# Background maintenance after the fetch can still be writing here when the
+# EXIT trap removes the directory, which fails the removal and this script.
+git -C "${scratch}" config maintenance.auto false
+git -C "${scratch}" config gc.auto 0
 git -C "${scratch}" remote add origin "${repo}"
 git -C "${scratch}" fetch -q --no-tags --filter=tree:0 origin refs/heads/main
 if ! git -C "${scratch}" rev-list FETCH_HEAD | grep -Fx "${commit}" > /dev/null; then

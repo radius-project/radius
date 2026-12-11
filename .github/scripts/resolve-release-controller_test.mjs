@@ -48,10 +48,18 @@ test("absent and draft releases reject selector-free approved plans against actu
   const planFile = join(directory, "approved-plan.json");
   await writeFile(
     planFile,
-    JSON.stringify({ version: "v0.62.1", expectedOutputs })
+    JSON.stringify({
+      version: "v0.62.0-rc.1",
+      source: { productRef: "refs/heads/main", productCommit: sha },
+      expectedOutputs
+    })
   );
   for (const state of ["absent", "draft"]) {
-    const inputs = { VERSION: "v0.62.1", SOURCE_SHA: sha, PLAN_FILE: planFile };
+    const inputs = {
+      VERSION: "v0.62.0-rc.1",
+      SOURCE_SHA: sha,
+      PLAN_FILE: planFile
+    };
     await assert.rejects(
       verifyReleaseBuildSource({
         github: {
@@ -67,6 +75,7 @@ test("absent and draft releases reject selector-free approved plans against actu
         },
         run: (args) => {
           if (args[0] === "bash") {
+            assert.ok(args.includes("--frozen-first-rc"));
             assert.ok(args.includes("--require-current-bicep"));
             assert.ok(args.includes("--expected-targets"));
             return tool(["bash", join(root, args[1]), ...args.slice(2)], {
@@ -81,11 +90,12 @@ test("absent and draft releases reject selector-free approved plans against actu
   }
 });
 
-test("published historical sources retain validation and recovery; unpublished sources require GHCR-only writers", async (t) => {
+test("published sources retain recovery evidence, and every source requires current GHCR and Deployment Engine writers", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "approved-build-contract-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const state of [
     "published",
+    "pinned",
     "draft",
     "absent",
     "API failure",
@@ -103,6 +113,7 @@ test("published historical sources retain validation and recovery; unpublished s
       version,
       channel: "0.61",
       releaseType: "patch",
+      source: { productRef: "refs/remotes/origin/release/0.61" },
       changelogPolicy: "stable-only",
       expectedOutputs: {
         ociArtifacts: [{ repository: "biceptypes.azurecr.io/radius" }]
@@ -115,6 +126,12 @@ test("published historical sources retain validation and recovery; unpublished s
         }
       ]
     };
+    if (state === "pinned")
+      plan.siblingRepositories[0].radiusPin = {
+        productCommit: sourceCommit,
+        expectedTree: "d".repeat(40)
+      };
+    if (state === "pinned") plan.siblingRepositories[0].sourceRef = "main";
     const manifest = {
       schemaVersion: 1,
       tag: version,
@@ -166,6 +183,7 @@ test("published historical sources retain validation and recovery; unpublished s
                     state === "wrong tag" ?
                       backportCommit
                     : sourceCommit
+                  : state === "pinned" ? "c".repeat(40)
                   : state === "wrong AWS tag" ? sourceCommit
                   : backportCommit
               }
@@ -185,6 +203,26 @@ test("published historical sources retain validation and recovery; unpublished s
         outputs[name] = value;
       }
     };
+    const resolveTagPlan = async ({ context }) => {
+      assert.equal(state, "pinned");
+      assert.deepEqual(context, {
+        repo: { owner: "radius-project", repo: "radius" },
+        ref: `refs/tags/${version}`,
+        sha: sourceCommit
+      });
+      return {
+        ...structuredClone(plan),
+        siblingRepositories: plan.siblingRepositories.map((entry) =>
+          entry.name === "bicep-types-aws" ?
+            {
+              ...entry,
+              sourceRef: `release/${plan.channel}`,
+              sourceCommit: "c".repeat(40)
+            }
+          : entry
+        )
+      };
+    };
     const run = async (args) => {
       if (args[0] === "yq") return JSON.stringify(plan);
       assert.deepEqual(args.slice(0, 3), [
@@ -193,7 +231,17 @@ test("published historical sources retain validation and recovery; unpublished s
         sourceCommit
       ]);
       assert.ok(args.includes("--require-sibling-releases"));
+      assert.equal(
+        args.includes("--require-aws-pin-receipt"),
+        state === "pinned"
+      );
+      assert.ok(!args.includes("--frozen-first-rc"));
       assert.ok(args.includes("--expected-targets"));
+      assert.equal(
+        args.includes("--require-current-coordination"),
+        ["draft", "absent"].includes(state),
+        "only unpublished sources need the current docs/samples coordinator"
+      );
       assert.deepEqual(
         JSON.parse(
           await readFile(args[args.indexOf("--expected-targets") + 1], "utf8")
@@ -201,19 +249,21 @@ test("published historical sources retain validation and recovery; unpublished s
         plan.expectedOutputs
       );
       calls.push("build-contract");
-      if (["draft", "absent"].includes(state)) {
-        assert.ok(args.includes("--require-current-bicep"));
-        assert.ok(args.includes("--require-current-engine"));
+      assert.ok(args.includes("--require-current-bicep"));
+      assert.ok(args.includes("--require-current-engine"));
+      if (["draft", "absent"].includes(state))
         throw new Error("requires the retired Bicep ACR writer");
-      }
-      assert.ok(!args.includes("--require-current-bicep"));
-      assert.ok(!args.includes("--require-current-engine"));
       if (state === "unsupported workflow")
         throw new Error("does not enforce the publication gate");
       return "";
     };
-    const promise = verifyReleaseBuildSource({ github, core, run });
-    if (state === "published") {
+    const promise = verifyReleaseBuildSource({
+      github,
+      core,
+      run,
+      resolveTagPlan
+    });
+    if (["published", "pinned"].includes(state)) {
       await promise;
       assert.equal(outputs.published, "true");
       assert.equal(outputs["de-source-commit"], backportCommit);

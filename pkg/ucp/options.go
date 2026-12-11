@@ -30,6 +30,8 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
+	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/validator"
 	"github.com/radius-project/radius/swagger"
 	kube_rest "k8s.io/client-go/rest"
@@ -73,6 +75,15 @@ type Options struct {
 	// UserAuthorization is nil unless the policy runtime is configured.
 	// Its State/Ready methods distinguish unconfigured from unavailable policy.
 	UserAuthorization *authorization.PolicyRuntime
+
+	// Execution serves the execution APIs and binds routed operations. It is nil when
+	// component authorization is off.
+	Execution *execution.Runtime
+
+	// Controller holds the controller execution authority. It is nil, and
+	// controller execution unavailable, when authorization is off or the host
+	// cannot be built.
+	Controller *execution.ControllerHost
 }
 
 // NewOptions creates a new Options instance from the given configuration.
@@ -107,6 +118,31 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 		}
 	}
 
+	// The runtime is built before the fence, while UCP's connection is not yet
+	// set, so its Azure metadata lookup is bound after the connection below.
+	azure := newAzureMetadata(config)
+	var lookup execution.AzureMetadata
+	if azure != nil {
+		lookup = azure
+	}
+	// The controller host is built first so the runtime binds controller
+	// deployment PUTs against the same live source verifier that issues their
+	// records. Without a host, controller source records stay disabled.
+	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig, lookup, options.UserAuthorization)
+	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup, controllerSource(options.Controller))
+	if err != nil {
+		return nil, err
+	}
+	if options.Execution != nil {
+		if _, err := LoadExecutionSlotKey(config.ExecutionSlotKeyFile); err != nil {
+			ucplog.FromContextOrDiscard(ctx).Error(err, "The execution slot key is not available; runtime slots that read secret outputs will be denied",
+				"secret", ExecutionSlotKeySecretName)
+		}
+	}
+	if err := PublishExecutionModeFence(ctx, config, databaseClient); err != nil {
+		return nil, err
+	}
+
 	queueClient, err := options.QueueProvider.GetClient(ctx)
 	if err != nil {
 		return nil, err
@@ -135,6 +171,12 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	options.UCP, err = ucpconfig.NewConnectionFromUCPConfig(&config.UCP, cfg, config.Authorization)
 	if err != nil {
 		return nil, err
+	}
+
+	if azure != nil {
+		if err := azure.bind(options.SecretProvider, options.UCP); err != nil {
+			return nil, err
+		}
 	}
 
 	return &options, nil

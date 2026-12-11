@@ -19,6 +19,7 @@ package worker
 import (
 	"context"
 	"sync"
+	"time"
 
 	manager "github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
 	"github.com/radius-project/radius/pkg/components/database"
@@ -64,6 +65,15 @@ func (s *Service) Start(ctx context.Context) error {
 	// Create and start worker.
 	worker := New(s.Options, s.OperationStatusManager, s.QueueClient, s.Controllers())
 
+	// Each provider can have its own database. Sweep it without blocking dequeue.
+	cleanupCtx, stopCleanup := context.WithCancel(ctx)
+	var cleanup sync.WaitGroup
+	cleanup.Go(func() { s.cleanupStatuses(cleanupCtx) })
+	defer func() {
+		stopCleanup()
+		cleanup.Wait()
+	}()
+
 	logger.Info("Start Worker...")
 	if err := worker.Start(ctx); err != nil {
 		logger.Error(err, "failed to start worker...")
@@ -72,4 +82,21 @@ func (s *Service) Start(ctx context.Context) error {
 
 	logger.Info("Worker stopped...")
 	return nil
+}
+
+func (s *Service) cleanupStatuses(ctx context.Context) {
+	logger := ucplog.FromContextOrDiscard(ctx)
+	for ctx.Err() == nil {
+		deleted, err := manager.CleanupExpired(ctx, s.DatabaseClient, time.Now())
+		if err == nil {
+			logger.Info("operation status cleanup completed", "deleted", deleted)
+		} else if ctx.Err() == nil {
+			logger.Error(err, "operation status cleanup failed; retrying in one hour", "deleted", deleted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+	}
 }

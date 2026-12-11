@@ -19,18 +19,22 @@ package nativetest
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/aws/schemas"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 // Test_Suite_NativeType runs the suite for a fake handler of a type that has a CloudFormation type. Its identifier
@@ -71,8 +75,10 @@ func Test_Suite_NativeType(t *testing.T) {
 			h.CreateOnly = []string{"Name", "Engine"}
 			h.ReturnsWriteOnly = true
 			h.ProductProperty, h.Product = "Engine", "docdb"
+			h.Opts.ReadyTimeout = time.Hour
 			return h
 		},
+		Busy:               busyFake,
 		IdentifierProperty: "Name",
 		WriteOnly:          []string{"MasterUserPassword"},
 		Properties:         cluster(nil),
@@ -91,6 +97,16 @@ func Test_Suite_NativeType(t *testing.T) {
 			handler.(*nativefake.Handler).FailOn(call, err)
 		},
 	})
+}
+
+// busyFake makes every start call of a nativefake handler report a busy parent until the returned function runs.
+func busyFake(handler native.Handler, store *awsfake.CloudControl, properties map[string]any) func() {
+	fake, ok := handler.(*nativefake.Handler)
+	if !ok {
+		fake = handler.(partOf).Handler
+	}
+	fake.SetBusy(-1)
+	return func() { fake.SetBusy(0) }
 }
 
 // settingSuite returns the suite for a fake handler of an account or region setting with no CloudFormation type, whose
@@ -117,8 +133,10 @@ func settingSuite(onDelete schemas.OnDelete, scope schemas.IdentityScope, resetT
 			h := nativefake.New(typeName, store)
 			h.CreateOnly = []string{"Id"}
 			h.ResetTo = resetTo
+			h.Opts.ReadyTimeout = time.Hour
 			return h
 		},
+		Busy:               busyFake,
 		IdentifierProperty: "Id",
 		Properties:         map[string]any{"Id": "default", "MinimumLength": 12, "RequireSymbols": true},
 		Identifier:         "default",
@@ -359,16 +377,126 @@ func Test_Suite_ScopedWithDeleteToken(t *testing.T) {
 	})
 }
 
-func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) {
-	const typeName = "AWS::Test::Membership"
-	group := func(users ...string) map[string]any {
-		list := []any{}
-		for _, u := range users {
-			list = append(list, u)
-		}
-		return map[string]any{"Group": "admins", "Users": list}
+const membershipType = "AWS::Test::Membership"
+
+// group returns a template that adds the users to the group admins.
+func group(users ...string) map[string]any {
+	list := []any{}
+	for _, u := range users {
+		list = append(list, u)
 	}
-	Run(t, Suite{
+	return map[string]any{"Group": "admins", "Users": list}
+}
+
+func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) {
+	Run(t, scopedSuiteOf(wrap))
+}
+
+// Test_Ownership_Scoped checks which users of the group the alias owns after an update fails or UCP stops in it.
+func Test_Ownership_Scoped(t *testing.T) {
+	RunOwnership(t, Ownership{
+		Suite:   scopedSuiteOf(func(h *nativefake.Handler) native.Handler { return h.Scoped("Users") }),
+		Last:    group("ana", "bo"),
+		Next:    group("bo", "outsider", "cy", "di"),
+		Outside: "outsider",
+		Resend:  group("bo", "cy"),
+		Emptied: []map[string]any{group(), {"Group": "admins"}},
+		Calls:   []MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		Members: func(properties map[string]any) []string {
+			out := []string{}
+			users, _ := properties["Users"].([]any)
+			for _, u := range users {
+				out = append(out, u.(string))
+			}
+			return out
+		},
+		Add: func(store *awsfake.CloudControl, member string) {
+			current := store.Resource(membershipType, "admins")
+			if current == nil {
+				current = group()
+			}
+			current["Users"] = append(current["Users"].([]any), member)
+			store.Put(membershipType, "admins", current)
+		},
+		After: func(handler native.Handler, call int, fn func()) {
+			handler.(interface{ AfterCall(int, func()) }).AfterCall(call, fn)
+		},
+		Fail: func(handler native.Handler, call int, err error, after bool) {
+			fake := handler.(interface {
+				FailOn(int, error)
+				FailAfter(int, error)
+			})
+			if after {
+				fake.FailAfter(call, err)
+			} else {
+				fake.FailOn(call, err)
+			}
+		},
+	})
+}
+
+// Test_Ownership_StopBeforeSend deploys users ana and bo of a group, then updates to bo, cy, and di, but UCP stops
+// after it saved that the alias owns di, the add it is about to send, and before it sends it. Someone then adds di
+// outside Radius. UCP can't tell that the add never reached AWS, so the alias owns di, and a rollback removes it. This
+// is the cost of saving each add before it is sent (see native.UpdateRequest.Checkpoint).
+func Test_Ownership_StopBeforeSend(t *testing.T) {
+	var fake *nativefake.Handler
+	s := scopedSuiteOf(func(h *nativefake.Handler) native.Handler {
+		fake = h
+		return h.Scoped("Users")
+	})
+	h := s.newHarness(t)
+	h.deploy(group("ana", "bo"))
+	stop(t, h, func(fn func()) { fake.BeforeCall(2, fn) })
+	fake.FailOn(2, errLost)
+	resp := h.put(group("bo", "cy", "di"))
+	require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+	o := Ownership{Members: func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") }}
+	require.ElementsMatch(t, []string{"bo", "cy", "di"}, o.saved(h), "the alias owns di, which UCP saved before it stopped")
+	require.NotContains(t, awsapi.Strings(h.cc.Resource(membershipType, "admins"), "Users"), "di", "the add of di was never sent")
+
+	current := h.cc.Resource(membershipType, "admins")
+	current["Users"] = append(current["Users"].([]any), "di")
+	h.cc.Put(membershipType, "admins", current)
+	t.Cleanup(func() { records.Now = time.Now })
+	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.deployEventually(group("ana", "bo"))
+	require.ElementsMatch(t, []any{"bo", "ana"}, h.cc.Resource(membershipType, "admins")["Users"], "the rollback removes di, added outside Radius")
+}
+
+// Test_Stop_FrozenClock stops UCP between the calls of an update, and right after it reserves the record, while UCP's
+// clock doesn't move, as on a clock too coarse to change between two saves. The stopped request must still fail to
+// save, and leave the update reserved.
+func Test_Stop_FrozenClock(t *testing.T) {
+	for name, arm := range map[string]func(t *testing.T, h *harness, fake *nativefake.Handler){
+		"between the calls of an update": func(t *testing.T, h *harness, fake *nativefake.Handler) {
+			stop(t, h, func(fn func()) { fake.AfterCall(0, fn) })
+		},
+		"right after the reservation": func(t *testing.T, h *harness, fake *nativefake.Handler) {
+			h.stopAfterReserve()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fake *nativefake.Handler
+			h := scopedSuiteOf(func(f *nativefake.Handler) native.Handler {
+				fake = f
+				return f.Scoped("Users")
+			}).newHarness(t)
+			now := time.Now()
+			t.Cleanup(func() { records.Now = time.Now })
+			records.Now = func() time.Time { return now }
+			h.deploy(group("ana", "bo"))
+			arm(t, h, fake)
+			resp := h.put(group("bo", "cy", "di"))
+			require.GreaterOrEqual(t, resp.status, http.StatusBadRequest, resp.raw)
+			require.Equal(t, records.OperationUpdate, h.record().Properties.PendingOperation, "the update is still reserved")
+		})
+	}
+}
+
+func scopedSuiteOf(wrap func(h *nativefake.Handler) native.Handler) Suite {
+	const typeName = membershipType
+	return Suite{
 		TypeName: typeName,
 		Schema: `{
 			"typeName": "AWS::Test::Membership",
@@ -388,7 +516,6 @@ func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) 
 		CreateOnlyChange:   map[string]any{"Group": "readers", "Users": []any{"ana", "bo"}},
 		MultiCall:          group("bo", "cy", "di"),
 		Calls:              3,
-		RejectedCalls:      1,
 		FailCall: func(handler native.Handler, call int, err error) {
 			handler.(interface{ FailOn(int, error) }).FailOn(call, err)
 		},
@@ -405,7 +532,7 @@ func scopedSuite(t *testing.T, wrap func(h *nativefake.Handler) native.Handler) 
 				return props != nil && slices.Contains(props["Users"].([]any), any("outsider"))
 			}
 		},
-	})
+	}
 }
 
 // Test_SchemaTypes checks the schema type check on each kind of definition it follows.

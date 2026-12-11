@@ -6,6 +6,9 @@
     "$type": "StringType"
   },
   {
+    "$type": "StringType"
+  },
+  {
     "$type": "BooleanType"
   },
   {
@@ -19,14 +22,14 @@
         "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
         "flags": 0,
         "type": {
-          "$ref": "#/2"
+          "$ref": "#/3"
         }
       },
       "source": {
         "description": "Resource ID of the source resource for this connection.",
         "flags": 1,
         "type": {
-          "$ref": "#/3"
+          "$ref": "#/4"
         }
       }
     }
@@ -34,10 +37,16 @@
   {
     "$type": "ObjectType",
     "additionalProperties": {
-      "$ref": "#/4"
+      "$ref": "#/5"
     },
     "name": "connections",
     "properties": {}
+  },
+  {
+    "$type": "StringType"
+  },
+  {
+    "$type": "StringType"
   },
   {
     "$type": "StringType"
@@ -62,14 +71,14 @@
         "description": "(Read Only) The API key used to call the model inference endpoint. Mapped from the recipe module's `primaryKey` output; delivered via the managed secret.",
         "flags": 2,
         "type": {
-          "$ref": "#/9"
+          "$ref": "#/12"
         }
       },
       "name": {
         "description": "(Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.",
         "flags": 2,
         "type": {
-          "$ref": "#/10"
+          "$ref": "#/13"
         }
       }
     }
@@ -85,46 +94,67 @@
           "$ref": "#/0"
         }
       },
+      "awsIamPolicy": {
+        "description": "(Read Only) The JSON IAM policy that lets a connected container call the Amazon Bedrock model. Set by the Amazon Bedrock recipe. The AWS EKS containers recipe adds it to the container's IAM role.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/1"
+        }
+      },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 0,
         "type": {
-          "$ref": "#/1"
+          "$ref": "#/2"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 0,
         "type": {
-          "$ref": "#/5"
+          "$ref": "#/6"
         }
       },
       "endpoint": {
         "description": "(Read Only) The base URL used to call the model inference endpoint. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/6"
+          "$ref": "#/7"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 1,
         "type": {
-          "$ref": "#/7"
+          "$ref": "#/8"
         }
       },
       "model": {
-        "description": "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided.",
+        "description": "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided. The Amazon Bedrock recipe replaces it with the Bedrock model ID that the platform engineer configured.",
         "flags": 0,
         "type": {
-          "$ref": "#/8"
+          "$ref": "#/9"
+        }
+      },
+      "modelVersion": {
+        "description": "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region.",
+        "flags": 0,
+        "type": {
+          "$ref": "#/10"
+        }
+      },
+      "region": {
+        "description": "(Read Only) The AWS Region to call Amazon Bedrock in. Set by the Amazon Bedrock recipe.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/11"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 0,
         "type": {
-          "$ref": "#/11"
+          "$ref": "#/14"
         }
       }
     }
@@ -154,7 +184,7 @@
         "description": "The API version.",
         "flags": 10,
         "type": {
-          "$ref": "#/15"
+          "$ref": "#/18"
         }
       },
       "application": {
@@ -164,81 +194,102 @@
           "$ref": "#/0"
         }
       },
+      "awsIamPolicy": {
+        "description": "(Read Only) The JSON IAM policy that lets a connected container call the Amazon Bedrock model. Set by the Amazon Bedrock recipe. The AWS EKS containers recipe adds it to the container's IAM role.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/1"
+        }
+      },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 2,
         "type": {
-          "$ref": "#/1"
+          "$ref": "#/2"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 2,
         "type": {
-          "$ref": "#/5"
+          "$ref": "#/6"
         }
       },
       "endpoint": {
         "description": "(Read Only) The base URL used to call the model inference endpoint. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/6"
+          "$ref": "#/7"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 2,
         "type": {
-          "$ref": "#/7"
+          "$ref": "#/8"
         }
       },
       "id": {
         "description": "The resource id.",
         "flags": 2,
         "type": {
-          "$ref": "#/17"
+          "$ref": "#/20"
         }
       },
       "location": {
         "description": "The resource location.",
         "flags": 0,
         "type": {
-          "$ref": "#/14"
+          "$ref": "#/17"
         }
       },
       "model": {
-        "description": "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided.",
+        "description": "(Optional) The model deployment to provision. Defaults to `gpt-5-mini` if not provided. The Amazon Bedrock recipe replaces it with the Bedrock model ID that the platform engineer configured.",
         "flags": 2,
         "type": {
-          "$ref": "#/8"
+          "$ref": "#/9"
+        }
+      },
+      "modelVersion": {
+        "description": "(Optional) The model version to provision. Defaults to `2025-08-07` for `gpt-5-mini`. Choose a version supported by the selected model and Azure region.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/10"
         }
       },
       "name": {
         "description": "The resource name.",
         "flags": 17,
         "type": {
-          "$ref": "#/13"
+          "$ref": "#/16"
         }
       },
       "properties": {
         "description": "The resource properties.",
         "flags": 1,
         "type": {
-          "$ref": "#/12"
+          "$ref": "#/15"
+        }
+      },
+      "region": {
+        "description": "(Read Only) The AWS Region to call Amazon Bedrock in. Set by the Amazon Bedrock recipe.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/11"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 2,
         "type": {
-          "$ref": "#/11"
+          "$ref": "#/14"
         }
       },
       "type": {
         "description": "The resource type.",
         "flags": 10,
         "type": {
-          "$ref": "#/16"
+          "$ref": "#/19"
         }
       }
     }
@@ -246,11 +297,14 @@
   {
     "$type": "ResourceType",
     "body": {
-      "$ref": "#/18"
+      "$ref": "#/21"
     },
     "name": "Radius.AI/models@2025-08-01-preview",
     "readableScopes": 0,
     "writableScopes": 0
+  },
+  {
+    "$type": "StringType"
   },
   {
     "$type": "StringType"
@@ -269,14 +323,14 @@
         "description": "Disables the automatic injection of environment variables from the connected resource's properties.",
         "flags": 0,
         "type": {
-          "$ref": "#/2"
+          "$ref": "#/3"
         }
       },
       "source": {
         "description": "Resource ID of the source resource for this connection.",
         "flags": 1,
         "type": {
-          "$ref": "#/22"
+          "$ref": "#/26"
         }
       }
     }
@@ -284,7 +338,7 @@
   {
     "$type": "ObjectType",
     "additionalProperties": {
-      "$ref": "#/23"
+      "$ref": "#/27"
     },
     "name": "connections",
     "properties": {}
@@ -309,14 +363,14 @@
         "description": "The admin API key used to connect to the search service. Mapped from the recipe module's output; delivered via the managed secret.",
         "flags": 2,
         "type": {
-          "$ref": "#/27"
+          "$ref": "#/31"
         }
       },
       "name": {
         "description": "(Reserved) Name of the managed Radius.Security/secrets resource. Use as `secretName` in a container `secretKeyRef`.",
         "flags": 2,
         "type": {
-          "$ref": "#/28"
+          "$ref": "#/32"
         }
       }
     }
@@ -329,42 +383,49 @@
         "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
         "flags": 0,
         "type": {
-          "$ref": "#/20"
+          "$ref": "#/23"
+        }
+      },
+      "awsIamPolicy": {
+        "description": "(Read Only) A JSON IAM policy document that grants access to the search service. Set by Recipes whose service authorizes apps with IAM credentials instead of an API key, such as the Amazon OpenSearch Service Recipe in the aws-eks pack. That pack's containers Recipe adds it to the IAM role of each connected container. It isn't injected as an environment variable.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/24"
         }
       },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 0,
         "type": {
-          "$ref": "#/21"
+          "$ref": "#/25"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 0,
         "type": {
-          "$ref": "#/24"
+          "$ref": "#/28"
         }
       },
       "endpoint": {
         "description": "The endpoint used to connect to the search service. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/25"
+          "$ref": "#/29"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 1,
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/30"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 0,
         "type": {
-          "$ref": "#/29"
+          "$ref": "#/33"
         }
       }
     }
@@ -394,84 +455,91 @@
         "description": "The API version.",
         "flags": 10,
         "type": {
-          "$ref": "#/33"
+          "$ref": "#/37"
         }
       },
       "application": {
         "description": "(Optional) The Radius Application ID. `myApplication.id` for example.",
         "flags": 2,
         "type": {
-          "$ref": "#/20"
+          "$ref": "#/23"
+        }
+      },
+      "awsIamPolicy": {
+        "description": "(Read Only) A JSON IAM policy document that grants access to the search service. Set by Recipes whose service authorizes apps with IAM credentials instead of an API key, such as the Amazon OpenSearch Service Recipe in the aws-eks pack. That pack's containers Recipe adds it to the IAM role of each connected container. It isn't injected as an environment variable.",
+        "flags": 2,
+        "type": {
+          "$ref": "#/24"
         }
       },
       "codeReference": {
         "description": "Optional URI to the source code of this resource type. ex: https://github.com/radius-project/radius/blob/4fab87e8127adf1db6f43b7029d5235fbe82c5c9/cmd/controller/main.go#L27",
         "flags": 2,
         "type": {
-          "$ref": "#/21"
+          "$ref": "#/25"
         }
       },
       "connections": {
         "description": "Map of connection name to connection data.",
         "flags": 2,
         "type": {
-          "$ref": "#/24"
+          "$ref": "#/28"
         }
       },
       "endpoint": {
         "description": "The endpoint used to connect to the search service. Mapped from the recipe module's output.",
         "flags": 2,
         "type": {
-          "$ref": "#/25"
+          "$ref": "#/29"
         }
       },
       "environment": {
         "description": "(Required) The Radius Environment ID. Typically set by the rad CLI. Typically value should be `environment`.",
         "flags": 2,
         "type": {
-          "$ref": "#/26"
+          "$ref": "#/30"
         }
       },
       "id": {
         "description": "The resource id.",
         "flags": 2,
         "type": {
-          "$ref": "#/35"
+          "$ref": "#/39"
         }
       },
       "location": {
         "description": "The resource location.",
         "flags": 0,
         "type": {
-          "$ref": "#/32"
+          "$ref": "#/36"
         }
       },
       "name": {
         "description": "The resource name.",
         "flags": 17,
         "type": {
-          "$ref": "#/31"
+          "$ref": "#/35"
         }
       },
       "properties": {
         "description": "The resource properties.",
         "flags": 1,
         "type": {
-          "$ref": "#/30"
+          "$ref": "#/34"
         }
       },
       "secrets": {
         "description": "(Read-only) Recipe secrets. The reserved `name` sub-property references the managed Radius.Security/secrets resource Radius materializes from the Recipe's `result.secrets`; the other sub-properties declare secret keys whose values are written only into that managed secret (never onto this resource). Consumers bind a key into a container env var via `secretKeyRef`, using `\u003cresource\u003e.properties.secrets.name` as `secretName`.",
         "flags": 2,
         "type": {
-          "$ref": "#/29"
+          "$ref": "#/33"
         }
       },
       "type": {
         "description": "The resource type.",
         "flags": 10,
         "type": {
-          "$ref": "#/34"
+          "$ref": "#/38"
         }
       }
     }
@@ -479,7 +547,7 @@
   {
     "$type": "ResourceType",
     "body": {
-      "$ref": "#/36"
+      "$ref": "#/40"
     },
     "name": "Radius.AI/search@2025-08-01-preview",
     "readableScopes": 0,

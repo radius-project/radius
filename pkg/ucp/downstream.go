@@ -17,9 +17,12 @@ limitations under the License.
 package ucp
 
 import (
+	"errors"
 	"net/http"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
@@ -28,14 +31,38 @@ import (
 var authenticatedDownstreams = []string{"applications-rp", "dynamic-rp"}
 
 // NewDownstreamTransport returns the transport UCP uses to forward requests to resource
-// providers. When the authorization mode is not off, requests to applications-rp and
-// dynamic-rp use https, verify the provider's SPIFFE server certificate, and send UCP's
-// projected ServiceAccount token for that provider, even when the registered location is
-// an http URL. Other downstreams are unchanged.
+// providers. When authorization is not off, applications-rp, dynamic-rp, and the opted-in
+// deployment engine receive UCP's projected token for that receiver. The radius provider uses
+// HTTPS and verifies the receiver's SPIFFE certificate; external uses HTTP and relies on
+// operator-managed transport security. Other downstreams are unchanged.
+//
+// When the mode is not off, the transport also removes any inbound
+// X-Radius-Execution-Envelope header from every forwarded request and attaches
+// UCP's own envelope only to a request bound with execution.WithRoutedOperation.
+// In off mode the transport is unchanged.
 func NewDownstreamTransport(config *Config) (http.RoundTripper, error) {
-	transport, err := mtls.NewUpgradeTransport(config.Authorization, http.DefaultTransport, authenticatedDownstreams)
+	components := append([]string(nil), authenticatedDownstreams...)
+	if config.Routing.AuthenticateDeploymentEngine {
+		if config.Authorization.EffectiveMode() == authz.ModeOff {
+			return nil, errors.New("routing.authenticateDeploymentEngine requires a non-off authorization mode")
+		}
+		components = append(components, "bicep-de")
+	}
+	endpoints := []string{config.Routing.DefaultDownstreamEndpoint}
+	for _, plane := range config.Initialization.Planes {
+		for _, endpoint := range plane.Properties.ResourceProviders {
+			endpoints = append(endpoints, endpoint)
+		}
+	}
+	transport, err := mtls.NewUpgradeTransport(config.Authorization, http.DefaultTransport, components, endpoints...)
 	if err != nil {
 		return nil, err
+	}
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		transport, err = execution.NewEnvelopeTransport(transport, config.Authorization.Namespace, components)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return otelhttp.NewTransport(transport), nil
 }

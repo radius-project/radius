@@ -12,9 +12,14 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
+
+// redactedTarget replaces protected authorization targets in logs and responses.
+const redactedTarget = "[redacted]"
 
 // MountedRequestPath returns path relative to pathBase and reports whether UCP's
 // router serves it. api.Register mounts every API below pathBase and serves only
@@ -53,13 +58,22 @@ func ObserveRequests(runtime *PolicyRuntime, pathBase string) func(http.Handler)
 			identity, verified := IdentityFromContext(r.Context())
 			logger := ucplog.FromContextOrDiscard(r.Context())
 			if protectedMutation(r.Method, path) {
-				logger.Info("User authorization request", "result", "deny", "reason", "protectedMutationUnsupported")
 				if !verified {
+					// UCP's internal listener serves this chain to verified Radius
+					// components. They authenticated, so they are denied, not challenged.
+					if component, ok := authz.IdentityFromContext(r.Context()); ok {
+						logger.Info(ucplog.AuthorizationRequestMessage, "result", "deny", "reason", "protectedMutationUnsupported",
+							mtls.LogFieldCaller, component.String())
+						writeComponentDenied(w, r)
+						return
+					}
+					logger.Info(ucplog.AuthorizationRequestMessage, "result", "deny", "reason", "protectedMutationUnsupported")
 					if err := rest.NewClientAuthenticationFailedARMResponse().Apply(r.Context(), w, r); err != nil {
 						logger.Error(err, "Failed to write authentication error response")
 					}
 					return
 				}
+				logger.Info(ucplog.AuthorizationRequestMessage, "result", "deny", "reason", "protectedMutationUnsupported")
 				writeAuthorizationUnavailable(w, r)
 				return
 			}
@@ -80,7 +94,7 @@ func ObserveRequests(runtime *PolicyRuntime, pathBase string) func(http.Handler)
 				err = errors.New("AuthorizationIndeterminate: request path is outside the API mount")
 			}
 			if result.Mode == api.UserAuthorizationModeEnforce && result.Mapping.Kind != DiscoveryRequest {
-				logger.Info("User authorization request", "result", "deny", "reason", "enforceUnsupported")
+				logger.Info(ucplog.AuthorizationRequestMessage, "result", "deny", "reason", "enforceUnsupported")
 				writeAuthorizationUnavailable(w, r)
 				return
 			}
@@ -98,24 +112,42 @@ func ObserveRequests(runtime *PolicyRuntime, pathBase string) func(http.Handler)
 			if err != nil {
 				// Do not label an unavailable/indeterminate check as an allow or
 				// wouldDeny. In particular LastKnownMode is not a current mode.
-				logger.Error(err, "User authorization request", append(fields, "result", "indeterminate")...)
+				logger.Error(err, ucplog.AuthorizationRequestMessage, append(fields, "result", "indeterminate")...)
 			} else if result.Mapping.Kind != DiscoveryRequest {
 				for _, decision := range result.Decisions {
 					outcome := "allow"
 					if !decision.Allowed {
 						outcome = "wouldDeny"
 					}
-					target := decision.Target
-					if protectedTarget(target) {
-						target = "[redacted]"
-					}
-					logger.Info("User authorization request", append(fields,
+					target := RedactTarget(decision.Target)
+					logger.Info(ucplog.AuthorizationRequestMessage, append(fields,
 						"result", outcome, "permission", decision.Permission, "target", target)...)
 				}
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// writeComponentDenied rejects a protected policy mutation from a verified Radius
+// component. The response names a redacted target, as request logs do.
+func writeComponentDenied(w http.ResponseWriter, r *http.Request) {
+	denied := &authz.DeniedError{Code: authz.CodeAuthorizationFailed, Action: r.Method, Target: redactedTarget}
+	response, err := denied.Response()
+	if err == nil {
+		err = response.Apply(r.Context(), w, r)
+	}
+	if err != nil {
+		ucplog.FromContextOrDiscard(r.Context()).Error(err, "Failed to write authorization error response")
+	}
+}
+
+// RedactTarget hides protected policy identifiers in authorization observations.
+func RedactTarget(target string) string {
+	if protectedTarget(target) {
+		return redactedTarget
+	}
+	return target
 }
 
 func writeAuthorizationUnavailable(w http.ResponseWriter, r *http.Request) {

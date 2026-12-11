@@ -163,6 +163,16 @@ JSON
     "id": 103,
     "updated_at": "2099-01-01T00:00:00Z",
     "metadata": {"container": {"tags": ["pr-103"]}}
+  },
+  {
+    "id": 105,
+    "updated_at": "2020-01-01T00:00:00Z",
+    "metadata": {"container": {"tags": ["pr-105", "test-func1234-1-1"]}}
+  },
+  {
+    "id": 106,
+    "updated_at": "2020-01-01T00:00:00Z",
+    "metadata": {"container": {"tags": []}}
   }
 ]
 JSON
@@ -189,6 +199,8 @@ main
     fail_test "delete count"
 grep -q '/versions/101$' "${TEST_DIR}/deletes" ||
     fail_test "wrong version deleted"
+! grep -q '/versions/105$' "${TEST_DIR}/deletes" ||
+    fail_test "version shared with a test- tag was deleted"
 
 cleanup
 : > "${TEST_DIR}/gets"
@@ -521,5 +533,25 @@ for operation in delete read; do
         unset RETRY_CURL_MAX_SECONDS SLEEP_OVERRUN SKIP_TRANSIENT_FAILURE
     done
 done
+
+cleanup
+: > "${TEST_DIR}/gets"
+: > "${TEST_DIR}/deletes"
+printf '%s\n' dev/example dev/next > "${TEST_DIR}/inventory"
+SKIP_TRANSIENT_FAILURE=true main "${TEST_DIR}/inventory" > "${TEST_DIR}/output"
+[[ "$(wc -l < "${TEST_DIR}/gets")" -eq 2 ]] ||
+    fail_test "inventory should only query the two named version endpoints"
+for package in example next; do
+    grep -q "/dev%2F${package}/versions?" "${TEST_DIR}/gets" ||
+        fail_test "missing version query for dev/${package}"
+done
+
+: > "${TEST_DIR}/gets"
+printf '%s\n' production/example >> "${TEST_DIR}/inventory"
+if main "${TEST_DIR}/inventory" > "${TEST_DIR}/output" 2>&1; then
+    fail_test "inventory accepted a non-dev package"
+fi
+[[ ! -s "${TEST_DIR}/gets" ]] ||
+    fail_test "cleanup started before the entire inventory was validated"
 
 echo "purge-old-images tests passed"

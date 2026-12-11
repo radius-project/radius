@@ -98,6 +98,18 @@ urlencode() {
 }
 
 list_packages() {
+    # GITHUB_TOKEN can list versions by name, but cannot list org packages.
+    if (($#)); then
+        local name
+        while IFS= read -r name || [[ -n "${name}" ]]; do
+            [[ "${name}" =~ ^dev/([a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*$ &&
+                "${name}" == "${PACKAGE_PREFIX}"* ]] ||
+                fail "Invalid cleanup package: ${name}"
+            printf '%s\n' "${name}"
+        done < "$1" || return "$?"
+        return 0
+    fi
+
     local page=1
     local response="${WORK_DIR}/packages.json"
     local count
@@ -134,7 +146,12 @@ list_expired_versions() {
             --argjson cutoff "${cutoff}" '
             .[] |
             select((.updated_at | fromdateiso8601) < $cutoff) |
-            select(any(.metadata.container.tags[]?; startswith($prefix))) |
+            # Deleting a version removes all of its tags. Identical content
+            # pushed under other tags reuses the same version, so skip any
+            # version that also has a tag this cleanup does not own.
+            select((.metadata.container.tags // []) as $tags |
+                ($tags | length) > 0 and
+                all($tags[]; startswith($prefix))) |
             .id
         ' "${response}" || return "$?"
         count="$(jq -er 'length' "${response}")" || return "$?"
@@ -218,6 +235,7 @@ purge_packages() {
         versions="$(
             list_expired_versions "${package_name}" "${cutoff}"
         )" || return "$?"
+        echo "Checked ${package_name}"
         while IFS= read -r version_id; do
             [[ -n "${version_id}" ]] || continue
             delete_version "${package_name}" "${version_id}" ||
@@ -244,8 +262,11 @@ main() {
     )}"
     local packages
     local status=0
-    packages="$(list_packages)" || status=$?
+    packages="$(list_packages "$@")" || status=$?
     if ((status == 0)); then
+        if (($#)) && [[ -z "${packages}" ]]; then
+            fail "Empty cleanup package inventory: $1"
+        fi
         purge_packages "${cutoff}" "${packages}" || status=$?
     fi
 

@@ -118,6 +118,14 @@ test_shared_controller_contract() {
         assert_not_contains "${workflow}" "RADIUS_PUBLISHER_BOT_" \
             "current release controller must not pass or require publisher credentials"
     done
+    # The controller verifies the Deployment Engine image published by its own
+    # tag build; it never dispatches a second publisher or copies from ACR.
+    local publisher
+    for publisher in publish-deployment-engine.yml monitor-remote-workflow.mjs \
+        radiusdeploymentengine.azurecr.io; do
+        assert_not_contains "${CONTROLLER}" "${publisher}" \
+            "release controller must not use the retired Deployment Engine publisher (${publisher})"
+    done
     assert_yq "${APPROVE}" \
         '.jobs.dispatch.uses ==
         "./.github/workflows/__dispatch-release-controller.yaml"' \
@@ -129,7 +137,7 @@ test_shared_controller_contract() {
     assert_yq "${CONTROLLER}" \
         ".concurrency.queue == \"max\" and
         .concurrency.group ==
-        \"release-\${{ inputs.version }}-\${{ inputs.source-commit }}\"" \
+        \"release-\${{ inputs.version }}-\${{ inputs.source-pr-commit }}\"" \
         "controller concurrency must queue matching attempts"
     assert_json "${CONTROLLER}" '.permissions' '{}' \
         "controller must disable default GITHUB_TOKEN permissions"
@@ -178,15 +186,40 @@ test_approval_gate_and_bindings() {
 
 test_stage_order() {
     assert_json "${CONTROLLER}" \
-        '.jobs."publish-deployment-engine".needs' \
+        '.jobs."reconcile-source".needs' \
         '["validate","approve"]' \
-        "Deployment Engine must publish after validation and approval"
+        "source mutation must wait for validation and environment approval"
+    assert_yq "${CONTROLLER}" \
+        '.jobs."reconcile-source".if == null and
+        .jobs."reconcile-source"."continue-on-error" == null' \
+        "failed or rejected approval must never run source reconciliation"
+    assert_json "${CONTROLLER}" \
+        '.jobs."publish-deployment-engine".needs' \
+        '["validate","reconcile-source"]' \
+        "Deployment Engine must publish only after resolving the approved source"
     assert_json "${CONTROLLER}" '.jobs."reconcile-siblings".needs' \
-        '["validate","publish-deployment-engine"]' \
+        '["validate","reconcile-source","publish-deployment-engine"]' \
         "sibling reconciliation must follow Deployment Engine"
     assert_json "${CONTROLLER}" '.jobs."create-radius-tag".needs' \
-        '["validate","publish-deployment-engine","reconcile-siblings"]' \
+        '["validate","reconcile-source","publish-deployment-engine","reconcile-siblings"]' \
         "Radius tag creation must be the last mutation stage"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '([.jobs[].steps[] | select(.with.repositories == "bicep-types-aws")] | length == 0) and
+        ([.jobs[].steps[] | select(.env.INPUT_MODE == "pin" or .env.INPUT_MODE == "lock")] | length == 0)' \
+        "preparation must never request a sibling write token or reconcile an AWS pin"
+    assert_yq "${CONTROLLER}" \
+        '([.jobs.validate.steps[] | select(.env.INPUT_MODE == "inspect")] | length == 1) and
+        ([.jobs.validate.steps[] | select(.env.INPUT_MODE == "pin" or .env.INPUT_MODE == "lock")] | length == 0)' \
+        "approval must cover a read-only AWS tree inspection"
+    if yq -o=json '.jobs."reconcile-siblings".steps' "${CONTROLLER}" |
+        jq -e '[.[] | .id // .name] |
+            [index("land-aws"), index("lock-aws"),
+             index("Reconcile radius-project/bicep-types-aws")] |
+            all(.[]; type == "number") and .[0] < .[1] and .[1] < .[2]' >/dev/null; then
+        ((++PASS))
+    else
+        fail_test "the landed AWS pin must be recorded before its tag"
+    fi
     assert_yq "${CONTROLLER}" \
         '.jobs."create-radius-tag"."timeout-minutes" == 12' \
         "Radius tag creation must allow five minutes for build discovery"
@@ -226,7 +259,7 @@ test_identity_and_cleanup() {
         "\"\${{ github.workflow_sha }}\"" \
         "resolver code must be pinned to the executing workflow commit"
     assert_json "${CONTROLLER}" \
-        '[.jobs.validate, .jobs."publish-deployment-engine",
+        '[.jobs.validate, .jobs."reconcile-source", .jobs."publish-deployment-engine",
           .jobs."reconcile-siblings", .jobs."create-radius-tag"] |
           map(.steps[0].with.ref) | unique' \
         "[\"\${{ github.workflow_sha }}\"]" \
@@ -257,17 +290,13 @@ test_identity_and_cleanup() {
 test_frozen_output_contract() {
     local job
 
-    assert_json "${CONTROLLER}" '.jobs.validate.outputs."plan-artifact-id"' \
+    assert_json "${CONTROLLER}" '.jobs."reconcile-source".outputs."plan-artifact-id"' \
         "\"\${{ steps.upload-plan.outputs.artifact-id }}\"" \
-        "validation must identify its immutable plan artifact"
+        "source resolution must identify its immutable plan artifact"
     assert_yq "${CONTROLLER}" \
-        '.jobs.validate.steps[] | select(.id == "upload-plan") |
+        '.jobs."reconcile-source".steps[] | select(.id == "upload-plan") |
         .with.path | contains("/release-controller/release-targets.json")' \
         "plan artifact must carry the approved output contract"
-    assert_yq "${CONTROLLER}" \
-        ".jobs.validate.steps[] | select(.id == \"upload-plan\") |
-        .with.name | contains(\"\${{ github.run_attempt }}\")" \
-        "reruns must retain earlier attempts instead of replacing their artifacts"
     assert_json "${CONTROLLER}" \
         '[.jobs."publish-deployment-engine", .jobs."create-radius-tag"] |
         [.[].steps[] | select(.run // "" |
@@ -281,9 +310,65 @@ test_frozen_output_contract() {
             select(.name == \"Download approved release contract\") |
             [(.uses | test(\"^actions/download-artifact@[0-9a-fA-F]{40}\$\")),
             .with.artifact-ids, .with.path, .with.merge-multiple]" \
-            "[true,\"\${{ needs.validate.outputs.plan-artifact-id }}\",\"\${{ runner.temp }}/release-controller\",true]" \
+            "[true,\"\${{ needs.reconcile-source.outputs.plan-artifact-id }}\",\"\${{ runner.temp }}/release-controller\",true]" \
             "${job} must use SHA-pinned actions/download-artifact to download the exact validated artifact into the expected path"
     done
+}
+
+test_frozen_source_bindings() {
+    local job
+
+    assert_yq "${CONTROLLER}" \
+        '.jobs."reconcile-source".steps[] | select(.id == "frozen") |
+        (.env.INPUT_MODE == "create" and
+        (.with.script | contains("reconcile-frozen-release-source.mjs")))' \
+        "only the approved source job may create the App-signed overlay"
+    assert_yq "${CONTROLLER}" \
+        '.jobs.validate.steps[] |
+        select(.name == "Verify existing frozen source signature") |
+        .env.INPUT_MODE == "read"' \
+        "validation must verify signatures without mutating a source"
+    for job in publish-deployment-engine create-radius-tag; do
+        assert_yq "${CONTROLLER}" \
+            ".jobs.\"${job}\" | to_json |
+            contains(\"inputs.source-commit\") | not" \
+            "${job} must never use the main metadata SHA after source resolution"
+    done
+    assert_json "${CONTROLLER}" \
+        '[.jobs."publish-deployment-engine".steps[] |
+        select(.id == "de-lock" or .id == "lock-image") |
+        .env.INPUT_RELEASE_SOURCE_SHA] | unique' \
+        "[\"\${{ needs.reconcile-source.outputs.release-commit }}\"]" \
+        "both DE lock reads and writes must bind the actual tagged commit"
+    assert_yq "${CONTROLLER}" \
+        '.jobs."reconcile-source".steps[] | select(.id == "upload-plan") |
+        ((.with.name | contains("steps.plan.outputs.release-commit")) and
+        (.with.name | contains("github.run_attempt")))' \
+        "resolved artifacts must bind the exact release commit and attempt"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '.on.workflow_dispatch.inputs."product-commit".required == false' \
+        "preparation must expose the optional explicit first-RC cutoff"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '.jobs.prepare.steps[] | select(.id == "prepare") |
+        ((.run | contains("--existing-plan")) and
+        (.run | contains("--product-commit")))' \
+        "preparation must pass both frozen source inputs to trusted generation"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '.jobs.prepare.steps[] |
+        select(.name == "Capture sibling repository commits") |
+        ((.run | contains("existing-release-plan.yaml")) and
+        (.run | contains("REUSE_FROZEN_PLAN")))' \
+        "reruns must reuse planned siblings instead of recapturing their tips"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '.jobs.prepare.steps[] | select(.id == "update-pr") |
+        ((.if | contains("reuse-frozen-plan")) and
+        (.env.INPUT_HEAD_SHA | contains("preflight.outputs.existing-head")) and
+        (.with.script | contains("updateFrozenPreparation")))' \
+        "existing frozen preparation updates must CAS the exact PM notes snapshot"
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        ".jobs.prepare.steps[] | select(.id == \"create-pr\") |
+        .if | contains(\"reuse-frozen-plan != 'true'\")" \
+        "branch-replacing PR creation must not update an existing frozen plan"
 }
 
 test_release_build_contract() {
@@ -291,14 +376,15 @@ test_release_build_contract() {
         '[.jobs.validate.steps[] | select((.with.script // "") |
         contains("verifyReleaseBuildSource")) |
         [.if, .env.INPUT_SOURCE_SHA, .env.REQUIRE_BICEP_RECIPES]]' \
-        "[[\"steps.plan.outputs.ready == 'true'\",\"\${{ inputs.source-commit }}\",\"\${{ steps.plan.outputs.recipe-source-commit != '' }}\"]]" \
-        "validation must check the exact release commit and require recipes only for pinned plans"
-    assert_contains "${WORKFLOWS}/prepare-release.yaml" \
-        'verify-release-build-contract.sh' \
-        "Prepare Release must reject an unmigrated release branch before opening a pull request"
-    assert_contains "${WORKFLOWS}/prepare-release.yaml" \
-        '--expected-targets .github/release-parity/targets.json' \
-        "preparation must bind intended targets to the source contract"
+        "[[\"steps.plan.outputs.ready == 'true'\",\"\${{ steps.plan.outputs.source-resolved == 'false' && steps.plan.outputs.product-commit || steps.plan.outputs.release-commit }}\",\"\${{ steps.plan.outputs.recipe-source-commit != '' }}\"]]" \
+        "validation must check the frozen or resolved source and require recipes only for pinned plans"
+    # shellcheck disable=SC2016 # Assert the workflow's literal shell expression.
+    assert_yq "${WORKFLOWS}/prepare-release.yaml" \
+        '.jobs.prepare.steps[] | select(.id == "preflight") |
+        ((.run | contains("args=(\"${product_commit}\" --require-sibling-releases")) and
+          (.run | contains("--require-current-bicep --require-current-engine")) and
+          (.run | contains("--require-current-coordination --expected-targets \"${targets}\")")))' \
+        "Prepare Release must check sibling publication and intended targets at the authoritative product cutoff"
     assert_contains "${ROOT}/.github/scripts/resolve-release-controller.mjs" \
         '"--expected-targets"' \
         "controller must bind approved targets before mutation"
@@ -529,6 +615,12 @@ test_controller_checks_radius_pin() {
 
 test_bicep_evidence_boundary() {
     assert_json "${CONTROLLER}" \
+        '[.jobs."reconcile-siblings".steps[] |
+        select(.env.INPUT_OPERATION != null or .name == "Read approved Bicep plan without executing its source") |
+        (.env.INPUT_SOURCE_SHA // .env.SOURCE_SHA)] | unique' \
+        "[\"\${{ needs.reconcile-source.outputs.release-commit }}\"]" \
+        "the plan and every Bicep evidence stage must use the exact Radius commit that will be tagged"
+    assert_json "${CONTROLLER}" \
         '.jobs."reconcile-siblings".steps |
         map(select(.env.INPUT_OPERATION == "read" or .env.INPUT_OPERATION == "select") |
             .env.INPUT_RELEASE_APP_SLUG)' \
@@ -600,6 +692,7 @@ main() {
     test_shared_controller_contract
     test_approval_gate_and_bindings
     test_frozen_output_contract
+    test_frozen_source_bindings
     test_stage_order
     test_controller_checks_radius_pin
     test_release_build_contract

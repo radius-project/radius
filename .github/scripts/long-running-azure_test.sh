@@ -38,6 +38,15 @@ GOTEST_OPTS="$(yq -e -r '.jobs.tests.steps[] |
     "${WORKFLOW}")"
 export GOTEST_OPTS
 
+# Releases with the shared Terraform state fixture read these; older ones ignore them.
+for variable in TEST_TERRAFORM_STATE_RESOURCE_GROUP TEST_TERRAFORM_STATE_STORAGE_ACCOUNT; do
+    binding="$(yq -e -r ".jobs.tests.steps[] |
+        select(.name == \"Run functional tests\") | .env.${variable}" "${WORKFLOW}")" ||
+        fail "Run functional tests must forward ${variable}"
+    [[ "${binding}" == "\${{ vars.${variable} }}" ]] ||
+        fail "${variable} must come from the repository variable, got ${binding}"
+done
+
 # Exercise the workflow's quoting and Make's $$ expansion with Go's real -skip.
 mkdir -p "${WORK_DIR}/fixture"
 printf 'package fixture\nimport "testing"\n' \
@@ -45,6 +54,7 @@ printf 'package fixture\nimport "testing"\n' \
 excluded=(
     Test_ACI
     Test_RadiusCore_AzureMySql_PortalLink
+    Test_BicepRecipe_ResourceCreationFailure
     Test_AuthzMode_LoggedByEveryComponent
 )
 included=(
@@ -58,6 +68,11 @@ included=(
     Test_LoggedMode
     Test_ExpectedTestMode
     Test_ACI_AdditionalCheck
+    Test_BicepRecipe_ContextParameter
+    Test_TerraformCloudBackend_S3
+    Test_TerraformCloudBackend_AzureRM
+    Test_TerraformCloudBackend_S3_RejectsStateEndpointOverride
+    Test_TerraformCloudBackend_AzureRM_RejectsConflictingStateAuth
 )
 for name in "${excluded[@]}"; do
     printf 'func %s(t *testing.T) { t.Fatal("must be excluded in LRT") }\n' \
@@ -236,12 +251,12 @@ chmod +x "${GITHUB_WORKSPACE}/bin/helm"
 : >"${MOCK_CALLS}"
 bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
     cat "${WORK_DIR}/enforce.log" >&2
-    fail "enforce mode should reinstall with rad and run boundary and Applications.Core tests"
+    fail "enforce mode should reinstall with rad and run boundary, admission, and Applications.Core tests"
 }
 cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
 rad-enforce
 kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID)|Test_ApplicationsCoreRegression)$$'
+make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ControllerNamespaceMapping)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)$$'
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
 

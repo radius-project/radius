@@ -27,6 +27,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -325,6 +327,89 @@ func TestTerraformCloudRadiusCleanup(t *testing.T) {
 		})
 		require.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+func TestTerraformCloudAzureSharedStateStorage(t *testing.T) {
+	t.Parallel()
+	env := func(group, account string) func(string) string {
+		return func(key string) string {
+			return map[string]string{azureStateResourceGroupEnv: group, azureStateAccountEnv: account}[key]
+		}
+	}
+	t.Run("unset uses a per-run account", func(t *testing.T) {
+		shared, err := azureSharedStateStorageFromEnv(env("", ""))
+		require.NoError(t, err)
+		require.Nil(t, shared)
+	})
+	for name, group := range map[string]string{
+		"shortest group": "r", "group punctuation": "rg-functest_shared.1(a)", "longest group": strings.Repeat("g", 90),
+		"purge prefix not at start": "rg-radtest-shared",
+	} {
+		t.Run(name, func(t *testing.T) {
+			shared, err := azureSharedStateStorageFromEnv(env(group, "functeststate01"))
+			require.NoError(t, err)
+			require.Equal(t, &azureSharedStateStorage{resourceGroup: group, account: "functeststate01"}, shared)
+		})
+	}
+	tests := []struct {
+		name, group, account, message string
+	}{
+		{"group missing", "", "functeststate01", azureStateResourceGroupEnv + " is required"},
+		{"account missing", "rg-functest", "", azureStateAccountEnv + " is required"},
+		{"account uppercase", "rg-functest", "FunctestState", azureStateAccountEnv},
+		{"account too short", "rg-functest", "ab", azureStateAccountEnv},
+		{"account too long", "rg-functest", strings.Repeat("a", 25), azureStateAccountEnv},
+		{"account URL", "rg-functest", "acct.blob.core.windows.net", azureStateAccountEnv},
+		{"group with space", "rg functest", "functeststate01", azureStateResourceGroupEnv},
+		{"group with slash", "rg/functest", "functeststate01", azureStateResourceGroupEnv},
+		{"group ending in period", "rg-functest.", "functeststate01", azureStateResourceGroupEnv},
+		{"group too long", strings.Repeat("g", 91), "functeststate01", azureStateResourceGroupEnv},
+		{"group purged as radtest", "radtest-shared", "functeststate01", "scheduled purge deletes"},
+		{"group purged as samplestest", "samplestest-shared", "functeststate01", "scheduled purge deletes"},
+		{"group purged as tfrg", "tfrgshared", "functeststate01", "scheduled purge deletes"},
+		{"group purged in other case", "RadTest-Shared", "functeststate01", "scheduled purge deletes"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := azureSharedStateStorageFromEnv(env(tt.group, tt.account))
+			require.ErrorContains(t, err, tt.message)
+			for _, value := range []string{tt.group, tt.account} {
+				if value != "" {
+					require.NotContains(t, err.Error(), value, "errors must not echo configured values")
+				}
+			}
+		})
+	}
+}
+
+func TestTerraformCloudAzurePurgedResourceGroupPrefixes(t *testing.T) {
+	t.Parallel()
+	workflow, err := os.ReadFile("../../../../../.github/workflows/purge-azure-test-resources.yaml")
+	require.NoError(t, err)
+	matches := regexp.MustCompile(`=~ \^"([^"]+)"`).FindAllSubmatch(workflow, -1)
+	require.NotEmpty(t, matches, "purge workflow must select resource groups by prefix")
+	for _, match := range matches {
+		prefix := string(match[1])
+		require.True(t, azurePurgedResourceGroup.MatchString(prefix+"shared"),
+			"the shared state group must not be allowed a prefix the purge deletes: %s", prefix)
+	}
+}
+
+func TestTerraformCloudAzureStateContainerName(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile("../../../../../.github/scripts/purge-terraform-state-containers.sh")
+	require.NoError(t, err)
+	match := regexp.MustCompile(`(?m)^readonly CONTAINER_PATTERN='([^']+)'$`).FindSubmatch(script)
+	require.NotNil(t, match, "purge script must declare CONTAINER_PATTERN")
+	purged := regexp.MustCompile(string(match[1]))
+	// Azure container names: 3 to 63 lowercase letters, digits and single hyphens.
+	valid := regexp.MustCompile(`^[a-z0-9](?:[a-z0-9]|-[a-z0-9]){2,62}$`)
+	first, second := azureStateContainerName(), azureStateContainerName()
+	require.NotEqual(t, first, second)
+	for _, name := range []string{first, second} {
+		require.Regexp(t, valid, name)
+		require.True(t, purged.MatchString(name), "the scheduled purge must recognize %s", name)
+	}
 }
 
 // These helper tests need neither TestOptions nor cloud/Kubernetes credentials.

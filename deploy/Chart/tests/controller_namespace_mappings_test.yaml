@@ -1,0 +1,112 @@
+suite: test controller namespace mappings
+templates:
+  - ucp/configmaps.yaml
+  - controller/configmaps.yaml
+  - dynamic-rp/configmaps.yaml
+  - ucp/rbac.yaml
+  - ucp/deployment.yaml
+  - controller/deployment.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: renders no mappings, source reads or checksum when the authorization mode is off
+    set: {global.rbac.namespaceMappings: {team-a: {revision: 1, resourceGroups: ["/planes/radius/local/resourceGroups/team-a"]}}}
+    asserts:
+      - notMatchRegex: {path: 'data["ucp-config.yaml"]', pattern: namespaceMappings}
+        template: ucp/configmaps.yaml
+      - notMatchRegex: {path: 'data["controller-config.yaml"]', pattern: namespaceMappings}
+        template: controller/configmaps.yaml
+      - lengthEqual: {path: rules, count: 3}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+      - notExists: {path: 'spec.template.metadata.annotations["checksum/namespace-mappings"]'}
+        template: ucp/deployment.yaml
+      - notExists: {path: 'spec.template.metadata.annotations["checksum/namespace-mappings"]'}
+        template: controller/deployment.yaml
+
+  - it: renders the same mappings with integer revisions into the UCP and controller authorization configs only
+    set:
+      global.rbac.enabled: true
+      global.rbac.namespaceMappings:
+        team-b: {revision: 1000000, environments: ["/planes/radius/local/resourceGroups/b/providers/Applications.Core/environments/prod"]}
+        team-a: {revision: 2, resourceGroups: ["/planes/radius/local/resourceGroups/team-a"]}
+        team-c: {revision: 3}
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: &mappings '(?m)^  namespace: "radius-system"\n  controlPlaneNamespace: "radius-system"\n  namespaceMappings:\n    "team-a":\n      revision: 2\n      resourceGroups: \["/planes/radius/local/resourceGroups/team-a"\]\n    "team-b":\n      revision: 1000000\n      environments: \["/planes/radius/local/resourceGroups/b/providers/Applications.Core/environments/prod"\]\n    "team-c":\n      revision: 3$'
+        template: ucp/configmaps.yaml
+      - matchRegex: {path: 'data["controller-config.yaml"]', pattern: *mappings}
+        template: controller/configmaps.yaml
+      - notMatchRegex: {path: 'data["radius-self-host.yaml"]', pattern: namespaceMappings}
+        template: dynamic-rp/configmaps.yaml
+
+  - it: grants UCP get-only reads of namespaces and DeploymentTemplates when the mode is not off
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - equal: {path: 'rules[3]', value: {apiGroups: [""], resources: [namespaces], verbs: [get]}}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+      - equal: {path: 'rules[4]', value: {apiGroups: [radapp.io], resources: [deploymenttemplates], verbs: [get]}}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+      - lengthEqual: {path: rules, count: 5}
+        template: ucp/rbac.yaml
+        documentIndex: 0
+
+  - it: rolls UCP and the controller when only a mapping changes
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: 1, resourceGroups: ["/planes/radius/local/resourceGroups/team-a"]}}}
+    asserts:
+      - equal: {path: 'spec.template.metadata.annotations["checksum/namespace-mappings"]', value: &checksum fe6478103238cf313fcf9a9a2a996c6b88a90bd94c3e214c6b479e4ed3aaaa38}
+        template: ucp/deployment.yaml
+      - equal: {path: 'spec.template.metadata.annotations["checksum/namespace-mappings"]', value: *checksum}
+        template: controller/deployment.yaml
+
+  - it: changes the mapping checksum when the revision changes
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: 2, resourceGroups: ["/planes/radius/local/resourceGroups/team-a"]}}}
+    asserts: [{notEqual: {path: 'spec.template.metadata.annotations["checksum/namespace-mappings"]', value: fe6478103238cf313fcf9a9a2a996c6b88a90bd94c3e214c6b479e4ed3aaaa38}, template: ucp/deployment.yaml}]
+
+  - it: rejects a mapping without a revision
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {resourceGroups: []}}}
+    asserts: [{failedTemplate: {errorPattern: "missing property .revision."}, template: ucp/deployment.yaml}]
+
+  - it: rejects a zero revision
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: 0}}}
+    asserts: [{failedTemplate: {errorPattern: "/revision.: minimum"}, template: ucp/deployment.yaml}]
+
+  - it: rejects a fractional revision
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: 1.5}}}
+    asserts: [{failedTemplate: {errorPattern: "/revision.: got number, want integer"}, template: ucp/deployment.yaml}]
+
+  - it: rejects a string revision
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: "1"}}}
+    asserts: [{failedTemplate: {errorPattern: "/revision.: got string, want integer"}, template: ucp/deployment.yaml}]
+
+  - it: rejects unknown mapping fields
+    set: {global.rbac.enabled: true, global.rbac.namespaceMappings: {team-a: {revision: 1, resourceGroup: []}}}
+    asserts: [{failedTemplate: {errorPattern: "additional properties .resourceGroup. not allowed"}, template: ucp/deployment.yaml}]
+
+  # The installed values plus a withdrawal-only override is what `rad upgrade`
+  # (or `helm upgrade --reuse-values`) renders.
+  - it: withdraws only the overridden namespace when the installed values are reused
+    values: [values/namespace_mappings_installed.yaml]
+    set: {global.rbac.namespaceMappings.team-a: {revision: 2, resourceGroups: [], environments: []}}
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: &withdrawn '(?m)^  namespaceMappings:\n    "team-a":\n      revision: 2\n    "team-b":\n      revision: 1\n      resourceGroups: \["/planes/radius/local/resourceGroups/team-b"\]\n      environments: \["/planes/radius/local/resourceGroups/team-b/providers/Applications.Core/environments/prod"\]$'
+        template: ucp/configmaps.yaml
+      - matchRegex: {path: 'data["controller-config.yaml"]', pattern: *withdrawn}
+        template: controller/configmaps.yaml
+
+  # A plain `helm upgrade -f` with only the withdrawal drops every other
+  # stored override, including global.rbac.enabled.
+  - it: renders no mappings from a withdrawal-only values file without the installed values
+    set: {global.rbac.namespaceMappings.team-a: {revision: 2, resourceGroups: [], environments: []}}
+    asserts:
+      - notMatchRegex: {path: 'data["ucp-config.yaml"]', pattern: namespaceMappings}
+        template: ucp/configmaps.yaml
+      - notMatchRegex: {path: 'data["controller-config.yaml"]', pattern: namespaceMappings}
+        template: controller/configmaps.yaml

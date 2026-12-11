@@ -20,11 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -96,6 +99,19 @@ func requireStateRejected(t *testing.T, err error, want string) {
 	require.Contains(t, failure.Message, want)
 }
 
+// requireUnappliedThrottle requires err to be a throttle of a call sent once, which applied nothing: rejected, not the
+// request's fault, and throttled, so UCP answers 429. Its message says which call AWS throttled.
+func requireUnappliedThrottle(t *testing.T, err error, call string) {
+	t.Helper()
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, native.OutcomeRejected, failure.Outcome)
+	require.False(t, failure.ClientError)
+	require.True(t, failure.Throttled)
+	require.Contains(t, failure.Message, "AWS limited the rate of calls, so it changed nothing. Deploy again later")
+	require.Contains(t, failure.Message, call)
+}
+
 func Test_InstanceState_Identifier(t *testing.T) {
 	h := NewInstanceState(nil)
 	id, err := h.Identifier(instanceState("running"))
@@ -165,7 +181,7 @@ func Test_InstanceState_Create(t *testing.T) {
 
 // update returns the update of testInstance to the desired state, after UpdateState read the instance.
 func update(t *testing.T, h *InstanceState, desired string) native.UpdateRequest {
-	state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+	state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 	require.NoError(t, err)
 	request := updateRequest(t, testInstance, map[string]any{}, instanceState(desired))
 	request.State = state
@@ -274,6 +290,17 @@ func Test_InstanceState_CantStop(t *testing.T) {
 	require.NoError(t, h.Update(t.Context(), update(t, h, "stopped")), "a Spot Instance of a persistent request can be stopped")
 
 	h, api := newInstanceState(types.InstanceStateNameStopped, nil)
+	api.errs["StartInstances"] = &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}},
+		Err:      &smithy.GenericAPIError{Code: "RequestLimitExceeded", Message: "Request limit exceeded."},
+	}
+	requireUnappliedThrottle(t, h.Update(t.Context(), update(t, h, "running")), "start the EC2 instance")
+
+	h, api = newInstanceState(types.InstanceStateNameRunning, nil)
+	api.errs["StopInstances"] = fault("RequestLimitExceeded")
+	requireUnappliedThrottle(t, h.Update(t.Context(), update(t, h, "stopped")), "stop the EC2 instance")
+
+	h, api = newInstanceState(types.InstanceStateNameStopped, nil)
 	api.errs["StartInstances"] = nativefake.ServerError("InternalError", "EC2 failed")
 	err := h.Update(t.Context(), update(t, h, "running"))
 	var failure *native.Failure
@@ -329,7 +356,7 @@ func Test_InstanceState_Progress(t *testing.T) {
 func Test_InstanceState_UpdateProgress(t *testing.T) {
 	t.Run("a read that doesn't show the change yet", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameStopped, map[string]any{"StateReason": "Client.UserInitiatedShutdown"})
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		require.JSONEq(t, `{"state": "stopped", "reason": "Client.UserInitiatedShutdown", "launched": "2026-11-19T12:00:00Z"}`, state)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -417,7 +444,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 	// A describe that leaves out State can't tell UCP whether the instance exists or which state it is in.
 	t.Run("a describe without State", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameStopped, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		api.noState = true
 		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -430,7 +457,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a running instance with no reason, as before", func(t *testing.T) {
 		h, _ := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
 		require.NoError(t, err)
@@ -439,7 +466,7 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a pending instance that stopped", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNamePending, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		putInstance(api.store, testInstance, types.InstanceStateNameStopped, nil)
 		progress, err := h.UpdateProgress(t.Context(), testRegion, testInstance, state)
@@ -457,12 +484,12 @@ func Test_InstanceState_UpdateProgress(t *testing.T) {
 
 	t.Run("a terminated instance", func(t *testing.T) {
 		h, api := newInstanceState(types.InstanceStateNameRunning, nil)
-		state, err := h.UpdateState(t.Context(), testRegion, testInstance)
+		state, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.NoError(t, err)
 		api.store.Remove(instanceStateType, testInstance)
 		_, err = h.UpdateProgress(t.Context(), testRegion, testInstance, state)
 		require.ErrorIs(t, err, native.ErrNotFound)
-		_, err = h.UpdateState(t.Context(), testRegion, testInstance)
+		_, err = h.UpdateState(t.Context(), testRegion, testInstance, nil)
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 }
@@ -488,7 +515,7 @@ func (describeErr) DescribeInstances(context.Context, *awsec2.DescribeInstancesI
 
 func Test_InstanceState_DescribeFails(t *testing.T) {
 	h := NewInstanceState(describeErr{})
-	_, err := h.UpdateState(t.Context(), testRegion, testInstance)
+	_, err := h.UpdateState(t.Context(), testRegion, testInstance, nil)
 	require.ErrorContains(t, err, "EC2 failed")
 	_, err = h.Progress(t.Context(), testRegion, testInstance, native.OperationCreate)
 	require.ErrorContains(t, err, "EC2 failed")

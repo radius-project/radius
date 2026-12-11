@@ -66,6 +66,54 @@ func Test_NewRegistry(t *testing.T) {
 	require.ErrorContains(t, err, "the schema of the AWS type AWS::DocDB::DBCluster can't be read")
 }
 
+// Test_NewRegistry_Routing checks that a handler of a type that has a CloudFormation type must say whether it keeps
+// serving the type where Cloud Control can create it, and must keep a type that resets on delete.
+func Test_NewRegistry_Routing(t *testing.T) {
+	store := awsfake.NewCloudControl()
+	handler := func(typeName string, routing native.Routing) *nativefake.Handler {
+		h := nativefake.New(typeName, store)
+		h.Opts.Routing = routing
+		return h
+	}
+	reset := map[string]schemas.Metadata{"AWS::DocDB::DBCluster": {TypeName: "AWS::DocDB::DBCluster", OnDelete: schemas.OnDeleteReset}}
+
+	for name, tc := range map[string]struct {
+		catalog schemas.Catalog
+		handler native.Handler
+		err     string
+	}{
+		"undeclared": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}},
+			handler: handler("AWS::DocDB::DBCluster", native.RoutingUndeclared),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative or SwitchToCloudControl, to say whether it keeps serving the type where Cloud Control can create it",
+		},
+		"keep":   {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.KeepNative)},
+		"switch": {catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}}, handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl)},
+		"a reset type that switches": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.SwitchToCloudControl),
+			err:     "the native handler for the AWS type AWS::DocDB::DBCluster must set Options().Routing to KeepNative, because its type resets on delete, which Cloud Control can't do",
+		},
+		"a reset type that keeps": {
+			catalog: schemas.Catalog{Native: map[string]string{"AWS::DocDB::DBCluster": `{}`}, Metadata: reset},
+			handler: handler("AWS::DocDB::DBCluster", native.KeepNative),
+		},
+		"a hand-written type, which always uses its handler": {
+			catalog: schemas.Catalog{HandWritten: map[string]string{"AWS::S3::Object": `{}`}},
+			handler: handler("AWS::S3::Object", native.RoutingUndeclared),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := native.NewRegistry(tc.catalog, tc.handler)
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.EqualError(t, err, tc.err)
+			}
+		})
+	}
+}
+
 func Test_NewRegistry_Metadata(t *testing.T) {
 	store := awsfake.NewCloudControl()
 	catalog := schemas.Catalog{
@@ -261,6 +309,12 @@ func Test_NewRegistry_Scoped(t *testing.T) {
 
 	_, err = native.NewRegistry(catalog, readsOnlyScoped{h})
 	require.EqualError(t, err, "the native handler for the AWS type AWS::IAM::UserToGroupAddition must have both ReadScoped and DeleteScoped, or neither")
+
+	h.Opts.ReadyTimeout = time.Minute
+	_, err = native.NewRegistry(catalog, h.Scoped("Users"))
+	require.EqualError(t, err, "the native handler for the AWS type AWS::IAM::UserToGroupAddition reads only the members it manages, so it can't set ReadyTimeout")
+	_, err = native.NewRegistry(catalog, h)
+	require.NoError(t, err)
 }
 
 func Test_NewRegistry_Members(t *testing.T) {
@@ -297,9 +351,97 @@ func Test_Members(t *testing.T) {
 	require.Equal(t, listed, certificates.Without(listed, map[string]bool{"arn:a": true}))
 }
 
+// Test_Members_Owned checks the members a failed update owns: those owned before, without the ones removed, and with
+// the ones added that no set lists yet, once each.
+func Test_Members_Owned(t *testing.T) {
+	users := &native.Members{Parent: "GroupName", List: "Users", IgnoreCase: true}
+	owned := []map[string]any{{"GroupName": "admins", "Users": []any{"ana", "bo"}}}
+	require.Equal(t, []map[string]any{{"GroupName": "admins", "Users": []any{"bo"}}, {"GroupName": "admins", "Users": []any{"cy"}}},
+		users.Owned(owned, "admins", []any{"ANA"}, []any{"BO", "cy", "CY", ""}),
+		"a removed member is dropped from every set, and an added one already owned, listed twice, or empty is left out, ignoring case")
+	require.Equal(t, []any{"ana", "bo"}, owned[0]["Users"], "Owned doesn't change its argument")
+
+	credentials := &native.Members{Parent: "VoiceConnectorId", List: "Credentials", Key: "Username"}
+	require.Equal(t, []map[string]any{{"VoiceConnectorId": "vc", "Credentials": []any{map[string]any{"Username": "bo"}}}},
+		credentials.Owned(nil, "vc", nil, []any{map[string]any{"Username": "bo", "Password": "secret-b"}}),
+		"an item keeps only the field that names the member, never a password")
+}
+
 func Test_GenerateName(t *testing.T) {
 	name := native.GenerateName("token")
 	require.Regexp(t, `^radius-[0-9a-f]{12}$`, name)
 	require.Equal(t, name, native.GenerateName("token"))
 	require.NotEqual(t, name, native.GenerateName("other"))
+}
+
+func Test_Type_WithName(t *testing.T) {
+	catalog := schemas.Catalog{Native: map[string]string{"AWS::Test::Named": `{"properties": {"Name": {"type": "string", "maxLength": 64}}}`}}
+	h := nativefake.New("AWS::Test::Named", awsfake.NewCloudControl())
+	h.Opts.NameProperty = "Name"
+	registry, err := native.NewRegistry(catalog, h)
+	require.NoError(t, err)
+	named := registry.Lookup("AWS::Test::Named")
+
+	properties := map[string]any{"Size": 1}
+	out, err := named.WithName(properties, "token")
+	require.NoError(t, err)
+	require.Equal(t, native.GenerateName("token"), out["Name"], "the name comes from the client token")
+	require.NotContains(t, properties, "Name", "the template's properties are not changed")
+
+	out, err = named.WithName(nil, "token")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"Name": native.GenerateName("token")}, out)
+
+	out, err = named.WithName(map[string]any{"Name": "mine"}, "token")
+	require.NoError(t, err)
+	require.Equal(t, "mine", out["Name"])
+
+	named.NameRules.MinLength = 100
+	_, err = named.WithName(properties, "token")
+	require.ErrorContains(t, err, "doesn't fit the rules of Name")
+
+	plain := &native.Type{Handler: h}
+	out, err = plain.WithName(properties, "token")
+	require.NoError(t, err)
+	require.Equal(t, properties, out)
+}
+
+func Test_Type_StartDelete(t *testing.T) {
+	store := awsfake.NewCloudControl()
+	store.Identifiers["AWS::Test::Thing"] = "Name"
+	deploy := func(h *nativefake.Handler) {
+		store.Put("AWS::Test::Thing", "thing-1", map[string]any{"Name": "thing-1", "Users": []any{"ana"}})
+		h.Calls()
+	}
+	h := nativefake.New("AWS::Test::Thing", store)
+	h.ResetTo = map[string]any{"Name": "thing-1"}
+
+	cases := map[string]struct {
+		t      *native.Type
+		token  string
+		method string
+		copies int
+	}{
+		"delete":        {t: &native.Type{Handler: h}, method: "Delete"},
+		"reset":         {t: &native.Type{Handler: h, Metadata: schemas.Metadata{OnDelete: schemas.OnDeleteReset}}, method: "Reset"},
+		"delete token":  {t: &native.Type{Handler: h.DeleteTokens()}, token: "final-1", method: "Delete", copies: 1},
+		"no token yet":  {t: &native.Type{Handler: h.DeleteTokens()}, method: "Delete"},
+		"scoped delete": {t: &native.Type{Handler: h.Scoped("Users")}, token: "final-1", method: "Delete"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			deploy(h)
+			before := h.Copies()
+			require.NoError(t, tc.t.StartDelete(t.Context(), "us-west-2", "thing-1", []map[string]any{{"Users": []any{"ana"}}}, tc.token))
+			calls := h.Calls()
+			require.Len(t, calls, 1)
+			require.Equal(t, tc.method, calls[0].Method)
+			require.Equal(t, tc.copies, h.Copies()-before)
+		})
+	}
+}
+
+func Test_NotReady(t *testing.T) {
+	var err error = &native.NotReady{Reason: `the DB instance "cdb1" is backing-up`}
+	require.EqualError(t, err, `the DB instance "cdb1" is backing-up`)
 }

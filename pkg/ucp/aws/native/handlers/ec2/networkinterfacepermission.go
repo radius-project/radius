@@ -63,6 +63,8 @@ func (h *NetworkInterfacePermission) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *NetworkInterfacePermission) Options() native.Options {
 	return native.Options{
+		// Cloud Control can't create it in any region checked, so its behavior can't be compared with this handler's.
+		Routing:  native.KeepNative,
 		List:     native.ListRegion,
 		Recovery: native.RecoverBySearch,
 	}
@@ -110,6 +112,9 @@ func (h *NetworkInterfacePermission) Read(ctx context.Context, region string, id
 // Create grants the permission and returns its ID.
 func (h *NetworkInterfacePermission) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
+	if err := awsapi.CheckEnums(p, &awsec2.CreateNetworkInterfacePermissionInput{}); err != nil {
+		return "", err
+	}
 	out, err := h.api.CreateNetworkInterfacePermission(ctx, &awsec2.CreateNetworkInterfacePermissionInput{
 		NetworkInterfaceId: aws.String(awsapi.String(p, "NetworkInterfaceId")),
 		AwsAccountId:       aws.String(awsapi.String(p, "AwsAccountId")),

@@ -111,51 +111,24 @@ jobs:
       - name: Test tool metadata and installers
         run: go test ./internal/tooling ./cmd/tool-updater
 
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version-file: .python-version
-
-      - name: Setup Node.js for workflow tests
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .node-version
-          package-manager-cache: false
-
-      - name: Install workflow test YAML parser
-        run: make install-yq
-
-      - name: Test Bicep publishing
-        run: >-
-          node --test .github/scripts/bicep-types.test.mjs
-          .github/scripts/publish-release-bicep.test.mjs
-
       # Helm is required because `make test` depends on the `test-helm` target,
       # which installs the helm-unittest plugin and runs the chart unit tests.
       - name: Install helm
         # Version pinned in build/tools.yaml (HELM_VERSION).
         run: make install-helm
 
-      - name: Run cluster diagnostics tests
-        # Ubuntu provides jq and GNU timeout; keep these optional for make test.
-        run: make test-cluster-diagnostics
-
-      - name: Test native cloud helper TLS capture
-        run: make test-cloud-test-helpers-native
-
-      - name: Test publishing credential isolation
-        run: make test-publishing-isolation
-
-      - name: Install native Bicep capture tools
-        run: make install-bicep install-oras install-yq
-
-      - name: Test native Bicep capture and preparation
-        run: make test-bicep-types-native
+      # Go tests that run the real Bicep compiler check it against the pinned checksum,
+      # so they need the pinned Bicep ahead of the runner's own copy on PATH.
+      - name: Install Bicep
+        # Version pinned in build/tools.yaml (BICEP_VERSION).
+        run: make install-bicep
 
       - name: Run make test (unit tests)
         env:
           GOTESTSUM_OPTS: --junitfile ./dist/unit_test/results.xml
           GOTEST_OPTS: -race -coverprofile ./dist/unit_test/ut_coverage.out
+          # The cli-helm-unit-tests and ucp-unit-tests jobs run these packages.
+          UNIT_TEST_EXCLUDE: ./pkg/cli/helm ./pkg/ucp/...
         run: |
           mkdir -p ./dist/unit_test
           make test
@@ -192,6 +165,222 @@ jobs:
           test_group_name: Unit Tests
           artifact_name: unit_test_results
           result_directory: dist/unit_test/
+
+  # The pkg/ucp packages take about half of the unit test time, so they run in their own job, at the same time as
+  # the rest. make test in the Run Unit Tests job leaves them out.
+  ucp-unit-tests:
+    name: Run Unit Tests (pkg/ucp)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: [changes]
+    if: needs.changes.outputs.only_changed != 'true'
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Checkout Radius repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+          # Compiles and executes Go code, so don't restore a cache a prior run could have poisoned.
+          cache: false
+
+      - name: Download Go modules
+        uses: ./.github/actions/go-mod-download
+
+      - name: Run pkg/ucp unit tests
+        env:
+          GOTESTSUM_OPTS: --junitfile ./dist/unit_test/ucp_results.xml
+          GOTEST_OPTS: -race -coverprofile ./dist/unit_test/ucp_coverage.out
+        run: |
+          mkdir -p ./dist/unit_test
+          make test-unit-ucp
+
+      # test-unit-ucp runs with -race, which skips the full-size RBAC policy store tests because
+      # they take minutes under -race. This runs them without -race.
+      - name: Run full-size authorization tests
+        env:
+          GOTESTSUM_OPTS: --junitfile ./dist/unit_test/authz_full_size_results.xml
+          GOTEST_OPTS: -coverprofile ./dist/unit_test/authz_full_size_coverage.out
+        run: make test-authorization-full-size
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          # This secret is unavailable for fork PRs; Codecov falls back to tokenless upload.
+          token: ${{ secrets.CODECOV_TOKEN }}
+          codecov_yml_path: ./.codecov.yml
+          files: ./dist/unit_test/ucp_coverage.out,./dist/unit_test/authz_full_size_coverage.out
+          fail_ci_if_error: false
+          verbose: true
+
+      # Skipped on fork PRs because the pull_request trigger does not grant checks: write to forks.
+      - name: Process Unit Test Results
+        uses: ./.github/actions/process-test-results
+        if: always() && github.repository == 'radius-project/radius'
+        with:
+          test_group_name: Unit Tests (pkg/ucp)
+          artifact_name: ucp_unit_test_results
+          result_directory: dist/unit_test/
+
+  # pkg/cli/helm runs its API server tests one at a time, so it took most of the Unit Tests job. It runs here
+  # instead, split in two shards that run at the same time. Together they run every test in the package once.
+  cli-helm-unit-tests:
+    name: Run Unit Tests (pkg/cli/helm)
+    runs-on: ubuntu-24.04
+    # Longer than the shards' 30 minute go test timeout plus setup, so a hung test reports where it hung.
+    timeout-minutes: 45
+    needs: [changes]
+    if: needs.changes.outputs.only_changed != 'true'
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    steps:
+      - name: Checkout Radius repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+          # Compiles and executes Go code, so don't restore a cache a prior run could have poisoned.
+          cache: false
+
+      - name: Download Go modules
+        uses: ./.github/actions/go-mod-download
+
+      # The tests run the helm binary.
+      - name: Install helm
+        # Version pinned in build/tools.yaml (HELM_VERSION).
+        run: make install-helm
+
+      # Download the API server binaries and build the test binary once, so the shards don't both do it.
+      - name: Build pkg/cli/helm tests
+        run: |
+          mkdir -p ./dist/unit_test
+          make test-get-envtools
+          go test -race -cover -run '^$' ./pkg/cli/helm
+
+      - parallel:
+          - name: Run pkg/cli/helm shard 1
+            env:
+              GOTESTSUM_OPTS: --junitfile ./dist/unit_test/cli_helm_shard_1_results.xml
+              GOTEST_OPTS: -race -coverprofile ./dist/unit_test/cli_helm_shard_1_coverage.out
+            run: make test-cli-helm-shard-1
+
+          - name: Run pkg/cli/helm shard 2
+            env:
+              GOTESTSUM_OPTS: --junitfile ./dist/unit_test/cli_helm_shard_2_results.xml
+              GOTEST_OPTS: -race -coverprofile ./dist/unit_test/cli_helm_shard_2_coverage.out
+            run: make test-cli-helm-shard-2
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          # This secret is unavailable for fork PRs; Codecov falls back to tokenless upload.
+          token: ${{ secrets.CODECOV_TOKEN }}
+          codecov_yml_path: ./.codecov.yml
+          files: ./dist/unit_test/cli_helm_shard_1_coverage.out,./dist/unit_test/cli_helm_shard_2_coverage.out
+          fail_ci_if_error: false
+          verbose: true
+
+      # Skipped on fork PRs because the pull_request trigger does not grant checks: write to forks.
+      - name: Process Unit Test Results
+        uses: ./.github/actions/process-test-results
+        if: always() && github.repository == 'radius-project/radius'
+        with:
+          test_group_name: Unit Tests (pkg/cli/helm)
+          artifact_name: cli_helm_unit_test_results
+          result_directory: dist/unit_test/
+
+  # Workflow and tooling script tests (shell, Node.js, and Python). They run apart from
+  # the Go unit tests so the two finish in parallel.
+  script-tests:
+    name: Run Script Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: [changes]
+    if: needs.changes.outputs.only_changed != 'true'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Radius repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Make reads `go env`, and the tool installers build cmd/tool-updater.
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+          # Compiles and executes Go code, so don't restore a cache a prior run could have poisoned.
+          cache: false
+
+      - name: Download Go modules
+        uses: ./.github/actions/go-mod-download
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Setup Node.js for workflow tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install workflow test YAML parser
+        run: make install-yq
+
+      - name: Test Bicep publishing
+        run: >-
+          node --test .github/scripts/bicep-types.test.mjs
+          .github/scripts/publish-release-bicep.test.mjs
+
+      # release-verification_test.sh in `make test-scripts` runs the real helm binary.
+      - name: Install helm
+        # Version pinned in build/tools.yaml (HELM_VERSION).
+        run: make install-helm
+
+      - name: Run cluster diagnostics tests
+        # Ubuntu provides jq and GNU timeout; keep these optional for make test-scripts.
+        run: make test-cluster-diagnostics
+
+      - name: Test native cloud helper TLS capture
+        run: make test-cloud-test-helpers-native
+
+      - name: Test external PostgreSQL initializer
+        # Requires Docker; runs the Azure-mode setup against a local server.
+        run: make test-init-external-db
+
+      - name: Test publishing credential isolation
+        run: make test-publishing-isolation
+
+      - name: Install native Bicep capture tools
+        run: make install-bicep install-oras install-yq
+
+      - name: Test native Bicep capture and preparation
+        run: make test-bicep-types-native
+
+      - name: Run make test-scripts
+        run: make test-scripts
 
   windows-cli-tests:
     name: Windows CLI Tests (${{ matrix.arch }})

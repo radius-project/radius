@@ -85,6 +85,7 @@ ContainerService
 ContainerVolumes
 Contoso
 ControlPlaneHealthCheck
+Copa
 CoreRP
 CreateOrUpdate
 createorupdateazurecredential
@@ -137,7 +138,6 @@ ECS
 ETCd
 ETag
 ETags
-EnableImageCleanerPreview
 EnableWebsockets
 Entra
 EnvironmentCompute
@@ -165,6 +165,7 @@ GCP
 GH
 GOARCH
 GODEBUG
+GOPATH
 GPG
 GPUs
 GVK
@@ -276,6 +277,7 @@ NodeJS
 Nowak
 OAuth
 OCC
+OSPS
 OSS
 ObserverFunc
 ObserverResult
@@ -379,6 +381,7 @@ SLSA
 SMIL
 SNI
 SNS
+SPDY
 SQLServer
 SQS
 SRE
@@ -597,6 +600,7 @@ codespace
 compilable
 componentName
 computeRecipePack
+copa
 confi
 config
 configmap
@@ -707,6 +711,7 @@ envVariables
 environmentVariables
 envsubst
 envtest
+envtools
 etag
 etcd
 etcd's
@@ -826,6 +831,7 @@ jsonResponse
 jsondiff
 judgement
 jwt
+katex
 keyid
 keyspace
 keyvault
@@ -989,6 +995,7 @@ periodSeconds
 persistentVolume
 persistentVolumes
 pfx
+pgaadauth
 pgvector
 pgvector's
 pg_trgm
@@ -1162,6 +1169,7 @@ serviceaccount
 servicebus
 servicecontext
 setenv
+sethvargo
 severities
 sha
 shellcheck
@@ -1273,6 +1281,7 @@ untagged
 untrusted
 untyped
 unvalidated
+unwired
 upc
 upgradeable
 upmerge

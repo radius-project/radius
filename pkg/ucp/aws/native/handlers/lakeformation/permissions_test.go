@@ -18,6 +18,8 @@ package lakeformation
 
 import (
 	"math"
+	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,6 +29,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 )
 
 func newPermissions() (*trackedPermissions, *fakeAPI, *awsfake.CloudControl) {
@@ -267,23 +271,36 @@ func Test_Permissions_Errors(t *testing.T) {
 	require.ErrorIs(t, h.DeleteScoped(ctx, region, id, []map[string]any{properties}), failure)
 	delete(api.errs, "ListPermissions")
 
-	// A failed revoke is rejected, even when AWS's answer doesn't show whether it took effect.
+	// A revoke AWS rejected applied none of it. One whose answer doesn't show whether it took effect is unknown.
 	desired := with(properties, map[string]any{"Permissions": list("DESCRIBE")})
 	for _, tt := range []struct {
-		err    error
-		client bool
+		err       error
+		outcome   native.Outcome
+		client    bool
+		throttled bool
 	}{
-		{nativefake.ClientError("InvalidInputException", "invalid"), true},
-		{nativefake.ServerError("InternalServiceException", "failed"), false},
+		{nativefake.ClientError("InvalidInputException", "invalid"), native.OutcomeRejected, true, false},
+		{nativefake.ServerError("InternalServiceException", "failed"), native.OutcomeUnknown, false, false},
+		{nativefake.ClientError("ThrottlingException", "Rate exceeded"), native.OutcomeRejected, false, true},
 	} {
 		api.errs["RevokePermissions"] = tt.err
-		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: properties, Desired: desired, Patch: patchOf(t, properties, desired)})
+		err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: properties, Desired: desired, Patch: patchOf(t, properties, desired), Owned: []map[string]any{properties}})
 		var f *native.Failure
 		require.ErrorAs(t, err, &f)
-		require.Equal(t, native.OutcomeRejected, f.Outcome)
+		require.Equal(t, tt.outcome, f.Outcome)
 		require.Equal(t, tt.client, f.ClientError)
+		require.Equal(t, tt.throttled, f.Throttled)
+		perms, grants := managedOf(f.Owned)
+		require.Equal(t, []string{"ALTER", "DESCRIBE"}, perms, "the revoke isn't confirmed, so the alias still owns ALTER")
+		require.Empty(t, grants)
 	}
 	delete(api.errs, "RevokePermissions")
+
+	api.errs["GrantPermissions"] = nativefake.ClientError(notFoundCode, "no such database")
+	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: properties, Desired: with(properties, map[string]any{grantOptionsKey: list("ALTER")})})
+	requireRejected(t, err, grantOptionsKey)
+	require.ErrorContains(t, create(with(properties, map[string]any{grantOptionsKey: list("ALTER")})), grantOptionsKey)
+	delete(api.errs, "GrantPermissions")
 
 	err = h.Update(ctx, native.UpdateRequest{Region: region, Identifier: "id-1", Current: map[string]any{}, Desired: map[string]any{}})
 	require.ErrorContains(t, err, "names no DataLakePrincipal and Resource")
@@ -291,6 +308,139 @@ func Test_Permissions_Errors(t *testing.T) {
 	require.ErrorContains(t, err, "names no DataLakePrincipal and Resource")
 	_, err = h.ReadScoped(ctx, region, "id-1", []map[string]any{permissionsOf(map[string]any{"Other": map[string]any{}}, nil, nil)})
 	requireRejected(t, err, "Set one of DatabaseResource")
+}
+
+// Test_Permissions_OwnedAfterFailure updates permissions the alias owns, ALTER and DESCRIBE, to DESCRIBE,
+// CREATE_TABLE, and the grant option of DROP, which the principal has without grant option, granted outside Radius.
+// The update revokes ALTER, then grants CREATE_TABLE and DROP with grant option. When the grant fails in a way that
+// may have applied it, the alias owns CREATE_TABLE and the grant option of DROP, but never DROP, and a rollback or a
+// delete leaves DROP to the principal.
+func Test_Permissions_OwnedAfterFailure(t *testing.T) {
+	ctx := t.Context()
+	last := permissionsOf(salesDatabase, list("ALTER", "DESCRIBE"), nil)
+	next := permissionsOf(salesDatabase, list("DESCRIBE", "CREATE_TABLE"), list("DROP"))
+	for _, tt := range []struct {
+		name    string
+		call    string
+		err     error
+		outcome native.Outcome
+		perms   []string
+		grants  []string
+	}{
+		{"the revoke's response is lost", "RevokePermissions", nativefake.ServerError("InternalServiceException", "failed"), native.OutcomeUnknown, []string{"ALTER", "DESCRIBE"}, []string{}},
+		{"AWS rejects the grant", "GrantPermissions", nativefake.ClientError("InvalidInputException", "invalid"), native.OutcomePartial, []string{"DESCRIBE"}, []string{}},
+		{"the grant's response is lost", "GrantPermissions", nativefake.ServerError("InternalServiceException", "failed"), native.OutcomePartial, []string{"CREATE_TABLE", "DESCRIBE"}, []string{"DROP"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, api, store := newPermissions()
+			grantOutside(t, store, salesDatabase, "DROP")
+			id, err := h.Create(ctx, native.CreateRequest{Region: region, Properties: last})
+			require.NoError(t, err)
+			owned := []map[string]any{last}
+			current, err := h.ReadScoped(ctx, region, id, append(owned, next))
+			require.NoError(t, err)
+			require.Equal(t, list("ALTER", "DESCRIBE", "DROP"), current["Permissions"], "the template lists DROP, which the principal has")
+
+			saved := [][]map[string]any{}
+			request := native.UpdateRequest{Region: region, Identifier: id, Current: current, Desired: next, Patch: patchOf(t, current, next), Owned: owned,
+				Checkpoint: func(sets []map[string]any) error { saved = append(saved, sets); return nil }}
+
+			api.errs[tt.call] = tt.err
+			err = h.Update(ctx, request)
+			delete(api.errs, tt.call)
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tt.outcome, failure.Outcome)
+			perms, grants := managedOf(failure.Owned)
+			slices.Sort(perms)
+			require.Equal(t, tt.perms, perms)
+			require.Equal(t, tt.grants, grants)
+			for _, sets := range saved {
+				perms, _ := managedOf(sets)
+				require.NotContains(t, perms, "DROP", "no checkpoint makes DROP, which the principal had, the alias's")
+			}
+
+			// A rollback reads what the alias owns, and revokes what it may have added that the last template doesn't
+			// grant, leaving DROP.
+			if tt.call == "GrantPermissions" && tt.outcome == native.OutcomePartial && len(tt.grants) > 0 {
+				api.errs = map[string]error{}
+				require.NoError(t, h.grant(ctx, region, mustTarget(t, id), []string{"CREATE_TABLE", "DROP"}, []string{"DROP"}), "the grant took effect before its response was lost")
+			}
+			rollback, err := h.ReadScoped(ctx, region, id, append(failure.Owned, last))
+			require.NoError(t, err)
+			require.NoError(t, h.Update(ctx, native.UpdateRequest{Region: region, Identifier: id, Current: rollback, Desired: last, Patch: patchOf(t, rollback, last), Owned: failure.Owned}))
+			all, err := h.Read(ctx, region, id)
+			require.NoError(t, err)
+			require.ElementsMatch(t, list("ALTER", "DESCRIBE", "DROP"), all["Permissions"])
+			require.Empty(t, all["PermissionsWithGrantOption"], "the rollback revokes the grant option the alias may have added")
+
+			require.NoError(t, h.DeleteScoped(ctx, region, id, append(failure.Owned, last)))
+			all, err = h.Read(ctx, region, id)
+			require.NoError(t, err)
+			require.Equal(t, list("DROP"), all["Permissions"], "the delete leaves DROP, granted outside Radius")
+		})
+	}
+}
+
+// mustTarget returns the principal and resource of the identifier.
+func mustTarget(t *testing.T, identifier string) target {
+	t.Helper()
+	got, err := targetOf(identifier)
+	require.NoError(t, err)
+	return got
+}
+
+// Test_Deploy_LegacyGrantOptionsKey deletes, through UCP's controllers and worker, permissions whose record an older UCP
+// saved from a template that set grantOptionsKey, listing DROP. The principal has DROP with grant option, granted
+// outside Radius. UCP reads grant options the alias owns without their permission only from the members it owns, so
+// the delete revokes only DESCRIBE, and leaves DROP and its grant option.
+func Test_Deploy_LegacyGrantOptionsKey(t *testing.T) {
+	var store *awsfake.CloudControl
+	s := permissionsSuite(t, salesDatabase, map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}},
+		list("DESCRIBE"), nil, list("DESCRIBE"), list("DESCRIBE"), nil, "DROP")
+	newHandler := s.NewHandler
+	s.NewHandler = func(st *awsfake.CloudControl) native.Handler {
+		store = st
+		return newHandler(st)
+	}
+	properties := permissionsOf(salesDatabase, list("DESCRIBE"), nil)
+	d := nativetest.NewDeployment(t, s)
+	d.Deploy(properties)
+	outside := with(properties, map[string]any{"Permissions": list("DROP"), "PermissionsWithGrantOption": list("DROP")})
+	store.Put(outsideType, identifierOf(t, outside), outside)
+
+	d.Edit(func(rec *datamodel.AWSResource) {
+		rec.Properties.LastApplied[grantOptionsKey] = list("DROP")
+	})
+	d.Remove()
+	entry := store.Resource(outsideType, identifierOf(t, outside))
+	require.Equal(t, list("DROP"), entry["Permissions"])
+	require.Equal(t, list("DROP"), entry["PermissionsWithGrantOption"], "the delete leaves the grant option granted outside Radius")
+}
+
+// Test_Deploy_StopAfterTakeOverReserve takes over permissions the principal has from outside Radius, DESCRIBE, with a
+// template that also grants ALTER, but UCP stops right after it reserves the record, before it sends anything. The
+// alias owns nothing yet, so a DELETE once the update is stale revokes nothing, and leaves DESCRIBE.
+func Test_Deploy_StopAfterTakeOverReserve(t *testing.T) {
+	var store *awsfake.CloudControl
+	s := permissionsSuite(t, salesDatabase, map[string]any{"DatabaseResource": map[string]any{"Name": "marketing"}},
+		list("DESCRIBE"), nil, list("DESCRIBE"), list("DESCRIBE"), nil, "DROP")
+	newHandler := s.NewHandler
+	s.NewHandler = func(st *awsfake.CloudControl) native.Handler {
+		store = st
+		return newHandler(st)
+	}
+	d := nativetest.NewDeployment(t, s)
+	outside := permissionsOf(salesDatabase, list("DESCRIBE"), nil)
+	store.Put(outsideType, identifierOf(t, outside), outside)
+
+	d.StopAfterReserve()
+	status, _ := d.Put(permissionsOf(salesDatabase, list("DESCRIBE", "ALTER"), nil))
+	require.GreaterOrEqual(t, status, http.StatusBadRequest)
+	require.Equal(t, list("DESCRIBE"), store.Resource(outsideType, identifierOf(t, outside))["Permissions"], "nothing was sent")
+
+	d.DeleteStale()
+	require.Equal(t, list("DESCRIBE"), store.Resource(outsideType, identifierOf(t, outside))["Permissions"], "the delete leaves DESCRIBE, granted outside Radius")
 }
 
 func Test_Matches(t *testing.T) {

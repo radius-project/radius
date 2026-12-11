@@ -9,41 +9,59 @@ import coordinateRelease, {
   checkReleaseCandidate
 } from "./coordinate-release.mjs";
 
+const snapshots = { docs: "d".repeat(40), samples: "5".repeat(40) };
+
 for (const [releaseType, version, expected] of [
   [
     "rc",
     "v0.62.0-rc.2",
     [
-      ["docs", "upmerge.yaml", undefined],
-      ["samples", "upmerge.yaml", undefined],
-      ["samples", "test.yaml", "edge"]
+      ["docs", "validate-release.yaml", "edge", {}],
+      ["samples", "test.yaml", "edge", {}]
     ]
   ],
   [
     "final",
     "v0.62.0",
     [
-      ["docs", "release.yaml", "edge"],
-      ["samples", "release.yaml", "edge"],
-      ["samples", "test.yaml", "edge"]
+      ["docs", "release.yaml", "edge", { commit: snapshots.docs }],
+      ["samples", "release.yaml", "edge", { commit: snapshots.samples }],
+      ["samples", "test.yaml", "v0.62", {}]
     ]
   ],
-  ["patch", "v0.62.1", [["samples", "test.yaml", "edge"]]]
+  ["patch", "v0.62.1", [["samples", "test.yaml", "v0.62", {}]]]
 ]) {
   test(`${releaseType} coordinates only its intended downstream workflows`, () => {
-    const tasks = coordinationTasks(releaseType, version);
+    const tasks = coordinationTasks(releaseType, version, snapshots);
     assert.deepEqual(
-      tasks.map(({ repo, workflow, ref }) => [repo, workflow, ref]),
-      expected
+      tasks.map(({ repo, workflow, ref, inputs }) => [
+        repo,
+        workflow,
+        ref,
+        inputs
+      ]),
+      expected.map(([repo, workflow, ref, extra]) => [
+        repo,
+        workflow,
+        ref,
+        { version: version.slice(1), ...extra }
+      ])
     );
-    for (const task of tasks) {
-      assert.deepEqual(
-        task.inputs,
-        task.workflow === "upmerge.yaml" ? {} : { version: version.slice(1) }
-      );
-    }
   });
 }
+
+test("a final cannot be coordinated without both validated RC snapshots", () => {
+  for (const partial of [
+    {},
+    { docs: snapshots.docs },
+    { ...snapshots, samples: "edge" }
+  ]) {
+    assert.throws(
+      () => coordinationTasks("final", "v0.62.0", partial),
+      /commit validated by its last RC/
+    );
+  }
+});
 
 async function coordinationStep(t, state, getOctokit) {
   const workflow = (
@@ -100,10 +118,81 @@ async function coordinationStep(t, state, getOctokit) {
   };
 }
 
+// Records the successful receipts that an RC's coordination writes.
+function recordCandidate(state, version, commits = snapshots) {
+  for (const task of coordinationTasks("rc", version)) {
+    const id = 1000 + state.deployments.length;
+    state.deployments.push({
+      id,
+      environment: "release-coordination",
+      task: `release-coordination:${version}:${task.id}`,
+      sha: state.sourceSha,
+      payload: { task, version, sourceSha: state.sourceSha, ref: task.ref }
+    });
+    state.statuses.push({
+      id: 1000 + state.statuses.length,
+      deployment_id: id,
+      state: "success",
+      environment_url: `https://github.com/radius-project/${task.repo}/commit/${commits[task.repo]}`
+    });
+  }
+}
+
+// A downstream API that gives every dispatch its own run on the requested ref.
+function downstreamRemote(state, title = () => "Release") {
+  const runs = new Map();
+  state.dispatches = [];
+  return async (route, request) => {
+    state.calls.push({ route, request });
+    if (route.endsWith("/dispatches")) {
+      const id = 100 + runs.size;
+      state.dispatches.push({ id, ...request });
+      runs.set(id, {
+        id,
+        repo: request.repo,
+        workflow_id: request.workflow_id,
+        head_branch: request.ref,
+        event: "workflow_dispatch",
+        head_sha: state.heads[`${request.repo}:${request.ref}`],
+        status: "completed",
+        conclusion:
+          state.conclusions[`${request.repo}:${request.workflow_id}`] ??
+          "success",
+        run_attempt: 1,
+        html_url: `https://github.com/radius-project/${request.repo}/actions/runs/${id}`
+      });
+      return { data: { workflow_run_id: id } };
+    }
+    if (route.endsWith("/rerun-failed-jobs")) {
+      const run = runs.get(request.run_id);
+      run.run_attempt++;
+      run.conclusion =
+        state.conclusions[`${run.repo}:${run.workflow_id}`] ?? "success";
+      return {};
+    }
+    if (route.endsWith("/{run_id}")) {
+      const run = runs.get(request.run_id);
+      return { data: { ...run, display_title: title(run) } };
+    }
+    if (route.endsWith("/{workflow_id}"))
+      return { data: { id: request.workflow_id } };
+    if (route.endsWith("/compare/{basehead}"))
+      return {
+        data: {
+          status: "diverged",
+          merge_base_commit: { sha: snapshots[request.repo] }
+        }
+      };
+    if (route === "GET /repos/{owner}/{repo}")
+      return { data: { default_branch: "edge" } };
+    throw new Error(`Unexpected ${route}`);
+  };
+}
+
 test("workflow uses the App client remotely and the job client for receipts", async (t) => {
   const state = fixture();
   const version = "v0.62.1";
-  state.run.head_branch = "edge";
+  state.run.head_branch = "v0.62";
   state.run.html_url =
     "https://github.com/radius-project/samples/actions/runs/77";
   state.github.rest.repos.listReleases = async () => [
@@ -134,6 +223,7 @@ test("workflow uses the App client remotely and the job client for receipts", as
   const dispatch = state.calls.find(({ route }) =>
     route.endsWith("/dispatches")
   );
+  assert.equal(dispatch.request.ref, "v0.62");
   assert.equal(dispatch.request.request.retries, 0);
   assert.ok(
     state.calls
@@ -146,6 +236,7 @@ test("workflow uses the App client remotely and the job client for receipts", as
 test("only a pinned public final coordinates the exact recipe run with its isolated token", async (t) => {
   const state = fixture();
   const version = "v0.62.0";
+  const candidate = "v0.62.0-rc.1";
   const identifier = `${version}-${state.sourceSha}`;
   const recipeSource = "b".repeat(40);
   const release = {
@@ -154,33 +245,40 @@ test("only a pinned public final coordinates the exact recipe run with its isola
     prerelease: false,
     published_at: "2026-09-10T10:00:00Z"
   };
-  state.github.rest.repos.listReleases = async () => [release];
+  state.github.rest.repos.listReleases = async () => [
+    release,
+    { tag_name: candidate, draft: false }
+  ];
+  recordCandidate(state, candidate);
+  state.heads = {
+    "samples:v0.62": "c".repeat(40),
+    "docs:edge": "e".repeat(40),
+    "samples:edge": "e".repeat(40)
+  };
   state.context.ref = `refs/tags/${version}`;
-  const plan = { version, releaseType: "final" };
+  const plan = {
+    version,
+    releaseType: "final",
+    previousVersion: candidate,
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
+  };
   let title = `bicep-recipes / ${version}-${"c".repeat(40)}`;
-  const recipeDispatches = [];
+  const downstream = downstreamRemote(state, (run) =>
+    run.repo === "resource-types-contrib" ? title : "Release"
+  );
   const runStep = await coordinationStep(t, state, (token) => ({
     request: async (route, request) => {
       const recipe = request.repo === "resource-types-contrib";
       assert.equal(token, recipe ? "recipe-only" : "docs-samples");
       if (recipe && route.endsWith("/dispatches"))
-        recipeDispatches.push(request);
-      if (route === "GET /repos/{owner}/{repo}")
-        return { data: { default_branch: "v0.62" } };
-      if (route.endsWith("/{run_id}")) {
-        return {
-          data: {
-            ...state.run,
-            head_branch: recipe ? "main" : "edge",
-            display_title: recipe ? title : "Release",
-            html_url: `https://github.com/radius-project/${request.repo}/actions/runs/77`
-          }
-        };
-      }
-      return state.remote(route, request);
+        assert.equal(request.ref, "main");
+      return downstream(route, request);
     }
   }));
   const run = () => runStep(plan, "recipe-only");
+  const recipeDispatches = () =>
+    state.dispatches.filter(({ repo }) => repo === "resource-types-contrib");
 
   assert.equal((await runStep(plan)).length, 3); // Replay an unpinned final.
   plan.recipeSourceCommit = recipeSource;
@@ -193,10 +291,10 @@ test("only a pinned public final coordinates the exact recipe run with its isola
   plan.releaseType = "patch";
   await assert.rejects(run, /public final tag/);
   plan.releaseType = "final";
-  assert.deepEqual(recipeDispatches, []);
+  assert.deepEqual(recipeDispatches(), []);
 
   await assert.rejects(run, /does not match 'bicep-recipes/);
-  const [dispatch] = recipeDispatches;
+  const [dispatch] = recipeDispatches();
   assert.equal(dispatch.workflow_id, "publish-bicep-recipes.yaml");
   assert.equal(dispatch.ref, "main");
   assert.deepEqual(dispatch.inputs, {
@@ -205,14 +303,14 @@ test("only a pinned public final coordinates the exact recipe run with its isola
     release_identifier: identifier
   });
   const receipt = state.deployments.find(({ task }) =>
-    task.endsWith(":bicep-recipes")
+    task.endsWith(`${version}:bicep-recipes`)
   );
   assert.equal(receipt.sha, state.sourceSha);
   assert.deepEqual(receipt.payload.task.inputs, dispatch.inputs);
   title = `bicep-recipes / ${identifier}`;
   assert.equal(
     (await run()).find(({ name }) => name === "bicep-recipes").url,
-    "https://github.com/radius-project/resource-types-contrib/actions/runs/77"
+    `https://github.com/radius-project/resource-types-contrib/actions/runs/${dispatch.id}`
   );
   await state.github.rest.repos.createDeploymentStatus({
     deployment_id: receipt.id,
@@ -222,19 +320,20 @@ test("only a pinned public final coordinates the exact recipe run with its isola
   await assert.rejects(run, /Dispatch outcome unknown/);
   plan.recipeSourceCommit = "d".repeat(40);
   await assert.rejects(run, /Conflicting coordination payload/);
-  assert.equal(recipeDispatches.length, 1);
+  assert.equal(recipeDispatches().length, 1);
 });
 
 function fixture() {
   const sourceSha = "a".repeat(40);
-  const task = coordinationTasks("rc", "v0.61.0-rc.1")[0];
+  const version = "v0.61.0";
+  const task = coordinationTasks("final", version, snapshots)[0];
   const deployments = [];
   const statuses = [];
   const calls = [];
   const run = {
     id: 77,
     workflow_id: 3,
-    head_branch: "v0.60",
+    head_branch: "edge",
     event: "workflow_dispatch",
     head_sha: sourceSha,
     status: "completed",
@@ -242,33 +341,7 @@ function fixture() {
     run_attempt: 1,
     html_url: "https://github.com/radius-project/docs/actions/runs/77"
   };
-  // The upmerge run opened one pull request while its pull-request step ran.
-  const step = {
-    name: "Create pull request",
-    conclusion: "success",
-    started_at: "2026-09-10T10:00:00Z",
-    completed_at: "2026-09-10T10:00:03Z"
-  };
-  const pulls = [
-    {
-      number: 5,
-      html_url: "https://github.com/radius-project/docs/pull/5",
-      created_at: "2026-09-10T09:30:00Z",
-      state: "closed",
-      merged: true,
-      base: { ref: "edge" },
-      head: { ref: "upmerge/2026-09-10-1a2b" }
-    },
-    {
-      number: 6,
-      html_url: "https://github.com/radius-project/docs/pull/6",
-      created_at: "2026-09-10T10:00:02Z",
-      state: "closed",
-      merged: true,
-      base: { ref: "edge" },
-      head: { ref: "upmerge/2026-09-10-3c4d" }
-    }
-  ];
+  const state = {};
   const github = {
     rest: {
       repos: {
@@ -314,43 +387,23 @@ function fixture() {
       run.conclusion = "success";
       return {};
     }
-    if (route.endsWith("/rerun")) {
-      run.run_attempt++;
-      step.started_at = new Date(
-        Date.parse(step.started_at) + 60000
-      ).toISOString();
-      step.completed_at = new Date(
-        Date.parse(step.completed_at) + 60000
-      ).toISOString();
-      const number = pulls.at(-1).number + 1;
-      pulls.push({
-        number,
-        html_url: `https://github.com/radius-project/docs/pull/${number}`,
-        created_at: step.started_at,
-        state: "open",
-        merged: false,
-        base: { ref: "edge" },
-        head: { ref: `upmerge/${run.id}-${run.run_attempt}` }
-      });
-      return {};
-    }
     if (route.endsWith("/{run_id}")) return { data: { ...run } };
-    if (route.endsWith("/{run_id}/jobs"))
-      return { data: { jobs: [{ steps: [{ ...step }] }] } };
-    if (route.endsWith("/pulls")) return { data: pulls.map((p) => ({ ...p })) };
-    if (route.endsWith("/{pull_number}"))
-      return {
-        data: { ...pulls.find((p) => p.number === request.pull_number) }
-      };
     if (route.endsWith("/{workflow_id}")) return { data: { id: 3 } };
-    return { data: { default_branch: "v0.60" } };
+    if (route.endsWith("/compare/{basehead}"))
+      return {
+        data: {
+          status: state.comparison,
+          merge_base_commit: { sha: state.mergeBase }
+        }
+      };
+    return { data: { default_branch: state.defaultBranch } };
   };
-  return {
+  return Object.assign(state, {
     github,
     remote,
     context: { repo: { owner: "radius-project", repo: "radius" } },
     task,
-    version: "v0.61.0-rc.1",
+    version,
     sourceSha,
     deadline: Date.now() + 10000,
     sleep: async () => {},
@@ -358,16 +411,28 @@ function fixture() {
     statuses,
     calls,
     run,
-    step,
-    pulls
-  };
+    heads: {},
+    conclusions: {},
+    defaultBranch: "edge",
+    comparison: "ahead",
+    mergeBase: snapshots.docs
+  });
 }
 
-function sampleFixture(releaseType = "rc", version = "v0.61.0-rc.1") {
+const commitField = (task) =>
+  task.repo === "docs" ? "docsCommit" : "samplesCommit";
+
+function validationFixture(
+  releaseType = "rc",
+  version = "v0.61.0-rc.1",
+  id = "sample-tests"
+) {
   const state = fixture();
-  state.task = coordinationTasks(releaseType, version).at(-1);
+  state.task = coordinationTasks(releaseType, version, snapshots).find(
+    (task) => task.id === id
+  );
   state.version = version;
-  state.samplesHead = "b".repeat(40);
+  state.head = "b".repeat(40);
   state.nextRunStatus = "completed";
   state.nextRunConclusion = "failure";
   state.runs = [];
@@ -377,64 +442,71 @@ function sampleFixture(releaseType = "rc", version = "v0.61.0-rc.1") {
       state.calls.push({ route, request });
       assert.equal(state.statuses.at(-1).state, "queued");
       assert.equal(state.statuses.at(-1).log_url, "");
-      assert.equal(request.workflow_id, "test.yaml");
-      assert.equal(request.ref, "edge");
+      assert.equal(request.repo, state.task.repo);
+      assert.equal(request.workflow_id, state.task.workflow);
+      assert.equal(request.ref, state.task.ref);
       assert.deepEqual(request.inputs, { version: version.slice(1) });
       assert.equal(request.request.retries, 0);
       const id = 77 + state.runs.length;
       state.runs.push({
         ...state.run,
         id,
-        head_branch: "edge",
-        head_sha: state.samplesHead,
+        head_branch: state.task.ref,
+        head_sha: state.head,
         status: state.nextRunStatus,
         conclusion: state.nextRunConclusion,
-        html_url: `https://github.com/radius-project/samples/actions/runs/${id}`
+        html_url: `https://github.com/radius-project/${state.task.repo}/actions/runs/${id}`
       });
       return { data: { workflow_run_id: id } };
     }
     if (route.endsWith("/{run_id}")) {
       state.calls.push({ route, request });
       const run = state.runs.find((entry) => entry.id === request.run_id);
-      assert.ok(run, `unknown sample-test run ${request.run_id}`);
+      assert.ok(run, `unknown validation run ${request.run_id}`);
       return { data: { ...run } };
     }
     assert.ok(
       !route.endsWith("/rerun") && !route.endsWith("/rerun-failed-jobs"),
-      "sample-test retries must dispatch a new complete workflow"
+      "validation retries must dispatch a new complete workflow"
     );
     return remote(route, request);
   };
   return state;
 }
 
-for (const [releaseType, version] of [
-  ["rc", "v0.61.0-rc.1"],
-  ["final", "v0.61.0"],
-  ["patch", "v0.61.1"]
+for (const [releaseType, version, id] of [
+  ["rc", "v0.61.0-rc.1", "docs-validation"],
+  ["rc", "v0.61.0-rc.1", "sample-tests"],
+  ["final", "v0.61.0", "sample-tests"],
+  ["patch", "v0.61.1", "sample-tests"]
 ]) {
-  test(`${releaseType} sample-test retries dispatch current edge on the same receipt`, async () => {
+  test(`${releaseType} ${id} retries dispatch the current branch on the same receipt`, async () => {
     for (const conclusion of ["failure", "cancelled", "timed_out"]) {
-      const state = sampleFixture(releaseType, version);
+      const state = validationFixture(releaseType, version, id);
       state.nextRunConclusion = conclusion;
-      await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
+      await assert.rejects(() => coordinateTask(state), /failed: .*commit b/);
       assert.equal(state.runs.length, 1, "initial failure must not loop");
       const receipt = structuredClone(state.deployments[0]);
       const originalRun = { ...state.runs[0] };
-      state.samplesHead = "c".repeat(40);
+      state.head = "c".repeat(40);
       state.nextRunConclusion = "success";
 
       const result = await coordinateTask(state);
 
       assert.equal(result.runId, 78);
-      assert.equal(result.samplesCommit, state.samplesHead);
+      assert.equal(result[commitField(state.task)], state.head);
       assert.deepEqual(state.runs[0], originalRun);
       assert.equal(state.runs[1].run_attempt, 1);
       assert.deepEqual(state.deployments, [receipt]);
       assert.equal(receipt.sha, state.sourceSha);
       assert.equal(receipt.payload.version, version);
+      assert.equal(receipt.payload.ref, state.task.ref);
       assert.equal(state.statuses.at(-1).state, "success");
       assert.equal(state.statuses.at(-1).log_url, state.runs[1].html_url);
+      assert.equal(
+        state.statuses.at(-1).environment_url,
+        `https://github.com/radius-project/${state.task.repo}/commit/${state.head}`
+      );
       assert.equal(result.deploymentId, receipt.id);
       assert.equal(
         state.calls.filter(({ route }) => route.endsWith("/dispatches")).length,
@@ -452,7 +524,7 @@ for (const [releaseType, version] of [
 }
 
 test("a fresh sample-test failure waits for the next resume before redispatching", async () => {
-  const state = sampleFixture();
+  const state = validationFixture();
   for (const runCount of [1, 2, 3]) {
     await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
     assert.equal(state.runs.length, runCount);
@@ -462,7 +534,7 @@ test("a fresh sample-test failure waits for the next resume before redispatching
 
 test("pending and successful sample-test runs are reused even when edge advances", async () => {
   for (const status of ["queued", "in_progress"]) {
-    const state = sampleFixture();
+    const state = validationFixture();
     state.nextRunStatus = status;
     state.nextRunConclusion = null;
     let clock = 0;
@@ -472,7 +544,7 @@ test("pending and successful sample-test runs are reused even when edge advances
       clock += milliseconds;
     };
     await assert.rejects(() => coordinateTask(state), /Timed out monitoring/);
-    state.samplesHead = "c".repeat(40);
+    state.head = "c".repeat(40);
     clock = 0;
     await assert.rejects(() => coordinateTask(state), /Timed out monitoring/);
     assert.equal(state.runs.length, 1);
@@ -488,9 +560,9 @@ test("pending and successful sample-test runs are reused even when edge advances
 });
 
 test("a timed-out replacement remains bound for the next resume", async () => {
-  const state = sampleFixture();
+  const state = validationFixture();
   await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
-  state.samplesHead = "c".repeat(40);
+  state.head = "c".repeat(40);
   state.nextRunStatus = "in_progress";
   state.nextRunConclusion = null;
   let clock = 0;
@@ -511,7 +583,7 @@ test("a timed-out replacement remains bound for the next resume", async () => {
 
 test("an explicitly rejected sample-test replacement can be dispatched on resume", async () => {
   for (const status of [403, 429]) {
-    const state = sampleFixture();
+    const state = validationFixture();
     await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
     const remote = state.remote;
     state.remote = async (route, request) => {
@@ -531,7 +603,7 @@ test("an explicitly rejected sample-test replacement can be dispatched on resume
     assert.equal(state.runs.length, 1);
 
     state.remote = remote;
-    state.samplesHead = "c".repeat(40);
+    state.head = "c".repeat(40);
     state.nextRunConclusion = "success";
     const result = await coordinateTask(state);
     assert.equal(result.runId, 78);
@@ -551,7 +623,7 @@ test("uncertain sample-test replacement outcomes stop without another dispatch",
     "missing-run-id",
     "receipt-write"
   ]) {
-    const state = sampleFixture();
+    const state = validationFixture();
     await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
     const remote = state.remote;
     const record = state.github.rest.repos.createDeploymentStatus;
@@ -593,7 +665,7 @@ test("uncertain sample-test replacement outcomes stop without another dispatch",
 });
 
 test("an unresolved legacy sample-test rerun marker is not replaced blindly", async () => {
-  const state = sampleFixture();
+  const state = validationFixture();
   await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
   state.statuses.push({
     id: state.statuses.length + 1,
@@ -612,7 +684,7 @@ test("an unresolved legacy sample-test rerun marker is not replaced blindly", as
   assert.equal(state.runs.length, 1);
 
   state.runs[0].run_attempt = 2;
-  state.samplesHead = "c".repeat(40);
+  state.head = "c".repeat(40);
   state.nextRunConclusion = "success";
   const result = await coordinateTask(state);
   assert.equal(result.runId, 78);
@@ -627,7 +699,7 @@ test("replacement sample tests require the recorded workflow, event, ref and a c
     { head_sha: "edge" },
     { head_sha: null }
   ]) {
-    const state = sampleFixture();
+    const state = validationFixture();
     await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
     state.nextRunConclusion = "success";
     const remote = state.remote;
@@ -640,7 +712,7 @@ test("replacement sample tests require the recorded workflow, event, ref and a c
     await assert.rejects(
       () => coordinateTask(state),
       Object.hasOwn(mismatch, "head_sha") ?
-        /no valid source commit/
+        /no valid samples commit/
       : /does not match/
     );
     assert.notEqual(state.statuses.at(-1).state, "success");
@@ -649,9 +721,9 @@ test("replacement sample tests require the recorded workflow, event, ref and a c
 });
 
 test("an accepted replacement receipt is reused after its response is lost", async () => {
-  const state = sampleFixture();
+  const state = validationFixture();
   await assert.rejects(() => coordinateTask(state), /sample-tests failed/);
-  state.samplesHead = "c".repeat(40);
+  state.head = "c".repeat(40);
   state.nextRunConclusion = "success";
   const record = state.github.rest.repos.createDeploymentStatus;
   state.github.rest.repos.createDeploymentStatus = async (request) => {
@@ -673,7 +745,7 @@ test("uses native dispatch run IDs and resumes without duplicate work", async ()
   const state = fixture();
   const result = await coordinateTask(state);
   assert.equal(result.runId, 77);
-  assert.equal(result.pullRequest, state.pulls[1].html_url);
+  assert.equal(result.docsCommit, snapshots.docs);
   await coordinateTask(state);
   const dispatches = state.calls.filter((call) =>
     call.route.endsWith("/dispatches")
@@ -684,19 +756,56 @@ test("uses native dispatch run IDs and resumes without duplicate work", async ()
     "2026-03-10"
   );
   assert.equal(dispatches[0].request.request.retries, 0);
+  assert.deepEqual(dispatches[0].request.inputs, {
+    version: "0.61.0",
+    commit: snapshots.docs
+  });
   assert.deepEqual(state.deployments[0].required_contexts, []);
   assert.equal(state.deployments[0].auto_merge, false);
   assert.equal(state.deployments[0].environment, "release-coordination");
   assert.equal(
     state.deployments[0].task,
-    "release-coordination:v0.61.0-rc.1:docs-upmerge"
+    "release-coordination:v0.61.0:docs-release"
   );
-  assert.equal(state.statuses.at(-1).environment_url, state.pulls[1].html_url);
-  // The bound pull request is read directly; the list is searched only once.
   assert.equal(
-    state.calls.filter((call) => call.route.endsWith("/pulls")).length,
-    1
+    state.statuses.at(-1).environment_url,
+    "https://github.com/radius-project/docs/tree/v0.61"
   );
+});
+
+test("a release must branch vX.Y from the validated snapshot and keep edge as the default branch", async () => {
+  for (const [field, value, message] of [
+    ["defaultBranch", "v0.61", /default branch is v0.61, not edge/],
+    // A channel cut from a newer edge commit still contains the snapshot.
+    ["mergeBase", "e".repeat(40), /not published from validated commit d{40}/],
+    ["comparison", "identical", /not published from validated commit/],
+    ["comparison", "behind", /not published from validated commit/]
+  ]) {
+    const state = fixture();
+    state[field] = value;
+    await assert.rejects(() => coordinateTask(state), message);
+    assert.notEqual(state.statuses.at(-1).state, "success");
+    state[field] = fixture()[field];
+    await coordinateTask(state);
+    assert.equal(state.statuses.at(-1).state, "success");
+    assert.equal(
+      state.calls.filter((call) => call.route.endsWith("/dispatches")).length,
+      1,
+      "verification failures resume the same run"
+    );
+    assert.ok(
+      state.calls.some(
+        ({ route, request }) =>
+          route.endsWith("/compare/{basehead}") &&
+          request.basehead === "edge...v0.61"
+      )
+    );
+  }
+  // edge advancing after publication leaves the branch point unchanged.
+  const state = fixture();
+  state.comparison = "diverged";
+  await coordinateTask(state);
+  assert.equal(state.statuses.at(-1).state, "success");
 });
 
 test("uncertain dispatch fails closed and cannot be repeated by resume", async () => {
@@ -740,280 +849,10 @@ test("an explicitly rejected dispatch can be dispatched again on resume", async 
   }
 });
 
-test("an open upmerge PR is not a successful final-release gate", async () => {
-  const state = fixture();
-  state.pulls[1].state = "open";
-  state.pulls[1].merged = false;
-  await assert.rejects(
-    () => coordinateTask(state),
-    /Merge the docs upmerge PR https:\/\/github.com\/radius-project\/docs\/pull\/6/
-  );
-  assert.equal(state.statuses.at(-1).state, "in_progress");
-  assert.equal(state.statuses.at(-1).environment_url, state.pulls[1].html_url);
-  // A squash merge leaves the source commits unreachable from edge; only the
-  // bound pull request's merge state decides.
-  state.pulls[1].state = "closed";
-  state.pulls[1].merged = true;
-  await coordinateTask(state);
-  assert.equal(state.statuses.at(-1).state, "success");
-  assert.equal(
-    state.calls.filter((call) => call.route.endsWith("/dispatches")).length,
-    1
-  );
-  assert.equal(
-    state.calls.filter((call) => call.route.endsWith("/pulls")).length,
-    1
-  );
-});
-
-test("an upmerge run that had nothing to merge is complete without a pull request", async () => {
-  const state = fixture();
-  state.step.conclusion = "skipped";
-  const result = await coordinateTask(state);
-  assert.equal(result.state, "success");
-  assert.equal(result.pullRequest, undefined);
-  assert.equal(
-    state.calls.some((call) => call.route.endsWith("/pulls")),
-    false
-  );
-});
-
-test("an upmerge pull request that cannot be bound exactly stops for reconciliation", async () => {
-  const state = fixture();
-  state.pulls[0].created_at = state.pulls[1].created_at;
-  await assert.rejects(
-    () => coordinateTask(state),
-    /2 upmerge pull requests match/
-  );
-  assert.notEqual(state.statuses.at(-1).state, "success");
-  // An operator binding on the receipt is honored on resume.
-  state.statuses.push({
-    id: 50,
-    deployment_id: state.deployments[0].id,
-    state: "in_progress",
-    log_url: state.run.html_url,
-    environment_url: state.pulls[1].html_url
-  });
-  const result = await coordinateTask(state);
-  assert.equal(result.pullRequest, state.pulls[1].html_url);
-});
-
-test("a closed unmerged upmerge reruns all jobs and binds the replacement PR", async () => {
-  const state = fixture();
-  state.pulls[1].state = "open";
-  state.pulls[1].merged = false;
-  await assert.rejects(
-    () => coordinateTask(state),
-    /Merge the docs upmerge PR/
-  );
-  const original = state.pulls[1];
-  original.state = "closed";
-
-  await assert.rejects(() => coordinateTask(state), /upmerge PR .*\/pull\/7/);
-  const replacement = state.pulls.at(-1);
-  assert.equal(original.state, "closed");
-  assert.equal(original.merged, false);
-  assert.equal(state.run.run_attempt, 2);
-  assert.equal(state.deployments.length, 1);
-  assert.equal(state.statuses.at(-1).state, "in_progress");
-  assert.equal(state.statuses.at(-1).environment_url, replacement.html_url);
-  assert.equal(
-    state.statuses.find(
-      (status) => status.description === "Retry after attempt 1"
-    ).environment_url,
-    ""
-  );
-  replacement.state = "closed";
-  replacement.merged = true;
-  const result = await coordinateTask(state);
-  assert.equal(result.pullRequest, replacement.html_url);
-  assert.equal(state.statuses.at(-1).state, "success");
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/dispatches")).length,
-    1
-  );
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/rerun")).length,
-    1
-  );
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/rerun-failed-jobs"))
-      .length,
-    0
-  );
-});
-
-test("a replacement upmerge with no changes clears the closed PR binding", async () => {
-  const state = fixture();
-  state.pulls[1].state = "open";
-  state.pulls[1].merged = false;
-  await assert.rejects(
-    () => coordinateTask(state),
-    /Merge the docs upmerge PR/
-  );
-  state.pulls[1].state = "closed";
-  const remote = state.remote;
-  state.remote = async (route, request) => {
-    const result = await remote(route, request);
-    if (route.endsWith("/rerun")) state.step.conclusion = "skipped";
-    return result;
-  };
-  const result = await coordinateTask(state);
-  assert.equal(result.state, "success");
-  assert.equal(result.pullRequest, undefined);
-  assert.equal(state.statuses.at(-1).environment_url, "");
-});
-
-test("rejected replacements preserve bound PRs and retry without redispatching", async () => {
-  for (const [status, manuallyBound] of [
-    [403, true],
-    [429, true],
-    [403, false],
-    [429, false]
-  ]) {
-    const state = fixture();
-    state.pulls[1].state = "open";
-    state.pulls[1].merged = false;
-    if (manuallyBound) {
-      state.pulls[0].created_at = state.pulls[1].created_at;
-      await assert.rejects(
-        () => coordinateTask(state),
-        /2 upmerge pull requests match/
-      );
-      state.statuses.push({
-        id: state.statuses.length + 1,
-        deployment_id: state.deployments[0].id,
-        state: "in_progress",
-        log_url: state.run.html_url,
-        environment_url: state.pulls[1].html_url
-      });
-    }
-    await assert.rejects(
-      () => coordinateTask(state),
-      /Merge the docs upmerge PR/
-    );
-    state.pulls[1].state = "closed";
-    const remote = state.remote;
-    state.remote = async (route, request) => {
-      if (route.endsWith("/rerun")) {
-        state.calls.push({ route, request });
-        throw Object.assign(new Error("replacement rejected"), { status });
-      }
-      return remote(route, request);
-    };
-    await assert.rejects(() => coordinateTask(state), /replacement rejected/);
-    const rejection = state.statuses.at(-1);
-    assert.equal(state.run.run_attempt, 1);
-    assert.equal(
-      state.statuses.find(
-        (entry) => entry.description === "Retry after attempt 1"
-      ).environment_url,
-      ""
-    );
-    state.remote = remote;
-    await assert.rejects(() => coordinateTask(state), /upmerge PR .*\/pull\/7/);
-    assert.equal(rejection.state, "failure");
-    assert.equal(rejection.environment_url, state.pulls[1].html_url);
-    assert.equal(state.run.run_attempt, 2);
-    assert.equal(
-      state.statuses.at(-1).environment_url,
-      state.pulls[2].html_url
-    );
-    assert.equal(
-      state.calls.filter(({ route }) => route.endsWith("/pulls")).length,
-      2,
-      "resume must not rediscover the original bound PR"
-    );
-    assert.equal(
-      state.calls.filter(({ route }) => route.endsWith("/dispatches")).length,
-      1
-    );
-    assert.equal(
-      state.calls.filter(({ route }) => route.endsWith("/rerun")).length,
-      2
-    );
-  }
-});
-
-test("an uncertain replacement request is not repeated on resume", async () => {
-  const state = fixture();
-  state.pulls[1].state = "open";
-  state.pulls[1].merged = false;
-  await assert.rejects(
-    () => coordinateTask(state),
-    /Merge the docs upmerge PR/
-  );
-  state.pulls[0].created_at = state.pulls[1].created_at;
-  state.pulls[1].state = "closed";
-  const remote = state.remote;
-  state.remote = async (route, request) => {
-    if (route.endsWith("/rerun")) {
-      state.calls.push({ route, request });
-      throw new Error("lost replacement response");
-    }
-    return remote(route, request);
-  };
-  await assert.rejects(
-    () => coordinateTask(state),
-    /lost replacement response/
-  );
-  assert.equal(state.statuses.at(-1).description, "Retry after attempt 1");
-  assert.equal(state.statuses.at(-1).environment_url, "");
-  let clock = 0;
-  state.now = () => clock;
-  state.deadline = 10;
-  state.sleep = async () => {
-    clock += 10;
-  };
-  await assert.rejects(() => coordinateTask(state), /Timed out monitoring/);
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/rerun")).length,
-    1
-  );
-
-  state.step.started_at = "2026-09-10T10:01:00Z";
-  state.step.completed_at = "2026-09-10T10:01:03Z";
-  state.run.run_attempt = 2;
-  state.pulls.push({
-    ...state.pulls[1],
-    number: 7,
-    html_url: "https://github.com/radius-project/docs/pull/7",
-    created_at: "2026-09-10T10:01:01Z",
-    state: "open",
-    head: { ref: "upmerge/77-2" }
-  });
-  await assert.rejects(() => coordinateTask(state), /upmerge PR .*\/pull\/7/);
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/rerun")).length,
-    1
-  );
-});
-
-test("a replacement closed immediately requires another resume rather than a loop", async () => {
-  const state = fixture();
-  state.pulls[1].state = "closed";
-  state.pulls[1].merged = false;
-  const remote = state.remote;
-  state.remote = async (route, request) => {
-    const result = await remote(route, request);
-    if (route.endsWith("/rerun")) state.pulls.at(-1).state = "closed";
-    return result;
-  };
-  await assert.rejects(
-    () => coordinateTask(state),
-    /replacement upmerge PR closed/
-  );
-  assert.equal(
-    state.calls.filter(({ route }) => route.endsWith("/rerun")).length,
-    1
-  );
-  assert.equal(state.statuses.at(-1).state, "failure");
-});
-
 test("failed downstream work retries the same run ID", async () => {
   const state = fixture();
   state.run.conclusion = "failure";
-  await assert.rejects(() => coordinateTask(state), /docs-upmerge failed/);
+  await assert.rejects(() => coordinateTask(state), /docs-release failed/);
   await coordinateTask(state);
   assert.equal(state.run.run_attempt, 2);
   assert.equal(
@@ -1032,7 +871,7 @@ test("an explicitly rejected rerun can be requested again on resume", async () =
     const state = fixture();
     const remote = state.remote;
     state.run.conclusion = "failure";
-    await assert.rejects(() => coordinateTask(state), /docs-upmerge failed/);
+    await assert.rejects(() => coordinateTask(state), /docs-release failed/);
     state.remote = async (route, request) => {
       if (route.endsWith("/rerun-failed-jobs")) {
         state.calls.push({ route, request });
@@ -1064,7 +903,7 @@ test("an uncertain rerun outcome is never requested twice", async () => {
     clock += 10;
   };
   state.run.conclusion = "failure";
-  await assert.rejects(() => coordinateTask(state), /docs-upmerge failed/);
+  await assert.rejects(() => coordinateTask(state), /docs-release failed/);
   state.remote = async (route, request) => {
     if (route.endsWith("/rerun-failed-jobs")) {
       state.calls.push({ route, request });
@@ -1082,12 +921,21 @@ test("an uncertain rerun outcome is never requested twice", async () => {
   );
 });
 
-test("rejects a conflicting source and a receipt pointing to another workflow", async () => {
+test("rejects a conflicting source, snapshot or ref and a receipt pointing to another workflow", async () => {
   const state = fixture();
   await coordinateTask(state);
   state.sourceSha = "b".repeat(40);
   await assert.rejects(() => coordinateTask(state), /Conflicting/);
   state.sourceSha = "a".repeat(40);
+  state.task = coordinationTasks("final", state.version, {
+    ...snapshots,
+    docs: "e".repeat(40)
+  })[0];
+  await assert.rejects(() => coordinateTask(state), /Conflicting/);
+  state.task = { ...coordinationTasks("final", state.version, snapshots)[0] };
+  state.deployments[0].payload.ref = "v0.61";
+  await assert.rejects(() => coordinateTask(state), /Conflicting/);
+  state.deployments[0].payload.ref = "edge";
   state.run.workflow_id = 88;
   await assert.rejects(() => coordinateTask(state), /does not match/);
 });
@@ -1101,46 +949,119 @@ test("final preparation rejects an RC without complete coordination receipts", a
         plan: {
           releaseType: "final",
           version: "v0.61.0",
-          previousVersion: state.version
+          previousVersion: "v0.61.0-rc.1"
         }
       }),
-    /not verified/
-  );
-  await checkReleaseCandidate({ ...state, plan: { releaseType: "patch" } });
-  assert.deepEqual(
-    coordinationTasks("patch", "v0.61.1").map((task) => task.id),
-    ["sample-tests"]
+    /docs-validation is not verified/
   );
   assert.deepEqual(
-    coordinationTasks("final", "v0.61.0").map((task) => task.id),
-    ["docs-release", "samples-release", "sample-tests"]
+    await checkReleaseCandidate({ ...state, plan: { releaseType: "patch" } }),
+    {}
   );
 });
 
-test("final preparation accepts all source-bound RC gates and rejects a later failure", async () => {
-  const state = fixture();
+test("final preparation returns the RC's validated snapshots and rejects a later failure", async () => {
+  const candidate = "v0.61.0-rc.1";
   const plan = {
     releaseType: "final",
     version: "v0.61.0",
-    previousVersion: state.version
+    previousVersion: candidate
   };
-  for (const task of coordinationTasks("rc", state.version)) {
-    const id = state.deployments.length + 1;
-    state.deployments.push({
-      id,
-      environment: "release-coordination",
-      task: `release-coordination:${state.version}:${task.id}`,
-      sha: state.sourceSha,
-      payload: { task, version: state.version, sourceSha: state.sourceSha }
-    });
-    state.statuses.push({ id, deployment_id: id, state: "success" });
-  }
-  await checkReleaseCandidate({ ...state, plan });
-  state.statuses.push({ id: 99, deployment_id: 3, state: "failure" });
+  let state = fixture();
+  recordCandidate(state, candidate);
+  assert.deepEqual(await checkReleaseCandidate({ ...state, plan }), snapshots);
+  state.statuses.push({
+    id: 2000,
+    deployment_id: state.deployments[1].id,
+    state: "failure"
+  });
   await assert.rejects(
     () => checkReleaseCandidate({ ...state, plan }),
     /sample-tests is not verified/
   );
+
+  for (const environmentUrl of [
+    undefined,
+    "",
+    "https://github.com/radius-project/docs/pull/5",
+    "https://github.com/radius-project/samples/commit/" + "d".repeat(40),
+    "https://github.com/radius-project/docs/commit/edge"
+  ]) {
+    state = fixture();
+    recordCandidate(state, candidate);
+    state.statuses[0].environment_url = environmentUrl;
+    await assert.rejects(
+      () => checkReleaseCandidate({ ...state, plan }),
+      /docs-validation recorded no validated docs commit/
+    );
+  }
+});
+
+test("later final gates require the plan to pin exactly the RC's validated snapshots", async () => {
+  const candidate = "v0.61.0-rc.1";
+  const plan = {
+    releaseType: "final",
+    version: "v0.61.0",
+    previousVersion: candidate
+  };
+  const state = fixture();
+  recordCandidate(state, candidate);
+  // Preparation reads the snapshots before the plan exists.
+  assert.deepEqual(await checkReleaseCandidate({ ...state, plan }), snapshots);
+  await assert.rejects(
+    () => checkReleaseCandidate({ ...state, plan, requirePins: true }),
+    /no valid docsSourceCommit; rerun Prepare Release/
+  );
+  const pinned = {
+    ...plan,
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
+  };
+  assert.deepEqual(
+    await checkReleaseCandidate({ ...state, plan: pinned, requirePins: true }),
+    snapshots
+  );
+  for (const change of [
+    { samplesSourceCommit: "e".repeat(40) },
+    { docsSourceCommit: "edge" }
+  ]) {
+    await assert.rejects(
+      () =>
+        checkReleaseCandidate({
+          ...state,
+          plan: { ...pinned, ...change },
+          requirePins: true
+        }),
+      /pins samples e{40}, but v0\.61\.0-rc\.1 validated 5{40}|no valid docsSourceCommit/
+    );
+  }
+  // A receipt replaced after approval no longer matches the approved pin.
+  state.statuses.push({
+    id: 2000,
+    deployment_id: state.deployments[0].id,
+    state: "success",
+    environment_url: `https://github.com/radius-project/docs/commit/${"e".repeat(40)}`
+  });
+  await assert.rejects(
+    () => checkReleaseCandidate({ ...state, plan: pinned, requirePins: true }),
+    /pins docs d{40}, but v0\.61\.0-rc\.1 validated e{40}; cut another RC/
+  );
+});
+
+test("a successful validation is final even if its remote run is rerun later", async () => {
+  const state = validationFixture();
+  state.nextRunConclusion = "success";
+  const first = await coordinateTask(state);
+  assert.equal(first.samplesCommit, "b".repeat(40));
+  // Someone reruns the remote run and it fails; edge has also advanced.
+  state.runs[0].run_attempt = 2;
+  state.runs[0].conclusion = "failure";
+  state.head = "c".repeat(40);
+  const statuses = state.statuses.length;
+  const result = await coordinateTask(state);
+  assert.deepEqual(result, first);
+  assert.equal(state.statuses.length, statuses, "the receipt is not rewritten");
+  assert.equal(state.runs.length, 1, "no replacement run is dispatched");
 });
 
 test("monitor timeout retains exact run correlation for the next resume", async () => {
@@ -1162,17 +1083,86 @@ test("monitor timeout retains exact run correlation for the next resume", async 
   );
 });
 
-test("sample tests are not dispatched while either RC upmerge is incomplete", async () => {
+test("Prepare Release reads both validated RC snapshots into its step outputs", async (t) => {
+  const workflow = (
+    await readFile(
+      new URL("../workflows/prepare-release.yaml", import.meta.url),
+      "utf8"
+    )
+  ).replace(/\r\n/g, "\n");
+  const step = workflow.match(
+    /        id: content-snapshots\n[\s\S]*?          script: \|\n([\s\S]*?)(?=\n\n      - name:)/
+  );
+  assert.ok(step, "the snapshot step must exist");
+  assert.match(step[0], /          INPUT_MODE: read-rc\n/);
+  assert.match(
+    workflow,
+    /DOCS_SOURCE_COMMIT: \$\{\{ steps\.content-snapshots\.outputs\.docs-commit \}\}/
+  );
+  assert.match(
+    workflow,
+    /SAMPLES_SOURCE_COMMIT: \$\{\{ steps\.content-snapshots\.outputs\.samples-commit \}\}/
+  );
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const stepScript = new AsyncFunction(
+    "github",
+    "context",
+    "core",
+    "process",
+    step[1].replace(/^            /gm, "")
+  );
+  const directory = await mkdtemp(path.join(os.tmpdir(), "read-rc-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   const state = fixture();
+  const candidate = "v0.61.0-rc.1";
+  recordCandidate(state, candidate);
+  const env = {
+    INPUT_MODE: "read-rc",
+    VERSION: "v0.61.0",
+    RELEASE_CANDIDATE: candidate,
+    RUNNER_TEMP: directory,
+    GITHUB_WORKSPACE: new URL("../../", import.meta.url).href.replace(/\/$/, "")
+  };
+  const outputs = {};
+  // Like actions/core, inputs come from INPUT_* variables the step may set.
+  const core = {
+    getInput: (name, options) => {
+      const value = env[`INPUT_${name}`] ?? "";
+      if (options?.required && !value) throw new Error(`Missing ${name}`);
+      return value;
+    },
+    setOutput: (name, value) => {
+      outputs[name] = value;
+    }
+  };
+  await stepScript(state.github, state.context, core, { env });
+  assert.deepEqual(outputs, {
+    "docs-commit": snapshots.docs,
+    "samples-commit": snapshots.samples
+  });
+
+  // An RC without a validated receipt yields no snapshot to pin.
+  const missing = fixture();
+  await assert.rejects(
+    () => stepScript(missing.github, missing.context, core, { env }),
+    /docs-validation is not verified/
+  );
+});
+
+test("a final publishes its RC's snapshots, not newer edge, and then tests the stable branch", async (t) => {
   const directory = await mkdtemp(
     path.join(os.tmpdir(), "coordinate-release-")
   );
-  try {
-    const planFile = path.join(directory, "plan.json");
-    await writeFile(
-      planFile,
-      JSON.stringify({ version: state.version, releaseType: "rc" })
-    );
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const state = fixture();
+  state.remote = downstreamRemote(state);
+  state.github.rest.repos.listReleases = async () => [
+    { tag_name: "v0.63.0-rc.1", draft: false },
+    { tag_name: "v0.63.0", draft: false }
+  ];
+  const coordinate = async (plan) => {
+    const planFile = path.join(directory, `${plan.version}.json`);
+    await writeFile(planFile, JSON.stringify(plan));
     const outputs = {};
     state.core = {
       getInput: (name) =>
@@ -1181,24 +1171,103 @@ test("sample tests are not dispatched while either RC upmerge is incomplete", as
         outputs[name] = value;
       }
     };
-    state.pulls[1].state = "open";
-    state.pulls[1].merged = false;
-    await assert.rejects(() => coordinateRelease(state), /Sample tests wait/);
-    assert.equal(
-      state.calls.some(
-        (call) =>
-          call.route.endsWith("/dispatches") &&
-          call.request.workflow_id === "test.yaml"
-      ),
-      false
-    );
-    assert.equal(
-      JSON.parse(outputs.results).find(
-        (result) => result.name === "sample-tests"
-      ).state,
-      "incomplete"
-    );
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+    try {
+      await coordinateRelease(state);
+    } finally {
+      state.results = outputs.results && JSON.parse(outputs.results);
+    }
+  };
+
+  state.heads = {
+    "docs:edge": snapshots.docs,
+    "samples:edge": snapshots.samples
+  };
+  await coordinate({ version: "v0.63.0-rc.1", releaseType: "rc" });
+  assert.deepEqual(
+    state.results.map(({ name, docsCommit, samplesCommit }) => [
+      name,
+      docsCommit ?? samplesCommit
+    ]),
+    [
+      ["docs-validation", snapshots.docs],
+      ["sample-tests", snapshots.samples]
+    ]
+  );
+
+  // edge moves on after the RC; the final must not pick that content up.
+  state.heads = {
+    "docs:edge": "e".repeat(40),
+    "samples:edge": "e".repeat(40),
+    "samples:v0.63": "f".repeat(40)
+  };
+  state.dispatches.length = 0;
+  state.conclusions["samples:release.yaml"] = "failure";
+  const final = {
+    version: "v0.63.0",
+    releaseType: "final",
+    previousVersion: "v0.63.0-rc.1",
+    docsSourceCommit: snapshots.docs,
+    samplesSourceCommit: snapshots.samples
+  };
+  // A final without approved pins cannot be coordinated.
+  await assert.rejects(
+    () =>
+      coordinate({
+        version: final.version,
+        releaseType: "final",
+        previousVersion: final.previousVersion
+      }),
+    /rerun Prepare Release/
+  );
+  assert.deepEqual(state.dispatches, []);
+  await assert.rejects(() => coordinate(final), /wait for the samples release/);
+  assert.deepEqual(
+    state.dispatches.map(({ repo, workflow_id, ref, inputs }) => [
+      repo,
+      workflow_id,
+      ref,
+      inputs
+    ]),
+    [
+      [
+        "docs",
+        "release.yaml",
+        "edge",
+        { version: "0.63.0", commit: snapshots.docs }
+      ],
+      [
+        "samples",
+        "release.yaml",
+        "edge",
+        { version: "0.63.0", commit: snapshots.samples }
+      ]
+    ]
+  );
+  assert.equal(
+    state.results.find(({ name }) => name === "sample-tests").state,
+    "incomplete"
+  );
+
+  // Resume reruns the failed publication job; only then do final tests start.
+  delete state.conclusions["samples:release.yaml"];
+  state.dispatches.length = 0;
+  await coordinate(final);
+  assert.equal(
+    state.calls.filter(({ route }) => route.endsWith("/rerun-failed-jobs"))
+      .length,
+    1
+  );
+  assert.deepEqual(
+    state.dispatches.map(({ repo, workflow_id, ref, inputs }) => [
+      repo,
+      workflow_id,
+      ref,
+      inputs
+    ]),
+    [["samples", "test.yaml", "v0.63", { version: "0.63.0" }]]
+  );
+  assert.equal(
+    state.results.find(({ name }) => name === "sample-tests").samplesCommit,
+    "f".repeat(40)
+  );
 });

@@ -63,10 +63,12 @@ test("summaries remain actionable when verification failed before producing a ma
   assert.match(report.markdown, /Resume the same run/);
 });
 
-test("sample-test summaries distinguish the tested commit from the Radius source", () => {
+test("validation summaries distinguish the tested commits from the Radius source", () => {
   const sourceSha = "a".repeat(40);
   const samplesCommit = "b".repeat(40);
+  const docsCommit = "c".repeat(40);
   const url = "https://github.com/radius-project/samples/actions/runs/78";
+  const docsUrl = "https://github.com/radius-project/docs/actions/runs/79";
   const report = releaseStatus({
     version: "v0.61.0-rc.1",
     sourceSha,
@@ -74,9 +76,17 @@ test("sample-test summaries distinguish the tested commit from the Radius source
     state: "success",
     releaseState: "published",
     runUrl: "https://github.com/radius-project/radius/actions/runs/12",
-    downstream: [{ name: "sample-tests", state: "success", url, samplesCommit }]
+    downstream: [
+      { name: "docs-validation", state: "success", url: docsUrl, docsCommit },
+      { name: "sample-tests", state: "success", url, samplesCommit }
+    ]
   });
   assert.ok(report.markdown.includes(`Source: ${sourceSha}`));
+  assert.ok(
+    report.markdown.includes(
+      `docs-validation: success ${docsUrl} (docs commit ${docsCommit})`
+    )
+  );
   assert.ok(
     report.markdown.includes(
       `sample-tests: success ${url} (samples commit ${samplesCommit})`

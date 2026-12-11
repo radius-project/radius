@@ -103,6 +103,8 @@ func (h *FileSystem) TypeName() string {
 // longer than the default.
 func (h *FileSystem) Options() native.Options {
 	return native.Options{
+		// Cloud Control deletes without the final backup and the OpenZFS delete options this handler uses.
+		Routing:            native.KeepNative,
 		List:               native.ListRegion,
 		Recovery:           native.RecoverByResend,
 		Equivalent:         equivalent,
@@ -306,14 +308,26 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		return "", err
 	}
 	p := request.Properties
+	if awsapi.SetsEmpty(p, "BackupId") && !request.FromRecord {
+		// Treating "" as left out would create an empty file system instead of the restore the template names. A
+		// create sent again from the record keeps the meaning it had when it was first sent.
+		return "", awsapi.Empty("BackupId", "set the ID of a backup to restore, or leave it out (null) to create an empty file system")
+	}
 	token := aws.String(request.ClientToken)
 	tags := createTags(p, token)
 	opt := inRegion(request.Region)
 	var fs *types.FileSystem
 	var err error
 	if awsapi.String(p, "BackupId") != "" {
+		// A restore takes its file system type from the backup, so its input has no FileSystemType for the enum check
+		// to read. A template that sets it to "" would restore, and then fail every deploy on a create-only change.
+		if _, ok := p["FileSystemType"]; ok && !request.FromRecord {
+			if err := awsapi.CheckEnums(map[string]any{"FileSystemType": p["FileSystemType"]}, &fsx.CreateFileSystemInput{}); err != nil {
+				return "", err
+			}
+		}
 		input := &fsx.CreateFileSystemFromBackupInput{}
-		if err := restoreInput(p, input); err != nil {
+		if err := restoreInput(p, input, awsapi.DecodeFor(request)); err != nil {
 			return "", err
 		}
 		input.ClientRequestToken, input.Tags = token, tags
@@ -323,7 +337,7 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 		}
 	} else {
 		input := &fsx.CreateFileSystemInput{}
-		if err := awsapi.Decode(createProperties(p), input); err != nil {
+		if err := awsapi.DecodeFor(request)(createProperties(p), input); err != nil {
 			return "", err
 		}
 		input.ClientRequestToken, input.Tags = token, tags
@@ -344,9 +358,9 @@ func (h *FileSystem) Create(ctx context.Context, request native.CreateRequest) (
 	return *fs.FileSystemId, nil
 }
 
-// restoreInput sets input from properties for a restore from a backup. It rejects a property the restore can't take,
-// such as OntapConfiguration: FSx backs up ONTAP volumes, not file systems.
-func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBackupInput) error {
+// restoreInput sets input from properties with decode, for a restore from a backup. It rejects a property the restore
+// can't take, such as OntapConfiguration: FSx backs up ONTAP volumes, not file systems.
+func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBackupInput, decode func(map[string]any, any) error) error {
 	fields := map[string]bool{"tags": true, "filesystemtype": true}
 	for _, f := range awsapi.FieldNames(input) {
 		fields[strings.ToLower(f)] = true
@@ -365,7 +379,7 @@ func restoreInput(properties map[string]any, input *fsx.CreateFileSystemFromBack
 			Outcome:     native.OutcomeRejected,
 		}
 	}
-	return awsapi.Decode(awsapi.Without(properties, "Tags", "FileSystemType"), input)
+	return decode(awsapi.Without(properties, "Tags", "FileSystemType"), input)
 }
 
 // findByToken returns the file system tagged with the operation token, or rejected, the error FSx returned for the
@@ -522,7 +536,7 @@ func presentTags(tags []types.Tag, keys []string) []string {
 // UpdateState returns the request time of the file system's latest administrative action, other than optimizations,
 // when that action failed, and "" otherwise. UCP keeps it on the record for the update, so UpdateProgress doesn't take
 // that failure as the update's when the update makes no action of its own, such as a tag change.
-func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier string) (string, error) {
+func (h *FileSystem) UpdateState(ctx context.Context, region string, identifier string, _ map[string]any) (string, error) {
 	fs, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return "", err

@@ -27,6 +27,10 @@ on:
         description: Branch to run the workflow on
         required: true
         default: main
+      control-plane-profiling:
+        description: Enable the profiling listener on UCP, applications RP, and dynamic RP for this diagnostic run
+        type: boolean
+        default: false
   schedule:
     # Run three times a day at 6 AM PDT (1 PM UTC), 12 PM PDT (7 PM UTC), and 6 PM PDT (1 AM UTC next day)
     - cron: 0 1,13,19 * * *
@@ -37,9 +41,9 @@ on:
     #   correlation_id: Unique producer run/attempt for this test request
     #   dest_image: Destination image in GHCR (e.g. ghcr.io/radius-project/deployment-engine)
     #   tag: Tag for the image (e.g. edge, 0.61.0-rc.1, pr-123)
-  # Native stacks use the ultimate stack base for triggers and the controller,
-  # not the immediately preceding PR branch. Setup verifies native membership.
-  # pull_request_target runs in the context of the base branch, providing access to secrets.
+  # pull_request_target runs the workflow from main. The filters below select PR
+  # targets, not the execution ref; for native stacks they use the ultimate base.
+  # Setup checks target protection and verifies native stack membership.
   # For external contributors, the approval-gate job requires manual approval before tests run.
   # SECURITY: We use pull_request_target but do NOT run any code from the PR until after approval.
   pull_request_target:
@@ -99,6 +103,10 @@ env:
   BICEP_TYPES_REGISTRY: ghcr.io/radius-project
   # bicep-types ACR url for uploading test Radius Bicep types
   TEST_BICEP_TYPES_REGISTRY: ${{ vars.TEST_BICEP_TYPES_REGISTRY }}
+  # Long-lived storage account for Terraform cloud backend state (#13545). Set both or neither;
+  # without them Test_TerraformCloudBackend_AzureRM creates a per-run account.
+  TEST_TERRAFORM_STATE_RESOURCE_GROUP: ${{ vars.TEST_TERRAFORM_STATE_RESOURCE_GROUP }}
+  TEST_TERRAFORM_STATE_STORAGE_ACCOUNT: ${{ vars.TEST_TERRAFORM_STATE_STORAGE_ACCOUNT }}
   # Kubernetes client QPS and Burst settings for high-concurrency CI environments
   RADIUS_QPS_AND_BURST: "800"
 
@@ -400,7 +408,7 @@ jobs:
             test/testrp
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -834,7 +842,7 @@ jobs:
       # The role-to-assume is the role that the github action will assume to execute aws commands and
       # construct cloud control client in test code.
       - name: configure aws credentials using assumed role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -960,6 +968,7 @@ jobs:
 
       - name: Install Radius
         env:
+          PROFILING: ${{ inputs.control-plane-profiling && 'true' || 'false' }}
           AZURE_SUBSCRIPTIONID_TESTS: ${{ secrets.AZURE_SUBSCRIPTIONID_TESTS }}
           AZURE_SP_TESTS_APPID: ${{ secrets.AZURE_SP_TESTS_APPID }}
           AZURE_SP_TESTS_TENANTID: ${{ secrets.AZURE_SP_TESTS_TENANTID }}
@@ -972,6 +981,9 @@ jobs:
           echo "*** Installing Radius to Kubernetes ***"
           rad install kubernetes \
             --chart "${RADIUS_CHART_LOCATION}" \
+            --set "ucp.profilerEnabled=${PROFILING}" \
+            --set "rp.profilerEnabled=${PROFILING}" \
+            --set "dynamicrp.profilerEnabled=${PROFILING}" \
             --set "rp.image=${CONTAINER_REGISTRY}/applications-rp,rp.tag=${REL_VERSION}" \
             --set "dynamicrp.image=${CONTAINER_REGISTRY}/dynamic-rp,dynamicrp.tag=${REL_VERSION}" \
             --set "controller.image=${CONTAINER_REGISTRY}/controller,controller.tag=${REL_VERSION}" \

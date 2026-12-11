@@ -54,7 +54,6 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -171,6 +170,7 @@ func TestInstallContourWithExistingGatewayAPICRDs(t *testing.T) {
 		require.True(t, state.RadiusInstalled)
 		require.False(t, state.ContourInstalled)
 		reinstall := stubClusterOptions(radiusChart, contourChart)
+		reinstall.RadiusInstalled, reinstall.RadiusReleaseChart, reinstall.RadiusReleaseValues = state.RadiusInstalled, state.RadiusChart, state.RadiusValues
 		reinstall.Radius.Reinstall = true
 		require.NoError(t, impl.InstallRadius(t.Context(), reinstall, testKubeContext))
 		release := getTestRelease(t, kubeconfig, contourReleaseName)
@@ -530,6 +530,9 @@ func TestInstallContourWithExistingGatewayAPICRDs(t *testing.T) {
 					// rad install kubernetes --reinstall leaves a working Contour release unchanged, so an earlier failed
 					// upgrade makes it repair Contour, which waits for k3s.
 					addContourRevision(t, kubeconfig, releasecommon.StatusFailed, func(*releasev1.Release) {})
+					state, err := impl.CheckRadiusInstall(testKubeContext)
+					require.NoError(t, err)
+					options.RadiusInstalled, options.RadiusReleaseChart, options.RadiusReleaseValues = state.RadiusInstalled, state.RadiusChart, state.RadiusValues
 					options.Radius.Reinstall = true
 					require.NoError(t, impl.InstallRadius(t.Context(), options, testKubeContext))
 					release := getTestRelease(t, kubeconfig, contourReleaseName)
@@ -637,6 +640,9 @@ func TestInstallContourWithExistingGatewayAPICRDs(t *testing.T) {
 				// An upgrade failed, so rad install kubernetes --reinstall repairs the Contour release.
 				addContourRevision(t, kubeconfig, releasecommon.StatusFailed, func(*releasev1.Release) {})
 				reinstall := options
+				state, err := impl.CheckRadiusInstall(testKubeContext)
+				require.NoError(t, err)
+				reinstall.RadiusInstalled, reinstall.RadiusReleaseChart, reinstall.RadiusReleaseValues = state.RadiusInstalled, state.RadiusChart, state.RadiusValues
 				reinstall.Radius.Reinstall = true
 				for _, command := range []struct {
 					name string
@@ -735,8 +741,7 @@ func requireHTTPProxyKept(t *testing.T, kubeconfig string, crdClient apiextensio
 func requireServedGroupVersion(t *testing.T, kubeconfig string, groupVersion string) {
 	t.Helper()
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := discovery.NewDiscoveryClientForConfig(config)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
@@ -748,8 +753,7 @@ func requireServedGroupVersion(t *testing.T, kubeconfig string, groupVersion str
 func newTestDynamicClient(t *testing.T, kubeconfig string) dynamic.Interface {
 	t.Helper()
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 
@@ -771,8 +775,7 @@ func useShortK3sWait(t *testing.T) {
 func createHelmControllerJob(t *testing.T, kubeconfig string, status batchv1.JobStatus) {
 	t.Helper()
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
 	created, err := client.BatchV1().Jobs("kube-system").Create(t.Context(), newHelmControllerJob(batchv1.JobStatus{}), metav1.CreateOptions{})
@@ -879,9 +882,8 @@ func newK3sTraefikCRDInstall(t *testing.T, kubeconfig string, crdClient apiexten
 	t.Helper()
 
 	createNamespace(t, kubeconfig, "kube-system")
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
-	_, err = crdClient.ApiextensionsV1().CustomResourceDefinitions().Create(t.Context(),
+	config := newTestRESTConfig(t, kubeconfig)
+	_, err := crdClient.ApiextensionsV1().CustomResourceDefinitions().Create(t.Context(),
 		newTestCRD(crdInfo{name: "helmcharts.helm.cattle.io", group: "helm.cattle.io", servedVersions: []string{"v1"}}), metav1.CreateOptions{})
 	require.NoError(t, err)
 	dynamicClient, err := dynamic.NewForConfig(config)
@@ -983,8 +985,7 @@ func storeFailedContourInstall(t *testing.T, kubeconfig string, contourChart str
 func createNamespace(t *testing.T, kubeconfig string, name string) {
 	t.Helper()
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := kubernetes.NewForConfig(config)
 	require.NoError(t, err)
 	_, err = client.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{})
@@ -1002,8 +1003,7 @@ func startGatewayAPITestServer(t *testing.T) (string, apiextensionsclient.Interf
 	t.Setenv("KUBECONFIG", kubeconfig)
 	runHookPods(t, kubeconfig, coreClient)
 
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	crdClient, err := apiextensionsclient.NewForConfig(config)
 	require.NoError(t, err)
 

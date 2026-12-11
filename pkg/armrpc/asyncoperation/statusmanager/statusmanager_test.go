@@ -17,20 +17,28 @@ limitations under the License.
 package statusmanager
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"uuid"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/apiserverstore"
+	ucpv1alpha1 "github.com/radius-project/radius/pkg/components/database/apiserverstore/api/ucp.dev/v1alpha1"
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 type asyncOperationsManagerTest struct {
@@ -99,16 +107,110 @@ func TestOperationStatusResourceID(t *testing.T) {
 		},
 	}
 
-	sm := &statusManager{location: v1.LocationGlobal}
-
 	for _, tc := range resourceIDTests {
 		t.Run(tc.resourceID, func(t *testing.T) {
 			rid, err := resources.ParseResource(tc.resourceID)
 			require.NoError(t, err)
-			url := sm.operationStatusResourceID(rid, tc.operationID)
+			url := operationStatusID(rid, v1.LocationGlobal, tc.operationID)
 			require.Equal(t, tc.operationResourceID, url)
 		})
 	}
+}
+
+func TestCleanupExpired(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, ucpv1alpha1.AddToScheme(scheme))
+	db := apiserverstore.NewAPIServerClient(fake.NewClientBuilder().WithScheme(scheme).Build(), "radius-system")
+	now := time.Now().UTC()
+	cutoff := now.Add(-7 * 24 * time.Hour)
+	recent := cutoff.Add(time.Second)
+	var zero time.Time
+	cases := []struct {
+		state  v1.ProvisioningState
+		end    *time.Time
+		expire bool
+	}{
+		{v1.ProvisioningStateSucceeded, &cutoff, true},
+		{v1.ProvisioningStateFailed, &cutoff, true},
+		{v1.ProvisioningStateCanceled, &cutoff, true},
+		{v1.ProvisioningStateSucceeded, &recent, false},
+		{v1.ProvisioningStateFailed, nil, false},
+		{v1.ProvisioningStateCanceled, &zero, false},
+		{v1.ProvisioningStateAccepted, nil, false},
+		{v1.ProvisioningStateUpdating, &cutoff, false},
+		{"", &cutoff, false},
+	}
+	var keys []string
+	for i, tc := range cases {
+		target := resources.MustParse([]string{ucpEnvResourceID, azureEnvResourceID}[i%2])
+		op := uuid.New()
+		key := operationStatusID(target, "global", op)
+		keys = append(keys, key)
+		s := &Status{ID: key, Name: op.String(), LinkedResourceID: target.String(), Location: "global", Status: tc.state, EndTime: tc.end}
+		require.NoError(t, db.Save(t.Context(), &database.Object{ID: key, Data: s}))
+		if i == 0 {
+			// A similarly named resource under a resource group is not a polling record.
+			require.NoError(t, db.Save(t.Context(), &database.Object{ID: target.String() + "/operationstatuses/" + op.String(), Data: s}))
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		deleted, err := CleanupExpired(t.Context(), db, now)
+		require.NoError(t, err)
+		require.Equal(t, 3, deleted)
+		// Only the first attempt is immediate; the next two consume one token each.
+		require.GreaterOrEqual(t, time.Since(start), 2*time.Second/3)
+	})
+	for i, key := range keys {
+		_, err := db.Get(t.Context(), key)
+		if cases[i].expire {
+			require.ErrorIs(t, err, &database.ErrNotFound{})
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	_, err := db.Get(t.Context(), ucpEnvResourceID+"/operationstatuses/"+resources.MustParse(keys[0]).Name())
+	require.NoError(t, err)
+}
+
+// staleStatusScan exposes an old scan result while reads and deletes see the live store.
+type staleStatusScan struct {
+	database.Client
+	row *database.Object
+	err error
+}
+
+func (s staleStatusScan) Enumerate(_ context.Context, visit func(*database.Object) error) error {
+	if err := visit(s.row); err != nil {
+		return err
+	}
+	return s.err
+}
+
+func TestCleanupPreservesStatusChangedSinceScan(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, ucpv1alpha1.AddToScheme(scheme))
+	db := apiserverstore.NewAPIServerClient(fake.NewClientBuilder().WithScheme(scheme).Build(), "radius-system")
+	target, op := resources.MustParse(ucpEnvResourceID), uuid.New()
+	key := operationStatusID(target, "global", op)
+	end := time.Now().Add(-8 * 24 * time.Hour)
+	status := &Status{ID: key, Name: op.String(), LinkedResourceID: target.String(), Location: "global", Status: v1.ProvisioningStateSucceeded, EndTime: &end}
+	require.NoError(t, db.Save(t.Context(), &database.Object{ID: key, Data: status}))
+	old, err := db.Get(t.Context(), key)
+	require.NoError(t, err)
+	pageErr := errors.New("list continuation failed")
+	deleted, err := CleanupExpired(t.Context(), staleStatusScan{db, old, pageErr}, time.Now())
+	require.ErrorIs(t, err, pageErr)
+	require.Zero(t, deleted)
+	_, err = db.Get(t.Context(), key)
+	require.NoError(t, err, "no deletes may run until enumeration completes")
+	status.Status = v1.ProvisioningStateUpdating
+	require.NoError(t, db.Save(t.Context(), &database.Object{ID: key, Data: status}))
+	deleted, err = CleanupExpired(t.Context(), staleStatusScan{db, old, nil}, time.Now())
+	require.NoError(t, err)
+	require.Zero(t, deleted, "ETag conflicts are not deletions")
+	_, err = db.Get(t.Context(), key)
+	require.NoError(t, err)
 }
 
 func TestCreateAsyncOperationStatus(t *testing.T) {
@@ -307,7 +409,7 @@ func TestUpdateAsyncOperationStatus(t *testing.T) {
 			testAos.Status = v1.ProvisioningStateSucceeded
 			rid, err := resources.ParseResource(azureEnvResourceID)
 			require.NoError(t, err)
-			err = aomTest.manager.Update(t.Context(), rid, opID, v1.ProvisioningStateAccepted, nil, nil)
+			err = aomTest.manager.Update(t.Context(), rid, opID, v1.ProvisioningStateAccepted, nil, nil, nil)
 
 			if tt.GetErr == nil && tt.SaveErr == nil {
 				require.NoError(t, err)
@@ -322,4 +424,41 @@ func TestUpdateAsyncOperationStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueueAsyncOperation_PassesForce(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(fmt.Sprintf("force=%t", force), func(t *testing.T) {
+			aomTest, _ := setup(t)
+			aomTest.databaseClient.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+
+			var queued ctrl.Request
+			aomTest.queueClient.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, msg *queue.Message, _ ...queue.EnqueueOptions) error {
+					return json.Unmarshal(msg.Data, &queued)
+				})
+
+			err := aomTest.manager.QueueAsyncOperation(t.Context(), reqCtx, QueueOperationOptions{OperationTimeout: operationTimeoutDuration, Force: force})
+			require.NoError(t, err)
+			require.Equal(t, force, queued.Force)
+		})
+	}
+}
+
+func TestUpdateAsyncOperationStatus_SavesProperties(t *testing.T) {
+	aomTest, _ := setup(t)
+	aomTest.databaseClient.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&database.Object{ID: opID.String(), Data: &Status{AsyncOperationStatus: v1.AsyncOperationStatus{ID: opID.String()}}}, nil)
+
+	var saved *Status
+	aomTest.databaseClient.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, obj *database.Object, _ ...database.SaveOptions) error {
+			saved = obj.Data.(*Status)
+			return nil
+		})
+
+	properties := map[string]any{"skippedRecipeDeployments": []string{"deployment"}}
+	err := aomTest.manager.Update(t.Context(), resources.MustParse(azureEnvResourceID), opID, v1.ProvisioningStateSucceeded, nil, nil, properties)
+	require.NoError(t, err)
+	require.Equal(t, properties, saved.Properties)
 }

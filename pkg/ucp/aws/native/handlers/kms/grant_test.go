@@ -62,7 +62,9 @@ var template = map[string]any{
 	"GranteePrincipal":  grantee,
 	"RetiringPrincipal": "arn:aws:iam::" + account + ":role/admin",
 	"Operations":        []any{"Decrypt", "GenerateDataKey"},
-	"Constraints":       map[string]any{"EncryptionContextSubset": map[string]any{"app": "orders", "ResultMetadata": "kept", "empty": ""}},
+	"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{
+		"app": "orders", "ResultMetadata": "kept", "empty": "", "tenant/id": "t1", "a/b/c": "v",
+	}},
 }
 
 // firstGrant is the ID of the first grant a new fake makes.
@@ -96,8 +98,6 @@ func grantSuite(t *testing.T, lagNew bool) nativetest.Suite {
 			with(template, map[string]any{"KeyId": "alias/app"}),
 			without(template, "Operations"),
 			with(template, map[string]any{"Name": "app"}),
-			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextEquals": map[string]any{"tenant/id": "t1"}}}),
-			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{"tenant/id": "t1"}}}),
 			with(template, map[string]any{"Constraints": map[string]any{"EncryptionContextSubset": map[string]any{"app": 1}}}),
 		},
 		IdentifierProperties: func(identifier string) map[string]any {
@@ -178,6 +178,11 @@ func Test_Identifier(t *testing.T) {
 	requireRejected(t, err, "alias")
 	_, err = h.Identifier(with(template, map[string]any{"Operations": []any{"Decrypt", "Encrypt", "Decrypt"}}))
 	requireRejected(t, err, "Decrypt more than once")
+
+	for _, name := range []string{"EncryptionContextEquals", "EncryptionContextSubset"} {
+		_, err = h.Identifier(with(template, map[string]any{"Constraints": map[string]any{name: map[string]any{"tenant/id": "t1", "a/b/c": "v"}}}))
+		require.NoError(t, err, "an encryption context key can contain \"/\"")
+	}
 }
 
 func Test_ResolveIdentifier(t *testing.T) {
@@ -277,12 +282,14 @@ func Test_Create(t *testing.T) {
 func Test_CreateFailsBeforeSending(t *testing.T) {
 	for _, call := range []string{"DescribeKey", "ListGrants"} {
 		for _, failure := range []struct {
-			err    error
-			client bool
+			err       error
+			client    bool
+			throttled bool
 		}{
-			{errors.New("connection reset"), false},
-			{&smithy.GenericAPIError{Code: "KMSInternalException", Fault: smithy.FaultServer}, false},
-			{fault("AccessDeniedException"), true},
+			{errors.New("connection reset"), false, false},
+			{&smithy.GenericAPIError{Code: "KMSInternalException", Fault: smithy.FaultServer}, false, false},
+			{fault("AccessDeniedException"), true, false},
+			{fault("ThrottlingException"), false, true},
 		} {
 			h, api := newHandler()
 			api.errs[call] = failure.err
@@ -291,6 +298,7 @@ func Test_CreateFailsBeforeSending(t *testing.T) {
 			require.ErrorAs(t, err, &f, call)
 			require.Equal(t, native.OutcomeRejected, f.Outcome, call)
 			require.Equal(t, failure.client, f.ClientError, call)
+			require.Equal(t, failure.throttled, f.Throttled, "%s: UCP answers 429, as for any AWS throttle", call)
 			require.Contains(t, f.Message, failure.err.Error())
 			require.NotContains(t, api.calls, "CreateGrant")
 		}

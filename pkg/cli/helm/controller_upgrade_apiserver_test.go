@@ -31,13 +31,87 @@ import (
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	"helm.sh/helm/v4/pkg/chart/v2/loader"
+	"helm.sh/helm/v4/pkg/kube"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
+	appsapply "k8s.io/client-go/applyconfigurations/apps/v1"
+	coreapply "k8s.io/client-go/applyconfigurations/core/v1"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+func TestLegacyDynamicRPPortUpgrade(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("Set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
+	}
+	kubeconfig, client := startTestAPIServer(t)
+	shipping, err := loader.Load("../../../deploy/Chart")
+	require.NoError(t, err)
+	path, desired := shippingTemplatesChart(t, "_helpers.tpl", "_workload-values.tpl", "_provider-transition.tpl", "dynamic-rp/deployment.yaml")
+	desired.Metadata, desired.Values = shipping.Metadata, shipping.Values
+	previous, err := loader.Load(path)
+	require.NoError(t, err)
+	previous.Metadata, previous.Values = shipping.Metadata, shipping.Values
+	for _, file := range previous.Templates {
+		if file.Name == "templates/deployment.yaml" {
+			// The v0.62.0 chart declared this same port name on TCP/5443.
+			file.Data = bytes.Replace(file.Data, []byte("containerPort: 8082"), []byte("containerPort: 5443"), 1)
+		}
+	}
+	vals := map[string]any{"dynamicrp": map[string]any{"buildkit": map[string]any{"enabled": false}}}
+	for _, ns := range []string{"legacy", "co-owned"} {
+		t.Run(ns, func(t *testing.T) {
+			flags := genericclioptions.NewConfigFlags(false)
+			flags.KubeConfig, flags.Namespace = &kubeconfig, &ns
+			cfg := &helm.Configuration{}
+			require.NoError(t, cfg.Init(flags, ns, helmDriverSecret))
+			manager := kube.ManagedFieldsManager
+			t.Cleanup(func() { kube.ManagedFieldsManager = manager })
+			kube.ManagedFieldsManager = "rad"
+			rad := NewHelmClient()
+			_, err := rad.RunHelmInstall(cfg, cloneChart(previous), vals, "radius", ns, false, time.Minute, nil)
+			require.NoError(t, err)
+			kube.ManagedFieldsManager = "helm"
+			deployments := client.AppsV1().Deployments(ns)
+			if ns == "co-owned" {
+				// Standalone Helm has already shared ownership of unchanged legacy values.
+				_, err := rad.RunHelmUpgrade(cfg, cloneChart(previous), nil, "radius", ns, false, true, time.Minute)
+				require.NoError(t, err)
+			}
+			upgrade := func() error {
+				_, err := rad.RunHelmUpgrade(cfg, cloneChart(desired), nil, "radius", ns, false, true, time.Minute)
+				return err
+			}
+			require.ErrorContains(t, upgrade(), `Duplicate value: "dynamic-rp"`)
+			operator := appsapply.Deployment("dynamic-rp", ns).WithAnnotations(map[string]string{"operator": "keep"})
+			if ns == "co-owned" {
+				port := coreapply.ContainerPort().WithContainerPort(5443).WithProtocol(corev1.ProtocolTCP).WithName("dynamic-rp")
+				operator.WithSpec(appsapply.DeploymentSpec().WithTemplate(coreapply.PodTemplateSpec().WithSpec(coreapply.PodSpec().
+					WithContainers(coreapply.Container().WithName("dynamic-rp").WithPorts(port)))))
+			}
+			before, err := deployments.Apply(t.Context(), operator, metav1.ApplyOptions{FieldManager: "operator"})
+			require.NoError(t, err)
+			require.NoError(t, rad.MigrateControllerStrategy(t.Context(), cfg, desired, nil, "radius", ns, true))
+			after, err := deployments.Get(t.Context(), "dynamic-rp", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, before.Generation, after.Generation, "ownership handoff must not roll pods")
+			if ns == "co-owned" {
+				require.ErrorContains(t, upgrade(), `Duplicate value: "dynamic-rp"`)
+				return
+			}
+			require.NoError(t, upgrade())
+			after, err = deployments.Get(t.Context(), "dynamic-rp", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, before.UID, after.UID)
+			require.True(t, hasDynamicRPPort(after, 8082))
+			require.False(t, hasDynamicRPPort(after, 5443))
+			require.Equal(t, "keep", after.Annotations["operator"])
+		})
+	}
+}
 
 func TestControllerStrategyMigration(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -207,4 +281,42 @@ spec:
 			require.Equal(t, tt.want, deployment.Spec.Strategy.Type)
 		})
 	}
+}
+
+// A standalone helm upgrade, as release verification runs, must not conflict with the fields rad installed.
+func TestControllerStrategyStandaloneHelmUpgrade(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("Run make test or set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
+	}
+	runtimelog.SetLogger(logr.Discard())
+	kubeconfig, client := startTestAPIServer(t)
+	shipping, err := loader.Load("../../../deploy/Chart")
+	require.NoError(t, err)
+	_, desired := shippingTemplatesChart(t, "_helpers.tpl", "controller/deployment.yaml")
+	desired.Values, desired.Metadata = shipping.Values, shipping.Metadata
+
+	namespace := "controller-standalone-upgrade"
+	flags := genericclioptions.NewConfigFlags(false)
+	flags.KubeConfig, flags.Namespace = &kubeconfig, &namespace
+	configuration := &helm.Configuration{}
+	require.NoError(t, configuration.Init(flags, namespace, helmDriverSecret))
+	manager := kube.ManagedFieldsManager
+	t.Cleanup(func() { kube.ManagedFieldsManager = manager })
+
+	kube.ManagedFieldsManager = "rad"
+	_, err = NewHelmClient().RunHelmInstall(configuration, cloneChart(desired), nil, "radius", namespace, false, time.Minute, nil)
+	require.NoError(t, err)
+
+	kube.ManagedFieldsManager = "helm"
+	upgrade := helm.NewUpgrade(configuration)
+	upgrade.Namespace = namespace
+	upgrade.ReuseValues = true
+	upgrade.WaitStrategy = kube.HookOnlyStrategy
+	_, err = upgrade.Run("radius", cloneChart(desired), map[string]any{})
+	require.NoError(t, err)
+
+	deployment, err := client.AppsV1().Deployments(namespace).Get(t.Context(), "controller", metav1.GetOptions{})
+	require.NoError(t, err)
+	require.Equal(t, appsv1.RecreateDeploymentStrategyType, deployment.Spec.Strategy.Type)
+	require.Nil(t, deployment.Spec.Strategy.RollingUpdate)
 }

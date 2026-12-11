@@ -118,6 +118,7 @@ func endpointProperties() map[string]any {
 		}},
 		"ConnectionLogOptions": map[string]any{"Enabled": false},
 		"Description":          "app vpn",
+		"SelfServicePortal":    "disabled",
 		"VpcId":                "vpc-1",
 		"SecurityGroupIds":     list("sg-1", "sg-2"),
 		"TagSpecifications":    []any{map[string]any{"ResourceType": "client-vpn-endpoint", "Tags": tags("env", "dev", "team", "a")}},
@@ -150,6 +151,10 @@ func Test_Suite_ClientVpnEndpoint(t *testing.T) {
 		Calls:    2,
 		FailCall: nativetest.FailCall(2, fs.failer),
 		API:      clientVpnEndpointAPI,
+		EmptyRejected: []string{
+			"AuthenticationOptions/*/Type", "TransportProtocol", "SelfServicePortal", "EndpointIpAddressType",
+			"TrafficIpAddressType",
+		},
 	})
 }
 
@@ -207,7 +212,8 @@ func Test_Suite_NetworkAclEntry(t *testing.T) {
 			with(entry, map[string]any{"RuleNumber": 32767}),
 			with(entry, map[string]any{"RuleNumber": 4294967396}),
 		},
-		API: networkAclEntryAPI,
+		EmptyRejected: []string{"RuleAction"},
+		API:           networkAclEntryAPI,
 	})
 }
 
@@ -224,6 +230,7 @@ func Test_Suite_NetworkInterfacePermission(t *testing.T) {
 		Changed:            permission,
 		CreateOnlyChange:   with(permission, map[string]any{"Permission": "EIP-ASSOCIATE"}),
 		Duplicates:         true,
+		EmptyRejected:      []string{"Permission"},
 		API:                networkInterfacePermissionAPI,
 	})
 }
@@ -259,9 +266,45 @@ func propagation(gateway string, tables ...string) map[string]any {
 	return map[string]any{"VpnGatewayId": gateway, "RouteTableIds": list(tables...)}
 }
 
+// addPropagation turns on propagation from gateway to table outside Radius.
+func addPropagation(store *awsfake.CloudControl, gateway string, table string) {
+	entry := store.Resource(outsidePropagationType, gateway)
+	if entry == nil {
+		entry = map[string]any{"VpnGatewayId": gateway, "RouteTableIds": []any{}}
+	}
+	entry["RouteTableIds"] = append(entry["RouteTableIds"].([]any), table)
+	store.Put(outsidePropagationType, gateway, entry)
+}
+
 func Test_Suite_VPNGatewayRoutePropagation(t *testing.T) {
 	var fs fakes
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, propagationSuite(t, &fs))
+}
+
+// Test_Ownership_VPNGatewayRoutePropagation checks which route tables the alias owns after an update fails or UCP
+// stops in it.
+func Test_Ownership_VPNGatewayRoutePropagation(t *testing.T) {
+	var fs fakes
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   propagationSuite(t, &fs),
+		Last:    propagation("vgw-1", "rtb-1", "rtb-2"),
+		Next:    propagation("vgw-1", "rtb-2", "rtb-outside", "rtb-3", "rtb-4"),
+		Outside: "rtb-outside",
+		Resend:  propagation("vgw-1", "rtb-2", "rtb-3"),
+		Emptied: []map[string]any{propagation("vgw-1"), {"VpnGatewayId": "vgw-1"}},
+		Calls:   []nativetest.MemberChange{{Removes: []string{"rtb-1"}}, {Adds: []string{"rtb-3"}}, {Adds: []string{"rtb-4"}}},
+		// rtb-outside has propagation before the create, so the create turns it on only for the others.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{"rtb-2"}}, {Adds: []string{"rtb-3"}}, {Adds: []string{"rtb-4"}}},
+		Holds:       func(table string) map[string]any { return propagation("vgw-1", table) },
+		Members:     func(properties map[string]any) []string { return awsapi.Strings(properties, "RouteTableIds") },
+		Add:         func(store *awsfake.CloudControl, table string) { addPropagation(store, "vgw-1", table) },
+		Fail:        nativetest.FailAt(fs.failer),
+		After:       nativetest.AfterAt(fs.failer),
+	})
+}
+
+func propagationSuite(t *testing.T, fs *fakes) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName: vpnGatewayRoutePropagationType,
 		Schema:   schema(t, "aws-ec2-vpngatewayroutepropagation.json"),
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
@@ -275,17 +318,12 @@ func Test_Suite_VPNGatewayRoutePropagation(t *testing.T) {
 		CreateOnlyChange:   propagation("vgw-2", "rtb-1", "rtb-2"),
 		MultiCall:          propagation("vgw-1", "rtb-2", "rtb-3", "rtb-4"),
 		Calls:              3,
-		RejectedCalls:      1,
 		FailCall:           nativetest.FailCall(3, fs.failer),
 		API:                vpnGatewayRoutePropagationAPI,
+		EmptyRejected:      []string{"RouteTableIds/*"},
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			gateway := awsapi.String(properties, "VpnGatewayId")
-			entry := store.Resource(outsidePropagationType, gateway)
-			if entry == nil {
-				entry = map[string]any{"VpnGatewayId": gateway, "RouteTableIds": []any{}}
-			}
-			entry["RouteTableIds"] = append(entry["RouteTableIds"].([]any), "rtb-outside")
-			store.Put(outsidePropagationType, gateway, entry)
+			addPropagation(store, gateway, "rtb-outside")
 			return func() bool {
 				for _, typeName := range []string{vpnGatewayRoutePropagationType, outsidePropagationType} {
 					for _, key := range store.List(typeName) {
@@ -298,5 +336,5 @@ func Test_Suite_VPNGatewayRoutePropagation(t *testing.T) {
 				return false
 			}
 		},
-	})
+	}
 }

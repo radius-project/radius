@@ -20,10 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/cli/clients"
+	"github.com/radius-project/radius/pkg/cli/clierrors"
 	"github.com/radius-project/radius/pkg/cli/connections"
 	"github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/prompt"
@@ -35,6 +38,7 @@ import (
 	"github.com/radius-project/radius/test/radcli"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type errorApplicationsFactory struct {
@@ -71,6 +75,18 @@ func Test_Validate(t *testing.T) {
 	radcli.SharedValidateValidation(t, NewCommand, testcases)
 }
 
+func confirmedPurgeOptions() helm.ClusterOptions {
+	options := helm.NewDefaultClusterOptions()
+	options.Purge = true
+	return options
+}
+
+// expectPurgeRecheck expects the read-only recheck that runs after UninstallRadius and before the purge deletes.
+func expectPurgeRecheck(helmMock *helm.MockInterface) {
+	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+	helmMock.EXPECT().CheckRadiusLifecycle(gomock.Any(), confirmedPurgeOptions(), "test-context").Return(nil)
+}
+
 func Test_Run(t *testing.T) {
 	t.Run("Success: Installed -> Uninstalled", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -93,14 +109,14 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, nil).
+			Return(helm.CertManagerRelease{}, nil).
 			Times(1)
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 			Return(prompt.ConfirmYes, nil).
 			Times(1)
 
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context", helm.CertManagerRelease{}).
 			Return(nil).
 			Times(1)
 
@@ -168,22 +184,26 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(true, nil).
-			Times(1)
+			Return(ownedCertManager(2), nil).
+			Times(2) // before the prompt and again before deleting environments
+		helmMock.EXPECT().CheckRadiusUninstall(gomock.Any(), confirmedPurgeOptions(), "test-context", ownedCertManager(2)).
+			Return(nil) // after the prompt and before deleting environments
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 			Return(prompt.ConfirmYes, nil).
 			Times(1)
 
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", ownedCertManager(2)).
 			Return(nil).
 			Times(1)
 
 		expectedCleanup := kubernetes.CleanupPlan{
-			Namespaces:  []string{helm.RadiusSystemNamespace, "testenv-ns"},
-			APIServices: []string{ucpAPIServiceName},
-			CRDs:        radiusCRDs,
+			Namespaces:    []string{helm.RadiusSystemNamespace, "testenv-ns"},
+			NamespaceUIDs: pinNamespaces(k8sMock, helm.RadiusSystemNamespace, "testenv-ns"),
+			APIServices:   []string{ucpAPIServiceName},
+			CRDs:          radiusCRDs,
 		}
+		expectPurgeRecheck(helmMock)
 		k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", expectedCleanup).Return(nil).Times(1)
 
 		err := runner.Run(ctx)
@@ -291,22 +311,26 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, nil).
-			Times(1)
+			Return(helm.CertManagerRelease{}, nil).
+			Times(2) // before the prompt and again before deleting environments
+		helmMock.EXPECT().CheckRadiusUninstall(gomock.Any(), confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
+			Return(nil) // after the prompt and before deleting environments
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 			Return(prompt.ConfirmYes, nil).
 			Times(1)
 
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
 			Return(nil).
 			Times(1)
 
 		expectedCleanup := kubernetes.CleanupPlan{
-			Namespaces:  []string{helm.RadiusSystemNamespace},
-			APIServices: []string{ucpAPIServiceName},
-			CRDs:        radiusCRDs,
+			Namespaces:    []string{helm.RadiusSystemNamespace},
+			NamespaceUIDs: pinNamespaces(k8sMock, helm.RadiusSystemNamespace),
+			APIServices:   []string{ucpAPIServiceName},
+			CRDs:          radiusCRDs,
 		}
+		expectPurgeRecheck(helmMock)
 		k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", expectedCleanup).Return(nil).Times(1)
 
 		err := runner.Run(ctx)
@@ -393,7 +417,7 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, nil).
+			Return(helm.CertManagerRelease{}, nil).
 			Times(1)
 
 		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
@@ -438,10 +462,10 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, nil).
+			Return(helm.CertManagerRelease{}, nil).
 			Times(1)
 
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context", helm.CertManagerRelease{}).
 			Return(nil).
 			Times(1)
 
@@ -491,18 +515,22 @@ func Test_Run(t *testing.T) {
 			Times(1)
 
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, nil).
-			Times(1)
+			Return(helm.CertManagerRelease{}, nil).
+			Times(2) // before the prompt and again before deleting environments
+		helmMock.EXPECT().CheckRadiusUninstall(gomock.Any(), confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
+			Return(nil) // after the prompt and before deleting environments
 
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
 			Return(nil).
 			Times(1)
 
 		expectedCleanup := kubernetes.CleanupPlan{
-			Namespaces:  []string{helm.RadiusSystemNamespace},
-			APIServices: []string{ucpAPIServiceName},
-			CRDs:        radiusCRDs,
+			Namespaces:    []string{helm.RadiusSystemNamespace},
+			NamespaceUIDs: pinNamespaces(k8sMock, helm.RadiusSystemNamespace),
+			APIServices:   []string{ucpAPIServiceName},
+			CRDs:          radiusCRDs,
 		}
+		expectPurgeRecheck(helmMock)
 		k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", expectedCleanup).Return(nil).Times(1)
 
 		err := runner.Run(ctx)
@@ -589,20 +617,24 @@ func Test_Run(t *testing.T) {
 			Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil).
 			Times(1)
 		helmMock.EXPECT().CertManagerInstalledByRad("test-context").
-			Return(false, lookupErr).
-			Times(1)
+			Return(helm.CertManagerRelease{}, lookupErr).
+			Times(2) // before the prompt and again before deleting environments
+		helmMock.EXPECT().CheckRadiusUninstall(gomock.Any(), confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
+			Return(nil) // after the prompt and before deleting environments
 		appManagementClient.EXPECT().ListEnvironmentsAll(ctx).
 			Return([]corerpv20231001.EnvironmentResource{}, nil).
 			Times(1)
-		helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+		helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
 			Return(nil).
 			Times(1)
 
 		expectedCleanup := kubernetes.CleanupPlan{
-			Namespaces:  []string{helm.RadiusSystemNamespace},
-			APIServices: []string{ucpAPIServiceName},
-			CRDs:        radiusCRDs,
+			Namespaces:    []string{helm.RadiusSystemNamespace},
+			NamespaceUIDs: pinNamespaces(k8sMock, helm.RadiusSystemNamespace),
+			APIServices:   []string{ucpAPIServiceName},
+			CRDs:          radiusCRDs,
 		}
+		expectPurgeRecheck(helmMock)
 		k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", expectedCleanup).Return(nil).Times(1)
 
 		err := runner.Run(ctx)
@@ -627,10 +659,11 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		output.LogOutput{Format: "- Helm releases: %s", Params: []any{"cert-manager"}},
 	}
 	lookupErr := errors.New("helm get failed")
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 2 is pending-upgrade")}
 
 	tests := []struct {
 		name          string
-		owned         bool
+		owned         helm.CertManagerRelease
 		ownedErr      error
 		assumeYes     bool
 		promptAnswer  string
@@ -639,6 +672,12 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		wantErr       error
 		wantWrites    []any
 	}{
+		{
+			name:       "owned pending cert-manager returns recovery diagnostic",
+			ownedErr:   pending,
+			wantErr:    pending,
+			wantWrites: []any{notInstalled},
+		},
 		{
 			name:       "cert-manager not owned by rad",
 			wantWrites: []any{notInstalled},
@@ -653,14 +692,14 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		},
 		{
 			name:          "owned cert-manager removed after confirmation",
-			owned:         true,
+			owned:         ownedCertManager(2),
 			promptAnswer:  prompt.ConfirmYes,
 			wantUninstall: true,
 			wantWrites:    append(append([]any{}, certManagerPlan...), output.LogOutput{Format: "cert-manager cleanup finished."}),
 		},
 		{
 			name:          "owned cert-manager removed with --yes",
-			owned:         true,
+			owned:         ownedCertManager(2),
 			assumeYes:     true,
 			wantUninstall: true,
 			wantWrites: append(append([]any{}, certManagerPlan...),
@@ -670,14 +709,14 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 		},
 		{
 			name:         "owned cert-manager kept when user declines",
-			owned:        true,
+			owned:        ownedCertManager(2),
 			promptAnswer: prompt.ConfirmNo,
 			wantWrites:   append(append([]any{}, certManagerPlan...), output.LogOutput{Format: "Uninstall cancelled."}),
 		},
 		{
 			// The ownership re-check and other-workload guard live in helm.Interface.UninstallCertManager.
 			name:          "owned cert-manager uninstall error is returned",
-			owned:         true,
+			owned:         ownedCertManager(2),
 			assumeYes:     true,
 			wantUninstall: true,
 			uninstallErr:  lookupErr,
@@ -712,14 +751,17 @@ func Test_Run_RadiusNotInstalled(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
-			helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(nil, nil)
 			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(tt.owned, tt.ownedErr)
+			// A pending release stops the command before it discovers, prompts for, or deletes uninstall leftovers.
+			if !errors.Is(tt.ownedErr, pending) {
+				helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(nil, nil)
+			}
 			if tt.promptAnswer != "" {
 				promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
 					Return(tt.promptAnswer, nil)
 			}
 			if tt.wantUninstall {
-				helmMock.EXPECT().UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), "test-context").
+				helmMock.EXPECT().UninstallCertManager(ctx, helm.NewDefaultClusterOptions(), "test-context", ownedCertManager(2)).
 					Return(tt.uninstallErr)
 			}
 
@@ -749,12 +791,11 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 		leftoversErr error
 		deleteErr    error
 		wantDelete   bool
-		wantCertMgr  bool
 		wantErr      string
 		wantLastLog  string
 	}{
-		{name: "resumes with --yes", assumeYes: true, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
-		{name: "resumes after confirmation", promptAnswer: prompt.ConfirmYes, wantDelete: true, wantCertMgr: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "resumes with --yes", assumeYes: true, wantDelete: true, wantLastLog: "Finished the previous Radius uninstall."},
+		{name: "resumes after confirmation", promptAnswer: prompt.ConfirmYes, wantDelete: true, wantLastLog: "Finished the previous Radius uninstall."},
 		{name: "cancelled", promptAnswer: prompt.ConfirmNo, wantLastLog: "Uninstall cancelled."},
 		{name: "delete fails", assumeYes: true, deleteErr: deleteErr, wantDelete: true, wantErr: "delete failed"},
 		{name: "check fails", assumeYes: true, leftoversErr: errors.New("forbidden"), wantErr: "failed to check for objects that a previous Radius uninstall left: forbidden"},
@@ -779,6 +820,11 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 			}
 
 			helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
+			certManagerChecks := 1
+			if tt.wantDelete {
+				certManagerChecks = 2 // rad checks again after confirmation, before deleting
+			}
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(certManagerChecks)
 			found := leftovers
 			if tt.leftoversErr != nil {
 				found = nil
@@ -789,9 +835,6 @@ func Test_Run_NotInstalled_ResumesUninstallCleanup(t *testing.T) {
 			}
 			if tt.wantDelete {
 				helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(tt.deleteErr)
-			}
-			if tt.wantCertMgr {
-				helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
 			}
 
 			err := runner.Run(ctx)
@@ -828,14 +871,17 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	}
 
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
-	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+	helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
 	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
-	helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "test-context").
+	helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).
 		Return(&helm.RadiusRemovedError{Err: errors.New("delete failed")})
+	expectPurgeRecheck(helmMock)
 	k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", kubernetes.CleanupPlan{
-		Namespaces:  []string{helm.RadiusSystemNamespace},
-		APIServices: []string{ucpAPIServiceName},
-		CRDs:        radiusCRDs,
+		Namespaces:    []string{helm.RadiusSystemNamespace},
+		NamespaceUIDs: pinNamespaces(k8sMock, helm.RadiusSystemNamespace),
+		APIServices:   []string{ucpAPIServiceName},
+		CRDs:          radiusCRDs,
 	}).Return(nil)
 
 	require.EqualError(t, newRunner().Run(ctx), "delete failed")
@@ -845,7 +891,477 @@ func Test_Run_Purge_UCPCleanupFailsAfterHelm(t *testing.T) {
 	helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil)
 	helmMock.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil)
 	helmMock.EXPECT().DeleteRadiusUninstallLeftovers(ctx, "test-context", leftovers).Return(nil)
-	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(false, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
 
 	require.NoError(t, newRunner().Run(ctx))
+}
+
+// When the purge fails after Helm removed Radius, for example because the kubeconfig selected another context, the
+// error says what a retry cannot finish and how to finish it on the original cluster.
+func Test_Run_Purge_FailsAfterRadiusRemoved(t *testing.T) {
+	for _, kubeContext := range []string{"test-context", ""} {
+		t.Run(fmt.Sprintf("context=%q", kubeContext), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: kubeContext,
+				AssumeYes:   true,
+				Purge:       true,
+			}
+			resolved := kubeContext
+			if kubeContext == "" {
+				kubeconfig := filepath.Join(t.TempDir(), "config")
+				require.NoError(t, os.WriteFile(kubeconfig, []byte("apiVersion: v1\nkind: Config\n"), 0o600))
+				t.Setenv("KUBECONFIG", kubeconfig)
+				var err error
+				resolved, err = kubernetes.ResolveKubeContext("")
+				require.NoError(t, err)
+			}
+			purgeErr := errors.New(`the kubeconfig selected context "other"`)
+
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CheckRadiusInstall(resolved).Return(helm.InstallState{}, nil),
+			)
+			helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), resolved).Return(nil)
+			helmMock.EXPECT().CertManagerInstalledByRad(resolved).Return(helm.CertManagerRelease{}, nil).Times(2)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			k8sMock.EXPECT().NamespaceUIDs(ctx, resolved, gomock.Any()).Return(map[string]types.UID{}, nil)
+			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
+			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), resolved, helm.CertManagerRelease{}).Return(nil)
+			k8sMock.EXPECT().PerformRadiusCleanup(ctx, resolved, gomock.Any()).Return(purgeErr)
+
+			err := runner.Run(ctx)
+			require.ErrorIs(t, err, purgeErr)
+			require.ErrorContains(t, err, "Rerunning rad uninstall kubernetes --purge finds no Radius release")
+			if kubeContext == "" {
+				require.ErrorContains(t, err, "explicitly select and verify that cluster")
+				require.ErrorContains(t, err, "kubectl delete apiservice v1alpha3.api.ucp.dev --ignore-not-found")
+			} else {
+				require.ErrorContains(t, err, `kubectl --context "test-context" delete apiservice v1alpha3.api.ucp.dev --ignore-not-found; `)
+				require.ErrorContains(t, err, `kubectl --context "test-context" delete crd `+strings.Join(radiusCRDs, " "))
+			}
+			// radius-system did not exist when the user confirmed, so it is not the confirmed data.
+			require.NotContains(t, err.Error(), "namespace")
+		})
+	}
+}
+
+// A namespace that Kubernetes kept because it replaced the confirmed one is never offered for deletion, while the
+// confirmed namespace that rad could not delete is offered only with its confirmed UID as a precondition.
+func Test_Run_Purge_KeepsReplacedNamespaceInGuidance(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%t", replaced), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: "test-context",
+				AssumeYes:   true,
+				Purge:       true,
+			}
+			purgeErr := errors.New("namespace deletion timed out")
+			if replaced {
+				purgeErr = &kubernetes.NamespaceReplacedError{Namespace: helm.RadiusSystemNamespace, Err: errors.New("UID precondition failed")}
+			}
+
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+			)
+			helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), "test-context").Return(nil)
+			helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			pinNamespaces(k8sMock, helm.RadiusSystemNamespace)
+			helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+			helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil)
+			k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", gomock.Any()).Return(errors.Join(errors.New("apiservice"), purgeErr))
+
+			err := runner.Run(ctx)
+			require.ErrorIs(t, err, purgeErr)
+			require.NotContains(t, err.Error(), "delete namespace")
+			rawDelete := "delete --raw /api/v1/namespaces/radius-system"
+			if replaced {
+				require.NotContains(t, err.Error(), rawDelete)
+				require.ErrorContains(t, err, "rad kept namespaces radius-system because they were replaced after you confirmed them")
+			} else {
+				require.ErrorContains(t, err, `"preconditions":{"uid":"radius-system-uid"}`)
+				require.ErrorContains(t, err, rawDelete)
+			}
+		})
+	}
+}
+
+func Test_Run_PendingCertManagerStopsBeforeChanges(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		t.Run(fmt.Sprintf("purge=%t", purge), func(t *testing.T) {
+			client := helm.NewMockInterface(gomock.NewController(t))
+			client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil)
+			pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 2 is pending-upgrade")}
+			client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, pending)
+			runner := &Runner{Helm: client, Output: &output.MockOutput{}, KubeContext: "test-context", Purge: purge, AssumeYes: true}
+			require.ErrorIs(t, runner.Run(t.Context()), pending)
+		})
+	}
+}
+
+// A Helm operation can start on cert-manager while the user confirms a purge. The recheck must stop the command before
+// it deletes environments or uninstalls Radius.
+func Test_Run_Purge_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 3 is pending-upgrade")}
+	envs := purgeEnvironments()
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(2), nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, pending),
+	)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(envs, nil)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+		Purge:       true,
+	}
+	// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+	require.ErrorIs(t, runner.Run(ctx), pending)
+}
+
+// A cert-manager revision can settle, or another installation can replace the release, while the user confirms a
+// purge. The user confirmed the earlier release, so the recheck must stop the command before it deletes environments
+// or uninstalls Radius.
+func Test_Run_Purge_CertManagerChangesDuringConfirmation(t *testing.T) {
+	replaced := helm.CertManagerRelease{Revision: 2, StorageUID: "reinstalled"}
+	tests := []struct {
+		name    string
+		current helm.CertManagerRelease
+		wantErr string
+	}{
+		{name: "revision settled", current: ownedCertManager(3), wantErr: "changed from revision 2 to 3 while rad checked it"},
+		{name: "release reinstalled at the same revision", current: replaced, wantErr: "was replaced by another installation at revision 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			client := helm.NewMockInterface(ctrl)
+			promptMock := prompt.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
+
+			gomock.InOrder(
+				client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+				client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(2), nil),
+				promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+				client.EXPECT().CertManagerInstalledByRad("test-context").Return(tt.current, nil),
+			)
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(purgeEnvironments(), nil)
+			runner := &Runner{
+				Helm:        client,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				Prompter:    promptMock,
+				KubeContext: "test-context",
+				Purge:       true,
+			}
+			// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+			require.ErrorContains(t, runner.Run(ctx), tt.wantErr)
+		})
+	}
+}
+
+// The plan found a cert-manager that rad installed and the user confirmed its removal. When the recheck after
+// confirmation fails, rad cannot tell what it would remove, so it must stop before it deletes environments.
+func Test_Run_Purge_CertManagerRecheckFailsAfterConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	lookupErr := errors.New("release storage unavailable")
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(2), nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, lookupErr),
+	)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(purgeEnvironments(), nil)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+		Purge:       true,
+	}
+	// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+	err := runner.Run(ctx)
+	require.ErrorIs(t, err, lookupErr)
+	require.ErrorContains(t, err, "rad has not changed the cluster")
+	require.ErrorContains(t, err, `retry the same rad command with --kubecontext "test-context"`)
+}
+
+// Another installation can replace the cert-manager release that rad installed while the user confirms the resumed
+// cleanup of a previous uninstall. The user confirmed the earlier release, so the recheck must stop the command before
+// it deletes the leftover objects.
+func Test_Run_NotInstalled_CertManagerReplacedDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	leftovers := []helm.UninstallLeftover{{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(1), nil),
+		client.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{Revision: 1, StorageUID: "reinstalled"}, nil),
+	)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  kubernetes.NewMockInterface(ctrl),
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+	}
+	// Strict mocks fail the test on any DeleteRadiusUninstallLeftovers or UninstallCertManager call.
+	require.ErrorContains(t, runner.Run(ctx), "was replaced by another installation at revision 1")
+}
+
+// A Helm operation can start on cert-manager while the user confirms the resumed cleanup of a previous uninstall. The
+// recheck must stop the command before it deletes the leftover objects.
+func Test_Run_NotInstalled_CertManagerBecomesPendingDuringConfirmation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	client := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	pending := &helm.PendingCertManagerReleaseError{ErrorMessage: clierrors.Message("revision 3 is pending-upgrade")}
+	leftovers := []helm.UninstallLeftover{{Kind: "Secret", Namespace: "radius-system", Name: "ucp-apiserver-tls"}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(ownedCertManager(2), nil),
+		client.EXPECT().RadiusUninstallLeftovers(ctx, helm.NewDefaultClusterOptions(), "test-context").Return(leftovers, nil),
+		promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).Return(prompt.ConfirmYes, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, pending),
+	)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  kubernetes.NewMockInterface(ctrl),
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+		KubeContext: "test-context",
+	}
+	// Strict mocks fail the test on any DeleteRadiusUninstallLeftovers or UninstallCertManager call.
+	require.ErrorIs(t, runner.Run(ctx), pending)
+}
+
+// UninstallRadius refuses an unfinished certificate bootstrap, so the purge must run the same read-only guards before it
+// deletes environments that the refused uninstall cannot restore.
+func Test_Run_Purge_UninstallPreflightStopsBeforeEnvironmentDeletion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	k8sMock := kubernetes.NewMockInterface(ctrl)
+	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", gomock.Any()).Return(map[string]types.UID{}, nil)
+	client := helm.NewMockInterface(ctrl)
+	appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+	ctx := t.Context()
+	refused := errors.New("finish the initial certificate installation before changing the release")
+	envs := []corerpv20231001.EnvironmentResource{{ID: new("/planes/radius/local/resourceGroups/test/providers/Applications.Core/environments/test-env"), Name: new("test-env")}}
+
+	gomock.InOrder(
+		client.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true, RadiusBootstrapPending: true}, nil),
+		client.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2),
+		client.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(refused),
+	)
+	appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(envs, nil)
+	runner := &Runner{
+		Helm:        client,
+		Output:      &output.MockOutput{},
+		Kubernetes:  k8sMock,
+		Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+		KubeContext: "test-context",
+		AssumeYes:   true,
+		Purge:       true,
+	}
+	// Strict mocks fail the test on any DeleteEnvironment, UninstallRadius, or Kubernetes cleanup call.
+	require.ErrorIs(t, runner.Run(ctx), refused)
+}
+
+// UninstallRadius releases the identity operation Lease before the purge, so the purge must recheck that no install
+// started in the pinned namespace, whose UID precondition still matches.
+func Test_Run_Purge_RechecksBeforeNamespaceDeletion(t *testing.T) {
+	refused := errors.New("finish the initial certificate installation before changing the release")
+	tests := []struct {
+		name      string
+		installed bool
+		guardErr  error
+		wantErr   string
+	}{
+		{name: "release reinstalled", installed: true, wantErr: "Radius was installed again"},
+		{name: "bootstrap started", guardErr: refused, wantErr: "not purging: " + refused.Error()},
+		{name: "no unfinished lifecycle"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			helmMock := helm.NewMockInterface(ctrl)
+			k8sMock := kubernetes.NewMockInterface(ctrl)
+			appManagementClient := clients.NewMockApplicationsManagementClient(ctrl)
+			ctx := t.Context()
+
+			uids := pinNamespaces(k8sMock, helm.RadiusSystemNamespace)
+			gomock.InOrder(
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: true}, nil),
+				helmMock.EXPECT().CertManagerInstalledByRad("test-context").Return(helm.CertManagerRelease{}, nil).Times(2),
+				helmMock.EXPECT().CheckRadiusUninstall(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil),
+				helmMock.EXPECT().UninstallRadius(ctx, confirmedPurgeOptions(), "test-context", helm.CertManagerRelease{}).Return(nil),
+				helmMock.EXPECT().CheckRadiusInstall("test-context").Return(helm.InstallState{RadiusInstalled: tt.installed}, nil),
+			)
+			if !tt.installed {
+				// The recheck runs only the Radius guards, so a pending cert-manager can neither block nor hide them.
+				helmMock.EXPECT().CheckRadiusLifecycle(ctx, confirmedPurgeOptions(), "test-context").Return(tt.guardErr)
+			}
+			appManagementClient.EXPECT().ListEnvironmentsAll(ctx).Return(nil, nil)
+			if tt.wantErr == "" {
+				k8sMock.EXPECT().PerformRadiusCleanup(ctx, "test-context", kubernetes.CleanupPlan{
+					Namespaces:    []string{helm.RadiusSystemNamespace},
+					NamespaceUIDs: uids,
+					APIServices:   []string{ucpAPIServiceName},
+					CRDs:          radiusCRDs,
+				}).Return(nil)
+			}
+			runner := &Runner{
+				Helm:        helmMock,
+				Output:      &output.MockOutput{},
+				Kubernetes:  k8sMock,
+				Connections: &connections.MockFactory{ApplicationsManagementClient: appManagementClient},
+				KubeContext: "test-context",
+				AssumeYes:   true,
+				Purge:       true,
+			}
+
+			err := runner.Run(ctx)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			// Strict mocks fail the test on any PerformRadiusCleanup call.
+			require.ErrorContains(t, err, tt.wantErr)
+			// A refusal protects what remains, so it must not tell the user to delete it by hand.
+			require.NotContains(t, err.Error(), "kubectl")
+			require.NotContains(t, err.Error(), "delete what remains")
+		})
+	}
+}
+
+func Test_Run_PinsCurrentContextAcrossConfirmation(t *testing.T) {
+	kubeconfig := filepath.Join(t.TempDir(), "config")
+	writeConfig := func(current string) {
+		content := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- name: a
+  cluster: {server: "https://a.invalid"}
+- name: b
+  cluster: {server: "https://b.invalid"}
+contexts:
+- name: ctx-a
+  context: {cluster: a, user: u}
+- name: ctx-b
+  context: {cluster: b, user: u}
+users:
+- name: u
+  user: {}
+current-context: %s
+`, current)
+		require.NoError(t, os.WriteFile(kubeconfig, []byte(content), 0o600))
+	}
+	writeConfig("ctx-a")
+	t.Setenv("KUBECONFIG", kubeconfig)
+
+	ctrl := gomock.NewController(t)
+	helmMock := helm.NewMockInterface(ctrl)
+	promptMock := prompt.NewMockInterface(ctrl)
+	ctx := t.Context()
+	runner := &Runner{
+		Helm:        helmMock,
+		Output:      &output.MockOutput{},
+		Connections: &connections.MockFactory{},
+		Prompter:    promptMock,
+	}
+
+	helmMock.EXPECT().CheckRadiusInstall("ctx-a").
+		Return(helm.InstallState{RadiusInstalled: true, RadiusVersion: "test-version"}, nil)
+	helmMock.EXPECT().CertManagerInstalledByRad("ctx-a").Return(helm.CertManagerRelease{}, nil)
+	promptMock.EXPECT().GetListInput([]string{prompt.ConfirmNo, prompt.ConfirmYes}, gomock.Any()).
+		DoAndReturn(func([]string, string) (string, error) {
+			// The user switches clusters in another terminal while the prompt waits.
+			writeConfig("ctx-b")
+			return prompt.ConfirmYes, nil
+		})
+	helmMock.EXPECT().UninstallRadius(ctx, helm.NewDefaultClusterOptions(), "ctx-a", helm.CertManagerRelease{}).Return(nil)
+
+	require.NoError(t, runner.Run(ctx))
+}
+
+// ownedCertManager returns the cert-manager release that rad installed at revision.
+func ownedCertManager(revision int) helm.CertManagerRelease {
+	return helm.CertManagerRelease{Revision: revision, StorageUID: types.UID(fmt.Sprintf("cert-manager-v%d", revision))}
+}
+
+// purgeEnvironments returns an environment that --purge would delete, so tests that stop before deletion prove that
+// the stop, not a missing namespace, kept the environment.
+func purgeEnvironments() []corerpv20231001.EnvironmentResource {
+	return []corerpv20231001.EnvironmentResource{{
+		ID:   new("/planes/radius/local/resourceGroups/test/providers/Applications.Core/environments/test-env"),
+		Name: new("test-env"),
+		Properties: &corerpv20231001.EnvironmentProperties{
+			Compute: &corerpv20231001.KubernetesCompute{Kind: new("Kubernetes"), Namespace: new("testenv-ns")},
+		},
+	}}
+}
+
+// pinNamespaces expects the runner to read the UIDs of namespaces before the user confirms the purge, and returns the
+// UIDs the purge must carry to the cleanup.
+func pinNamespaces(k8sMock *kubernetes.MockInterface, namespaces ...string) map[string]types.UID {
+	uids := map[string]types.UID{}
+	for _, ns := range namespaces {
+		uids[ns] = types.UID(ns + "-uid")
+	}
+	k8sMock.EXPECT().NamespaceUIDs(gomock.Any(), "test-context", namespaces).Return(uids, nil)
+	return uids
 }

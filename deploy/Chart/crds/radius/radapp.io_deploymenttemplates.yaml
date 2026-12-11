@@ -49,6 +49,42 @@ spec:
             description: DeploymentTemplateSpec defines the desired state of a DeploymentTemplate
               resource.
             properties:
+              parameterReferences:
+                additionalProperties:
+                  description: ParameterReference identifies a deployment-time input,
+                    never its value.
+                  properties:
+                    secretKeyRef:
+                      description: SecretKeyReference selects a key in a Secret in
+                        the DeploymentTemplate namespace.
+                      properties:
+                        key:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        name:
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                        namespace:
+                          description: |-
+                            Namespace is forbidden, including an explicit empty namespace.
+                            It is modeled only so the API server rejects rather than prunes it.
+                          type: string
+                      required:
+                      - key
+                      - name
+                      type: object
+                      x-kubernetes-validations:
+                      - message: Secret references cannot specify a namespace
+                        rule: '!has(self.__namespace__)'
+                  required:
+                  - secretKeyRef
+                  type: object
+                description: ParameterReferences binds secure strings to same-namespace
+                  Secret keys.
+                maxProperties: 64
+                type: object
               parameters:
                 additionalProperties:
                   type: string
@@ -70,6 +106,75 @@ spec:
             description: DeploymentTemplateStatus defines the observed state of a
               DeploymentTemplate resource.
             properties:
+              appliedInputRevision:
+                description: AppliedInputRevision advances only after successful deployment
+                  and output tracking.
+                type: string
+              attemptedInputRevision:
+                description: AttemptedInputRevision identifies the spec and Secret
+                  metadata submitted by the current attempt.
+                type: string
+              conditions:
+                description: Conditions report authorization failures without discarding
+                  in-progress work.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               coordinator:
                 description: Coordinator persists dispatch intent and output inventory
                   independently of the operation resume token.
@@ -96,6 +201,12 @@ spec:
                     description: Phase is Idle, PutDispatching, PutRunning, PutInventoryPending,
                       DeleteDispatching, DeleteRunning, RetryWaiting, or Blocked.
                     type: string
+                  recordID:
+                    description: |-
+                      RecordID is the execution record an Enforce PUT presented. It is a
+                      lookup key only: status is editable, so UCP verifies that it bound the
+                      record to ResourceID for this template before outputs are adopted.
+                    type: string
                   resourceID:
                     description: ResourceID identifies the active delete target or
                       stable deployment PUT ID.
@@ -116,6 +227,11 @@ spec:
                 description: Operation tracks the status of an in-progress provisioning
                   operation.
                 properties:
+                  deploymentId:
+                    description: |-
+                      DeploymentID tracks reference-bound PUTs through value-free resource GETs,
+                      including recovery when the submission acknowledgement could not be saved.
+                    type: string
                   operationKind:
                     description: OperationKind describes the type of operation being
                       performed.
@@ -131,6 +247,11 @@ spec:
                 items:
                   type: string
                 type: array
+              pendingSubmission:
+                description: |-
+                  PendingSubmission records a durable submission intent before sending credentials to the engine.
+                  If submission acknowledgement is lost, recovery polls this deployment ID.
+                type: string
               phrase:
                 description: Phrase indicates the current status of the Deployment
                   Template.

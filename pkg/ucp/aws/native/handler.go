@@ -20,7 +20,9 @@ limitations under the License.
 // operation status for both, so a record works with either handler.
 //
 // A handler starts an operation and returns. UCP makes its own operation ID, and the UCP worker calls Progress until
-// the operation finishes. Progress only reads AWS, so a restarted worker can call it again.
+// the operation finishes. Progress only reads AWS, so a restarted worker can call it again. A handler whose start call
+// AWS can't take yet, because something the resource depends on is busy, returns NotReady, and the worker sends the
+// call once AWS can take it (see Options.ReadyTimeout).
 package native
 
 import (
@@ -62,6 +64,25 @@ type OtherProductError struct {
 // Error returns a message that names the identifier and the product.
 func (e *OtherProductError) Error() string {
 	return fmt.Sprintf("the AWS identifier %q belongs to another product (%s)", e.Identifier, e.Product)
+}
+
+// NotReady is returned, or wrapped, by a start call (Create, Update, Delete, DeleteWithToken, or Reset) when AWS can't
+// take the call yet because something the resource depends on is busy, such as the DB instance of a tenant database
+// while RDS backs it up. AWS changed nothing, so the same call, with the same tokens, can be sent again later. A
+// handler whose operation makes several calls returns it only before the first change, and a Failure after one.
+//
+// When the handler sets Options.ReadyTimeout, UCP accepts the request and its worker sends the call again until AWS
+// takes it or ReadyTimeout passes. UCP does that only for a call that carries no write-only or secret value, because
+// it never stores them, and only for the first attempt of an operation. Otherwise the request gets 409 with Reason.
+type NotReady struct {
+	// Reason says what is busy, such as `the DB instance "cdb1" is backing-up`. It is shown to the user, so it names
+	// resources and states, never property values.
+	Reason string
+}
+
+// Error returns the reason.
+func (e *NotReady) Error() string {
+	return e.Reason
 }
 
 // Handler serves one AWS resource type through the service's own API. Properties use the names in the type's schema,
@@ -110,6 +131,17 @@ type IdentifierEncoder interface {
 	Identifier(properties map[string]any) (string, error)
 }
 
+// Validator is implemented by a handler that checks a template before UCP saves anything for it. On PUT, UCP reads the
+// record, picks the handler that serves the PUT (the one that started a pending operation), and, when that handler
+// implements Validator, calls Validate with the template's properties before it recovers, reserves, or takes over
+// anything, so a template it rejects is never saved for a later DELETE to send again, such as a lost create UCP sends
+// again (see CreateRequest.FromRecord) or a scoped resend's members, and never takes a resource over. UCP doesn't call
+// it for an `existing` lookup, an identifier, or a lost create's saved values. A value it can't use is a *Failure with
+// ClientError set, which the caller gets as 400 with its message.
+type Validator interface {
+	Validate(properties map[string]any) error
+}
+
 // Resetter is implemented by a handler whose type's metadata sets onDelete to reset, such as an account setting. On
 // DELETE, UCP calls Reset instead of Delete, then waits with Progress for OperationDelete, which reports Done when the
 // setting is back to AWS's default, or ErrNotFound when the setting then reads as absent. UCP removes the record.
@@ -141,9 +173,9 @@ type DeletePreparer interface {
 // calls UpdateProgress instead of Progress while it waits for it. UCP stores the value as it is, so it must never
 // hold a secret.
 type UpdatePreparer interface {
-	// UpdateState returns the state to keep for an update of the resource with the identifier. UCP calls it once per
-	// update, before any update call.
-	UpdateState(ctx context.Context, region string, identifier string) (string, error)
+	// UpdateState returns the state to keep for an update of the resource with the identifier to desired, the
+	// properties the update applies. UCP calls it once per update, before any update call.
+	UpdateState(ctx context.Context, region string, identifier string, desired map[string]any) (string, error)
 
 	// UpdateProgress reads how far the update of the resource has got, as Progress does for OperationUpdate, given
 	// the state UpdateState returned for it.
@@ -167,8 +199,19 @@ type Cleaner interface {
 // ScopedReader is implemented by a handler whose resource is some members of a parent that others can add members to
 // as well, such as users a template adds to an existing IAM group. Read alone sees every member of the parent, so a
 // redeploy would remove members added outside Radius. UCP calls ReadScoped instead of Read, with the property sets the
-// alias may have applied: on a PUT, the last-applied, possibly applied, and desired properties, and otherwise the
-// last-applied and possibly applied ones. A handler that implements ScopedReader also implements ScopedDeleter.
+// alias may have applied: the last-applied properties, or the members the alias owns after an update that failed, the
+// possibly applied properties, and on a PUT the desired ones. A handler that implements ScopedReader also implements
+// ScopedDeleter.
+//
+// Its Update says which members the alias owns, so a failed or interrupted update never makes a member the parent had
+// before, such as one added outside Radius, the alias's. The alias owns the members it owned before (UpdateRequest.Owned),
+// without those whose removal AWS confirmed, and with those the update may have added: members the read before the
+// update didn't show, whose own add succeeded, may have applied, or was being sent. Update calls
+// UpdateRequest.Checkpoint before each call that adds members, with them, and after each removal AWS confirmed, without
+// it, and a failed Update reports what the alias owns in Failure.Owned (see awsapi.ChangeMembers). Its Create does the
+// same from CreateRequest.Owned, adding only the members CreateRequest.Current doesn't list, so a failed or lost create
+// never owns a member the parent had before either. Once a deploy succeeds, the alias owns the members its template
+// lists.
 type ScopedReader interface {
 	// ReadScoped returns the properties of the resource with the identifier, with only the members that one of
 	// managed lists, or ErrNotFound when the parent has none of them. managed is nil when UCP has no record of the
@@ -177,8 +220,8 @@ type ScopedReader interface {
 }
 
 // ScopedDeleter is implemented by a handler that implements ScopedReader. UCP calls DeleteScoped instead of Delete,
-// with the last-applied and possibly applied properties, so the delete removes only the members the alias may have
-// added and leaves the rest of the parent as it is.
+// with the property sets the alias may have applied, as for ReadScoped outside a PUT, so the delete removes only the
+// members the alias may have added and leaves the rest of the parent as it is.
 type ScopedDeleter interface {
 	// DeleteScoped starts removing the members managed lists from the resource with the identifier. It returns
 	// ErrNotFound when the parent has none of them.
@@ -214,7 +257,7 @@ type IdentifierResolver interface {
 type Finder interface {
 	// Find returns the identifier of the resource a create sent with request made, or "" when AWS has none. It finds
 	// the resource by the tag Create added with request.ClientToken, or by values AWS keeps unique. When it can't tell,
-	// it returns an error, never "".
+	// it returns an error, never "". Find must not create a resource unless Options().FindMayCreate is true.
 	Find(ctx context.Context, request CreateRequest) (string, error)
 }
 
@@ -224,7 +267,8 @@ type CreateRequest struct {
 
 	// Properties are the template's properties, including write-only values, and the name UCP generated when the
 	// template leaves out Options().NameProperty. When UCP sends a create again to find a resource before a delete,
-	// the template is not available, so Properties are those of the last create without write-only values.
+	// the template is not available, so Properties are those of the last create without write-only values. A create
+	// UCP's worker sends after it waited (see NotReady) has the template's properties, which set no write-only value.
 	Properties map[string]any
 
 	// ClientToken is a UUID saved on the record before the first create, and the same on every attempt to create
@@ -232,6 +276,28 @@ type CreateRequest struct {
 	// idempotency token or tags the create with it. UCP may call Create more than once with the same ClientToken,
 	// including from concurrent requests, and each call must return the same resource without creating a second one.
 	ClientToken string
+
+	// FromRecord is true when Properties come from the record of a create UCP lost, rather than a template: UCP
+	// searches with them (Find), or a DELETE sends the create again. The create was accepted when it was first sent,
+	// so a handler reads them as it did then, and doesn't reject a value it has rejected since, such as an enum set to
+	// "" (see awsapi.DecodeUnchecked).
+	FromRecord bool
+
+	// Held, set only for Find, reports whether another alias holds the resource with the identifier. A handler whose
+	// search can match resources other aliases manage, because AWS accepts duplicates, leaves those out before it
+	// counts the matches, so they don't make the search ambiguous.
+	Held func(ctx context.Context, identifier string) (bool, error)
+
+	// Current, for a handler that implements ScopedReader, is what ReadScoped returned for the members Properties list,
+	// read before the create, or nil when the parent had none of them. A create adds only the members it doesn't list,
+	// so a member the parent had before, such as one added outside Radius, never becomes the alias's this way. It is
+	// nil outside UCP's request, such as in a test, and then every member counts as new.
+	Current map[string]any
+
+	// Owned and Checkpoint are as in UpdateRequest, for a create of a handler that implements ScopedReader. Owned is
+	// empty for a new create, and the members the lost create may have added when UCP sends it again.
+	Owned      []map[string]any
+	Checkpoint func(owned []map[string]any) error
 }
 
 // Recovery is how UCP finds a create it lost after AWS accepted it, such as when UCP stopped before it saved the
@@ -263,7 +329,8 @@ type UpdateRequest struct {
 	Identifier string
 
 	// Current is what Read returned, without write-only values, and Desired is the template's properties, including
-	// write-only values.
+	// write-only values. On an update UCP's worker sends after it waited (see NotReady), Desired has no write-only
+	// values and Current no secret ones, because UCP never stores them, and Patch changes none.
 	Current map[string]any
 	Desired map[string]any
 
@@ -282,6 +349,17 @@ type UpdateRequest struct {
 	// State is what UpdatePreparer.UpdateState returned before the first call of this update, for a handler that
 	// implements it, and "" otherwise.
 	State string
+
+	// Owned, for a handler that implements ScopedReader, are the members the alias owned before this update, without
+	// those another alias holds, as property sets in the form ReadScoped takes. Update reports what the alias owns from
+	// them (Checkpoint and Failure.Owned).
+	Owned []map[string]any
+
+	// Checkpoint, for a handler that implements ScopedReader, saves owned on UCP's record as the members the alias owns,
+	// so an update UCP stops in owns them. Update calls it before each call that adds members, with them, so the record
+	// only ever owns members of calls that started, and after each call AWS confirmed that removes members, without them.
+	// When it fails, Update makes no more calls. It is nil outside UCP's update, such as in a test.
+	Checkpoint func(owned []map[string]any) error
 }
 
 // Resource is a resource List returns.
@@ -337,9 +415,19 @@ type Failure struct {
 	// answers a start call's Conflict failure with 409, so the caller deploys again later.
 	Conflict bool
 
+	// Throttled is true when AWS limited the rate of calls, which isn't the request's fault. UCP answers a start
+	// call's Throttled failure with 429 and the code Throttled, so the caller deploys again later. Outcome still says
+	// how much of the operation AWS applied.
+	Throttled bool
+
 	// Outcome is how much of the operation AWS applied. The zero value, OutcomeUnknown, keeps the pending values as
 	// possibly applied.
 	Outcome Outcome
+
+	// Owned, for a failed Create or Update of a handler that implements ScopedReader, are the members the alias owns
+	// after the failure, as property sets in the form ReadScoped takes (see ScopedReader). nil means the handler doesn't
+	// say: UCP keeps what the last Checkpoint saved, or what the alias owned before when Outcome is OutcomeRejected.
+	Owned []map[string]any
 }
 
 // Error returns the message.
@@ -366,16 +454,41 @@ const (
 	ListParent
 )
 
+// Routing is what UCP does with a type a native handler serves in a region where Cloud Control can create it.
+type Routing int
+
+const (
+	// RoutingUndeclared is the zero value. NewRegistry rejects it for a type that has a CloudFormation type.
+	RoutingUndeclared Routing = iota
+
+	// SwitchToCloudControl makes Cloud Control serve the type in every region where it can create it. Declare it only
+	// when Cloud Control's handler does everything the native handler does, including on delete.
+	SwitchToCloudControl
+
+	// KeepNative makes the native handler serve the type in every region, such as one whose delete takes a final
+	// snapshot that Cloud Control's delete doesn't take.
+	KeepNative
+)
+
 // DefaultTimeout is how long UCP waits for an operation when the handler sets no timeout for it.
 const DefaultTimeout = 2 * time.Hour
 
 // Options describe how UCP uses a handler.
 type Options struct {
+	// Routing is what UCP does in a region where Cloud Control can create the type. A type that has a CloudFormation
+	// type must declare it, so a handler never loses what only it does, such as a final snapshot on delete, when AWS
+	// adds Cloud Control support for the type. A hand-written type always uses its handler, so UCP ignores it.
+	Routing Routing
+
 	// List is how the type can be listed.
 	List ListSupport
 
 	// Recovery is how UCP finds a create it lost after AWS accepted it.
 	Recovery Recovery
+
+	// FindMayCreate is true when Finder.Find may send a create if AWS never received the original call.
+	// Such recovery requires write approval, even when Recovery is RecoverBySearch.
+	FindMayCreate bool
 
 	// NameProperty is the top-level property that names the resource when AWS lets the caller choose the name, or ""
 	// when there is none. When the template leaves it out, UCP generates a name from CreateRequest.ClientToken that
@@ -410,6 +523,12 @@ type Options struct {
 	// two aliases must not both hold (see Members).
 	Members *Members
 
+	// OwnedKeys, for a handler that implements ScopedReader, are top-level properties that only the members the alias
+	// owns hold (Failure.Owned and UpdateRequest.Checkpoint), such as Lake Formation grant options owned without their
+	// permission. UCP leaves them out of every other property set it gives the handler, such as the last-applied
+	// properties of a record an older UCP saved from a template that set one.
+	OwnedKeys []string
+
 	// DisruptiveUpdate is true for a type whose update restarts or interrupts the resource, such as one that must be
 	// stopped to change, so an update UCP doesn't need costs more than a failed deploy. When Equivalent counts AWS's
 	// value as the template's, but UCP can't tell whether AWS added the extra values or an earlier deploy set them,
@@ -422,6 +541,12 @@ type Options struct {
 	CreateTimeout time.Duration
 	UpdateTimeout time.Duration
 	DeleteTimeout time.Duration
+
+	// ReadyTimeout is how long UCP's worker waits for AWS to take a start call that returned NotReady, before it fails
+	// the operation. Zero means UCP doesn't wait, and the request gets 409. A handler whose resource is some members of
+	// a parent (ScopedReader) can't set it, because its delete needs the members other aliases hold, which UCP reads
+	// at the request.
+	ReadyTimeout time.Duration
 }
 
 // Timeout returns how long UCP waits for op.

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { pathToFileURL } from "node:url";
 import path from "node:path";
 
 import {
@@ -459,7 +458,11 @@ export function recheckPublication(report, approved) {
   validatePublicationManifest(report, report.tag, report.sourceSha);
 }
 
-async function main(directory, mode) {
+async function main(
+  directory,
+  mode,
+  planFile = path.join(directory, "plan.json")
+) {
   const load = async (name) =>
     JSON.parse(await readFile(path.join(directory, name), "utf8"));
   const observed = await load("observed.json");
@@ -471,7 +474,7 @@ async function main(directory, mode) {
   }
   const report = verifyReleaseManifest({
     ...(await load("context.json")),
-    plan: await load("plan.json"),
+    plan: JSON.parse(await readFile(planFile, "utf8")),
     versions: await load("versions.json"),
     targets: await load("targets.json"),
     observed,
@@ -501,9 +504,13 @@ async function main(directory, mode) {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
-  await main(process.argv[2], process.argv[3]);
+// import.meta.main is true only when Node runs this file as its entry point, also through a
+// symlink or after the file is removed. Node before 22.18 leaves it undefined, which would
+// skip the script without an error.
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("This script needs Node.js 22.18 or later.");
+}
+
+if (import.meta.main) {
+  await main(process.argv[2], process.argv[3], process.argv[4]);
 }

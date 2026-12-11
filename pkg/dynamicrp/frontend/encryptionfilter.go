@@ -110,7 +110,8 @@ func encryptSensitiveFields(
 
 	// Encrypt sensitive fields in the Properties map
 	// Field paths from schema are relative to "properties", so we operate on Properties directly
-	if err := handler.EncryptSensitiveFields(
+	if err := handler.EncryptSensitiveFieldsWithContext(
+		ctx,
 		newResource.Properties,
 		sensitiveFieldPaths,
 		resourceID,

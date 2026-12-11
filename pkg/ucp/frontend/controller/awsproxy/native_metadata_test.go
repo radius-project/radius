@@ -19,6 +19,7 @@ package awsproxy
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -27,7 +28,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	cftypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
+	"github.com/aws/smithy-go"
+	smithymiddleware "github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -37,6 +45,7 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -63,6 +72,11 @@ func Test_Native_StartCallOutcomes(t *testing.T) {
 		{"the handler reports a partial update", failure(native.OutcomePartial), http.StatusBadRequest, true},
 		{"the handler reports an unknown outcome", failure(native.OutcomeUnknown), http.StatusBadRequest, true},
 		{"the handler reports an applied update", failure(native.OutcomeApplied), http.StatusBadRequest, true},
+		{"AWS throttles every attempt", awsapi.Rejected(answer(http.StatusBadRequest, "Throttling")), http.StatusTooManyRequests, false},
+		{"AWS throttles every attempt with a 503", throttledCreateError(t), http.StatusTooManyRequests, false},
+		{"AWS throttles a retry after a lost response", awsapi.Rejected(&awsretry.MaxAttemptsError{Attempt: 2, Err: answer(http.StatusBadRequest, "Throttling")}), http.StatusTooManyRequests, true},
+		{"AWS answers a retry with a modeled client fault", retriedCreateError(t), http.StatusInternalServerError, true},
+		{"AWS rejects a retry after a lost response", awsapi.Rejected(&awsretry.MaxAttemptsError{Attempt: 2, Err: answer(http.StatusConflict, "ConflictException")}), http.StatusInternalServerError, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,7 +123,43 @@ func Test_Native_StartCallOutcomes(t *testing.T) {
 	})
 }
 
+// answer returns AWS's answer to a call with status and code, as the SDK reports it.
+func answer(status int, code string) error {
+	return &smithy.OperationError{ServiceID: "Fake", OperationName: "Call", Err: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+		Err:      &smithy.GenericAPIError{Code: code, Message: code},
+	}}
+}
+
 func Test_Native_CreateOutcomes(t *testing.T) {
+	t.Run("a first create whose retry AWS answers with a client fault keeps the record", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.fake.Errors["Create"] = retriedCreateError(t)
+		resp := h.put(nativePath, nativeProperties(1))
+		require.Equal(t, http.StatusInternalServerError, resp.status, resp.raw)
+		require.Contains(t, resp.message(), "an earlier attempt may have reached AWS")
+		h.requireCreateKept(nativePath)
+	})
+
+	t.Run("a first create AWS throttled with a 503 removes the record", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.fake.Errors["Create"] = throttledCreateError(t)
+		resp := h.put(nativePath, nativeProperties(1))
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
+		require.Equal(t, v1.CodeThrottled, resp.code())
+		require.Nil(t, h.record(nativePath), "AWS throttled every attempt, so it made nothing")
+	})
+
+	t.Run("a throttled first create removes the record and isn't the request's fault", func(t *testing.T) {
+		h := newNativeHarness(t)
+		h.fake.Errors["Create"] = awsapi.Rejected(answer(http.StatusBadRequest, "Throttling"))
+		resp := h.put(nativePath, nativeProperties(1))
+		require.Equal(t, http.StatusTooManyRequests, resp.status, resp.raw)
+		require.Equal(t, v1.CodeThrottled, resp.code())
+		require.Contains(t, resp.message(), "AWS limited the rate of calls, so it changed nothing. Deploy again later")
+		require.Nil(t, h.record(nativePath))
+	})
+
 	t.Run("a rejected first create removes the record", func(t *testing.T) {
 		h := newNativeHarness(t)
 		h.fake.Errors["Create"] = &native.Failure{Message: "invalid engine", ClientError: true, Outcome: native.OutcomeRejected}
@@ -425,20 +475,21 @@ func Test_Native_OnDelete(t *testing.T) {
 		require.NotNil(t, h.cc.Resource(nativeType, "app-native"))
 	})
 
-	t.Run("reset where Cloud Control serves the type deletes it with Cloud Control", func(t *testing.T) {
+	t.Run("reset where Cloud Control can create the type resets with the native handler", func(t *testing.T) {
 		h := newNativeHarness(t)
 		h.withMetadata(metadata(nativeType, schemas.IdentityScopeRegion, schemas.OnDeleteReset))
 		h.provisioningTypes[nativeType] = cftypes.ProvisioningTypeFullyMutable
 		h.deploy(nativePath, nativeProperties(1))
 		h.fake.Calls()
+		h.cc.Calls()
 
 		require.Equal(t, http.StatusAccepted, h.delete(nativePath, testOwner).status)
 		for _, result := range h.finish() {
 			require.Nil(t, result.Error)
 		}
 		require.Nil(t, h.record(nativePath))
-		require.Nil(t, h.cc.Resource(nativeType, "app-native"))
-		require.Empty(t, h.fake.Calls())
+		require.Equal(t, []string{"Reset"}, methods(h.fake.Calls()))
+		require.Empty(t, h.cc.Calls(), "Cloud Control can't reset")
 	})
 
 	t.Run("a failed reset keeps the record", func(t *testing.T) {
@@ -509,6 +560,7 @@ func Test_handleError(t *testing.T) {
 		err     error
 		status  int
 		message string
+		code    string
 	}{
 		{
 			name:    "another product",
@@ -519,7 +571,9 @@ func Test_handleError(t *testing.T) {
 		{name: "a client failure", err: &native.Failure{Message: "invalid engine", ClientError: true}, status: http.StatusBadRequest, message: "invalid engine"},
 		{name: "a server failure", err: &native.Failure{Message: "AWS failed"}, status: http.StatusInternalServerError, message: "AWS failed"},
 		{name: "a conflict", err: &native.Failure{Message: "the instance is busy", ClientError: true, Conflict: true}, status: http.StatusConflict, message: "the instance is busy"},
+		{name: "throttled", err: &native.Failure{Message: "AWS limited the rate of calls", Throttled: true}, status: http.StatusTooManyRequests, message: "AWS limited the rate of calls", code: v1.CodeThrottled},
 		{name: "an AWS error", err: nativefake.ClientError("ValidationException", "bad value"), status: http.StatusBadRequest, message: "bad value"},
+		{name: "AWS's throttling", err: nativefake.ClientError("ThrottlingException", "Rate exceeded"), status: http.StatusTooManyRequests, code: v1.CodeThrottled},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -530,7 +584,12 @@ func Test_handleError(t *testing.T) {
 			got := response{status: w.Code, body: map[string]any{}}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got.body))
 			require.Equal(t, tt.status, got.status)
-			require.Equal(t, tt.message, got.message())
+			if tt.message != "" {
+				require.Equal(t, tt.message, got.message())
+			}
+			if tt.code != "" {
+				require.Equal(t, tt.code, got.code())
+			}
 		})
 	}
 
@@ -540,13 +599,6 @@ func Test_handleError(t *testing.T) {
 		require.Nil(t, resp)
 		require.ErrorIs(t, err, boom)
 	})
-}
-
-func Test_outcomeOf(t *testing.T) {
-	require.Equal(t, native.OutcomePartial, outcomeOf(&native.Failure{Outcome: native.OutcomePartial}))
-	require.Equal(t, native.OutcomeRejected, outcomeOf(nativefake.ClientError("ValidationException", "bad value")))
-	require.Equal(t, native.OutcomeUnknown, outcomeOf(nativefake.ServerError("InternalFailure", "unavailable")))
-	require.Equal(t, native.OutcomeUnknown, outcomeOf(errors.New("connection reset")))
 }
 
 // Test_Native_AppliedStartCall checks that a start call that fails after AWS applied every change records the
@@ -1085,3 +1137,65 @@ func asList(v any) []any {
 	l, _ := v.([]any)
 	return l
 }
+
+// retriedCreateError returns the error a real RDS client, with the attempts awsapi.RecordAttempts keeps, returns for a
+// create that RDS answered with 503 and then, on the SDK's retry, with TenantDatabaseAlreadyExists, which the SDK models
+// as a client fault. The first attempt may have made the tenant database.
+func retriedCreateError(t *testing.T) error {
+	t.Helper()
+	err := createError(t,
+		rdsAnswer{http.StatusServiceUnavailable, "<ErrorResponse><Error><Type>Receiver</Type><Code>ServiceUnavailable</Code><Message>Service unavailable.</Message></Error><RequestId>1</RequestId></ErrorResponse>"},
+		rdsAnswer{http.StatusBadRequest, "<ErrorResponse><Error><Type>Sender</Type><Code>TenantDatabaseAlreadyExists</Code><Message>The tenant database pdb1 already exists.</Message></Error><RequestId>2</RequestId></ErrorResponse>"},
+	)
+	require.True(t, ucp_aws.IsClientFault(err), "the SDK models the last answer as a client fault")
+	return err
+}
+
+// throttledCreateError returns the error a real RDS client, with the attempts awsapi.RecordAttempts keeps, returns for a
+// create that RDS answered with a throttle with 503 on every attempt, as EC2 does with RequestLimitExceeded. AWS made
+// nothing.
+func throttledCreateError(t *testing.T) error {
+	t.Helper()
+	throttle := rdsAnswer{http.StatusServiceUnavailable, "<ErrorResponse><Error><Type>Receiver</Type><Code>RequestLimitExceeded</Code><Message>Request limit exceeded.</Message></Error><RequestId>1</RequestId></ErrorResponse>"}
+	return createError(t, throttle, throttle, throttle)
+}
+
+// rdsAnswer is a response an RDS endpoint gives to one attempt.
+type rdsAnswer struct {
+	status int
+	body   string
+}
+
+// createError returns the error a real RDS client, with the attempts awsapi.RecordAttempts keeps, returns for a
+// CreateTenantDatabase that RDS answers with answers, one per attempt. The SDK makes up to 3.
+func createError(t *testing.T, answers ...rdsAnswer) error {
+	t.Helper()
+	calls := 0
+	client := rds.NewFromConfig(aws.Config{
+		Region:           "us-west-2",
+		Credentials:      credentials.NewStaticCredentialsProvider("AKIATEST", "secret", ""),
+		RetryMaxAttempts: 3,
+		Retryer: func() aws.Retryer {
+			return awsretry.NewStandard(func(o *awsretry.StandardOptions) {
+				o.Backoff = awsretry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			})
+		},
+		APIOptions: []func(*smithymiddleware.Stack) error{awsapi.RecordAttempts},
+		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			answer := answers[min(calls, len(answers)-1)]
+			calls++
+			return &http.Response{StatusCode: answer.status, Header: http.Header{"Content-Type": {"text/xml"}}, Body: io.NopCloser(strings.NewReader(answer.body)), Request: req}, nil
+		})},
+	})
+	_, err := client.CreateTenantDatabase(t.Context(), &rds.CreateTenantDatabaseInput{
+		DBInstanceIdentifier: aws.String("app-cdb"), TenantDBName: aws.String("pdb1"),
+		MasterUsername: aws.String("admin"), MasterUserPassword: aws.String("pass-word-1234"),
+	})
+	require.Equal(t, len(answers), calls, "the SDK retried until the last answer")
+	require.Error(t, err)
+	return err
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

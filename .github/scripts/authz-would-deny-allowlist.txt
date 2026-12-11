@@ -9,3 +9,33 @@
 # Keep entries narrow (match authzCode, authzAction, and authzTarget) and remove
 # them when the tracking issue is fixed. Example:
 #   radius-project/radius#12345 "authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"Applications[.]Core/containers/write".*"authzTarget":[[:space:]]*"/planes/radius/local/resourceGroups/test"
+
+# C3 is a fail-closed rollout boundary: these exact legacy portable fixtures
+# have no installed namespace mappings or positive controller execution path.
+# Keep their diagnostics visible and issue-linked until the later Stack C
+# layers supply the mapping/provenance/issuance/deletion integration. Remove
+# these exceptions as that integration becomes available; never widen them.
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)"
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)"
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)"
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)"
+# Tracker deletion diagnostics from the same fixtures; AuthorizationFailed
+# has only been observed in flux-complex, so do not admit it elsewhere.
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationUnavailable".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns|dt-module-ns|dt-recipe-ns|flux-basic|flux-complex)/output-[0-9a-f]{56}"
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentResource".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"flux-complex/output-[0-9a-f]{56}"
+
+# C9 re-reads these unregistered fixture sources after the Bicep build. When Flux
+# updates the GitRepository during that build, the live source no longer matches the
+# reconciled one; Enforce stops that reconcile and the next GitRepository event
+# retries. Remove with the C3 entries above when CI registers the fixture sources.
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)".*"authzRule":[[:space:]]*""
+
+# C6 moves controller mutations behind source-bound execution records. In
+# DryRun the controller only previews issuance, so UCP logs would-deny for
+# these exact unmapped portable fixtures: the header-less deployment PUT,
+# the client-side group PUT (Enforce ensures the group inside issuance) and
+# the output DELETEs (record-bound deletion arrives with the later deletion
+# lifecycle layer). Remove them with that integration; never widen them.
+radius-project/radius#13674 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"PUT".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env|dt-module|dt-recipe|flux-basic|flux-complex)/providers/Microsoft[.]Resources/deployments/deploymenttemplate-[0-9a-f]{32}-[0-9a-f]{8}".*"authzRule":[[:space:]]*"(componentStandingPermission/controller|controllerSourceRecord)"
+radius-project/radius#13674 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"PUT".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env|dt-module|dt-recipe|flux-basic|flux-complex)".*"authzRule":[[:space:]]*"componentStandingPermission/controller"
+radius-project/radius#13674 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"AuthorizationFailed".*"authzAction":[[:space:]]*"DELETE".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(dt-env/providers/Applications[.]Core/environments/dt-env-env|dt-module/providers/Applications[.]Core/(applications/dt-module-app|environments/dt-module-env)|dt-recipe/providers/(Applications[.]Core/(applications/dt-recipe-app|environments/dt-recipe-env)|Applications[.]Datastores/redisCaches/dt-recipe-recipe)|flux-basic/providers/Applications[.]Core/environments/flux-basic-env|flux-complex/providers/Applications[.]Core/(applications/flux-complex-app|containers/flux-complex-container(-2)?|environments/flux-complex-env))".*"authzRule":[[:space:]]*"(componentStandingPermission/controller|controllerSourceRecord)"

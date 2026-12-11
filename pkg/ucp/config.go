@@ -18,6 +18,7 @@ package ucp
 
 import (
 	"bytes"
+	"fmt"
 
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/authz"
@@ -29,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/trace/traceservice"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	"go.yaml.in/yaml/v3"
@@ -57,6 +59,14 @@ type Config struct {
 
 	// Database is the configuration for the database used for resource data.
 	Database databaseprovider.Options `yaml:"databaseProvider"`
+
+	// ExecutionModeFence confirms the end of a component-authorization non-enforce latch.
+	ExecutionModeFence ExecutionModeFenceConfig `yaml:"executionModeFence,omitempty"`
+
+	// ExecutionSlotKeyFile is the file that holds the HMAC key for the evidence of runtime slots
+	// that read secret outputs. Defaults to the path where the Helm chart mounts the key. Set it
+	// to use a different key file, such as when running UCP as a local process.
+	ExecutionSlotKeyFile string `yaml:"executionSlotKeyFile,omitempty"`
 
 	// Environment is the configuration for the hosting environment.
 	Environment hostoptions.EnvironmentOptions `yaml:"environment"`
@@ -123,11 +133,29 @@ type AWSConfig struct {
 	FingerprintKeyFile string `yaml:"fingerprintKeyFile"`
 }
 
+// ExecutionModeFenceConfig configures how enforce mode ends a non-enforce latch.
+type ExecutionModeFenceConfig struct {
+	// ConfirmNonEnforceStopped is the token of the current non-enforce latch. Set it only after
+	// every UCP that served outside enforce mode has stopped and the work it forwarded has
+	// finished. Resource providers are fenced by credential revocation, which must complete
+	// before activation. Enforce mode then starts a new epoch on its first execution API request. A token from an earlier publication never matches, so a
+	// later non-enforce UCP latches again. Empty never ends a latch.
+	ConfirmNonEnforceStopped string `yaml:"confirmNonEnforceStopped,omitempty"`
+}
+
 // RoutingConfig provides configuration for UCP routing.
 type RoutingConfig struct {
+	// AuthenticateDeploymentEngine opts a compatible engine into receiver-token authentication.
+	AuthenticateDeploymentEngine bool `yaml:"authenticateDeploymentEngine,omitempty"`
+
 	// DefaultDownstreamEndpoint is the default destination when a resource provider does not provide a downstream endpoint.
 	// In practice, this points to the URL of dynamic-rp.
 	DefaultDownstreamEndpoint string `yaml:"defaultDownstreamEndpoint"`
+
+	// ComponentOwners maps resource types to the component that owns them for internal component
+	// authorization. It is read once at startup and is the only source of ownership: route URLs and
+	// resource type registrations never assign an owner. A type no entry covers is unowned.
+	ComponentOwners []execution.ComponentOwnership `yaml:"componentOwners,omitempty"`
 }
 
 // InitializeConfig defines the configuration for initializing the UCP server.
@@ -182,6 +210,12 @@ func LoadConfig(bs []byte) (*Config, error) {
 	err := decoder.Decode(&config)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := config.Authorization.NewNamespacePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid namespace mappings: %w", err)
+	}
+	if _, err := config.Authorization.NewGitOpsSourcePolicy(); err != nil {
+		return nil, fmt.Errorf("invalid gitops sources: %w", err)
 	}
 
 	return &config, nil

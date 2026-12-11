@@ -1,0 +1,91 @@
+# ------------------------------------------------------------
+# Copyright 2026 The Radius Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ------------------------------------------------------------
+#
+# Radius Bicep Argo CD Config Management Plugin (radius-bicep)
+#
+# Usage in an Argo CD Application:
+# - Parameter files (convention): for each <stem>.bicep file, the plugin
+#   automatically detects <stem>.parameters.json or <stem>.bicepparam in the
+#   same directory (for example, app.bicepparam or app.parameters.json alongside
+#   app.bicep). If both exist, <stem>.parameters.json takes precedence.
+# - Single-file resource names use ARGOCD_APP_NAME with underscores replaced by
+#   hyphens, preserving the Application namespace prefix when Argo CD supplies it.
+#   Multi-file resource names use the full file basename, including .bicep.
+# - The Argo CD Application must name this plugin in spec.source.plugin. The
+#   plugin has no discovery rule, so Argo CD never selects it automatically and
+#   still runs it after the last .bicep file is deleted from spec.source.path.
+# - Single .bicep file: the plugin compiles the one .bicep file in
+#   spec.source.path. Use bicepFiles for multiple or nested files, for example:
+#
+#   spec:
+#     source:
+#       repoURL: https://github.com/example/my-app.git
+#       targetRevision: main
+#       path: deploy
+#       plugin:
+#         name: radius-bicep
+#         parameters:
+#           - name: resourceGroup
+#             string: my-rg
+#           - name: bicepFiles
+#             string: env.bicep, app.bicep  # deploys in listed order (env.bicep first, then app.bicep)
+#
+# - Removing an application through Git: when no .bicep file remains anywhere
+#   under spec.source.path and bicepFiles is not set, the plugin renders no
+#   manifests. Whether Argo CD then prunes the DeploymentTemplate (and Radius
+#   deletes its resources) depends on the Application's syncPolicy:
+#
+#   | syncPolicy                                    | After the last .bicep file is deleted                     |
+#   |-----------------------------------------------|-----------------------------------------------------------|
+#   | automated: {prune: true, allowEmpty: true}    | Argo CD prunes automatically.                             |
+#   | automated: {prune: true}                      | Auto-sync is skipped with "auto-sync will wipe out all    |
+#   |                                               | resources"; a manual Sync with Prune deletes the app.     |
+#   | automated: {} (prune off)                     | Never pruned; the template shows "Requires pruning".      |
+#   | No automated block (manual sync)              | A manual Sync with Prune deletes the app.                 |
+#
+#   These cases stay errors so a mistake never deletes an application: a file
+#   listed in bicepFiles that does not exist, and .bicep files that exist only
+#   in subfolders while bicepFiles is not set.
+
+apiVersion: argoproj.io/v1alpha1
+kind: ConfigManagementPlugin
+metadata:
+  name: radius-bicep
+spec:
+  # No discover block: a discovery rule must match even when the Application
+  # names the plugin, so it would stop matching once the last .bicep file is
+  # deleted and block the empty render that prunes the application.
+  generate:
+    command:
+      - radius-generate.sh
+  preserveFileMode: false
+  parameters:
+    static:
+      # Target Radius resource group (defaults to "default").
+      - name: resourceGroup
+        title: Radius Resource Group
+        tooltip: Target Radius resource group name (defaults to "default")
+        required: false
+        itemType: string
+      # Required for nested inputs or multiple .bicep files in spec.source.path.
+      # Files deploy in the listed order (for example, "env.bicep, app.bicep" deploys env.bicep first
+      # and waits for it to be healthy before deploying app.bicep) using argocd.argoproj.io/sync-wave ("0", "1", ...).
+      - name: bicepFiles
+        title: Ordered Bicep Files
+        tooltip: Comma-, space-, or newline-separated ordered list of .bicep files to compile with Argo CD sync-wave annotations (0, 1, ...)
+        required: false
+        itemType: string
+

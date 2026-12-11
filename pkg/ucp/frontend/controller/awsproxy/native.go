@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ import (
 	sdkclients "github.com/radius-project/radius/pkg/sdk/clients"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
@@ -64,6 +66,10 @@ type route struct {
 	// handler serves the request: native.Handler when it does, and nil for Cloud Control.
 	handler native.Handler
 
+	// routed is the handler routeType picked for the region, which serves every new operation. handler differs from
+	// it while an unfinished operation continues with the handler that started it (see continueWith).
+	routed native.Handler
+
 	// typeInfo is the type's information, with the native schema in place of CloudFormation's. It is nil when no
 	// native handler serves the type, because then routing reads nothing from AWS.
 	typeInfo *cloudformation.DescribeTypeOutput
@@ -78,10 +84,13 @@ type route struct {
 //
 //  1. A hand-written type, which has no CloudFormation type, always uses its native handler. UCP never asks
 //     CloudFormation about it.
-//  2. A type with a native handler uses it only when CloudFormation's DescribeType reports it NON_PROVISIONABLE in the
-//     region, meaning Cloud Control can't create it there. Otherwise Cloud Control serves it. DescribeType results are
-//     cached, so this adds no AWS calls to a deploy, and a region that gains Cloud Control support switches without a
-//     release. A failed DescribeType fails the request: UCP never guesses the handler.
+//  2. A type with a native handler uses it when CloudFormation's DescribeType reports it NON_PROVISIONABLE in the
+//     region, meaning Cloud Control can't create it there. Otherwise, the handler's Options().Routing decides:
+//     KeepNative keeps the native handler, for a handler that does what Cloud Control doesn't, such as a final
+//     snapshot on delete, and SwitchToCloudControl makes Cloud Control serve it. DescribeType is called either way,
+//     because the provisioning type also decides what an update may change. Its results are cached, so this adds no
+//     AWS calls to a deploy, and a region that gains Cloud Control support switches a SwitchToCloudControl type
+//     without a release. A failed DescribeType fails the request: UCP never guesses the handler.
 //  3. Any other type uses Cloud Control, and routing calls nothing.
 func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, region string) (route, error) {
 	t := clients.Native.Lookup(typeName)
@@ -89,7 +98,7 @@ func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, re
 		return route{}, nil
 	}
 	if t.HandWritten {
-		return route{native: t, handler: t.Handler, writeOnly: t.WriteOnly, typeInfo: &cloudformation.DescribeTypeOutput{
+		return route{native: t, handler: t.Handler, routed: t.Handler, writeOnly: t.WriteOnly, typeInfo: &cloudformation.DescribeTypeOutput{
 			TypeName:         aws.String(typeName),
 			Schema:           aws.String(t.Schema),
 			ProvisioningType: cftypes.ProvisioningTypeFullyMutable,
@@ -104,8 +113,8 @@ func routeType(ctx context.Context, clients ucp_aws.Clients, typeName string, re
 	withSchema := *info
 	withSchema.Schema = aws.String(t.Schema)
 	rt := route{native: t, typeInfo: &withSchema, writeOnly: t.WriteOnly}
-	if info.ProvisioningType == cftypes.ProvisioningTypeNonProvisionable {
-		rt.handler = t.Handler
+	if info.ProvisioningType == cftypes.ProvisioningTypeNonProvisionable || t.Handler.Options().Routing == native.KeepNative {
+		rt.handler, rt.routed = t.Handler, t.Handler
 	}
 	return rt, nil
 }
@@ -127,8 +136,11 @@ func (e *engine) route(ctx context.Context, r *request) error {
 	return nil
 }
 
-// continueWith makes the handler that started the record's operation serve the request, when the record has one
-// that has not finished. It fails when a native handler started it and UCP no longer has one for the type.
+// continueWith makes the handler that started the record's unfinished operation serve the request, when the record
+// has one. An operation UCP reserved may have reached AWS even without a request token, such as when the save after
+// AWS accepted it failed, so it keeps its handler too: another handler could change the resource while the first
+// operation still runs. The handler routing picks serves the next operation. It fails when a native handler started
+// the operation and UCP no longer has one for the type.
 func continueWith(r *request, rec *datamodel.AWSResource) error {
 	if rec.Properties.PendingOperation == "" && rec.Properties.RequestToken == "" && !records.IsFirstCreate(rec) {
 		return nil
@@ -142,6 +154,31 @@ func continueWith(r *request, rec *datamodel.AWSResource) error {
 	}
 	r.handler = r.native.Handler
 	return nil
+}
+
+// useRoutedNative makes the native handler that routing picked for the region serve the delete that follows a first
+// create Cloud Control started, once Cloud Control found and finished that create. The delete is a new operation, so a
+// type that keeps its native handler (native.KeepNative) never deletes through Cloud Control, whose delete may do less,
+// such as take no final snapshot. It saves the handler on the record before UCP calls AWS, so the worker waits with
+// it, and returns the record's new ETag. It changes nothing when routing picked Cloud Control.
+func (e *engine) useRoutedNative(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string) (string, armrpc_rest.Response, error) {
+	if r.handler != nil || r.routed == nil {
+		return etag, nil, nil
+	}
+	r.handler = r.routed
+	ucplog.FromContextOrDiscard(ctx).Info("Deleting with the native AWS handler after finishing a create Cloud Control started", "alias", r.id.Name())
+	managed, refused, err := e.ownManaged(ctx, r, rec, rec.Properties.AWSIdentifier, nil)
+	if refused != nil || err != nil {
+		return etag, refused, err
+	}
+	r.managed = managed
+	rec.Properties.Handler = handlerName(r)
+	saved, err := e.store.Save(ctx, rec, etag)
+	if err != nil {
+		resp, err := saveError(r.id, err)
+		return etag, resp, err
+	}
+	return saved, nil, nil
 }
 
 // handlerName returns the record's Handler for the handler that serves r.
@@ -160,12 +197,105 @@ func operationType(r *request) string {
 	return records.OperationType
 }
 
-// operationTimeout returns how long UCP's async operation for op runs.
-func operationTimeout(r *request, op string) time.Duration {
+// operationTimeout returns how long UCP's async operation for op on rec runs. An operation whose first call waits for
+// AWS to take it (see waitToStart) also runs for the handler's ReadyTimeout, and for how long a worker waits for a call
+// another worker claimed before it takes that worker for stopped: records.MaxSend, and then records.StaleAfter.
+func operationTimeout(r *request, rec *datamodel.AWSResource, op string) time.Duration {
 	if r.handler == nil {
 		return ucp_aws.OperationTimeout
 	}
-	return r.handler.Options().Timeout(native.Operation(op)) + nativeTimeoutMargin
+	options := r.handler.Options()
+	timeout := options.Timeout(native.Operation(op)) + nativeTimeoutMargin
+	if rec.Properties.StartState != "" {
+		timeout += options.ReadyTimeout + records.MaxSend + records.StaleAfter
+	}
+	return timeout
+}
+
+// canWait reports whether UCP waits for AWS to take a start call of r that failed with err, instead of failing the
+// request: the handler reported that something the resource depends on is busy (native.NotReady), it sets
+// Options.ReadyTimeout, and eligible is true. A caller sets eligible only for the first attempt of an operation whose
+// call carries no write-only or secret value, because UCP never stores them. A call that sends again an operation AWS
+// may have never waits, because a new request could replace a waiting operation.
+func canWait(r *request, err error, eligible bool) bool {
+	var notReady *native.NotReady
+	return eligible && errors.As(err, &notReady) && r.handler != nil && r.handler.Options().ReadyTimeout > 0
+}
+
+// waitToStart marks rec's operation as waiting for AWS to take its first call, which the worker sends (see
+// awsresources), and returns the operation ID for track to save and queue. err is the native.NotReady the call
+// returned. Nothing reached AWS, so the reservation keeps the operation's tokens, and a new request can replace it
+// (see replaceWaiting).
+func waitToStart(ctx context.Context, r *request, rec *datamodel.AWSResource, err error) string {
+	var notReady *native.NotReady
+	errors.As(err, &notReady)
+	rec.Properties.StartState = records.StartWaiting
+	rec.Properties.StartReason = notReady.Reason
+	ucplog.FromContextOrDiscard(ctx).Info("AWS can't take the call yet; the worker sends it when it can", "alias", r.id.Name(), "reason", notReady.Reason)
+	return uuid.New().String()
+}
+
+// setsSecret reports whether properties set a value at one of the secret paths, which UCP never stores.
+func setsSecret(properties map[string]any, secrets []string) bool {
+	return !reflect.DeepEqual(withoutSecrets(properties, secrets), properties)
+}
+
+// patchTouchesSecret reports whether an operation of patch is at, inside, or above one of the secret paths, so it may
+// carry a secret value, which UCP never stores. A "*" segment of a secret path matches any segment.
+func patchTouchesSecret(patch jsondiff.Patch, secrets []string) bool {
+	for _, op := range patch {
+		if strings.TrimPrefix(op.Path, "/") == "" {
+			// The operation replaces every property.
+			return len(secrets) > 0
+		}
+		path := strings.Split(strings.TrimPrefix(op.Path, "/"), "/")
+		for _, secret := range secrets {
+			pattern := strings.Split(secret, "/")
+			if matchesPrefix(path, pattern[:min(len(path), len(pattern))]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// patchMaps returns patch as the record stores it. A patch of JSON values always converts.
+func patchMaps(patch jsondiff.Patch) []map[string]any {
+	out := []map[string]any{}
+	b, _ := json.Marshal(patch)
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// replaceWaiting ends the record's operation that waits for AWS to take its first call (see waitToStart), so a new
+// PUT or DELETE replaces it: nothing of it reached AWS. It is dropped as if AWS rejected the call, with a save that
+// checks the ETag, so either this request wins and the worker never sends the call, or the worker saved first that it
+// sends it, and this request gets 409. The old operation ends canceled when the worker finds the record changed.
+//
+// A waiting first create removes the record: a DELETE then returns 204, and a PUT continues with no record. Otherwise
+// the record continues without an operation in progress. The request is routed again, because the waiting operation
+// no longer decides the handler.
+func (e *engine) replaceWaiting(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, method v1.OperationMethod) (*datamodel.AWSResource, string, armrpc_rest.Response, error) {
+	ucplog.FromContextOrDiscard(ctx).Info("Replacing an AWS operation that sent nothing to AWS", "alias", r.id.Name(), "operation", records.PendingOperation(rec))
+	if records.DropWaiting(rec) {
+		if err := e.store.DeleteIfUnchanged(ctx, r.id, etag); err != nil {
+			resp, err := saveError(r.id, err)
+			return nil, "", resp, err
+		}
+		if method == v1.OperationDelete {
+			return nil, "", armrpc_rest.NewNoContentResponse(), nil
+		}
+		return nil, "", nil, e.route(ctx, r)
+	}
+	rec.Properties.RequestToken = ""
+	rec.Properties.Execution = nil
+	rec.SetProvisioningState(v1.ProvisioningStateCanceled)
+	etag, err := e.store.Save(ctx, rec, etag)
+	if err != nil {
+		resp, err := saveError(r.id, err)
+		return nil, "", resp, err
+	}
+	return rec, etag, nil, e.route(ctx, r)
 }
 
 // isNotFound reports whether err means AWS has no such resource, from either handler.
@@ -258,23 +388,10 @@ func hasEncoder(t *native.Type) bool {
 // last-applied properties stay the template's, without the name, and a later deploy that still leaves it out doesn't
 // clear it.
 func withGeneratedName(r *request, rec *datamodel.AWSResource, properties map[string]any) (map[string]any, error) {
-	if r.handler == nil || r.native.NameRules == nil {
+	if r.handler == nil {
 		return properties, nil
 	}
-	rules := r.native.NameRules
-	if value, ok := properties[rules.Property]; ok && value != nil {
-		return properties, nil
-	}
-	name, err := rules.Generate(rec.Properties.ClientToken)
-	if err != nil {
-		return nil, err
-	}
-	out := maps.Clone(properties)
-	if out == nil {
-		out = map[string]any{}
-	}
-	out[rules.Property] = name
-	return out, nil
+	return r.native.WithName(properties, rec.Properties.ClientToken)
 }
 
 // identifierRequired returns the 400 for a create whose identifier the template doesn't give, of a type whose native
@@ -357,7 +474,7 @@ func cleanup(ctx context.Context, r *request, rec *datamodel.AWSResource, identi
 // has an update that may have reached AWS. When this deploy applies the same values, intent, it is the same update,
 // so its token and state are kept, and the update is sent again with them. Otherwise it is a new update, with a new
 // token and state, so a token never covers two different updates.
-func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, intent string) error {
+func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, desired map[string]any, intent string) error {
 	if r.handler == nil {
 		// Cloud Control serves this update, so a native update's token no longer names the latest update.
 		records.ClearUpdateToken(rec)
@@ -369,7 +486,7 @@ func prepareUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, 
 	state := ""
 	if preparer, ok := r.handler.(native.UpdatePreparer); ok {
 		var err error
-		if state, err = preparer.UpdateState(ctx, r.region, identifier); err != nil {
+		if state, err = preparer.UpdateState(ctx, r.region, identifier, desired); err != nil {
 			return err
 		}
 	}
@@ -393,15 +510,16 @@ func updateIntent(a applied) string {
 
 // startUpdate starts an update and returns the token the worker polls: Cloud Control's request token, or an operation
 // ID UCP makes for a native handler. A native update gets the record's update token, which UCP keeps apart from the
-// operation ID, so it is never returned to the caller.
-func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch) (string, error) {
+// operation ID, so it is never returned to the caller, and owned and checkpoint, the members the alias owned before
+// the update and how the handler saves the members it owns (see native.ScopedReader).
+func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWSResource, identifier string, current map[string]any, desired map[string]any, patch jsondiff.Patch, owned []map[string]any, checkpoint func([]map[string]any) error) (string, error) {
 	if r.handler != nil {
 		err := r.handler.Update(ctx, native.UpdateRequest{
 			Region: r.region, Identifier: identifier, Current: current, Desired: desired, Patch: patch,
-			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState,
+			Token: rec.Properties.UpdateToken, State: rec.Properties.UpdateState, Owned: owned, Checkpoint: checkpoint,
 		})
 		if err != nil {
-			return "", err
+			return "", awsapi.StartError(err)
 		}
 		return uuid.New().String(), nil
 	}
@@ -421,19 +539,28 @@ func (e *engine) startUpdate(ctx context.Context, r *request, rec *datamodel.AWS
 	return aws.ToString(response.ProgressEvent.RequestToken), nil
 }
 
-// startCreate starts a create with the record's client token. It returns the identifier, when AWS gives it now, and
-// the token the worker polls.
-func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any) (string, string, error) {
+// unsentError is the error of a read before a create, which failed before the create was sent, so AWS has nothing of
+// it, whatever the read's error says. It unwraps to that error, which decides the response.
+type unsentError struct {
+	err error
+}
+
+func (e *unsentError) Error() string { return e.err.Error() }
+func (e *unsentError) Unwrap() error { return e.err }
+
+// startCreate starts request, a create with the record's client token (see createRequest). It returns the identifier,
+// when AWS gives it now, and the token the worker polls.
+func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, request native.CreateRequest) (string, string, error) {
 	if r.handler != nil {
-		identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+		identifier, err := r.handler.Create(ctx, request)
 		if err != nil {
 			// A create that failed partway can return the identifier of the resource it left.
-			return identifier, "", err
+			return identifier, "", awsapi.StartError(err)
 		}
 		return identifier, uuid.New().String(), nil
 	}
 
-	desiredState, err := json.Marshal(properties)
+	desiredState, err := json.Marshal(request.Properties)
 	if err != nil {
 		return "", "", err
 	}
@@ -446,6 +573,28 @@ func (e *engine) startCreate(ctx context.Context, r *request, rec *datamodel.AWS
 		return "", "", err
 	}
 	return aws.ToString(response.ProgressEvent.Identifier), aws.ToString(response.ProgressEvent.RequestToken), nil
+}
+
+// createRequest returns the create of rec with properties, with the record's client token. For a native handler whose
+// resource is some members of a parent (native.ScopedReader), it first reads which members of properties the parent
+// has (native.CreateRequest.Current), under identifier, the record's or "" before AWS assigns one, so the create adds
+// only the others, and sets owned, the members the alias owns before the create, and a checkpoint that saves the
+// members it owns on rec with *etag (see memberCheckpoint). A failed read returns its error as an *unsentError, and
+// nothing is sent.
+func (e *engine) createRequest(ctx context.Context, r *request, rec *datamodel.AWSResource, etag *string, identifier string, properties map[string]any, owned []map[string]any, fromRecord bool) (native.CreateRequest, error) {
+	request := native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: fromRecord}
+	scoped, ok := r.handler.(native.ScopedReader)
+	if !ok {
+		return request, nil
+	}
+	current, err := scoped.ReadScoped(ctx, r.region, identifier, []map[string]any{withoutKeys(properties, ownedKeysOf(r))})
+	if errors.Is(err, native.ErrNotFound) {
+		current = nil
+	} else if err != nil {
+		return request, &unsentError{err: err}
+	}
+	request.Current, request.Owned, request.Checkpoint = current, owned, e.memberCheckpoint(ctx, r, rec, etag)
+	return request, nil
 }
 
 // prepareDelete saves on the record the value a native handler sends with every attempt to delete the resource
@@ -470,31 +619,13 @@ func (e *engine) prepareDelete(ctx context.Context, r *request, rec *datamodel.A
 	return saved, nil
 }
 
-// startDeleteCall starts a delete and returns the token the worker polls. For a type whose onDelete metadata is reset,
-// the native handler resets the resource instead (native.Resetter). A native handler that removes only the members it
-// manages (native.ScopedDeleter) gets the record's managed values, even when it also sends a delete token, and one
-// that sends the same value on every attempt (native.DeletePreparer) gets deleteToken. Where Cloud Control serves the type, Cloud Control deletes it as
-// CloudFormation defines.
+// startDeleteCall starts a delete and returns the token the worker polls. A native handler gets the call its type
+// declares (see native.Type.StartDelete), with the record's managed values and deleteToken. Where Cloud Control serves
+// the type, Cloud Control deletes it as CloudFormation defines.
 func (e *engine) startDeleteCall(ctx context.Context, r *request, identifier string, deleteToken string) (string, error) {
 	if r.handler != nil {
-		var err error
-		resetter, resets := r.handler.(native.Resetter)
-		scoped, isScoped := r.handler.(native.ScopedDeleter)
-		preparer, prepares := r.handler.(native.DeletePreparer)
-		switch {
-		case resets && onDelete(r) == schemas.OnDeleteReset:
-			err = resetter.Reset(ctx, r.region, identifier)
-		case isScoped:
-			// DeleteScoped removes only the members the alias manages, so it comes before a delete token, which
-			// deletes the whole resource.
-			err = scoped.DeleteScoped(ctx, r.region, identifier, r.managed)
-		case prepares && deleteToken != "":
-			err = preparer.DeleteWithToken(ctx, r.region, identifier, deleteToken)
-		default:
-			err = r.handler.Delete(ctx, r.region, identifier)
-		}
-		if err != nil {
-			return "", err
+		if err := r.native.StartDelete(ctx, r.region, identifier, r.managed, deleteToken); err != nil {
+			return "", awsapi.StartError(err)
 		}
 		return uuid.New().String(), nil
 	}
@@ -590,6 +721,12 @@ func (e *engine) resumeNativeCreate(ctx context.Context, r *request, rec *datamo
 		records.KeepPending(rec)
 	}
 	records.FinishCreate(rec)
+	// The create's values, which a resend may have added to (see resendMembers), are now the alias's, so the members it
+	// reads and owns are worked out again from the recovered record.
+	var resp armrpc_rest.Response
+	if r.managed, resp, err = e.ownManaged(ctx, r, rec, identifier, properties); resp != nil || err != nil {
+		return resp, err
+	}
 	current, err := e.readResource(ctx, r, identifier)
 	if err != nil {
 		return handleError(ctx, r.id, err)
@@ -614,7 +751,11 @@ func (e *engine) findCreate(ctx context.Context, r *request, rec *datamodel.AWSR
 	if err != nil {
 		return "", err
 	}
-	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+	held := func(ctx context.Context, identifier string) (bool, error) {
+		holder, err := e.holderOf(ctx, r, identifier)
+		return holder != "", err
+	}
+	return finder.Find(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken, FromRecord: true, Held: held})
 }
 
 // searches reports whether r's native handler finds a lost create with its Find.
@@ -663,8 +804,9 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 	if identifier == "" {
 		var err error
 		pending := rec.Properties.PendingLastApplied
+		start := copySets(rec.Properties.OwnedMembers)
 		if r.handler.Options().Recovery == native.RecoverByResend {
-			identifier, err = e.resendCreate(ctx, r, rec, pending)
+			identifier, err = e.resendCreate(ctx, r, rec, pending, true, &etag)
 		} else {
 			identifier, err = e.findCreate(ctx, r, rec, pending)
 		}
@@ -673,6 +815,7 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 			return removed()
 		} else if err != nil {
 			rec.Properties.AWSIdentifier = e.identifierToKeep(ctx, r, identifier)
+			settleMembers(r, rec, start, err)
 			return keep(err)
 		}
 		if identifier == "" {
@@ -728,11 +871,16 @@ func (e *engine) recoverNativeCreate(ctx context.Context, r *request, rec *datam
 // create, such as the parent, gets 400 and nothing is saved or sent: sending the create again would add members to
 // another parent, and the record would lose the lost create's members.
 func (e *engine) resendReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, properties map[string]any, deploy applied, parsed *typeSchema) (string, string, armrpc_rest.Response, error) {
+	previous := pendingOf(rec)
 	if resp, err := resendMembers(r, rec, deploy, parsed); resp != nil || err != nil {
 		return "", "", resp, err
 	}
-	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
-		return e.resendCreate(ctx, r, rec, properties)
+	return e.recoverReserved(ctx, r, rec, etag, func(etag *string) (string, error) {
+		return e.resendCreate(ctx, r, rec, properties, false, etag)
+	}, func(rec *datamodel.AWSResource) {
+		// AWS did nothing with a resend it rejected, so the template's members were never added: the pending values go
+		// back to the lost create's, and a later DELETE sends only those again.
+		restorePending(rec, previous)
 	})
 }
 
@@ -743,9 +891,9 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 	if !searches(r) {
 		return "", etag, nil, nil
 	}
-	return e.recoverReserved(ctx, r, rec, etag, func() (string, error) {
+	return e.recoverReserved(ctx, r, rec, etag, func(*string) (string, error) {
 		return e.findCreate(ctx, r, rec, rec.Properties.PendingLastApplied)
-	})
+	}, nil)
 }
 
 // recoverReserved runs find, a call that finds the resource of the record's lost first create and can change AWS,
@@ -757,22 +905,31 @@ func (e *engine) findReserved(ctx context.Context, r *request, rec *datamodel.AW
 // After find, the record gets the identifier and its state before the reservation, as a record whose identifier
 // UCP saved before the create, and the request continues by what AWS shows. When find finds nothing, the record
 // only gets its state back. When find fails, the record keeps an identifier it returned (see identifierToKeep), and
-// the request fails. When another alias manages the resource, the request gets 409 and the record keeps no
-// identifier. A failed save leaves the reservation, which goes stale, and the next request runs find again with the
-// same client token.
-func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func() (string, error)) (string, string, armrpc_rest.Response, error) {
+// the request fails, and when AWS applied none of it (native.OutcomeRejected, or a read before it failed, see
+// unsentError) and returned no identifier, rejected, when set, undoes what the reservation saved for find. For a handler whose resource is some members of a parent, the record
+// keeps the members the alias owns after find fails (see settleMembers). When another alias manages the resource, the
+// request gets 409 and the record keeps no identifier. A failed save leaves the reservation, which goes stale, and the
+// next request runs find again with the same client token. find gets the record's ETag, which it keeps current when it
+// saves the record (see memberCheckpoint).
+func (e *engine) recoverReserved(ctx context.Context, r *request, rec *datamodel.AWSResource, etag string, find func(etag *string) (string, error), rejected func(rec *datamodel.AWSResource)) (string, string, armrpc_rest.Response, error) {
 	prior := rec.ProvisioningState()
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return "", "", resp, err
 	}
 
-	identifier, err := find()
+	start := copySets(rec.Properties.OwnedMembers)
+	identifier, err := find(&etag)
 	if err != nil {
 		found := e.identifierToKeep(ctx, r, identifier)
 		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
 			rec.Properties.AWSIdentifier = found
 			rec.SetProvisioningState(prior)
+			settleMembers(r, rec, start, err)
+			var unsent *unsentError
+			if rejected != nil && found == "" && (records.OutcomeOf(err) == native.OutcomeRejected || errors.As(err, &unsent)) {
+				rejected(rec)
+			}
 		})
 		resp, err := identifierError(ctx, r, err)
 		return "", "", resp, err
@@ -842,13 +999,22 @@ func (e *engine) identifierToKeep(ctx context.Context, r *request, identifier st
 
 // resendCreate sends the record's first create again with its client token, for a handler whose Recovery is
 // RecoverByResend, and returns the identifier of the resource AWS has. That resource may have the values of the first
-// create, not properties, so the caller reads it and reconciles it as a found resource.
-func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any) (string, error) {
+// create, not properties, so the caller reads it and reconciles it as a found resource. fromRecord is true when
+// properties are the record's pending values rather than a template (see native.CreateRequest.FromRecord). For a
+// handler whose resource is some members of a parent, the resend starts from the members the alias owns, which the
+// lost create may have added, not those properties list, and saves them on the reserved record with *etag (see
+// createRequest).
+func (e *engine) resendCreate(ctx context.Context, r *request, rec *datamodel.AWSResource, properties map[string]any, fromRecord bool, etag *string) (string, error) {
 	properties, err := withGeneratedName(r, rec, properties)
 	if err != nil {
 		return "", err
 	}
-	identifier, err := r.handler.Create(ctx, native.CreateRequest{Region: r.region, Properties: properties, ClientToken: rec.Properties.ClientToken})
+	request, err := e.createRequest(ctx, r, rec, etag, rec.Properties.AWSIdentifier, properties, copySets(r.owned), fromRecord)
+	if err != nil {
+		return "", err
+	}
+	identifier, err := r.handler.Create(ctx, request)
+	err = awsapi.StartError(err)
 	if err == nil && identifier == "" {
 		return "", fmt.Errorf("the native handler for %s sent the create of the AWS resource %q again, but returned no identifier", r.typeName, r.id.Name())
 	}
@@ -868,11 +1034,16 @@ func failureResponse(id resources.ID, failure interface {
 	error
 	IsClientError() bool
 }) armrpc_rest.Response {
-	var busy *native.Failure
-	if errors.As(failure, &busy) && busy.Conflict {
+	var handlerFailure *native.Failure
+	isFailure := errors.As(failure, &handlerFailure)
+	if isFailure && handlerFailure.Conflict {
 		return conflict("%s", failure.Error())
 	}
 	details := v1.ErrorResponse{Error: &v1.ErrorDetails{Code: v1.CodeInternal, Message: failure.Error(), Target: id.String()}}
+	if isFailure && handlerFailure.Throttled {
+		details.Error.Code = v1.CodeThrottled
+		return armrpc_rest.NewTooManyRequestsARMResponse(details)
+	}
 	if failure.IsClientError() {
 		details.Error.Code = v1.CodeInvalid
 		return armrpc_rest.NewBadRequestARMResponse(details)
@@ -888,10 +1059,13 @@ func onDelete(r *request) schemas.OnDelete {
 	return r.native.Metadata.OnDelete
 }
 
-// findsCreateByResend reports whether the handler that serves r finds a lost create, whose identifier AWS assigns, by
-// sending the create again: Cloud Control (see recoverCreate), and a native handler whose Recovery is RecoverByResend.
-func findsCreateByResend(r *request) bool {
-	return r.handler == nil || r.handler.Options().Recovery == native.RecoverByResend
+// createRecoveryMayCreate reports whether finding a lost create can create a resource AWS never received.
+func createRecoveryMayCreate(r *request) bool {
+	if r.handler == nil {
+		return true
+	}
+	opts := r.handler.Options()
+	return opts.Recovery == native.RecoverByResend || opts.FindMayCreate
 }
 
 // rejected returns the 400 for a DELETE of a type whose onDelete metadata is reject.
@@ -931,24 +1105,9 @@ func equivalentFor(r *request, recorded bool, properties map[string]any) func(pa
 	}
 }
 
-// outcomeOf returns how much of a start call that failed with err AWS applied: the outcome a native handler reports
-// with a *native.Failure, OutcomeRejected for a client fault, such as an invalid property, and for a resource of
-// another product, which the handler refuses before it changes anything, and OutcomeUnknown otherwise, because a
-// transport or server error does not show that AWS changed nothing.
-func outcomeOf(err error) native.Outcome {
-	var failure *native.Failure
-	if errors.As(err, &failure) {
-		return failure.Outcome
-	}
-	var other *native.OtherProductError
-	if errors.As(err, &other) || ucp_aws.IsClientFault(err) {
-		return native.OutcomeRejected
-	}
-	return native.OutcomeUnknown
-}
-
 // handleError returns the response for an error from AWS or a native handler of the resource id: 409 for an
-// identifier of another product, the failure a native handler reports, and otherwise as ucp_aws.HandleAWSError does.
+// identifier of another product, the failure a native handler reports, 429 for AWS's throttling, 409 for a call AWS
+// can't take yet (native.NotReady) that UCP doesn't wait for, and otherwise as ucp_aws.HandleAWSError does.
 func handleError(ctx context.Context, id resources.ID, err error) (armrpc_rest.Response, error) {
 	var other *native.OtherProductError
 	if errors.As(err, &other) {
@@ -957,6 +1116,10 @@ func handleError(ctx context.Context, id resources.ID, err error) (armrpc_rest.R
 	var failure *native.Failure
 	if errors.As(err, &failure) {
 		return failureResponse(id, failure), nil
+	}
+	var notReady *native.NotReady
+	if errors.As(err, &notReady) {
+		return conflict("AWS can't change the AWS resource %q yet: %s. UCP changed nothing. Retry later.", id.Name(), notReady.Reason), nil
 	}
 	return ucp_aws.HandleAWSError(ctx, err)
 }

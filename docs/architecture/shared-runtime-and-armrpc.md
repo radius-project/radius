@@ -13,31 +13,31 @@ invent their own hosting, routing, validation, and async patterns.
 
 ## Quick Reference
 
-| Topic | Start Here |
-|------|------------|
-| Host lifecycle | `pkg/components/hosting/hosting.go` |
-| Shared HTTP server | `pkg/armrpc/frontend/server/server.go` |
-| Namespace/API registration | `pkg/armrpc/builder/builder.go` |
-| Async status | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
-| Async worker | `pkg/armrpc/asyncoperation/worker/...` |
+| Topic                      | Start Here                                                 |
+|----------------------------|------------------------------------------------------------|
+| Host lifecycle             | `pkg/components/hosting/hosting.go`                        |
+| Shared HTTP server         | `pkg/armrpc/frontend/server/server.go`                     |
+| Namespace/API registration | `pkg/armrpc/builder/builder.go`                            |
+| Async status               | `pkg/armrpc/asyncoperation/statusmanager/statusmanager.go` |
+| Async worker               | `pkg/armrpc/asyncoperation/worker/...`                     |
 
-| Test Focus | Packages |
-|-----------|----------|
-| Shared runtime and builder logic | `./pkg/armrpc/...` |
-| Shared API/async host usage | `./pkg/server/...` |
-| Broad downstream impact check | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
+| Test Focus                       | Packages                                                   |
+|----------------------------------|------------------------------------------------------------|
+| Shared runtime and builder logic | `./pkg/armrpc/...`                                         |
+| Shared API/async host usage      | `./pkg/server/...`                                         |
+| Broad downstream impact check    | `./pkg/ucp/...`, `./pkg/corerp/...`, `./pkg/dynamicrp/...` |
 
 ## Main Building Blocks
 
-| Package | Responsibility |
-|--------|----------------|
-| `pkg/armrpc/hostoptions` | turns config files and environment into runtime options |
-| `pkg/components/hosting` | starts and supervises one or more long-running services |
-| `pkg/armrpc/frontend/server` | shared HTTP server creation, middleware, version and health routes |
-| `pkg/armrpc/builder` | namespace-based API and async controller registration |
-| `pkg/armrpc/frontend/controller` | controller contracts for HTTP operations |
-| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages |
-| `pkg/armrpc/asyncoperation/worker` | dequeues and executes async controllers |
+| Package                                   | Responsibility                                                     |
+|-------------------------------------------|--------------------------------------------------------------------|
+| `pkg/armrpc/hostoptions`                  | turns config files and environment into runtime options            |
+| `pkg/components/hosting`                  | starts and supervises one or more long-running services            |
+| `pkg/armrpc/frontend/server`              | shared HTTP server creation, middleware, version and health routes |
+| `pkg/armrpc/builder`                      | namespace-based API and async controller registration              |
+| `pkg/armrpc/frontend/controller`          | controller contracts for HTTP operations                           |
+| `pkg/armrpc/asyncoperation/statusmanager` | creates and updates operation status resources and queue messages  |
+| `pkg/armrpc/asyncoperation/worker`        | dequeues and executes async controllers                            |
 
 ## End-To-End Shape
 
@@ -117,6 +117,8 @@ That means service-specific code usually does not build raw HTTP stacks itself.
 Instead, it supplies a `Configure` callback that registers routes on top of the
 shared server.
 
+The shared ARM-RPC server, UCP aggregation and internal servers, Dynamic RP server, metrics server, and profiler server each set `ReadHeaderTimeout` to 10 seconds. This setting bounds HTTP/1.x header parsing, but does not bound HTTP/2 stream headers or the initial wait for a new request on a reused HTTP/1.x connection. It does not set a request-body `ReadTimeout` or a response `WriteTimeout`, so slow uploads and long-running responses remain supported.
+
 ### Internal component authorization
 
 ARM-RPC frontends serve through `mtls.ListenAndServe` in
@@ -125,6 +127,8 @@ authorization mode from the `authorization` config section (set by the chart
 from `global.rbac.enabled` and `global.rbac.dryRun`). Internal calls are
 authenticated with projected Kubernetes ServiceAccount tokens; no component
 presents a client certificate.
+
+The Helm setting `global.rbac.tls.provider` selects `authz.Options.TLSProvider`, independently of the authorization mode. The chart renders `authorization.tlsProvider` only for `external`; omission means `radius`. The default `radius` provider uses the TLS behavior below. The `external` provider uses HTTP under operator-provided encryption, loads no component certificate or CA material, and applies the same receiver-token verification and allowed-caller checks. With either provider, unavailable signing keys cause DryRun to log a would-deny and serve the request without caller identity. Enforce returns 503. Unknown providers fail configuration, and neither provider retries through an unauthenticated transport. UCP's separate aggregated API TLS is unaffected.
 
 - `off` (default): plain HTTP, behavior unchanged.
 - `dryRun`: the same port accepts TLS and plain HTTP. Plain HTTP, missing or
@@ -162,28 +166,22 @@ require exactly one SAN, a URI SAN with the receiver's SPIFFE ID, instead of
 matching DNS names; a certificate with any DNS, IP, email, or other SAN is
 rejected. Only after the server is verified do they send the token from
 `/var/run/radius/tokens/<receiver>/token`, which they re-read when it changes.
-UCP, Applications RP, Dynamic RP, and the controller project only `ca.crt`
-from the `radius-ca` Secret (never
-`tls.key`) to `/var/run/radius/ca`; the server certificate volume projects no
-`ca.crt`. Servers chain their certificate to it and clients verify servers
-against it. The `radius-ca` CA signs only these SPIFFE server certificates; in
-the `selfSigned` certificate mode (the only one supported today), UCP's
-aggregated API certificate comes from the separate `radius-apiserver-ca`, which
-Radius components do not trust. Only the Kubernetes API server trusts that CA:
-cert-manager's cainjector copies `ca.crt` of the `radius-apiserver-ca` Secret
-into the APIService `caBundle` and follows its renewals.
+UCP, Applications RP, Dynamic RP, and the controller project only public `ca.crt` to `/var/run/radius/ca`. In `selfSigned` mode, it comes from the `radius-ca` Secret. UCP's aggregated API uses a separate `radius-apiserver-ca` Secret, whose `ca.crt` cainjector copies to the APIService. In `caSecret` and `issuerRef` modes, component trust comes from ConfigMap `radius-mtls-ca` and aggregation trust from Secret `radius-apiserver-trust`. Both contain the selected dedicated signing CA, not the organization root. The serving volume contains the receiver's key and certificate, never the CA's key.
 
 Certificate and CA files are reloaded by polling (every 10 seconds) without a
 restart; new handshakes use the new material. Before each request, a client
 closes every connection whose verified server chain has expired, including
-connections in use, which aborts their in-flight requests and active HTTP/2
-streams. It also retires the connection pool that held the expired connection,
-so the request performs a fresh handshake with the current CA bundle instead of
-racing HTTP/2's asynchronous removal of the closed connection. A retired pool
-keeps only its unexpired connections that are still serving requests. Each
-later request closes the pool's idle connections and forgets the pool once it
-has no unexpired tracked connections. When a connection in a retired pool
-expires, the client closes it without replacing the current pool again.
+connections in use, which aborts their in-flight requests.
+
+The [source-bound trust report](../../pkg/authz/mtls/trust_proof.go) describes the actual outbound CA generation, not a client certificate or a successful peer handshake. Its schema2 selected-anchor validity bounds do not establish token readiness or inbound serving readiness. No new Radius observer route is enabled: explicitly enabling the legacy process or aggregation proof configuration fails startup until an authenticated observer contract is approved.
+
+The CLI can independently measure an exact Pod's serving certificate through [TLS-only observation](../../pkg/cli/helm/certificate_serving_observation.go). Kubernetes credentials authenticate only the outer port-forward connection; no workload HTTP request or component token is sent. The selected CA and DNS or SPIFFE identity verify the inner TLS connection. This measures serving material, not the Pod's outbound loaded trust or every HA API server's trust.
+
+The internal UCP and RP listeners expose [schema1 caller receipts](../../pkg/authz/mtls/internal_identity.go) through the same token middleware, with strict authentication even in DryRun. The UCP receipt stays inside its forwarded-user rejection boundary and is not exposed on aggregation. An RP receipt reports the full verified ServiceAccount subject and includes an exchange through the RP's configured direct UCP client. Neither exchange proves adoption of outbound trust. The controller remains a caller without a receipt listener or serving certificate.
+
+The [certificate lifecycle](../../pkg/cli/helm/certificate_lifecycle.go) separates internal and aggregation trust planes and rejects legacy journals rather than reinterpreting their Certificate UIDs as loaded-trust observations. Fresh enabled CLI bootstrap stages independent public trust before Helm waits for serving readiness. Rotation remains blocked before Lease acquisition or mutation because production outbound-trust reporting and authorized acquisition, including aggregator adoption evidence, remain unresolved. Serving evidence cannot establish outbound trust. Superseded state machines and anonymous proof clients are removed; serialized legacy fixtures test rejection. See [the current CLI boundaries](../contributing/contributing-code/contributing-code-control-plane/configSettings.md#2-update-shared-service-options); isolated API-server fixtures are not live issuance or image acceptance.
+
+Before reusing a connection, outbound token clients check the validity of every certificate in the verified server chain. They retire the connection pool before the next request and close expired connections, including active HTTP/2 streams. The next request performs a fresh handshake with the current CA bundle instead of racing HTTP/2's asynchronous removal of the closed connection. A retired pool keeps only its unexpired connections that are still serving requests. Each later request closes the pool's idle connections and forgets the pool once it has no unexpired tracked connections. When a connection in a retired pool expires, the client closes it without replacing the current pool again. Clients still present no certificate; they send their token only after verifying the server.
 
 ### Request context and validation
 
@@ -245,6 +243,8 @@ When a request needs long-running processing, the status manager:
 
 This is what lets the API layer return an ARM-style async response while the
 real work happens later.
+
+Each async worker sweeps its provider's datastore at startup and then hourly. It retains `Succeeded`, `Failed`, and `Canceled` operation statuses for seven days after their end time. After removal, the operation status and result URLs return `404 Not Found`; the target resource is unchanged. Active operations do not expire.
 
 ### Worker service
 

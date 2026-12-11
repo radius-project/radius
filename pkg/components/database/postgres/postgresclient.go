@@ -200,12 +200,16 @@ func (p *PostgresClient) Query(ctx context.Context, query database.Query, option
 	}
 
 	var timestampFilter *string
+	var idFilter *string
 	if config.PaginationToken != "" {
-		ts, err := p.parsePaginationToken(config.PaginationToken)
+		cursor, err := p.parsePaginationToken(config.PaginationToken)
 		if err != nil {
 			return nil, &database.ErrInvalid{Message: "invalid argument. 'query.PaginationToken' is invalid."}
 		}
-		timestampFilter = &ts
+		timestampFilter = &cursor.Timestamp
+		if cursor.ID != "" {
+			idFilter = &cursor.ID
+		}
 	}
 
 	var limitFilter *int
@@ -226,13 +230,14 @@ func (p *PostgresClient) Query(ctx context.Context, query database.Query, option
 	// If you need to work on this code MAKE SURE you use SQL parameters
 	// for any user input.
 	sql := `
-SELECT original_id, etag, resource_data, created_at 
+SELECT original_id, etag, resource_data, created_at, id
 FROM resources
 WHERE ((root_scope = $1) OR ($2 AND (root_scope LIKE $1 || '%'))) AND 
 	resource_type = $3 AND 
 	((routing_scope LIKE $4 || '%') OR $4 IS NULL) AND 
-	(created_at > $5::TIMESTAMP OR $5 IS NULL)
-ORDER BY created_at ASC
+	($5::TIMESTAMPTZ IS NULL OR (created_at, id) > ($5::TIMESTAMPTZ, $7::TEXT) OR
+		($7::TEXT IS NULL AND created_at > $5::TIMESTAMPTZ))
+ORDER BY created_at ASC, id ASC
 LIMIT $6`
 
 	args := []any{
@@ -244,6 +249,7 @@ LIMIT $6`
 		routingScopePrefixFilter, // RoutingScopePrefix is optional and always treated as as prefix.
 		timestampFilter,          // Optional for pagination.
 		limitFilter,              // NOTE: Postgres allows LIMIT to be set with a NULL value to mean no limit.
+		idFilter,
 	}
 
 	rows, err := p.api.Query(ctx, sql, args...)
@@ -254,14 +260,17 @@ LIMIT $6`
 
 	// Capture the last timestamp so we can use it for pagination.
 	var timestamp *time.Time
+	var lastID string
+	rowsRead := 0
 
 	result := database.ObjectQueryResult{}
 	for rows.Next() {
 		obj := database.Object{}
-		err := rows.Scan(&obj.ID, &obj.ETag, &obj.Data, &timestamp)
+		err := rows.Scan(&obj.ID, &obj.ETag, &obj.Data, &timestamp, &lastID)
 		if err != nil {
 			return nil, err
 		}
+		rowsRead++
 
 		// We could improve this by moving the filter logic to the SQL query.
 		//
@@ -282,14 +291,14 @@ LIMIT $6`
 		return nil, err
 	}
 
-	if len(result.Items) < config.MaxQueryItemCount && config.MaxQueryItemCount > 0 {
-		// No more rows, so no need for pagination.
+	if config.MaxQueryItemCount <= 0 || rowsRead < config.MaxQueryItemCount {
+		// Unlimited queries and short pages have no next page.
 		return &result, nil
 	}
 
 	if timestamp != nil {
 		// Will be empty if there were no rows.
-		token, err := p.createPaginationToken(*timestamp)
+		token, err := p.createPaginationToken(*timestamp, lastID)
 		if err != nil {
 			return nil, err
 		}
@@ -301,38 +310,38 @@ LIMIT $6`
 
 var _ database.Enumerator = (*PostgresClient)(nil)
 
-// Enumerate implements database.Enumerator. It reads every row before calling fn, so fn may use the client.
+// Enumerate implements database.Enumerator. It releases each page before callbacks
+// so they can use the same connection, including deleting already visited rows.
 func (p *PostgresClient) Enumerate(ctx context.Context, fn func(obj *database.Object) error) error {
 	if ctx == nil {
 		return &database.ErrInvalid{Message: "invalid argument. 'ctx' is required"}
 	}
 
-	rows, err := p.api.Query(ctx, "SELECT original_id, etag, resource_data FROM resources ORDER BY created_at ASC")
-	if err != nil {
-		return err
-	}
-
-	items := []database.Object{}
-	for rows.Next() {
-		obj := database.Object{}
-		if err := rows.Scan(&obj.ID, &obj.ETag, &obj.Data); err != nil {
-			rows.Close()
+	const pageSize = 100
+	after := ""
+	for {
+		rows, err := p.api.Query(ctx, `SELECT id, original_id, etag, resource_data FROM resources
+			WHERE id > $1 ORDER BY id LIMIT $2`, after, pageSize)
+		if err != nil {
 			return err
 		}
-		items = append(items, obj)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for i := range items {
-		if err := fn(&items[i]); err != nil {
+		items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (database.Object, error) {
+			var obj database.Object
+			err := row.Scan(&after, &obj.ID, &obj.ETag, &obj.Data)
+			return obj, err
+		})
+		if err != nil {
 			return err
 		}
+		for i := range items {
+			if err := fn(&items[i]); err != nil {
+				return err
+			}
+		}
+		if len(items) < pageSize {
+			return nil
+		}
 	}
-
-	return nil
 }
 
 // Save implements database.Client.
@@ -449,26 +458,35 @@ END AS result;`
 	return nil
 }
 
-// createPaginationToken converts a timestamp to a base64 encoded string.
-//
-// We use ISO8601/RFC3339 format which postgres understands and can be used for comparison.
-// We also add microseconds to the timestamp to ensure uniqueness.
-func (p *PostgresClient) createPaginationToken(timestamp time.Time) (string, error) {
-	return base64.StdEncoding.EncodeToString([]byte(timestamp.UTC().Format(time.RFC3339Nano))), nil
+type paginationCursor struct {
+	Timestamp string `json:"timestamp"`
+	ID        string `json:"id"`
 }
 
-// parsePaginationToken converts a base64 encoded string to a timestamp.
-func (p *PostgresClient) parsePaginationToken(token string) (string, error) {
+func (p *PostgresClient) createPaginationToken(timestamp time.Time, id string) (string, error) {
+	data, err := json.Marshal(paginationCursor{Timestamp: timestamp.UTC().Format(time.RFC3339Nano), ID: id})
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(data), nil
+}
+
+func (p *PostgresClient) parsePaginationToken(token string) (paginationCursor, error) {
 	data, err := base64.StdEncoding.DecodeString(token)
 	if err != nil {
-		return "", err
+		return paginationCursor{}, err
 	}
-
-	// Roundtripping to ensure that we understand the data.
-	parsed, err := time.Parse(time.RFC3339Nano, string(data))
+	cursor := paginationCursor{}
+	// Existing timestamp-only tokens remain readable after upgrade.
+	if err := json.Unmarshal(data, &cursor); err != nil {
+		cursor.Timestamp = string(data)
+	} else if cursor.ID == "" {
+		return paginationCursor{}, errors.New("pagination cursor has no id")
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, cursor.Timestamp)
 	if err != nil {
-		return "", err
+		return paginationCursor{}, err
 	}
-
-	return parsed.UTC().Format(time.RFC3339Nano), nil
+	cursor.Timestamp = parsed.UTC().Format(time.RFC3339Nano)
+	return cursor, nil
 }

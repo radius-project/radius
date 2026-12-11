@@ -46,10 +46,10 @@
       "$ref": "applications/applications.messaging/2023-10-01-preview/types.json#/67"
     },
     "Radius.AI/models@2025-08-01-preview": {
-      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/19"
+      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/22"
     },
     "Radius.AI/search@2025-08-01-preview": {
-      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/37"
+      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/41"
     },
     "Radius.Compute/containerImages@2025-08-01-preview": {
       "$ref": "radius/radius.compute/2025-08-01-preview/types.json#/23"
@@ -85,19 +85,19 @@
       "$ref": "radius/radius.core/2025-08-01-preview/types.json#/240"
     },
     "Radius.Data/mongoDatabases@2025-08-01-preview": {
-      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/19"
+      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/20"
     },
     "Radius.Data/mySqlDatabases@2025-08-01-preview": {
-      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/45"
+      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/46"
     },
     "Radius.Data/postgreSqlDatabases@2025-08-01-preview": {
-      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/76"
+      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/77"
     },
     "Radius.Data/redisCaches@2025-08-01-preview": {
-      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/101"
+      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/102"
     },
     "Radius.Data/sqlServerDatabases@2025-08-01-preview": {
-      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/120"
+      "$ref": "radius/radius.data/2025-08-01-preview/types.json#/121"
     },
     "Radius.Messaging/kafka@2025-08-01-preview": {
       "$ref": "radius/radius.messaging/2025-08-01-preview/types.json#/19"
@@ -109,7 +109,7 @@
       "$ref": "radius/radius.security/2025-08-01-preview/types.json#/27"
     },
     "Radius.Storage/objectStorage@2025-08-01-preview": {
-      "$ref": "radius/radius.storage/2025-08-01-preview/types.json#/21"
+      "$ref": "radius/radius.storage/2025-08-01-preview/types.json#/26"
     }
   },
   "resourceFunctions": {},

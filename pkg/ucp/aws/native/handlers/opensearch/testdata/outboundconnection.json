@@ -1,0 +1,119 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_OPENSEARCH_DOMAIN": "radius-probe-src",
+    "RADIUS_REC_OPENSEARCH_REMOTE_DOMAIN": "radius-probe-dst",
+    "RADIUS_REC_OPENSEARCH_REMOTE_OWNER": "123456789012"
+  },
+  "interactions": [
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-1e376efd-6c54-4ba2-9a58-7669f5dc12af\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "STS",
+      "operation": "GetCallerIdentity",
+      "request": "Action=GetCallerIdentity\u0026Version=2011-06-15",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cGetCallerIdentityResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"\u003e\n  \u003cGetCallerIdentityResult\u003e\n    \u003cArn\u003earn:aws:sts::123456789012:assumed-role/radius-recording/radius-recording\u003c/Arn\u003e\n    \u003cUserId\u003eAIDAREPLAY\u003c/UserId\u003e\n    \u003cAccount\u003e123456789012\u003c/Account\u003e\n  \u003c/GetCallerIdentityResult\u003e\n  \u003cResponseMetadata\u003e\n    \u003cRequestId\u003ec8085ac5-e09d-4ed2-804d-b8a30736b6af\u003c/RequestId\u003e\n  \u003c/ResponseMetadata\u003e\n\u003c/GetCallerIdentityResponse\u003e\n"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "CreateOutboundConnection",
+      "request": "{\"ConnectionAlias\":\"archive\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"}},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\"}}}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"VALIDATING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"VALIDATING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"PENDING_ACCEPTANCE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"PENDING_ACCEPTANCE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"PENDING_ACCEPTANCE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"PENDING_ACCEPTANCE\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DeleteOutboundConnection",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connection\":{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETING\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    },
+    {
+      "service": "OpenSearch",
+      "operation": "DescribeOutboundConnections",
+      "request": "{}",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"Connections\":[{\"ConnectionAlias\":\"probe-race\",\"ConnectionId\":\"cc-47f5b6e2-f3b5-493b-a34c-31688f546c2a\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"archive\",\"ConnectionId\":\"cc-a19ecc68-54e7-4f5c-b0cb-829573ebc11f\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}},{\"ConnectionAlias\":\"probe-rev\",\"ConnectionId\":\"cc-ba713ce8-35d9-40d1-8fac-e37fe777e454\",\"ConnectionMode\":\"DIRECT\",\"ConnectionProperties\":{\"CrossClusterSearch\":{\"SkipUnavailable\":\"ENABLED\"},\"Endpoint\":null},\"ConnectionStatus\":{\"Message\":null,\"StatusCode\":\"DELETED\"},\"LocalDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-dst\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}},\"RemoteDomainInfo\":{\"AWSDomainInformation\":{\"DomainName\":\"radius-probe-src\",\"OwnerId\":\"123456789012\",\"Region\":\"us-west-2\"}}}],\"NextToken\":null}"
+    }
+  ]
+}

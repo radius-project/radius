@@ -44,7 +44,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -59,8 +58,7 @@ func TestStagedUCPAPIServerCAAdoptedByHelm_APIServer(t *testing.T) {
 	}
 	runtimelog.SetLogger(logr.Discard())
 	kubeconfig, client := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	installCertManagerTestCRDs(t, apiextclient.NewForConfigOrDie(config))
@@ -239,6 +237,13 @@ func TestRenderRadiusRollbackKeepsLiveUCPCert_APIServer(t *testing.T) {
 		{Name: radiusReleaseName, Namespace: namespace, Version: 1, Config: map[string]any{}, Manifest: stored, Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusSuperseded}},
 		{Name: radiusReleaseName, Namespace: namespace, Version: 2, Config: authzOnValues, Manifest: renderStageTestManifest(t, authzOnValues), Chart: loadStageTestChart(t), Info: &releasev1.Info{Status: releasecommon.StatusDeployed}},
 	}
+	_, err = client.CoreV1().ConfigMaps(namespace).Create(t.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "ucp-config", Namespace: namespace,
+			Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+			Annotations: map[string]string{helmReleaseNameAnnotation: radiusReleaseName,
+				helmReleaseNamespaceAnnotation: namespace, "radius.io/tls-provider": "radius"}},
+	}, metav1.CreateOptions{})
+	require.NoError(t, err)
 	impl := &Impl{contourCluster: lookupRenderCluster{
 		fakeContourCluster: &fakeContourCluster{},
 		configuration: func() *helm.Configuration {

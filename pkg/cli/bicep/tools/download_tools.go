@@ -17,6 +17,9 @@ limitations under the License.
 package tools
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,12 +33,15 @@ import (
 const (
 	// bicepVersion is the pinned version of the Bicep CLI to download.
 	// Keep synchronized with build/tools.yaml; upgrades require registry compatibility testing.
-	bicepVersion = "v0.46.1"
+	bicepVersion = "v0.49.2"
+
+	// BicepVersion is the version of the Bicep CLI downloaded by rad.
+	BicepVersion = bicepVersion
 
 	// binaryRepo is the name of the remote bicep binary repository
 	binaryRepo = "https://github.com/Azure/bicep/releases/download/" + bicepVersion + "/"
 
-	// bicepDownloadTimeout limits the duration of a download, including reading the response body.
+	// bicepDownloadTimeout bounds one HTTP attempt, including reading the body.
 	bicepDownloadTimeout = 5 * time.Minute
 )
 
@@ -49,9 +55,20 @@ var validPlatforms = map[string]string{
 	"darwin-arm64":  "bicep-osx-arm64",
 }
 
+// Generated from build/tools.yaml by make update-tools; do not edit these pins.
+var bicepChecksums = map[string]string{
+	"bicep-osx-x64":       "1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e",
+	"bicep-osx-arm64":     "8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68",
+	"bicep-linux-x64":     "0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5",
+	"bicep-linux-arm64":   "48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e",
+	"bicep-win-x64.exe":   "acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3",
+	"bicep-win-arm64.exe": "0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea",
+}
+
 // GetLocalFilepath returns the local binary file path. It does not verify that the file
 // exists on disk.
 //
+
 // GetLocalFilepath checks for an override path in an environment variable, and if it exists, returns it. If not, it
 // returns the path to the binary in the user's home directory. It returns an error if it cannot find the user's home
 // directory or if the filename is invalid.
@@ -107,6 +124,7 @@ func getOverridePath(overrideEnvVarName string, binaryName string) (string, erro
 
 // GetValidPlatform returns the valid platform for the current OS and architecture.
 //
+
 // GetValidPlatform checks if the given OS and architecture combination is supported and returns the corresponding
 // platform string if it is, or an error if it is not.
 func GetValidPlatform(currentOS, currentArch string) (string, error) {
@@ -117,7 +135,7 @@ func GetValidPlatform(currentOS, currentArch string) (string, error) {
 	return platform, nil
 }
 
-// DownloadToFolder downloads Bicep, replacing the destination only after a successful download.
+// DownloadToFolder downloads Bicep, replacing the destination only after verifying its SHA-256 checksum.
 func DownloadToFolder(filepath string) error {
 	binary, err := GetValidPlatform(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -129,20 +147,19 @@ func DownloadToFolder(filepath string) error {
 		return err
 	}
 
-	return downloadToFolder(filepath, binaryRepo+binaryName)
+	return downloadToFolder(filepath, binaryRepo+binaryName, bicepChecksums[binaryName])
 }
 
-// downloadToFolder uses a bounded HTTP client so stalled downloads return an error.
-func downloadToFolder(filename, downloadURL string) error {
-	client := &http.Client{
-		Timeout: bicepDownloadTimeout,
+func downloadToFolder(filename, downloadURL, expectedChecksum string) error {
+	if expectedChecksum == "" {
+		return fmt.Errorf("%w: no pinned SHA-256 checksum for bicep from %s", ErrChecksum, downloadURL)
+	}
+	expected, err := hex.DecodeString(expectedChecksum)
+	if err != nil || len(expected) != sha256.Size {
+		return fmt.Errorf("%w: invalid pinned SHA-256 checksum for bicep from %s", ErrChecksum, downloadURL)
 	}
 
-	return downloadWithClient(client, filename, downloadURL)
-}
-
-// downloadWithClient downloads the binary using the supplied HTTP client.
-func downloadWithClient(client *http.Client, filename, downloadURL string) error {
+	client := &http.Client{Timeout: bicepDownloadTimeout}
 	resp, err := client.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
@@ -165,8 +182,12 @@ func downloadWithClient(client *http.Client, filename, downloadURL string) error
 	defer os.Remove(bicepBinary.Name())
 	defer bicepBinary.Close()
 
-	if _, err := io.Copy(bicepBinary, resp.Body); err != nil {
+	hash := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(bicepBinary, hash), resp.Body); err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
+	}
+	if actualChecksum := hash.Sum(nil); !bytes.Equal(actualChecksum, expected) {
+		return fmt.Errorf("%w for bicep from %s: expected SHA-256 %s, got %x", ErrChecksum, downloadURL, expectedChecksum, actualChecksum)
 	}
 	if err := bicepBinary.Chmod(0o755); err != nil {
 		return fmt.Errorf("failed to change permissions for %s: %w", filename, err)

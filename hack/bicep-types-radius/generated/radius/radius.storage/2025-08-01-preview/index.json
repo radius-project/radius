@@ -1,7 +1,7 @@
 {
   "resources": {
     "Radius.Storage/objectStorage@2025-08-01-preview": {
-      "$ref": "types.json#/21"
+      "$ref": "types.json#/26"
     }
   },
   "resourceFunctions": {},

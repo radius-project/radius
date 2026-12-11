@@ -24,6 +24,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/helm"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/spf13/cobra"
 )
@@ -117,7 +118,12 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 
 // Run runs the `rad rollback kubernetes` command.
 func (r *Runner) Run(ctx context.Context) error {
-	// Check current installation state
+	// Pin the context before the first read so every step targets the same cluster.
+	kubeContext, err := clikubernetes.ResolveKubeContext(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	r.KubeContext = kubeContext
 	state, err := r.Helm.CheckRadiusInstall(r.KubeContext)
 	if err != nil {
 		return fmt.Errorf("failed to check current Radius installation: %w", err)

@@ -29,6 +29,10 @@ type DeploymentTemplateSpec struct {
 	// Parameters is the ARM JSON parameters for the template.
 	Parameters map[string]string `json:"parameters,omitempty"`
 
+	// ParameterReferences binds secure strings to same-namespace Secret keys.
+	// +kubebuilder:validation:MaxProperties=64
+	ParameterReferences map[string]ParameterReference `json:"parameterReferences,omitempty"`
+
 	// ProviderConfig specifies the scopes for resources.
 	ProviderConfig string `json:"providerConfig,omitempty"`
 
@@ -36,14 +40,49 @@ type DeploymentTemplateSpec struct {
 	Repository string `json:"repository,omitempty"`
 }
 
+// ParameterReference identifies a deployment-time input, never its value.
+type ParameterReference struct {
+	SecretKeyRef SecretKeyReference `json:"secretKeyRef"`
+}
+
+// SecretKeyReference selects a key in a Secret in the DeploymentTemplate namespace.
+// +kubebuilder:validation:XValidation:rule="!has(self.__namespace__)",message="Secret references cannot specify a namespace"
+type SecretKeyReference struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Key string `json:"key"`
+
+	// Namespace is forbidden, including an explicit empty namespace.
+	// It is modeled only so the API server rejects rather than prunes it.
+	Namespace *string `json:"namespace,omitempty"`
+}
+
 // DeploymentTemplateStatus defines the observed state of a DeploymentTemplate resource.
 type DeploymentTemplateStatus struct {
+	// Conditions report authorization failures without discarding in-progress work.
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
 	// ObservedGeneration is the most recent generation observed for this DeploymentTemplate.
 	// +kubebuilder:validation:Format=""
 	ObservedGeneration int64 `json:"observedGeneration,omitempty" protobuf:"varint,1,opt,name=observedGeneration"`
 
 	// StatusHash is a hash of the DeploymentTemplate's state (template, parameters, and provider config).
 	StatusHash string `json:"statusHash,omitempty"`
+
+	// AttemptedInputRevision identifies the spec and Secret metadata submitted by the current attempt.
+	AttemptedInputRevision string `json:"attemptedInputRevision,omitempty"`
+
+	// AppliedInputRevision advances only after successful deployment and output tracking.
+	AppliedInputRevision string `json:"appliedInputRevision,omitempty"`
+
+	// PendingSubmission records a durable submission intent before sending credentials to the engine.
+	// If submission acknowledgement is lost, recovery polls this deployment ID.
+	PendingSubmission string `json:"pendingSubmission,omitempty"`
 
 	// OutputResources is a list of the resourceIDs that were created by the template on the last deployment.
 	OutputResources []string `json:"outputResources,omitempty"`
@@ -67,6 +106,11 @@ type DeploymentCoordinatorStatus struct {
 
 	// ResourceID identifies the active delete target or stable deployment PUT ID.
 	ResourceID string `json:"resourceID,omitempty"`
+
+	// RecordID is the execution record an Enforce PUT presented. It is a
+	// lookup key only: status is editable, so UCP verifies that it bound the
+	// record to ResourceID for this template before outputs are adopted.
+	RecordID string `json:"recordID,omitempty"`
 
 	SubmittedHash string `json:"submittedHash,omitempty"`
 

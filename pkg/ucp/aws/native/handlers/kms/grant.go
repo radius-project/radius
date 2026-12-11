@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/kms/types"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -94,6 +93,7 @@ func (h *Grant) Options() native.Options {
 	return native.Options{
 		List:          native.ListParent,
 		Recovery:      native.RecoverBySearch,
+		FindMayCreate: true,
 		Equivalent:    sameKey,
 		CreateTimeout: 15 * time.Minute,
 		DeleteTimeout: 15 * time.Minute,
@@ -165,24 +165,13 @@ func (h *Grant) Identifier(properties map[string]any) (string, error) {
 }
 
 // required returns a client failure when the template leaves out KeyId or Operations, which the AWS SDK would reject
-// before it sends the create, or sets Name, which the handler sets. It also rejects an encryption context key with
-// "/": UCP compares properties by paths with "/" between segments, so it would read such a key as nested objects and
-// see a change to the create-only Constraints on every redeploy.
+// before it sends the create, or sets Name, which the handler sets.
 func required(g grant) error {
 	if g.KeyId == "" || len(g.Operations) == 0 {
 		return rejected("an %s needs KeyId and Operations", grantType)
 	}
 	if g.Name != "" {
 		return rejected("Name of an %s is read-only: Radius names the grant, so a create it sends again returns the same grant", grantType)
-	}
-	if g.Constraints != nil {
-		for _, pairs := range []map[string]string{g.Constraints.EncryptionContextEquals, g.Constraints.EncryptionContextSubset} {
-			for k := range pairs {
-				if strings.Contains(k, "/") {
-					return rejected("the encryption context key %q of an %s contains \"/\", which Radius can't compare yet, so every redeploy would fail. Use a key without \"/\"", k, grantType)
-				}
-			}
-		}
 	}
 	return nil
 }
@@ -347,7 +336,7 @@ func (h *Grant) Create(ctx context.Context, request native.CreateRequest) (strin
 	case awsapi.HasCode(err, "ValidationError"):
 		return "", &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
 	case !sent:
-		return "", &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+		return "", awsapi.Unapplied(err.Error(), err)
 	}
 	return id, err
 }

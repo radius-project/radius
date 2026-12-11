@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
@@ -68,6 +70,7 @@ func TestDeploymentResourceSchemaUpgrade(t *testing.T) {
 			{ID: child.Spec.Id + "-current", State: "Current"},
 		},
 		ResourceID:    child.Spec.Id,
+		RecordID:      "issued-record-id",
 		SubmittedHash: "submitted-template-hash",
 		Message:       "request outcome is unknown",
 		RetryAfter:    &metav1.Time{Time: time.Date(2026, 11, 9, 23, 0, 0, 0, time.UTC)},
@@ -109,4 +112,94 @@ func TestDeploymentResourceSchemaUpgrade(t *testing.T) {
 	require.Contains(t, crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties, "operation", "preserve unrelated schema")
 	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(child), child))
 	require.Equal(t, child.Spec.Id, child.Status.ProvisionedResourceID)
+}
+
+func TestSecretReferenceCRDUpgrade(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is required for the Secret-reference CRD upgrade regression")
+	}
+	ctx := t.Context()
+	resource, templateCRD := deploymentStatusCRDs(t)
+	upgraded := []*apiextensionsv1.CustomResourceDefinition{resource.DeepCopy(), templateCRD.DeepCopy()}
+	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{resource, templateCRD} {
+		properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties
+		delete(properties["spec"].Properties, "parameterReferences")
+		status := properties["status"]
+		for _, field := range []string{"attemptedInputRevision", "appliedInputRevision", "pendingSubmission"} {
+			delete(status.Properties, field)
+		}
+		delete(status.Properties["operation"].Properties, "deploymentId")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, env.Stop()) })
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	require.NoError(t, err)
+	applyCRD := func(crd *apiextensionsv1.CustomResourceDefinition) {
+		t.Helper()
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(crd)
+		require.NoError(t, err)
+		configuration := client.ApplyConfigurationFromUnstructured(&unstructured.Unstructured{Object: object})
+		require.NoError(t, c.Apply(ctx, configuration, client.FieldOwner("radius-secret-input-upgrade")))
+	}
+	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{resource, templateCRD} {
+		applyCRD(crd)
+	}
+	require.NoError(t, envtest.WaitForCRDs(cfg, []*apiextensionsv1.CustomResourceDefinition{resource, templateCRD},
+		envtest.CRDInstallOptions{MaxTime: 10 * time.Second, PollInterval: 100 * time.Millisecond}))
+	require.NoError(t, ensureDeploymentResourceSchema(ctx, c))
+	require.NoError(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "secret-schema-upgrade"}}))
+	references := map[string]radappiov1alpha3.ParameterReference{
+		"password": {SecretKeyRef: radappiov1alpha3.SecretKeyReference{Name: "credentials", Key: "password"}},
+	}
+	template := &radappiov1alpha3.DeploymentTemplate{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "secret-schema-upgrade", Name: "app"},
+		Spec: radappiov1alpha3.DeploymentTemplateSpec{
+			Template: `{"parameters":{"password":{"type":"secureString"}}}`, ParameterReferences: references,
+		},
+	}
+	require.NoError(t, c.Create(ctx, template))
+	require.Empty(t, template.Spec.ParameterReferences, "startup migration alone does not protect reference fields from pruning")
+	setInputStatus := func() {
+		template.Status.AttemptedInputRevision = "attempt"
+		template.Status.AppliedInputRevision = "applied"
+		template.Status.PendingSubmission = "/pending"
+		template.Status.Operation = &radappiov1alpha3.ResourceOperation{
+			OperationKind: radappiov1alpha3.OperationKindPut, DeploymentID: "/deployment",
+		}
+	}
+	setInputStatus()
+	require.NoError(t, c.Status().Update(ctx, template))
+	require.Empty(t, template.Status.AttemptedInputRevision)
+	require.Empty(t, template.Status.AppliedInputRevision)
+	require.Empty(t, template.Status.PendingSubmission)
+	require.Empty(t, template.Status.Operation.DeploymentID)
+	// Match the documented server-side CRD apply, without forcing ownership.
+	for _, crd := range upgraded {
+		applyCRD(crd)
+	}
+	// Schema updates cannot restore fields already pruned from existing objects.
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(template), template))
+	require.Empty(t, template.Spec.ParameterReferences)
+	require.Eventually(t, func() bool {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(template), template); err != nil {
+			return false
+		}
+		template.Spec.ParameterReferences = references
+		return c.Update(ctx, template) == nil && len(template.Spec.ParameterReferences) == 1
+	}, 10*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(template), template); err != nil {
+			return false
+		}
+		setInputStatus()
+		return c.Status().Update(ctx, template) == nil &&
+			template.Status.AttemptedInputRevision == "attempt" &&
+			template.Status.AppliedInputRevision == "applied" &&
+			template.Status.PendingSubmission == "/pending" &&
+			template.Status.Operation != nil && template.Status.Operation.DeploymentID == "/deployment"
+	}, 10*time.Second, 100*time.Millisecond)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(template), template))
+	require.Equal(t, references, template.Spec.ParameterReferences)
 }

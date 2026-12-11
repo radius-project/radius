@@ -17,8 +17,12 @@ limitations under the License.
 package tools
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,32 +31,41 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/radius-project/radius/internal/tooling"
 	"github.com/stretchr/testify/require"
 )
 
 func TestDownloadToFolder(t *testing.T) {
 	t.Parallel()
 
+	const contents = "downloaded binary"
+	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(contents)))
 	for _, tt := range []struct {
-		name      string
-		status    int
-		truncated bool
-		wantErr   string
+		name             string
+		status           int
+		truncated        bool
+		expectedChecksum string
+		wantErr          string
 	}{
-		{name: "success", status: http.StatusOK},
-		{name: "not found", status: http.StatusNotFound, wantErr: "404 Not Found"},
-		{name: "gateway timeout", status: http.StatusGatewayTimeout, wantErr: "504 Gateway Timeout"},
-		{name: "partial content", status: http.StatusPartialContent, wantErr: "206 Partial Content"},
-		{name: "interrupted download", status: http.StatusOK, truncated: true, wantErr: "unexpected EOF"},
+		{name: "success", status: http.StatusOK, expectedChecksum: checksum},
+		{name: "uppercase checksum", status: http.StatusOK, expectedChecksum: strings.ToUpper(checksum)},
+		{name: "checksum mismatch", status: http.StatusOK, expectedChecksum: strings.Repeat("0", 64), wantErr: "checksum verification failed"},
+		{name: "missing checksum", status: http.StatusOK, wantErr: "no pinned SHA-256 checksum"},
+		{name: "malformed checksum", status: http.StatusOK, expectedChecksum: "invalid", wantErr: "invalid pinned SHA-256 checksum"},
+		{name: "not found", status: http.StatusNotFound, expectedChecksum: checksum, wantErr: "404 Not Found"},
+		{name: "gateway timeout", status: http.StatusGatewayTimeout, expectedChecksum: checksum, wantErr: "504 Gateway Timeout"},
+		{name: "partial content", status: http.StatusPartialContent, expectedChecksum: checksum, wantErr: "206 Partial Content"},
+		{name: "interrupted download", status: http.StatusOK, expectedChecksum: checksum, truncated: true, wantErr: "unexpected EOF"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			const contents = "downloaded binary"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.expectedChecksum == "" || tt.expectedChecksum == "invalid" {
+					t.Error("download attempted without a valid checksum pin")
+				}
 				if tt.truncated {
 					w.Header().Set("Content-Length", fmt.Sprint(len(contents)+10))
 				}
@@ -73,7 +86,7 @@ func TestDownloadToFolder(t *testing.T) {
 						require.NoError(t, os.WriteFile(filename, []byte(previous), 0o755))
 					}
 
-					err := downloadToFolder(filename, server.URL)
+					err := downloadToFolder(filename, server.URL, tt.expectedChecksum)
 					if tt.wantErr == "" {
 						require.NoError(t, err)
 						actual, err := os.ReadFile(filename)
@@ -87,6 +100,9 @@ func TestDownloadToFolder(t *testing.T) {
 					} else {
 						require.ErrorContains(t, err, tt.wantErr)
 						require.ErrorContains(t, err, server.URL)
+						if tt.status == http.StatusOK && !tt.truncated {
+							require.ErrorIs(t, err, ErrChecksum)
+						}
 						if installed {
 							actual, err := os.ReadFile(filename)
 							require.NoError(t, err)
@@ -107,58 +123,43 @@ func TestDownloadToFolder(t *testing.T) {
 }
 
 func TestDownloadTimeoutPreservesExistingBinary(t *testing.T) {
-	t.Parallel()
-
+	// This test temporarily replaces the default transport; it must not run in parallel.
 	for _, installed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
-
-				_, err := w.Write([]byte("partial download"))
-				if err != nil {
-					t.Errorf("write download response: %v", err)
-					return
-				}
-
-				// Send part of the response before stalling the download.
-				w.(http.Flusher).Flush()
-
-				// Wait for the client to cancel the request when its timeout expires.
-				<-r.Context().Done()
-			}))
-			defer server.Close()
-
 			filename := filepath.Join(t.TempDir(), "bin", "bicep")
 			const previous = "previous binary"
-
 			if installed {
 				require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0o755))
 				require.NoError(t, os.WriteFile(filename, []byte(previous), 0o755))
 			}
 
-			// Use a short timeout to exercise the stalled download without delaying the test suite.
-			client := &http.Client{
-				Timeout: time.Second,
-			}
+			synctest.Test(t, func(t *testing.T) {
+				originalTransport := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = originalTransport })
+				body := &stalledDownloadBody{partial: strings.NewReader("partial")}
+				http.DefaultTransport = downloadRoundTripper(func(req *http.Request) (*http.Response, error) {
+					body.ctx = req.Context()
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				})
 
-			err := downloadWithClient(client, filename, server.URL)
-			require.Error(t, err)
-			require.ErrorContains(t, err, server.URL)
+				start := time.Now()
+				err := DownloadToFolder(filename)
+				require.Equal(t, 5*time.Minute, time.Since(start))
+				require.True(t, body.stalled, "download did not reach the stalled response body")
+				var timeout net.Error
+				require.ErrorAs(t, err, &timeout)
+				require.True(t, timeout.Timeout())
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, ErrChecksum)
+			})
 
-			var timeoutErr net.Error
-			require.ErrorAs(t, err, &timeoutErr)
-			require.True(t, timeoutErr.Timeout())
-
-			// A failed download must preserve the installed binary and must not leave a partial binary.
 			if installed {
 				actual, err := os.ReadFile(filename)
 				require.NoError(t, err)
 				require.Equal(t, previous, string(actual))
 			} else {
-				_, err := os.Stat(filename)
-				require.ErrorIs(t, err, os.ErrNotExist)
+				require.NoFileExists(t, filename)
 			}
-
 			temporaryFiles, err := filepath.Glob(filepath.Join(filepath.Dir(filename), ".bicep-*"))
 			require.NoError(t, err)
 			require.Empty(t, temporaryFiles)
@@ -166,39 +167,35 @@ func TestDownloadTimeoutPreservesExistingBinary(t *testing.T) {
 	}
 }
 
-func TestBicepToolManifest(t *testing.T) {
-	t.Parallel()
+type downloadRoundTripper func(*http.Request) (*http.Response, error)
 
-	manifest, err := tooling.LoadManifest(filepath.Join("..", "..", "..", "..", "build", "tools.yaml"))
-	require.NoError(t, err)
-
-	for _, tool := range manifest.Tools {
-		if tool.Name != "bicep" {
-			continue
-		}
-
-		require.Equal(t, tool.Version, bicepVersion, "the build and distributed CLI must pin the same Bicep version")
-		for platform, entry := range tool.Platforms {
-			t.Run(platform, func(t *testing.T) {
-				t.Parallel()
-
-				currentOS, currentArch, ok := strings.Cut(platform, "_")
-				require.True(t, ok)
-				asset, err := GetValidPlatform(currentOS, currentArch)
-				require.NoError(t, err)
-				require.Equal(t, entry.Asset, asset, "the installer and distributed CLI must download the same asset")
-				values, err := tool.TemplateValues(platform, tool.Version)
-				require.NoError(t, err)
-				downloadURL, err := tooling.ExpandTemplate(tool.DownloadTemplate, values)
-				require.NoError(t, err)
-				require.Equal(t, downloadURL, binaryRepo+asset)
-			})
-		}
-		return
-	}
-
-	t.Fatal("Bicep is missing from build/tools.yaml")
+func (f downloadRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
+
+type stalledDownloadBody struct {
+	partial *strings.Reader
+	ctx     context.Context
+	stalled bool
+}
+
+func (b *stalledDownloadBody) Read(p []byte) (int, error) {
+	if b.partial.Len() > 0 {
+		return b.partial.Read(p)
+	}
+	b.stalled = true
+	// Use a fallback so a missing timeout fails the assertion instead of hanging.
+	timer := time.NewTimer(6 * time.Minute)
+	defer timer.Stop()
+	select {
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	case <-timer.C:
+		return 0, io.ErrUnexpectedEOF
+	}
+}
+
+func (*stalledDownloadBody) Close() error { return nil }
 
 func TestGetValidPlatform(t *testing.T) {
 	osArchTests := []struct {
@@ -254,6 +251,14 @@ func TestGetValidPlatform(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.out, platform, "GetValidPlatform() got = %v, want %v", platform, tc.out)
+			if tc.err == nil {
+				if tc.currentOS == "windows" {
+					platform += ".exe"
+				}
+				checksum, err := hex.DecodeString(bicepChecksums[platform])
+				require.NoError(t, err)
+				require.Len(t, checksum, sha256.Size, "every supported platform must have a pinned SHA-256 checksum")
+			}
 		})
 	}
 }

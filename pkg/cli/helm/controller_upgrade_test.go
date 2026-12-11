@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -33,6 +34,78 @@ import (
 
 func expectControllerStrategyMigration(client *MockHelmClient, reuseValues bool) *gomock.Call {
 	return client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", "radius-system", reuseValues).Return(nil).Call
+}
+
+func legacyPortDeployment() *appsv1.Deployment {
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "dynamic-rp", Namespace: "radius-system", UID: "original", ResourceVersion: "1",
+			Labels: map[string]string{helmManagedByLabel: helmManagedByValue},
+			Annotations: map[string]string{
+				helmReleaseNameAnnotation: "radius", helmReleaseNamespaceAnnotation: "radius-system",
+			},
+			ManagedFields: []metav1.ManagedFieldsEntry{{
+				Manager: "rad", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "apps/v1", FieldsType: "FieldsV1",
+				FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"dynamic-rp\"}":{"f:ports":{"k:{\"containerPort\":5443,\"protocol\":\"TCP\"}":{}}}}}}}}`),
+			}},
+		},
+		Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "dynamic-rp", Ports: []corev1.ContainerPort{{Name: "dynamic-rp", ContainerPort: 5443, Protocol: corev1.ProtocolTCP}},
+		}}}}},
+	}
+}
+
+func TestMigrateDynamicRPPortRejectsForeignDeployment(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{helmReleaseNameAnnotation, helmReleaseNamespaceAnnotation, helmManagedByLabel} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			d := legacyPortDeployment()
+			if key == helmManagedByLabel {
+				d.Labels[key] = "another-manager"
+			} else {
+				d.Annotations[key] = "another-release-or-namespace"
+			}
+			client := fake.NewClientset(d)
+			err := migrateDynamicRPPort(t.Context(), client.AppsV1().Deployments(d.Namespace), "radius", d.Namespace)
+			require.ErrorContains(t, err, "not owned by Helm release")
+			require.Len(t, client.Actions(), 1)
+			require.True(t, client.Actions()[0].Matches("get", "deployments"))
+		})
+	}
+}
+
+func TestMigrateDynamicRPPortRejectsStalePatch(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []string{"resourceVersion", "uid"} {
+		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
+			d := legacyPortDeployment()
+			client := fake.NewClientset(d)
+			live := d.DeepCopy()
+			// Change only one precondition so removing either guard breaks its case.
+			if changed == "uid" {
+				live.UID = "replacement"
+			} else {
+				live.ResourceVersion = "2"
+			}
+			live.Labels["owner"] = "operator"
+			live.ManagedFields = append(live.ManagedFields, metav1.ManagedFieldsEntry{
+				Manager: "operator", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "apps/v1", FieldsType: "FieldsV1",
+				FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:owner":{}}}}`),
+			})
+			client.PrependReactor("patch", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+				require.NoError(t, client.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), live, live.Namespace))
+				return false, nil, nil // Let the tracker apply the actual JSON Patch.
+			})
+			deployments := client.AppsV1().Deployments(d.Namespace)
+			err := migrateDynamicRPPort(t.Context(), deployments, "radius", d.Namespace)
+			require.ErrorContains(t, err, "/metadata/"+changed)
+			after, err := deployments.Get(t.Context(), d.Name, metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Equal(t, live, after)
+		})
+	}
 }
 
 func TestMigrateControllerDeployment(t *testing.T) {
@@ -126,10 +199,13 @@ func TestRadiusControllerMigrationFailureStopsUpgrade(t *testing.T) {
 			options := NewDefaultClusterOptions()
 			options.Contour.Disabled = true
 			options.Radius.Reinstall = reinstall
+			options.RadiusInstalled = true
 			expectChartPull(t, client, radiusChartRef(options), newTestContourChart())
+
 			failure := errors.New("controller patch denied")
 			client.EXPECT().MigrateControllerStrategy(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "radius", "radius-system", true).Return(failure)
-			impl := &Impl{Helm: client}
+			impl := withoutUCPAPIService(&Impl{Helm: client})
+			expectRadiusBaseline(t, client, options)
 			var err error
 			if reinstall {
 				err = impl.InstallRadius(t.Context(), options, "test-context")

@@ -60,6 +60,7 @@ test_release_job_graph() {
     expected_jobs='[
         "approve-publication",
         "attest-release",
+        "build-and-push-argocd-plugin-image",
         "build-and-push-bicep-types",
         "build-and-push-helm-chart",
         "build-and-push-remaining-images",
@@ -99,7 +100,8 @@ test_publication_gate() {
         # of the staged draft needs contents write; it must still not publish.
         ."verify-release".permissions.contents == "write" and
         ."verify-release".permissions.packages == "read" and
-        (."verify-release".steps | any(.run == "make verify-release-publication")) and
+        (."verify-release".steps | any(.run == "make verify-release-publication" and
+            .env.RELEASE_VERIFY_PLAN_FILE == "${{ steps.aws-pin.outputs.plan-file }}")) and
         ."approve-publication".environment == "release" and
         (."approve-publication".if | contains("!contains(github.ref_name")) and
         (."finalize-release".if | contains("needs.verify-release.result == '\''success'\''")) and
@@ -110,6 +112,8 @@ test_publication_gate() {
         (."finalize-release".steps | map(.name) |
           index("Recheck outputs after approval") < index("Recheck RC prerequisites after approval") and
           index("Recheck RC prerequisites after approval") < index("Select release aliases")) and
+        (."finalize-release".steps | any(.run == "make recheck-release-publication" and
+            .env.RELEASE_VERIFY_PLAN_FILE == "${{ steps.aws-pin.outputs.plan-file }}")) and
         (."finalize-release".steps | any(.env.INPUT_MODE == "check-rc")) and
         (."finalize-release".steps | any(.env.INPUT_MANIFEST_FILE == "dist/verification/release-manifest.json")) and
         (."finalize-release".steps | map(.name) |
@@ -175,6 +179,7 @@ test_privileged_jobs_require_preflight() {
     for job in \
         goreleaser-release \
         build-and-push-remaining-images \
+        build-and-push-argocd-plugin-image \
         build-and-push-helm-chart \
         build-and-push-bicep-types \
         attest-release \
@@ -320,7 +325,8 @@ test_sibling_release_publication_is_gated_and_resumable() {
         $job.permissions.contents == "read" and
         ($job.steps | [.[] | select(.id == "sibling-token" or .id == "engine-token")] |
             length == 2 and all(.[]; .with."permission-workflows" == "write")) and
-        ($job.steps | any(.env.INPUT_MANIFEST_FILE == "dist/verification/release-manifest.json")) and
+        ($job.steps | any(.env.INPUT_MANIFEST_FILE == "dist/verification/release-manifest.json" and
+            .env.INPUT_PLAN_FILE == "${{ steps.aws-pin.outputs.plan-file }}")) and
         (.["build-summary"].needs | index("publish-sibling-releases") != null)
     ' > /dev/null; then
         fail_test "sibling GitHub Releases bypass publication, serialization or resume reporting"
@@ -466,7 +472,7 @@ test_release_resume_contract() {
     published_guards="$(grep -Fc \
         "needs.release-preflight.outputs.release-state != 'published'" \
         "${RELEASE_WORKFLOW}")"
-    if [[ "${published_guards}" != "8" ]]; then
+    if [[ "${published_guards}" != "9" ]]; then
         fail_test "published releases can re-enter mutating jobs"
         return
     fi
@@ -479,13 +485,13 @@ test_release_resume_contract() {
         fail_test "same-run lock artifacts are not resumable"
         return
     fi
-    if [[ "$(grep -Fc 'assert-images-absent' "${RELEASE_WORKFLOW}")" != "2" ]]; then
+    if [[ "$(grep -Fc 'assert-images-absent' "${RELEASE_WORKFLOW}")" != "3" ]]; then
         fail_test "unlocked immutable images are not guarded before pushes"
         return
     fi
     restage_gates="$(grep -Fc "outputs.state == 'absent'" \
         "${RELEASE_WORKFLOW}")"
-    if [[ "${restage_gates}" != "2" ]]; then
+    if [[ "${restage_gates}" != "3" ]]; then
         fail_test "a partial image set cannot be re-staged"
         return
     fi
