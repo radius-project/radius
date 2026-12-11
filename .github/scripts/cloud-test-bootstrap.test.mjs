@@ -116,6 +116,7 @@ test("sparse capture checkout loads without publisher-only dependencies", async 
 
 for (const missing of [
   ...modules.map(([file]) => file),
+  `${registryAction}/action.yaml`,
   `${registryAction}/pull-image.sh`,
   "build/tools.generated.mk",
   "build/scripts/install-oras.sh",
@@ -126,7 +127,7 @@ for (const missing of [
     await rm(join(base, missing));
     await assert.rejects(checkDependencies(base), (error) => {
       const output = `${error.message}\n${error.stderr ?? ""}`;
-      assert.match(output, /Cannot find module|ENOENT|No such file/);
+      assert.match(output, /Cannot find module|ENOENT|No such file/i);
       assert.ok(output.includes(missing), output);
       if (missing.endsWith(".mjs"))
         assert.match(output, /ERR_MODULE_NOT_FOUND/);

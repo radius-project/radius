@@ -555,7 +555,7 @@ test(
 
 test(
   "native ORAS captures TLS-local registry data without plaintext or insecure TLS",
-  { timeout: 180_000 },
+  { timeout: 360_000 },
   async (t) => {
     const tools = JSON.parse(
       await tool(["yq", "-o=json", ".", "build/tools.yaml"])
@@ -599,10 +599,25 @@ test(
     });
     const ca = join(directory, "certs/localhost/client.crt");
     const name = `cloud-native-tls-${randomUUID()}`;
+    const registryImage =
+      "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
+    await tool(
+      ["bash", ".github/actions/create-local-registry/pull-image.sh"],
+      {
+        env: {
+          ...process.env,
+          INPUT_IMAGE: registryImage,
+          INPUT_RETRIES: "3",
+          INPUT_RETRY_WAIT_SECONDS: "2",
+          INPUT_PULL_TIMEOUT_SECONDS: "45"
+        }
+      }
+    );
     id = (
       await tool([
         "docker",
         "create",
+        "--pull=never",
         "--name",
         name,
         "-p",
@@ -613,7 +628,7 @@ test(
         "REGISTRY_HTTP_TLS_CERTIFICATE=/certs/client.crt",
         "-e",
         "REGISTRY_HTTP_TLS_KEY=/certs/client.key",
-        "registry:2"
+        registryImage
       ])
     ).trim();
     await tool(["docker", "start", id]);
