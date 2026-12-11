@@ -44,11 +44,15 @@ tests:
           path: spec.failurePolicy
           value: Fail
         documentIndex: 0
-      - equal:
+      - lengthEqual:
           path: spec.matchConditions
-          value:
-            - name: application-identity
-              expression: 'request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp"]'
+          count: 1
+        documentIndex: 0
+      - equal:
+          path: spec.matchConditions[0].expression
+          value: >-
+            request.userInfo.username in ["system:serviceaccount:radius-system:radius-template"] ||
+            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
         documentIndex: 0
       - isKind:
           of: ValidatingAdmissionPolicyBinding
@@ -96,7 +100,7 @@ tests:
           path: spec.variables
           content:
             name: controlPlaneServiceAccounts
-            expression: '["ucp","applications-rp","dynamic-rp","bicep-de","controller","dashboard","database","radius-api-readiness","pre-upgrade"]'
+            expression: '["ucp","applications-rp","dynamic-rp","bicep-de","controller","dashboard","database","radius-api-readiness","pre-upgrade","radius-template","radius-recipe"]'
         documentIndex: 0
       - contains:
           path: spec.variables
@@ -114,7 +118,9 @@ tests:
     asserts:
       - equal:
           path: spec.matchConditions[0].expression
-          value: "request.userInfo.username in [\"o'brien \\\"co\\\"\\\\path\"]"
+          value: >-
+            request.userInfo.username in ["o'brien \"co\"\\path"] ||
+            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
         documentIndex: 0
 
   - it: uses custom application identities
@@ -127,5 +133,7 @@ tests:
     asserts:
       - equal:
           path: spec.matchConditions[0].expression
-          value: 'request.userInfo.username in ["system:serviceaccount:apps:template","alice"]'
+          value: >-
+            request.userInfo.username in ["system:serviceaccount:apps:template","alice"] ||
+            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
         documentIndex: 0

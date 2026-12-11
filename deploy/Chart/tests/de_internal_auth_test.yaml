@@ -351,6 +351,18 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
+            name: RADIUS_CREDENTIAL_BROKER_URL
+            value: https://ucp.radius-test.svc:9444
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RADIUS_AUTHZ_MODE
+            value: enforce
+        template: de/deployment.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: RADIUS_INTERNAL_TLS_CERTIFICATE_DIRECTORY
             value: /var/run/radius/spiffe
         template: de/deployment.yaml

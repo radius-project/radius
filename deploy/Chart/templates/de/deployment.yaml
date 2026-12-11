@@ -132,7 +132,11 @@ spec:
         - name: RADIUSBACKENDURL
         {{- if $auth }}
           value: {{ if eq $provider "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3
+        - name: RADIUS_CREDENTIAL_BROKER_URL
+          value: {{ if eq $provider "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444
         - name: RADIUS_INTERNAL_AUTH_MODE
+          value: {{ include "radius.authz.mode" . | quote }}
+        - name: RADIUS_AUTHZ_MODE
           value: {{ include "radius.authz.mode" . | quote }}
         - name: RADIUS_INTERNAL_AUTH_NAMESPACE
           value: {{ .Release.Namespace | quote }}

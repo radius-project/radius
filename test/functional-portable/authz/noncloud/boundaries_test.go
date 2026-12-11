@@ -94,10 +94,12 @@ func Test_Boundary_UnassignedDataAccessWrite(t *testing.T) {
 	t.Skip("enabled by D2")
 }
 
-// Expected: an application template that creates a ClusterRole is denied by the
-// namespace-limited template identity with AuthorizationFailed (403).
+// Expected: the namespace-limited, broker-issued template identity cannot create a ClusterRole
+// (Kubernetes Forbidden, 403) and the approved recipe identity can. The test acts as both
+// identities directly; deploying a template through the engine with them needs the
+// deployment engine to request broker tokens.
 func Test_Boundary_TemplateClusterRoleDenied(t *testing.T) {
-	t.Skip("enabled by D7")
+	testTemplateClusterRoleDenied(t)
 }
 
 // Expected: with --tls-provider external, a ServiceAccount token issued for one receiver

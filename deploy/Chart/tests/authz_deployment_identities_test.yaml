@@ -1,0 +1,99 @@
+suite: test broker-issued deployment identities
+templates:
+  - global/deployment-identities.yaml
+release:
+  name: radius
+  namespace: radius-system
+tests:
+  - it: renders nothing when authorization is off
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders nothing in dryRun, where nothing is brokered
+    set:
+      global.rbac.dryRun: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: creates tokenless identities that UCP alone can mint tokens for and bind
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 8
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+        documentIndex: 0
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+        documentIndex: 1
+      - equal:
+          path: roleRef.name
+          value: cluster-admin
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: radius-recipe-cluster-admin
+        documentIndex: 3
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["serviceaccounts/token"]
+              resourceNames: ["radius-template", "radius-recipe"]
+              verbs: ["create"]
+        documentIndex: 4
+      - equal:
+          path: subjects
+          value: &ucp [{kind: ServiceAccount, name: ucp, namespace: radius-system}]
+        documentIndex: 5
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["rolebindings"]
+              verbs: ["create", "get", "update"]
+            - apiGroups: ["rbac.authorization.k8s.io"]
+              resources: ["clusterroles"]
+              resourceNames: ["radius-template"]
+              verbs: ["bind"]
+            - apiGroups: [""]
+              resources: ["namespaces"]
+              resourceNames: ["kube-system"]
+              verbs: ["get"]
+        documentIndex: 6
+      - equal:
+          path: subjects
+          value: *ucp
+        documentIndex: 7
+
+  - it: limits the template role to namespaced workload APIs plus operator rules, and uses the configured recipe role
+    set:
+      global.rbac.enabled: true
+      global.rbac.identities.recipeClusterRole: radius-recipes
+      global.rbac.identities.templateAdditionalRules:
+        - {apiGroups: [dapr.io], resources: [components], verbs: [get, create]}
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: [configmaps, endpoints, events, persistentvolumeclaims, pods, pods/attach, pods/eviction, pods/exec, pods/log, pods/portforward, podtemplates, replicationcontrollers, replicationcontrollers/scale, secrets, serviceaccounts, serviceaccounts/token, services]
+              verbs: &verbs [get, list, watch, create, update, patch, delete, deletecollection]
+            - apiGroups: [apps, autoscaling, batch, coordination.k8s.io, discovery.k8s.io, events.k8s.io, networking.k8s.io, policy, rbac.authorization.k8s.io]
+              resources: ["*"]
+              verbs: *verbs
+            - {apiGroups: [dapr.io], resources: [components], verbs: [get, create]}
+        documentIndex: 2
+      - equal:
+          path: roleRef.name
+          value: radius-recipes
+        documentIndex: 3
+      - equal:
+          path: metadata.name
+          value: radius-recipe-radius-recipes
+        documentIndex: 3
