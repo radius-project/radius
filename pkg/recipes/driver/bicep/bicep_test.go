@@ -2811,3 +2811,75 @@ func Test_Bicep_Execute_RecoversPendingDeployments(t *testing.T) {
 		})
 	}
 }
+
+func Test_Bicep_FindSecretIDs(t *testing.T) {
+	t.Parallel()
+	const (
+		acrSecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/acr"
+		ecrSecretID = "/planes/radius/local/resourcegroups/default/providers/Radius.Security/secrets/ecr"
+	)
+	authentication := func(entries map[string]corerp_datamodel.RegistrySecretConfig) recipes.Configuration {
+		return recipes.Configuration{
+			RecipeConfig: corerp_datamodel.RecipeConfigProperties{
+				Bicep: corerp_datamodel.BicepConfigProperties{Authentication: entries},
+			},
+		}
+	}
+
+	testset := []struct {
+		name         string
+		envConfig    recipes.Configuration
+		templatePath string
+		expected     map[string][]string
+	}{
+		{
+			name: "recipe from a registry with no entry reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID, AuthenticationMethod: "BasicAuth"},
+			}),
+			templatePath: "ghcr.io/radius-project/recipes/local-dev/secrets:latest",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "recipe from the configured registry reads its secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID, AuthenticationMethod: "BasicAuth"},
+				"123456789012.dkr.ecr.us-west-2.amazonaws.com": {Secret: ecrSecretID},
+			}),
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{acrSecretID: {}},
+		},
+		{
+			name:         "no authentication configured",
+			envConfig:    recipes.Configuration{},
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "entry without a secret reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {AuthenticationMethod: "AzureWI"},
+			}),
+			templatePath: "test.azurecr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+		{
+			name: "unparseable template path reads no secret",
+			envConfig: authentication(map[string]corerp_datamodel.RegistrySecretConfig{
+				"test.azurecr.io": {Secret: acrSecretID},
+			}),
+			templatePath: "test.azu recr.io/recipes/redis:1.0",
+			expected:     map[string][]string{},
+		},
+	}
+
+	for _, tc := range testset {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d := &bicepDriver{}
+			secretIDs, err := d.FindSecretIDs(t.Context(), tc.envConfig, recipes.EnvironmentDefinition{TemplatePath: tc.templatePath})
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, secretIDs)
+		})
+	}
+}
