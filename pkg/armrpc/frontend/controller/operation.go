@@ -33,6 +33,9 @@ import (
 const (
 	// defaultAsyncPutTimeout is the default timeout duration of async put operation.
 	defaultAsyncPutTimeout = time.Duration(2) * time.Minute
+
+	// rollbackTimeout bounds the rollback of a resource whose async operation couldn't be queued.
+	rollbackTimeout = 30 * time.Second
 )
 
 // Operation is the base operation controller.
@@ -186,8 +189,12 @@ func (c *Operation[P, T]) prepareAsyncOperation(ctx context.Context, newResource
 	}
 
 	if err := c.StatusManager().QueueAsyncOperation(ctx, serviceCtx, options); err != nil {
+		// Queueing often fails because the request was cancelled. Roll back anyway, or the resource keeps
+		// its initial state with no operation, and every later request for it gets 409.
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+		defer cancel()
 		P(newResource).SetProvisioningState(v1.ProvisioningStateFailed)
-		_, rbErr := c.SaveResource(ctx, serviceCtx.ResourceID.String(), newResource, *etag)
+		_, rbErr := c.SaveResource(rbCtx, serviceCtx.ResourceID.String(), newResource, *etag)
 		if rbErr != nil {
 			return nil, rbErr
 		}
