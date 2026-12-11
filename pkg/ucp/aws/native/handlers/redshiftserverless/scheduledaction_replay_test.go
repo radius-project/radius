@@ -61,7 +61,7 @@ func Test_Replay_ScheduledAction(t *testing.T) {
 		Session:    s,
 		Properties: properties,
 		Update:     with(properties, map[string]any{"Enabled": false, "Schedule": map[string]any{"Cron": "cron(0 3 * * ? *)"}}),
-		Poll: 5 * time.Second,
+		Poll:       5 * time.Second,
 	}.Run(t)
 }
 

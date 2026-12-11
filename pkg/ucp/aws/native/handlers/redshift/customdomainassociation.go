@@ -73,6 +73,11 @@ const (
 	// domainReadyTimeout is how long UCP waits for a busy cluster before it sends a change, such as while a resize
 	// runs.
 	domainReadyTimeout = 30 * time.Minute
+
+	// domainCreateVisibility is how long after CreateCustomDomainAssociation DescribeClusters may still not show the
+	// cluster's new domain (native.Options.CreateVisibility). AWS doesn't document how soon Redshift shows it, so this
+	// is a margin, not a measurement.
+	domainCreateVisibility = 30 * time.Second
 )
 
 // domainOnce makes the SDK send a create or an update once. A change whose response is lost may have taken effect and
@@ -104,7 +109,12 @@ func (h *CustomDomainAssociation) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *CustomDomainAssociation) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier, ReadyTimeout: domainReadyTimeout}
+	return native.Options{
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		ReadyTimeout:     domainReadyTimeout,
+		CreateVisibility: domainCreateVisibility,
+	}
 }
 
 // invalidDomain is the failure of a template value the handler can't send. It names the property and what it must be,

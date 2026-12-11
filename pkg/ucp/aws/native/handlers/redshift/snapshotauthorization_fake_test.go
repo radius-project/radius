@@ -233,7 +233,9 @@ func (f *snapshotFake) DescribeClusterSnapshots(ctx context.Context, in *redshif
 		arns = slices.DeleteFunc(arns, func(arn string) bool { return !strings.HasSuffix(arn, ":snapshot:"+parts[2]+"/"+parts[3]) })
 	}
 	if in.SnapshotType != nil {
-		arns = slices.DeleteFunc(arns, func(arn string) bool { return awsapi.String(f.store.Resource(snapshotStoreType, arn), "Type") != *in.SnapshotType })
+		arns = slices.DeleteFunc(arns, func(arn string) bool {
+			return awsapi.String(f.store.Resource(snapshotStoreType, arn), "Type") != *in.SnapshotType
+		})
 	}
 	limit := 100
 	if in.MaxRecords != nil {

@@ -77,6 +77,11 @@ const (
 
 	// snapshotReadyTimeout is how long UCP waits for a snapshot AWS is still taking before it authorizes an account.
 	snapshotReadyTimeout = 30 * time.Minute
+
+	// snapshotCreateVisibility is how long after AuthorizeSnapshotAccess DescribeClusterSnapshots may still not list
+	// the account (native.Options.CreateVisibility). AWS doesn't document how soon Redshift lists it, so this is a
+	// margin, not a measurement.
+	snapshotCreateVisibility = 30 * time.Second
 )
 
 // snapshotOnce makes the SDK send an authorization once. One whose response is lost may have taken effect, so a retry
@@ -106,7 +111,12 @@ func (h *SnapshotAuthorization) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *SnapshotAuthorization) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier, ReadyTimeout: snapshotReadyTimeout}
+	return native.Options{
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		ReadyTimeout:     snapshotReadyTimeout,
+		CreateVisibility: snapshotCreateVisibility,
+	}
 }
 
 // invalidSnapshotAuth is the failure of a template value the handler can't send. It names the property and what it

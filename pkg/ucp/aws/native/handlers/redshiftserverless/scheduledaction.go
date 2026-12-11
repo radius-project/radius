@@ -64,6 +64,11 @@ const (
 	// schedulePrefixMax is the longest snapshot name prefix AWS takes, and scheduleTagsMax the most tags.
 	schedulePrefixMax = 235
 	scheduleTagsMax   = 200
+
+	// scheduleCreateVisibility is how long after CreateScheduledAction GetScheduledAction may still not show the new
+	// action (native.Options.CreateVisibility). AWS doesn't document how soon Redshift Serverless shows it, so this is
+	// a margin, not a measurement.
+	scheduleCreateVisibility = 30 * time.Second
 )
 
 // ScheduledAction serves AWS::RedshiftServerless::ScheduledAction: an action Redshift Serverless runs on a schedule,
@@ -87,10 +92,11 @@ func (h *ScheduledAction) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *ScheduledAction) Options() native.Options {
 	return native.Options{
-		List:         native.ListRegion,
-		Recovery:     native.RecoverByIdentifier,
-		NameProperty: "ScheduledActionName",
-		Equivalent:   scheduleEquivalent,
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		NameProperty:     "ScheduledActionName",
+		Equivalent:       scheduleEquivalent,
+		CreateVisibility: scheduleCreateVisibility,
 	}
 }
 
