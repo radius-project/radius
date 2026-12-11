@@ -242,7 +242,7 @@ spec:
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
-        {{- include "radius.targetCluster.env" . | nindent 8 }}
+        {{- include "radius.targetCluster.env" (dict "root" . "component" "dynamic-rp") | nindent 8 }}
         ports:
         - containerPort: 8082
           name: dynamic-rp
@@ -294,7 +294,7 @@ spec:
           mountPath: /etc/ssl/certs
           readOnly: true
         {{- end }}
-        {{- include "radius.targetCluster.volumeMount" . | nindent 8 }}
+        {{- include "radius.targetCluster.volumeMount" (dict "root" . "component" "dynamic-rp") | nindent 8 }}
         {{- if .Values.dynamicrp.resources }}
         resources:{{ toYaml .Values.dynamicrp.resources | nindent 10 }}
         {{- end }}
@@ -412,4 +412,4 @@ spec:
         - name: ssl-certs
           emptyDir: {}
         {{- end }}
-        {{- include "radius.targetCluster.volume" . | nindent 8 }}
+        {{- include "radius.targetCluster.volume" (dict "root" . "component" "dynamic-rp") | nindent 8 }}

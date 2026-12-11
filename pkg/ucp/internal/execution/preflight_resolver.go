@@ -591,13 +591,10 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		return DeploymentPlan{}, errors.New("deployment engine preflight describes another deployment")
 	}
 
-	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}}
+	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}, namespaces: map[string]EnvironmentNamespace{}}
 	e.add(Route{Method: http.MethodPut, Path: path})
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
-	}
-	if len(e.kubernetesOperations) > 0 {
-		return DeploymentPlan{}, ErrKubernetesNamespaceUnbound
 	}
 	// A deployment may name any number of applications and environments. An
 	// application it references but does not write is existing: the
@@ -613,11 +610,21 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 			return DeploymentPlan{}, fmt.Errorf("preflight read reference to AWS collection %q names no planned read", collection)
 		}
 	}
+	if len(e.kubernetesOperations) > 0 && e.namespaceErr != nil {
+		return DeploymentPlan{}, e.namespaceErr
+	}
 	var environmentScope *CloudScope
 	environmentScopes := make(map[string]CloudScope, len(e.scopes))
+	var environmentNamespaces map[string]EnvironmentNamespace
 	for _, id := range e.environments {
 		if scope, ok := e.scopes[strings.ToLower(id)]; ok {
 			environmentScopes[strings.ToLower(id)] = scope
+		}
+		if namespace, ok := e.namespaces[strings.ToLower(id)]; ok && len(e.kubernetesOperations) > 0 {
+			if environmentNamespaces == nil {
+				environmentNamespaces = map[string]EnvironmentNamespace{}
+			}
+			environmentNamespaces[strings.ToLower(id)] = namespace
 		}
 	}
 	if len(e.environments) == 1 {
@@ -640,16 +647,18 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 			TemplateDigest: input.Digest, ExpansionDigest: result.ExpansionDigest,
 			PropertyReferences: e.properties,
 		},
-		Requests:             e.routes,
-		Reads:                e.reads,
-		Checks:               checks,
-		Bodies:               e.bodies,
-		EnvironmentScope:     environmentScope,
-		AzureScope:           azureScope,
-		AWSScope:             input.AWS,
-		EnvironmentScopes:    environmentScopes,
-		ExistingApplications: existing,
-		ExpiresAt:            now.Add(DefaultLifetime),
+		Requests:              e.routes,
+		Reads:                 e.reads,
+		Checks:                checks,
+		Bodies:                e.bodies,
+		EnvironmentScope:      environmentScope,
+		AzureScope:            azureScope,
+		AWSScope:              input.AWS,
+		EnvironmentScopes:     environmentScopes,
+		ExistingApplications:  existing,
+		Kubernetes:            e.kubernetesOperations,
+		EnvironmentNamespaces: environmentNamespaces,
+		ExpiresAt:             now.Add(DefaultLifetime),
 	}, nil
 }
 
@@ -702,6 +711,12 @@ type expansion struct {
 	// scopes are the cloud scopes the expansion's environment writes declare,
 	// by lowercased environment ID.
 	scopes map[string]CloudScope
+	// namespaces are the Kubernetes namespaces the expansion's environment
+	// writes name, by lowercased environment ID.
+	namespaces map[string]EnvironmentNamespace
+	// namespaceErr is why an environment write's Kubernetes namespace is
+	// unusable.
+	namespaceErr error
 	// lookupReferences are the AWS collections that read references name;
 	// each must be the target of a planned read by identifier.
 	lookupReferences []string
@@ -1058,8 +1073,9 @@ func (e *expansion) property(op preflight.Operation, source string, ref prefligh
 	return nil
 }
 
-// environmentScope records the cloud scope a write of an environment at path
-// declares in body. Writes of one environment must agree.
+// environmentScope records the cloud scope and Kubernetes namespace a write
+// of an environment at path declares in body. Writes of one environment must
+// agree.
 func (e *expansion) environmentScope(path string, body []byte) error {
 	id, err := resources.ParseResource(path)
 	if err != nil || !isEnvironmentType(id.Type()) {
@@ -1074,6 +1090,18 @@ func (e *expansion) environmentScope(path string, body []byte) error {
 		return fmt.Errorf("%w: preflight writes environment %q with different cloud scopes", ErrCloudScopeConflict, path)
 	}
 	e.scopes[key] = scope
+	// A namespace matters only to Kubernetes extension operations, so an
+	// unusable one fails the plan only when it has them.
+	var namespace EnvironmentNamespace
+	if namespace.Name, namespace.Defaulted, err = EnvironmentKubernetesNamespace(id.Type(), body); err != nil {
+		e.namespaceErr = fmt.Errorf("%w: environment %q: %w", ErrKubernetesNamespaceUnbound, path, err)
+		return nil
+	}
+	if previous, ok := e.namespaces[key]; ok && previous != namespace {
+		e.namespaceErr = fmt.Errorf("%w: preflight writes environment %q: %w", ErrKubernetesNamespaceUnbound, path, errKubernetesNamespaceConflict)
+		return nil
+	}
+	e.namespaces[key] = namespace
 	return nil
 }
 

@@ -6,6 +6,8 @@ package providers
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -59,7 +61,7 @@ func TestBrokeredAWSProviderUsesOperationToken(t *testing.T) {
 
 	t.Run("environment region", func(t *testing.T) {
 		broker := &providerBroker{}
-		config, err := NewBrokeredAWSProvider(authz.ModeEnforce, broker).BuildConfig(ctx, awsScopedConfig("eu-west-1"))
+		config, err := (&brokeredAWSProvider{mode: authz.ModeEnforce, broker: broker}).BuildConfig(ctx, awsScopedConfig("eu-west-1"))
 		require.NoError(t, err)
 		require.Equal(t, map[string]any{
 			awsRegionParam:       "eu-west-1",
@@ -72,7 +74,7 @@ func TestBrokeredAWSProviderUsesOperationToken(t *testing.T) {
 
 	t.Run("token region without environment scope", func(t *testing.T) {
 		broker := &providerBroker{}
-		config, err := NewBrokeredAWSProvider(authz.ModeEnforce, broker).BuildConfig(ctx, &recipes.Configuration{})
+		config, err := (&brokeredAWSProvider{mode: authz.ModeEnforce, broker: broker}).BuildConfig(ctx, &recipes.Configuration{})
 		require.NoError(t, err)
 		require.Equal(t, "us-west-2", config[awsRegionParam])
 		require.Equal(t, "brokered-session", config[awsSessionTokenParam])
@@ -102,7 +104,7 @@ func TestBrokeredAWSProviderFailsClosed(t *testing.T) {
 			if tc.held {
 				ctx = dataaccess.WithOperation(ctx, op)
 			}
-			config, err := NewBrokeredAWSProvider(authz.ModeEnforce, issuer).BuildConfig(ctx, tc.env)
+			config, err := (&brokeredAWSProvider{mode: authz.ModeEnforce, broker: issuer}).BuildConfig(ctx, tc.env)
 			require.Error(t, err)
 			require.Nil(t, config)
 			if tc.broker != nil {
@@ -114,7 +116,7 @@ func TestBrokeredAWSProviderFailsClosed(t *testing.T) {
 
 func TestBrokeredAzureProviderFailsClosed(t *testing.T) {
 	ctx := dataaccess.WithOperation(t.Context(), providerOperation())
-	config, err := NewBrokeredAzureProvider(authz.ModeEnforce).BuildConfig(ctx, &recipes.Configuration{
+	config, err := (&brokeredAzureProvider{mode: authz.ModeEnforce}).BuildConfig(ctx, &recipes.Configuration{
 		Providers: datamodel.Providers{Azure: datamodel.ProvidersAzure{Scope: "/subscriptions/sub/resourceGroups/rg"}},
 	})
 	require.ErrorContains(t, err, "azurerm")
@@ -122,9 +124,9 @@ func TestBrokeredAzureProviderFailsClosed(t *testing.T) {
 }
 
 func TestGetBrokeredTerraformProviders(t *testing.T) {
-	broker := &providerBroker{}
-	providers := GetBrokeredTerraformProviders(authz.ModeEnforce, broker)
-	require.ElementsMatch(t, []string{AWSProviderName, AzureProviderName, KubernetesProviderName}, keys(providers))
+	kubernetes := &kubernetesBroker{endpoint: credentialbroker.KubernetesEndpoint{Server: "https://target.example:6443"}}
+	providers := GetBrokeredTerraformProviders(authz.ModeEnforce, &providerBroker{}, kubernetes)
+	require.ElementsMatch(t, []string{AWSProviderName, AzureProviderName, KubernetesProviderName}, slices.Collect(maps.Keys(providers)))
 
 	ctx := dataaccess.WithOperation(t.Context(), providerOperation())
 	config, err := providers[AWSProviderName].BuildConfig(ctx, awsScopedConfig("us-east-1"))
@@ -132,12 +134,9 @@ func TestGetBrokeredTerraformProviders(t *testing.T) {
 	require.Equal(t, "BROKEREDACCESSKEY", config[awsAccessKeyParam])
 	_, err = providers[AzureProviderName].BuildConfig(ctx, nil)
 	require.Error(t, err)
-}
-
-func keys(m map[string]Provider) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	return out
+	config, err = providers[KubernetesProviderName].BuildConfig(ctx, &recipes.Configuration{})
+	require.NoError(t, err)
+	require.Equal(t, "brokered-kube-token", config[kubernetesTokenParam])
+	require.NotContains(t, config, "config_path")
+	require.Len(t, kubernetes.grants, 1)
 }

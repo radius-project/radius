@@ -145,8 +145,6 @@ tests:
       global.rootCA.cert: test-ca
       global.rootCA.volumeName: radius-ca
       global.rootCA.mountPath: /var/run/radius/ca
-      global.targetCluster.enabled: true
-      global.targetCluster.mountPath: /var/run/radius/spiffe
     asserts:
       - contains:
           path: spec.template.spec.volumes
@@ -160,6 +158,26 @@ tests:
             name: radius-ca
             mountPath: /var/run/radius/ca
           any: true
+
+  # In external mode the chart mounts no SPIFFE certificate, so that path is free for the target
+  # kubeconfig, which only UCP's credential broker mounts in enforce.
+  - it: allows the SPIFFE path for the UCP target kubeconfig in external mode
+    templates:
+      - ucp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+      global.rbac.tls.provider: external
+      global.targetCluster.enabled: true
+      global.targetCluster.mountPath: /var/run/radius/spiffe
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: target-kubeconfig
+            mountPath: /var/run/radius/spiffe
+            readOnly: true
 
   - it: still rejects projected token volume names in external mode
     templates:
@@ -178,6 +196,8 @@ tests:
       - ucp/deployment.yaml
     set:
       global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
       global.rbac.tls.provider: external
       global.targetCluster.enabled: true
       global.targetCluster.mountPath: /var/run/radius/tokens/ucp

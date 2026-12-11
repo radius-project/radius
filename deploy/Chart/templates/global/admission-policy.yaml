@@ -4,7 +4,7 @@ audits (dryRun) workloads in the control-plane namespace, naming the rule in the
 Rendered only when authorization is not off and the cluster serves ValidatingAdmissionPolicy
 (Kubernetes 1.30+).
 The broker-issued template identity cannot change this policy. bicep-de keeps its cluster-admin
-binding until the deployment engine deploys with broker-issued tokens, and can still change it.
+binding, and can still change it, unless it deploys with broker-issued tokens in enforce.
 */ -}}
 {{- $mode := include "radius.authz.mode" . -}}
 {{- if and (ne $mode "off") (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") }}

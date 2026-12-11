@@ -33,6 +33,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // DefaultLifetime and Retention implement the design's initial fixed durations.
@@ -731,6 +732,9 @@ func validateApproval(a model.Approval) error {
 	if a.CloudEnvironment != "" && (len(a.Environments) < 2 || !slices.Contains(a.Environments, a.CloudEnvironment)) {
 		return invalid("execution cloud environment must be one of several approved environments")
 	}
+	if err := validKubernetesNamespaces(a); err != nil {
+		return err
+	}
 	for _, bound := range a.Bounds {
 		if !slices.Contains(a.Actions, bound.Action) || !slices.Contains(a.Targets, bound.Target) {
 			return invalid("execution bounds must match approved actions and targets")
@@ -775,6 +779,23 @@ func validateApproval(a model.Approval) error {
 		return err
 	}
 	return model.ValidateRootInput(a)
+}
+
+// validKubernetesNamespaces requires a record's Kubernetes namespaces to be
+// sorted, distinct namespace names of a record that binds an environment.
+func validKubernetesNamespaces(a model.Approval) error {
+	if len(a.KubernetesNamespaces) == 0 {
+		return nil
+	}
+	if len(a.EnvironmentIDs()) == 0 {
+		return invalid("execution Kubernetes namespaces require an approved environment")
+	}
+	for i, namespace := range a.KubernetesNamespaces {
+		if len(validation.IsDNS1123Label(namespace)) > 0 || (i > 0 && a.KubernetesNamespaces[i-1] >= namespace) {
+			return invalid("execution Kubernetes namespaces must be sorted, distinct namespace names")
+		}
+	}
+	return nil
 }
 
 func validateQueueWaitLimit(limit *time.Duration) error {

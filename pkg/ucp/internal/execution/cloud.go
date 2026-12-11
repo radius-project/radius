@@ -31,6 +31,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -453,6 +454,10 @@ type EnvironmentScopes interface {
 	// record names, or ErrApplicationNotFound when application does not
 	// exist.
 	ApplicationEnvironment(ctx context.Context, application string) (string, error)
+	// KubernetesNamespace returns the Kubernetes namespace environment's
+	// stored record names (see EnvironmentKubernetesNamespace), or
+	// ErrEnvironmentNotFound when environment does not exist.
+	KubernetesNamespace(ctx context.Context, environment string) (string, error)
 }
 
 // ErrEnvironmentNotFound means a deployment's environment does not exist, so
@@ -506,6 +511,63 @@ func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, err
 		return CloudScope{}, fmt.Errorf("%q is not an environment type", environmentType)
 	}
 	return scope, nil
+}
+
+// errKubernetesNamespaceConflict means an environment body names its
+// Kubernetes namespace several times with different values.
+var errKubernetesNamespaceConflict = errors.New("the environment names conflicting Kubernetes namespaces")
+
+// EnvironmentKubernetesNamespace returns the Kubernetes namespace that an
+// environment body of type environmentType names:
+// properties.compute.namespace when properties.compute.kind is kubernetes for
+// Applications.Core, and properties.providers.kubernetes.namespace for
+// Radius.Core. defaulted reports a Radius.Core body with a Kubernetes provider
+// and no namespace, which the resource provider gives the deployment target's
+// default namespace and stores. A body may also carry case variants of each
+// member; variants that disagree, a value that is not a string and a name
+// that is not a namespace name are errors.
+func EnvironmentKubernetesNamespace(environmentType string, body []byte) (namespace string, defaulted bool, err error) {
+	properties := jsonMembers([]json.RawMessage{body}, "properties")
+	radiusCore := model.SameID(environmentType, "Radius.Core/environments")
+	var parent []json.RawMessage
+	switch {
+	case radiusCore:
+		parent = jsonMembers(jsonMembers(properties, "providers"), "kubernetes")
+	case model.SameID(environmentType, "Applications.Core/environments"):
+		compute := jsonMembers(properties, "compute")
+		kind, err := kubernetesString(compute, "kind")
+		if err != nil || kind != "kubernetes" {
+			return "", false, err
+		}
+		parent = compute
+	default:
+		return "", false, fmt.Errorf("%q is not an environment type", environmentType)
+	}
+	if namespace, err = kubernetesString(parent, "namespace"); err != nil {
+		return "", false, err
+	}
+	if namespace != "" && len(validation.IsDNS1123Label(namespace)) > 0 {
+		return "", false, fmt.Errorf("environment Kubernetes namespace %q is not a namespace name", namespace)
+	}
+	defaulted = namespace == "" && len(parent) > 0 && radiusCore
+	return namespace, defaulted, nil
+}
+
+// kubernetesString returns the string member name of objects, every case
+// variant of which must agree.
+func kubernetesString(objects []json.RawMessage, name string) (string, error) {
+	var value string
+	for i, raw := range jsonMembers(objects, name) {
+		var v string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return "", fmt.Errorf("environment Kubernetes %s is not a string", name)
+		}
+		if i > 0 && v != value {
+			return "", errKubernetesNamespaceConflict
+		}
+		value = v
+	}
+	return value, nil
 }
 
 // ApplicationRecordEnvironment returns the properties.environment an

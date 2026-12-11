@@ -285,6 +285,12 @@ func TestInvalidCreation(t *testing.T) {
 			}
 		},
 		func(a *model.Approval) { a.ParentRecordID = "../escape" },
+		func(a *model.Approval) { a.KubernetesNamespaces = []string{"b", "a"} },
+		func(a *model.Approval) { a.KubernetesNamespaces = []string{"a", "a"} },
+		func(a *model.Approval) { a.KubernetesNamespaces = []string{"Dev"} },
+		func(a *model.Approval) {
+			a.KubernetesNamespaces, a.Environment, a.Provenance = []string{"dev"}, "", &model.Provenance{}
+		},
 	} {
 		a := approval()
 		mutate(&a)
@@ -293,6 +299,11 @@ func TestInvalidCreation(t *testing.T) {
 	}
 	_, _, err := s.CreateRecord(t.Context(), approval(), *now)
 	require.Error(t, err)
+
+	namespaced := approval()
+	namespaced.KubernetesNamespaces = []string{"dev", "prod"}
+	_, _, err = s.CreateRecord(t.Context(), namespaced, time.Time{})
+	require.NoError(t, err)
 
 	environmentOnly := approval()
 	environmentOnly.Application = ""

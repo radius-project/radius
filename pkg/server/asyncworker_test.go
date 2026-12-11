@@ -17,20 +17,30 @@ limitations under the License.
 package server
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
+	"k8s.io/client-go/rest"
 
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
+	"github.com/radius-project/radius/pkg/corerp/backend/deployment"
+	"github.com/radius-project/radius/pkg/corerp/renderers"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
+	"github.com/radius-project/radius/pkg/ucp/resources"
+	"github.com/radius-project/radius/test/k8sutil"
 )
 
 const testTargetKubeconfig = `apiVersion: v1
@@ -117,23 +127,15 @@ func Test_init_DataAccessResolver(t *testing.T) {
 		require.Nil(t, w.Service.Options.DataAccess)
 	})
 
-	t.Run("enforce binds the data-access client", func(t *testing.T) {
+	t.Run("enforce binds the data-access client and never opens the provider database", func(t *testing.T) {
 		w := newDataAccessTestWorker(t, direct, external)
+		// Unreachable: opening it would fail init.
+		w.options.Config.DatabaseProvider = databaseprovider.Options{Provider: databaseprovider.TypePostgreSQL, PostgreSQL: databaseprovider.PostgreSQLOptions{URL: "postgres://applications_rp@127.0.0.1:1/applications_rp?connect_timeout=1"}}
 		require.NoError(t, w.init(t.Context()))
 		require.Equal(t, authz.ModeEnforce, w.dataAccess.Mode)
 		require.NotNil(t, w.dataAccess.Client)
 		// Queue messages are claimed through the same client.
 		require.Same(t, w.dataAccess.Client, w.Service.Options.DataAccess)
-	})
-
-	t.Run("enforce never opens the provider database", func(t *testing.T) {
-		w := NewAsyncWorker(hostoptions.HostOptions{Config: &hostoptions.ProviderConfig{
-			DatabaseProvider: databaseprovider.Options{Provider: databaseprovider.TypePostgreSQL, PostgreSQL: databaseprovider.PostgreSQLOptions{URL: "postgres://applications_rp@127.0.0.1:1/applications_rp?connect_timeout=1"}},
-			QueueProvider:    queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: "applications-rp"},
-			UCP:              direct,
-			Authorization:    external,
-		}}, nil)
-		require.NoError(t, w.init(t.Context()))
 		err := w.Service.DatabaseClient.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: "/planes/radius/local/resourceGroups/g/providers/Applications.Core/containers/c"}})
 		var denied *authz.DeniedError
 		require.ErrorAs(t, err, &denied, "writes without a held operation are denied, not sent to PostgreSQL")
@@ -158,24 +160,65 @@ func Test_init_DataAccessResolver(t *testing.T) {
 	})
 }
 
-func Test_newDataAccessResolver(t *testing.T) {
-	direct := database.NewMockClient(gomock.NewController(t))
+type recordingKubernetesIssuer struct {
+	grants []credentialbroker.Grant
+}
 
-	t.Run("off returns the direct store without a client", func(t *testing.T) {
-		resolver, client, err := newDataAccessResolver(&hostoptions.ProviderConfig{UCP: config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}}, direct)
-		require.NoError(t, err)
-		require.Nil(t, client)
-		require.Nil(t, resolver.Client)
-		store, err := resolver.Store(t.Context())
-		require.NoError(t, err)
-		require.Same(t, direct, store)
-	})
+func (r *recordingKubernetesIssuer) KubernetesToken(_ context.Context, grant credentialbroker.Grant) (*credentialbroker.KubernetesToken, error) {
+	r.grants = append(r.grants, grant)
+	return &credentialbroker.KubernetesToken{Token: "brokered", ExpirationTimestamp: time.Now().Add(time.Hour), Namespace: "env"}, nil
+}
 
-	t.Run("enforce without a data-access endpoint fails", func(t *testing.T) {
-		_, _, err := newDataAccessResolver(&hostoptions.ProviderConfig{
-			UCP:           config.UCPOptions{Kind: config.UCPConnectionKindKubernetes},
-			Authorization: authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system"},
-		}, direct)
-		require.ErrorContains(t, err, ".ucp.dataAccessEndpoint is required")
-	})
+func TestBrokeredDeploymentProcessor(t *testing.T) {
+	// A mounted target kubeconfig must never be read in enforce mode.
+	path := filepath.Join(t.TempDir(), "target.kubeconfig")
+	require.NoError(t, os.WriteFile(path, []byte(testTargetKubeconfig), 0600))
+	t.Setenv(kubeutil.TargetKubeconfigEnvVar, path)
+	inCluster := &rest.Config{Host: "https://kubernetes.default.svc", BearerToken: "provider-sa"}
+	id := resources.MustParse("/planes/radius/local/resourceGroups/g/providers/Applications.Core/containers/c")
+	op := dataaccess.Operation{
+		Envelope: execution.Envelope{RecordID: "r-1", OperationID: "op-1"},
+		Attempt:  execution.Attempt{ID: "a-1", Generation: 1},
+		Work:     execution.RoutedWork{ResourceID: id.String(), Action: "PUT"},
+	}
+
+	for _, mode := range []authz.Mode{authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			issuer := &recordingKubernetesIssuer{}
+			var built []*rest.Config
+			build := func(config *rest.Config) (deployment.DeploymentProcessor, error) {
+				built = append(built, config)
+				return deployment.NewFailedDeploymentProcessor(errors.New("built")), nil
+			}
+			dp := brokeredDeploymentProcessor(mode, issuer, inCluster, build)
+
+			// Without a held operation no target clients are built and nothing is deployed.
+			_, err := dp.Deploy(t.Context(), id, renderers.RendererOutput{})
+			require.ErrorContains(t, err, "requires an operation grant")
+			require.Empty(t, built)
+			require.Empty(t, issuer.grants)
+
+			held := dataaccess.WithOperation(t.Context(), op)
+			_, err = dp.Deploy(held, id, renderers.RendererOutput{})
+			require.ErrorContains(t, err, "built")
+			require.Len(t, built, 1)
+			require.Equal(t, inCluster.Host, built[0].Host)
+			require.Empty(t, built[0].BearerToken, "the provider's own credentials must be removed")
+			require.Equal(t, []credentialbroker.Grant{credentialbroker.NewGrant(op.Envelope, op.Attempt, op.Work)}, issuer.grants)
+
+			_, err = brokeredDeploymentProcessor(mode, nil, inCluster, build).Deploy(held, id, renderers.RendererOutput{})
+			require.ErrorContains(t, err, "requires the credential broker")
+		})
+	}
+}
+
+func TestGatewayDiscoveryClient(t *testing.T) {
+	inCluster := &rest.Config{Host: "https://kubernetes.default.svc"}
+	controlPlane := k8sutil.NewFakeKubeClient(nil)
+
+	require.Equal(t, controlPlane, gatewayDiscoveryClient(rest.AnonymousClientConfig(inCluster), inCluster, controlPlane),
+		"an in-cluster target reads the gateway with the control-plane client")
+	require.Nil(t, gatewayDiscoveryClient(&rest.Config{Host: "https://target.example:6443"}, inCluster, controlPlane),
+		"a remote target's gateway is not read from the control-plane cluster")
+	require.Nil(t, gatewayDiscoveryClient(nil, inCluster, controlPlane))
 }

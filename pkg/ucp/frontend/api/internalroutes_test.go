@@ -6,13 +6,14 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/ucp"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
@@ -51,10 +52,7 @@ func TestInternalRoutesCoexist(t *testing.T) {
 
 			for _, route := range routes {
 				for name, handler := range map[string]http.Handler{"aggregation": aggregation.Handler, "internal": internal.Handler} {
-					w := httptest.NewRecorder()
-					r := httptest.NewRequest(route.method, route.path, strings.NewReader(`{}`))
-					r.Header.Set("Content-Type", "application/json")
-					handler.ServeHTTP(w, r)
+					w := postJSON(handler, route.method, route.path, `{}`)
 					internalOnly := !route.aggregated && name == "internal"
 					want := http.StatusNotFound
 					switch {
@@ -68,4 +66,47 @@ func TestInternalRoutesCoexist(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDataAccessStartup(t *testing.T) {
+	config := func(namespace, backend string) *ucp.Config {
+		c := &ucp.Config{Authorization: authz.Options{Mode: authz.ModeEnforce, Namespace: namespace}}
+		if backend != "" {
+			c.Routing.ComponentOwners = []execution.ComponentOwnership{{Component: "applications-rp.radius-system.svc", Namespaces: []string{"Applications.Core"}}}
+			c.DataAccess.Backends = []ucp.DataAccessBackend{{Component: backend, Database: databaseprovider.Options{Provider: databaseprovider.TypeInMemory}}}
+		}
+		return c
+	}
+	t.Run("component routes", func(t *testing.T) {
+		s := NewService(identityTestOptions(t, config("radius-system", "applications-rp.radius-system.svc"), nil))
+		require.NoError(t, s.initializeDataAccess(t.Context()))
+		for _, path := range []string{"/list", "/owned/get", "/status/delete"} {
+			require.Equal(t, http.StatusUnauthorized, postJSON(s.dataAccess, http.MethodPost, dataaccess.Path+path, `{}`).Code, path)
+		}
+	})
+	t.Run("without backends", func(t *testing.T) {
+		require.NoError(t, NewService(identityTestOptions(t, config("radius-system", ""), nil)).initializeDataAccess(t.Context()))
+	})
+	t.Run("missing trusted namespace", func(t *testing.T) {
+		require.Error(t, NewService(identityTestOptions(t, config("", ""), nil)).initializeDataAccess(t.Context()))
+	})
+	t.Run("UCP as a backend", func(t *testing.T) {
+		s := NewService(identityTestOptions(t, config("radius-system", "ucp.radius-system.svc"), nil))
+		require.ErrorContains(t, s.initializeDataAccess(t.Context()), "UCP")
+	})
+}
+
+func TestDataAccessDispatchCapturesAggregationBoundary(t *testing.T) {
+	service := NewService(identityTestOptions(t, &ucp.Config{Authorization: authz.Options{Mode: authz.ModeOff}}, nil))
+	aggregation := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })}
+	internal := service.internalServer(aggregation)
+	shared := aggregation.Handler
+	aggregation.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(mtls.AggregationPodUIDHeader, "aggregation-only")
+		shared.ServeHTTP(w, r)
+	})
+	out := httptest.NewRecorder()
+	internal.Handler.ServeHTTP(out, httptest.NewRequest("GET", "/test", nil))
+	require.Equal(t, http.StatusNoContent, out.Code)
+	require.Empty(t, out.Header().Get(mtls.AggregationPodUIDHeader))
 }

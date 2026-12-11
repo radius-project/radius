@@ -121,6 +121,22 @@ type DeploymentPlan struct {
 	// does not write. A root record also names the environment each one's
 	// stored record names, never a claim the template makes.
 	ExistingApplications []string
+	// Kubernetes are the expansion's Kubernetes extension operations. Each
+	// must be in the Kubernetes namespace of an environment the plan binds.
+	Kubernetes []KubernetesOperation
+	// EnvironmentNamespaces are the Kubernetes namespaces the expansion's own
+	// environment writes name, keyed by lowercased environment ID, when the
+	// plan has Kubernetes operations.
+	EnvironmentNamespaces map[string]EnvironmentNamespace
+}
+
+// EnvironmentNamespace is the Kubernetes namespace an environment write names
+// (see EnvironmentKubernetesNamespace). Defaulted is a write the resource
+// provider gives the deployment target's default namespace; otherwise an
+// empty Name binds no namespace.
+type EnvironmentNamespace struct {
+	Name      string
+	Defaulted bool
 }
 
 // WorkResolver is a trusted engine/route adapter, not an HTTP body decoder that
@@ -194,6 +210,11 @@ type AuthorityOptions struct {
 	// plan with cloud routes whose expansion does not write its environment
 	// is denied as unavailable.
 	Environments EnvironmentScopes
+	// DefaultKubernetesNamespace is the deployment target's default
+	// namespace, which an environment written without a namespace is given.
+	// When empty, a plan with Kubernetes extension operations that writes
+	// such an environment is denied as unavailable.
+	DefaultKubernetesNamespace string
 }
 
 // Authority implements admission-time approval decisions only. It installs no
@@ -393,12 +414,17 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if err != nil {
 		return model.Approval{}, time.Time{}, user, err
 	}
+	kubernetesNamespaces, err := a.checkKubernetesNamespaces(ctx, req, plan)
+	if err != nil {
+		return model.Approval{}, time.Time{}, user, err
+	}
 	approval := model.Approval{
 		Subject: subject, Submitter: submitter, Provenance: prov, Application: plan.Bounds.Application,
 		Environment: plan.Bounds.Environment, Applications: plan.Bounds.Applications,
 		Environments: plan.Bounds.Environments, TemplateDigest: plan.Bounds.TemplateDigest,
 		ExpansionDigest: plan.Bounds.ExpansionDigest, PropertyReferences: plan.Bounds.PropertyReferences,
 		Bodies: plan.Bodies, Recipe: plan.Bounds.Recipe, CloudEnvironment: cloudEnvironment,
+		KubernetesNamespaces: kubernetesNamespaces,
 	}
 	for _, check := range checks {
 		if err := validCheck(a.options.Catalog, check); err != nil {
@@ -535,6 +561,13 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		(nestedDeployment != "" && !bodiesSubset(plan.Bodies, p.Bodies)) {
 		return nil, denial(v1.CodeGrantScopeExceeded, req, nil)
 	}
+	// The parent's expansion includes its nested deployments', so each
+	// Kubernetes operation is in a namespace UCP approved for the parent.
+	for _, op := range plan.Kubernetes {
+		if !slices.Contains(p.KubernetesNamespaces, op.Namespace) {
+			return nil, denial(v1.CodeGrantScopeExceeded, req, ErrKubernetesNamespaceUnbound)
+		}
+	}
 	// Every cloud pair must be an exact parent pair, whose cloud the parent's
 	// issuance already required the environment to declare.
 	routes, reads, checks, err := planChecks(a.options.Catalog, plan)
@@ -546,7 +579,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 		Applications: p.Applications, Environments: p.Environments, CloudEnvironment: p.CloudEnvironment, TemplateDigest: p.TemplateDigest, ExpansionDigest: p.ExpansionDigest,
 		PropertyReferences: p.PropertyReferences, Bodies: p.Bodies, Recipe: p.Recipe,
 		QueueWaitLimit: p.QueueWaitLimit, ParentRecordID: parent.ID,
-		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly,
+		Provenance: p.Provenance, DeleteOnly: p.DeleteOnly, KubernetesNamespaces: p.KubernetesNamespaces,
 	}
 	if nestedDeployment != "" {
 		approval.TemplateDigest, approval.ExpansionDigest = plan.Bounds.TemplateDigest, plan.Bounds.ExpansionDigest

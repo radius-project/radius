@@ -127,6 +127,16 @@ type fakeEnvironments struct {
 	applicationEnvironment string
 	applicationErr         error
 	applicationReads       []string
+
+	// namespaces are each environment's Kubernetes namespace by ID.
+	namespaces     map[string]string
+	namespaceErr   error
+	namespaceReads []string
+}
+
+func (f *fakeEnvironments) KubernetesNamespace(_ context.Context, environment string) (string, error) {
+	f.namespaceReads = append(f.namespaceReads, environment)
+	return f.namespaces[environment], f.namespaceErr
 }
 
 func (f *fakeEnvironments) CloudScope(_ context.Context, environment string) (CloudScope, error) {
