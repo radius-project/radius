@@ -18,6 +18,7 @@ package rds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -97,9 +98,7 @@ func startedStream(t *testing.T) (*ActivityStream, *fakeAPI) {
 }
 
 func setCluster(api *fakeAPI, status string) {
-	c := api.store.Resource(clusterType, "app-aurora")
-	c["Status"] = status
-	api.store.Put(clusterType, "app-aurora", c)
+	setStoreCluster(api.store, status)
 }
 
 func Test_ActivityStream_Reset(t *testing.T) {
@@ -134,9 +133,9 @@ func Test_ActivityStream_Reset(t *testing.T) {
 		require.ErrorIs(t, err, native.ErrNotFound)
 	})
 
-	t.Run("a cluster that can't stop the stream now fails the delete", func(t *testing.T) {
+	t.Run("a cluster that won't be available on its own fails the delete", func(t *testing.T) {
 		h, api := startedStream(t)
-		setCluster(api, "modifying")
+		setCluster(api, "stopped")
 		require.ErrorContains(t, h.Reset(t.Context(), region, clusterArn), "InvalidDBClusterStateFault")
 	})
 
@@ -223,7 +222,7 @@ func Test_ActivityStream_CreateAndUpdate(t *testing.T) {
 	require.Error(t, err, "a DB instance's ARN is rejected before any call")
 	require.Zero(t, store.Count(activityStreamType))
 
-	setCluster(api, "modifying")
+	setCluster(api, "stopped")
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: stream})
 	require.ErrorContains(t, err, "InvalidDBClusterStateFault", "AWS's error reaches the user")
 
@@ -271,4 +270,201 @@ func Test_ActivityStream_ReadEdges(t *testing.T) {
 	h.api = stopRace{API: api, before: func() { api.store.Remove(clusterType, "app-aurora") }}
 	api.errs["StopActivityStream"] = fault("InvalidDBClusterStateFault")
 	require.ErrorIs(t, h.Reset(t.Context(), region, clusterArn), native.ErrNotFound, "a cluster deleted since the read is not found")
+}
+
+// busyClusterStatuses are statuses of an Aurora cluster that become available again on their own, from "Viewing DB
+// cluster status" in the Aurora User Guide, and one RDS may add later.
+var busyClusterStatuses = []string{
+	"backing-up", "backtracking", "creating", "failing-over", "maintenance", "migrating", "modifying", "preparing-data-migration",
+	"promoting", "renaming", "resetting-master-credentials", "starting", "update-iam-db-auth", "upgrading", "a-status-added-later",
+}
+
+// unwaitedClusterStatuses are statuses of an Aurora cluster that don't become available without someone acting, or
+// that can last more than a day while the cluster works, so AWS decides.
+var unwaitedClusterStatuses = []string{
+	"cloning-failed", "inaccessible-encryption-credentials", "inaccessible-encryption-credentials-recoverable",
+	"incompatible-parameters", "migration-failed", "stopped", "stopping", "storage-optimization", "upgrade-failed",
+}
+
+func requireStreamNotReady(t *testing.T, err error, reason string) {
+	t.Helper()
+	var notReady *native.NotReady
+	require.ErrorAs(t, err, &notReady)
+	require.Contains(t, notReady.Reason, reason)
+}
+
+func requireStreamAWSError(t *testing.T, err error) {
+	t.Helper()
+	var notReady *native.NotReady
+	require.False(t, errors.As(err, &notReady), "%v", err)
+	require.ErrorContains(t, err, "InvalidDBClusterStateFault")
+}
+
+// streamCalls counts the stream calls that reach the API, and runs before, when set, ahead of each.
+type streamCalls struct {
+	API
+	calls  *[]string
+	before func()
+}
+
+func countStreamCalls(api API) (*streamCalls, *[]string) {
+	calls := &[]string{}
+	return &streamCalls{API: api, calls: calls}, calls
+}
+
+func (c *streamCalls) StartActivityStream(ctx context.Context, in *rds.StartActivityStreamInput, opts ...func(*rds.Options)) (*rds.StartActivityStreamOutput, error) {
+	*c.calls = append(*c.calls, "StartActivityStream")
+	if c.before != nil {
+		c.before()
+	}
+	return c.API.StartActivityStream(ctx, in, opts...)
+}
+
+func (c *streamCalls) StopActivityStream(ctx context.Context, in *rds.StopActivityStreamInput, opts ...func(*rds.Options)) (*rds.StopActivityStreamOutput, error) {
+	*c.calls = append(*c.calls, "StopActivityStream")
+	if c.before != nil {
+		c.before()
+	}
+	return c.API.StopActivityStream(ctx, in, opts...)
+}
+
+// newStreamCluster returns a handler whose fake has the cluster app-aurora without a stream.
+func newStreamCluster() (*ActivityStream, *fakeAPI) {
+	store := awsfake.NewCloudControl()
+	addCluster(store, "app-aurora")
+	api := newFakeAPI(store)
+	return NewActivityStream(api), api
+}
+
+func createStream(t *testing.T, h *ActivityStream) (string, error) {
+	return h.Create(t.Context(), native.CreateRequest{Region: region, Properties: stream})
+}
+
+func Test_ActivityStream_ReadyTimeout(t *testing.T) {
+	require.Equal(t, readyTimeout, NewActivityStream(nil).Options().ReadyTimeout, "a start or stop while the cluster is busy waits")
+}
+
+// Test_ActivityStream_Busy checks that a start or stop of the stream while its Aurora cluster is busy, or while the
+// stream is still stopping or starting, waits (native.NotReady) without a call to AWS, and that a cluster that won't
+// become available on its own, or a call AWS may have taken, keeps AWS's error.
+func Test_ActivityStream_Busy(t *testing.T) {
+	for _, status := range busyClusterStatuses {
+		t.Run("a cluster that is "+status+" waits and AWS gets no call", func(t *testing.T) {
+			h, api := startedStream(t)
+			counted, calls := countStreamCalls(api)
+			h.api = counted
+			setCluster(api, status)
+			requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), `the Aurora DB cluster "app-aurora" is `+status)
+
+			h, api = newStreamCluster()
+			h.api = counted
+			counted.API = api
+			setCluster(api, status)
+			id, err := createStream(t, h)
+			requireStreamNotReady(t, err, `the Aurora DB cluster "app-aurora" is `+status)
+			require.Empty(t, id)
+			require.Empty(t, *calls)
+		})
+	}
+
+	for _, status := range unwaitedClusterStatuses {
+		t.Run("a cluster that is "+status+" keeps AWS's error", func(t *testing.T) {
+			h, api := startedStream(t)
+			setCluster(api, status)
+			requireStreamAWSError(t, h.Reset(t.Context(), region, clusterArn))
+
+			h, api = newStreamCluster()
+			setCluster(api, status)
+			_, err := createStream(t, h)
+			requireStreamAWSError(t, err)
+		})
+	}
+
+	t.Run("a stream that is starting waits for the stop", func(t *testing.T) {
+		h, api := newStreamCluster()
+		free := api.holdStream(clusterArn, types.ActivityStreamStatusStarting)
+		requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), `the activity stream of the Aurora DB cluster "app-aurora" is starting, and RDS stops it only once that finishes`)
+		free()
+		_, err := h.Read(t.Context(), region, clusterArn)
+		require.NoError(t, err)
+		require.NoError(t, h.Reset(t.Context(), region, clusterArn), "the stream started, so the stop goes ahead")
+	})
+
+	t.Run("a stream that is stopping waits for the start", func(t *testing.T) {
+		h, api := startedStream(t)
+		require.NoError(t, h.Reset(t.Context(), region, clusterArn))
+		free := api.holdStream(clusterArn, types.ActivityStreamStatusStopping)
+		_, err := createStream(t, h)
+		requireStreamNotReady(t, err, `the activity stream of the Aurora DB cluster "app-aurora" is stopping, and RDS starts it only once that finishes`)
+		free()
+		_, err = h.Read(t.Context(), region, clusterArn)
+		require.ErrorIs(t, err, native.ErrNotFound, "the stream stopped")
+		_, err = createStream(t, h)
+		require.NoError(t, err, "the stream stopped, so the start goes ahead")
+	})
+
+	t.Run("a cluster that becomes busy between the read and the call waits", func(t *testing.T) {
+		h, api := startedStream(t)
+		counted, calls := countStreamCalls(api)
+		counted.before = func() { setCluster(api, "backing-up") }
+		h.api = counted
+		requireStreamNotReady(t, h.Reset(t.Context(), region, clusterArn), "is backing-up")
+		require.Equal(t, []string{"StopActivityStream"}, *calls, "AWS rejected the stop")
+
+		h, api = newStreamCluster()
+		counted.API, counted.before = api, func() { setCluster(api, "backing-up") }
+		h.api = counted
+		id, err := createStream(t, h)
+		requireStreamNotReady(t, err, "is backing-up")
+		require.Empty(t, id)
+		require.Equal(t, []string{"StopActivityStream", "StartActivityStream"}, *calls, "AWS rejected the start")
+	})
+
+	t.Run("a retried call AWS rejects keeps its error", func(t *testing.T) {
+		h, api := startedStream(t)
+		setCluster(api, "available")
+		api.errs["StopActivityStream"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBClusterStateFault")}
+		counted, _ := countStreamCalls(api)
+		counted.before = func() { setCluster(api, "modifying") }
+		h.api = counted
+		requireStreamAWSError(t, h.Reset(t.Context(), region, clusterArn))
+
+		h, api = newStreamCluster()
+		api.errs["StartActivityStream"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("InvalidDBClusterStateFault")}
+		counted.API, counted.before = api, func() { setCluster(api, "modifying") }
+		h.api = counted
+		_, err := createStream(t, h)
+		requireStreamAWSError(t, err)
+	})
+
+	t.Run("a failed read before the start sends it, so AWS decides", func(t *testing.T) {
+		h, api := newStreamCluster()
+		h.api = throttledClusterRead{API: api, reads: new(int), throttle: func(n int) bool { return n == 1 }}
+		_, err := createStream(t, h)
+		require.NoError(t, err)
+	})
+
+	t.Run("a failed read after AWS rejects the start keeps AWS's error", func(t *testing.T) {
+		h, api := newStreamCluster()
+		counted, _ := countStreamCalls(api)
+		counted.before = func() { setCluster(api, "backing-up") }
+		h.api = throttledClusterRead{API: counted, reads: new(int), throttle: func(n int) bool { return n > 1 }}
+		_, err := createStream(t, h)
+		requireStreamAWSError(t, err)
+	})
+}
+
+// throttledClusterRead throttles the reads of the cluster that throttle picks, by their number from 1.
+type throttledClusterRead struct {
+	API
+	reads    *int
+	throttle func(n int) bool
+}
+
+func (d throttledClusterRead) DescribeDBClusters(ctx context.Context, in *rds.DescribeDBClustersInput, opts ...func(*rds.Options)) (*rds.DescribeDBClustersOutput, error) {
+	*d.reads++
+	if d.throttle(*d.reads) {
+		return nil, throttling()
+	}
+	return d.API.DescribeDBClusters(ctx, in, opts...)
 }

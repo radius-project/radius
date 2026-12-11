@@ -81,6 +81,9 @@ type fakeAPI struct {
 	// cluster's next maintenance window.
 	waiting map[string]string
 
+	// held are the streams, by their store key, whose status stays until holdStream frees it.
+	held map[string]bool
+
 	snapshots []string
 
 	// errs maps a method name to an error the call returns instead of acting.
@@ -90,7 +93,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, pendingPassword: map[string]bool{}, makingSecret: map[string]bool{}, waiting: map[string]string{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, status: map[string]string{}, pendingPassword: map[string]bool{}, makingSecret: map[string]bool{}, waiting: map[string]string{}, held: map[string]bool{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -199,8 +202,29 @@ func streamKey(cluster map[string]any) string {
 	return strings.ToLower(awsapi.String(cluster, "DBClusterArn"))
 }
 
+// holdStream keeps the stream of the cluster with the ARN at status, such as starting after a start made outside
+// Radius, until the returned function frees it. The stream then moves on as any other.
+func (f *fakeAPI) holdStream(arn string, status types.ActivityStreamStatus) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := strings.ToLower(arn)
+	stream := f.store.Resource(activityStreamType, key)
+	if stream == nil {
+		c, _ := f.cluster(arn)
+		stream = map[string]any{"ResourceArn": awsapi.String(c, "DBClusterArn"), "Mode": "async", "KmsKeyId": "key", "KinesisStreamName": "aws-rds-das-" + awsapi.String(c, "DbClusterResourceId")}
+	}
+	stream["Status"] = string(status)
+	f.store.Put(activityStreamType, key, stream)
+	f.held[key] = true
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.held, key)
+	}
+}
+
 // clusterOf returns the cluster as RDS describes it, and moves its stream's transitional status on: a starting
-// stream is started at the next read, and a stopping stream is gone.
+// stream is started at the next read, and a stopping stream is gone. A held stream keeps its status.
 func (f *fakeAPI) clusterOf(c map[string]any) types.DBCluster {
 	out := types.DBCluster{
 		DBClusterIdentifier:  aws.String(awsapi.String(c, "DBClusterIdentifier")),
@@ -220,6 +244,9 @@ func (f *fakeAPI) clusterOf(c map[string]any) types.DBCluster {
 	out.ActivityStreamMode = types.ActivityStreamMode(awsapi.String(stream, "Mode"))
 	out.ActivityStreamKmsKeyId = aws.String(awsapi.String(stream, "KmsKeyId"))
 	out.ActivityStreamKinesisStreamName = aws.String(awsapi.String(stream, "KinesisStreamName"))
+	if f.held[key] {
+		return out
+	}
 	switch status {
 	case string(types.ActivityStreamStatusStarting):
 		stream["Status"] = string(types.ActivityStreamStatusStarted)

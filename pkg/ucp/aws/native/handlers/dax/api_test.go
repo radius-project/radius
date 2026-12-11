@@ -632,8 +632,8 @@ var clusterAPI = map[string]nativetest.Call{
 			}),
 		},
 		Unclear: "The page lists InvalidClusterStateFault, a cluster not available, without saying which states it " +
-			"rejects. The fake rejects a creating, modifying, or deleting cluster, and the handler treats a deleting one " +
-			"as deleted.",
+			"rejects. The fake rejects a creating, modifying, or deleting cluster. The handler treats a deleting one as " +
+			"deleted, and waits for one that is creating or modifying (see clusterBusy).",
 	},
 	"ListTags": {
 		Doc: apiReference + "API_dax_ListTags.html",

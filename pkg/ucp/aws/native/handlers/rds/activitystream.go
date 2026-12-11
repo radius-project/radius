@@ -19,7 +19,10 @@ package rds
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/arn"
@@ -60,15 +63,20 @@ func (h *ActivityStream) TypeName() string {
 	return activityStreamType
 }
 
-// Options returns how UCP uses the handler.
+// Options returns how UCP uses the handler. A start or stop while the cluster is busy waits up to readyTimeout.
 func (h *ActivityStream) Options() native.Options {
 	return native.Options{
 		List:               native.ListRegion,
 		Recovery:           native.RecoverByIdentifier,
 		Equivalent:         streamEquivalent,
 		RecordedEquivalent: sameAlias,
+		ReadyTimeout:       readyTimeout,
 	}
 }
+
+// readyTimeout is how long UCP's worker waits for a busy cluster before it starts or stops the stream (see
+// native.NotReady). Backups, maintenance, and engine upgrades of a cluster can take tens of minutes.
+const readyTimeout = 30 * time.Minute
 
 // Identifier returns ResourceArn in lowercase, as RDS stores a cluster's identifier and ARN. A value that isn't a DB
 // cluster's ARN is a client failure, such as a DB instance's ARN, which StartActivityStream also takes for RDS for
@@ -155,7 +163,8 @@ func (h *ActivityStream) Read(ctx context.Context, region string, identifier str
 	return streamProperties(cluster), nil
 }
 
-// Create starts the stream, applied at once.
+// Create starts the stream, applied at once. A busy cluster, or a stream RDS is still stopping, returns NotReady, and
+// AWS changes nothing (see streamNotReady). A failed read of the cluster sends the call anyway, so AWS decides.
 func (h *ActivityStream) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, err := h.Identifier(request.Properties)
 	if err != nil {
@@ -164,12 +173,24 @@ func (h *ActivityStream) Create(ctx context.Context, request native.CreateReques
 	if err := awsapi.CheckEnums(request.Properties, &rds.StartActivityStreamInput{}); err != nil {
 		return "", err
 	}
+	if cluster, err := h.describe(ctx, request.Region, identifier); err == nil {
+		if err := streamNotReady(cluster, true); err != nil {
+			return "", err
+		}
+	}
 	_, err = h.api.StartActivityStream(ctx, &rds.StartActivityStreamInput{
 		ResourceArn:      aws.String(identifier),
 		Mode:             types.ActivityStreamMode(awsapi.String(request.Properties, "Mode")),
 		KmsKeyId:         aws.String(awsapi.String(request.Properties, "KmsKeyId")),
 		ApplyImmediately: aws.Bool(true),
 	}, inRegion(request.Region), retryThrottlesOnly)
+	if awsapi.HasCode(err, "InvalidDBClusterStateFault") && !awsapi.Retried(err) {
+		if cluster, describeErr := h.describe(ctx, request.Region, identifier); describeErr == nil {
+			if notReady := streamNotReady(cluster, true); notReady != nil {
+				return "", notReady
+			}
+		}
+	}
 	if err != nil {
 		return "", awsapi.Rejected(err)
 	}
@@ -187,14 +208,19 @@ func (h *ActivityStream) Delete(ctx context.Context, region string, identifier s
 }
 
 // Reset stops the stream, applied at once, which is AWS's default for a cluster. A stream AWS is already stopping, or
-// a cluster AWS is deleting, which stops its stream, needs no call. When AWS rejects the stop for the cluster's state,
-// Reset reads the cluster again, because a stop or a delete may have started since the first read.
+// a cluster AWS is deleting, which stops its stream, needs no call. A busy cluster, or a stream RDS is still starting,
+// returns NotReady, and AWS changes nothing (see streamNotReady). When AWS rejects the stop for the cluster's state,
+// Reset reads the cluster again, because a stop, a delete, or a change that makes the cluster busy may have started
+// since the first read.
 func (h *ActivityStream) Reset(ctx context.Context, region string, identifier string) error {
 	cluster, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return err
 	}
 	if done, err := stopped(cluster); done || err != nil {
+		return err
+	}
+	if err := streamNotReady(cluster, false); err != nil {
 		return err
 	}
 	_, err = h.api.StopActivityStream(ctx, &rds.StopActivityStreamInput{
@@ -212,8 +238,49 @@ func (h *ActivityStream) Reset(ctx context.Context, region string, identifier st
 		if done, stopErr := stopped(cluster); done || stopErr != nil {
 			return stopErr
 		}
+		// After a retry, an earlier attempt may have made the cluster busy, so its error stays (see awsapi.Retried).
+		if notReady := streamNotReady(cluster, false); notReady != nil && !awsapi.Retried(err) {
+			return notReady
+		}
 	}
 	return awsapi.Rejected(awsapi.NotFound(err, "DBClusterNotFoundFault"))
+}
+
+// availableClusterStates are the statuses of a DB cluster that aren't waited for. The Aurora guide documents a
+// cluster that is storage-optimization as fully operational, and that state can last more than a day, so AWS decides.
+var availableClusterStates = []string{"available", "storage-optimization"}
+
+// settledClusterStates are the statuses of a DB cluster that won't become available without someone acting, such as
+// a stopped cluster, or that end with it gone, so waiting for them can't help. See "Viewing DB cluster status" in the
+// Aurora User Guide.
+var settledClusterStates = []string{"cloning-failed", "deleting", "failed", "migration-failed", "stopped", "stopping", "upgrade-failed"}
+
+// clusterBusy reports whether a DB cluster with status is changing and will be available again on its own, such as
+// one that is backing-up, modifying, or upgrading. Any status but the available and settled ones counts, so a status
+// RDS adds later is waited for rather than failed. An empty status isn't busy, so AWS decides.
+func clusterBusy(status string) bool {
+	status = strings.ToLower(status)
+	if status == "" || slices.Contains(availableClusterStates, status) || slices.Contains(settledClusterStates, status) {
+		return false
+	}
+	return !strings.HasPrefix(status, "inaccessible-") && !strings.HasPrefix(status, "incompatible-")
+}
+
+// streamNotReady returns NotReady when RDS can't start (start is true) or stop the cluster's stream yet, because the
+// cluster is busy or the stream is still stopping or starting, or nil.
+func streamNotReady(c *types.DBCluster, start bool) error {
+	name := aws.ToString(c.DBClusterIdentifier)
+	if status := aws.ToString(c.Status); clusterBusy(status) {
+		return &native.NotReady{Reason: fmt.Sprintf("the Aurora DB cluster %q is %s, and RDS starts or stops its activity stream only while it is available", name, status)}
+	}
+	action, changing := "stops", types.ActivityStreamStatusStarting
+	if start {
+		action, changing = "starts", types.ActivityStreamStatusStopping
+	}
+	if c.ActivityStreamStatus == changing {
+		return &native.NotReady{Reason: fmt.Sprintf("the activity stream of the Aurora DB cluster %q is %s, and RDS %s it only once that finishes", name, changing, action)}
+	}
+	return nil
 }
 
 // stopped reports whether the cluster's stream needs no stop call: AWS is stopping it or deleting the cluster, or it

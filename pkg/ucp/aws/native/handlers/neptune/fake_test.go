@@ -17,6 +17,7 @@ limitations under the License.
 package neptune
 
 import (
+	"cmp"
 	"context"
 	"regexp"
 	"slices"
@@ -65,7 +66,8 @@ func addClusters(store *awsfake.CloudControl) {
 // property format, so the suite's Cloud Control sees the same resources. Clusters are in the store too, under
 // clusterType, and each has the instances in instances. A new or changed endpoint reports creating or modifying for one
 // read before it is available, and a deleted one reports deleting for one read before it is gone. It follows the
-// rules in clusterEndpointAPI.
+// rules in clusterEndpointAPI. A cluster is available unless clusterStatus or hold says otherwise, and an endpoint
+// held at a status keeps it until it is freed.
 type fakeAPI struct {
 	store  *awsfake.CloudControl
 	failer nativetest.Failer
@@ -79,8 +81,18 @@ type fakeAPI struct {
 	// lastCreate is the input of the last CreateDBClusterEndpoint call.
 	lastCreate *neptune.CreateDBClusterEndpointInput
 
-	// busy are the clusters and instances that aren't available, by identifier.
+	// busy are the instances that aren't available, by identifier.
 	busy map[string]bool
+
+	// clusterStatus is the status of each cluster that isn't available, by identifier.
+	clusterStatus map[string]string
+
+	// held is the status of each endpoint held at one by hold, by identifier.
+	held map[string]string
+
+	// before, when set, runs at the start of each call that changes AWS, with the call's name, such as to start a
+	// backup of the cluster between the handler's read and its call.
+	before func(call string)
 
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
@@ -89,7 +101,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, busy: map[string]bool{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, status: map[string]string{}, busy: map[string]bool{}, clusterStatus: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -158,9 +170,50 @@ func (f *fakeAPI) clusterOf(id string) map[string]any {
 	return f.store.Resource(clusterType, strings.ToLower(id))
 }
 
+// clusterBusy reports whether the cluster with the identifier isn't available. Neptune's pages don't say which states
+// reject a change, so every one but available does.
+func (f *fakeAPI) clusterBusy(id string) bool {
+	return f.clusterStatus[strings.ToLower(id)] != ""
+}
+
+// endpointStatus returns the status of the endpoint with the identifier that isn't available, or "".
+func (f *fakeAPI) endpointStatus(id string) string {
+	if held := f.held[id]; held != "" {
+		return held
+	}
+	return f.status[id]
+}
+
+// hold keeps the endpoint, or the cluster when cluster is true, with the identifier at status until the returned
+// function frees it, as when a change made outside Radius or a backup runs.
+func (f *fakeAPI) hold(cluster bool, id string, status string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := f.held
+	if cluster {
+		held = f.clusterStatus
+	}
+	held[id] = status
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(held, id)
+	}
+}
+
+// starting runs before, when set, for the call.
+func (f *fakeAPI) starting(call string) {
+	if f.before != nil {
+		f.before(call)
+	}
+}
+
 // state returns the endpoint's status, and moves a transitional status on: a create or update finishes, and a delete
-// removes the endpoint, which then returns false.
+// removes the endpoint, which then returns false. A held status stays.
 func (f *fakeAPI) state(id string) (string, bool) {
+	if held := f.held[id]; held != "" {
+		return held, true
+	}
 	status, ok := f.status[id]
 	if !ok {
 		return "available", true
@@ -207,6 +260,7 @@ func listOf(list []string) []any {
 func (f *fakeAPI) CreateDBClusterEndpoint(ctx context.Context, in *neptune.CreateDBClusterEndpointInput, _ ...func(*neptune.Options)) (*neptune.CreateDBClusterEndpointOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starting("CreateDBClusterEndpoint")
 	if err := f.errs["CreateDBClusterEndpoint"]; err != nil {
 		return nil, err
 	}
@@ -219,7 +273,7 @@ func (f *fakeAPI) CreateDBClusterEndpoint(ctx context.Context, in *neptune.Creat
 	r.check(validTags(in.Tags), "InvalidParameterValue")
 	r.check(f.store.Resource(endpointType, id) == nil, "DBClusterEndpointAlreadyExistsFault")
 	r.check(f.clusterOf(clusterID) != nil, "DBClusterNotFoundFault")
-	r.check(!f.busy[clusterID], "InvalidDBClusterStateFault")
+	r.check(!f.clusterBusy(clusterID), "InvalidDBClusterStateFault")
 	f.members(r, clusterID, in.StaticMembers, in.ExcludedMembers)
 	if r.err != nil {
 		return nil, r.err
@@ -345,6 +399,7 @@ func (f *fakeAPI) DescribeDBClusterEndpoints(ctx context.Context, in *neptune.De
 func (f *fakeAPI) ModifyDBClusterEndpoint(ctx context.Context, in *neptune.ModifyDBClusterEndpointInput, _ ...func(*neptune.Options)) (*neptune.ModifyDBClusterEndpointOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starting("ModifyDBClusterEndpoint")
 	if err := f.errs["ModifyDBClusterEndpoint"]; err != nil {
 		return nil, err
 	}
@@ -356,8 +411,8 @@ func (f *fakeAPI) ModifyDBClusterEndpoint(ctx context.Context, in *neptune.Modif
 	}
 	r := &rules{}
 	r.check(in.EndpointType == nil || slices.Contains(endpointTypes, aws.ToString(in.EndpointType)), "InvalidParameterValue")
-	r.check(f.status[id] == "", "InvalidDBClusterEndpointStateFault")
-	r.check(!f.busy[awsapi.String(props, "DBClusterIdentifier")], "InvalidDBClusterStateFault")
+	r.check(f.endpointStatus(id) == "", "InvalidDBClusterEndpointStateFault")
+	r.check(!f.clusterBusy(awsapi.String(props, "DBClusterIdentifier")), "InvalidDBClusterStateFault")
 	// A list sent empty doesn't clear it. A list sent with members replaces both, because an endpoint has one kind of
 	// list, so switching from a static list to an exclusion list works.
 	f.members(r, awsapi.String(props, "DBClusterIdentifier"), in.StaticMembers, in.ExcludedMembers)
@@ -391,6 +446,7 @@ func (f *fakeAPI) ModifyDBClusterEndpoint(ctx context.Context, in *neptune.Modif
 func (f *fakeAPI) DeleteDBClusterEndpoint(ctx context.Context, in *neptune.DeleteDBClusterEndpointInput, _ ...func(*neptune.Options)) (*neptune.DeleteDBClusterEndpointOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starting("DeleteDBClusterEndpoint")
 	if err := f.errs["DeleteDBClusterEndpoint"]; err != nil {
 		return nil, err
 	}
@@ -398,10 +454,10 @@ func (f *fakeAPI) DeleteDBClusterEndpoint(ctx context.Context, in *neptune.Delet
 	if f.store.Resource(endpointType, id) == nil {
 		return nil, fault("DBClusterEndpointNotFoundFault")
 	}
-	if f.status[id] != "" {
+	if f.endpointStatus(id) != "" {
 		return nil, fault("InvalidDBClusterEndpointStateFault")
 	}
-	if f.busy[awsapi.String(f.store.Resource(endpointType, id), "DBClusterIdentifier")] {
+	if f.clusterBusy(awsapi.String(f.store.Resource(endpointType, id), "DBClusterIdentifier")) {
 		return nil, fault("InvalidDBClusterStateFault")
 	}
 	return &neptune.DeleteDBClusterEndpointOutput{}, f.change(func() error {
@@ -439,7 +495,8 @@ func (f *fakeAPI) DescribeDBClusters(ctx context.Context, in *neptune.DescribeDB
 			}
 		}
 		if keep {
-			clusters = append(clusters, types.DBCluster{DBClusterIdentifier: aws.String(id), Engine: aws.String(engine)})
+			status := cmp.Or(f.clusterStatus[id], "available")
+			clusters = append(clusters, types.DBCluster{DBClusterIdentifier: aws.String(id), Engine: aws.String(engine), Status: aws.String(status)})
 		}
 	}
 	list, marker := page(clusters, in.Marker, in.MaxRecords)
@@ -475,6 +532,7 @@ func (f *fakeAPI) ListTagsForResource(ctx context.Context, in *neptune.ListTagsF
 func (f *fakeAPI) AddTagsToResource(ctx context.Context, in *neptune.AddTagsToResourceInput, _ ...func(*neptune.Options)) (*neptune.AddTagsToResourceOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starting("AddTagsToResource")
 	if err := f.errs["AddTagsToResource"]; err != nil {
 		return nil, err
 	}
@@ -485,7 +543,7 @@ func (f *fakeAPI) AddTagsToResource(ctx context.Context, in *neptune.AddTagsToRe
 	if id == "" {
 		return nil, fault(endpointNotFound)
 	}
-	if f.status[id] == "modifying" {
+	if f.endpointStatus(id) == "modifying" {
 		return nil, fault("InvalidDBClusterEndpointStateFault")
 	}
 	return &neptune.AddTagsToResourceOutput{}, f.change(func() error {
@@ -504,6 +562,7 @@ func (f *fakeAPI) AddTagsToResource(ctx context.Context, in *neptune.AddTagsToRe
 func (f *fakeAPI) RemoveTagsFromResource(ctx context.Context, in *neptune.RemoveTagsFromResourceInput, _ ...func(*neptune.Options)) (*neptune.RemoveTagsFromResourceOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.starting("RemoveTagsFromResource")
 	if err := f.errs["RemoveTagsFromResource"]; err != nil {
 		return nil, err
 	}
@@ -511,7 +570,7 @@ func (f *fakeAPI) RemoveTagsFromResource(ctx context.Context, in *neptune.Remove
 	if id == "" {
 		return nil, fault(endpointNotFound)
 	}
-	if f.status[id] == "modifying" {
+	if f.endpointStatus(id) == "modifying" {
 		return nil, fault("InvalidDBClusterEndpointStateFault")
 	}
 	return &neptune.RemoveTagsFromResourceOutput{}, f.change(func() error {

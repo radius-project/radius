@@ -24,6 +24,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dax"
@@ -64,6 +65,41 @@ var (
 // clusterStates are the states a cluster's create and update wait for. DAX reports no failed state.
 var clusterStates = awsapi.States{Done: []string{"available"}}
 
+// readyTimeout is how long UCP's worker waits for a busy cluster before it sends an update or delete (see
+// native.NotReady). Adding or removing nodes and applying a parameter group take minutes per node.
+const readyTimeout = 30 * time.Minute
+
+// clusterBusy reports whether a cluster with status is changing and will be available again on its own: creating,
+// modifying, or a status DAX adds later. The DAX Developer Guide names creating, available, modifying, and deleting. A
+// deleting cluster is gone soon, and an empty status isn't busy, so AWS decides.
+func clusterBusy(status string) bool {
+	status = strings.ToLower(status)
+	return status != "" && status != "available" && status != "deleting"
+}
+
+// notReady returns that DAX can't change or delete the cluster with the name yet, because it is status.
+func notReady(name string, status string) error {
+	return &native.NotReady{Reason: fmt.Sprintf("the DAX cluster %q is %s, and DAX changes or deletes it only while it is available", name, status)}
+}
+
+// busyAfter returns NotReady when err is DAX rejecting a call for the cluster's state, the SDK sent the call once, and
+// a new read shows the cluster busy, such as when a change made outside Radius started after the handler read it. A
+// retried call may have been taken by an earlier attempt, which also leaves the cluster busy, so its error stays (see
+// awsapi.Retried). Otherwise, including when the read fails, it returns err.
+func (h *Cluster) busyAfter(ctx context.Context, region string, name string, err error) error {
+	if !awsapi.HasCode(err, "InvalidClusterStateFault") || awsapi.Retried(err) {
+		return err
+	}
+	cluster, describeErr := h.describe(ctx, region, name)
+	if describeErr != nil {
+		return err
+	}
+	if status := aws.ToString(cluster.Status); clusterBusy(status) {
+		return notReady(name, status)
+	}
+	return err
+}
+
 // Cluster serves AWS::DAX::Cluster. Its identifier is ClusterName, which DAX stores in lowercase, and which UCP
 // generates when the template leaves it out.
 type Cluster struct {
@@ -80,7 +116,8 @@ func (h *Cluster) TypeName() string {
 	return clusterType
 }
 
-// Options returns how UCP uses the handler.
+// Options returns how UCP uses the handler. An update or delete of a busy cluster waits up to readyTimeout for it to
+// be available.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
 		// Cloud Control serves it in every region checked, and does what this handler does.
@@ -89,6 +126,7 @@ func (h *Cluster) Options() native.Options {
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "ClusterName",
 		Equivalent:   awsapi.CaseInsensitive(caseInsensitive...),
+		ReadyTimeout: readyTimeout,
 	}
 }
 
@@ -255,7 +293,8 @@ var modifiable = []string{"Description", "NotificationTopicARN", "ParameterGroup
 // Update adds and removes tags, then makes the patch's changes with UpdateCluster, or changes the number of nodes.
 // Tags go first, because DAX takes the other calls only while the cluster is available, and UpdateCluster and a
 // change of the number of nodes can make it modifying. For the same reason, a deploy that changes both UpdateCluster's
-// settings and the number of nodes is rejected before any call: UCP can't wait for the cluster between them.
+// settings and the number of nodes is rejected before any call: UCP can't wait for the cluster between them. A busy
+// cluster returns NotReady, and AWS changes nothing (see busyAfter).
 func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) error {
 	cluster, err := h.describe(ctx, request.Region, request.Identifier)
 	if err != nil {
@@ -280,6 +319,9 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 			Outcome:     native.OutcomeRejected,
 		}
 	}
+	if status := aws.ToString(cluster.Status); clusterBusy(status) && (update != nil || replication != nil || slices.Contains(changed, "Tags")) {
+		return notReady(request.Identifier, status)
+	}
 	calls := []func() error{}
 	if slices.Contains(changed, "Tags") {
 		if !available(cluster) {
@@ -294,6 +336,13 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 	for _, call := range []func() error{update, replication} {
 		if call != nil {
 			calls = append(calls, call)
+		}
+	}
+	if len(calls) > 0 {
+		// Only the first call can wait: after it, AWS has changed something.
+		first := calls[0]
+		calls[0] = func() error {
+			return h.busyAfter(ctx, request.Region, request.Identifier, first())
 		}
 	}
 	return awsapi.Calls(calls...)
@@ -450,7 +499,9 @@ func (h *Cluster) tagCalls(ctx context.Context, arn *string, request native.Upda
 }
 
 // Delete deletes the cluster. A cluster DAX is already deleting had a delete reach AWS before, so the delete
-// succeeds.
+// succeeds. DAX deletes a cluster only while it is available, so when DAX rejects the delete for the cluster's state,
+// Delete reads the cluster, and a busy one returns NotReady: AWS changed nothing. Delete doesn't read the cluster
+// before the call, so the usual delete makes one call.
 func (h *Cluster) Delete(ctx context.Context, region string, identifier string) error {
 	_, err := h.api.DeleteCluster(ctx, &dax.DeleteClusterInput{ClusterName: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, "InvalidClusterStateFault") {
@@ -458,8 +509,13 @@ func (h *Cluster) Delete(ctx context.Context, region string, identifier string) 
 		if describeErr != nil {
 			return describeErr
 		}
-		if strings.EqualFold(aws.ToString(cluster.Status), "deleting") {
+		status := aws.ToString(cluster.Status)
+		if strings.EqualFold(status, "deleting") {
 			return nil
+		}
+		// After a retry, an earlier attempt may have started the delete, so its error stays (see awsapi.Retried).
+		if clusterBusy(status) && !awsapi.Retried(err) {
+			return notReady(identifier, status)
 		}
 	}
 	return awsapi.NotFound(err, "ClusterNotFoundFault")

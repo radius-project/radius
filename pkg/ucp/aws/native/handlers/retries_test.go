@@ -121,6 +121,101 @@ func Test_Replay_BusyDocDBCluster(t *testing.T) {
 	require.Contains(t, notReady.Reason, "is backing-up")
 }
 
+// Test_Replay_BusyNeptuneEndpoint checks how the Neptune custom endpoint handler from All reports AWS rejecting a delete
+// or a create because the endpoint's cluster is busy, against Neptune's error responses. A call the SDK sent once
+// changed nothing, so UCP waits for the cluster (native.NotReady). After a retry, an earlier attempt may have started
+// the delete, so the outcome is unknown.
+func Test_Replay_BusyNeptuneEndpoint(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from Neptune's error responses; recording it needs a backup to start between two calls")
+	}
+	s := awsreplay.New(t, "testdata/neptunebusy.json")
+	endpoints := retrying(t, s)["AWS::Neptune::DBClusterEndpoint"]
+	require.NotNil(t, endpoints)
+	cluster, endpoint := s.Input("RADIUS_REC_NEPTUNE_CLUSTER"), s.Input("RADIUS_REC_NEPTUNE_ENDPOINT")
+
+	var notReady *native.NotReady
+	require.ErrorAs(t, endpoints.Delete(t.Context(), awsreplay.Region, endpoint), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
+	require.Equal(t, `the Neptune cluster "radius-rec-graph" is backing-up, and Neptune changes its custom endpoints only while it is available`, notReady.Reason)
+
+	err := endpoints.Delete(t.Context(), awsreplay.Region, endpoint)
+	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
+	requireUnknown(t, awsapi.StartError(err), "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
+
+	id, err := endpoints.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+		"DBClusterEndpointIdentifier": "radius-rec-other",
+		"DBClusterIdentifier":         cluster,
+		"EndpointType":                "READER",
+		"StaticMembers":               []any{cluster + "-1"},
+	}})
+	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the create wait")
+	require.Contains(t, notReady.Reason, "is backing-up")
+	require.Empty(t, id, "AWS made nothing")
+}
+
+// Test_Replay_BusyActivityStream checks how the RDS activity stream handler from All reports AWS rejecting a stop or a
+// start because the Aurora cluster is busy, against RDS's error responses. A call the SDK sent once changed nothing, so
+// UCP waits for the cluster (native.NotReady). After a retry, an earlier attempt may have started the stop, which
+// restarts the cluster, so the outcome is unknown.
+func Test_Replay_BusyActivityStream(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from RDS's error responses; recording it needs a backup to start between two calls")
+	}
+	s := awsreplay.New(t, "testdata/rdsstreambusy.json")
+	streams := retrying(t, s)["AWS::RDS::DBClusterActivityStream"]
+	require.NotNil(t, streams)
+	arn := s.Input("RADIUS_REC_AURORA_CLUSTER_ARN")
+
+	var notReady *native.NotReady
+	require.ErrorAs(t, streams.(native.Resetter).Reset(t.Context(), awsreplay.Region, arn), &notReady, "AWS answered the one attempt with a 4xx, so the stop waits")
+	require.Equal(t, `the Aurora DB cluster "radius-rec-das" is backing-up, and RDS starts or stops its activity stream only while it is available`, notReady.Reason)
+
+	err := streams.(native.Resetter).Reset(t.Context(), awsreplay.Region, arn)
+	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the stop: %v", err)
+	requireUnknown(t, err, "InvalidDBClusterStateFault", "an earlier attempt may have reached AWS")
+
+	id, err := streams.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+		"ResourceArn": arn,
+		"Mode":        "async",
+		"KmsKeyId":    s.Input("RADIUS_REC_KMS_KEY_ID"),
+	}})
+	require.ErrorAs(t, err, &notReady, "a backup that started after the read makes the start wait")
+	require.Contains(t, notReady.Reason, "is backing-up")
+	require.Empty(t, id)
+}
+
+// Test_Replay_BusyDAXCluster checks how the DAX cluster handler from All reports AWS rejecting a delete or an update
+// because the cluster is modifying, against DAX's error responses. A call the SDK sent once changed nothing, so UCP
+// waits for the cluster (native.NotReady). After a retry, an earlier attempt may have started the delete, so the
+// outcome is unknown.
+func Test_Replay_BusyDAXCluster(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from DAX's error responses; recording it needs a change to start between two calls")
+	}
+	s := awsreplay.New(t, "testdata/daxbusy.json")
+	clusters := retrying(t, s)["AWS::DAX::Cluster"]
+	require.NotNil(t, clusters)
+	name := s.Input("RADIUS_REC_DAX_CLUSTER")
+
+	var notReady *native.NotReady
+	require.ErrorAs(t, clusters.Delete(t.Context(), awsreplay.Region, name), &notReady, "AWS answered the one attempt with a 4xx, so the delete waits")
+	require.Equal(t, `the DAX cluster "radius-rec-dax" is modifying, and DAX changes or deletes it only while it is available`, notReady.Reason)
+
+	err := clusters.Delete(t.Context(), awsreplay.Region, name)
+	require.False(t, errors.As(err, &notReady), "an earlier attempt may have started the delete: %v", err)
+	requireUnknown(t, awsapi.StartError(err), "InvalidClusterStateFault", "an earlier attempt may have reached AWS")
+
+	err = clusters.Update(t.Context(), native.UpdateRequest{
+		Region:     awsreplay.Region,
+		Identifier: name,
+		Current:    map[string]any{"ClusterName": name},
+		Desired:    map[string]any{"ClusterName": name, "Description": "new"},
+		Patch:      jsondiff.Patch{{Type: jsondiff.OperationAdd, Path: "/Description", Value: "new"}},
+	})
+	require.ErrorAs(t, err, &notReady, "a change that started after the read makes the update wait")
+	require.Contains(t, notReady.Reason, "is modifying")
+}
+
 // Test_Replay_Throttles checks that handlers from All that build their own failure from AWS's error report a throttle
 // as a throttled failure, which UCP answers with 429, against each service's throttling response. AWS answers a
 // throttle before it acts on a call, so the outcome follows the attempts: rejected when AWS throttled every attempt,
