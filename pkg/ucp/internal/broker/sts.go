@@ -20,6 +20,13 @@ import (
 	sdk_cred "github.com/radius-project/radius/pkg/ucp/credentials"
 )
 
+// federationSessionPolicy allows every action on every resource.
+// GetFederationToken grants nothing without a session policy, and a session's
+// permissions are the intersection of the IAM user's and the policy's, so this
+// policy leaves the IAM user's permissions, less the IAM and STS operations AWS
+// denies to every federation token.
+const federationSessionPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["*"],"Resource":"*"}]}`
+
 // STSClient is the subset of the STS API the issuer calls.
 type STSClient interface {
 	GetFederationToken(ctx context.Context, input *sts.GetFederationTokenInput, optFns ...func(*sts.Options)) (*sts.GetFederationTokenOutput, error)
@@ -137,10 +144,3 @@ func issuedToken(c *ststypes.Credentials, principal *string) (AWSIssuedToken, er
 		Expiration: *c.Expiration, AccountID: parsed.AccountID,
 	}, nil
 }
-
-// federationSessionPolicy allows every action on every resource.
-// GetFederationToken grants nothing without a session policy, and a session's
-// permissions are the intersection of the IAM user's and the policy's, so this
-// policy leaves the IAM user's permissions, less the IAM and STS operations AWS
-// denies to every federation token.
-const federationSessionPolicy = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["*"],"Resource":"*"}]}`

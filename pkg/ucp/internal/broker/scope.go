@@ -28,10 +28,19 @@ type awsScope struct {
 
 // environmentProviders is the subset of Applications.Core and Radius.Core
 // environment properties the broker reads. Applications.Core stores a scope
-// ID; Radius.Core stores its parts.
+// ID; Radius.Core stores its parts. Applications.Core stores its Kubernetes
+// namespace under compute; Radius.Core under providers.
 type environmentProviders struct {
 	Properties struct {
+		Compute struct {
+			Kubernetes *struct {
+				Namespace string `json:"namespace"`
+			} `json:"kubernetes"`
+		} `json:"compute"`
 		Providers struct {
+			Kubernetes *struct {
+				Namespace string `json:"namespace"`
+			} `json:"kubernetes"`
 			AWS *struct {
 				Scope     string `json:"scope"`
 				AccountID string `json:"accountId"`

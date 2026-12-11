@@ -68,9 +68,14 @@ func TestClient(t *testing.T) {
 	issued := map[string]any{
 		AWSTokenPath:   &AWSToken{AccessKeyID: "ASIA", SecretAccessKey: "s", SessionToken: "t", Expiration: expires, AccountID: "123456789012", Region: "us-west-2"},
 		AzureTokenPath: &AzureToken{Token: "arm", ExpiresOn: expires},
+		KubernetesTokenPath: &KubernetesToken{
+			Token: "issued", ExpirationTimestamp: expires, Namespace: "team",
+			ServiceAccount: "system:serviceaccount:radius-deployers:radius-template",
+			Endpoint:       KubernetesEndpoint{Server: "https://target.example:6443", CertificateAuthorityData: []byte("ca"), TLSServerName: "target"},
+		},
 	}
 	incomplete := map[string]any{
-		AWSTokenPath: AWSToken{}, AzureTokenPath: AzureToken{Token: "no-expiry"},
+		AWSTokenPath: AWSToken{}, AzureTokenPath: AzureToken{Token: "no-expiry"}, KubernetesTokenPath: KubernetesToken{Token: "no-expiry"},
 	}
 	var mode atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +103,9 @@ func TestClient(t *testing.T) {
 	require.NoError(t, err)
 	var responseErr *ResponseError
 	for path, call := range map[string]func() (any, error){
-		AWSTokenPath:   func() (any, error) { return client.AWSToken(t.Context(), testGrant()) },
-		AzureTokenPath: func() (any, error) { return client.AzureToken(t.Context(), testGrant(), AzureResourceManagerScope) },
+		AWSTokenPath:        func() (any, error) { return client.AWSToken(t.Context(), testGrant()) },
+		AzureTokenPath:      func() (any, error) { return client.AzureToken(t.Context(), testGrant(), AzureResourceManagerScope) },
+		KubernetesTokenPath: func() (any, error) { return client.KubernetesToken(t.Context(), testGrant()) },
 	} {
 		t.Run(path, func(t *testing.T) {
 			mode.Store("issued")
