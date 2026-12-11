@@ -364,7 +364,7 @@ serviceaccount.yaml templates and the Secrets the chart creates or reads, includ
 external database password Secret.
 */}}
 {{- define "radius.authz.controlPlaneServiceAccounts" -}}
-{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" | toJson -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" "bicep-de" "controller" "dashboard" "database" "radius-api-readiness" "pre-upgrade" "radius-template" "radius-recipe" | toJson -}}
 {{- end -}}
 
 {{- define "radius.authz.controlPlaneSecrets" -}}
@@ -439,12 +439,12 @@ annotation, so changing any of them rolls the pods.
 {{- end -}}
 
 {{/*
-Usernames whose requests the admission policy validates, as a JSON list.
-TODO(D7): default to the application-template identity once the broker issues it.
+Usernames whose requests the admission policy validates, as a JSON list. The default is the
+broker-issued application-template identity (global/deployment-identities.yaml).
 */}}
 {{- define "radius.authz.applicationIdentities" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
-{{- $identities := $admission.applicationIdentities | default (list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace)) -}}
+{{- $identities := $admission.applicationIdentities | default (list (printf "system:serviceaccount:%s:radius-template" .Release.Namespace)) -}}
 {{- $identities | toJson -}}
 {{- end -}}
 
