@@ -192,6 +192,19 @@ data:
       level: "info"
       json: true
 
+    {{- if eq (include "radius.authz.mode" .) "enforce" }}
+    {{- /*
+    The broker runs only in enforce; off and dryRun keep registered credentials.
+    Terraform's AWS provider and S3 backend use brokered AWS tokens. The azurerm provider cannot use
+    a brokered token, so the Azure issuer stays disabled.
+    */}}
+    credentialBroker:
+      aws:
+        enabled: true
+      azure:
+        enabled: false
+    {{- end }}
+
     {{- with include "radius.authz.controllerServerConfig" . | trim }}{{ . | nindent 4 }}{{- end }}
 
     {{- if and .Values.global.zipkin .Values.global.zipkin.url }}
