@@ -56,18 +56,35 @@ type ResourceWaiter interface {
 	waitUntilReady(ctx context.Context, item client.Object) error
 }
 
+// KubernetesHandlerOption configures a KubernetesHandler.
+type KubernetesHandlerOption func(*kubernetesHandler)
+
+// WithoutNamespaceProvisioning makes the handler apply resources into existing namespaces only. Use
+// it for namespace-scoped identities, such as brokered template tokens in authorization mode enforce,
+// which cannot create or label cluster-scoped Namespaces. The frontend creates environment and
+// application namespaces before deployment.
+func WithoutNamespaceProvisioning() KubernetesHandlerOption {
+	return func(h *kubernetesHandler) { h.skipNamespacePatch = true }
+}
+
 // NewKubernetesHandler creates a new KubernetesHandler which is used to handle Kubernetes resources.
-func NewKubernetesHandler(client client.Client, clientSet k8s.Interface, discoveryClient discovery.ServerResourcesInterface, dynamicClientSet dynamic.Interface) ResourceHandler {
-	return &kubernetesHandler{
+func NewKubernetesHandler(client client.Client, clientSet k8s.Interface, discoveryClient discovery.ServerResourcesInterface, dynamicClientSet dynamic.Interface, opts ...KubernetesHandlerOption) ResourceHandler {
+	handler := &kubernetesHandler{
 		client:             client,
 		k8sDiscoveryClient: discoveryClient,
 		httpProxyWaiter:    NewHTTPProxyWaiter(dynamicClientSet),
 		deploymentWaiter:   NewDeploymentWaiter(clientSet),
 	}
+	for _, opt := range opts {
+		opt(handler)
+	}
+	return handler
 }
 
 type kubernetesHandler struct {
 	client client.Client
+	// skipNamespacePatch skips creating and labeling the target Namespace before applying a resource.
+	skipNamespacePatch bool
 	// k8sDiscoveryClient is the Kubernetes client to used for API version lookups on Kubernetes resources. Override this for testing.
 	k8sDiscoveryClient discovery.ServerResourcesInterface
 	httpProxyWaiter    ResourceWaiter
@@ -97,9 +114,11 @@ func (handler *kubernetesHandler) Put(ctx context.Context, options *PutOptions) 
 		ResourceName:            item.GetName(),
 	}
 
-	err = kubeutil.PatchNamespace(ctx, handler.client, item.GetNamespace())
-	if err != nil {
-		return nil, err
+	if !handler.skipNamespacePatch {
+		err = kubeutil.PatchNamespace(ctx, handler.client, item.GetNamespace())
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Using client.Apply patch type for server-side apply with unstructured types.

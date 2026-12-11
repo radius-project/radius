@@ -90,10 +90,12 @@ func NewExecutor(ucpConn sdk.Connection, secretProvider *secretprovider.SecretPr
 // provider configuration, the S3 and azurerm state backends, and state cleanup. The zero value is
 // authorization mode off, which reads the registered UCP credential, as does dryRun. Enforce uses
 // only temporary AWS tokens that Broker issues for the operation the worker holds, and fails closed
-// for Azure.
+// for Azure. Its kubernetes provider uses tokens Kubernetes issues for that operation, never a
+// mounted kubeconfig.
 type CloudCredentials struct {
-	Mode   authz.Mode
-	Broker credentialbroker.AWSTokenIssuer
+	Mode       authz.Mode
+	Broker     credentialbroker.AWSTokenIssuer
+	Kubernetes credentialbroker.KubernetesTokenIssuer
 }
 
 // registered reports whether recipe execution reads the registered UCP credential. Only enforce
@@ -106,7 +108,7 @@ func (e *executor) terraformProviders() map[string]providers.Provider {
 	if e.cloudCredentials.registered() {
 		return providers.GetUCPConfiguredTerraformProviders(e.ucpConn, e.secretProvider)
 	}
-	return providers.GetBrokeredTerraformProviders(e.cloudCredentials.Mode, e.cloudCredentials.Broker)
+	return providers.GetBrokeredTerraformProviders(e.cloudCredentials.Mode, e.cloudCredentials.Broker, e.cloudCredentials.Kubernetes)
 }
 
 // WithCloudCredentials returns e configured to authenticate its cloud requests with c.

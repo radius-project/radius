@@ -199,10 +199,12 @@ rules:
     resourceNames: ["radius-template"]
     verbs: ["bind"]
   # Reads Namespace UIDs: kube-system tells a separate target cluster from an alias, and an
-  # application namespace is bound only while its UID matches the one Radius recorded.
+  # application namespace is bound only while its UID matches the one Radius recorded. In
+  # enforce UCP also creates environment and application namespaces for Applications RP and
+  # adds their missing Pod Security labels.
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get"]
+    verbs: ["get", "create", "update"]
 ---
 {{ include "radius.authz.ucpBinding" (dict "kind" "ClusterRole" "name" "radius-ucp-template-binder" "namespace" .Release.Namespace) }}
 {{- end }}

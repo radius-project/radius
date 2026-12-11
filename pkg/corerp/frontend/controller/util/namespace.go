@@ -18,11 +18,15 @@ package util
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 )
 
 const (
@@ -97,6 +101,62 @@ func FindEnvironmentNamespaceConflict(ctx context.Context, databaseClient databa
 	}
 
 	return "", nil
+}
+
+// applicationNamespaceField is where Applications.Core/applications records its resolved namespace.
+const applicationNamespaceField = "properties.status.compute.kubernetes.namespace"
+
+// FindApplicationNamespaceConflict reports whether an application in the plane other than
+// excludeID already claims namespace, returning that application's ID or an empty string. Like
+// FindEnvironmentNamespaceConflict the search spans every resource group, because a namespace is
+// cluster-scoped.
+func FindApplicationNamespaceConflict(ctx context.Context, databaseClient database.Client, planeScope string, namespace string, excludeID string) (string, error) {
+	if namespace == "" {
+		return "", nil
+	}
+	result, err := findResourcesRecursive(ctx, planeScope, datamodel.ApplicationResourceType, applicationNamespaceField, namespace, databaseClient)
+	if err != nil {
+		return "", err
+	}
+	for _, item := range result.Items {
+		app := &datamodel.Application{}
+		if err := item.As(app); err != nil {
+			return "", err
+		}
+		if excludeID == "" || !strings.EqualFold(app.ID, excludeID) {
+			return app.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// EnsureNamespaceThroughUCP asks UCP to ensure a Kubernetes namespace on the deployment target in
+// enforce. UCP applies the control-plane-namespace rule there, because only it can tell whether the
+// target is the control-plane cluster, so its admission denial is returned as the same
+// AdmissionPolicyDenied error the frontend would return for action and target.
+func EnsureNamespaceThroughUCP(ctx context.Context, ensurer credentialbroker.KubernetesNamespaceEnsurer, request credentialbroker.KubernetesNamespaceRequest, action, target string) (*credentialbroker.KubernetesNamespace, error) {
+	ensured, err := ensurer.EnsureKubernetesNamespace(ctx, request)
+	if responseErr, ok := errors.AsType[*credentialbroker.ResponseError](err); ok && responseErr.Code == v1.CodeAdmissionPolicyDenied {
+		return nil, authz.Apply(ctx, authz.ModeEnforce, authz.Decision{
+			Code: v1.CodeAdmissionPolicyDenied, Action: action, Target: target, Rule: authz.RuleControlPlaneNamespace,
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ensure namespace %s through UCP: %w", request.Namespace, err)
+	}
+	return ensured, nil
+}
+
+// OwnedNamespaceUID is the namespace UID to record for an environment or application: the live
+// UID when this request created the namespace, or while the live namespace is the one previously
+// recorded, and "" otherwise. In enforce UCP binds the environment's template identity only in a
+// namespace whose live UID matches the recorded one, so a namespace Radius did not create, or one
+// deleted and recreated outside Radius, needs an administrator's RoleBinding.
+func OwnedNamespaceUID(created bool, live, previous string) string {
+	if created || (live != "" && live == previous) {
+		return live
+	}
+	return ""
 }
 
 // NamespaceConflictMessage builds the error message returned when a Kubernetes namespace is

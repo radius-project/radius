@@ -196,13 +196,25 @@ data:
     {{- /*
     The broker runs only in enforce; off and dryRun keep registered credentials.
     Terraform's AWS provider and S3 backend use brokered AWS tokens. The azurerm provider cannot use
-    a brokered token, so the Azure issuer stays disabled.
+    a brokered token, so the Azure issuer stays disabled. Kubernetes tokens are issued on the
+    control-plane cluster, or, with global.targetCluster enabled, on the target cluster through the
+    kubeconfig mounted only into UCP. On a target cluster the radius-recipe ServiceAccount must exist
+    in global.targetCluster.identityNamespace; UCP creates each environment's template ServiceAccount
+    in global.rbac.identities.templateNamespace.
     */}}
     credentialBroker:
       aws:
         enabled: true
       azure:
         enabled: false
+      kubernetes:
+        enabled: true
+        templateNamespace: {{ include "radius.authz.templateNamespace" . | quote }}
+        {{- if include "radius.targetCluster.mounted" (dict "root" . "component" "ucp") }}
+        remoteTarget:
+          kubeconfig: {{ printf "%s/%s" .Values.global.targetCluster.mountPath .Values.global.targetCluster.secretKey | quote }}
+          namespace: {{ .Values.global.targetCluster.identityNamespace | default .Release.Namespace | quote }}
+        {{- end }}
     {{- end }}
 
     {{- with include "radius.authz.controllerServerConfig" . | trim }}{{ . | nindent 4 }}{{- end }}

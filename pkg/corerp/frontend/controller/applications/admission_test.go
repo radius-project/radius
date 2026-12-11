@@ -17,6 +17,7 @@ limitations under the License.
 package applications
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -42,6 +43,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/test/k8sutil"
 )
@@ -107,7 +109,7 @@ func TestCreateAppScopedNamespace_ControlPlaneNamespace(t *testing.T) {
 				},
 			}
 			tCtx.MockSC.EXPECT().Get(gomock.Any(), gomock.Any()).Return(rpctest.FakeStoreObject(envdm), nil)
-			tCtx.MockSC.EXPECT().Query(gomock.Any(), gomock.Any()).Return(&database.ObjectQueryResult{}, nil).Times(2)
+			tCtx.MockSC.EXPECT().Query(gomock.Any(), gomock.Any()).Return(&database.ObjectQueryResult{}, nil).Times(3)
 
 			newResource := &datamodel.Application{
 				Properties: datamodel.ApplicationProperties{
@@ -150,6 +152,105 @@ func TestCreateAppScopedNamespace_ControlPlaneNamespace(t *testing.T) {
 
 			wouldDeny := logs.FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneNamespace)).FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
 			require.Equal(t, tt.wantWouldDeny, wouldDeny.Len() == 1)
+		})
+	}
+}
+
+type fakeNamespaceEnsurer struct {
+	requests []credentialbroker.KubernetesNamespaceRequest
+	result   credentialbroker.KubernetesNamespace
+	err      error
+}
+
+func (f *fakeNamespaceEnsurer) EnsureKubernetesNamespace(_ context.Context, request credentialbroker.KubernetesNamespaceRequest) (*credentialbroker.KubernetesNamespace, error) {
+	f.requests = append(f.requests, request)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &f.result, nil
+}
+
+func TestCreateAppScopedNamespace_NamespaceOwnership(t *testing.T) {
+	recorded := func(namespace, uid string) *datamodel.Application {
+		return &datamodel.Application{
+			BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: testAppID}},
+			Properties: datamodel.ApplicationProperties{
+				BasicResourceProperties: rpv1.BasicResourceProperties{
+					Environment: testEnvID,
+					Status: rpv1.ResourceStatus{Compute: &rpv1.EnvironmentCompute{
+						Kind:              rpv1.KubernetesComputeKind,
+						KubernetesCompute: rpv1.KubernetesComputeProperties{Namespace: "default-app0", NamespaceUID: uid},
+					}},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		ensurer  *fakeNamespaceEnsurer
+		existing types.UID
+		old      *datamodel.Application
+		wantUID  string
+		wantErr  string
+	}{
+		{name: "enforce created", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "new", Created: true}}, wantUID: "new"},
+		{name: "enforce pre-existing is not owned", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "foreign"}}},
+		{name: "enforce keeps matching record", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "mine"}}, old: recorded("default-app0", "mine"), wantUID: "mine"},
+		{name: "enforce drops record after recreate", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "recreated"}}, old: recorded("default-app0", "mine")},
+		{name: "enforce ensure error", ensurer: &fakeNamespaceEnsurer{err: errors.New("denied")}, wantErr: "denied"},
+		{name: "off keeps matching record", existing: "mine", old: recorded("default-app0", "mine"), wantUID: "mine"},
+		{name: "off drops stale record", existing: "recreated", old: recorded("default-app0", "mine")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tCtx := rpctest.NewControllerContext(t)
+			t.Setenv(kubeutil.TargetKubeconfigEnvVar, "")
+			kubeClient := k8sutil.NewFakeKubeClient(nil)
+			if tt.existing != "" {
+				require.NoError(t, kubeClient.Create(tCtx.Ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default-app0", UID: tt.existing}}))
+			}
+			opts := ctrl.Options{DatabaseClient: tCtx.MockSC, Authorization: authz.Options{Mode: authz.ModeOff, ControlPlaneNamespace: "radius-system"}}
+			if tt.ensurer != nil {
+				// In enforce UCP owns namespace creation, so the frontend must not touch a cluster.
+				opts.Authorization.Mode = authz.ModeEnforce
+				opts.Namespaces = tt.ensurer
+			} else {
+				opts.KubeClient = kubeClient
+			}
+
+			envdm := &datamodel.Environment{Properties: datamodel.EnvironmentProperties{Compute: rpv1.EnvironmentCompute{
+				Kind:              rpv1.KubernetesComputeKind,
+				KubernetesCompute: rpv1.KubernetesComputeProperties{Namespace: "default"},
+			}}}
+			tCtx.MockSC.EXPECT().Get(gomock.Any(), gomock.Any()).Return(rpctest.FakeStoreObject(envdm), nil).AnyTimes()
+			tCtx.MockSC.EXPECT().Query(gomock.Any(), gomock.Any()).Return(&database.ObjectQueryResult{}, nil).Times(3)
+
+			newResource := &datamodel.Application{Properties: datamodel.ApplicationProperties{
+				BasicResourceProperties: rpv1.BasicResourceProperties{Environment: testEnvID},
+			}}
+			id, err := resources.ParseResource(testAppID)
+			require.NoError(t, err)
+			ctx := v1.WithARMRequestContext(tCtx.Ctx, &v1.ARMRequestContext{ResourceID: id})
+
+			resp, err := CreateAppScopedNamespace(ctx, newResource, tt.old, &opts)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Nil(t, resp)
+			require.Equal(t, "default-app0", newResource.Properties.Status.Compute.KubernetesCompute.Namespace)
+			require.Equal(t, tt.wantUID, newResource.Properties.Status.Compute.KubernetesCompute.NamespaceUID)
+
+			if tt.ensurer != nil {
+				require.Equal(t, []credentialbroker.KubernetesNamespaceRequest{{
+					Environment: testEnvID, Application: testAppID, Namespace: "default-app0", Create: true, PodSecurityLevel: "baseline",
+				}}, tt.ensurer.requests)
+				ns := &corev1.Namespace{}
+				require.True(t, apierrors.IsNotFound(kubeClient.Get(tCtx.Ctx, client.ObjectKey{Name: "default-app0"}, ns)))
+			}
 		})
 	}
 }

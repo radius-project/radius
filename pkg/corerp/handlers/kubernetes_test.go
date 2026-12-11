@@ -121,6 +121,46 @@ func TestPut(t *testing.T) {
 	}
 }
 
+// namespaceDenyingClient fails Namespace patches the way a namespace-scoped identity's would.
+type namespaceDenyingClient struct {
+	client.Client
+	namespacePatches int
+}
+
+func (c *namespaceDenyingClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if obj.GetObjectKind().GroupVersionKind().Kind == "Namespace" {
+		c.namespacePatches++
+		return errors.New("namespaces is forbidden")
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func TestPut_NamespaceProvisioning(t *testing.T) {
+	secret := &corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{Kind: "Secret", APIVersion: "v1"},
+		ObjectMeta: metav1.ObjectMeta{Name: "test-secret", Namespace: "test-namespace"},
+	}
+
+	t.Run("patches the namespace by default", func(t *testing.T) {
+		kube := &namespaceDenyingClient{Client: k8sutil.NewFakeKubeClient(nil)}
+		handler := NewKubernetesHandler(kube, nil, nil, nil)
+
+		_, err := handler.Put(t.Context(), newKubernetesPutOptions(secret.DeepCopy(), "core/Secret"))
+		require.ErrorContains(t, err, "error applying namespace")
+		require.Equal(t, 1, kube.namespacePatches)
+	})
+
+	t.Run("applies into the existing namespace without provisioning", func(t *testing.T) {
+		kube := &namespaceDenyingClient{Client: k8sutil.NewFakeKubeClient(nil)}
+		handler := NewKubernetesHandler(kube, nil, nil, nil, WithoutNamespaceProvisioning())
+
+		_, err := handler.Put(t.Context(), newKubernetesPutOptions(secret.DeepCopy(), "core/Secret"))
+		require.NoError(t, err)
+		require.Zero(t, kube.namespacePatches)
+		require.NoError(t, kube.Get(t.Context(), client.ObjectKey{Name: "test-secret", Namespace: "test-namespace"}, &corev1.Secret{}))
+	})
+}
+
 func TestPut_ContourHTTPProxyRouteChildSkipsWait(t *testing.T) {
 	ctx := t.Context()
 	httpProxy := &contourv1.HTTPProxy{

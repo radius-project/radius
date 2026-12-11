@@ -31,13 +31,11 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	rp_kube "github.com/radius-project/radius/pkg/rp/kube"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
-)
-
-const (
-	envNamespaceQuery = "properties.compute.kubernetes.namespace"
-	appNamespaceQuery = "properties.status.compute.kubernetes.namespace"
+	corev1 "k8s.io/api/core/v1"
+	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Radius uses Kubernetes namespace by following rules:
@@ -88,86 +86,107 @@ func CreateAppScopedNamespace(ctx context.Context, newResource, oldResource *dat
 		kubeNamespace = kubernetes.NormalizeResourceName(namespace)
 	}
 
-	// Check if another environment resource is using namespace
 	envID, err := resources.ParseResource(newResource.Properties.Environment)
 	if err != nil {
 		return rest.NewBadRequestResponse(fmt.Sprintf("Environment %s for application %s could not be found", envID.Name(), serviceCtx.ResourceID.Name())), nil
 	}
 
-	result, err := util.FindResources(ctx, envID.RootScope(), envID.Type(), envNamespaceQuery, kubeNamespace, opt.DatabaseClient)
+	// A namespace is cluster-scoped, so another environment or application in any resource
+	// group of the plane must not claim it.
+	conflict, err := util.FindEnvironmentNamespaceConflict(ctx, opt.DatabaseClient, envID.PlaneScope(), kubeNamespace, "")
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Items) > 0 {
-		return rest.NewConflictResponse(fmt.Sprintf("Environment %s with the same namespace (%s) already exists", envID.Name(), kubeNamespace)), nil
+	if conflict != "" {
+		return rest.NewConflictResponse(fmt.Sprintf("Environment %s with the same namespace (%s) already exists", conflict, kubeNamespace)), nil
 	}
-
-	// Check if another application resource is using namespace
-	result, err = util.FindResources(ctx, serviceCtx.ResourceID.RootScope(), serviceCtx.ResourceID.Type(), appNamespaceQuery, kubeNamespace, opt.DatabaseClient)
+	oldID := ""
+	if oldResource != nil {
+		oldID = oldResource.ID
+	}
+	conflict, err = util.FindApplicationNamespaceConflict(ctx, opt.DatabaseClient, envID.PlaneScope(), kubeNamespace, oldID)
 	if err != nil {
 		return nil, err
 	}
-	if len(result.Items) > 0 {
-		app := &datamodel.Application{}
-		if err := result.Items[0].As(app); err != nil {
-			return nil, err
-		}
-
-		// If a different resource has the same namespace, return a conflict
-		// Otherwise, continue and update the resource
-		if oldResource == nil || app.ID != oldResource.ID {
-			return rest.NewConflictResponse(fmt.Sprintf("Application %s with the same namespace (%s) already exists", app.ID, kubeNamespace)), nil
-		}
+	if conflict != "" {
+		return rest.NewConflictResponse(fmt.Sprintf("Application %s with the same namespace (%s) already exists", conflict, kubeNamespace)), nil
 	}
 
 	if valid, msg := kubernetes.IsValidObjectName(kubeNamespace); !valid {
 		return rest.NewBadRequestResponse(fmt.Sprintf("'%s' is an invalid namespace name: %s. Please specify a valid namespace using 'kubernetesNamespace' extension in '$.properties.extensions[*]'.", kubeNamespace, msg)), nil
 	}
 
-	namespaceClient, err := kubeutil.DeploymentTargetRuntimeClient(opt.KubeClient)
-	if err != nil {
-		return nil, err
-	}
-	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, kubeNamespace)
-	if err != nil {
-		return nil, err
-	}
-	if err := authorization.AdmitNamespace(ctx, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String(), kubeNamespace); err != nil {
-		return nil, err
-	}
-
+	var previousUID string
 	if oldResource != nil {
 		c := oldResource.Properties.Status.Compute
 		if c != nil && c.Kind == rpv1.KubernetesComputeKind && c.KubernetesCompute.Namespace != kubeNamespace {
 			return rest.NewBadRequestResponse(fmt.Sprintf("Updating an application's Kubernetes namespace from '%s' to '%s' requires the application to be deleted and redeployed. Please delete your application and try again.", c.KubernetesCompute.Namespace, kubeNamespace)), nil
 		}
+		if c != nil {
+			previousUID = c.KubernetesCompute.NamespaceUID
+		}
+	}
+
+	// TODO: Move it to backend controller - https://github.com/radius-project/radius/issues/4742
+	uid, created, err := ensureApplicationNamespace(ctx, opt, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String(), envID.String(), kubeNamespace)
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		logger.Info("Created the namespace", "namespace", kubeNamespace)
+	} else {
+		logger.Info("Using existing namespace", "namespace", kubeNamespace)
 	}
 
 	// Populate kubernetes namespace to internal metadata property for query indexing.
 	newResource.Properties.Status.Compute = &rpv1.EnvironmentCompute{
 		Kind:              rpv1.KubernetesComputeKind,
-		KubernetesCompute: rpv1.KubernetesComputeProperties{Namespace: kubeNamespace},
-	}
-
-	// Create the application namespace on the cluster the application's resources
-	// deploy to. By default this is the control-plane cluster, but when
-	// RADIUS_TARGET_KUBECONFIG is set (multi-cluster mode) it is the external
-	// target cluster — so the namespace exists where recipe/output resources land,
-	// and the control-plane cluster is not populated with per-application namespaces.
-	// TODO: Move it to backend controller - https://github.com/radius-project/radius/issues/4742
-	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, kubeNamespace, authorization)
-	if err != nil {
-		return nil, err
-	} else if created {
-		logger.Info("Created the namespace", "namespace", kubeNamespace)
-	} else {
-		logger.Info("Using existing namespace", "namespace", kubeNamespace)
-	}
-	if len(added) > 0 {
-		logger.Info("Added Pod Security labels to the namespace", "namespace", kubeNamespace, "labels", added)
+		KubernetesCompute: rpv1.KubernetesComputeProperties{Namespace: kubeNamespace, NamespaceUID: util.OwnedNamespaceUID(created, uid, previousUID)},
 	}
 
 	return nil, nil
+}
+
+// ensureApplicationNamespace creates the application namespace on the cluster the application's
+// resources deploy to, adds its missing Pod Security labels, and returns its live UID and whether
+// it was created. In enforce UCP does this on the deployment target, because the frontend holds no
+// target kubeconfig. Otherwise the namespace is created with the frontend's own client, on the
+// target cluster when RADIUS_TARGET_KUBECONFIG is set.
+func ensureApplicationNamespace(ctx context.Context, opt *controller.Options, action, application, environment, namespace string) (string, bool, error) {
+	if opt.Namespaces != nil {
+		ensured, err := util.EnsureNamespaceThroughUCP(ctx, opt.Namespaces, credentialbroker.KubernetesNamespaceRequest{
+			Environment: environment, Application: application, Namespace: namespace, Create: true,
+			PodSecurityLevel: string(opt.Authorization.EffectivePodSecurityLevel()),
+		}, action, application)
+		if err != nil {
+			return "", false, err
+		}
+		return ensured.UID, ensured.Created, nil
+	}
+
+	namespaceClient, err := kubeutil.DeploymentTargetRuntimeClient(opt.KubeClient)
+	if err != nil {
+		return "", false, err
+	}
+	authorization, err := kubeutil.DeploymentTargetAuthorization(ctx, opt.Authorization, opt.KubeClient, namespaceClient, namespace)
+	if err != nil {
+		return "", false, err
+	}
+	if err := authorization.AdmitNamespace(ctx, action, application, namespace); err != nil {
+		return "", false, err
+	}
+	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, namespace, authorization)
+	if err != nil {
+		return "", false, err
+	}
+	if len(added) > 0 {
+		ucplog.FromContextOrDiscard(ctx).Info("Added Pod Security labels to the namespace", "namespace", namespace, "labels", added)
+	}
+	live := &corev1.Namespace{}
+	if err := namespaceClient.Get(ctx, runtimeclient.ObjectKey{Name: namespace}, live); err != nil {
+		return "", false, err
+	}
+	return string(live.UID), created, nil
 }
 
 // getEnvironment retrieves an environment resource from the database

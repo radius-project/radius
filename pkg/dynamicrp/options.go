@@ -37,6 +37,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
 	"github.com/radius-project/radius/pkg/recipes/driver/terraform"
 	"github.com/radius-project/radius/pkg/recipes/engine"
+	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/sdk/clients"
 	ucpconfig "github.com/radius-project/radius/pkg/ucp/config"
@@ -216,6 +217,15 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 		return nil, err
 	}
 
+	credentials, err := terraform.NewCloudCredentials(&options.Config.UCP, options.Config.Authorization)
+	if err != nil {
+		return nil, err
+	}
+	clusterAccess, err := clusteraccess.NewResolverForMode(credentials.Mode, credentials.Kubernetes)
+	if err != nil {
+		return nil, err
+	}
+
 	return bicep.NewBicepDriver(
 		sdk.NewClientOptions(options.UCP),
 		deploymentEngineClient,
@@ -223,15 +233,21 @@ func bicepDriver(options *Options) (driver.Driver, error) {
 		bicep.BicepOptions{
 			DeleteRetryCount:        bicepDeleteRetryCount,
 			DeleteRetryDelaySeconds: bicepDeleteRetryDeleteSeconds,
+			ClusterAccessResolver:   clusterAccess,
 		}), nil
 }
 
 func terraformDriver(options *Options) (driver.Driver, error) {
+	credentials, err := terraform.NewCloudCredentials(&options.Config.UCP, options.Config.Authorization)
+	if err != nil {
+		return nil, err
+	}
 	return terraform.NewTerraformDriver(
 		options.UCP,
 		options.SecretProvider,
 		terraform.TerraformOptions{
-			Path:     options.Config.Terraform.Path,
-			LogLevel: options.Config.Terraform.LogLevel,
+			Path:             options.Config.Terraform.Path,
+			LogLevel:         options.Config.Terraform.LogLevel,
+			CloudCredentials: credentials,
 		}, *options.KubernetesProvider), nil
 }

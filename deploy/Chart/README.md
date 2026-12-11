@@ -71,7 +71,7 @@ Both providers project a 600-second token for the bare audience `ucp` into the e
 
 For the Radius provider, the engine mounts only its own server certificate and key (`tls.crt`, `tls.key`) from the `bicep-de-spiffe` Secret at `/var/run/radius/spiffe`, and public `ca.crt` separately at `/var/run/radius/ca`. The chart sets `RADIUS_INTERNAL_TLS_CERTIFICATE_DIRECTORY`, `RADIUS_INTERNAL_TLS_CA_DIRECTORY`, and `RADIUS_INTERNAL_TLS_TRUST_DOMAIN` accordingly. Callers verify the dedicated CA and the receiver's exact URI-only SPIFFE identity, `spiffe://<trustDomain>/ns/<namespace>/sa/<receiver>`, without presenting client certificates. The external provider mounts neither internal certificate material nor the CA bundle. Neither provider falls back to the unauthenticated aggregation endpoint after failure. When signing keys are unavailable, DryRun logs the denial and serves the request without caller identity; Enforce returns 503. Managed TLS verification failures still fail closed.
 
-The scoped mount does not establish Kubernetes Secret isolation: the engine ServiceAccount retains its existing `cluster-admin` binding for resource provisioning and can therefore read other component Secrets through the Kubernetes API. Restricting that provisioning authority is separate from this transport wiring.
+In `enforce` with `de.internalAuth.enabled=true`, the chart does not bind the engine ServiceAccount to `cluster-admin`: the engine deploys only with tokens UCP's credential broker issues for each operation, and refuses Kubernetes extension hosts other than its own. Otherwise, the engine ServiceAccount keeps its `cluster-admin` binding for resource provisioning and can therefore read other component Secrets through the Kubernetes API; the scoped mount alone does not establish Kubernetes Secret isolation.
 
 When the gate is active, the chart removes the engine's legacy anonymous/plain-HTTP Prometheus scrape annotations. In Enforce mode, the engine accepts only the UCP ServiceAccount on `/metrics`; no supported Prometheus scrape identity exists. A token with audience `bicep-de` alone does not grant access. There is no anonymous health/metrics exception or second business listener. This layer does not configure proof observers or mint their tokens; authenticated observer integration and composed live evidence remain pending.
 
@@ -80,6 +80,203 @@ Without the opt-in, the engine mounts no internal component credentials and call
 ### Namespace authority configuration
 
 Administrator-owned service configuration defines namespace authority under `authorization.namespaceMappings`, which the chart renders from [`global.rbac.namespaceMappings`](#controller-namespace-mappings); that section covers revisions and withdrawal. Keep configuration write access restricted to administrators. See [namespace authority configuration](../../docs/architecture/controller.md#namespace-authority-configuration) for the full format and publication limitations. This does not enable authorization or change the default Off mode.
+
+### Target cluster prerequisites under component authorization
+
+With `global.targetCluster.enabled=true` and `global.rbac.enabled=true`, only UCP's [credential broker](../../docs/architecture/ucp.md#kubernetes-tokens-and-remote-targets) reads the target kubeconfig. This also requires `de.internalAuth.enabled=true`; the chart fails to render without it, because an engine without the broker client would deploy to the control-plane cluster. Applications RP, Dynamic RP and the Deployment Engine deploy with short-lived tokens that the broker requests on the target cluster: for the shared `radius-recipe` service account in `global.targetCluster.identityNamespace` (the release namespace when empty), and for each environment's template service account in `global.rbac.identities.templateNamespace` (`radius-deployers` by default). Apply the objects below before you enable enforcement, or deployments fail and UCP logs the missing object. [radius-project/radius#14118](https://github.com/radius-project/radius/issues/14118) tracks a migration path for existing target-cluster installations.
+
+Through the kubeconfig, UCP manages the rest on the target, as it does in-cluster:
+
+- It creates the template namespace if it is missing, each environment's `radius-template-<hash>` service account there, and RoleBinding `radius-template` in the environment and application namespaces Radius created for that environment. In enforce, Radius creates a missing environment namespace for both Applications.Core and Radius.Core environments. A periodic sweep deletes a deleted environment's service account and bindings, so removal is eventual.
+- Applications RP asks UCP to create or validate environment and application namespaces, so they are created on the target, and records the UID of each namespace created for an application.
+- UCP compares the target's `kube-system` Namespace UID with the control-plane cluster's and refuses a kubeconfig that reaches the control-plane cluster.
+
+Radius never binds a namespace it did not create for that environment, including a pre-existing environment namespace such as `default`, a pre-existing `<environment namespace>-<application>` namespace, the namespace of an environment created before enforce was enabled, or one that was deleted and recreated (it has a new UID). Deployments there fail with `Forbidden` until you create RoleBinding `radius-template` from ClusterRole `radius-template` to the environment's service account, as in the last manifest below. A namespace another environment uses is rejected. Find an environment's service account with `kubectl get serviceaccounts -n radius-deployers -o custom-columns=NAME:.metadata.name,ENVIRONMENT:.metadata.annotations.radius\.dev/environment`. With a target cluster, gateway hostname discovery is skipped, so set `rp.publicEndpointOverride` or give each gateway a hostname.
+
+The following manifest matches the chart defaults. Replace `radius-system` if you set `identityNamespace`, `radius-deployers` if you set `templateNamespace`, and the `User` subject with the kubeconfig's identity (for example a `ServiceAccount` or `Group`). Add any `global.rbac.identities.templateAdditionalRules` to the `radius-template` ClusterRole, and bind `radius-recipe` to `global.rbac.identities.recipeClusterRole` if you changed it from `cluster-admin`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radius-system
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radius-deployers
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: radius-recipe
+  namespace: radius-system
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-template
+  labels:
+    app.kubernetes.io/name: radius-template
+    app.kubernetes.io/part-of: radius
+rules:
+  - apiGroups: [""]
+    resources:
+      - configmaps
+      - endpoints
+      - events
+      - persistentvolumeclaims
+      - pods
+      - pods/attach
+      - pods/eviction
+      - pods/exec
+      - pods/log
+      - pods/portforward
+      - podtemplates
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - secrets
+      - serviceaccounts
+      - serviceaccounts/token
+      - services
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups:
+      - apps
+      - autoscaling
+      - batch
+      - coordination.k8s.io
+      - discovery.k8s.io
+      - events.k8s.io
+      - networking.k8s.io
+      - policy
+    resources: ["*"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radius-recipe
+  labels:
+    app.kubernetes.io/name: radius-recipe
+    app.kubernetes.io/part-of: radius
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: radius-recipe
+    namespace: radius-system
+---
+# Rules for the kubeconfig's identity.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-token-issuer
+  namespace: radius-system
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["radius-recipe"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-ucp-token-issuer
+  namespace: radius-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-ucp-token-issuer
+subjects:
+  - kind: User
+    name: radius-target-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: radius-ucp-template-identities
+  namespace: radius-deployers
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-ucp-template-identities
+  namespace: radius-deployers
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: radius-ucp-template-identities
+subjects:
+  - kind: User
+    name: radius-target-deployer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: radius-ucp-target-identity
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create", "get", "list", "update", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["radius-template"]
+    verbs: ["bind"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: radius-ucp-target-identity
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radius-ucp-target-identity
+subjects:
+  - kind: User
+    name: radius-target-deployer
+```
+
+To let an environment deploy into a namespace Radius did not create for it, an administrator binds that environment's service account there. Replace `my-namespace` and the service account name:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: radius-template
+  namespace: my-namespace
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: radius-template
+subjects:
+  - kind: ServiceAccount
+    name: radius-template-0123456789abcdef0123
+    namespace: radius-deployers
+```
+
+Tokens last until the operation record expires, at most one hour by default and at least 10 minutes. Revoking the Radius operation or its approval does not invalidate a Kubernetes token that was already issued; it stays valid until it expires. Deleting the service account invalidates every token issued for it. Removing a RoleBinding or ClusterRoleBinding removes its permissions from later requests, including requests made with tokens already issued. With authorization off or `global.rbac.dryRun=true`, nothing changes: the kubeconfig is mounted into the resource providers and the engine as before, and these objects are not used.
 
 ### Upgrading the controller rollout strategy
 
@@ -196,7 +393,7 @@ When the authorization mode is not off, the chart renders the sources into the c
 
 A UCP that ran Off or DryRun logs a latch token, and UCP in Enforce rejects execution requests until an operator confirms it. Stop every Off or DryRun UCP and wait for all work it forwarded to resource providers and workers to finish; stopping UCP does not retract already-dispatched mutations. Revoke the resource providers' direct write access to the store and verify the revocation, then set `ucp.executionModeFence.confirmNonEnforceStopped` to the latest logged token in a supported change that switches to Enforce.
 
-The token is not proof of backend isolation. This layer additionally requires a live isolation-readiness check before starting or reusing an enforce epoch. Production intentionally supplies no check yet: execution mutation APIs return `503 AuthorizationUnavailable` until Stack D (#13680) supplies it, even with a correct confirmation token. Do not start a recovery transition expecting the token alone to enable these APIs; `GET /status` remains available for inspection.
+The token is not proof of backend isolation. UCP also requires the live [provider revocation check](#store-queue-and-database-isolation) to pass before starting or reusing an enforce epoch; until it does, execution mutation APIs return `503 AuthorizationUnavailable` even with a correct confirmation token. `GET /status` remains available for inspection.
 
 ### Dynamic RP resource type ownership
 

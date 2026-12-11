@@ -1,0 +1,59 @@
+// Copyright 2026 The Radius Authors.
+// Licensed under the Apache License, Version 2.0.
+
+package credentialbroker
+
+import (
+	"context"
+	"errors"
+)
+
+// KubernetesNamespacePath ensures an environment or application namespace on the
+// deployment target. Only Applications RP may call it, in enforce, because
+// enforce does not give its frontend a target kubeconfig.
+const KubernetesNamespacePath = "/internal/credentials/kubernetes/namespace"
+
+// KubernetesNamespaceRequest is the body of a request to KubernetesNamespacePath.
+type KubernetesNamespaceRequest struct {
+	// Environment is the environment that claims Namespace.
+	Environment string `json:"environment"`
+	// Application is the application that claims Namespace, or empty for the
+	// environment's own namespace.
+	Application string `json:"application,omitempty"`
+	// Namespace is the Kubernetes namespace to ensure.
+	Namespace string `json:"namespace"`
+	// Create creates Namespace when it does not exist. Otherwise a missing
+	// namespace is reported with an empty UID.
+	Create bool `json:"create,omitempty"`
+	// PodSecurityLevel selects the Pod Security labels the broker adds, without
+	// changing labels already set.
+	PodSecurityLevel string `json:"podSecurityLevel,omitempty"`
+}
+
+// KubernetesNamespace is the ensured namespace on the deployment target.
+type KubernetesNamespace struct {
+	// UID is the live namespace's UID, or empty when it does not exist and
+	// Create was false.
+	UID string `json:"uid,omitempty"`
+	// Created reports whether this request created the namespace.
+	Created bool `json:"created,omitempty"`
+}
+
+// KubernetesNamespaceEnsurer ensures namespaces on the deployment target.
+type KubernetesNamespaceEnsurer interface {
+	EnsureKubernetesNamespace(ctx context.Context, request KubernetesNamespaceRequest) (*KubernetesNamespace, error)
+}
+
+var _ KubernetesNamespaceEnsurer = (*Client)(nil)
+
+// EnsureKubernetesNamespace asks the broker to ensure request's namespace.
+func (c *Client) EnsureKubernetesNamespace(ctx context.Context, request KubernetesNamespaceRequest) (*KubernetesNamespace, error) {
+	var namespace KubernetesNamespace
+	if err := c.post(ctx, KubernetesNamespacePath, request, &namespace); err != nil {
+		return nil, err
+	}
+	if namespace.UID == "" && (request.Create || namespace.Created) {
+		return nil, errors.New("credential broker returned no namespace UID")
+	}
+	return &namespace, nil
+}

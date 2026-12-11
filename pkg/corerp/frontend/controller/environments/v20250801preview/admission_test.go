@@ -41,7 +41,9 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/rpctest"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/test/k8sutil"
 )
 
@@ -149,6 +151,157 @@ func TestCreateOrUpdateEnvironment_ControlPlaneNamespace(t *testing.T) {
 
 			wouldDeny := logs.FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneNamespace)).FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
 			require.Equal(t, tt.wantWouldDeny, wouldDeny.Len() == 1)
+		})
+	}
+}
+
+type fakeNamespaceEnsurer struct {
+	requests []credentialbroker.KubernetesNamespaceRequest
+	result   credentialbroker.KubernetesNamespace
+	err      error
+}
+
+func (f *fakeNamespaceEnsurer) EnsureKubernetesNamespace(_ context.Context, request credentialbroker.KubernetesNamespaceRequest) (*credentialbroker.KubernetesNamespace, error) {
+	f.requests = append(f.requests, request)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &f.result, nil
+}
+
+// In enforce UCP validates the environment namespace on the deployment target and applies the
+// control-plane-namespace rule there, so the frontend neither reads a cluster nor denies the
+// control-plane namespace name itself.
+func TestCreateOrUpdateEnvironment_EnforceValidatesNamespaceThroughUCP(t *testing.T) {
+	tests := []struct {
+		name       string
+		ensurer    *fakeNamespaceEnsurer
+		wantStatus int
+		wantCode   string
+		wantError  string
+	}{
+		{name: "exists", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "uid"}}, wantStatus: http.StatusOK},
+		{name: "missing", ensurer: &fakeNamespaceEnsurer{}, wantStatus: http.StatusBadRequest},
+		{name: "UCP admission denial", ensurer: &fakeNamespaceEnsurer{err: &credentialbroker.ResponseError{StatusCode: http.StatusForbidden, Code: v1.CodeAdmissionPolicyDenied}}, wantCode: v1.CodeAdmissionPolicyDenied},
+		{name: "UCP failure", ensurer: &fakeNamespaceEnsurer{err: errors.New("unavailable")}, wantError: "unavailable"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mctrl := gomock.NewController(t)
+			databaseClient := database.NewMockClient(mctrl)
+			envInput, envDataModel, _ := getTestModelsv20250801preview()
+			w := httptest.NewRecorder()
+			req, err := rpctest.NewHTTPRequestFromJSON(t.Context(), http.MethodPut, testHeaderfilev20250801preview, envInput)
+			require.NoError(t, err)
+			ctx := rpctest.NewARMRequestContext(req)
+
+			databaseClient.EXPECT().Get(gomock.Any(), testRecipePackID).Return(testRecipePackObject(), nil).AnyTimes()
+			databaseClient.EXPECT().Get(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, id string, _ ...database.GetOptions) (*database.Object, error) {
+					return nil, &database.ErrNotFound{ID: id}
+				}).AnyTimes()
+			databaseClient.EXPECT().Query(gomock.Any(), gomock.Any()).Return(&database.ObjectQueryResult{}, nil).AnyTimes()
+			if tt.wantStatus == http.StatusOK {
+				databaseClient.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).
+					DoAndReturn(func(ctx context.Context, obj *database.Object, _ ...database.SaveOptions) error {
+						obj.ETag = "new-resource-etag"
+						obj.Data = envDataModel
+						return nil
+					})
+			}
+
+			// The control-plane namespace matches the environment's, and no cluster client is set.
+			ctl, err := NewCreateOrUpdateEnvironmentv20250801preview(ctrl.Options{
+				DatabaseClient: databaseClient,
+				Namespaces:     tt.ensurer,
+				Authorization:  authz.Options{Mode: authz.ModeEnforce, ControlPlaneNamespace: "default"},
+			})
+			require.NoError(t, err)
+
+			resp, err := ctl.Run(ctx, w, req)
+			require.Equal(t, []credentialbroker.KubernetesNamespaceRequest{{
+				Environment: v1.ARMRequestContextFromContext(ctx).ResourceID.String(), Namespace: "default", Create: true, PodSecurityLevel: "baseline",
+			}}, tt.ensurer.requests)
+			switch {
+			case tt.wantError != "":
+				require.ErrorContains(t, err, tt.wantError)
+			case tt.wantCode != "":
+				denied, ok := errors.AsType[*authz.DeniedError](err)
+				require.True(t, ok, "expected a denial, got %v", err)
+				require.Equal(t, tt.wantCode, denied.Code)
+				require.Equal(t, authz.RuleControlPlaneNamespace, denied.Rule)
+			default:
+				require.NoError(t, err)
+				require.NoError(t, resp.Apply(ctx, w, req))
+				require.Equal(t, tt.wantStatus, w.Result().StatusCode)
+			}
+		})
+	}
+}
+
+// In enforce UCP binds the environment's template identity in its namespace only while the live UID
+// matches the one recorded here, so the environment records it only for a namespace Radius created
+// for it and keeps it only while the live namespace is that same one.
+func TestCreateOrUpdateEnvironment_EnforceRecordsOwnedNamespaceUID(t *testing.T) {
+	tests := []struct {
+		name     string
+		ensured  credentialbroker.KubernetesNamespace
+		previous *string
+		wantUID  string
+	}{
+		{name: "created by Radius", ensured: credentialbroker.KubernetesNamespace{UID: "uid-1", Created: true}, wantUID: "uid-1"},
+		{name: "pre-existing", ensured: credentialbroker.KubernetesNamespace{UID: "uid-1"}},
+		{name: "kept while it matches", ensured: credentialbroker.KubernetesNamespace{UID: "uid-1"}, previous: new("uid-1"), wantUID: "uid-1"},
+		{name: "recreated outside Radius", ensured: credentialbroker.KubernetesNamespace{UID: "uid-2"}, previous: new("uid-1")},
+		{name: "pre-existing on update", ensured: credentialbroker.KubernetesNamespace{UID: "uid-1"}, previous: new("")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mctrl := gomock.NewController(t)
+			databaseClient := database.NewMockClient(mctrl)
+			envInput, _, _ := getTestModelsv20250801preview()
+			w := httptest.NewRecorder()
+			req, err := rpctest.NewHTTPRequestFromJSON(t.Context(), http.MethodPut, testHeaderfilev20250801preview, envInput)
+			require.NoError(t, err)
+			ctx := rpctest.NewARMRequestContext(req)
+			resourceID := v1.ARMRequestContextFromContext(ctx).ResourceID.String()
+
+			databaseClient.EXPECT().Get(gomock.Any(), testRecipePackID).Return(testRecipePackObject(), nil).AnyTimes()
+			databaseClient.EXPECT().Get(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, id string, _ ...database.GetOptions) (*database.Object, error) {
+					if id != resourceID || tt.previous == nil {
+						return nil, &database.ErrNotFound{ID: id}
+					}
+					old := &datamodel.Environment_v20250801preview{
+						BaseResource: v1.BaseResource{TrackedResource: v1.TrackedResource{ID: resourceID}},
+						Properties: datamodel.EnvironmentProperties_v20250801preview{Providers: &datamodel.Providers_v20250801preview{
+							Kubernetes: &datamodel.ProvidersKubernetes_v20250801preview{Namespace: "default", NamespaceUID: *tt.previous},
+						}},
+					}
+					return &database.Object{Metadata: database.Metadata{ID: id, ETag: "old"}, Data: old}, nil
+				}).AnyTimes()
+			databaseClient.EXPECT().Query(gomock.Any(), gomock.Any()).Return(&database.ObjectQueryResult{}, nil).AnyTimes()
+			var saved *datamodel.Environment_v20250801preview
+			databaseClient.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(ctx context.Context, obj *database.Object, _ ...database.SaveOptions) error {
+					saved = obj.Data.(*datamodel.Environment_v20250801preview)
+					obj.ETag = "new-resource-etag"
+					return nil
+				})
+
+			ctl, err := NewCreateOrUpdateEnvironmentv20250801preview(ctrl.Options{
+				DatabaseClient: databaseClient,
+				Namespaces:     &fakeNamespaceEnsurer{result: tt.ensured},
+				Authorization:  authz.Options{Mode: authz.ModeEnforce, ControlPlaneNamespace: "radius-system"},
+			})
+			require.NoError(t, err)
+
+			_, err = ctl.Run(ctx, w, req)
+			require.NoError(t, err)
+			require.NotNil(t, saved)
+			require.Equal(t, tt.wantUID, saved.Properties.Providers.Kubernetes.NamespaceUID)
 		})
 	}
 }

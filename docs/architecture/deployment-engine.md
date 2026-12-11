@@ -586,8 +586,10 @@ In a production Kubernetes cluster, the deployment engine runs as:
 
 - **Deployment**: `bicep-de` with 1 replica
 - **Service**: `bicep-de` on port 6443
-- **ServiceAccount**: `bicep-de` with cluster-admin privileges — required
-  because Bicep templates can use the Kubernetes extensibility provider
+- **ServiceAccount**: `bicep-de` with cluster-admin privileges, except in
+  `enforce` with `de.internalAuth.enabled=true`, where the engine deploys only
+  with tokens UCP's credential broker issues per operation and the chart binds
+  it to no role. The standing grant is otherwise required because Bicep templates can use the Kubernetes extensibility provider
   (`extension kubernetes`) to deploy arbitrary Kubernetes resource types
   (Deployments, Services, Secrets, CRDs, etc.) directly to the Kubernetes
   API, bypassing UCP. Since the set of resource types and target namespaces

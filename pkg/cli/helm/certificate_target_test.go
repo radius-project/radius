@@ -210,7 +210,8 @@ func TestExternalProviderOperatorTargetClusterSecret(t *testing.T) {
 	opts := NewDefaultClusterOptions()
 	opts.Radius.ChartPath = "chart"
 	opts.Radius.SetArgs = []string{"global.rbac.enabled=true", "global.rbac.tls.provider=external",
-		"global.targetCluster.enabled=true", "global.targetCluster.secretName=platform-spiffe"}
+		"global.targetCluster.enabled=true", "global.targetCluster.secretName=platform-spiffe",
+		"de.tag=test-compatible", "de.internalAuth.enabled=true"}
 	opts.RadiusReleaseValues = providerTestValues("external")
 	client := NewMockHelmClient(gomock.NewController(t))
 	client.EXPECT().LoadChart("chart").Return(c, nil)

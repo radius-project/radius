@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/frontend/controller/util"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -81,7 +82,10 @@ func (e *CreateOrUpdateEnvironment) Run(ctx context.Context, w http.ResponseWrit
 	// existing installs that already have duplicate namespaces across resource groups. Plane-wide
 	// uniqueness is enforced on Radius.Core/environments instead, which is where users migrate to.
 	namespace := newResource.Properties.Compute.KubernetesCompute.Namespace
-	if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind {
+	// In enforce UCP creates the namespace on the deployment target and applies the
+	// control-plane-namespace rule there.
+	ensurer := e.Options().Namespaces
+	if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind && ensurer == nil {
 		if err := e.Options().Authorization.AdmitNamespace(ctx, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String(), namespace); err != nil {
 			return nil, err
 		}
@@ -105,7 +109,20 @@ func (e *CreateOrUpdateEnvironment) Run(ctx context.Context, w http.ResponseWrit
 		}
 	}
 
-	if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind {
+	if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind && ensurer != nil {
+		ensured, err := util.EnsureNamespaceThroughUCP(ctx, ensurer, credentialbroker.KubernetesNamespaceRequest{
+			Environment: serviceCtx.ResourceID.String(), Namespace: namespace, Create: true,
+			PodSecurityLevel: string(e.Options().Authorization.EffectivePodSecurityLevel()),
+		}, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
+		if err != nil {
+			return nil, err
+		}
+		previousUID := ""
+		if old != nil {
+			previousUID = old.Properties.Compute.KubernetesCompute.NamespaceUID
+		}
+		newResource.Properties.Compute.KubernetesCompute.NamespaceUID = util.OwnedNamespaceUID(ensured.Created, ensured.UID, previousUID)
+	} else if newResource.Properties.Compute.Kind == rpv1.KubernetesComputeKind {
 		// Create environment namespace if it doesn't exist.
 		created, added, err := kubeutil.CreateNamespace(ctx, e.Options().KubeClient, namespace, e.Options().Authorization)
 		if err != nil {

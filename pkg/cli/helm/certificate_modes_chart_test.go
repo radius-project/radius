@@ -298,6 +298,7 @@ func TestCertificatePublicSourceGuards(t *testing.T) {
 			global := f.values["global"].(map[string]any)
 			global["rbac"].(map[string]any)["tls"] = map[string]any{"provider": "external"}
 			global["targetCluster"] = map[string]any{"enabled": true, "secretName": "operator-ca"}
+			enableTokenEngine(f)
 		}, err: "that Secret holds the operator's CA signing key"},
 		{name: "invalid signing name", change: func(f *certificateChartFixture) {
 			f.values["global"].(map[string]any)["rbac"].(map[string]any)["certificates"].(map[string]any)["caSecret"] = "invalid/name"
@@ -495,6 +496,7 @@ func TestBYOAggregationSecretNames(t *testing.T) {
 				root := map[string]any{"cert": "outbound-ca", "secretName": "outbound-trust"}
 				target := map[string]any{"enabled": true, "secretName": "target-kubeconfig"}
 				global["rootCA"], global["targetCluster"] = root, target
+				enableTokenEngine(f)
 				field := "global." + shared + ".secretName"
 				if shared == "imagePullSecrets" {
 					global[shared] = []any{map[string]any{"name": ucpAPIServerTrustSecretName}}
