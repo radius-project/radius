@@ -848,16 +848,14 @@ const runLintCondition = new Function(
   `return ${lintCondition}`
 );
 
-for (const [name, result, onlyChanged, releaseMetadata, runCancelled, expected] of [
-  ["source PR", "success", "false", "false", false, true],
-  ["mixed source and metadata", "success", "false", "true", false, true],
-  ["release metadata only", "success", "true", "true", false, true],
-  ["ordinary docs/config/publisher only", "success", "true", "false", false, false],
-  ["failed classification", "failure", "", "", false, true],
-  ["cancelled classification in a live run", "cancelled", "", "", false, true],
-  ["skipped classification", "skipped", "", "", false, true],
-  ["superseded run with cancelled classification", "cancelled", "", "", true, false],
-  ["superseded run after classification", "success", "false", "false", true, false]
+for (const [name, result, onlyChanged, releaseMetadata, expected] of [
+  ["source PR", "success", "false", "false", true],
+  ["mixed source and metadata", "success", "false", "true", true],
+  ["release metadata only", "success", "true", "true", true],
+  ["ordinary docs/config/publisher only", "success", "true", "false", false],
+  ["failed classification", "failure", "", "", true],
+  ["cancelled classification in a live run", "cancelled", "", "", true],
+  ["skipped classification", "skipped", "", "", true]
 ]) {
   test(`Lint selection: ${name}`, () => {
     assert.equal(
@@ -872,12 +870,31 @@ for (const [name, result, onlyChanged, releaseMetadata, runCancelled, expected] 
           }
         },
         () => true,
-        () => runCancelled
+        () => false
       ),
       expected
     );
   });
 }
+
+test("Lint ends canceled instead of failing when its run is canceled", () => {
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(
+      runLintCondition(
+        {
+          changes: {
+            result,
+            outputs: { only_changed: "false", release_metadata: "false" }
+          }
+        },
+        () => true,
+        () => true
+      ),
+      false,
+      result
+    );
+  }
+});
 
 const cloud = consumers["functional-test-cloud.yaml"];
 const report = job(cloud, "report-test-results");
