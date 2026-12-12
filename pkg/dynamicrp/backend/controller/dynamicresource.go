@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/engine"
 	"github.com/radius-project/radius/pkg/schema"
 	"github.com/radius-project/radius/pkg/ucp/api/v20231001preview"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -45,6 +46,7 @@ type DynamicResourceController struct {
 	engine              engine.Engine
 	configurationLoader configloader.ConfigurationLoader
 	secretMaterializer  secret.Materializer
+	dataAccess          *dataaccess.Resolver
 }
 
 // NewDynamicResourceController creates a new DynamicResourcePutController.
@@ -55,6 +57,7 @@ func NewDynamicResourceController(opts ctrl.Options, ucp *v20231001preview.Clien
 		engine:              engine,
 		configurationLoader: configurationLoader,
 		secretMaterializer:  secretMaterializer,
+		dataAccess:          opts.DataAccess,
 	}, nil
 }
 
@@ -99,6 +102,7 @@ func (c *DynamicResourceController) selectController(operationType v1.OperationT
 		ResourceType:   *resourceTypeDetails.Name,
 		UcpClient:      c.ucp,
 		KubeClient:     c.KubeClient(),
+		DataAccess:     c.dataAccess,
 	}
 
 	switch operationType.Method {
@@ -192,7 +196,10 @@ func (c *DynamicResourceController) extractOperationAndResourceTypeDetails(ctx c
 
 // getResourceDataFromStorage retrieves resource data from storage and converts it to a map
 func (c *DynamicResourceController) getResourceDataFromStorage(ctx context.Context, resourceID string) (map[string]any, error) {
-	storageClient := c.DatabaseClient()
+	storageClient, err := c.Store(ctx)
+	if err != nil {
+		return nil, err
+	}
 	obj, err := storageClient.Get(ctx, resourceID)
 	if err != nil {
 		return nil, err

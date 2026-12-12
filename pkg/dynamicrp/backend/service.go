@@ -104,6 +104,7 @@ func (w *Service) registerControllers() error {
 	options := ctrl.Options{
 		DatabaseClient: w.Service.DatabaseClient,
 		KubeClient:     kubeClient,
+		DataAccess:     w.options.DataAccess,
 	}
 
 	ucp, err := v20231001preview.NewClientFactory(&aztoken.AnonymousCredential{}, sdk.NewClientOptions(w.options.UCP))

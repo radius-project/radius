@@ -43,6 +43,14 @@ routing:
     - component: "bicep-de.radius-system.svc"
       namespaces:
         - Microsoft.Resources
+    - component: "dynamic-rp.radius-system.svc"
+      namespaces:
+        - Radius.AI
+        - Radius.Compute
+        - Radius.Data
+        - Radius.Messaging
+        - Radius.Security
+        - Radius.Storage
 `
 
 func Test_LoadConfig_ComponentOwners(t *testing.T) {
@@ -58,6 +66,12 @@ func Test_LoadConfig_ComponentOwners(t *testing.T) {
 			},
 		},
 		{Component: "bicep-de.radius-system.svc", Namespaces: []string{"Microsoft.Resources"}},
+		{
+			Component: "dynamic-rp.radius-system.svc",
+			Namespaces: []string{
+				"Radius.AI", "Radius.Compute", "Radius.Data", "Radius.Messaging", "Radius.Security", "Radius.Storage",
+			},
+		},
 	}, config.Routing.ComponentOwners)
 
 	config, err = LoadConfig([]byte("routing:\n  defaultDownstreamEndpoint: http://dynamic-rp:8082\n"))
@@ -84,9 +98,13 @@ func Test_NewComponentRouter_ChartDefaults(t *testing.T) {
 		"Applications.Datastores/redisCaches":   "applications-rp.radius-system.svc",
 		"Applications.Messaging/rabbitMQQueues": "applications-rp.radius-system.svc",
 		"Microsoft.Resources/deployments":       "bicep-de.radius-system.svc",
-		// Types served by the default downstream endpoint are not owned until configured.
-		"Radius.Compute/containers":       "",
+		// Release dynamic types served by the default downstream endpoint belong to dynamic-rp.
+		"Radius.Compute/containers":       "dynamic-rp.radius-system.svc",
+		"Radius.Data/redisCaches":         "dynamic-rp.radius-system.svc",
+		"Radius.Security/secrets":         "dynamic-rp.radius-system.svc",
 		"System.Resources/resourceGroups": "",
+		// A registered type that no entry covers stays unowned: registration is not ownership.
+		"Contoso.Example/widgets": "",
 	}
 	for resourceType, want := range tests {
 		owner, err := router.ComponentFor(t.Context(), resourceType)
@@ -172,5 +190,63 @@ func Test_NewComponentRouter_AcceptsExactlyVerifiedComponents(t *testing.T) {
 		owner, err := router.ComponentFor(t.Context(), "Contoso.Example/widgets")
 		require.NoError(t, err)
 		require.Equal(t, identity, owner)
+	}
+}
+
+func Test_NewComponentCatalog(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte(chartComponentOwners + `    - component: "dynamic-rp.radius-system.svc"
+      resourceTypes:
+        - Contoso.Example/widgets
+      namespaces:
+        - Contoso.Unlisted
+`))
+	require.NoError(t, err)
+	catalog, err := NewComponentCatalog(config)
+	require.NoError(t, err)
+	for permission, valid := range map[string]bool{
+		"Radius.Compute/containers/write": true, "Applications.Core/containers/delete": true,
+		"Contoso.Example/widgets/write": true, "contoso.example/widgets/delete": true,
+		// A namespace grants ownership but defines no type vocabulary, and nothing is a wildcard.
+		"Contoso.Unlisted/widgets/write": false, "Contoso.Example/*/write": false, "Contoso.Example/gadgets/write": false,
+	} {
+		require.Equal(t, valid, catalog.ValidatePermissions([]string{permission}) == nil, permission)
+	}
+
+	// The catalog is built only from an ownership table that passes router validation.
+	config.Routing.ComponentOwners = append(config.Routing.ComponentOwners, execution.ComponentOwnership{
+		Component: "my-rp.radius-system.svc", ResourceTypes: []string{"Contoso.Rogue/widgets"},
+	})
+	for _, invalid := range []*Config{config, nil} {
+		catalog, err = NewComponentCatalog(invalid)
+		require.Error(t, err)
+		require.Nil(t, catalog)
+	}
+}
+
+func Test_ExecutionCatalog(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte(chartComponentOwners + `    - component: "dynamic-rp.radius-system.svc"
+      resourceTypes:
+        - Contoso.Example/widgets
+`))
+	require.NoError(t, err)
+	// The runtime and controller host approve a listed custom type, as the data-access service does.
+	catalog, err := executionCatalog(config)
+	require.NoError(t, err)
+	require.NoError(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write", "Contoso.Example/widgets/delete"}))
+
+	// An invalid ownership table does not stop UCP: the release catalog still applies and the
+	// listed type stays unapproved.
+	config.Routing.ComponentOwners = append(config.Routing.ComponentOwners, execution.ComponentOwnership{
+		Component: "my-rp.radius-system.svc", ResourceTypes: []string{"Contoso.Rogue/widgets"},
+	})
+	for _, invalid := range []*Config{config, nil} {
+		catalog, err = executionCatalog(invalid)
+		require.NoError(t, err)
+		require.NoError(t, catalog.ValidatePermissions([]string{"Radius.Compute/containers/write"}))
+		require.Error(t, catalog.ValidatePermissions([]string{"Contoso.Example/widgets/write"}))
 	}
 }
