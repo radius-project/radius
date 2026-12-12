@@ -33,8 +33,8 @@ const (
 	snapshotReference = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
 
 	// snapshotChangeUnclear is what the pages of the calls that change an authorization leave unclear.
-	snapshotChangeUnclear = "The page doesn't give the error code of an account ID AWS doesn't take; the fake answers " +
-		"InvalidParameterValue. It doesn't say what AWS answers for a snapshot another account owns, so the fake " +
+	snapshotChangeUnclear = "The page doesn't give the error code of an account ID AWS doesn't take; AWS answered " +
+		"InvalidParameterValue in a run against real AWS, and so does the fake. It doesn't say what AWS answers for a snapshot another account owns, so the fake " +
 		"answers ClusterSnapshotNotFound, as for a snapshot AWS doesn't have. It names UnsupportedOperation, " +
 		"DependentServiceRequestThrottlingFault, and LimitExceededFault without saying when AWS returns them, so the fake " +
 		"never does."
@@ -125,7 +125,7 @@ var snapshotAPI = map[string]nativetest.Call{
 			{
 				Rule:  "only manual snapshots can be shared",
 				Break: snapshotAgainst(authorizeSnapshot("arn:aws:redshift:us-west-2:"+snapshotTestAccount+":snapshot:analytics/rs-analytics", snapshotTestConsumer)),
-				Code:  snapshotState,
+				Code:  snapshotValidation,
 				Doc:   "https://docs.aws.amazon.com/redshift/latest/mgmt/managing-snapshots-console.html",
 			},
 			{
@@ -151,10 +151,11 @@ var snapshotAPI = map[string]nativetest.Call{
 				Check: snapshotAgainst(authorizeSnapshot(snapshotTestArn, snapshotTestConsumer), describeSnapshot(snapshotTestArn, 2, snapshotTestConsumer)),
 			},
 		},
-		Unclear: snapshotChangeUnclear + " The page doesn't say how soon AWS lists an account it authorized; the fake lists " +
-			"it at once. The management guide says only manual snapshots can be shared, without the error code; the fake " +
-			"answers InvalidClusterSnapshotState. The page doesn't say whether sharing an encrypted snapshot needs a KMS " +
-			"permission of the caller.",
+		Unclear: snapshotChangeUnclear + " The page doesn't say how soon AWS lists an account it authorized; AWS listed it at " +
+			"once in a run against real AWS, and so does the fake. The management guide says only manual snapshots can be " +
+			"shared, without the error code; AWS answered InvalidParameterValue in that run, and so does the fake. The page " +
+			"doesn't say whether sharing an encrypted snapshot needs a KMS permission of the caller; a snapshot encrypted " +
+			"with an AWS owned key needed none in that run, and one with a customer managed key wasn't tried.",
 	},
 	"RevokeSnapshotAccess": {
 		Doc: snapshotReference + "API_RevokeSnapshotAccess.html",
@@ -167,7 +168,7 @@ var snapshotAPI = map[string]nativetest.Call{
 			{
 				Rule:  "the account is authorized",
 				Break: snapshotAgainst(revokeSnapshot(snapshotTestArn, snapshotTestConsumer)),
-				Code:  snapshotAuthNotFound,
+				Code:  snapshotNotShared,
 			},
 			{
 				Rule: "a revoked account is no longer listed on the snapshot",
@@ -175,8 +176,9 @@ var snapshotAPI = map[string]nativetest.Call{
 					revokeSnapshot(snapshotTestArn, snapshotTestConsumer), describeSnapshot(snapshotTestArn, 2, snapshotTestOther)),
 			},
 		},
-		Unclear: snapshotChangeUnclear + " The page names AccessToSnapshotDenied without saying when AWS returns it, so the " +
-			"fake never does.",
+		Unclear: snapshotChangeUnclear + " The page names AuthorizationNotFound for an account the snapshot isn't authorized " +
+			"for, but AWS answered AccessToSnapshotDenied in a run against real AWS, and so does the fake. The handler takes " +
+			"both as not found.",
 	},
 	"DescribeClusterSnapshots": {
 		Doc: snapshotReference + "API_DescribeClusterSnapshots.html",

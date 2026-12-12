@@ -38,7 +38,7 @@ func scheduleRecording(s *awsreplay.Session, namespace string) map[string]any {
 		"ScheduledActionName": "radius-rec-nightly",
 		"NamespaceName":       namespace,
 		"RoleArn":             s.Input("RADIUS_REC_SCHEDULER_ROLE"),
-		"Schedule":            map[string]any{"Cron": "cron(0 2 * * ? *)"},
+		"Schedule":            map[string]any{"Cron": "0 2 * * ? *"},
 		"TargetAction": map[string]any{"CreateSnapshot": map[string]any{
 			"NamespaceName":      namespace,
 			"SnapshotNamePrefix": "radius-rec",
@@ -49,19 +49,31 @@ func scheduleRecording(s *awsreplay.Session, namespace string) map[string]any {
 	}
 }
 
-// Test_Replay_ScheduledAction creates a scheduled snapshot of a namespace, disables it and changes its schedule, and
-// deletes it, against AWS's responses. The last read of the deleted action gets ResourceNotFoundException, which the
-// handler takes as not found.
+// Test_Replay_ScheduledAction creates a scheduled snapshot of a namespace, which AWS makes disabled because the
+// template leaves Enabled out, then enables it and changes its schedule and snapshot, and deletes it, against AWS's
+// responses. AWS returns the cron expression without its parentheses and no snapshot name prefix. The last read of the
+// deleted action gets ResourceNotFoundException, which the handler takes as not found.
 func Test_Replay_ScheduledAction(t *testing.T) {
 	s := awsreplay.New(t, "testdata/scheduledaction.json")
 	api := redshiftserverless.NewFromConfig(s.Config(t.Context()))
 	properties := scheduleRecording(s, s.Input("RADIUS_REC_NAMESPACE"))
+	update := with(properties, map[string]any{
+		"Enabled":  true,
+		"Schedule": map[string]any{"Cron": "(0 3 * * ? *)"},
+		"TargetAction": map[string]any{"CreateSnapshot": map[string]any{
+			"NamespaceName":      properties["NamespaceName"],
+			"SnapshotNamePrefix": "radius-rec-weekly",
+			"RetentionPeriod":    float64(2),
+		}},
+	})
 	nativetest.Lifecycle{
-		Handler:    NewScheduledAction(api),
-		Session:    s,
-		Properties: properties,
-		Update:     with(properties, map[string]any{"Enabled": false, "Schedule": map[string]any{"Cron": "cron(0 3 * * ? *)"}}),
-		Poll:       5 * time.Second,
+		Handler:     NewScheduledAction(api),
+		Session:     s,
+		Properties:  properties,
+		Want:        with(withoutPrefix(properties), map[string]any{"Enabled": false}),
+		Update:      update,
+		WantUpdated: with(withoutPrefix(update), map[string]any{"Schedule": map[string]any{"Cron": "0 3 * * ? *"}}),
+		Poll:        5 * time.Second,
 	}.Run(t)
 }
 
@@ -77,4 +89,10 @@ func Test_Replay_ScheduledActionRejected(t *testing.T) {
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
 	require.Contains(t, failure.Message, notFound)
+}
+
+// withoutPrefix returns properties without the snapshot name prefix, which AWS doesn't return.
+func withoutPrefix(properties map[string]any) map[string]any {
+	snapshot := with(properties["TargetAction"].(map[string]any)["CreateSnapshot"].(map[string]any), map[string]any{"SnapshotNamePrefix": nil})
+	return with(properties, map[string]any{"TargetAction": map[string]any{"CreateSnapshot": snapshot}})
 }

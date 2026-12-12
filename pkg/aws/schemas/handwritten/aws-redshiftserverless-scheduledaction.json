@@ -12,7 +12,7 @@
         },
         "Cron": {
           "type": "string",
-          "description": "The cron expression of a recurring action, such as cron(0 10 ? * MON *). Runs must be at least an hour apart."
+          "description": "The cron expression of a recurring action, in UTC, such as 0 10 ? * MON *, the form AWS returns. The handler also takes it in parentheses or in cron(). Runs must be at least an hour apart."
         }
       },
       "additionalProperties": false
@@ -30,7 +30,7 @@
         },
         "SnapshotNamePrefix": {
           "type": "string",
-          "description": "The start of each snapshot's name. AWS adds the date and time the snapshot was taken.",
+          "description": "The start of each snapshot's name. AWS adds the date and time the snapshot was taken. AWS doesn't return it.",
           "minLength": 1,
           "maxLength": 235
         },
@@ -106,7 +106,7 @@
     },
     "Enabled": {
       "type": "boolean",
-      "description": "Whether the action runs. AWS uses true when it is left out."
+      "description": "Whether the action runs. AWS uses false when it is left out."
     },
     "StartTime": {
       "type": "string",
@@ -148,11 +148,15 @@
     "/properties/State",
     "/properties/NextInvocations"
   ],
+  "writeOnlyProperties": [
+    "/properties/TargetAction/CreateSnapshot/SnapshotNamePrefix"
+  ],
   "handlers": {
     "create": {
       "permissions": [
         "redshift-serverless:CreateScheduledAction",
         "redshift-serverless:GetScheduledAction",
+        "redshift-serverless:CreateSnapshot",
         "iam:PassRole"
       ]
     },
@@ -163,6 +167,7 @@
       "permissions": [
         "redshift-serverless:UpdateScheduledAction",
         "redshift-serverless:GetScheduledAction",
+        "redshift-serverless:CreateSnapshot",
         "iam:PassRole"
       ]
     },

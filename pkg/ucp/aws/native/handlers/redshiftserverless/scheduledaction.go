@@ -197,7 +197,9 @@ func parseSchedule(properties map[string]any) (types.Schedule, error) {
 	if err != nil {
 		return nil, err
 	}
-	cron, err := scheduleString(object, "Schedule/", "Cron", "a cron expression, such as cron(0 10 ? * MON *)", false, nil)
+	cron, err := scheduleString(object, "Schedule/", "Cron", "a cron expression of six fields, such as 0 10 ? * MON *", false, func(s string) bool {
+		return len(strings.Fields(scheduleCron(s))) == 6
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +207,8 @@ func parseSchedule(properties map[string]any) (types.Schedule, error) {
 	case at != nil && cron == nil:
 		return &types.ScheduleMemberAt{Value: *at}, nil
 	case cron != nil && at == nil:
-		return &types.ScheduleMemberCron{Value: *cron}, nil
+		// AWS takes a cron expression only in parentheses, and rejects the cron() form other AWS schedules use.
+		return &types.ScheduleMemberCron{Value: "(" + scheduleCron(*cron) + ")"}, nil
 	}
 	return nil, scheduleInvalid("Schedule", "an object that sets one of At and Cron")
 }
@@ -305,7 +308,8 @@ func (h *ScheduledAction) Validate(properties map[string]any) error {
 	return err
 }
 
-// scheduleCron returns a cron expression without AWS's cron() around it and with single spaces.
+// scheduleCron returns the fields of a cron expression with single spaces, without the parentheses AWS takes around
+// them, or the cron() other AWS schedules use.
 func scheduleCron(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(s, "cron(") && strings.HasSuffix(s, ")") {
@@ -316,7 +320,7 @@ func scheduleCron(s string) string {
 }
 
 // scheduleEquivalent reports whether AWS's value means the same as the template's: a time AWS returns in RFC 3339, in
-// UTC, and a cron expression with or without cron() around it.
+// UTC, and a cron expression AWS returns in parentheses, which the template may write with cron() around it.
 func scheduleEquivalent(path string, template any, stored any) bool {
 	t, ok := template.(string)
 	if !ok {
@@ -366,7 +370,8 @@ func scheduleProperties(a *types.ScheduledActionResponse) map[string]any {
 		properties["Schedule"] = map[string]any{"Cron": s.Value}
 	}
 	if target, ok := a.TargetAction.(*types.TargetActionMemberCreateSnapshot); ok {
-		snapshot := map[string]any{"NamespaceName": aws.ToString(target.Value.NamespaceName), "SnapshotNamePrefix": aws.ToString(target.Value.SnapshotNamePrefix)}
+		// AWS doesn't return SnapshotNamePrefix, so the schema marks it write-only.
+		snapshot := map[string]any{"NamespaceName": aws.ToString(target.Value.NamespaceName)}
 		if target.Value.RetentionPeriod != nil {
 			snapshot["RetentionPeriod"] = int(*target.Value.RetentionPeriod)
 		}
@@ -473,7 +478,7 @@ func scheduleRejected(what string, err error) error {
 }
 
 // Update sends the properties the template changed. AWS has no call that removes StartTime or EndTime, so a template
-// that removes one is a client failure, and nothing is sent. A removed Enabled sends AWS's default, true, and a
+// that removes one is a client failure, and nothing is sent. A removed Enabled sends AWS's default, false, and a
 // removed description sends "".
 func (h *ScheduledAction) Update(ctx context.Context, request native.UpdateRequest) error {
 	if err := h.Validate(request.Desired); err != nil {
@@ -504,7 +509,7 @@ func (h *ScheduledAction) Update(ctx context.Context, request native.UpdateReque
 				update.EndTime = t
 			}
 		case "Enabled":
-			update.Enabled = cmp.Or(in.enabled, aws.Bool(true))
+			update.Enabled = cmp.Or(in.enabled, aws.Bool(false))
 		case "ScheduledActionDescription":
 			update.ScheduledActionDescription = cmp.Or(in.description, aws.String(""))
 		case "RoleArn":

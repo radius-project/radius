@@ -185,6 +185,7 @@ func All(cfg aws.Config) []native.Handler {
 		redshift.NewAuthenticationProfile(redshiftAPI),
 		redshift.NewCustomDomainAssociation(redshiftAPI),
 		redshift.NewSnapshotAuthorization(redshiftAPI),
+		redshift.NewRedshiftIdcApplication(redshiftAPI),
 		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
 		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
 	}

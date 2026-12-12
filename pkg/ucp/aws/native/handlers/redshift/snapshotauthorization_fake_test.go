@@ -55,7 +55,8 @@ const (
 	snapshotValidation = "InvalidParameterValue"
 )
 
-// snapshotFakeAccount is the form of an account AWS takes: a 12-digit account ID, or amazon-redshift-support.
+// snapshotFakeAccount is the form of an account AWS takes: a 12-digit account ID, or amazon-redshift-support. AWS
+// answered 4444-5555 with InvalidParameterValue in a run against real AWS.
 var snapshotFakeAccount = regexp.MustCompile(`^([0-9]{12}|amazon-redshift-support)$`)
 
 // snapshotAPIFault returns the client fault AWS returns with the code.
@@ -159,7 +160,7 @@ func (f *snapshotFake) AuthorizeSnapshotAccess(ctx context.Context, in *redshift
 		return nil, snapshotAPIFault(snapshotState, "The snapshot is not in the available state.")
 	}
 	if snapshot["Type"] != "manual" {
-		return nil, snapshotAPIFault(snapshotState, "Only manual snapshots can be shared.")
+		return nil, snapshotAPIFault(snapshotValidation, "Cannot authorize access to the snapshot because it is an Automated snapshot")
 	}
 	accounts := f.accounts(*in.SnapshotArn)
 	if slices.Contains(accounts, *in.AccountWithRestoreAccess) {
@@ -187,7 +188,7 @@ func (f *snapshotFake) RevokeSnapshotAccess(ctx context.Context, in *redshift.Re
 	}
 	id := *in.SnapshotArn + "|" + *in.AccountWithRestoreAccess
 	if f.store.Resource(snapshotAuthType, id) == nil {
-		return nil, snapshotAPIFault(snapshotAuthNotFound, "The account is not authorized for the snapshot.")
+		return nil, snapshotAPIFault(snapshotNotShared, "The account is not authorized to access the snapshot.")
 	}
 	f.store.Remove(snapshotAuthType, id)
 	s := f.snapshotOf(*in.SnapshotArn)

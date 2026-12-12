@@ -35,10 +35,13 @@ const (
 
 	// scheduleUnclear is what the pages of the calls that change a scheduled action leave unclear.
 	scheduleUnclear = "The page doesn't say whether a one-time action may be in the past, whether the start must be " +
-		"before the end, or whether the snapshot's namespace must be the action's. The fake rejects the first two with " +
-		"ValidationException and takes any namespace AWS has. It doesn't say whether AWS returns a cron expression in " +
-		"the form it was sent or with cron() around it; the handler counts both as the same. It doesn't say what a " +
-		"snapshot's RetentionPeriod defaults to; the fake leaves it out, as the template does."
+		"before the end, what enabled defaults to, or whether the snapshot's namespace must be the action's. In a run " +
+		"against real AWS, AWS rejected the first two with ValidationException, made an action without enabled " +
+		"DISABLED, rejected a cron expression in cron() and one without parentheses, returned a cron expression " +
+		"without its parentheses, and returned no snapshotNamePrefix; the fake does the same, and takes any namespace " +
+		"AWS has. The page doesn't say that the caller needs the target action's permission; AWS denied " +
+		"CreateScheduledAction for a snapshot target to a role without redshift-serverless:CreateSnapshot in that run. " +
+		"It doesn't say what a snapshot's RetentionPeriod defaults to; the fake leaves it out, as the template does."
 )
 
 // scheduleCall is a call against a fake Redshift Serverless API for scheduled actions, after any calls it needs to set
@@ -71,7 +74,7 @@ func createScheduleInput(edits ...func(*redshiftserverless.CreateScheduledAction
 		ScheduledActionName: aws.String("nightly"),
 		NamespaceName:       aws.String("analytics"),
 		RoleArn:             aws.String(scheduleTestRole),
-		Schedule:            &types.ScheduleMemberCron{Value: "cron(0 2 * * ? *)"},
+		Schedule:            &types.ScheduleMemberCron{Value: "(0 2 * * ? *)"},
 		TargetAction:        nightly("analytics"),
 	}
 	for _, edit := range edits {
@@ -116,7 +119,7 @@ func scheduleValueRules(call func(set func(schedule *types.Schedule, target *typ
 		{
 			Rule: "a recurring action runs at most once an hour",
 			Break: then(call(func(s *types.Schedule, _ *types.TargetAction, _ **time.Time, _ **time.Time) {
-				*s = &types.ScheduleMemberCron{Value: "cron(*/15 * * * ? *)"}
+				*s = &types.ScheduleMemberCron{Value: "(*/15 * * * ? *)"}
 			})),
 			Code: validation,
 			Doc:  scheduleReference + "API_Schedule.html",
@@ -188,19 +191,9 @@ var scheduleAPI = map[string]nativetest.Call{
 				Break: scheduleAgainst(createSchedule(), createSchedule(func(in *redshiftserverless.CreateScheduledActionInput) { in.NamespaceName = aws.String("reports") })),
 				Code:  conflict,
 			},
-			{
-				Rule: "an action is enabled when enabled is left out, and its state is ACTIVE",
-				Check: scheduleAgainst(createSchedule(), getSchedule(func(a *types.ScheduledActionResponse) error {
-					if a.State != types.StateActive {
-						return fmt.Errorf("the state is %s", a.State)
-					}
-					return nil
-				})),
-				Doc: scheduleReference + "API_ScheduledActionResponse.html",
-			},
 		}...),
-		Unclear: scheduleUnclear + " The page names ConflictException without saying when; the fake answers it for a " +
-			"name AWS already has.",
+		Unclear: scheduleUnclear + " The page names ConflictException without saying when; AWS answered it for a name AWS " +
+			"already had in that run, and so does the fake.",
 	},
 	"UpdateScheduledAction": {
 		Doc: scheduleReference + "API_UpdateScheduledAction.html",
@@ -216,6 +209,7 @@ var scheduleAPI = map[string]nativetest.Call{
 			},
 			{
 				Rule: "a value left out stays as it is, and enabled false makes the state DISABLED",
+				Doc:  scheduleReference + "API_ScheduledActionResponse.html",
 				Check: scheduleAgainst(createSchedule(func(in *redshiftserverless.CreateScheduledActionInput) {
 					in.ScheduledActionDescription = aws.String("keep")
 				}), updateSchedule(func(in *redshiftserverless.UpdateScheduledActionInput) { in.Enabled = aws.Bool(false) }),

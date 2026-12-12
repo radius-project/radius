@@ -54,7 +54,7 @@ var (
 	snapshotArn = regexp.MustCompile(`^arn:aws[a-z-]*:redshift:[a-z0-9-]+:([0-9]{12}):snapshot:([a-z][a-z0-9-]*)/([a-z][a-z0-9-]*)$`)
 
 	// snapshotAccount is the form of an account the handler authorizes: a 12-digit AWS account ID. AWS also takes
-	// amazon-redshift-support, but no run showed that AWS reports it back, which Read relies on.
+	// amazon-redshift-support, but reports it back as an account ID with that alias, so Read wouldn't find it.
 	snapshotAccount = regexp.MustCompile(`^[0-9]{12}$`)
 )
 
@@ -63,10 +63,12 @@ const (
 	// a snapshot identifier of at most 255.
 	snapshotMaxArn = 2048
 
-	// snapshotNotFound is the code of a snapshot AWS doesn't have, snapshotAuthNotFound of an account the snapshot
-	// isn't authorized for, snapshotAuthExists of one it already is, and snapshotState of a snapshot that isn't
-	// available.
+	// snapshotNotFound is the code of a snapshot AWS doesn't have, snapshotAuthExists of an account the snapshot is
+	// already authorized for, and snapshotState of a snapshot that isn't available. AWS answers a revoke of an account
+	// the snapshot isn't authorized for with snapshotNotShared, as a run against real AWS showed, and the API reference
+	// also names snapshotAuthNotFound for it.
 	snapshotNotFound     = "ClusterSnapshotNotFound"
+	snapshotNotShared    = "AccessToSnapshotDenied"
 	snapshotAuthNotFound = "AuthorizationNotFound"
 	snapshotAuthExists   = "AuthorizationAlreadyExists"
 	snapshotState        = "InvalidClusterSnapshotState"
@@ -292,7 +294,7 @@ func (h *SnapshotAuthorization) Delete(ctx context.Context, region string, ident
 		SnapshotArn:              aws.String(arn),
 		AccountWithRestoreAccess: aws.String(account),
 	}, snapshotRegion(region))
-	return awsapi.Rejected(awsapi.NotFound(err, snapshotNotFound, snapshotAuthNotFound))
+	return awsapi.Rejected(awsapi.NotFound(err, snapshotNotFound, snapshotNotShared, snapshotAuthNotFound))
 }
 
 // List returns the authorizations of every manual snapshot in the region.

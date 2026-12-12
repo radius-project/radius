@@ -43,10 +43,10 @@ var schedule = map[string]any{
 	"ScheduledActionName": "nightly",
 	"NamespaceName":       "analytics",
 	"RoleArn":             scheduleTestRole,
-	"Schedule":            map[string]any{"Cron": "cron(0 2 * * ? *)"},
+	"Schedule":            map[string]any{"Cron": "0 2 * * ? *"},
 	"TargetAction": map[string]any{"CreateSnapshot": map[string]any{
 		"NamespaceName":      "analytics",
-		"SnapshotNamePrefix": "nightly",
+		"SnapshotNamePrefix": "rs-prefix",
 		"RetentionPeriod":    7,
 		"Tags":               []any{map[string]any{"Key": "team", "Value": "data"}},
 	}},
@@ -72,12 +72,11 @@ func Test_Suite_ScheduledAction(t *testing.T) {
 		},
 		Properties:       schedule,
 		Identifier:       "nightly",
-		Changed:          with(schedule, map[string]any{"Schedule": map[string]any{"Cron": "cron(0 3 * * ? *)"}, "Enabled": false}),
+		WriteOnly:        []string{"TargetAction/CreateSnapshot/SnapshotNamePrefix"},
+		Changed:          with(schedule, map[string]any{"Schedule": map[string]any{"Cron": "0 3 * * ? *"}, "Enabled": false}),
 		Removable:        "ScheduledActionDescription",
 		CreateOnlyChange: with(schedule, map[string]any{"NamespaceName": "reports"}),
-		// The API reference shows a cron expression in parentheses, without cron().
-		OtherForm:     map[string]any{"Schedule": map[string]any{"Cron": "(0 2 * * ? *)"}},
-		InvalidUpdate: []map[string]any{with(schedule, map[string]any{"StartTime": nil})},
+		InvalidUpdate:    []map[string]any{with(schedule, map[string]any{"StartTime": nil})},
 		Invalid: []map[string]any{
 			with(schedule, map[string]any{"ScheduledActionName": "Nightly"}),
 			with(schedule, map[string]any{"NamespaceName": "an"}),
@@ -118,6 +117,16 @@ func createdSchedule(t *testing.T, h *ScheduledAction, properties map[string]any
 	return current
 }
 
+// asTemplate returns what AWS read, with the snapshot name prefix the template sets and AWS doesn't return, as the
+// template of an update that changes nothing else.
+func asTemplate(current map[string]any) map[string]any {
+	out := with(current, nil)
+	target := out["TargetAction"].(map[string]any)["CreateSnapshot"].(map[string]any)
+	snapshot := with(target, map[string]any{"SnapshotNamePrefix": "rs-prefix"})
+	out["TargetAction"] = map[string]any{"CreateSnapshot": snapshot}
+	return out
+}
+
 func Test_ScheduledAction_Read(t *testing.T) {
 	h := NewScheduledAction(newScheduleAPI())
 	current := createdSchedule(t, h, with(schedule, map[string]any{"Schedule": map[string]any{"At": "2031-02-03T04:05:06Z"}, "Enabled": false}))
@@ -127,13 +136,15 @@ func Test_ScheduledAction_Read(t *testing.T) {
 	require.Equal(t, "2030-01-01T00:00:00Z", current["StartTime"])
 	require.NotEmpty(t, current["ScheduledActionUuid"])
 	require.Equal(t, map[string]any{"CreateSnapshot": map[string]any{
-		"NamespaceName": "analytics", "SnapshotNamePrefix": "nightly", "RetentionPeriod": 7,
-		"Tags": []any{map[string]any{"Key": "team", "Value": "data"}},
-	}}, current["TargetAction"])
+		"NamespaceName": "analytics", "RetentionPeriod": 7, "Tags": []any{map[string]any{"Key": "team", "Value": "data"}},
+	}}, current["TargetAction"], "AWS doesn't return the snapshot name prefix")
 
-	enabled := createdSchedule(t, h, with(schedule, map[string]any{"ScheduledActionName": "once", "Schedule": map[string]any{"At": "2031-02-03T04:05:06"}}))
+	enabled := createdSchedule(t, h, with(schedule, map[string]any{"ScheduledActionName": "once", "Schedule": map[string]any{"At": "2031-02-03T04:05:06"}, "Enabled": true}))
 	require.Equal(t, []any{"2031-02-03T04:05:06Z"}, enabled["NextInvocations"])
 	require.Equal(t, true, enabled["Enabled"])
+	disabled := createdSchedule(t, h, with(schedule, map[string]any{"ScheduledActionName": "default"}))
+	require.Equal(t, false, disabled["Enabled"], "AWS disables an action whose template leaves Enabled out")
+	require.Equal(t, map[string]any{"Cron": "0 2 * * ? *"}, disabled["Schedule"], "AWS returns a cron expression without its parentheses")
 
 	for _, bad := range []string{"", "Nightly", "a|b"} {
 		_, err := h.Read(t.Context(), region, bad)
@@ -152,9 +163,9 @@ func Test_ScheduledAction_Equivalent(t *testing.T) {
 		{"StartTime", "2030-01-01T00:00:00", "2030-01-01T00:00:00Z", true},
 		{"EndTime", "2030-01-01T02:00:00+02:00", "2030-01-01T00:00:00Z", true},
 		{"Schedule/At", "2030-01-01T00:00:00Z", "2030-01-01T00:00:01Z", false},
-		{"Schedule/Cron", "0 2 * * ? *", "cron(0 2 * * ? *)", true},
-		{"Schedule/Cron", "(0  2 * * ? *)", "cron(0 2 * * ? *)", true},
-		{"Schedule/Cron", "cron(0 2 * * ? *)", "cron(0 3 * * ? *)", false},
+		{"Schedule/Cron", "(0 2 * * ? *)", "0 2 * * ? *", true},
+		{"Schedule/Cron", "cron(0  2 * * ? *)", "0 2 * * ? *", true},
+		{"Schedule/Cron", "(0 2 * * ? *)", "0 3 * * ? *", false},
 		{"ScheduledActionDescription", "a", "a", false},
 		{"StartTime", "soon", "2030-01-01T00:00:00Z", false},
 	} {
@@ -206,7 +217,7 @@ func Test_ScheduledAction_CreateConflict(t *testing.T) {
 func Test_ScheduledAction_Update(t *testing.T) {
 	api := newScheduleAPI()
 	h := NewScheduledAction(api)
-	current := createdSchedule(t, h, schedule)
+	current := asTemplate(createdSchedule(t, h, schedule))
 	update := func(desired map[string]any) error {
 		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: desired, Patch: patchFor(t, current, desired)})
 	}
@@ -214,16 +225,18 @@ func Test_ScheduledAction_Update(t *testing.T) {
 	require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "nightly", Current: current, Desired: schedule}))
 	require.Zero(t, api.calls["UpdateScheduledAction"], "a template the update doesn't change sends nothing")
 
-	require.NoError(t, update(with(current, map[string]any{"Enabled": false, "ScheduledActionDescription": "changed"})))
-	require.Equal(t, &redshiftserverless.UpdateScheduledActionInput{ScheduledActionName: aws.String("nightly"), Enabled: aws.Bool(false), ScheduledActionDescription: aws.String("changed")}, api.lastUpdate,
+	require.NoError(t, update(with(current, map[string]any{"Enabled": true, "ScheduledActionDescription": "changed"})))
+	require.Equal(t, &redshiftserverless.UpdateScheduledActionInput{ScheduledActionName: aws.String("nightly"), Enabled: aws.Bool(true), ScheduledActionDescription: aws.String("changed")}, api.lastUpdate,
 		"the update sends only what changed")
 
 	current, _ = h.Read(t.Context(), region, "nightly")
+	current = asTemplate(current)
 	require.NoError(t, update(with(current, map[string]any{"Enabled": nil, "ScheduledActionDescription": nil})))
-	require.Equal(t, aws.Bool(true), api.lastUpdate.Enabled, "a removed Enabled is AWS's default")
+	require.Equal(t, aws.Bool(false), api.lastUpdate.Enabled, "a removed Enabled is AWS's default")
 	require.Equal(t, aws.String(""), api.lastUpdate.ScheduledActionDescription, "a removed description is cleared")
 	current, _ = h.Read(t.Context(), region, "nightly")
 	require.NotContains(t, current, "ScheduledActionDescription")
+	current = asTemplate(current)
 
 	calls := api.calls["UpdateScheduledAction"]
 	err := update(with(current, map[string]any{"StartTime": nil}))
@@ -238,10 +251,10 @@ func Test_ScheduledAction_Update(t *testing.T) {
 	require.Nil(t, api.lastUpdate.Schedule)
 
 	api.errs["UpdateScheduledAction"] = fault(notFound, "gone")
-	require.ErrorIs(t, update(with(current, map[string]any{"Enabled": false})), native.ErrNotFound)
+	require.ErrorIs(t, update(with(current, map[string]any{"Enabled": true})), native.ErrNotFound)
 	api.errs["UpdateScheduledAction"] = fault(conflict, "busy")
 	var failure *native.Failure
-	require.ErrorAs(t, update(with(current, map[string]any{"Enabled": false})), &failure)
+	require.ErrorAs(t, update(with(current, map[string]any{"Enabled": true})), &failure)
 	require.True(t, failure.Conflict)
 }
 
@@ -252,10 +265,10 @@ func Test_ScheduledAction_DeleteAndProgress(t *testing.T) {
 	createdSchedule(t, h, schedule)
 	progress, err := h.Progress(t.Context(), region, "nightly", native.OperationCreate)
 	require.NoError(t, err)
-	require.Equal(t, native.Progress{Done: true, State: "ACTIVE"}, progress)
+	require.Equal(t, native.Progress{Done: true, State: "DISABLED"}, progress)
 	progress, err = h.Progress(t.Context(), region, "nightly", native.OperationDelete)
 	require.NoError(t, err)
-	require.Equal(t, native.Progress{State: "ACTIVE", Waiting: "deleted"}, progress)
+	require.Equal(t, native.Progress{State: "DISABLED", Waiting: "deleted"}, progress)
 	require.NoError(t, h.Delete(t.Context(), region, "nightly"))
 	_, err = h.Progress(t.Context(), region, "nightly", native.OperationDelete)
 	require.ErrorIs(t, err, native.ErrNotFound)
@@ -357,7 +370,7 @@ func (f scheduleTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 func Test_ScheduledAction_Edges(t *testing.T) {
 	api := newScheduleAPI()
 	h := NewScheduledAction(api)
-	current := createdSchedule(t, h, schedule)
+	current := asTemplate(createdSchedule(t, h, schedule))
 	_, err := NewScheduledAction(&otherAction{scheduleFake: api}).Read(t.Context(), region, "nightly")
 	require.ErrorIs(t, err, native.ErrNotFound, "AWS answers with another action")
 

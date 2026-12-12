@@ -1,29 +1,29 @@
 {
-  "source": "api-reference",
+  "source": "recorded",
   "inputs": {
     "RADIUS_REC_CONSUMER": "444455556666",
-    "RADIUS_REC_SHARED_SNAPSHOT_ARN": "arn:aws:redshift:us-west-2:777788889999:snapshot:radius-rec-cluster/radius-rec-snapshot"
+    "RADIUS_REC_SNAPSHOT_ARN": "arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-item44/radius-rec-item44-snap"
   },
   "interactions": [
     {
       "service": "Redshift",
       "operation": "DescribeClusterSnapshots",
-      "request": "Action=DescribeClusterSnapshots&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A777788889999%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
-      "status": 200,
-      "headers": {
-        "Content-Type": "text/xml"
-      },
-      "body": "<DescribeClusterSnapshotsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <DescribeClusterSnapshotsResult>\n    <Snapshots>\n      <Snapshot>\n        <SnapshotIdentifier>radius-rec-snapshot</SnapshotIdentifier>\n        <ClusterIdentifier>radius-rec-cluster</ClusterIdentifier>\n        <SnapshotArn>arn:aws:redshift:us-west-2:777788889999:snapshot:radius-rec-cluster/radius-rec-snapshot</SnapshotArn>\n        <OwnerAccount>777788889999</OwnerAccount>\n        <Status>available</Status>\n        <SnapshotType>manual</SnapshotType>\n        <NodeType>ra3.large</NodeType>\n        <NumberOfNodes>1</NumberOfNodes>\n        <Encrypted>false</Encrypted>\n      </Snapshot>\n    </Snapshots>\n  </DescribeClusterSnapshotsResult>\n  <ResponseMetadata>\n    <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0107</RequestId>\n  </ResponseMetadata>\n</DescribeClusterSnapshotsResponse>\n"
-    },
-    {
-      "service": "Redshift",
-      "operation": "AuthorizeSnapshotAccess",
-      "request": "Action=AuthorizeSnapshotAccess&AccountWithRestoreAccess=444455556666&SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A777788889999%3Asnapshot%3Aradius-rec-cluster%2Fradius-rec-snapshot&Version=2012-12-01",
+      "request": "Action=DescribeClusterSnapshots\u0026SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-item44%2Fradius-rec-item44-snap-missing\u0026Version=2012-12-01",
       "status": 404,
       "headers": {
         "Content-Type": "text/xml"
       },
-      "body": "<ErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\">\n  <Error>\n    <Type>Sender</Type>\n    <Code>ClusterSnapshotNotFound</Code>\n    <Message>Snapshot radius-rec-snapshot not found.</Message>\n  </Error>\n  <RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0108</RequestId>\n</ErrorResponse>\n"
+      "body": "\u003cErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"\u003e\n  \u003cError\u003e\n    \u003cType\u003eSender\u003c/Type\u003e\n    \u003cCode\u003eClusterSnapshotNotFound\u003c/Code\u003e\n    \u003cMessage\u003eSnapshot radius-rec-item44-snap-missing not found for cluster radius-rec-item44.\u003c/Message\u003e\n  \u003c/Error\u003e\n  \u003cRequestId\u003e4f631a60-c325-4c1e-85d9-3b5d56e4ab54\u003c/RequestId\u003e\n\u003c/ErrorResponse\u003e\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "RevokeSnapshotAccess",
+      "request": "AccountWithRestoreAccess=444455556666\u0026Action=RevokeSnapshotAccess\u0026SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-item44%2Fradius-rec-item44-snap\u0026Version=2012-12-01",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"\u003e\n  \u003cError\u003e\n    \u003cType\u003eSender\u003c/Type\u003e\n    \u003cCode\u003eAccessToSnapshotDenied\u003c/Code\u003e\n    \u003cMessage\u003eThe account 444455556666 is not authorized to access the snapshot radius-rec-item44-snap\u003c/Message\u003e\n  \u003c/Error\u003e\n  \u003cRequestId\u003e468c632d-970f-4eeb-8dac-6d0a877f39a6\u003c/RequestId\u003e\n\u003c/ErrorResponse\u003e\n"
     }
   ]
 }

@@ -1,0 +1,99 @@
+{
+  "source": "api-reference",
+  "inputs": {
+    "RADIUS_REC_IDC_INSTANCE": "arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5",
+    "RADIUS_REC_IDC_ROLE": "arn:aws:iam::123456789012:role/radius-rec-idc"
+  },
+  "interactions": [
+    {
+      "service": "Redshift",
+      "operation": "CreateRedshiftIdcApplication",
+      "request": "Action=CreateRedshiftIdcApplication&IamRoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fradius-rec-idc&IdcDisplayName=Radius-recording&IdcInstanceArn=arn%3Aaws%3Asso%3A%3A%3Ainstance%2Fssoins-7907c6d1f2a3b4c5&IdentityNamespace=awsidc&RedshiftIdcApplicationName=radius-rec-idc&Tags.Tag.1.Key=team&Tags.Tag.1.Value=data&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<CreateRedshiftIdcApplicationResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><CreateRedshiftIdcApplicationResult><RedshiftIdcApplication><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>data</Value></Tag></Tags></RedshiftIdcApplication></CreateRedshiftIdcApplicationResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0201</RequestId></ResponseMetadata></CreateRedshiftIdcApplicationResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeRedshiftIdcApplications",
+      "request": "Action=DescribeRedshiftIdcApplications&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeRedshiftIdcApplicationsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><DescribeRedshiftIdcApplicationsResult><RedshiftIdcApplications><member><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>data</Value></Tag></Tags></member></RedshiftIdcApplications></DescribeRedshiftIdcApplicationsResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0202</RequestId></ResponseMetadata></DescribeRedshiftIdcApplicationsResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeRedshiftIdcApplications",
+      "request": "Action=DescribeRedshiftIdcApplications&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeRedshiftIdcApplicationsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><DescribeRedshiftIdcApplicationsResult><RedshiftIdcApplications><member><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>data</Value></Tag></Tags></member></RedshiftIdcApplications></DescribeRedshiftIdcApplicationsResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0203</RequestId></ResponseMetadata></DescribeRedshiftIdcApplicationsResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "ModifyRedshiftIdcApplication",
+      "request": "Action=ModifyRedshiftIdcApplication&IdcDisplayName=Radius-recording-2&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<ModifyRedshiftIdcApplicationResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><ModifyRedshiftIdcApplicationResult><RedshiftIdcApplication><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording-2</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>data</Value></Tag></Tags></RedshiftIdcApplication></ModifyRedshiftIdcApplicationResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0204</RequestId></ResponseMetadata></ModifyRedshiftIdcApplicationResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "CreateTags",
+      "request": "Action=CreateTags&ResourceName=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Tags.Tag.1.Key=team&Tags.Tag.1.Value=sales&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<CreateTagsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0205</RequestId></ResponseMetadata></CreateTagsResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeRedshiftIdcApplications",
+      "request": "Action=DescribeRedshiftIdcApplications&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeRedshiftIdcApplicationsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><DescribeRedshiftIdcApplicationsResult><RedshiftIdcApplications><member><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording-2</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>sales</Value></Tag></Tags></member></RedshiftIdcApplications></DescribeRedshiftIdcApplicationsResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0206</RequestId></ResponseMetadata></DescribeRedshiftIdcApplicationsResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeRedshiftIdcApplications",
+      "request": "Action=DescribeRedshiftIdcApplications&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DescribeRedshiftIdcApplicationsResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><DescribeRedshiftIdcApplicationsResult><RedshiftIdcApplications><member><IdcInstanceArn>arn:aws:sso:::instance/ssoins-7907c6d1f2a3b4c5</IdcInstanceArn><RedshiftIdcApplicationName>radius-rec-idc</RedshiftIdcApplicationName><RedshiftIdcApplicationArn>arn:aws:redshift:us-west-2:123456789012:redshiftidcapplication:5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b</RedshiftIdcApplicationArn><IdentityNamespace>awsidc</IdentityNamespace><IdcDisplayName>Radius-recording-2</IdcDisplayName><IamRoleArn>arn:aws:iam::123456789012:role/radius-rec-idc</IamRoleArn><IdcManagedApplicationArn>arn:aws:sso::123456789012:application/ssoins-7907c6d1f2a3b4c5/apl-0a1b2c3d4e5f6a7b</IdcManagedApplicationArn><IdcOnboardStatus>Completed</IdcOnboardStatus><ApplicationType>None</ApplicationType><Tags><Tag><Key>team</Key><Value>sales</Value></Tag></Tags></member></RedshiftIdcApplications></DescribeRedshiftIdcApplicationsResult><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0207</RequestId></ResponseMetadata></DescribeRedshiftIdcApplicationsResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DeleteRedshiftIdcApplication",
+      "request": "Action=DeleteRedshiftIdcApplication&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<DeleteRedshiftIdcApplicationResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><ResponseMetadata><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0208</RequestId></ResponseMetadata></DeleteRedshiftIdcApplicationResponse>"
+    },
+    {
+      "service": "Redshift",
+      "operation": "DescribeRedshiftIdcApplications",
+      "request": "Action=DescribeRedshiftIdcApplications&RedshiftIdcApplicationArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Aredshiftidcapplication%3A5c8e9f2a-1b3d-4e6f-8a9b-0c1d2e3f4a5b&Version=2012-12-01",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "<ErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"><Error><Type>Sender</Type><Code>RedshiftIdcApplicationNotExists</Code><Message>The application you attempted to find doesn't exist.</Message></Error><RequestId>5d3b2a1c-7e8f-4a6b-9c0d-1e2f3a4b0209</RequestId></ErrorResponse>"
+    }
+  ]
+}

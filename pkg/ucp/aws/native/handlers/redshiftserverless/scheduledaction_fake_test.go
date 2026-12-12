@@ -56,8 +56,9 @@ func addScheduleNamespaces(store *awsfake.CloudControl) {
 // scheduleFake is an in-memory Redshift Serverless API for scheduled actions. It keeps them in an awsfake store, in
 // the type's property format, so the suite's Cloud Control sees the same resources, and the namespaces under
 // scheduleNamespaceType. It follows the rules in scheduleAPI, and where AWS's docs are silent it takes the side that is
-// harder for the handler: it rejects a one-time action in the past, a start after the end, and a name AWS already
-// has, and lists actions in pages of two.
+// harder for the handler: it lists actions in pages of two. As AWS did in a run against real AWS, it rejects a one-time
+// action in the past, a start after the end, and a name AWS already has, makes an action disabled unless enabled is
+// set, and returns a cron expression without its parentheses and no snapshot name prefix.
 type scheduleFake struct {
 	store *awsfake.CloudControl
 
@@ -82,9 +83,11 @@ func (f *scheduleFake) begin(method string) error {
 	return f.errs[method]
 }
 
-// checkCron checks that a cron expression has six fields and runs at most once an hour.
+// checkCron checks that a cron expression is six fields in parentheses and runs at most once an hour. AWS rejects the
+// cron() form other AWS schedules take.
 func checkCron(r *rules, cron string) {
-	fields := strings.Fields(scheduleCron(cron))
+	r.check(strings.HasPrefix(cron, "(") && strings.HasSuffix(cron, ")"), validation, "Invalid cron schedule expression")
+	fields := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(cron, "("), ")"))
 	r.check(len(fields) == 6, validation, "Invalid cron expression")
 	r.check(len(fields) == 6 && scheduleCronMinutes.MatchString(fields[0]), validation, "Schedule invocations must be separated by at least one hour")
 }
@@ -126,7 +129,11 @@ func storedSchedule(name string, namespace string, role string, schedule types.S
 	if !enabled {
 		state = types.StateDisabled
 	}
-	return scheduleProperties(&types.ScheduledActionResponse{
+	// AWS keeps a cron expression without its parentheses.
+	if cron, ok := schedule.(*types.ScheduleMemberCron); ok {
+		schedule = &types.ScheduleMemberCron{Value: scheduleCron(cron.Value)}
+	}
+	props := scheduleProperties(&types.ScheduledActionResponse{
 		ScheduledActionName:        aws.String(name),
 		NamespaceName:              aws.String(namespace),
 		RoleArn:                    aws.String(role),
@@ -138,6 +145,11 @@ func storedSchedule(name string, namespace string, role string, schedule types.S
 		ScheduledActionDescription: description,
 		ScheduledActionUuid:        aws.String(uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String()),
 	})
+	// The fake keeps the snapshot name prefix, which AWS keeps but doesn't return.
+	if snapshot, ok := target.(*types.TargetActionMemberCreateSnapshot); ok {
+		props["TargetAction"].(map[string]any)["CreateSnapshot"].(map[string]any)["SnapshotNamePrefix"] = aws.ToString(snapshot.Value.SnapshotNamePrefix)
+	}
+	return props
 }
 
 // response returns the scheduled action with the name as AWS returns it.
@@ -163,6 +175,15 @@ func (f *scheduleFake) response(name string) *types.ScheduledActionResponse {
 	if at, ok := in.schedule.(*types.ScheduleMemberAt); ok && state == types.StateActive {
 		out.NextInvocations = []time.Time{at.Value}
 	}
+	// AWS returns a cron expression without its parentheses, and no snapshot name prefix.
+	if cron, ok := in.schedule.(*types.ScheduleMemberCron); ok {
+		out.Schedule = &types.ScheduleMemberCron{Value: scheduleCron(cron.Value)}
+	}
+	if snapshot, ok := in.target.(*types.TargetActionMemberCreateSnapshot); ok {
+		value := snapshot.Value
+		value.SnapshotNamePrefix = nil
+		out.TargetAction = &types.TargetActionMemberCreateSnapshot{Value: value}
+	}
 	return out
 }
 
@@ -186,7 +207,7 @@ func (f *scheduleFake) CreateScheduledAction(ctx context.Context, in *redshiftse
 	if r.err != nil {
 		return nil, r.err
 	}
-	f.store.Put(scheduledActionType, name, storedSchedule(name, namespace, aws.ToString(in.RoleArn), in.Schedule, in.TargetAction, aws.ToBool(cmp.Or(in.Enabled, aws.Bool(true))), in.StartTime, in.EndTime, in.ScheduledActionDescription))
+	f.store.Put(scheduledActionType, name, storedSchedule(name, namespace, aws.ToString(in.RoleArn), in.Schedule, in.TargetAction, aws.ToBool(cmp.Or(in.Enabled, aws.Bool(false))), in.StartTime, in.EndTime, in.ScheduledActionDescription))
 	return &redshiftserverless.CreateScheduledActionOutput{ScheduledAction: f.response(name)}, nil
 }
 

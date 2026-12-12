@@ -145,7 +145,7 @@ func Test_SnapshotAuthorization_Create(t *testing.T) {
 	automated := "arn:aws:redshift:us-west-2:" + snapshotTestAccount + ":snapshot:analytics/rs-analytics"
 	id, err = h.Create(t.Context(), native.CreateRequest{Region: domainTestRegion, Properties: snapshotProps(map[string]any{"SnapshotArn": automated})})
 	require.Empty(t, id)
-	require.ErrorContains(t, err, "Only manual snapshots", "AWS's answer stands for a snapshot that won't become shareable")
+	require.ErrorContains(t, err, "Automated snapshot", "AWS's answer stands for a snapshot that won't become shareable")
 }
 
 // Test_SnapshotAuthorization_CreateAnswers checks what a create returns for each answer of AWS's to the authorize
@@ -227,9 +227,11 @@ func Test_SnapshotAuthorization_Delete(t *testing.T) {
 	_, err = h.Read(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther)
 	require.NoError(t, err, "a revoke leaves the other accounts")
 
-	api.errs["RevokeSnapshotAccess"] = snapshotAPIFault("AccessToSnapshotDenied", "denied")
+	api.errs["RevokeSnapshotAccess"] = snapshotAPIFault(snapshotAuthNotFound, "The account is not authorized.")
+	require.ErrorIs(t, h.Delete(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther), native.ErrNotFound, "the code the API reference names")
+	api.errs["RevokeSnapshotAccess"] = snapshotAPIFault("UnsupportedOperation", "no")
 	err = h.Delete(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther)
-	require.ErrorContains(t, err, "AccessToSnapshotDenied")
+	require.ErrorContains(t, err, "UnsupportedOperation")
 	progress, err := h.Progress(t.Context(), domainTestRegion, snapshotTestArn+"|"+snapshotTestOther, native.OperationDelete)
 	require.NoError(t, err)
 	require.Equal(t, native.Progress{State: "authorized", Waiting: "revoked"}, progress)

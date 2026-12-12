@@ -28,9 +28,8 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
-// The recordings need a manual snapshot of a provisioned cluster, RADIUS_REC_SNAPSHOT_ARN, a manual snapshot another
-// account shared with the recording account, RADIUS_REC_SHARED_SNAPSHOT_ARN, and another account to authorize,
-// RADIUS_REC_CONSUMER. The cassettes are written from the API reference until a recording replaces them.
+// The recordings need a manual snapshot of a provisioned cluster, RADIUS_REC_SNAPSHOT_ARN, and another account to
+// authorize, RADIUS_REC_CONSUMER.
 
 // Test_Replay_SnapshotAuthorization authorizes an account to restore a snapshot and revokes it, against AWS's
 // responses.
@@ -48,19 +47,25 @@ func Test_Replay_SnapshotAuthorization(t *testing.T) {
 	}.Run(t)
 }
 
-// Test_Replay_SnapshotAuthorizationRejected authorizes an account for a snapshot another account shared with this
-// one. AWS answers 404 with ClusterSnapshotNotFound, so UCP answers 400 and drops the record.
+// Test_Replay_SnapshotAuthorizationRejected authorizes an account for a snapshot AWS doesn't have, and revokes an
+// account the snapshot isn't authorized for. AWS answers the first read with ClusterSnapshotNotFound, so UCP answers
+// 400 and drops the record, and the revoke with AccessToSnapshotDenied, which is not found, so a delete removes only
+// the record.
 func Test_Replay_SnapshotAuthorizationRejected(t *testing.T) {
 	s := awsreplay.New(t, "testdata/snapshotauthorizationrejected.json")
 	api := redshift.NewFromConfig(s.Config(t.Context()))
-	id, err := NewSnapshotAuthorization(api).Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
-		"SnapshotArn":              s.Input("RADIUS_REC_SHARED_SNAPSHOT_ARN"),
-		"AccountWithRestoreAccess": s.Input("RADIUS_REC_CONSUMER"),
+	h := NewSnapshotAuthorization(api)
+	snapshot, consumer := s.Input("RADIUS_REC_SNAPSHOT_ARN"), s.Input("RADIUS_REC_CONSUMER")
+	id, err := h.Create(t.Context(), native.CreateRequest{Region: awsreplay.Region, Properties: map[string]any{
+		"SnapshotArn":              snapshot + "-missing",
+		"AccountWithRestoreAccess": consumer,
 	}})
 	require.Empty(t, id, "AWS authorized nothing")
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.True(t, failure.ClientError)
 	require.Equal(t, native.OutcomeRejected, failure.Outcome)
-	require.Contains(t, failure.Message, snapshotNotFound)
+	require.Contains(t, failure.Message, "a snapshot AWS has")
+
+	require.ErrorIs(t, h.Delete(t.Context(), awsreplay.Region, snapshot+"|"+consumer), native.ErrNotFound)
 }
