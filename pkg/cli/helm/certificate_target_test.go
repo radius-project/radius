@@ -233,7 +233,8 @@ func TestSelfSignedOffToEnforcePreflightMatchesUpgrade(t *testing.T) {
 	expectRadiusBaseline(t, client, opts)
 	cluster := newStageCluster(t, nil, true)
 	impl := cluster.impl(client)
-	require.ErrorIs(t, impl.CheckRadiusCertificates(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	err := impl.CheckRadiusCertificates(t.Context(), opts, "selected")
+	requireEnableFromOffRefused(t, err)
 	require.Empty(t, cluster.clusterWrites())
 
 	opts.Contour.Disabled, opts.RadiusInstalled = true, true
@@ -241,7 +242,7 @@ func TestSelfSignedOffToEnforcePreflightMatchesUpgrade(t *testing.T) {
 	upgradeClient.EXPECT().LoadChart("chart").Return(c, nil)
 	expectRadiusBaseline(t, upgradeClient, opts)
 	upgradeCluster := newStageCluster(t, nil, true)
-	require.ErrorIs(t, upgradeCluster.impl(upgradeClient).UpgradeRadius(t.Context(), opts, "selected"), errCertificateObserverUnavailable)
+	requireEnableFromOffRefused(t, upgradeCluster.impl(upgradeClient).UpgradeRadius(t.Context(), opts, "selected"))
 	require.Empty(t, upgradeCluster.clusterWrites())
 }
 
@@ -1187,4 +1188,14 @@ func TestFailedFirstBYOTransitionRefusesDeployedOff(t *testing.T) {
 			require.Empty(t, cluster.clusterWrites())
 		})
 	}
+}
+
+// requireEnableFromOffRefused checks that rad refuses to turn authorization on for a release installed with
+// authorization Off, and that the refusal names the supported path instead of only the lifecycle gate.
+func requireEnableFromOffRefused(t *testing.T, err error) {
+	t.Helper()
+	require.ErrorIs(t, err, errCertificateObserverUnavailable)
+	require.ErrorIs(t, err, errAuthorizationOnFromOff)
+	require.ErrorContains(t, err, "rad uninstall kubernetes --purge")
+	require.ErrorContains(t, err, "rad install kubernetes")
 }

@@ -868,7 +868,7 @@ func (i *Impl) stageRolledBackUCPAPIServerCA(ctx context.Context, kubeContext, r
 		return err
 	}
 	if previous == authz.ModeOff && mode != authz.ModeOff {
-		return errCertificateObserverUnavailable
+		return errAuthorizationOnFromOff
 	}
 	if mode != authz.ModeOff {
 		if err := i.checkInstalledCertManagerReady(ctx, kubeContext, radiusNamespace); err != nil {
@@ -1256,7 +1256,7 @@ func (i *Impl) checkCertificateTransition(ctx context.Context, options ClusterOp
 		return err
 	}
 	if deployed == authz.ModeOff {
-		return errCertificateObserverUnavailable
+		return errAuthorizationOnFromOff
 	}
 	kube, dynamicClient, err := i.ucpAPIServerTrustClients(kubeContext)
 	if err != nil {

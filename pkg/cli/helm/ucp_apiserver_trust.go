@@ -210,6 +210,62 @@ func (i *Impl) keepReferencedUCPObject(ctx context.Context, kubeContext string, 
 	return true, nil
 }
 
+const (
+	defaultPurgeReferenceTimeout = 2 * time.Minute
+	defaultPurgeReferencePoll    = 2 * time.Second
+)
+
+// awaitUnreferencedUCPObject returns the object that still uses the Secret or ConfigMap, as kind names, as
+// objectUserOf decides, after waiting a bounded time for it to go, and warns about it; it returns the zero objectUser
+// once nothing uses it. Helm returns from an uninstall before the garbage collector deletes the ReplicaSets and Pods
+// of the Deployments it removed, and those still count as users until then, so a caller that would fail on a user
+// waits for them instead.
+func (i *Impl) awaitUnreferencedUCPObject(ctx context.Context, kubeContext string, kubeClient kubernetes.Interface, certificates dynamic.Interface, radiusNamespace, kind, name string) (objectUser, error) {
+	timeout, poll := i.purgeReferenceTimeout, i.purgeReferencePoll
+	if timeout <= 0 {
+		timeout = defaultPurgeReferenceTimeout
+	}
+	if poll <= 0 {
+		poll = defaultPurgeReferencePoll
+	}
+	// The timeout bounds the Kubernetes requests as well as the polling, so a stalled request cannot block the caller.
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	user, err := objectUserOf(waitCtx, kubeClient, certificates, radiusNamespace, kind, name)
+	for waited := false; err == nil && user.kind != ""; waited = true {
+		if !waited {
+			i.logInfo("Waiting up to %s for %s to stop using %s %s/%s...", timeout, user, kind, radiusNamespace, name)
+		}
+		select {
+		case <-waitCtx.Done():
+		case <-time.After(poll):
+		}
+		if waitCtx.Err() != nil {
+			break
+		}
+		next, nextErr := objectUserOf(waitCtx, kubeClient, certificates, radiusNamespace, kind, name)
+		if nextErr != nil && waitCtx.Err() != nil {
+			// The timeout interrupted the lookup, so the last user found still stands.
+			break
+		}
+		user, err = next, nextErr
+	}
+	if ctx.Err() != nil {
+		return objectUser{}, ctx.Err()
+	}
+	if err != nil {
+		if waitCtx.Err() != nil {
+			return objectUser{}, fmt.Errorf("checking whether anything uses %s %s/%s did not finish within %s: %w", kind, radiusNamespace, name, timeout, err)
+		}
+		return objectUser{}, err
+	}
+	if user.kind == "" {
+		return objectUser{}, nil
+	}
+	i.warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name, user)
+	return user, nil
+}
+
 func (i *Impl) warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name string, user objectUser) {
 	i.logInfo("Warning: rad did not delete %s %s/%s, which %s still uses. Once nothing uses it, delete it with %s",
 		kind, radiusNamespace, name, user, kubectlCommand(kubeContext, radiusNamespace, "delete "+strings.ToLower(kind)+" "+name))
