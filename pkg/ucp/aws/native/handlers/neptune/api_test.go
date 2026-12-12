@@ -116,10 +116,15 @@ func deleteEndpoint(ctx context.Context, f *fakeAPI) error {
 	return err
 }
 
-// busy returns a call that makes the cluster or instance with the identifier unavailable.
+// busy returns a call that makes the cluster or instance with the identifier unavailable: a cluster backing-up, or an
+// instance.
 func busy(id string) apiCall {
 	return func(ctx context.Context, f *fakeAPI) error {
-		f.busy[id] = true
+		if f.clusterOf(id) != nil {
+			f.clusterStatus[id] = "backing-up"
+		} else {
+			f.busy[id] = true
+		}
 		return nil
 	}
 }
@@ -336,7 +341,8 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 		Unclear: codesUnclear + " The page lists WRITER as a type, while DescribeDBClusterEndpoints filters custom " +
 			"endpoints only by reader and any; the fake takes all three. The guide gives the name's length but no " +
 			"pattern, so the fake applies no pattern. It doesn't say which cluster states InvalidDBClusterStateFault " +
-			"covers; the fake takes only an available cluster. The page lists DBInstanceNotFound, but AWS answered a " +
+			"covers; the fake takes only an available cluster, and the handler waits for a cluster that is busy and will be " +
+			"available on its own (see clusterBusy). The page lists DBInstanceNotFound, but AWS answered a " +
 			"member in another case than the instance's with InvalidParameterValue (\"does not belong to the cluster\") " +
 			"in a run against real AWS, so the fake returns that for any member that isn't an instance of the cluster. " +
 			"The SDK doesn't model InvalidParameterValue or InvalidParameterCombination, so their fault is unknown; the " +
@@ -488,7 +494,8 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			"list sent with members replaced the other list; the fake does the same, and the handler rejects a template " +
 			"that removes the last list. It doesn't say which endpoint states " +
 			"InvalidDBClusterEndpointStateFault or InvalidDBClusterStateFault covers; the fake takes a change only while the " +
-			"endpoint and its cluster are available. So a retry of a modify whose response was lost would find the " +
+			"endpoint and its cluster are available, and the handler waits for a busy endpoint or cluster (see " +
+			"endpointBusy and clusterBusy). So a retry of a modify whose response was lost would find the " +
 			"endpoint modifying and get InvalidDBClusterEndpointStateFault, and the SDK sends the call once.",
 	},
 	"DeleteDBClusterEndpoint": {
@@ -521,8 +528,9 @@ var clusterEndpointAPI = map[string]nativetest.Call{
 			},
 		},
 		Unclear: "The page doesn't say which endpoint or cluster states InvalidDBClusterEndpointStateFault and " +
-			"InvalidDBClusterStateFault cover; the fake deletes only an available endpoint of an available cluster, and " +
-			"the handler treats an endpoint already deleting as deleted.",
+			"InvalidDBClusterStateFault cover; the fake deletes only an available endpoint of an available cluster. The " +
+			"handler treats an endpoint already deleting as deleted, and waits for a busy endpoint or cluster (see " +
+			"endpointBusy and clusterBusy).",
 	},
 	"DescribeDBClusters": {
 		Doc: apiReference + "API_DescribeDBClusters.html",

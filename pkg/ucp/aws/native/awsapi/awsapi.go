@@ -75,6 +75,21 @@ func Rejected(err error) error {
 	return rejected(err, Retried(err))
 }
 
+// Unconfirmed returns the failure of a change, what, that AWS answered with changeErr after the SDK retried it, when
+// the read that would show whether an earlier attempt started the change failed with readErr. The change may have
+// started, so its outcome is unknown, rather than rejected as readErr alone would make it. It is throttled when AWS
+// throttled the read.
+func Unconfirmed(what string, changeErr error, readErr error) error {
+	var read *native.Failure
+	throttled := errors.As(RejectedRead(readErr), &read) && read.Throttled
+	return &native.Failure{
+		Message: fmt.Sprintf("AWS answered a retry of the %s with %s, and reading the resource to see whether an earlier attempt "+
+			"started the %s failed: %s. Deploy again later.", what, changeErr.Error(), what, readErr.Error()),
+		Throttled: throttled,
+		Outcome:   native.OutcomeUnknown,
+	}
+}
+
 // RejectedRead is Rejected for the error of a call that only reads, such as a read of the resource before a change. A
 // read changes nothing, so AWS's last answer decides, however the SDK retried it.
 func RejectedRead(err error) error {

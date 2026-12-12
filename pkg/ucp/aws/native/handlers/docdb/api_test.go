@@ -43,6 +43,9 @@ const (
 	deleteInstanceGuide = devGuide + "db-instance-delete.html"
 	certificateGuide    = devGuide + "ca_cert_rotation.html"
 
+	// recording is the recording of AWS's answers for a cluster and an instance (see Test_Replay_ClusterAndInstance).
+	recording = "testdata/cluster-and-instance.json"
+
 	// codesUnclear is what every call's page leaves unclear: the error code of a value limit or of parameters that
 	// can't be combined.
 	codesUnclear = "The page doesn't name the error for a value out of its limits or parameters that can't be " +
@@ -596,6 +599,41 @@ var clusterAPI = merge(tagAPI(clusterArn, "DBClusterNotFoundFault", func(call ap
 					return deleteCluster(&docdb.DeleteDBClusterInput{SkipFinalSnapshot: aws.Bool(true)})(ctx, f)
 				}),
 				Code: "InvalidDBClusterStateFault",
+			},
+			{
+				Rule: "DocumentDB backs a new cluster up right after it reads as available, and the cluster isn't " +
+					"available while it is backing-up (" + recording + ")",
+				Doc: deleteClusterGuide,
+				Break: against(func(ctx context.Context, f *fakeAPI) error {
+					if err := readyCluster(ctx, f, nil); err != nil {
+						return err
+					}
+					if _, err := describeCluster(ctx, f, "app"); err != nil {
+						return err
+					}
+					return deleteCluster(&docdb.DeleteDBClusterInput{FinalDBSnapshotIdentifier: aws.String("final")})(ctx, f)
+				}),
+				Code: "InvalidDBClusterStateFault",
+			},
+			nativetest.Rule{
+				Rule: "a delete with a final snapshot reads as backing-up while DocumentDB takes the snapshot, then as " +
+					"deleting (" + recording + ")",
+				Check: against(func(ctx context.Context, f *fakeAPI) error {
+					f.firstBackup = false
+					if err := onReadyCluster(nil, deleteCluster(&docdb.DeleteDBClusterInput{FinalDBSnapshotIdentifier: aws.String("final")}))(ctx, f); err != nil {
+						return err
+					}
+					for _, want := range []string{"backing-up", "deleting"} {
+						c, err := describeCluster(ctx, f, "app")
+						if err != nil {
+							return err
+						}
+						if got := aws.ToString(c.Status); got != want {
+							return fmt.Errorf("the cluster is %s, want %s", got, want)
+						}
+					}
+					return nil
+				}),
 			},
 			{
 				Rule: "the cluster has no instances",

@@ -55,14 +55,19 @@ const (
 
 // fakeAPI is an in-memory DAX API. It keeps clusters in an awsfake store, in the type's property format, so the
 // suite's Cloud Control sees the same clusters. A cluster reports a creating, modifying, or deleting status for one
-// read before it finishes.
+// read before it finishes, and a cluster held at a status keeps it until it is freed.
 type fakeAPI struct {
 	store  *awsfake.CloudControl
 	failer nativetest.Failer
 
 	mu     sync.Mutex
 	status map[string]string
+	held   map[string]string
 	calls  []string
+
+	// before, when set, runs at the start of each call, with the call's name, such as to start a change of the cluster
+	// between the handler's read and its call.
+	before func(call string)
 
 	// errs maps a method name to an error the call returns instead of acting.
 	errs map[string]error
@@ -81,7 +86,7 @@ type fakeAPI struct {
 var _ API = (*fakeAPI)(nil)
 
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
-	return &fakeAPI{store: store, status: map[string]string{}, errs: map[string]error{}}
+	return &fakeAPI{store: store, status: map[string]string{}, held: map[string]string{}, errs: map[string]error{}}
 }
 
 func fault(code string) error {
@@ -189,13 +194,30 @@ func validCreate(in *dax.CreateClusterInput) error {
 
 func (f *fakeAPI) call(name string) error {
 	f.calls = append(f.calls, name)
+	if f.before != nil {
+		f.before(name)
+	}
 	return f.errs[name]
+}
+
+// hold keeps the cluster with the identifier at status until the returned function frees it, as when a change made
+// outside Radius, such as adding nodes, runs.
+func (f *fakeAPI) hold(id string, status string) func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.held[id] = status
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		delete(f.held, id)
+	}
 }
 
 // busy returns DAX's error for a call that needs the cluster available while it is creating, modifying, or
 // deleting, or nil.
 func (f *fakeAPI) busy(name *string) error {
-	if _, ok := f.status[strings.ToLower(aws.ToString(name))]; ok {
+	id := strings.ToLower(aws.ToString(name))
+	if _, ok := f.status[id]; ok || f.held[id] != "" {
 		return fault("InvalidClusterStateFault")
 	}
 	return nil
@@ -204,6 +226,9 @@ func (f *fakeAPI) busy(name *string) error {
 // state returns the status of the cluster, and moves a transitional status on: a create or update finishes, and a
 // delete removes the cluster, which then returns false.
 func (f *fakeAPI) state(id string) (string, bool) {
+	if held := f.held[id]; held != "" {
+		return held, true
+	}
 	status, ok := f.status[id]
 	if !ok {
 		return "available", true
