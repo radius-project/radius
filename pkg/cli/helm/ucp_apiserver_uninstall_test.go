@@ -17,11 +17,15 @@ limitations under the License.
 package helm
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +46,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -1310,6 +1315,61 @@ func TestPurgeWaitsForReferencesToGo(t *testing.T) {
 			for _, want := range tc.wantErr {
 				require.ErrorContains(t, err, want)
 			}
+		})
+	}
+}
+
+// The wait for references to go bounds each Kubernetes request too, so a stalled request cannot block the uninstall,
+// and a request that stalls after rad found a user still reports that user.
+func TestAwaitUnreferencedBoundsStalledRequests(t *testing.T) {
+	ca := ucpAPIServerTrustSecretName
+	pods := &corev1.PodList{TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"}, Items: []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-ucp", Namespace: RadiusSystemNamespace},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "ca",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ca}}}}}}}}
+	for _, tc := range []struct {
+		name      string
+		answered  int
+		wantUser  objectUser
+		wantError string
+	}{
+		{name: "first lookup stalls", wantError: "did not finish within"},
+		{name: "recheck stalls", answered: 1, wantUser: objectUser{kind: "Pod", name: "old-ucp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if int(requests.Add(1)) > tc.answered {
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(pods)
+			}))
+			t.Cleanup(server.Close)
+			kube, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			require.NoError(t, err)
+			impl := trustImpl(kube, nil)
+			impl.logger = func(string, ...any) {}
+			impl.purgeReferenceTimeout, impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+
+			done := make(chan struct{})
+			var user objectUser
+			go func() {
+				defer close(done)
+				user, err = impl.awaitUnreferencedUCPObject(t.Context(), "test-context", kube, nil, RadiusSystemNamespace, "Secret", ca)
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("a stalled Kubernetes request blocked the wait beyond its timeout")
+			}
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantUser, user)
 		})
 	}
 }

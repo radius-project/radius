@@ -228,21 +228,39 @@ func (i *Impl) awaitUnreferencedUCPObject(ctx context.Context, kubeContext strin
 	if poll <= 0 {
 		poll = defaultPurgeReferencePoll
 	}
-	deadline := time.Now().Add(timeout)
-	user, err := objectUserOf(ctx, kubeClient, certificates, radiusNamespace, kind, name)
-	for waited := false; err == nil && user.kind != "" && time.Now().Before(deadline); waited = true {
+	// The timeout bounds the Kubernetes requests as well as the polling, so a stalled request cannot block the caller.
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	user, err := objectUserOf(waitCtx, kubeClient, certificates, radiusNamespace, kind, name)
+	for waited := false; err == nil && user.kind != ""; waited = true {
 		if !waited {
 			i.logInfo("Waiting up to %s for %s to stop using %s %s/%s...", timeout, user, kind, radiusNamespace, name)
 		}
 		select {
-		case <-ctx.Done():
-			return objectUser{}, ctx.Err()
+		case <-waitCtx.Done():
 		case <-time.After(poll):
 		}
-		user, err = objectUserOf(ctx, kubeClient, certificates, radiusNamespace, kind, name)
+		if waitCtx.Err() != nil {
+			break
+		}
+		next, nextErr := objectUserOf(waitCtx, kubeClient, certificates, radiusNamespace, kind, name)
+		if nextErr != nil && waitCtx.Err() != nil {
+			// The timeout interrupted the lookup, so the last user found still stands.
+			break
+		}
+		user, err = next, nextErr
 	}
-	if err != nil || user.kind == "" {
+	if ctx.Err() != nil {
+		return objectUser{}, ctx.Err()
+	}
+	if err != nil {
+		if waitCtx.Err() != nil {
+			return objectUser{}, fmt.Errorf("checking whether anything uses %s %s/%s did not finish within %s: %w", kind, radiusNamespace, name, timeout, err)
+		}
 		return objectUser{}, err
+	}
+	if user.kind == "" {
+		return objectUser{}, nil
 	}
 	i.warnReferencedUCPObject(kubeContext, radiusNamespace, kind, name, user)
 	return user, nil

@@ -24,10 +24,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/radius-project/radius/pkg/controller/reconciler"
 	radiuskubernetes "github.com/radius-project/radius/pkg/kubernetes"
 	"github.com/radius-project/radius/test/k8sutil"
 	"github.com/stretchr/testify/require"
@@ -36,8 +38,11 @@ import (
 	apiextensionsfake "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset/fake"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	meta_v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
@@ -328,7 +333,7 @@ func TestDeleteCRDsWaitsForRemoval(t *testing.T) {
 		}
 		return true, nil, apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), crd.Name)
 	})
-	require.NoError(t, deleteCRDsWith(t.Context(), client.ApiextensionsV1().CustomResourceDefinitions(), []string{crd.Name, "missing.ucp.dev"}))
+	require.NoError(t, deleteCRDsWith(t.Context(), client.ApiextensionsV1().CustomResourceDefinitions(), newRadiusDynamicClient(), []string{crd.Name, "missing.ucp.dev"}))
 	require.GreaterOrEqual(t, gets, 3, "the purge must wait until the CRD is gone")
 
 	stuck := apiextensionsfake.NewClientset(crd)
@@ -336,8 +341,72 @@ func TestDeleteCRDsWaitsForRemoval(t *testing.T) {
 		return true, nil, nil
 	})
 	setCRDDeletionPoll(t, time.Millisecond, 20*time.Millisecond)
-	err := deleteCRDsWith(t.Context(), stuck.ApiextensionsV1().CustomResourceDefinitions(), []string{crd.Name})
+	err := deleteCRDsWith(t.Context(), stuck.ApiextensionsV1().CustomResourceDefinitions(), newRadiusDynamicClient(), []string{crd.Name})
 	require.ErrorContains(t, err, "CustomResourceDefinition resources.ucp.dev was not removed")
+}
+
+// The Radius controller finalizes DeploymentTemplates and DeploymentResources, but a purge deletes their CRDs after
+// Helm removed the controller, so the purge releases the controller's finalizers from the custom resources that the
+// CRD deletion is deleting. It keeps other finalizers and never touches a custom resource that is not being deleted.
+func TestDeleteCRDsReleasesControllerFinalizers(t *testing.T) {
+	setCRDDeletionPoll(t, time.Millisecond, 5*time.Second)
+	deleting := meta_v1.Now()
+	object := func(resource, kind, name string, deletion *meta_v1.Time, finalizers ...string) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{}
+		u.SetAPIVersion("radapp.io/v1alpha3")
+		u.SetKind(kind)
+		u.SetNamespace("app")
+		u.SetName(name)
+		u.SetFinalizers(finalizers)
+		if deletion != nil {
+			u.SetDeletionTimestamp(deletion)
+		}
+		return u
+	}
+	dyn := newRadiusDynamicClient(
+		object("deploymenttemplates", "DeploymentTemplate", "deleting", &deleting, reconciler.DeploymentTemplateFinalizer, "example.com/keep"),
+		object("deploymenttemplates", "DeploymentTemplate", "live", nil, reconciler.DeploymentTemplateFinalizer),
+		object("deploymentresources", "DeploymentResource", "child", &deleting, reconciler.DeploymentResourceFinalizer),
+	)
+	names := []string{"deploymenttemplates.radapp.io", "deploymentresources.radapp.io"}
+	crds := apiextensionsfake.NewClientset()
+	crds.PrependReactor("delete", "customresourcedefinitions", func(clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, nil
+	})
+	// Like the API server, keep each CRD until its deleting custom resources have no finalizers.
+	crds.PrependReactor("get", "customresourcedefinitions", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		name := action.(clienttesting.GetAction).GetName()
+		entry := controllerFinalizers[name]
+		list, err := dyn.Resource(entry.resource).Namespace("").List(t.Context(), meta_v1.ListOptions{})
+		require.NoError(t, err)
+		for _, item := range list.Items {
+			if item.GetDeletionTimestamp() != nil && slices.Contains(item.GetFinalizers(), entry.finalizer) {
+				return true, &apiextensionsv1.CustomResourceDefinition{ObjectMeta: meta_v1.ObjectMeta{Name: name}}, nil
+			}
+		}
+		return true, nil, apierrors.NewNotFound(apiextensionsv1.Resource("customresourcedefinitions"), name)
+	})
+
+	require.NoError(t, deleteCRDsWith(t.Context(), crds.ApiextensionsV1().CustomResourceDefinitions(), dyn, names))
+
+	finalizers := func(resource, name string) []string {
+		u, err := dyn.Resource(controllerFinalizers[resource+".radapp.io"].resource).Namespace("app").Get(t.Context(), name, meta_v1.GetOptions{})
+		require.NoError(t, err)
+		return u.GetFinalizers()
+	}
+	require.Equal(t, []string{"example.com/keep"}, finalizers("deploymenttemplates", "deleting"))
+	require.Equal(t, []string{reconciler.DeploymentTemplateFinalizer}, finalizers("deploymenttemplates", "live"))
+	require.Empty(t, finalizers("deploymentresources", "child"))
+	require.Equal(t, reconciler.DeploymentTemplateFinalizer, controllerFinalizers["deploymenttemplates.radapp.io"].finalizer)
+	require.Equal(t, reconciler.DeploymentResourceFinalizer, controllerFinalizers["deploymentresources.radapp.io"].finalizer)
+}
+
+func newRadiusDynamicClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	listKinds := map[schema.GroupVersionResource]string{}
+	for _, entry := range controllerFinalizers {
+		listKinds[entry.resource] = entry.listKind
+	}
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, objects...)
 }
 
 func setCRDDeletionPoll(t *testing.T, interval, timeout time.Duration) {
@@ -352,8 +421,8 @@ func TestRadiusCreatedNamespaces(t *testing.T) {
 	created := map[string]string{radiuskubernetes.LabelCreatedBy: radiuskubernetes.LabelCreatedByRadius}
 	terminating := meta_v1.Now()
 	f := k8sfake.NewClientset(
-		&v1.Namespace{Name: "app-b", Labels: created},
-		&v1.Namespace{Name: "app-a", Labels: created},
+		&v1.Namespace{Name: "app-b", UID: "uid-b", Labels: created},
+		&v1.Namespace{Name: "app-a", UID: "uid-a", Labels: created},
 		&v1.Namespace{Name: "user", Labels: map[string]string{"team": "a"}},
 		&v1.Namespace{Name: "adopted", Labels: map[string]string{radiuskubernetes.LabelManagedBy: radiuskubernetes.LabelManagedByRadiusRP}},
 		&v1.Namespace{Name: "other-creator", Labels: map[string]string{radiuskubernetes.LabelCreatedBy: "someone-else"}},
@@ -364,5 +433,5 @@ func TestRadiusCreatedNamespaces(t *testing.T) {
 
 	namespaces, err := radiusCreatedNamespaces(t.Context(), f)
 	require.NoError(t, err)
-	require.Equal(t, []string{"app-a", "app-b"}, namespaces)
+	require.Equal(t, map[string]types.UID{"app-a": "uid-a", "app-b": "uid-b"}, namespaces)
 }

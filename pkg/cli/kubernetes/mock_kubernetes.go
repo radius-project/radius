@@ -311,10 +311,10 @@ func (c *MockInterfacePerformRadiusCleanupCall) DoAndReturn(f func(context.Conte
 }
 
 // RadiusCreatedNamespaces mocks base method.
-func (m *MockInterface) RadiusCreatedNamespaces(ctx context.Context, kubeContext string) ([]string, error) {
+func (m *MockInterface) RadiusCreatedNamespaces(ctx context.Context, kubeContext string) (map[string]types.UID, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "RadiusCreatedNamespaces", ctx, kubeContext)
-	ret0, _ := ret[0].([]string)
+	ret0, _ := ret[0].(map[string]types.UID)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -332,19 +332,19 @@ type MockInterfaceRadiusCreatedNamespacesCall struct {
 }
 
 // Return rewrite *gomock.Call.Return
-func (c *MockInterfaceRadiusCreatedNamespacesCall) Return(arg0 []string, arg1 error) *MockInterfaceRadiusCreatedNamespacesCall {
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Return(arg0 map[string]types.UID, arg1 error) *MockInterfaceRadiusCreatedNamespacesCall {
 	c.Call = c.Call.Return(arg0, arg1)
 	return c
 }
 
 // Do rewrite *gomock.Call.Do
-func (c *MockInterfaceRadiusCreatedNamespacesCall) Do(f func(context.Context, string) ([]string, error)) *MockInterfaceRadiusCreatedNamespacesCall {
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Do(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
 	c.Call = c.Call.Do(f)
 	return c
 }
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
-func (c *MockInterfaceRadiusCreatedNamespacesCall) DoAndReturn(f func(context.Context, string) ([]string, error)) *MockInterfaceRadiusCreatedNamespacesCall {
+func (c *MockInterfaceRadiusCreatedNamespacesCall) DoAndReturn(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

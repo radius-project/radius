@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -164,11 +165,18 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		plan.addNamespaces(created)
+		added := plan.addNamespaces(slices.Sorted(maps.Keys(created)))
 		// Pin the namespaces the user confirms, so the purge never deletes a namespace that replaced one of them.
 		plan.NamespaceUIDs, err = r.Kubernetes.NamespaceUIDs(ctx, r.KubeContext, plan.Namespaces)
 		if err != nil {
 			return err
+		}
+		// A namespace deleted or replaced since rad found its marker is not the one Radius created.
+		for _, ns := range added {
+			if uid, ok := plan.NamespaceUIDs[ns]; !ok || uid != created[ns] {
+				plan.Namespaces = slices.DeleteFunc(plan.Namespaces, func(name string) bool { return name == ns })
+				delete(plan.NamespaceUIDs, ns)
+			}
 		}
 	}
 
@@ -501,14 +509,17 @@ func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) 
 	return plan, nil
 }
 
-// addNamespaces adds each of namespaces that the plan does not already delete or protect.
-func (p *cleanupPlan) addNamespaces(namespaces []string) {
+// addNamespaces adds each of namespaces that the plan does not already delete or protect, and returns those it added.
+func (p *cleanupPlan) addNamespaces(namespaces []string) []string {
+	var added []string
 	for _, ns := range namespaces {
 		if ns == defaultNamespace || slices.Contains(p.Namespaces, ns) || slices.Contains(p.ProtectedNamespaces, ns) {
 			continue
 		}
 		p.Namespaces = append(p.Namespaces, ns)
+		added = append(added, ns)
 	}
+	return added
 }
 
 func (r *Runner) describeCleanupPlan(plan cleanupPlan) {
