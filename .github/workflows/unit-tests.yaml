@@ -316,6 +316,12 @@ jobs:
     if: needs.changes.outputs.only_changed != 'true'
     permissions:
       contents: read
+    env:
+      # Tests create and remove throwaway git repos. Git's background maintenance can
+      # still be writing to one when the test removes it, which fails the removal.
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: maintenance.auto
+      GIT_CONFIG_VALUE_0: false
     steps:
       - name: Checkout Radius repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
