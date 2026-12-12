@@ -18,7 +18,7 @@ export CACHED=false
 export TEST_CONTAINER_START=false
 
 docker() {
-    if [[ "$*" == "image inspect registry:2" ]]; then
+    if [[ "$*" == "image inspect ${INPUT_IMAGE}" ]]; then
         echo "inspect" >> "${CALL_LOG}"
         [[ "${CACHED}" == true ]]
         return
@@ -33,7 +33,7 @@ docker() {
         echo "run ${TEST_SECURE}" >> "${CALL_LOG}"
         return "${RUN_STATUS}"
     fi
-    [[ "$*" == "pull registry:2" ]] || return 99
+    [[ "$*" == "pull ${INPUT_IMAGE}" ]] || return 99
     local count
     count="$(grep -c '^docker$' "${CALL_LOG}" || true)"
     echo "docker" >> "${CALL_LOG}"
@@ -134,7 +134,32 @@ for FAILURE_MESSAGE in \
     assert_output "failed without retry (exit 1)"
 done
 
+# Docker Hub sometimes briefly rejects anonymous pulls of public images.
 FAILURES=2
+FAILURE_MESSAGE="Error response from daemon: unauthorized: authentication required"
+for INPUT_IMAGE in \
+    registry:2 \
+    docker.io/library/registry:2 \
+    index.docker.io/library/registry:2 \
+    registry-1.docker.io/library/registry:2 \
+    alpine/git:2.45.2 \
+    "postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37"; do
+    run_case 0
+    printf 'inspect\ndocker\nsleep 5\ndocker\nsleep 10\ndocker\n' > "${TEST_DIR}/expected"
+    diff -u "${TEST_DIR}/expected" "${CALL_LOG}"
+done
+for INPUT_IMAGE in \
+    ghcr.io/radius-project/mirror/postgres:latest \
+    mirror.gcr.io/library/registry:2 \
+    localhost:5000/images/registry:2 \
+    localhost/registry:2; do
+    run_case 1
+    printf 'inspect\ndocker\n' > "${TEST_DIR}/expected"
+    diff -u "${TEST_DIR}/expected" "${CALL_LOG}"
+    assert_output "failed without retry (exit 1)"
+done
+INPUT_IMAGE="registry:2"
+
 for FAILURE_MESSAGE in \
     "HTTP 503 Service Unavailable" \
     "toomanyrequests: HTTP 429" \

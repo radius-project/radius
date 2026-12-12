@@ -5,6 +5,8 @@ description: |
   This action creates a local registry for the images to be pushed to.
   It uses the `docker` CLI to create a registry container and then starts it.
   The registry is then available at `localhost:5000` by default.
+  It also makes the Docker daemon pull Docker Hub images through
+  mirror.gcr.io first, with Docker Hub as the fallback.
 inputs:
   secure:
     description: Whether the registry should be secure or not
@@ -91,6 +93,12 @@ runs:
         echo "127.0.0.1 ${INPUT_REGISTRY_NAME}" | sudo tee -a /etc/hosts
       env:
         INPUT_REGISTRY_NAME: ${{ inputs.registry-name }}
+
+    - name: Use mirror.gcr.io for Docker Hub pulls
+      shell: bash
+      run: bash "${MIRROR_SCRIPT}"
+      env:
+        MIRROR_SCRIPT: ${{ github.action_path }}/use-docker-hub-mirror.sh
 
     - name: Pull registry image (retry on Docker Hub errors)
       shell: bash
