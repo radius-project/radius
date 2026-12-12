@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 
@@ -38,6 +39,7 @@ import (
 	pr_renderers "github.com/radius-project/radius/pkg/portableresources/renderers"
 	"github.com/radius-project/radius/pkg/resourcemodel"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_azure "github.com/radius-project/radius/pkg/ucp/resources/azure"
 	resources_kubernetes "github.com/radius-project/radius/pkg/ucp/resources/kubernetes"
@@ -1050,4 +1052,71 @@ func Test_FailedDeploymentProcessor_AllMethodsReturnError(t *testing.T) {
 
 	_, err = p.FetchSecrets(ctx, ResourceData{})
 	require.ErrorIs(t, err, sentinel)
+}
+
+func Test_getResourceDataByID_RecordBound(t *testing.T) {
+	depID := resources.MustParse("/planes/radius/local/resourceGroups/g/providers/Applications.Core/volumes/v")
+	caller, err := testutil.NewRecordingCaller(t.Context(), map[string]any{depID.String(): map[string]any{"id": depID.String(), "properties": map[string]any{}}})
+	require.NoError(t, err)
+	// The direct store has no expectations: any call fails the test.
+	direct := database.NewMockClient(gomock.NewController(t))
+	resolver := &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: caller, Direct: direct}
+	dp := NewDeploymentProcessor(model.ApplicationModel{}, resolver, nil, nil, nil, authz.Options{}).(*deploymentProcessor)
+
+	t.Run("no held operation is denied", func(t *testing.T) {
+		_, err := dp.getResourceDataByID(t.Context(), depID)
+		var denied *authz.DeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Empty(t, caller.Reads)
+	})
+
+	t.Run("held operation reads through data access", func(t *testing.T) {
+		op := testutil.HeldOperation(depID.String(), "PUT")
+		_, err := dp.getResourceDataByID(dataaccess.WithOperation(t.Context(), op), depID)
+		require.NoError(t, err)
+		require.Len(t, caller.Reads, 1)
+		require.Equal(t, depID.String(), caller.Reads[0].Target)
+		require.Equal(t, &op, caller.Reads[0].Parent)
+	})
+}
+
+// remoteNotFoundCaller reports a missing resource the way UCP data access does.
+type remoteNotFoundCaller struct{ *testutil.RecordingCaller }
+
+func (c remoteNotFoundCaller) Get(ctx context.Context, request dataaccess.Read) (*dataaccess.Object, error) {
+	obj, err := c.RecordingCaller.Get(ctx, request)
+	if errors.Is(err, &database.ErrNotFound{}) {
+		return nil, &dataaccess.RemoteError{Status: http.StatusNotFound, Details: v1.ErrorDetails{Code: v1.CodeNotFound, Message: "Resource not found"}}
+	}
+	return obj, err
+}
+
+func Test_RecordBoundMissingDependencyIsInvalidRequest(t *testing.T) {
+	scope := "/planes/radius/local/resourceGroups/g/providers/Applications.Core/"
+	depID, appID, envID := scope+"volumes/v", scope+"applications/a", scope+"environments/e"
+	for _, tc := range []struct {
+		name    string
+		seed    map[string]any
+		missing string
+	}{
+		{name: "dependency", seed: map[string]any{}, missing: depID},
+		{name: "application", seed: map[string]any{depID: map[string]any{"id": depID, "properties": map[string]any{"application": appID}}}, missing: appID},
+		{name: "environment", seed: map[string]any{
+			depID: map[string]any{"id": depID, "properties": map[string]any{"application": appID}},
+			appID: map[string]any{"id": appID, "properties": map[string]any{"environment": envID}},
+		}, missing: envID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recording, err := testutil.NewRecordingCaller(t.Context(), tc.seed)
+			require.NoError(t, err)
+			resolver := &dataaccess.Resolver{Mode: authz.ModeEnforce, Client: remoteNotFoundCaller{recording}, Direct: database.NewMockClient(gomock.NewController(t))}
+			dp := NewDeploymentProcessor(model.ApplicationModel{}, resolver, nil, nil, nil, authz.Options{}).(*deploymentProcessor)
+			ctx := dataaccess.WithOperation(t.Context(), testutil.HeldOperation(depID, "PUT"))
+			_, _, err = dp.getApplicationAndEnvironmentForResourceID(ctx, resources.MustParse(depID))
+			var client *v1.ErrClientRP
+			require.ErrorAs(t, err, &client)
+			require.Equal(t, v1.CodeInvalid, client.Code)
+			require.Contains(t, client.Message, tc.missing)
+		})
+	}
 }

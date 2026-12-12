@@ -573,6 +573,15 @@ Some request bodies depend on another resource's output, such as a connection th
 
 Add a common caller check to the shared ARM-RPC server and integrate it with `pkg/corerp`. The check runs before resource handlers change state and confirms that UCP is the caller for both legacy APIs and current `Radius.Core` resources.
 
+In enforce mode, Applications RP and Dynamic RP have no store, queue, or database credentials of their own. They reach their data only through UCP's data-access service at `ucp.dataAccessEndpoint`, with no fallback to a direct store: reads and lists are limited to owned resource types, writes bind to the operation the caller holds with the stored ETag, and synchronous writes with no execution record, such as `Applications.Core` application and environment PUTs, are denied. The backends deny direct provider writes, and UCP verifies that revocation on the live backends before it activates enforce.
+
+Remaining gaps:
+
+- Kubernetes RBAC cannot scope `queuemessages` by queue name. A provider can therefore read, update, and delete messages in another provider's queue. UCP still rejects any claim of a message whose operation the provider is not assigned.
+- Provider ClusterRoles keep every Secret verb cluster-wide in every mode, and admission blocks only writes to the control-plane Secrets. A compromised provider can still get or list the database Secrets, or run a pod as UCP's ServiceAccount, and so regain a store write path. Provider revocation fences honest and older providers, not a compromised one.
+- The Kubernetes controller still opens its own store directly.
+- Local development scripts still use one shared password. They support off and dryRun modes only.
+
 #### Portable Resources / Recipes RP (if applicable)
 
 Carry the approved deployment information through `pkg/dynamicrp`, portable providers, `pkg/recipes`, and their background workers. When selecting a recipe, verify that the selected version and parameters belong to the approved deployment.

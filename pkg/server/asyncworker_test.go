@@ -22,8 +22,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
+	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/config"
 )
 
 const testTargetKubeconfig = `apiVersion: v1
@@ -82,4 +89,80 @@ func Test_deploymentTargetClients_UnreadableKubeconfig_ReturnsError(t *testing.T
 	require.Error(t, err)
 	require.Contains(t, err.Error(), kubeutil.TargetKubeconfigEnvVar)
 	require.Contains(t, err.Error(), missingPath)
+}
+
+func newDataAccessTestWorker(t *testing.T, ucp config.UCPOptions, authorization authz.Options) *AsyncWorker {
+	t.Helper()
+	return NewAsyncWorker(hostoptions.HostOptions{Config: &hostoptions.ProviderConfig{
+		DatabaseProvider: databaseprovider.Options{Provider: databaseprovider.TypeInMemory},
+		QueueProvider:    queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: "applications-rp"},
+		UCP:              ucp,
+		Authorization:    authorization,
+	}}, nil)
+}
+
+func Test_init_DataAccessResolver(t *testing.T) {
+	tokens := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tokens, "ucp"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(tokens, "ucp", "token"), []byte("token"), 0o600))
+	external := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system", TokenDirectory: tokens}
+	direct := config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{
+		Endpoint: "http://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3",
+	}}
+
+	t.Run("off keeps the direct store", func(t *testing.T) {
+		w := newDataAccessTestWorker(t, config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}, authz.Options{})
+		require.NoError(t, w.init(t.Context()))
+		require.Equal(t, authz.ModeOff, w.dataAccess.Mode)
+		require.Nil(t, w.dataAccess.Client)
+		require.Same(t, w.DatabaseClient, w.dataAccess.Direct)
+		require.Nil(t, w.Service.Options.DataAccess)
+	})
+
+	t.Run("enforce binds the data-access client", func(t *testing.T) {
+		w := newDataAccessTestWorker(t, direct, external)
+		require.NoError(t, w.init(t.Context()))
+		require.Equal(t, authz.ModeEnforce, w.dataAccess.Mode)
+		require.NotNil(t, w.dataAccess.Client)
+		// Queue messages are claimed through the same client.
+		require.Same(t, w.dataAccess.Client, w.Service.Options.DataAccess)
+	})
+
+	t.Run("enforce without a direct UCP connection fails startup", func(t *testing.T) {
+		w := newDataAccessTestWorker(t, config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}, external)
+		require.ErrorContains(t, w.init(t.Context()), "requires a direct UCP connection")
+	})
+
+	t.Run("dryRun keeps the direct store without a client", func(t *testing.T) {
+		dryRun := external
+		dryRun.Mode, dryRun.TokenDirectory = authz.ModeDryRun, t.TempDir()
+		w := newDataAccessTestWorker(t, direct, dryRun)
+		require.NoError(t, w.init(t.Context()))
+		require.Equal(t, authz.ModeDryRun, w.dataAccess.Mode)
+		require.Nil(t, w.dataAccess.Client)
+		require.Same(t, w.DatabaseClient, w.dataAccess.Direct)
+		require.Nil(t, w.Service.Options.DataAccess)
+	})
+}
+
+func Test_newDataAccessResolver(t *testing.T) {
+	direct := database.NewMockClient(gomock.NewController(t))
+
+	t.Run("off returns the direct store without a client", func(t *testing.T) {
+		resolver, client, err := newDataAccessResolver(&hostoptions.ProviderConfig{UCP: config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}}, direct)
+		require.NoError(t, err)
+		require.Nil(t, client)
+		require.Nil(t, resolver.Client)
+		store, err := resolver.Store(t.Context())
+		require.NoError(t, err)
+		require.Same(t, direct, store)
+	})
+
+	t.Run("enforce without a direct UCP connection fails", func(t *testing.T) {
+		_, _, err := newDataAccessResolver(&hostoptions.ProviderConfig{
+			UCP:           config.UCPOptions{Kind: config.UCPConnectionKindKubernetes},
+			Authorization: authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system"},
+		}, direct)
+		require.ErrorContains(t, err, "requires a direct UCP connection")
+	})
 }
