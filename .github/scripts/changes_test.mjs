@@ -736,7 +736,12 @@ test("every heavy workflow consumer uses the shared filter without overriding it
 test("Build Check includes change detection failures and cancellations", () => {
   for (const file of ["build-main.yaml", "build-validation.yaml"]) {
     const buildCheck = job(consumers[file], "build-check");
-    assert.match(buildCheck, /^    if: always\(\)$/m);
+    // A canceled run must end canceled, not fail on its canceled dependencies.
+    assert.match(buildCheck, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+    assert.match(
+      job(consumers[file], "build-summary"),
+      /^    if: \$\{\{ !cancelled\(\) \}\}$/m
+    );
     assert.match(buildCheck, /^    name: Build Check$/m);
     assert.match(
       buildCheck,
@@ -795,7 +800,7 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
 test("Lint keeps its required status and release tests without running unrelated tools", () => {
   const lint = job(consumers["lint.yaml"], "lint");
   assert.match(lint, /^    name: Lint$/m);
-  assert.match(lint, /^    if: always\(\) && /m);
+  assert.match(lint, /^    if: \$\{\{ !cancelled\(\) && /m);
   const guard = step(lint, "Check change detection");
   assert.match(guard, /if: needs\.changes\.result != 'success'/);
   assert.match(guard, /exit 1/);
@@ -834,22 +839,25 @@ test("Lint keeps its required status and release tests without running unrelated
 });
 
 const lintCondition = job(consumers["lint.yaml"], "lint").match(
-  /^    if: (.+)$/m
+  /^    if: (?:\$\{\{ )?(.+?)(?: \}\})?$/m
 )[1];
 const runLintCondition = new Function(
   "needs",
   "always",
+  "cancelled",
   `return ${lintCondition}`
 );
 
-for (const [name, result, onlyChanged, releaseMetadata, expected] of [
-  ["source PR", "success", "false", "false", true],
-  ["mixed source and metadata", "success", "false", "true", true],
-  ["release metadata only", "success", "true", "true", true],
-  ["ordinary docs/config/publisher only", "success", "true", "false", false],
-  ["failed classification", "failure", "", "", true],
-  ["cancelled classification", "cancelled", "", "", true],
-  ["skipped classification", "skipped", "", "", true]
+for (const [name, result, onlyChanged, releaseMetadata, runCancelled, expected] of [
+  ["source PR", "success", "false", "false", false, true],
+  ["mixed source and metadata", "success", "false", "true", false, true],
+  ["release metadata only", "success", "true", "true", false, true],
+  ["ordinary docs/config/publisher only", "success", "true", "false", false, false],
+  ["failed classification", "failure", "", "", false, true],
+  ["cancelled classification in a live run", "cancelled", "", "", false, true],
+  ["skipped classification", "skipped", "", "", false, true],
+  ["superseded run with cancelled classification", "cancelled", "", "", true, false],
+  ["superseded run after classification", "success", "false", "false", true, false]
 ]) {
   test(`Lint selection: ${name}`, () => {
     assert.equal(
@@ -863,7 +871,8 @@ for (const [name, result, onlyChanged, releaseMetadata, expected] of [
             }
           }
         },
-        () => true
+        () => true,
+        () => runCancelled
       ),
       expected
     );
