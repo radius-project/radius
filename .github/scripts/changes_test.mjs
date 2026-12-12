@@ -846,15 +846,26 @@ for (const [file, summary] of [
       contents: "read"
     });
     const names = definition.steps.map((s) => s.name);
-    const check = definition.steps.find(
-      (s) => s.name === "Check every needed job and matrix leg"
-    );
-    assert.ok(check, "missing Jobs API check step");
+    const checkoutIndex = names.indexOf("Checkout needed jobs check");
+    const checkIndex = names.indexOf("Check every needed job and matrix leg");
+    assert.ok(checkoutIndex >= 0, "missing checkout of the Jobs API check");
     assert.ok(
-      names.indexOf("Checkout needed jobs check") < names.indexOf(check.name)
+      checkIndex > checkoutIndex,
+      "missing Jobs API check after checkout"
+    );
+    const checkout = definition.steps[checkoutIndex];
+    const check = definition.steps[checkIndex];
+    assert.match(checkout.uses, /^actions\/checkout@[0-9a-f]{40}$/);
+    assert.equal(checkout.if, undefined);
+    assert.equal(
+      checkout.with["sparse-checkout"],
+      ".github/scripts/check-needed-jobs.mjs"
     );
     assert.match(check.uses, /^actions\/github-script@[0-9a-f]{40}$/);
-    assert.match(check.with.script, /check-needed-jobs\.mjs/);
+    assert.equal(
+      check.with.script,
+      "const { default: check } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/check-needed-jobs.mjs`)\nawait check({ github, context, core })\n"
+    );
     assert.equal(check.if, undefined);
     assert.equal(check.env.INPUT_NEEDS, "${{ toJSON(needs) }}");
     const needed = [definition.needs].flat();

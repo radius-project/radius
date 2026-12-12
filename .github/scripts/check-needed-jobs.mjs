@@ -24,6 +24,19 @@ export function parseNeededJobs(text) {
     const [, id, name] = match;
     entries.set(id, [...(entries.get(id) ?? []), name]);
   }
+  // Two entries that match the same job would let one job's result count for both.
+  const names = [...entries.values()].flat();
+  const prefixes = names
+    .filter((name) => name.endsWith(" / *"))
+    .map((name) => name.slice(0, -1));
+  for (const [i, name] of names.entries()) {
+    const overlaps =
+      names.indexOf(name) !== i ||
+      prefixes.some(
+        (prefix) => name !== `${prefix}*` && name.startsWith(prefix)
+      );
+    if (overlaps) throw new Error(`NEEDED_JOBS matches ${name} more than once`);
+  }
   return entries;
 }
 

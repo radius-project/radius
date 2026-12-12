@@ -248,3 +248,21 @@ test("parseNeededJobs groups names by needs id", () => {
     ]
   );
 });
+
+test("rejects entries that would match the same job twice", () => {
+  for (const text of [
+    "a: Windows Tests (amd64)\nb: Windows Tests (amd64)",
+    "a: Windows Tests (amd64)\na: Windows Tests (amd64)",
+    "a: build / *\nb: build / Export linux CLI",
+    "a: build / *\nb: build / *"
+  ]) {
+    assert.throws(
+      () => parseNeededJobs(text),
+      /matches .* more than once/,
+      text
+    );
+  }
+  assert.doesNotThrow(() =>
+    parseNeededJobs("a: build / *\nb: build-cli / *\nc: build")
+  );
+});
