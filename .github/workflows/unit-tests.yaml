@@ -323,6 +323,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # Tests create and remove throwaway git repos. Git's background maintenance can still
+      # be writing to one when the test removes it, which fails the removal. Global config
+      # also reaches the git processes that serve pushes to local remotes.
+      - name: Turn off background git maintenance
+        run: git config --global maintenance.auto false
+
       # Make reads `go env`, and the tool installers build cmd/tool-updater.
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

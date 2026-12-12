@@ -108,6 +108,10 @@ export function capture(plan, remote = `https://github.com/${repo}.git`) {
   const directory = mkdtempSync(join(tmpdir(), "radius-pin-source-"));
   try {
     git(directory, "init", "--quiet");
+    // Background maintenance after the fetch could still be writing here when
+    // the finally block removes the directory.
+    git(directory, "config", "maintenance.auto", "false");
+    git(directory, "config", "gc.auto", "0");
     git(
       directory,
       "fetch",
