@@ -167,3 +167,57 @@ func Test_Busy(t *testing.T) {
 		requireStateFault(t, describe(t, h, identifier, false))
 	})
 }
+
+// Test_Busy_AvailabilityZones checks that a busy cluster's change of nodes that sends the template's AvailabilityZones,
+// which are write-only and so missing from what UCP's worker would send, is marked so UCP answers 409 instead of
+// waiting, before any call and after DAX rejects the first one. Without zones, the change of nodes can wait.
+func Test_Busy_AvailabilityZones(t *testing.T) {
+	scale := func(t *testing.T, h *Cluster, identifier string, zones []any, withTags bool) error {
+		desired := with(cluster, map[string]any{"ReplicationFactor": 2, "AvailabilityZones": zones})
+		if zones == nil {
+			delete(desired, "AvailabilityZones")
+		}
+		patch := jsondiff.Patch{{Type: jsondiff.OperationReplace, Path: "/ReplicationFactor", Value: 2}}
+		if withTags {
+			desired["Tags"] = map[string]any{"team": "b"}
+			patch = append(patch, jsondiff.Operation{Type: jsondiff.OperationReplace, Path: "/Tags", Value: desired["Tags"]})
+		}
+		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: identifier, Current: cluster, Desired: desired, Patch: patch})
+	}
+	notReadyOf := func(t *testing.T, err error) *native.NotReady {
+		t.Helper()
+		var notReady *native.NotReady
+		require.ErrorAs(t, err, &notReady)
+		return notReady
+	}
+	zones := []any{"us-west-2a", "us-west-2b"}
+
+	h, api, identifier := newDeployed(t)
+	api.held[identifier] = "modifying"
+	require.True(t, notReadyOf(t, scale(t, h, identifier, zones, false)).WriteOnly, "the worker wouldn't send AvailabilityZones")
+	require.False(t, notReadyOf(t, scale(t, h, identifier, nil, false)).WriteOnly, "without zones the worker sends the same call")
+	require.False(t, notReadyOf(t, describe(t, h, identifier, false)).WriteOnly, "an update without a change of nodes sends no zones")
+
+	h, api, identifier = newDeployed(t)
+	api.before = func(call string) {
+		if call == "TagResource" {
+			api.held[identifier] = "modifying"
+		}
+	}
+	require.True(t, notReadyOf(t, scale(t, h, identifier, zones, true)).WriteOnly, "the operation the worker would resend includes the change of nodes")
+}
+
+// Test_Delete_RetriedRereadFails checks that a delete DAX rejected for the cluster's state after the SDK retried it is
+// an unknown outcome when the read that would show whether an earlier attempt started it fails.
+func Test_Delete_RetriedRereadFails(t *testing.T) {
+	h, api, identifier := newDeployed(t)
+	api.errs["DeleteCluster"] = retriedFault("InvalidClusterStateFault")
+	api.errs["DescribeClusters"] = errors.New("throttled")
+	var failure *native.Failure
+	require.ErrorAs(t, h.Delete(t.Context(), region, identifier), &failure)
+	require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+	require.Contains(t, failure.Message, "whether an earlier attempt started the delete")
+
+	api.errs["DeleteCluster"] = fault("InvalidClusterStateFault")
+	require.ErrorContains(t, h.Delete(t.Context(), region, identifier), "throttled", "a delete the SDK sent once changed nothing")
+}

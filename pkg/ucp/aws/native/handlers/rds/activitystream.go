@@ -230,7 +230,7 @@ func (h *ActivityStream) Reset(ctx context.Context, region string, identifier st
 	if awsapi.HasCode(err, "InvalidDBClusterStateFault") {
 		cluster, describeErr := h.describe(ctx, region, identifier)
 		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
-			return unconfirmed("stop", err, describeErr)
+			return awsapi.Unconfirmed("stop", err, describeErr)
 		}
 		if describeErr != nil {
 			return describeErr

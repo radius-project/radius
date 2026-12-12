@@ -20,6 +20,7 @@ package dax
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -319,8 +320,14 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 			Outcome:     native.OutcomeRejected,
 		}
 	}
+	// mark marks a NotReady of an update whose change of nodes sends the template's AvailabilityZones. They are
+	// write-only, so UCP's worker wouldn't have them, and DAX would choose the zones itself.
+	mark := func(err error) error { return err }
+	if replication != nil && len(awsapi.Strings(request.Desired, "AvailabilityZones")) > 0 {
+		mark = native.MarkWriteOnly
+	}
 	if status := aws.ToString(cluster.Status); clusterBusy(status) && (update != nil || replication != nil || slices.Contains(changed, "Tags")) {
-		return notReady(request.Identifier, status)
+		return mark(notReady(request.Identifier, status))
 	}
 	calls := []func() error{}
 	if slices.Contains(changed, "Tags") {
@@ -345,7 +352,7 @@ func (h *Cluster) Update(ctx context.Context, request native.UpdateRequest) erro
 			return h.busyAfter(ctx, request.Region, request.Identifier, first())
 		}
 	}
-	return awsapi.Calls(calls...)
+	return mark(awsapi.Calls(calls...))
 }
 
 // updateCall returns the UpdateCluster call for the changed properties UpdateCluster changes, or nil when there are
@@ -506,6 +513,9 @@ func (h *Cluster) Delete(ctx context.Context, region string, identifier string) 
 	_, err := h.api.DeleteCluster(ctx, &dax.DeleteClusterInput{ClusterName: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, "InvalidClusterStateFault") {
 		cluster, describeErr := h.describe(ctx, region, identifier)
+		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
+			return awsapi.Unconfirmed("delete", err, describeErr)
+		}
 		if describeErr != nil {
 			return describeErr
 		}

@@ -18,6 +18,7 @@ package docdb
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,11 +178,14 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 		}
 		values[name] = value
 	}
+	// mark marks a NotReady of a call that sends CertificateRotationRestart, which UCP's worker wouldn't have.
+	mark := func(err error) error { return err }
 	if _, ok := values["CACertificateIdentifier"]; ok {
 		// CertificateRotationRestart is write-only, so the patch leaves it out when it didn't change, but it says
 		// whether this CA change restarts the instance.
 		if restart, ok := request.Desired["CertificateRotationRestart"]; ok {
 			values["CertificateRotationRestart"] = restart
+			mark = native.MarkWriteOnly
 		}
 	}
 	calls := []func() error{}
@@ -191,13 +195,13 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 			return err
 		}
 		if status := aws.ToString(instance.DBInstanceStatus); busy(status) {
-			return notReady("instance", request.Identifier, status)
+			return mark(notReady("instance", request.Identifier, status))
 		}
 		input.DBInstanceIdentifier = aws.String(request.Identifier)
 		input.ApplyImmediately = aws.Bool(true)
 		calls = append(calls, func() error {
 			_, err := h.api.ModifyDBInstance(ctx, input, opt)
-			return h.busyInstance(ctx, request.Region, request.Identifier, err)
+			return mark(h.busyInstance(ctx, request.Region, request.Identifier, err))
 		})
 	}
 	if slices.Contains(changed, "Tags") {
@@ -239,6 +243,9 @@ func (h *Instance) Delete(ctx context.Context, region string, identifier string)
 	_, err = h.api.DeleteDBInstance(ctx, &docdb.DeleteDBInstanceInput{DBInstanceIdentifier: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, invalidInstanceState...) {
 		instance, describeErr := h.describe(ctx, region, identifier)
+		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
+			return awsapi.Unconfirmed("delete", err, describeErr)
+		}
 		if describeErr != nil {
 			return describeErr
 		}

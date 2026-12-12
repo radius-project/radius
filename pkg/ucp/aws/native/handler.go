@@ -78,11 +78,27 @@ type NotReady struct {
 	// Reason says what is busy, such as `the DB instance "cdb1" is backing-up`. It is shown to the user, so it names
 	// resources and states, never property values.
 	Reason string
+
+	// WriteOnly is true when the call sends a write-only value that the update's patch doesn't hold, such as a setting
+	// that says how AWS applies another change. UCP never stores write-only values, so its worker would send the call
+	// without it, and UCP answers 409 instead of waiting (see MarkWriteOnly).
+	WriteOnly bool
 }
 
 // Error returns the reason.
 func (e *NotReady) Error() string {
 	return e.Reason
+}
+
+// MarkWriteOnly returns err, with any NotReady in it marked as a call that sends a write-only value (see
+// NotReady.WriteOnly). A handler whose operation reads a write-only value from the template that the patch doesn't
+// hold returns its NotReady through it.
+func MarkWriteOnly(err error) error {
+	var notReady *NotReady
+	if errors.As(err, &notReady) {
+		notReady.WriteOnly = true
+	}
+	return err
 }
 
 // Handler serves one AWS resource type through the service's own API. Properties use the names in the type's schema,

@@ -23,6 +23,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -463,6 +464,9 @@ func (h *Cluster) DeleteWithToken(ctx context.Context, region string, identifier
 	}, inRegion(region))
 	if awsapi.HasCode(err, "InvalidDBClusterStateFault") {
 		cluster, describeErr := h.describe(ctx, region, identifier)
+		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
+			return awsapi.Unconfirmed("delete", err, describeErr)
+		}
 		if describeErr != nil {
 			return describeErr
 		}

@@ -281,3 +281,27 @@ func (f *failingClusterRead) DescribeDBClusters(ctx context.Context, in *neptune
 	}
 	return f.fakeAPI.DescribeDBClusters(ctx, in, opts...)
 }
+
+// Test_DeleteRetriedRereadFails checks that a delete Neptune rejected for the endpoint's or cluster's state after the
+// SDK retried it is an unknown outcome when the read that would show whether an earlier attempt started it fails,
+// while one the SDK sent once keeps the read's error.
+func Test_DeleteRetriedRereadFails(t *testing.T) {
+	for _, code := range invalidState {
+		h, api := newHandler()
+		created(t, h, endpoint)
+		api.errs["DeleteDBClusterEndpoint"] = retriedFault(code)
+		api.before = func(call string) {
+			if call == "DeleteDBClusterEndpoint" {
+				api.errs["DescribeDBClusterEndpoints"] = fault("AccessDenied")
+			}
+		}
+		var failure *native.Failure
+		require.ErrorAs(t, h.Delete(t.Context(), region, "reads"), &failure, code)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome, code)
+		require.Contains(t, failure.Message, "whether an earlier attempt started the delete")
+
+		delete(api.errs, "DescribeDBClusterEndpoints")
+		api.errs["DeleteDBClusterEndpoint"] = fault(code)
+		requireAWSError(t, h.Delete(t.Context(), region, "reads"), "AccessDenied")
+	}
+}

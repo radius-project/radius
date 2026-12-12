@@ -22,6 +22,7 @@ package neptune
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -576,6 +577,9 @@ func (h *ClusterEndpoint) Delete(ctx context.Context, region string, identifier 
 	_, err = h.api.DeleteDBClusterEndpoint(ctx, &neptune.DeleteDBClusterEndpointInput{DBClusterEndpointIdentifier: aws.String(identifier)}, inRegion(region))
 	if awsapi.HasCode(err, invalidState...) {
 		endpoint, cluster, describeErr := h.describe(ctx, region, identifier)
+		if describeErr != nil && awsapi.Retried(err) && !errors.Is(describeErr, native.ErrNotFound) {
+			return awsapi.Unconfirmed("delete", err, describeErr)
+		}
 		if describeErr != nil {
 			return describeErr
 		}

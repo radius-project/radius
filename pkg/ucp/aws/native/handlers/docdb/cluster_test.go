@@ -842,3 +842,67 @@ func Test_BusyRereadFails(t *testing.T) {
 	requireNotNotReady(t, err)
 	require.ErrorContains(t, err, "InvalidDBInstanceState")
 }
+
+// Test_Instance_BusyCertificateRotation checks that a busy instance's CA change that sends CertificateRotationRestart,
+// which is write-only and so missing from what UCP's worker would send, is marked so UCP answers 409 instead of
+// waiting, before the call and after DocumentDB rejects it. A CA change without it can wait.
+func Test_Instance_BusyCertificateRotation(t *testing.T) {
+	rotate := func(t *testing.T, h *Instance, restart *bool) error {
+		desired := map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "CACertificateIdentifier": "rds-ca-rsa2048-g1"}
+		if restart != nil {
+			desired["CertificateRotationRestart"] = *restart
+		}
+		return h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: "one", Desired: desired, Patch: jsondiff.Patch{
+			{Type: jsondiff.OperationReplace, Path: "/CACertificateIdentifier", Value: "rds-ca-rsa2048-g1"},
+		}})
+	}
+	newInstance := func(t *testing.T) (*Instance, *fakeAPI) {
+		api := newFakeAPI(awsfake.NewCloudControl())
+		addClusters(api.store, "app")
+		h := NewInstance(api)
+		deployedInstance(t, h, map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "CACertificateIdentifier": "rds-ca-2019"})
+		return h, api
+	}
+	notReadyOf := func(t *testing.T, err error) *native.NotReady {
+		t.Helper()
+		var notReady *native.NotReady
+		require.ErrorAs(t, err, &notReady)
+		return notReady
+	}
+	noRestart := false
+
+	h, api := newInstance(t)
+	api.holdStatus(instanceType, "one", "backing-up")
+	require.True(t, notReadyOf(t, rotate(t, h, &noRestart)).WriteOnly, "the worker wouldn't send CertificateRotationRestart")
+	require.False(t, notReadyOf(t, rotate(t, h, nil)).WriteOnly, "without CertificateRotationRestart the worker sends the same call")
+	require.NotContains(t, api.calls, "ModifyDBInstance")
+
+	h, api = newInstance(t)
+	api.backupBefore = "ModifyDBInstance"
+	require.True(t, notReadyOf(t, rotate(t, h, &noRestart)).WriteOnly, "a backup that starts after the read marks it too")
+}
+
+// Test_DeleteRetriedRereadFails checks that a delete DocumentDB rejected for its state after the SDK retried it is
+// an unknown outcome when the read that would show whether an earlier attempt started it fails, rather than the
+// read's error, which UCP would take as AWS changing nothing.
+func Test_DeleteRetriedRereadFails(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	addClusters(api.store, "app")
+	api.store.Put(instanceType, "one", map[string]any{"DBInstanceIdentifier": "one", "DBClusterIdentifier": "app", "Engine": Engine})
+	requireUnknown := func(t *testing.T, err error) {
+		t.Helper()
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		require.Contains(t, failure.Message, "whether an earlier attempt started the delete")
+	}
+
+	api.errs["DeleteDBCluster"] = retriedFault("InvalidDBClusterStateFault")
+	requireUnknown(t, NewCluster(&failingReread{fakeAPI: api}).DeleteWithToken(t.Context(), region, "app", "app-final"))
+	api.errs["DeleteDBInstance"] = retriedFault("InvalidDBInstanceState")
+	requireUnknown(t, NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), region, "one"))
+
+	api.errs["DeleteDBInstance"] = fault("InvalidDBInstanceState")
+	err := NewInstance(&failingReread{fakeAPI: api}).Delete(t.Context(), region, "one")
+	require.ErrorContains(t, err, "unavailable", "a delete the SDK sent once changed nothing, so the read's error stays")
+}
