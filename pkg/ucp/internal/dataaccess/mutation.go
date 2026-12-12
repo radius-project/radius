@@ -27,6 +27,8 @@ const (
 	DeleteResource
 	// SetProvisioningState permits only a typed provisioning-state update, not Save.
 	SetProvisioningState
+	// UpdateCleanupInventory permits only a delete's recipe cleanup inventory update, not Save.
+	UpdateCleanupInventory
 )
 
 // CheckMutation checks only the mapping from a stored operation approval to a
@@ -71,6 +73,10 @@ func CheckMutation(catalog *authorization.Catalog, approval execution.OperationA
 		}
 	case SetProvisioningState:
 		if canWrite || canDelete {
+			return nil
+		}
+	case UpdateCleanupInventory:
+		if canDelete {
 			return nil
 		}
 	}
