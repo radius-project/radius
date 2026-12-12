@@ -736,7 +736,12 @@ test("every heavy workflow consumer uses the shared filter without overriding it
 test("Build Check includes change detection failures and cancellations", () => {
   for (const file of ["build-main.yaml", "build-validation.yaml"]) {
     const buildCheck = job(consumers[file], "build-check");
-    assert.match(buildCheck, /^    if: always\(\)$/m);
+    // A canceled run must end canceled, not fail on its canceled dependencies.
+    assert.match(buildCheck, /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
+    assert.match(
+      job(consumers[file], "build-summary"),
+      /^    if: \$\{\{ !cancelled\(\) \}\}$/m
+    );
     assert.match(buildCheck, /^    name: Build Check$/m);
     assert.match(
       buildCheck,
@@ -753,10 +758,49 @@ test("Build Check includes change detection failures and cancellations", () => {
   }
 });
 
+test("Unit Test Run needs every unit test job and fails on change detection failures and cancellations", () => {
+  const source = consumers["unit-tests.yaml"];
+  const unitTestRun = job(source, "unit-test-run");
+  assert.match(unitTestRun, /^    name: Unit Test Run$/m);
+  // Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
+  const yq = spawnSync(
+    "yq",
+    [
+      "-o=json",
+      ".jobs",
+      fileURLToPath(new URL("../workflows/unit-tests.yaml", import.meta.url))
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
+  const jobs = JSON.parse(yq.stdout);
+  // With always(), the job runs when a newer push cancels the run and reports a failure. Any extra condition could
+  // skip the job when change detection fails, and a skipped job satisfies a required check.
+  assert.equal(jobs["unit-test-run"].if, "${{ !cancelled() }}");
+  const otherJobs = Object.keys(jobs).filter(
+    (name) => name !== "unit-test-run"
+  );
+  assert.ok(otherJobs.includes("changes"));
+  assert.deepEqual(
+    [jobs["unit-test-run"].needs].flat().sort(),
+    otherJobs.sort()
+  );
+  const check = step(unitTestRun, "Check unit test results");
+  assert.match(
+    check,
+    /if: needs\.changes\.result != 'success' \|\| contains\(needs\.\*\.result, 'failure'\) \|\| contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+  assert.match(check, /exit 1/);
+  assert.match(
+    step(unitTestRun, "Unit tests succeeded"),
+    /needs\.changes\.result == 'success' && !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\)/
+  );
+});
+
 test("Lint keeps its required status and release tests without running unrelated tools", () => {
   const lint = job(consumers["lint.yaml"], "lint");
   assert.match(lint, /^    name: Lint$/m);
-  assert.match(lint, /^    if: always\(\) && /m);
+  assert.match(lint, /^    if: \$\{\{ !cancelled\(\) && /m);
   const guard = step(lint, "Check change detection");
   assert.match(guard, /if: needs\.changes\.result != 'success'/);
   assert.match(guard, /exit 1/);
@@ -795,11 +839,12 @@ test("Lint keeps its required status and release tests without running unrelated
 });
 
 const lintCondition = job(consumers["lint.yaml"], "lint").match(
-  /^    if: (.+)$/m
+  /^    if: (?:\$\{\{ )?(.+?)(?: \}\})?$/m
 )[1];
 const runLintCondition = new Function(
   "needs",
   "always",
+  "cancelled",
   `return ${lintCondition}`
 );
 
@@ -809,7 +854,7 @@ for (const [name, result, onlyChanged, releaseMetadata, expected] of [
   ["release metadata only", "success", "true", "true", true],
   ["ordinary docs/config/publisher only", "success", "true", "false", false],
   ["failed classification", "failure", "", "", true],
-  ["cancelled classification", "cancelled", "", "", true],
+  ["cancelled classification in a live run", "cancelled", "", "", true],
   ["skipped classification", "skipped", "", "", true]
 ]) {
   test(`Lint selection: ${name}`, () => {
@@ -824,12 +869,32 @@ for (const [name, result, onlyChanged, releaseMetadata, expected] of [
             }
           }
         },
-        () => true
+        () => true,
+        () => false
       ),
       expected
     );
   });
 }
+
+test("Lint ends canceled instead of failing when its run is canceled", () => {
+  for (const result of ["success", "failure", "cancelled", "skipped"]) {
+    assert.equal(
+      runLintCondition(
+        {
+          changes: {
+            result,
+            outputs: { only_changed: "false", release_metadata: "false" }
+          }
+        },
+        () => true,
+        () => true
+      ),
+      false,
+      result
+    );
+  }
+});
 
 const cloud = consumers["functional-test-cloud.yaml"];
 const report = job(cloud, "report-test-results");

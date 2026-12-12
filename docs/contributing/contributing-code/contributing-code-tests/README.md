@@ -48,6 +48,8 @@ CI also runs `./pkg/ucp/...` in its own job, with `make test-unit-ucp`, at the s
 
 Unit tests run on Linux in CI. To check that Go code and tests also compile and pass `go vet` on Windows, run `make lint-go-windows`. It runs `GOOS=windows go vet ./...` for amd64; set `WINDOWS_VET_ARCHS="amd64 arm64"` to add arm64. Files that cannot build on Windows, such as envtest-based tests, use `//go:build !windows`. This check catches compile errors only, not runtime bugs such as using `path` instead of `path/filepath` on OS paths.
 
+The `Unit Test Run` job in `unit-tests.yaml` reports one result for the whole workflow, so it is the check to require for merges. It fails when change detection doesn't succeed, or when any other job fails or is cancelled. Test jobs that skip because a change only touches docs count as passing. The Go module download tests have no change filter, so they run and must pass on every change. When you add a job to `unit-tests.yaml`, add it to the `needs` of `Unit Test Run`; `make test-workflow-changes` fails until you do.
+
 ### Integration tests
 
 Integration tests exercise a feature together with its dependencies. In Radius they live alongside the unit tests under `./pkg/...` rather than in a separate tree, and they run as part of `make test`. They use in-memory servers and data stores instead of a deployed control plane, which keeps them fast and self-contained. Examples:

@@ -54,7 +54,7 @@ jobs:
       contents: read # Required for actions/checkout
 
   build-check:
-    if: always()
+    if: ${{ !cancelled() }}
     name: Build Check
     needs: [changes, build-snapshot, build-and-push-cli, build-and-push-images]
     runs-on: ubuntu-24.04
@@ -105,7 +105,7 @@ jobs:
       packages: write
 
   build-summary:
-    if: always()
+    if: ${{ !cancelled() }}
     name: Build Summary
     needs:
       [changes, build-check, build-and-push-images, build-and-push-bicep-types]
