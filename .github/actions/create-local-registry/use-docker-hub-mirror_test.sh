@@ -95,6 +95,11 @@ assert_output "Docker Hub pulls now try https://mirror.gcr.io first"
 [[ "$(reloads)" -eq 1 ]] || fail "${CASE}: expected one reload"
 
 echo null > "${ACTIVE}"
+run_case "whitespace-only config" ' '
+assert_config '{"registry-mirrors":["https://mirror.gcr.io"]}'
+assert_output "now try"
+
+echo null > "${ACTIVE}"
 run_case "existing settings and mirrors kept" \
     '{"exec-opts":["native.cgroupdriver=cgroupfs"],"cgroup-parent":"/actions_job","registry-mirrors":["https://other.example","https://mirror.gcr.io"]}'
 assert_config '{"cgroup-parent":"/actions_job","exec-opts":["native.cgroupdriver=cgroupfs"],"registry-mirrors":["https://mirror.gcr.io","https://other.example"]}'
@@ -113,6 +118,13 @@ run_case "mirror already active"
 assert_output "Docker Hub pulls already use https://mirror.gcr.io"
 [[ ! -e "${DOCKER_DAEMON_CONFIG}" ]] || fail "${CASE}: wrote config"
 [[ ! -s "${CALL_LOG}" ]] || fail "${CASE}: ran $(cat "${CALL_LOG}")"
+
+echo '["https://other.example/","https://mirror.gcr.io/"]' > "${ACTIVE}"
+run_case "active mirror isn't first" \
+    '{"registry-mirrors":["https://other.example","https://mirror.gcr.io"]}'
+assert_config '{"registry-mirrors":["https://mirror.gcr.io","https://other.example"]}'
+assert_output "now try"
+[[ "$(reloads)" -eq 1 ]] || fail "${CASE}: expected one reload"
 
 for config in '{"debug":' '{"registry-mirrors":"https://other.example"}' '[]'; do
     echo null > "${ACTIVE}"

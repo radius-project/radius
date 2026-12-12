@@ -20,8 +20,9 @@ mirror_active() {
     local mirrors
     mirrors="$(docker info --format '{{json .RegistryConfig.Mirrors}}')" ||
         return 1
+    # Dockerd tries mirrors in order, so this one must come first.
     jq -e --arg mirror "${MIRROR%/}" \
-        'any(.[]?; rtrimstr("/") == $mirror)' <<< "${mirrors}" > /dev/null
+        '(.[0]? // "" | rtrimstr("/")) == $mirror' <<< "${mirrors}" > /dev/null
 }
 
 if mirror_active; then
@@ -33,7 +34,10 @@ current='{}'
 if sudo test -s "${CONFIG}"; then
     current="$(sudo cat "${CONFIG}")" || skip "can't read ${CONFIG}"
 fi
-updated="$(jq --arg mirror "${MIRROR}" \
+if [[ -z "${current//[[:space:]]/}" ]]; then
+    current='{}'
+fi
+updated="$(jq -e --arg mirror "${MIRROR}" \
     '."registry-mirrors" = [$mirror] + ((."registry-mirrors" // []) - [$mirror])' \
     <<< "${current}")" || skip "can't update ${CONFIG}"
 

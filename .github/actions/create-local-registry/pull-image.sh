@@ -29,7 +29,8 @@ docker_hub_image() {
     case "${host}" in
     docker.io | index.docker.io | registry-1.docker.io) return 0 ;;
     esac
-    [[ "${host}" != *.* && "${host}" != *:* && "${host}" != localhost ]]
+    # Same rule as Docker's reference parser for a registry host.
+    [[ "${host}" != *[.:[:upper:]]* && "${host}" != localhost ]]
 }
 
 permanent_error() {

@@ -152,7 +152,8 @@ for INPUT_IMAGE in \
     ghcr.io/radius-project/mirror/postgres:latest \
     mirror.gcr.io/library/registry:2 \
     localhost:5000/images/registry:2 \
-    localhost/registry:2; do
+    localhost/registry:2 \
+    MyRegistry/images/registry:2; do
     run_case 1
     printf 'inspect\ndocker\n' > "${TEST_DIR}/expected"
     diff -u "${TEST_DIR}/expected" "${CALL_LOG}"

@@ -112,7 +112,7 @@ EOSQL
 
 # Pull with bounded retries so a short Docker Hub outage doesn't fail the test.
 INPUT_IMAGE="${IMAGE}" INPUT_RETRIES=5 INPUT_RETRY_WAIT_SECONDS=5 \
-    INPUT_PULL_TIMEOUT_SECONDS=120 \
+    INPUT_PULL_TIMEOUT_SECONDS=60 \
     bash "${SCRIPT_DIR}/../../.github/actions/create-local-registry/pull-image.sh"
 
 docker run --detach --name "${CONTAINER}" \
