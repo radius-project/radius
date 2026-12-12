@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 
 import changes from "./changes.mjs";
+import { parseNeededJobs } from "./check-needed-jobs.mjs";
 import { selectNonCloudTests } from "./functional-test-matrix.mjs";
 
 const workflow = (
@@ -733,6 +734,52 @@ test("every heavy workflow consumer uses the shared filter without overriding it
   }
 });
 
+// Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
+function workflowJobs(file) {
+  const yq = spawnSync(
+    "yq",
+    [
+      "-o=json",
+      ".jobs",
+      fileURLToPath(new URL(`../workflows/${file}`, import.meta.url))
+    ],
+    { encoding: "utf8" }
+  );
+  assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
+  return JSON.parse(yq.stdout);
+}
+
+// The names the Jobs API shows for a job: each matrix leg's expanded name, or "<caller> / *" for every job of a
+// reusable workflow call, whose names differ by event.
+function expectedJobNames(id, definition) {
+  const name = definition.name ?? id;
+  if (definition.uses) return [`${name} / *`];
+  const matrix = definition.strategy?.matrix;
+  if (!matrix) return [name];
+  const { include, exclude, ...axes } = matrix;
+  assert.equal(exclude, undefined, `${id}: matrix exclude is not supported`);
+  let legs = [{}];
+  for (const [key, values] of Object.entries(axes)) {
+    legs = legs.flatMap((leg) =>
+      values.map((value) => ({ ...leg, [key]: value }))
+    );
+  }
+  if (include) {
+    assert.equal(
+      Object.keys(axes).length,
+      0,
+      `${id}: include with matrix axes is not supported`
+    );
+    legs = include;
+  }
+  return legs.map((leg) =>
+    name.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, key) => {
+      assert.ok(key in leg, `${id}: matrix.${key} is not set for every leg`);
+      return String(leg[key]);
+    })
+  );
+}
+
 test("Build Check includes change detection failures and cancellations", () => {
   for (const file of ["build-main.yaml", "build-validation.yaml"]) {
     const buildCheck = job(consumers[file], "build-check");
@@ -762,18 +809,7 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
   const source = consumers["unit-tests.yaml"];
   const unitTestRun = job(source, "unit-test-run");
   assert.match(unitTestRun, /^    name: Unit Test Run$/m);
-  // Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
-  const yq = spawnSync(
-    "yq",
-    [
-      "-o=json",
-      ".jobs",
-      fileURLToPath(new URL("../workflows/unit-tests.yaml", import.meta.url))
-    ],
-    { encoding: "utf8" }
-  );
-  assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
-  const jobs = JSON.parse(yq.stdout);
+  const jobs = workflowJobs("unit-tests.yaml");
   // With always(), the job runs when a newer push cancels the run and reports a failure. Any extra condition could
   // skip the job when change detection fails, and a skipped job satisfies a required check.
   assert.equal(jobs["unit-test-run"].if, "${{ !cancelled() }}");
@@ -796,6 +832,38 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
     /needs\.changes\.result == 'success' && !contains\(needs\.\*\.result, 'failure'\) && !contains\(needs\.\*\.result, 'cancelled'\)/
   );
 });
+
+for (const [file, summary] of [
+  ["unit-tests.yaml", "unit-test-run"],
+  ["build-validation.yaml", "build-check"],
+  ["build-main.yaml", "build-check"]
+]) {
+  test(`${file} ${summary} checks every needed job and matrix leg through the Jobs API`, () => {
+    const jobs = workflowJobs(file);
+    const definition = jobs[summary];
+    assert.deepEqual(definition.permissions, {
+      actions: "read",
+      contents: "read"
+    });
+    const names = definition.steps.map((s) => s.name);
+    const check = definition.steps.find(
+      (s) => s.name === "Check every needed job and matrix leg"
+    );
+    assert.ok(check, "missing Jobs API check step");
+    assert.ok(
+      names.indexOf("Checkout needed jobs check") < names.indexOf(check.name)
+    );
+    assert.match(check.uses, /^actions\/github-script@[0-9a-f]{40}$/);
+    assert.match(check.with.script, /check-needed-jobs\.mjs/);
+    assert.equal(check.if, undefined);
+    assert.equal(check.env.INPUT_NEEDS, "${{ toJSON(needs) }}");
+    const needed = [definition.needs].flat();
+    assert.deepEqual(
+      [...parseNeededJobs(check.env.INPUT_NEEDED_JOBS)],
+      needed.map((id) => [id, expectedJobNames(id, jobs[id])])
+    );
+  });
+}
 
 test("Lint keeps its required status and release tests without running unrelated tools", () => {
   const lint = job(consumers["lint.yaml"], "lint");
