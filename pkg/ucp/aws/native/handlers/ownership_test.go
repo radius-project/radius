@@ -51,7 +51,7 @@ func Test_EveryScopedHandlerRunsOwnership(t *testing.T) {
 		scoped++
 		typ := reflect.TypeOf(h).Elem()
 		name := "Test_Ownership_" + typ.Name()
-		calls, ok := ownershipCalls(t, filepath.Base(typ.PkgPath()), name)
+		calls, ok := suiteCalls(t, filepath.Base(typ.PkgPath()), name, "RunOwnership")
 		require.True(t, ok, "%s tracks which members of a parent the alias owns, so its package needs %s, which calls nativetest.RunOwnership", h.TypeName(), name)
 		modes := max(1, len(ownershipModes[h.TypeName()]))
 		require.GreaterOrEqual(t, calls, modes, "%s calls nativetest.RunOwnership %d times, but %s has %d modes", name, calls, h.TypeName(), modes)
@@ -59,41 +59,56 @@ func Test_EveryScopedHandlerRunsOwnership(t *testing.T) {
 	require.NotZero(t, scoped, "no handler is native.ScopedReader")
 }
 
-// ownershipCalls returns how many calls of nativetest.RunOwnership the test function name in the handler package dir
-// has, and false when the package has no such function.
-func ownershipCalls(t *testing.T, dir string, name string) (int, bool) {
+// suiteCalls returns how many calls of the nativetest function suite the test function name in the handler package
+// dir makes, directly or through the package's own functions it calls, and false when the package has no such function.
+func suiteCalls(t *testing.T, dir string, name string, suite string) (int, bool) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	fset := token.NewFileSet()
+	funcs := map[string]*ast.FuncDecl{}
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), "_test.go") {
+		if !strings.HasSuffix(entry.Name(), ".go") {
 			continue
 		}
 		file, err := parser.ParseFile(fset, filepath.Join(dir, entry.Name()), nil, 0)
 		require.NoError(t, err)
 		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != name {
-				continue
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				funcs[fn.Name.Name] = fn
 			}
-			calls := 0
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				sel, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "nativetest" && sel.Sel.Name == "RunOwnership" {
-					calls++
-				}
-				return true
-			})
-			return calls, true
 		}
 	}
-	return 0, false
+	fn, ok := funcs[name]
+	if !ok {
+		return 0, false
+	}
+	seen := map[string]bool{}
+	var count func(fn *ast.FuncDecl) int
+	count = func(fn *ast.FuncDecl) int {
+		if seen[fn.Name.Name] || fn.Body == nil {
+			return 0
+		}
+		seen[fn.Name.Name] = true
+		calls := 0
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch f := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if pkg, ok := f.X.(*ast.Ident); ok && pkg.Name == "nativetest" && f.Sel.Name == suite {
+					calls++
+				}
+			case *ast.Ident:
+				if local, ok := funcs[f.Name]; ok {
+					calls += count(local)
+				}
+			}
+			return true
+		})
+		return calls
+	}
+	return count(fn), true
 }

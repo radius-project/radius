@@ -96,6 +96,10 @@ type request struct {
 	// unknown are the top-level properties the last read couldn't return (native.RecordReader), which are unknown
 	// rather than absent.
 	unknown []string
+
+	// lookSpent is how much of CreateLookBudget the request has spent looking for a resource AWS may not show yet, over
+	// every lookup it makes (see lookUntilShown).
+	lookSpent time.Duration
 }
 
 // recordedValues returns the record's last-applied properties when no operation left values unconfirmed, and nil
@@ -678,6 +682,7 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		return nil, err
 	}
 	if rec != nil {
+		records.AdoptLegacySendTime(rec)
 		if err := continueWith(r, rec); err != nil {
 			return nil, err
 		}
@@ -722,9 +727,13 @@ func (e *engine) put(ctx context.Context, httpReq *http.Request) (armrpc_rest.Re
 		// The first create has not finished and nothing is polling it: send it again with the same client token, so
 		// Cloud Control returns the first request if it reached AWS.
 	case identifier != "":
-		current, err = e.readResource(ctx, r, identifier)
+		var unseen time.Duration
+		current, unseen, err = e.readShown(ctx, r, rec, identifier)
 		if err != nil {
 			return handleError(ctx, r.id, err)
+		}
+		if current == nil && unseen > 0 {
+			return notShownYet(r, "Deploy", unseen), nil
 		}
 		if current == nil {
 			// Deleted outside Radius: create it again and update the record.
@@ -976,6 +985,9 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 		// can change. The fingerprints are set again once AWS shows which create it has.
 		rec.Properties.PendingFingerprints = nil
 	}
+	if r.handler != nil {
+		records.MarkCreateSent(rec)
+	}
 	etag, resp, err := e.reserve(ctx, r, rec, etag, records.OperationCreate)
 	if resp != nil || err != nil {
 		return resp, err
@@ -1032,6 +1044,10 @@ func (e *engine) create(ctx context.Context, r *request, rec *datamodel.AWSResou
 	rec.Properties.PendingFingerprints = applied.fingerprints
 	if created != "" {
 		rec.Properties.AWSIdentifier = created
+	}
+	if r.handler != nil && rec.Properties.StartState == "" {
+		// AWS made the resource by now, and may not show it yet.
+		records.MarkCreateSent(rec)
 	}
 
 	operationID, err := e.track(ctx, r, rec, etag, v1.OperationPut, records.OperationCreate, requestToken)
@@ -1209,6 +1225,7 @@ func (e *engine) delete(ctx context.Context, httpReq *http.Request) (armrpc_rest
 	if rec == nil {
 		return armrpc_rest.NewNoContentResponse(), nil
 	}
+	records.AdoptLegacySendTime(rec)
 	if err := e.route(ctx, r); err != nil {
 		return handleError(ctx, r.id, err)
 	}
@@ -1351,11 +1368,26 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		return handleError(ctx, r.id, err)
 	}
 	logger.Info("Deleting AWS resource", "alias", r.id.Name(), "awsIdentifier", identifier, "handler", handlerName(r))
+	// A delete AWS answers as not found counts as AWS not showing the resource yet only when it was sent inside the
+	// window, and, for a resource that is some members of a parent, removes at least one member: a delete of none finds
+	// nothing however soon AWS shows the create.
+	unseen := time.Duration(0)
+	if r.handler != nil && deletesMembers(r, identifier) {
+		unseen = records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility)
+	}
 	requestToken, err := e.startDeleteCall(ctx, r, identifier, rec.Properties.DeleteToken)
 	if canWait(r, err, !resend) {
 		requestToken, err = waitToStart(ctx, r, rec, err), nil
 	}
-	if isGoneForDelete(err) {
+	if unseen > 0 && isNotFound(err) {
+		unseen = max(records.CreateUnseen(rec.Properties.CreateSentAt, r.handler.Options().CreateVisibility), time.Second)
+		// AWS may not show the resource UCP created moments ago yet, so the delete changed nothing.
+		records.StartFailed(rec, records.OperationDelete, native.OutcomeRejected, "", false)
+		e.release(ctx, r, rec, etag, func(rec *datamodel.AWSResource) {
+			rec.SetProvisioningState(prior)
+		})
+		return notShownYet(r, "Delete", unseen), nil
+	} else if isGoneForDelete(err) {
 		return e.removeRecord(ctx, r, etag)
 	} else if err != nil {
 		if records.StartFailed(rec, records.OperationDelete, records.OutcomeOf(err), "", false) {
@@ -1377,6 +1409,25 @@ func (e *engine) startDelete(ctx context.Context, r *request, rec *datamodel.AWS
 		return nil, err
 	}
 	return e.asyncResponse(r.id, map[string]any{}, 202, operationID), nil
+}
+
+// deletesMembers reports whether the delete of r removes at least one member, for a native handler whose resource is
+// some members of a parent (native.ScopedDeleter): those of r.managed under the identifier. Any other delete removes
+// the resource, so it reports true.
+func deletesMembers(r *request, identifier string) bool {
+	if _, scoped := r.handler.(native.ScopedDeleter); !scoped {
+		return true
+	}
+	m := r.handler.Options().Members
+	for _, properties := range r.managed {
+		if m == nil {
+			return true
+		}
+		if _, members := m.Of(identifier, properties); len(members) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // recoverCreate finds the AWS resource of a first create that may have reached AWS, before a DELETE: the record has a

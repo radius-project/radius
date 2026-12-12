@@ -161,6 +161,9 @@ func Test_BoundKMSGrantRecovery(t *testing.T) {
 				require.Zero(t, api.creates, "a delete approval must not send CreateGrant through Find")
 				require.Equal(t, http.StatusConflict, resp.status, resp.raw)
 				require.Contains(t, resp.message(), "interrupted create")
+				// The record, which an older UCP could have saved, keeps when it was last saved as its send time.
+				saved := records.LastModified(before).UTC()
+				before.Properties.CreateSentAt = &saved
 				require.Equal(t, before.Properties, h.record(path).Properties)
 				return
 			}

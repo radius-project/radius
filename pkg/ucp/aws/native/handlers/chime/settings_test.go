@@ -471,11 +471,21 @@ func Test_Settings_LostCreateResponse(t *testing.T) {
 	h := withoutWait(NewOrigination(api))
 
 	// The Put reached AWS, but UCP lost its response before it waited for a read to show it. AWS still reads as having
-	// no settings for a while.
+	// no settings for a while, so Progress reads once and leaves it to UCP to look again.
 	_, err := api.PutVoiceConnectorOrigination(ctx, &chimesdkvoice.PutVoiceConnectorOriginationInput{VoiceConnectorId: aws.String(testVC), Origination: &types.Origination{Routes: []types.OriginationRoute{sdkRoute(nil)}}})
 	require.NoError(t, err)
+	api.calls = nil
+	_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+	require.ErrorIs(t, err, native.ErrNotFound)
+	require.Equal(t, []string{"GetVoiceConnectorOrigination"}, api.calls, "Progress reads once")
+
+	// Once the reads AWS lags by pass, Progress finds the settings.
+	for range staleReads - 1 {
+		_, err = h.Progress(ctx, region, testVC, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+	}
 	progress, err := h.Progress(ctx, region, testVC, native.OperationCreate)
-	require.NoError(t, err, "the lost create is found, not sent again or dropped from the record")
+	require.NoError(t, err)
 	require.True(t, progress.Done)
 }
 
@@ -483,17 +493,6 @@ func Test_Settings_MissingRequiredParameter(t *testing.T) {
 	h := withoutWait(NewStreamingConfiguration(newFakeAPI(awsfake.NewCloudControl())))
 	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: streaming(testVC, map[string]any{"DataRetentionInHours": 1})})
 	requireRejected(t, err, "Disabled")
-}
-
-func Test_CreateProgress_StopsWhenTheRequestEnds(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	reads := 0
-	_, err := createProgress(ctx, func(context.Context, time.Duration) { cancel() }, func(context.Context, string, string) (map[string]any, error) {
-		reads++
-		return nil, native.ErrNotFound
-	}, region, testVC)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, reads)
 }
 
 func Test_Settings_ThrottledReadDuringProgress(t *testing.T) {

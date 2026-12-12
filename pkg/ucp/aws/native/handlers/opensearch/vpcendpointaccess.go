@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/opensearch"
@@ -40,6 +41,11 @@ var (
 	_ native.IdentifierEncoder = (*VpcEndpointAccess)(nil)
 )
 
+// accessVisibility is how long after a create AWS may still not list the new authorization
+// (native.Options.CreateVisibility). AWS doesn't document how soon ListVpcEndpointAccess shows a new authorization; not
+// verified against AWS.
+const accessVisibility = 30 * time.Second
+
 var (
 	// domainNamePattern is the documented pattern of a domain name, which is 3 to 28 characters.
 	domainNamePattern = regexp.MustCompile(`^[a-z][a-z0-9\-]+$`)
@@ -56,13 +62,12 @@ var (
 // joined with "|". AWS has no call that changes an authorization, so every property is create-only, and UCP rejects a
 // change with 400 before any AWS call. The identifier is known before the create, so a lost create is found by it.
 type VpcEndpointAccess struct {
-	api  API
-	wait pause
+	api API
 }
 
 // NewVpcEndpointAccess returns the handler for OpenSearch Service VPC endpoint access.
 func NewVpcEndpointAccess(api API) *VpcEndpointAccess {
-	return &VpcEndpointAccess{api: api, wait: sleep}
+	return &VpcEndpointAccess{api: api}
 }
 
 // TypeName returns AWS::OpenSearchService::VpcEndpointAccess.
@@ -72,7 +77,7 @@ func (h *VpcEndpointAccess) TypeName() string {
 
 // Options returns how UCP uses the handler. AWS lists access only by domain, so the type can't be listed.
 func (h *VpcEndpointAccess) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateVisibility: accessVisibility}
 }
 
 // accessID names an authorization: a domain, and an account ID or a service principal.
@@ -299,8 +304,7 @@ func sameServiceOptions(id accessID, want *types.ServiceOptions, got *types.Serv
 
 // Create authorizes the principal. Create reads the domain's list first and sends nothing when the principal is
 // already there with the template's options, such as after a create whose response was lost. A lost create that AWS
-// doesn't list yet is found by Progress, which UCP calls first and which reads again for a while (see
-// createProgress).
+// doesn't list yet is found by Progress, which UCP calls first and calls again within accessVisibility.
 func (h *VpcEndpointAccess) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	id, ok, err := parseAccess(request.Properties)
 	if err != nil {
@@ -372,9 +376,9 @@ func (h *VpcEndpointAccess) List(ctx context.Context, region string) ([]native.R
 	return nil, nil
 }
 
-// Progress reads the domain's list. A create is done once the principal is listed, reading again for a while when it
-// isn't yet (see createProgress), and a delete once it isn't, when Progress returns ErrNotFound. An update changes
-// nothing.
+// Progress reads the domain's list once. A create is done once the principal is listed, and returns ErrNotFound when
+// it isn't yet, which UCP looks at again within accessVisibility. A delete is done once it isn't, when Progress returns
+// ErrNotFound. An update changes nothing.
 func (h *VpcEndpointAccess) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if op == native.OperationUpdate {
 		return native.Progress{Done: true}, nil
@@ -383,16 +387,11 @@ func (h *VpcEndpointAccess) Progress(ctx context.Context, region string, identif
 	if err != nil {
 		return native.Progress{}, err
 	}
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-			if _, err := h.find(ctx, region, id); err != nil {
-				return native.Progress{}, err
-			}
-			return native.Progress{Done: true, State: "listed"}, nil
-		})
-	}
 	if _, err := h.find(ctx, region, id); err != nil {
 		return native.Progress{}, err
+	}
+	if op == native.OperationCreate {
+		return native.Progress{Done: true, State: "listed"}, nil
 	}
 	return native.Progress{State: "listed", Waiting: "not listed"}, nil
 }

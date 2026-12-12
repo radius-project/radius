@@ -73,6 +73,8 @@ func Test_Suite_NativeType(t *testing.T) {
 			}
 			h.Waits = 2
 			h.CreateOnly = []string{"Name", "Engine"}
+			// Longer than a request waits, so every case also runs with a 409 for a create AWS doesn't show yet.
+			h.Opts.CreateVisibility = time.Minute
 			h.ReturnsWriteOnly = true
 			h.ProductProperty, h.Product = "Engine", "docdb"
 			h.Opts.ReadyTimeout = time.Hour
@@ -272,6 +274,30 @@ func Test_Suite_Search(t *testing.T) {
 	Run(t, assignedSuite("AWS::Test::Permission", native.RecoverBySearch))
 }
 
+// Test_Suite_ShowsCreatesLate runs the suite for fake handlers of types whose AWS lists or describes show a create a
+// few seconds late (native.Options.CreateVisibility), for each way to find a lost create.
+func Test_Suite_ShowsCreatesLate(t *testing.T) {
+	for name, recovery := range map[string]native.Recovery{"Search": native.RecoverBySearch, "Resend": native.RecoverByResend} {
+		// A request waits out the short window, and gets 409 within the long one.
+		for _, window := range []time.Duration{10 * time.Second, time.Minute} {
+			t.Run(fmt.Sprintf("%s %s", name, window), func(t *testing.T) {
+				s := assignedSuite("AWS::Test::Late"+name, recovery)
+				newHandler := s.NewHandler
+				s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+					h := newHandler(store).(*nativefake.Handler)
+					h.Opts.CreateVisibility = window
+					if window > time.Minute/2 {
+						// Progress finds the create done at once, so a request that recovers it goes on to read it.
+						h.Waits = 0
+					}
+					return h
+				}
+				Run(t, s)
+			})
+		}
+	}
+}
+
 // Test_Suite_HandWrittenType runs the suite for a fake handler of a test-only type with no CloudFormation type. Its
 // schema and metadata are files in testdata/handwritten, laid out as in pkg/aws/schemas/handwritten, so they load
 // with the same rules. Its identifier values contain "|" and "/", so it has its own identifier encoding.
@@ -458,8 +484,7 @@ func Test_Ownership_StopBeforeSend(t *testing.T) {
 	current := h.cc.Resource(membershipType, "admins")
 	current["Users"] = append(current["Users"].([]any), "di")
 	h.cc.Put(membershipType, "admins", current)
-	t.Cleanup(func() { records.Now = time.Now })
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
+	h.later()
 	h.deployEventually(group("ana", "bo"))
 	require.ElementsMatch(t, []any{"bo", "ana"}, h.cc.Resource(membershipType, "admins")["Users"], "the rollback removes di, added outside Radius")
 }

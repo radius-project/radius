@@ -20,7 +20,9 @@ limitations under the License.
 //
 // A list of the credentials right after a Put or a delete can still return the earlier usernames for about a second.
 // So a Put or a delete waits until a list shows it, for up to confirmReads lists. Without that, a deploy right after
-// another would read the earlier usernames and send the same change again.
+// another would read the earlier usernames and send the same change again. A create whose response UCP lost never
+// waited for that, so UCP takes usernames a list doesn't show yet as not shown for up to createVisibility
+// (native.Options.CreateVisibility).
 package chimevoice
 
 import (
@@ -45,6 +47,10 @@ const (
 	// show it, and confirmPause is how long it waits between lists.
 	confirmReads = 20
 	confirmPause = 500 * time.Millisecond
+
+	// createVisibility is how long after a Put adds credentials a list may still not show them. Recordings showed two
+	// lists return the earlier usernames, about a second, after a Put; the rest is margin.
+	createVisibility = 10 * time.Second
 )
 
 // voiceConnectorIDPattern is the form of a Voice Connector ID AWS takes, from its ValidationException.

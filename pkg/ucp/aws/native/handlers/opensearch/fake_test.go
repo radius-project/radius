@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsec2 "github.com/aws/aws-sdk-go-v2/service/ec2"
@@ -36,6 +37,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
+	"github.com/radius-project/radius/pkg/ucp/aws/records"
 )
 
 const (
@@ -163,10 +165,10 @@ type fakeAPI struct {
 	omitType bool
 	unnamed  bool
 
-	// lag is how many reads after a create still don't show the new endpoint or authorization, and hidden counts
-	// down the reads left for each. AWS doesn't say how soon its lists and describes show a create.
+	// lag is how many reads after a create still don't show the new endpoint or authorization, within lagTime, and
+	// hidden holds each one reads don't show yet. AWS doesn't say how soon its lists and describes show a create.
 	lag    int
-	hidden map[string]int
+	hidden map[string]*createLag
 
 	// calls counts the calls that reached the fake, by method.
 	calls map[string]int
@@ -180,6 +182,26 @@ var (
 	_ EC2API = (*fakeAPI)(nil)
 )
 
+// lagTime is how long after a create a fake's reads may still not show it, however few reads came in between. AWS's
+// reads lag behind a create in time, so a create shows after the fake's count of reads or lagTime, whichever comes
+// first, and a lag UCP waits out in time doesn't add reads to it. It is shorter than every handler's CreateVisibility.
+const lagTime = 5 * time.Second
+
+// createLag is a create that reads don't show yet: the next reads reads don't, until shownAt.
+type createLag struct {
+	reads   int
+	shownAt time.Time
+}
+
+func newCreateLag(reads int) *createLag {
+	return &createLag{reads: reads, shownAt: records.Now().Add(lagTime)}
+}
+
+// hides reports whether reads don't show the create yet.
+func (l *createLag) hides() bool {
+	return l != nil && l.reads > 0 && records.Now().Before(l.shownAt)
+}
+
 func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 	return &fakeAPI{
 		store:      store,
@@ -188,7 +210,7 @@ func newFakeAPI(store *awsfake.CloudControl) *fakeAPI {
 		tokens:     map[string]tokenUse{},
 		processing: map[string]int{},
 		failing:    map[string]bool{},
-		hidden:     map[string]int{},
+		hidden:     map[string]*createLag{},
 		calls:      map[string]int{},
 		errs:       map[string]error{},
 	}
@@ -216,10 +238,12 @@ func (f *fakeAPI) change(apply func() error) error {
 
 // hide reports whether a read doesn't show the new resource id yet, and counts the read.
 func (f *fakeAPI) hide(id string) bool {
-	if f.hidden[id] <= 0 {
+	l := f.hidden[id]
+	if !l.hides() {
+		delete(f.hidden, id)
 		return false
 	}
-	f.hidden[id]--
+	l.reads--
 	return true
 }
 
@@ -413,7 +437,7 @@ func (f *fakeAPI) CreateVpcEndpoint(ctx context.Context, in *opensearch.CreateVp
 		}
 		f.store.Put(vpcEndpointType, id, properties)
 		f.status[id] = types.VpcEndpointStatusCreating
-		f.hidden[id] = f.lag
+		f.hidden[id] = newCreateLag(f.lag)
 		if in.ClientToken != nil {
 			f.tokens[key] = tokenUse{request: request, id: id}
 		}
@@ -685,7 +709,7 @@ func (f *fakeAPI) AuthorizeVpcEndpointAccess(ctx context.Context, in *opensearch
 	}
 	if err := f.change(func() error {
 		f.store.Put(vpcEndpointAccessType, id, properties)
-		f.hidden[id] = f.lag
+		f.hidden[id] = newCreateLag(f.lag)
 		return nil
 	}); err != nil {
 		return nil, err

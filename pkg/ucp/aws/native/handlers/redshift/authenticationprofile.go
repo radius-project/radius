@@ -26,6 +26,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshift"
@@ -35,7 +36,14 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
 
-const profileType = "AWS::Redshift::AuthenticationProfile"
+const (
+	profileType = "AWS::Redshift::AuthenticationProfile"
+
+	// profileCreateVisibility is how long after a create DescribeAuthenticationProfiles may still not list the new
+	// profile (native.Options.CreateVisibility). AWS doesn't document how soon Redshift lists a new authentication
+	// profile; not verified against AWS.
+	profileCreateVisibility = 30 * time.Second
+)
 
 // ProfileAPI is the part of the Redshift client AuthenticationProfile uses.
 type ProfileAPI interface {
@@ -86,10 +94,11 @@ func (h *AuthenticationProfile) TypeName() string {
 // Options returns how UCP uses the handler.
 func (h *AuthenticationProfile) Options() native.Options {
 	return native.Options{
-		List:         native.ListRegion,
-		Recovery:     native.RecoverByIdentifier,
-		NameProperty: "AuthenticationProfileName",
-		Equivalent:   profileEquivalent,
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		NameProperty:     "AuthenticationProfileName",
+		Equivalent:       profileEquivalent,
+		CreateVisibility: profileCreateVisibility,
 	}
 }
 
@@ -287,8 +296,9 @@ func (h *AuthenticationProfile) List(ctx context.Context, region string) ([]nati
 	return resources, nil
 }
 
-// Progress reads the profile. A create or an update is done once AWS lists the profile, and a delete waits until AWS
-// no longer does. AWS lists a new profile at once, so one it doesn't list is gone, and the next deploy creates it.
+// Progress reads the profile once. A create or an update is done once AWS lists the profile, and a delete waits until
+// AWS no longer does. A create AWS doesn't list returns ErrNotFound, and UCP reads again while AWS may not list it yet
+// (native.Options.CreateVisibility).
 func (h *AuthenticationProfile) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	if _, err := h.get(ctx, region, identifier); err != nil {
 		return native.Progress{}, err

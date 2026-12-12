@@ -231,8 +231,8 @@ test-release-branch-commits: ## Tests backport provenance and commit validation 
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
 
 .PHONY: test-unit-test-groups
-test-unit-test-groups: ## Tests how make test splits the Go unit tests between the CI jobs
-	@bash ./.github/scripts/unit-test-groups_test.sh
+test-unit-test-groups: install-yq ## Tests how make test splits the Go unit tests between the CI jobs (installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" bash ./.github/scripts/unit-test-groups_test.sh
 
 test-scripts: test-unit-test-groups
 
@@ -241,8 +241,8 @@ test-build-summary: ## Tests the build job summary rendering shared by the build
 	@bash ./.github/scripts/build-summary_test.sh
 
 .PHONY: test-publishing-isolation
-test-publishing-isolation: install-yq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+test-publishing-isolation: install-yq install-jq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq and jq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$(or $(JQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
 		node --test .github/scripts/cloud-test-artifacts.test.mjs
 
 .PHONY: test-bicep-types-native

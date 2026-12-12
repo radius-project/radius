@@ -74,6 +74,7 @@ func (h *EmailIdentityPolicy) TypeName() string {
 // means the same counts as unchanged.
 func (h *EmailIdentityPolicy) Options() native.Options {
 	o := options()
+	o.CreateVisibility = createVisibility
 	o.Equivalent = func(path string, template any, aws any) bool {
 		t, tok := template.(string)
 		a, aok := aws.(string)
@@ -127,8 +128,9 @@ func policyOf(properties map[string]any) (string, error) {
 	return policy, nil
 }
 
-// Create creates the policy, waits until a read shows it, and returns its identifier. A create SES answers with
-// AlreadyExistsException, or that no read shows, fails with an unknown outcome and keeps the identifier.
+// Create creates the policy, waits until a read shows it with the template's value, and returns its identifier. A
+// create SES answers with AlreadyExistsException, or that no read shows, fails with an unknown outcome and keeps the
+// identifier.
 func (h *EmailIdentityPolicy) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	identifier, _ := h.Identifier(request.Properties)
 	identity, name, err := pair(identifier)
@@ -155,6 +157,7 @@ func (h *EmailIdentityPolicy) Create(ctx context.Context, request native.CreateR
 		// policy, so it is kept with every error that isn't a rejection.
 		return identifier, awsapi.Rejected(err)
 	}
+	// Progress only checks that SES has a policy with the name, so the create checks that a read shows its value.
 	if err := confirm(ctx, h.wait, h.Read, request.Region, identifier, "the policy", shows(policy)); err != nil {
 		return identifier, err
 	}

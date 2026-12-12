@@ -9,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { tool } from "./bicep-types.mjs";
 import {
+  bicepExtensionLockName,
   bicepExtensionTargets,
   plannedBicepExtensions
 } from "./release-bicep-extensions.mjs";
@@ -17,7 +18,11 @@ import {
   promotionTargets,
   finalizeExtensions
 } from "./promote-release-bicep.mjs";
-import { recoveryInputs, verifyPair } from "./stage-release-bicep.mjs";
+import {
+  recoveryInputs,
+  stageApprovedPair,
+  verifyPair
+} from "./stage-release-bicep.mjs";
 import { selectAliases, mandatoryChecks } from "./publish-draft-release.mjs";
 
 const hash = (bytes) =>
@@ -160,6 +165,60 @@ async function fixture(t, version = "v0.62.1") {
       })
   };
 }
+
+test("draft preflight rejects uploaded null before selecting recovery inputs", async (t) => {
+  const { plan, lock, directory } = await fixture(t);
+  for (const state of ["uploaded", "absent", "starter"]) {
+    const outputs = {};
+    const inputs = { generation_run_id: "42", generation_run_attempt: "2" };
+    const preflight = stageApprovedPair({
+      github: {
+        rest: {
+          repos: { listReleases: "releases", listReleaseAssets: "assets" }
+        },
+        paginate: async (method) => {
+          if (method === "releases")
+            return [{ id: 1, tag_name: plan.version, draft: true }];
+          assert.equal(method, "assets");
+          return state === "absent" ?
+              []
+            : [{ id: 2, name: bicepExtensionLockName, state }];
+        },
+        request: async () => {
+          assert.equal(state, "uploaded");
+          return { data: Buffer.from("null") };
+        }
+      },
+      core: {
+        getInput: (name) => {
+          assert.notEqual(
+            state,
+            "uploaded",
+            "Recovery inputs must not be read"
+          );
+          return inputs[name];
+        },
+        setOutput: (name, value) => (outputs[name] = value)
+      },
+      plan,
+      source: { commit: sourceSha },
+      expected: lock.artifacts[1],
+      aws: { artifact: lock.artifacts[0] },
+      directory,
+      operation: "preflight"
+    });
+    if (state === "uploaded") {
+      await assert.rejects(
+        preflight,
+        /Missing or unsupported Bicep extension lock/
+      );
+      assert.deepEqual(outputs, {});
+    } else {
+      await preflight;
+      assert.deepEqual(outputs, { locked: "false", ...inputs });
+    }
+  }
+});
 
 test("finalization publishes GHCR only, retries exact bytes and never rewrites locks", async (t) => {
   for (const [version, channel, latest, count] of [

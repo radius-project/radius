@@ -57,13 +57,12 @@ var (
 // property is create-only, and UCP rejects a change with 400 before any AWS call. The identifier is known before the
 // create, so a lost create is found by it.
 type PackageAssociation struct {
-	api  PackageAPI
-	wait pause
+	api PackageAPI
 }
 
 // NewPackageAssociation returns the handler for OpenSearch Service package associations.
 func NewPackageAssociation(api PackageAPI) *PackageAssociation {
-	return &PackageAssociation{api: api, wait: sleep}
+	return &PackageAssociation{api: api}
 }
 
 // TypeName returns AWS::OpenSearchService::PackageAssociation.
@@ -79,6 +78,8 @@ func (h *PackageAssociation) Options() native.Options {
 		Recovery:      native.RecoverByIdentifier,
 		CreateTimeout: associationTimeout,
 		DeleteTimeout: associationTimeout,
+
+		CreateVisibility: packageVisibility,
 	}
 }
 
@@ -347,9 +348,10 @@ func (h *PackageAssociation) List(ctx context.Context, region string) ([]native.
 	return nil, nil
 }
 
-// Progress reads the domain's packages. A create reads again for a while when the domain doesn't list the package yet
-// (see createProgress). A create waits for ACTIVE and fails at ASSOCIATION_FAILED as rejected: the domain doesn't
-// have the package, so the next deploy sends the create again, which associates it again. A delete waits until the
+// Progress reads the domain's packages once. A create's Progress returns ErrNotFound when the domain doesn't list the
+// package yet, and UCP looks again within packageVisibility. A create waits for ACTIVE and fails at ASSOCIATION_FAILED
+// as rejected: the domain doesn't have the package, so the next deploy sends the create again, which associates it
+// again. A delete waits until the
 // domain no longer lists the package, when Progress returns ErrNotFound, and fails at DISSOCIATION_FAILED. An update
 // changes nothing.
 func (h *PackageAssociation) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
@@ -360,16 +362,6 @@ func (h *PackageAssociation) Progress(ctx context.Context, region string, identi
 	if err != nil {
 		return native.Progress{}, err
 	}
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-			return h.progress(ctx, region, id, op)
-		})
-	}
-	return h.progress(ctx, region, id, op)
-}
-
-// progress reads the association's status once, for Progress.
-func (h *PackageAssociation) progress(ctx context.Context, region string, id associationID, op native.Operation) (native.Progress, error) {
 	d, err := h.find(ctx, region, id)
 	if err != nil {
 		return native.Progress{}, err
