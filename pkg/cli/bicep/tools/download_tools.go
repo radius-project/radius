@@ -27,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
 const (
@@ -39,6 +40,9 @@ const (
 
 	// binaryRepo is the name of the remote bicep binary repository
 	binaryRepo = "https://github.com/Azure/bicep/releases/download/" + bicepVersion + "/"
+
+	// bicepDownloadTimeout bounds one HTTP attempt, including reading the body.
+	bicepDownloadTimeout = 5 * time.Minute
 )
 
 // validPlatforms is a map of valid platforms to download for. The key is the combination of GOOS and GOARCH.
@@ -155,7 +159,8 @@ func downloadToFolder(filename, downloadURL, expectedChecksum string) error {
 		return fmt.Errorf("%w: invalid pinned SHA-256 checksum for bicep from %s", ErrChecksum, downloadURL)
 	}
 
-	resp, err := http.Get(downloadURL)
+	client := &http.Client{Timeout: bicepDownloadTimeout}
+	resp, err := client.Get(downloadURL)
 	if err != nil {
 		return fmt.Errorf("failed to download bicep from %s: %w", downloadURL, err)
 	}
@@ -188,7 +193,7 @@ func downloadToFolder(filename, downloadURL, expectedChecksum string) error {
 		return fmt.Errorf("failed to change permissions for %s: %w", filename, err)
 	}
 	if err := bicepBinary.Close(); err != nil {
-		return fmt.Errorf("failed to close downloaded bicep file: %w", err)
+		return fmt.Errorf("failed to close downloaded bicep file %s: %w", filename, err)
 	}
 	if err := os.Rename(bicepBinary.Name(), filename); err != nil {
 		return fmt.Errorf("failed to replace bicep binary %s: %w", filename, err)

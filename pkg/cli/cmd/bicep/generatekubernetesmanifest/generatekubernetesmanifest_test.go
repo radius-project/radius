@@ -57,10 +57,10 @@ func TestSecretReferenceManifestRealCompiler(t *testing.T) {
 	t.Setenv("BICEP", "")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	originalHTTPClient := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = originalHTTPClient })
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
 	downloads := 0
-	http.DefaultClient = &http.Client{Transport: bicepDownloadTransport(func(request *http.Request) (*http.Response, error) {
+	http.DefaultTransport = bicepDownloadTransport(func(request *http.Request) (*http.Response, error) {
 		require.Equal(t, "github.com", request.URL.Host)
 		require.True(t, strings.HasPrefix(request.URL.Path, "/Azure/bicep/releases/download/"))
 		downloads++
@@ -69,7 +69,7 @@ func TestSecretReferenceManifestRealCompiler(t *testing.T) {
 			return nil, err
 		}
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: file, Request: request}, nil
-	})}
+	})
 	installed, err := bicep.IsBicepInstalled()
 	require.NoError(t, err)
 	require.False(t, installed)

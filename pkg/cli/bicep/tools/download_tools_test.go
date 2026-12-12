@@ -17,10 +17,13 @@ limitations under the License.
 package tools
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,6 +31,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -116,6 +121,81 @@ func TestDownloadToFolder(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadTimeoutPreservesExistingBinary(t *testing.T) {
+	// This test temporarily replaces the default transport; it must not run in parallel.
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed=%t", installed), func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "bin", "bicep")
+			const previous = "previous binary"
+			if installed {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0o755))
+				require.NoError(t, os.WriteFile(filename, []byte(previous), 0o755))
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				originalTransport := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = originalTransport })
+				body := &stalledDownloadBody{partial: strings.NewReader("partial")}
+				http.DefaultTransport = downloadRoundTripper(func(req *http.Request) (*http.Response, error) {
+					body.ctx = req.Context()
+					return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+				})
+
+				start := time.Now()
+				err := DownloadToFolder(filename)
+				require.Equal(t, 5*time.Minute, time.Since(start))
+				require.True(t, body.stalled, "download did not reach the stalled response body")
+				var timeout net.Error
+				require.ErrorAs(t, err, &timeout)
+				require.True(t, timeout.Timeout())
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.NotErrorIs(t, err, ErrChecksum)
+			})
+
+			if installed {
+				actual, err := os.ReadFile(filename)
+				require.NoError(t, err)
+				require.Equal(t, previous, string(actual))
+			} else {
+				require.NoFileExists(t, filename)
+			}
+			temporaryFiles, err := filepath.Glob(filepath.Join(filepath.Dir(filename), ".bicep-*"))
+			require.NoError(t, err)
+			require.Empty(t, temporaryFiles)
+		})
+	}
+}
+
+type downloadRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f downloadRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type stalledDownloadBody struct {
+	partial *strings.Reader
+	ctx     context.Context
+	stalled bool
+}
+
+func (b *stalledDownloadBody) Read(p []byte) (int, error) {
+	if b.partial.Len() > 0 {
+		return b.partial.Read(p)
+	}
+	b.stalled = true
+	// Use a fallback so a missing timeout fails the assertion instead of hanging.
+	timer := time.NewTimer(6 * time.Minute)
+	defer timer.Stop()
+	select {
+	case <-b.ctx.Done():
+		return 0, b.ctx.Err()
+	case <-timer.C:
+		return 0, io.ErrUnexpectedEOF
+	}
+}
+
+func (*stalledDownloadBody) Close() error { return nil }
 
 func TestGetValidPlatform(t *testing.T) {
 	osArchTests := []struct {
