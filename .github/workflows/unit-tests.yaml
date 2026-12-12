@@ -430,7 +430,7 @@ jobs:
   # One check that reports the result of every job in this workflow, for the main ruleset to require. Skipped jobs
   # pass, so changes that skip the tests still report a green check. Add new jobs to needs.
   unit-test-run:
-    if: always()
+    if: ${{ !cancelled() }}
     name: Unit Test Run
     needs:
       [

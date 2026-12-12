@@ -756,7 +756,6 @@ test("Build Check includes change detection failures and cancellations", () => {
 test("Unit Test Run needs every unit test job and fails on change detection failures and cancellations", () => {
   const source = consumers["unit-tests.yaml"];
   const unitTestRun = job(source, "unit-test-run");
-  assert.match(unitTestRun, /^    if: always\(\)$/m);
   assert.match(unitTestRun, /^    name: Unit Test Run$/m);
   // Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
   const yq = spawnSync(
@@ -766,6 +765,13 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
   );
   assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
   const jobs = JSON.parse(yq.stdout);
+  // With always(), the job runs when a newer push cancels the run and reports a failure.
+  const condition = jobs["unit-test-run"].if;
+  assert.match(
+    condition,
+    /^\$\{\{ !cancelled\(\) \}\}$|^\$\{\{ !cancelled\(\) && /
+  );
+  assert.doesNotMatch(condition, /always\(\)/);
   const otherJobs = Object.keys(jobs).filter(
     (name) => name !== "unit-test-run"
   );
