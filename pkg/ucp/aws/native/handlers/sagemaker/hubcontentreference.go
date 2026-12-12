@@ -216,7 +216,9 @@ func (h *HubContentReference) describe(ctx context.Context, region string, ident
 		HubContentType: types.HubContentTypeModelReference,
 	}, inRegion(region))
 	if err != nil {
-		return nil, awsapi.RejectedRead(awsapi.NotFound(err, hubNotFound))
+		// Progress returns this error too, so a throttle stays as the SDK returned it: the worker requeues it, where a
+		// native.Failure would fail an operation AWS may have applied.
+		return nil, awsapi.NotFound(err, hubNotFound)
 	}
 	return out, nil
 }
@@ -259,7 +261,7 @@ func (h *HubContentReference) tags(ctx context.Context, region string, arn *stri
 	for {
 		page, err := h.api.ListTags(ctx, &sagemaker.ListTagsInput{ResourceArn: arn, NextToken: token}, inRegion(region))
 		if err != nil {
-			return nil, awsapi.RejectedRead(awsapi.NotFound(err, hubNotFound))
+			return nil, awsapi.NotFound(err, hubNotFound)
 		}
 		tags = append(tags, page.Tags...)
 		if token = page.NextToken; token == nil {

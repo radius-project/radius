@@ -37,6 +37,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wI2L/jsondiff"
 
+	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
@@ -304,6 +305,43 @@ func Test_HubContentReference_Progress(t *testing.T) {
 	require.ErrorIs(t, err, native.ErrNotFound)
 }
 
+// Test_HubContentReference_ThrottledPoll checks that a throttled poll is an error the worker polls again after, not a
+// native.Failure, which would fail an operation AWS may have applied.
+func Test_HubContentReference_ThrottledPoll(t *testing.T) {
+	for _, op := range []native.Operation{native.OperationCreate, native.OperationUpdate, native.OperationDelete} {
+		t.Run(string(op), func(t *testing.T) {
+			api := newHubTestAPI()
+			h := NewHubContentReference(api)
+			id, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: reference})
+			require.NoError(t, err)
+			if op == native.OperationDelete {
+				require.NoError(t, h.Delete(t.Context(), region, id))
+			}
+
+			api.errs["DescribeHubContent"] = &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}
+			_, err = h.Progress(t.Context(), region, id, op)
+			var failure *native.Failure
+			require.Error(t, err)
+			require.False(t, errors.As(err, &failure), "the worker fails an operation on a native.Failure, so a throttled poll must not be one")
+			require.True(t, ucp_aws.IsThrottled(err))
+
+			delete(api.errs, "DescribeHubContent")
+			for range hubShowsAfter + 1 {
+				progress, err := h.Progress(t.Context(), region, id, op)
+				if op == native.OperationDelete && errors.Is(err, native.ErrNotFound) {
+					return
+				}
+				require.NoError(t, err)
+				if progress.Done {
+					require.Nil(t, progress.Failure)
+					return
+				}
+			}
+			require.Fail(t, "the polls after the throttle never saw the operation done")
+		})
+	}
+}
+
 func Test_HubContentReference_ReadErrors(t *testing.T) {
 	api := newHubTestAPI()
 	h := NewHubContentReference(api)
@@ -313,8 +351,8 @@ func Test_HubContentReference_ReadErrors(t *testing.T) {
 	api.errs["ListTags"] = &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded", Fault: smithy.FaultClient}
 	_, err = h.Read(t.Context(), region, id)
 	var failure *native.Failure
-	require.ErrorAs(t, err, &failure)
-	require.True(t, failure.Throttled, "a throttled read answers 429")
+	require.False(t, errors.As(err, &failure), "a read returns a throttle as the SDK did, which UCP answers with 429")
+	require.True(t, ucp_aws.IsThrottled(err))
 
 	api.errs["DescribeHubContent"] = errors.New("connection reset")
 	_, err = h.Read(t.Context(), region, id)
