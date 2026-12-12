@@ -126,8 +126,14 @@ test-manage-radius-installation: ## Tests Radius installation lifecycle reconcil
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
 .PHONY: test-init-external-db
-test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker and GNU timeout)
 	@bash ./deploy/init-db/init-external-db_test.sh
+
+.PHONY: test-docker-hub-mirror
+test-docker-hub-mirror: ## Tests the CI Docker Hub mirror setup with fake sudo, systemctl and docker (requires jq)
+	@bash ./.github/actions/create-local-registry/use-docker-hub-mirror_test.sh
+
+test-scripts: test-docker-hub-mirror
 
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure

@@ -363,6 +363,10 @@ jobs:
         # Ubuntu provides jq and GNU timeout; keep these optional for make test-scripts.
         run: make test-cluster-diagnostics
 
+      # The next tests pull postgres and registry images from Docker Hub.
+      - name: Use mirror.gcr.io for Docker Hub pulls
+        run: bash .github/actions/create-local-registry/use-docker-hub-mirror.sh
+
       - name: Test native cloud helper TLS capture
         run: make test-cloud-test-helpers-native
 
