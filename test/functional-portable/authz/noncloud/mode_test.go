@@ -252,6 +252,17 @@ func installedTrustDomain(values map[string]any) string {
 	return mtls.DefaultTrustDomain
 }
 
+// installedTLSProvider mirrors the chart's radius.authz.tls.provider helper.
+func installedTLSProvider(values map[string]any) authz.TLSProvider {
+	global, _ := values["global"].(map[string]any)
+	rbac, _ := global["rbac"].(map[string]any)
+	tls, _ := rbac["tls"].(map[string]any)
+	if provider, _ := tls["provider"].(string); provider != "" {
+		return authz.TLSProvider(provider)
+	}
+	return authz.TLSProviderRadius
+}
+
 func expectedTestMode(helmMode authz.Mode, expected string) (authz.Mode, error) {
 	if expected == "" {
 		return helmMode, nil

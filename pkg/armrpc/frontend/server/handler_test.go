@@ -266,6 +266,35 @@ func Test_HandlerErrInternal(t *testing.T) {
 	require.Equal(t, armerr.Error.Message, "Internal error")
 }
 
+func Test_HandlerDownstreamError(t *testing.T) {
+	tests := []struct {
+		name       string
+		downstream *v1.DownstreamError
+		wantStatus int
+		wantCode   string
+	}{
+		{"forbidden keeps closed-set code", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: http.StatusForbidden, Code: v1.CodeCredentialIssuanceDenied}, http.StatusForbidden, v1.CodeCredentialIssuanceDenied},
+		{"forbidden replaces unknown code", &v1.DownstreamError{Service: "UCP credential broker", StatusCode: http.StatusForbidden, Code: "SecretLeak"}, http.StatusForbidden, v1.CodeAuthorizationFailed},
+		{"conflict keeps closed-set code", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusConflict, Code: v1.CodeOperationInputMismatch}, http.StatusConflict, v1.CodeOperationInputMismatch},
+		{"conflict replaces unknown code", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusConflict, Code: "Other"}, http.StatusConflict, v1.CodeConflict},
+		{"not found stays internal", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusNotFound, Code: v1.CodeNotFound}, http.StatusInternalServerError, v1.CodeInternal},
+		{"server error stays internal", &v1.DownstreamError{Service: "UCP data access", StatusCode: http.StatusBadGateway, Code: "BadGateway"}, http.StatusInternalServerError, v1.CodeInternal},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/resourcegroups/testrg/providers/applications.core/environments?api-version=2023-10-01-preview", nil)
+			w := httptest.NewRecorder()
+			HandleError(t.Context(), w, req, fmt.Errorf("call failed: %w", tt.downstream))
+
+			require.Equal(t, tt.wantStatus, w.Code)
+			armerr := v1.ErrorResponse{}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &armerr))
+			require.Equal(t, tt.wantCode, armerr.Error.Code)
+			require.NotContains(t, armerr.Error.Message, tt.downstream.Code)
+		})
+	}
+}
+
 type testAPIController struct {
 	ctrl.Operation[*rpctest.TestResourceDataModel, rpctest.TestResourceDataModel]
 }
