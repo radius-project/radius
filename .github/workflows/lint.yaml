@@ -47,11 +47,12 @@ jobs:
 
   # Preserve ordinary ignored-change skips. Release metadata keeps focused
   # validation, and failed classification must still fail the required status.
+  # A canceled run ends canceled rather than failing.
   lint:
     name: Lint
     runs-on: ubuntu-24.04
     needs: changes
-    if: always() && (needs.changes.result != 'success' || needs.changes.outputs.only_changed != 'true' || needs.changes.outputs.release_metadata == 'true')
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.only_changed != 'true' || needs.changes.outputs.release_metadata == 'true') }}
     timeout-minutes: 30
     env:
       GOPROXY: https://proxy.golang.org
