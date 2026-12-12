@@ -1,0 +1,29 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_HUB": "radius-rec-hub",
+    "RADIUS_REC_PUBLIC_MODEL_ARN": "arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/huggingface-llm-tiiuae-falcon-rw-1b"
+  },
+  "interactions": [
+    {
+      "service": "SageMaker",
+      "operation": "CreateHubContentReference",
+      "request": "{\"HubContentName\":\"huggingface-llm-tiiuae-falcon-rw-1b\",\"HubName\":\"radius-rec-hub-missing\",\"SageMakerPublicHubContentArn\":\"arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/huggingface-llm-tiiuae-falcon-rw-1b\",\"Tags\":[]}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ResourceNotFound\",\"Message\":\"Hub with name radius-rec-hub-missing does not exist.\"}"
+    },
+    {
+      "service": "SageMaker",
+      "operation": "DeleteHubContentReference",
+      "request": "{\"HubContentName\":\"huggingface-llm-tiiuae-falcon-rw-1b\",\"HubContentType\":\"ModelReference\",\"HubName\":\"radius-rec-hub\"}",
+      "status": 400,
+      "headers": {
+        "Content-Type": "application/x-amz-json-1.1"
+      },
+      "body": "{\"__type\":\"ResourceNotFound\",\"Message\":\"Hub content with name huggingface-llm-tiiuae-falcon-rw-1b does not exist.\"}"
+    }
+  ]
+}

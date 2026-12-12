@@ -1,0 +1,117 @@
+{
+  "typeName": "AWS::SageMaker::HubContentReference",
+  "description": "A reference in a private SageMaker hub to a model in SageMaker's public JumpStart hub, made with CreateHubContentReference, so the hub's users can find and deploy the model. AWS can change only MinVersion and the tags, so every other property is create-only.",
+  "definitions": {
+    "Tag": {
+      "type": "object",
+      "properties": {
+        "Key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "Value": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "required": ["Key", "Value"],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "HubName": {
+      "type": "string",
+      "description": "The name of the private hub to add the reference to.",
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$"
+    },
+    "SageMakerPublicHubContentArn": {
+      "type": "string",
+      "description": "The ARN of the model in SageMaker's public hub, such as arn:aws:sagemaker:us-west-2:aws:hub-content/SageMakerPublicHub/Model/<model>.",
+      "maxLength": 255
+    },
+    "HubContentName": {
+      "type": "string",
+      "description": "The name of the reference in the hub. It defaults to the public model's name.",
+      "pattern": "^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$"
+    },
+    "MinVersion": {
+      "type": "string",
+      "description": "The oldest version of the public model the hub's users can deploy, such as 1.0.0. AWS has no call that removes it, so set it to 1.0.0 to allow every version once it has been set.",
+      "pattern": "^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}$"
+    },
+    "Tags": {
+      "type": "array",
+      "description": "The tags of the reference. A SageMaker resource has at most 50 tags.",
+      "maxItems": 50,
+      "insertionOrder": false,
+      "items": {
+        "$ref": "#/definitions/Tag"
+      }
+    },
+    "HubArn": {
+      "type": "string",
+      "description": "The ARN of the hub."
+    },
+    "HubContentArn": {
+      "type": "string",
+      "description": "The ARN of the reference."
+    },
+    "HubContentStatus": {
+      "type": "string",
+      "description": "The status of the reference, such as Available."
+    },
+    "HubContentVersion": {
+      "type": "string",
+      "description": "The version of the reference."
+    }
+  },
+  "required": ["HubName", "SageMakerPublicHubContentArn"],
+  "additionalProperties": false,
+  "primaryIdentifier": ["/properties/HubName", "/properties/HubContentName"],
+  "createOnlyProperties": [
+    "/properties/HubName",
+    "/properties/SageMakerPublicHubContentArn",
+    "/properties/HubContentName"
+  ],
+  "readOnlyProperties": [
+    "/properties/HubArn",
+    "/properties/HubContentArn",
+    "/properties/HubContentStatus",
+    "/properties/HubContentVersion"
+  ],
+  "tagging": {
+    "taggable": true,
+    "tagOnCreate": true,
+    "tagUpdatable": true,
+    "cloudFormationSystemTags": false,
+    "tagProperty": "/properties/Tags"
+  },
+  "handlers": {
+    "create": {
+      "permissions": [
+        "sagemaker:CreateHubContentReference",
+        "sagemaker:DescribeHubContent",
+        "sagemaker:AddTags"
+      ]
+    },
+    "read": {
+      "permissions": ["sagemaker:DescribeHubContent", "sagemaker:ListTags"]
+    },
+    "update": {
+      "permissions": [
+        "sagemaker:UpdateHubContentReference",
+        "sagemaker:DescribeHubContent",
+        "sagemaker:ListTags",
+        "sagemaker:AddTags",
+        "sagemaker:DeleteTags"
+      ]
+    },
+    "delete": {
+      "permissions": [
+        "sagemaker:DeleteHubContentReference",
+        "sagemaker:DescribeHubContent"
+      ]
+    }
+  }
+}
