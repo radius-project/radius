@@ -195,16 +195,22 @@ func TestDefaultAsyncPut_RequestCancelledAfterSave(t *testing.T) {
 }
 
 // cancelAfterFirstSave cancels the request after the first save. Like the Kubernetes and PostgreSQL clients,
-// it fails a save whose context is done.
+// it fails a save whose context is done. With stall set, a later save waits until its context is done, like a
+// store that stopped answering.
 type cancelAfterFirstSave struct {
 	database.Client
 	cancel context.CancelFunc
 	saved  bool
+	stall  bool
 }
 
 func (c *cancelAfterFirstSave) Save(ctx context.Context, obj *database.Object, options ...database.SaveOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.saved && c.stall {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	if err := c.Client.Save(ctx, obj, options...); err != nil {
 		return err
