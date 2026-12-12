@@ -765,18 +765,18 @@ test("Unit Test Run needs every unit test job and fails on change detection fail
   // Read the jobs with a YAML parser so comments, quoting, and list style can't hide a job.
   const yq = spawnSync(
     "yq",
-    ["-o=json", ".jobs", "../workflows/unit-tests.yaml"],
-    { cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: "utf8" }
+    [
+      "-o=json",
+      ".jobs",
+      fileURLToPath(new URL("../workflows/unit-tests.yaml", import.meta.url))
+    ],
+    { encoding: "utf8" }
   );
   assert.equal(yq.status, 0, yq.error?.message ?? yq.stderr);
   const jobs = JSON.parse(yq.stdout);
-  // With always(), the job runs when a newer push cancels the run and reports a failure.
-  const condition = jobs["unit-test-run"].if;
-  assert.match(
-    condition,
-    /^\$\{\{ !cancelled\(\) \}\}$|^\$\{\{ !cancelled\(\) && /
-  );
-  assert.doesNotMatch(condition, /always\(\)/);
+  // With always(), the job runs when a newer push cancels the run and reports a failure. Any extra condition could
+  // skip the job when change detection fails, and a skipped job satisfies a required check.
+  assert.equal(jobs["unit-test-run"].if, "${{ !cancelled() }}");
   const otherJobs = Object.keys(jobs).filter(
     (name) => name !== "unit-test-run"
   );

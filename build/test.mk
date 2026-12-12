@@ -298,7 +298,7 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 
 .PHONY: test-workflow-changes
 test-workflow-changes: install-yq ## Tests reusable workflow change detection (installs pinned yq)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" node --test ./.github/scripts/changes_test.mjs
+	@PATH="$(abspath $(YQ_BIN_DIR)):$$PATH" node --test ./.github/scripts/changes_test.mjs
 
 test-scripts: test-workflow-changes
 
