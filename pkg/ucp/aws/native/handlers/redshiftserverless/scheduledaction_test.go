@@ -50,7 +50,7 @@ var schedule = map[string]any{
 		"RetentionPeriod":    7,
 		"Tags":               []any{map[string]any{"Key": "team", "Value": "data"}},
 	}},
-	"StartTime":                  "2030-01-01T00:00:00Z",
+	"StartTime":                  "2030-01-01T00:00:00.75Z",
 	"ScheduledActionDescription": "nightly snapshot",
 }
 
@@ -89,6 +89,8 @@ func Test_Suite_ScheduledAction(t *testing.T) {
 			with(schedule, map[string]any{"TargetAction": map[string]any{"CreateSnapshot": map[string]any{"NamespaceName": "analytics", "SnapshotNamePrefix": "n", "Tags": []any{"team"}}}}),
 			with(schedule, map[string]any{"TargetAction": map[string]any{}}),
 			with(schedule, map[string]any{"StartTime": "2030-13-01T00:00:00Z"}),
+			// AWS keeps a one-time schedule's time only to the second.
+			with(schedule, map[string]any{"Schedule": map[string]any{"At": "2031-01-01T00:00:00.5Z"}}),
 			with(schedule, map[string]any{"Enabled": "yes"}),
 		},
 		EmptyRejected: []string{
@@ -133,7 +135,7 @@ func Test_ScheduledAction_Read(t *testing.T) {
 	require.Equal(t, map[string]any{"At": "2031-02-03T04:05:06Z"}, current["Schedule"])
 	require.Equal(t, false, current["Enabled"])
 	require.Equal(t, "DISABLED", current["State"])
-	require.Equal(t, "2030-01-01T00:00:00Z", current["StartTime"])
+	require.Equal(t, "2030-01-01T00:00:00.75Z", current["StartTime"], "AWS keeps a start time to the fraction of a second")
 	require.NotEmpty(t, current["ScheduledActionUuid"])
 	require.Equal(t, map[string]any{"CreateSnapshot": map[string]any{
 		"NamespaceName": "analytics", "RetentionPeriod": 7, "Tags": []any{map[string]any{"Key": "team", "Value": "data"}},
@@ -163,6 +165,8 @@ func Test_ScheduledAction_Equivalent(t *testing.T) {
 		{"StartTime", "2030-01-01T00:00:00", "2030-01-01T00:00:00Z", true},
 		{"EndTime", "2030-01-01T02:00:00+02:00", "2030-01-01T00:00:00Z", true},
 		{"Schedule/At", "2030-01-01T00:00:00Z", "2030-01-01T00:00:01Z", false},
+		{"StartTime", "2030-01-01T00:00:00.750Z", "2030-01-01T00:00:00.75Z", true},
+		{"StartTime", "2030-01-01T00:00:00.5Z", "2030-01-01T00:00:00Z", false},
 		{"Schedule/Cron", "(0 2 * * ? *)", "0 2 * * ? *", true},
 		{"Schedule/Cron", "cron(0  2 * * ? *)", "0 2 * * ? *", true},
 		{"Schedule/Cron", "(0 2 * * ? *)", "0 3 * * ? *", false},

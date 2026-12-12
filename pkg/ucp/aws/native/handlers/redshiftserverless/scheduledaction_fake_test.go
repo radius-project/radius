@@ -58,7 +58,8 @@ func addScheduleNamespaces(store *awsfake.CloudControl) {
 // scheduleNamespaceType. It follows the rules in scheduleAPI, and where AWS's docs are silent it takes the side that is
 // harder for the handler: it lists actions in pages of two. As AWS did in a run against real AWS, it rejects a one-time
 // action in the past, a start after the end, and a name AWS already has, makes an action disabled unless enabled is
-// set, and returns a cron expression without its parentheses and no snapshot name prefix.
+// set, keeps a start or end time to the fraction of a second and a one-time schedule's time only to the second, and
+// returns a cron expression without its parentheses and no snapshot name prefix.
 type scheduleFake struct {
 	store *awsfake.CloudControl
 
@@ -129,9 +130,12 @@ func storedSchedule(name string, namespace string, role string, schedule types.S
 	if !enabled {
 		state = types.StateDisabled
 	}
-	// AWS keeps a cron expression without its parentheses.
-	if cron, ok := schedule.(*types.ScheduleMemberCron); ok {
-		schedule = &types.ScheduleMemberCron{Value: scheduleCron(cron.Value)}
+	// AWS keeps a cron expression without its parentheses, and a one-time schedule's time only to the second.
+	switch v := schedule.(type) {
+	case *types.ScheduleMemberCron:
+		schedule = &types.ScheduleMemberCron{Value: scheduleCron(v.Value)}
+	case *types.ScheduleMemberAt:
+		schedule = &types.ScheduleMemberAt{Value: v.Value.Truncate(time.Second)}
 	}
 	props := scheduleProperties(&types.ScheduledActionResponse{
 		ScheduledActionName:        aws.String(name),

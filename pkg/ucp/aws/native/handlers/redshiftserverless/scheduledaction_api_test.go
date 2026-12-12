@@ -38,7 +38,8 @@ const (
 		"before the end, what enabled defaults to, or whether the snapshot's namespace must be the action's. In a run " +
 		"against real AWS, AWS rejected the first two with ValidationException, made an action without enabled " +
 		"DISABLED, rejected a cron expression in cron() and one without parentheses, returned a cron expression " +
-		"without its parentheses, and returned no snapshotNamePrefix; the fake does the same, and takes any namespace " +
+		"without its parentheses, kept a startTime to the fraction of a second but an at time only to the second, and " +
+		"returned no snapshotNamePrefix; the fake does the same, and takes any namespace " +
 		"AWS has. The page doesn't say that the caller needs the target action's permission; AWS denied " +
 		"CreateScheduledAction for a snapshot target to a role without redshift-serverless:CreateSnapshot in that run. " +
 		"It doesn't say what a snapshot's RetentionPeriod defaults to; the fake leaves it out, as the template does."

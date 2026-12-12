@@ -161,11 +161,17 @@ func parseScheduleTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// scheduleTime returns the time property name of properties, an object at path, or nil when it is absent.
-func scheduleTime(properties map[string]any, path string, name string) (*time.Time, error) {
-	s, err := scheduleString(properties, path, name, "a time in UTC, such as 2027-03-04T17:27:00Z", false, func(s string) bool {
-		_, ok := parseScheduleTime(s)
-		return ok
+// scheduleTime returns the time property name of properties, an object at path, or nil when it is absent. AWS keeps a
+// start or end time to the fraction of a second, but a one-time schedule's time only to the second, as a run against
+// real AWS showed, so wholeSeconds rejects a fraction AWS would drop, which would read as a change on every deploy.
+func scheduleTime(properties map[string]any, path string, name string, wholeSeconds bool) (*time.Time, error) {
+	want := "a time in UTC, such as 2027-03-04T17:27:00Z"
+	if wholeSeconds {
+		want = "a time in UTC to the second, such as 2027-03-04T17:27:00Z"
+	}
+	s, err := scheduleString(properties, path, name, want, false, func(s string) bool {
+		t, ok := parseScheduleTime(s)
+		return ok && (!wholeSeconds || t.Nanosecond() == 0)
 	})
 	if err != nil || s == nil {
 		return nil, err
@@ -193,7 +199,7 @@ func parseSchedule(properties map[string]any) (types.Schedule, error) {
 	if err != nil || object == nil {
 		return nil, err
 	}
-	at, err := scheduleTime(object, "Schedule/", "At")
+	at, err := scheduleTime(object, "Schedule/", "At", true)
 	if err != nil {
 		return nil, err
 	}
@@ -283,10 +289,10 @@ func parseScheduledAction(properties map[string]any) (scheduleInput, error) {
 	if in.target, err = parseTarget(properties); err != nil {
 		return in, err
 	}
-	if in.start, err = scheduleTime(properties, "", "StartTime"); err != nil {
+	if in.start, err = scheduleTime(properties, "", "StartTime", false); err != nil {
 		return in, err
 	}
-	if in.end, err = scheduleTime(properties, "", "EndTime"); err != nil {
+	if in.end, err = scheduleTime(properties, "", "EndTime", false); err != nil {
 		return in, err
 	}
 	if value, ok := properties["Enabled"]; ok && value != nil {
@@ -356,7 +362,7 @@ func scheduleProperties(a *types.ScheduledActionResponse) map[string]any {
 	}
 	for name, value := range map[string]*time.Time{"StartTime": a.StartTime, "EndTime": a.EndTime} {
 		if value != nil {
-			properties[name] = value.UTC().Format(time.RFC3339)
+			properties[name] = value.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	if a.State != "" {
