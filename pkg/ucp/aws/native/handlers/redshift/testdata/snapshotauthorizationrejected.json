@@ -1,0 +1,29 @@
+{
+  "source": "recorded",
+  "inputs": {
+    "RADIUS_REC_CONSUMER": "444455556666",
+    "RADIUS_REC_SNAPSHOT_ARN": "arn:aws:redshift:us-west-2:123456789012:snapshot:radius-rec-item44/radius-rec-item44-snap"
+  },
+  "interactions": [
+    {
+      "service": "Redshift",
+      "operation": "DescribeClusterSnapshots",
+      "request": "Action=DescribeClusterSnapshots\u0026SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-item44%2Fradius-rec-item44-snap-missing\u0026Version=2012-12-01",
+      "status": 404,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"\u003e\n  \u003cError\u003e\n    \u003cType\u003eSender\u003c/Type\u003e\n    \u003cCode\u003eClusterSnapshotNotFound\u003c/Code\u003e\n    \u003cMessage\u003eSnapshot radius-rec-item44-snap-missing not found for cluster radius-rec-item44.\u003c/Message\u003e\n  \u003c/Error\u003e\n  \u003cRequestId\u003e4f631a60-c325-4c1e-85d9-3b5d56e4ab54\u003c/RequestId\u003e\n\u003c/ErrorResponse\u003e\n"
+    },
+    {
+      "service": "Redshift",
+      "operation": "RevokeSnapshotAccess",
+      "request": "AccountWithRestoreAccess=444455556666\u0026Action=RevokeSnapshotAccess\u0026SnapshotArn=arn%3Aaws%3Aredshift%3Aus-west-2%3A123456789012%3Asnapshot%3Aradius-rec-item44%2Fradius-rec-item44-snap\u0026Version=2012-12-01",
+      "status": 400,
+      "headers": {
+        "Content-Type": "text/xml"
+      },
+      "body": "\u003cErrorResponse xmlns=\"http://redshift.amazonaws.com/doc/2012-12-01/\"\u003e\n  \u003cError\u003e\n    \u003cType\u003eSender\u003c/Type\u003e\n    \u003cCode\u003eAccessToSnapshotDenied\u003c/Code\u003e\n    \u003cMessage\u003eThe account 444455556666 is not authorized to access the snapshot radius-rec-item44-snap\u003c/Message\u003e\n  \u003c/Error\u003e\n  \u003cRequestId\u003e468c632d-970f-4eeb-8dac-6d0a877f39a6\u003c/RequestId\u003e\n\u003c/ErrorResponse\u003e\n"
+    }
+  ]
+}

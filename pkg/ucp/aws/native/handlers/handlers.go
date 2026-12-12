@@ -119,6 +119,7 @@ func All(cfg aws.Config) []native.Handler {
 	quicksightAPI := quicksightsdk.NewFromConfig(cfg)
 	redshiftAPI := redshiftsdk.NewFromConfig(cfg)
 	redshiftServerlessAPI := redshiftserverlesssdk.NewFromConfig(cfg)
+	sagemakerAPI := sagemakersdk.NewFromConfig(cfg)
 	return []native.Handler{
 		docdb.NewCluster(docdbAPI),
 		docdb.NewInstance(docdbAPI),
@@ -141,7 +142,8 @@ func All(cfg aws.Config) []native.Handler {
 		appsync.NewGraphQLSchema(appsyncsdk.NewFromConfig(cfg), s3API),
 		cloudwatch.NewAnomalyDetector(cloudwatchAPI, stsAPI),
 		cloudwatch.NewManagedInsightRule(cloudwatchAPI, stsAPI),
-		sagemaker.NewTrialComponent(sagemakersdk.NewFromConfig(cfg)),
+		sagemaker.NewTrialComponent(sagemakerAPI),
+		sagemaker.NewHubContentReference(sagemakerAPI),
 		kinesisanalyticsv2.NewLoggingOption(kinesisanalyticsv2sdk.NewFromConfig(cfg)),
 		chimevoice.NewTerminationCredentials(chimeAPI),
 		servicecatalog.NewAcceptedPortfolioShare(servicecatalogsdk.NewFromConfig(cfg)),
@@ -158,6 +160,7 @@ func All(cfg aws.Config) []native.Handler {
 		redshiftserverless.NewUsageLimit(redshiftServerlessAPI),
 		redshiftserverless.NewEndpointAccess(redshiftServerlessAPI),
 		redshiftserverless.NewCustomDomainAssociation(redshiftServerlessAPI),
+		redshiftserverless.NewScheduledAction(redshiftServerlessAPI),
 		s3.NewBucketRequestPayment(s3API),
 		s3.NewMultiRegionAccessPointRoutes(s3controlsdk.NewFromConfig(cfg)),
 		s3tables.NewTableReplication(s3tablessdk.NewFromConfig(cfg)),
@@ -182,6 +185,9 @@ func All(cfg aws.Config) []native.Handler {
 		redshift.NewNamespaceRegistration(redshiftAPI, redshiftServerlessAPI),
 		redshift.NewPartnerIntegration(redshiftAPI),
 		redshift.NewAuthenticationProfile(redshiftAPI),
+		redshift.NewCustomDomainAssociation(redshiftAPI),
+		redshift.NewSnapshotAuthorization(redshiftAPI),
+		redshift.NewRedshiftIdcApplication(redshiftAPI),
 		sns.NewPlatformApplication(snssdk.NewFromConfig(cfg)),
 		connect.NewPhoneNumberContactFlowAssociation(connectsdk.NewFromConfig(cfg)),
 	}
