@@ -2,7 +2,6 @@
 
 - **Author**: Karishma Chawla (@kachawla)
 - **Date**: 2026-10
-- **Status**: In review
 
 ## Summary
 
@@ -13,15 +12,6 @@ All three problems had one cause: UCP kept no state about the AWS resources it d
 The duplicate VPC shows the core difficulty. For many AWS types, including the VPC, AWS assigns the identifier when it creates the resource, so the template cannot know it ahead of time. That is why every AWS resource in Bicep must declare an `alias`, a label the template author chooses. The alias was meant to let UCP track these resources, but nothing read it.
 
 This design puts the alias to work. UCP keeps a small internal record for each AWS resource, keyed by its alias, that remembers which AWS resource the alias refers to and what Radius last applied to it. That is enough to make redeploys idempotent. Templates do not change.
-
-## Implementation status
-
-This design is implemented in UCP, the Deployment Engine, the Bicep recipe driver, `rad deploy`, and the Helm chart, and first shipped in Radius v0.63.0. The rest of this note describes how it works now.
-
-Still open:
-
-- Functional tests for a create-only change and for an alias-only `existing` block. Unit tests cover both.
-- A native handler (see [Native handlers](#native-handlers)) that finds a lost create by searching or reading AWS can miss a resource AWS just created, because AWS lists and reads can lag behind a create. A DELETE can then remove only the record and leave the resource in AWS, and a PUT can create a second resource.
 
 ## Background
 
@@ -127,18 +117,20 @@ Each failure comes from one missing piece of memory:
 
 ### Goals
 
-1. Redeploying a resource whose identifier AWS assigns updates that resource instead of creating another.
-2. Removing a property from the template clears it in AWS on the next deploy.
-3. Redeploying an unchanged password or other write-only value changes nothing in AWS.
-4. Changing a property that cannot change after create fails before UCP calls AWS, with an error that names the property.
-5. Redeploying a property that AWS reports in a different form, such as reordered subnets or a fuller engine version, changes nothing in AWS.
+- Redeploying a resource whose identifier AWS assigns updates that resource instead of creating another.
+- Removing a property from the template clears it in AWS on the next deploy.
+- Redeploying an unchanged password or other write-only value changes nothing in AWS.
+- Changing a property that cannot change after create fails before UCP calls AWS, with an error that names the property.
+- Redeploying a property that AWS reports in a different form, such as reordered subnets or a fuller engine version, changes nothing in AWS.
+- Retrying a create whose response was lost does not create a second resource.
+- Deleting or redeploying an alias never removes an entry of a shared parent that Radius did not add, such as a user someone added to an IAM group outside Radius.
 
 ### Non-goals
 
-1. **Detecting changes made outside Radius.** Radius does not watch AWS between deploys. The next deploy changes back any property the template sets, as it did before this design.
-2. **Moving a resource to a new alias or owner**, such as renaming its alias, moving it to another template, or moving the app to another environment. The only way is to delete the resource and deploy it again under the new alias or owner.
-3. **Carrying over AWS resources deployed with Bicep before this change.** UCP has no records for them, so a deploy after this change treats them like resources created outside Radius, and deleting them through Radius does nothing in AWS. A migration path would need to keep deleting by AWS identifier, which can delete an unrelated resource whose identifier matches an alias.
-4. **Returning alias-based IDs from a list request.** A list of AWS resources still returns IDs that end in the AWS identifier, which do not work for GET because GET expects the alias. Recipes are the main way to deploy AWS resources, and a recipe saves each resource's alias-based ID on the Radius resource, so Radius never needs a list to find them.
+- Detecting changes made outside Radius. Radius does not watch AWS between deploys. The next deploy changes back any property the template sets, as it did before this design.
+- Moving a resource to a new alias or owner, such as renaming its alias, moving it to another template, or moving the app to another environment. The only way is to delete the resource and deploy it again under the new alias or owner.
+- Carrying over AWS resources deployed with Bicep before this change. UCP has no records for them, so a deploy after this change treats them like resources created outside Radius, and deleting them through Radius does nothing in AWS. A migration path would need to keep deleting by AWS identifier, which can delete an unrelated resource whose identifier matches an alias.
+- Returning alias-based IDs from a list request. A list of AWS resources still returns IDs that end in the AWS identifier, which do not work for GET because GET expects the alias. Recipes are the main way to deploy AWS resources, and a recipe saves each resource's alias-based ID on the Radius resource, so Radius never needs a list to find them.
 
 ## Design overview
 
@@ -150,7 +142,7 @@ UCP stores one **resource record** for each AWS resource it deploys. The Deploym
 
 This ID is known before the resource exists and never changes, so UCP finds the same record on every deploy. A stable ID also removes the reasons the POST `/:put` and `/:delete` routes exist, and UCP never has to fit an ARN into a resource ID.
 
-The record is `datamodel.AWSResource`, which was an empty placeholder in UCP before this design. These are its main fields. Native handlers add a few more, described in `pkg/ucp/datamodel/awsresource.go`.
+The record is `datamodel.AWSResource`, which was an empty placeholder in UCP before this design. These are its main fields. [Native handlers](#native-handlers) use a few more, such as tokens for updates and deletes, described in `pkg/ucp/datamodel/awsresource.go`.
 
 ```go
 // AWSResource is UCP's record for one AWS resource it deploys, stored under
@@ -204,6 +196,20 @@ type AWSResourceProperties struct {
     // RequestToken is the token Cloud Control returns when it accepts a
     // create, update, or delete. UCP also uses it as the operation ID.
     RequestToken string `json:"requestToken,omitempty"`
+
+    // Handler is what serves the operation in progress, or served the last
+    // one: "native" for a native handler, and empty for Cloud Control.
+    Handler string `json:"handler,omitempty"`
+
+    // CreateSentAt is when UCP last sent the first create of a native
+    // handler. A lookup within the handler's visibility window that finds
+    // nothing means AWS may not show the create yet.
+    CreateSentAt *time.Time `json:"createSentAt,omitempty"`
+
+    // OwnedMembers are the entries of a shared parent that the alias owns,
+    // saved while a create or update of them is in progress or after it
+    // failed. Cleared when a deploy succeeds.
+    OwnedMembers []map[string]any `json:"ownedMembers"`
 }
 
 type AWSFingerprints struct {
@@ -224,9 +230,9 @@ type AWSFingerprints struct {
 flowchart LR
   DE[Deployment Engine] -- "PUT .../Type/{alias}" --> P[UCP]
   P <-- read and save records --> RR[(Data store)]
-  P -- start create or update --> H[Cloud Control]
+  P -- start create or update --> H[Cloud Control<br/>or a native handler]
   P -- queue --> W[UCP worker]
-  W -- poll request status --> H
+  W -- poll until done --> H
   W -- save result --> RR
   DE -- poll operation status --> P
 ```
@@ -275,7 +281,7 @@ A PUT goes through four steps.
 
 **3. With a record, compute the update.** If the record still has a client token, its first create has not finished: the PUT gets 409 while that create is in progress, and otherwise resumes it, as described in [Operations](#operations). Otherwise UCP reads the resource from AWS by the identifier in the record, and compares it with the template and the last-applied properties, as described in [Comparing properties](#comparing-properties). If nothing differs, UCP saves the new last-applied properties and fingerprints and returns 200 without calling AWS. Saving them matters when the template starts setting a property that already matches AWS: Radius now owns it, so removing it later clears it.
 
-**4. Finish the operation.** Before it calls AWS, UCP saves the new last-applied properties and fingerprints on the record as **pending values**. It then saves an operation and returns 201. A UCP worker polls Cloud Control until AWS finishes. On success, it saves the identifier if AWS assigned it, moves the pending values to last-applied, and clears the client token.
+**4. Finish the operation.** Before it calls AWS, UCP saves the new last-applied properties and fingerprints on the record as **pending values**. It then saves an operation and returns 201. A UCP worker polls Cloud Control, or asks the native handler, until AWS finishes. On success, it saves the identifier if AWS assigned it, moves the pending values to last-applied, and clears the client token.
 
 When an update does not succeed, what UCP keeps depends on whether AWS could have changed anything:
 
@@ -286,7 +292,7 @@ When a create does not succeed:
 
 - **The create failed in AWS, or AWS rejected the first attempt:** UCP removes the record, so the next deploy starts over.
 - **AWS rejected a create sent again with an earlier client token**, for example because it was throttled: UCP keeps the record and returns the error, because the original create may already have succeeded.
-- **UCP can't tell whether AWS received the create**, such as after a network error: UCP keeps the record with its client token, and the next PUT sends the create again with that token right away, without waiting for the record to go stale.
+- **UCP can't tell whether AWS received the create**, such as after a network error: UCP keeps the record with its client token. The next PUT sends the create again with that token right away, without waiting for the record to go stale. A native handler first looks for the create, as described in [Finding a lost create](#finding-a-lost-create).
 
 ### Comparing properties
 
@@ -374,7 +380,15 @@ Neither route saves a record or checks the owner, because reading another owner'
 
 ### Deleting a resource
 
-A DELETE by alias reads the record, checks the owner, deletes the resource in AWS by the record's identifier, and then removes the record. If AWS says the resource does not exist, UCP only removes the record. If the record has no AWS identifier yet but has a client token, AWS may have accepted its first create. UCP marks the record in progress, so a competing PUT gets 409 instead of sending the same create, and then sends the create again with that client token, gets the identifier from Cloud Control's original request, and deletes the resource. The resend never includes write-only values, and UCP clears the pending fingerprints, because the resend may be what creates the resource. If AWS never received the first create, this creates the resource and then deletes it. If AWS rejects the resend, the DELETE returns that error and keeps the record, because the original create may have succeeded. Cloud Control only remembers a client token for 36 hours, so after that the resend can create a second resource. UCP removes the record without calling AWS only when it has neither an identifier nor a client token. If there is no record, UCP returns 204 without calling AWS, so a retried DELETE never deletes a different resource that happens to have the alias as its identifier.
+A DELETE by alias reads the record, checks the owner, deletes the resource in AWS by the record's identifier, and then removes the record. If AWS says the resource does not exist, UCP only removes the record. If there is no record, UCP returns 204 without calling AWS, so a retried DELETE never deletes a different resource that happens to have the alias as its identifier.
+
+A record with a client token but no AWS identifier has a first create that AWS may have accepted. UCP marks the record in progress, so a competing PUT gets 409 instead of sending the same create. Then it sends the create again with that client token, gets the identifier from Cloud Control's original request, and deletes the resource. A native handler finds the create as described in [Finding a lost create](#finding-a-lost-create).
+
+- The resend never includes write-only values, and UCP clears the pending fingerprints, because the resend may be what creates the resource. If AWS never received the first create, this creates the resource and then deletes it.
+- If AWS rejects the resend, the DELETE returns that error and keeps the record, because the original create may have succeeded.
+- Cloud Control only remembers a client token for 36 hours, so after that the resend can create a second resource.
+
+UCP removes the record without calling AWS only when it has neither an identifier nor a client token.
 
 ### Operations
 
@@ -402,16 +416,85 @@ UCP queues Cloud Control operations with a 37-hour timeout instead of the async 
 
 ### Native handlers
 
-Since this design was written, UCP also deploys some AWS types through native handlers, which call each AWS service's own API instead of Cloud Control. They cover types that Cloud Control cannot create in a region, and types with no CloudFormation type at all. A native type uses the same record, owner check, identifier search, comparison, fingerprints, pending values, and stale rules. These parts differ:
+Cloud Control cannot create some AWS types in some regions, and some AWS resources, such as an S3 bucket's Requester Pays setting, have no CloudFormation type at all. For these, UCP calls the AWS service's own API through a **native handler**, one for each type. A native type uses the same record, owner check, identifier search, property comparison, fingerprints, pending values, and stale rules as a Cloud Control type. This section covers what differs. [Native handlers in AWS Support in UCP](../../../docs/ucp/aws.md#native-handlers) describes the handler interface.
 
-- UCP makes the operation ID, and the worker asks the handler for progress instead of polling Cloud Control.
-- A handler finds a create whose response was lost in one of three ways: it reads AWS by an identifier saved before the create, it sends the create again with the client token, or it searches AWS for the resource.
-- A call that the AWS SDK retried counts as possibly applied, not rejected, because an earlier attempt may have reached AWS.
-- When AWS can't take a call yet, for example because a parent resource is busy, the PUT or DELETE gets 409 and nothing changes. UCP can instead have the worker wait and send the call later, but no handler turns that on yet.
-- A type whose identifier names one resource across the account, such as an IAM user-to-group addition, is searched for across every region of the account.
-- A type can declare what a DELETE does, such as reset a setting or remove only the record, instead of deleting the resource.
+#### Choosing a handler
 
-[Native handlers in AWS Support in UCP](../../../docs/ucp/aws.md#native-handlers) describes the handler interface and each recovery rule.
+UCP picks the handler for each type and region:
+
+| Type                                                                   | Handler                                                                                                                                                                                                         |
+|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Has no CloudFormation type                                             | Its native handler                                                                                                                                                                                              |
+| Has a native handler, and Cloud Control cannot create it in the region | Its native handler                                                                                                                                                                                              |
+| Has a native handler, and Cloud Control can create it in the region    | What the handler declares. A handler keeps its type when it does something Cloud Control doesn't, such as taking a final snapshot when it deletes a DocumentDB cluster. Otherwise Cloud Control serves the type |
+| Any other type                                                         | Cloud Control                                                                                                                                                                                                   |
+
+An operation always finishes with the handler that started it, which the record saves, even if the region gains or loses Cloud Control support in the meantime.
+
+For a native operation, UCP makes the operation ID, and the worker asks the handler for progress until the operation finishes or the handler's timeout passes.
+
+#### Finding a lost create
+
+When a create's response is lost, UCP has to find out whether AWS made the resource before it sends the create again. Each handler does this in one of three ways:
+
+| What the handler knows                                                              | How UCP finds the create                                                                                                                                               |
+|-------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| The identifier, before the create, because the template sets it or UCP generates it | UCP saves the identifier on the record before the create, and reads AWS by it                                                                                          |
+| Nothing before the create, and the AWS API takes an idempotency token               | UCP sends the create again with the record's client token, and AWS returns the first resource                                                                          |
+| Nothing before the create, and the AWS API takes no token                           | The handler searches AWS for the resource, by a tag with the client token or by values AWS keeps unique. UCP sends the create again only when the search finds nothing |
+
+UCP marks the record in progress before it searches or sends the create again, so two requests don't send it at the same time.
+
+#### When AWS doesn't show a create yet
+
+Some AWS reads and lists show a new resource a few seconds after the create. Until then, a lookup can't tell "AWS doesn't show it yet" from "AWS never got the create". Getting this wrong leaves a resource in AWS with no record, or creates a second one.
+
+So each native handler declares how long AWS may take to show a create, called its **visibility window**, of at most 2 minutes. UCP saves on the record when it last sent the create. Within the window, plus 5 seconds for clock differences between UCP replicas, a lookup that finds nothing means "unknown", not "missing":
+
+- The worker keeps reading until AWS shows the create or the window passes.
+- A PUT or DELETE looks again, with short pauses, for at most 20 seconds in all, so the request stays within the Kubernetes API server's 60-second limit. If AWS still doesn't show the create, the request gets 409 with the seconds to wait, keeps the record, and sends nothing.
+- The send time stays after the create finishes. Within the window, a PUT that reads nothing does not create the resource again as if someone had deleted it outside Radius, and a DELETE that AWS answers with "not found" keeps the record.
+
+A record that an older UCP saved has no send time, so UCP uses the time the record was last saved. The request or the worker saves that time on the record before it saves anything else, so later saves do not move the window.
+
+#### Waiting for a busy resource
+
+Some AWS resources can't change while they, or a resource they depend on, are busy. For example, DocumentDB backs up a new cluster right after it is available, and modifies or deletes a cluster only while it is available. A handler reports a busy resource as **not ready**: AWS changed nothing, so the same call can be sent again later.
+
+- When the handler sets a ready timeout, such as 30 minutes, UCP accepts the request with 201 or 202, and the worker sends the call once AWS can take it. It sends the same client token, update token, or delete token, so a delete that waited still takes one final snapshot. If the timeout passes, the operation fails with 409, and nothing was sent to AWS.
+- A call that carries a write-only value can't wait, because UCP never stores the value for the worker to send. It gets 409 with the reason, and so does a call to a handler without a ready timeout.
+- UCP waits only for the first attempt of an operation. A call that sends an operation AWS may already have, such as a delete sent again after a lost response, gets 409 while the resource is busy.
+
+Only one worker sends a waiting call. It claims the call on the record before it calls AWS.
+
+#### Entries of a shared parent
+
+Some native types are entries in a parent that others can add to as well, such as a user in an IAM group, a certificate on a load balancer listener, or a Lake Formation permission. Radius must remove only the entries it added. An entry the parent had before, such as one added outside Radius, stays through a take-over, an update, a failed deploy, and a delete, even when the template lists it.
+
+- Before a create, UCP reads which of the template's entries the parent already has. The create adds only the others, and the alias owns only those.
+- When an update fails, or UCP stops during it, the alias owns the entries it owned before, minus the removals AWS confirmed, plus the entries the update may have added. Those are the entries the read before the update didn't show, whose add succeeded, may have reached AWS, or was in flight. When AWS rejects the update, ownership stays as it was.
+- The handler saves the entries the alias owns on the record right before each call that adds entries, and right after each removal AWS confirms. If UCP stops, the alias owns what the last save says. A successful deploy clears the saved entries.
+- A removal AWS didn't confirm, such as one whose response was lost, keeps the entry owned, and the deploy fails with 500.
+- A deploy that lists an entry another alias holds gets 409 naming that alias. An alias whose operation is running holds every entry its template lists. An update UCP stopped in holds, once it is stale, only the entries it owns, so an entry it never sent doesn't block another alias. As with the identifier search, the check and the save are separate steps, so two deploys that add the same entry at the same moment can both hold it. The entry then stays until the last alias that lists it is deleted.
+
+The saves around each call leave one gap. If UCP stops after it saves the entries for an add but before it sends that call, the record owns an entry the update never added. If someone adds that entry outside Radius before UCP resumes, a later delete removes it.
+
+#### Checking a template
+
+A native handler or the AWS SDK can drop a value the template sets. For example, the SDK leaves out an enum set to `""`, so AWS keeps its old value and every redeploy sends the same update. A native handler rejects a `""` that AWS can't take with 400, before it calls AWS. For an enum, the error names the values AWS accepts.
+
+A handler can also check a template before UCP does anything with it. UCP reads the record, picks the handler that serves the PUT, and runs the check before it resumes, saves, or takes over anything. So a rejected template is never saved for a later DELETE to send again.
+
+These checks apply only to a template being created or updated. An `existing` lookup, an identifier, and a lost create that UCP finds or sends again from the record use the stored values as they are, so a resource created before a check existed can still be read and deleted.
+
+#### Calls the SDK retried
+
+The AWS SDK retries a call after some errors, such as a 500 or a throttle. When an earlier attempt may have reached AWS, AWS's answer to the last attempt doesn't show that nothing changed. So a native handler reports that call's outcome as unknown. UCP handles it like any call whose outcome is unknown, as described in step 4 of [Deploying a resource](#deploying-a-resource), and answers 500, or 429 when AWS throttled the last attempt.
+
+#### Other differences
+
+- A type whose identifier names one resource across the whole account, such as an IAM user-to-group addition, is searched for in every region of the account.
+- A type can declare what a DELETE does: delete the resource, set it back to AWS's default, remove only the record, keep both the resource and the record, or fail with 400.
 
 ### Changes outside UCP
 
@@ -450,15 +533,23 @@ One rule runs through every case: when UCP cannot tell whether a resource exists
 - Another operation is in progress on the resource: 409.
 - A create-only property changed or was removed: 400 naming the property, without its value.
 - The alias contains `/`: 400, because the alias becomes the last part of the resource ID.
+- A native handler can't use a template value, such as `""` for an enum: 400 naming the property.
+- The template lists an entry of a shared parent that another alias holds: 409 naming that alias.
+- AWS can't take the call yet because a resource is busy, and the call can't wait: 409 with the reason.
 - The HMAC key Secret is missing or unreadable: an AWS PUT whose template sets a write-only value, such as a password, fails with 500 naming the Secret before UCP saves anything or calls AWS, because UCP needs the key to make or compare that value's fingerprint. Other AWS PUTs, reads, deletes, and other UCP requests still work. UCP also logs an error when it starts without the key, so a broken install shows up before the first deploy that sets a password.
-- AWS rejects a create, update, or delete: 400 with AWS's message, or 429 when AWS throttled the call. A rejected resend of an earlier create keeps the record, as described in step 4 of [Deploying a resource](#deploying-a-resource).
+- AWS rejects a create, update, or delete: 400 with AWS's message. A rejected resend of an earlier create keeps the record, as described in step 4 of [Deploying a resource](#deploying-a-resource).
 
 **Safe to retry.** A retry picks up where the last attempt stopped, and nothing is created twice.
+
+- AWS throttled the call: 429 with the code `Throttled`, which the Deployment Engine retries. A call AWS throttled on every attempt changed nothing.
+- AWS may not show a native create yet: 409 with the seconds to wait. The record stays, and nothing is sent to AWS, as described in [When AWS doesn't show a create yet](#when-aws-doesnt-show-a-create-yet).
+- The SDK retried a native call after an attempt that may have reached AWS, or AWS didn't confirm the removal of an entry: 500. The values stay possibly applied, and the entry stays owned.
+- A waiting operation passes its ready timeout: the operation fails with 409, and nothing was sent to AWS.
 
 - Reading or searching records fails for a reason other than "not found": 500, which the Deployment Engine retries. A failed read is never treated as "no record", because UCP would then create a duplicate.
 - Saving a record or pending values fails before UCP calls AWS: 500, and AWS is not called.
 - Reading the resource from AWS fails for a reason other than "not found": the deploy fails, and nothing is created or changed.
-- UCP stops after AWS accepted a create, before it saved the request token: the retry sends the same client token, and Cloud Control returns the first request. Cloud Control only remembers a client token for 36 hours, so a retry after that creates a second resource.
+- UCP stops after AWS accepted a create, before it saved the request token: the retry sends the same client token, and Cloud Control returns the first request. Cloud Control only remembers a client token for 36 hours, so a retry after that creates a second resource. A native handler finds the create as described in [Finding a lost create](#finding-a-lost-create). If AWS takes longer than the handler's visibility window to show the create, UCP can still miss it.
 - UCP stops before it queues an operation, or the worker stops polling: the record stays in progress, so other requests get 409. After 10 minutes the record is stale, and the next PUT or DELETE resumes the operation, as described in [Operations](#operations).
 - A call to AWS fails with a network or server error, so UCP can't tell whether AWS received it: the deploy fails, and the next deploy sends a create again with the same client token, or sends an update's values again, as described in step 4 of [Deploying a resource](#deploying-a-resource).
 - Cloud Control no longer has the request the worker is polling: the operation fails and asks the user to deploy again. An update's values are kept as possibly applied.
@@ -467,7 +558,7 @@ One rule runs through every case: when UCP cannot tell whether a resource exists
 
 **Repaired by the next deploy.**
 
-- The resource was deleted outside Radius: AWS returns "not found", so UCP creates it again and updates the record.
+- The resource was deleted outside Radius: AWS returns "not found", so UCP creates it again and updates the record. For a native type that UCP created, this happens only after the create's visibility window.
 
 ## Security
 
@@ -475,13 +566,11 @@ One rule runs through every case: when UCP cannot tell whether a resource exists
 - Helm also keeps the HMAC key in its release history, because the chart generates the Secret. Anyone who can read Helm release history or its backups can recover the key. The fingerprints protect against someone who can read only the data store, not against those readers.
 - Errors name properties but never include their values.
 - The owner check stops one app from changing another app's resource through a shared alias by accident. It is not access control: the caller sets the owner header, so anyone who can call UCP can send any owner.
-- UCP uses the same AWS credential as before this design. A DELETE that recovers an uncertain create sends the create again, so a credential that can only delete is not enough. The credential already needs create permissions to deploy the resource.
+- UCP uses the same AWS credential as before this design. A DELETE that recovers an uncertain create sends the create again, so a credential that can only delete is not enough. The credential already needs create permissions to deploy the resource. A create of entries in a shared parent reads the parent first, so it also needs the type's read permission.
 
 ## Test plan
 
-All of these are implemented, except the two functional tests marked as still proposed.
-
-- **Unit tests**, in `pkg/ucp/frontend/controller/awsproxy`, `pkg/ucp/aws/records`, and `pkg/aws/operations`. Native handlers also run the shared suite in `pkg/ucp/aws/native/nativetest`.
+- **Unit tests**, in `pkg/ucp/frontend/controller/awsproxy`, `pkg/ucp/aws/records`, and `pkg/aws/operations`
   - take over or create when there is no record: by `name`, by properties, and neither
   - each row of the property comparison table, including nested paths, a changed array item, and a removed create-only property
   - a DB subnet group whose `SubnetIds` AWS returns in a different order: no AWS call
@@ -507,13 +596,23 @@ All of these are implemented, except the two functional tests marked as still pr
   - DELETE by an alias; by an alias whose resource AWS no longer has (record removed); by an alias whose record has a client token but no identifier (create sent again with that token and without write-only values, pending fingerprints cleared, then the resource deleted); by one with neither (record removed, nothing sent to AWS); and by an alias with no record (204, nothing sent to AWS)
   - a missing HMAC key: UCP logs an error at startup, an AWS PUT that sets a write-only value fails with 500 before saving a record or calling AWS, and an AWS PUT without one, reads, and deletes still work
   - operation status from UCP's data store
-- **Functional tests through `rad deploy` and the Deployment Engine**, in `test/functional-portable/corerp/cloud/mechanics/aws_idempotency_test.go`
+  - a handler for each kind of type, and an operation that finishes with the handler that started it after the region's routing changes
+- **Shared suite for native handlers**, in `pkg/ucp/aws/native/nativetest`, which every native handler runs against an in-memory AWS
+  - a create lost before and after it reached AWS, for each way of finding a lost create
+  - a create AWS shows late: the worker waits, a PUT or DELETE finds it within the request or gets 409, and a record an older UCP saved gets a send time
+  - a busy resource: the request is accepted, the worker sends the call with the same tokens, a call with a write-only value gets 409, and the ready timeout fails the operation with 409
+  - entries of a shared parent: each call of a create or update rejected, lost before it reached AWS, and lost after it took effect, and UCP stopping after each call. The record then owns exactly the entries the alias may have added
+  - a throttle before each call, and a throttled retry of a call whose response was lost
+  - a redeploy of an empty list or string: no AWS call
+  - a template a handler's check rejects: nothing saved, and a lost create's stored values still read
+- **Functional tests through `rad deploy` and the Deployment Engine**
   - deploy a CloudWatch Logs query definition twice, and check that one exists. AWS assigns its identifier, like a VPC's
   - remove a property, and check that it is cleared
   - redeploy an unchanged write-only value, and check that the redeploy succeeds
   - delete a recipe with two AWS output resources, and check that both are gone
-  - still proposed: change a create-only property, and check for the 400
-  - still proposed: reference a resource created by another template with an alias-only `existing` block, and check that the read returns it
+  - change a create-only property, and check for the 400
+  - reference a resource created by another template with an alias-only `existing` block, and check that the read returns it
+  - redeploy and delete each native type, and check that a delete takes one final snapshot where the type takes one
 - **Deployment Engine tests**: PUT by alias, the owner header, and the `existing` routes
 
 ## Alternatives considered
