@@ -2,49 +2,30 @@
 
 - **Author**: Karishma Chawla (@kachawla)
 - **Date**: 2026-11
-- **Status**: In review
 
 ## Summary
 
-Before this design, a Bicep template could only declare the AWS types that Cloud Control fully manages. Types AWS can create and delete but not update, such as an EC2 placement group, and types AWS creates on its own, such as an AMI, had no Bicep type. Some widely used types, such as the DocumentDB cluster, can't be created through Cloud Control at all, and many AWS resources, such as an S3 object, have no CloudFormation type, so Radius couldn't deploy them in any way.
+With Cloud Control alone, a Bicep template can only declare the AWS types that Cloud Control fully manages. Types AWS can create and delete but not update, such as an EC2 placement group, and types AWS creates on its own, such as an AMI, have no Bicep type. Some widely used types, such as the DocumentDB cluster, can't be created through Cloud Control in most regions, and many AWS resources, such as an S3 object, have no CloudFormation type at all.
 
-This design keeps Cloud Control as the default. For a type Cloud Control can't create in the request's region, or a resource with no CloudFormation type, UCP calls a native handler: code that calls the service's own API and uses the same record as every other AWS resource, so a redeploy behaves the same either way. Bicep gets a type for everything UCP can serve, and recipes can output values AWS returns only through a separate call, such as MSK broker addresses.
-
-## Status
-
-Most of this design is built. [AWS support in UCP](../../../docs/ucp/aws.md) describes what shipped in detail.
-
-| Part                                                                                                                                                               | Status                                                                                            |
-|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
-| Native handlers for the 23 types Cloud Control can't create in every region                                                                                        | Done                                                                                              |
-| Bicep types for create-and-delete-only and read-only types, and Bicep types generated from Radius schemas                                                          | Done                                                                                              |
-| Release check that `bicep-types-aws` pins the Radius commit the release ships                                                                                      | Done                                                                                              |
-| Extra read for MSK broker addresses                                                                                                                                | Done                                                                                              |
-| Support for types with no CloudFormation type, and 39 such types that apps and recipes use, such as KMS grants, RDS tenant databases, and OpenSearch VPC endpoints | Done. Bicep types for the newest ones arrive with the next Radius pin update in `bicep-types-aws` |
-| Keeping an EC2 or RDS instance running or stopped                                                                                                                  | Done                                                                                              |
-| Bedrock and Transcribe fine-tuning, SageMaker hub content, and more Redshift add-ons                                                                               | Planned                                                                                           |
-| Data writes, such as the S3 object, and running something during a deploy                                                                                          | Planned, tracked separately                                                                       |
-| Account and region settings, purchases, platform resources such as VPC routing, accepting requests from other accounts, and taking over resources AWS created      | Planned, tracked separately                                                                       |
-| Upgrade check that lets a release remove a handler after Cloud Control takes its type over                                                                         | Planned                                                                                           |
-| A rotating sample run of a few low-cost native types against real AWS                                                                                              | Planned                                                                                           |
+This design keeps Cloud Control as the default. For a type Cloud Control can't create in the request's region, a type whose native handler does something Cloud Control doesn't, such as a final snapshot on delete, or a resource with no CloudFormation type, UCP calls a native handler: code that calls the service's own API and uses the same record as every other AWS resource, so a redeploy behaves the same either way. Bicep gets a type for everything UCP can serve, and recipes can output values AWS returns only through a separate call, such as MSK broker addresses.
 
 ## Background
 
-### How AWS resources were handled before this design
+### How Cloud Control serves AWS resources
 
-A Bicep template declares an AWS resource with an `AWS.*` type, such as `AWS.S3/Bucket`. The Deployment Engine sends it to UCP, and UCP called the AWS Cloud Control API, one API that creates, reads, updates, and deletes CloudFormation resource types. Bicep recipes deploy AWS resources the same way. The Bicep types come from the `bicep-types-aws` repo, where a weekly workflow downloaded the schema of every type Cloud Control fully manages and opened a pull request when they changed.
+A Bicep template declares an AWS resource with an `AWS.*` type, such as `AWS.S3/Bucket`. The Deployment Engine sends it to UCP, and UCP calls the AWS Cloud Control API, one API that creates, reads, updates, and deletes CloudFormation resource types. Bicep recipes deploy AWS resources the same way. The Bicep types come from the `bicep-types-aws` repo, where a weekly workflow downloads AWS's schemas and opens a pull request when they change.
 
 UCP keeps a **resource record** for each AWS resource it deploys, as described in the [idempotent AWS deployments design](2026-10-idempotent-aws-deployments.md), stored under a resource ID that ends in the template's `alias`. It holds the **AWS identifier**, the value AWS finds the resource by, such as a cluster identifier, plus the owner, the properties Radius applied last time, and a keyed **fingerprint** of each write-only value, such as a password, so an unchanged password isn't sent again. UCP saves the record as in progress before calling AWS, and a UCP worker waits for AWS and then updates it.
 
-When Cloud Control can't fully manage a type, UCP returns a clear 400 instead of the Cloud Control error. It still does for every type this design doesn't serve:
+When Cloud Control can't fully manage a type and no native handler serves it, UCP returns a clear 400 instead of the Cloud Control error:
 
-| Type                                                                   | What UCP returns                                                    |
-|------------------------------------------------------------------------|---------------------------------------------------------------------|
-| Can't be created through Cloud Control, such as the DocumentDB cluster | 400 saying Cloud Control does not support the type                  |
-| Create and delete only, such as the placement group                    | Create works. A change fails with 400 naming the changed properties |
-| Read-only, created by AWS, such as an AMI                              | 400 on a deploy, saying the type can only be used with `existing`   |
-| Legacy, with a replacement, such as `AWS::IAM::Policy`                 | 400 naming the replacement                                          |
-| Deprecated service or CloudFormation template feature                  | 400 saying Radius does not support the type                         |
+| Type                                                   | What UCP returns                                                    |
+|--------------------------------------------------------|---------------------------------------------------------------------|
+| Can't be created through Cloud Control                 | 400 saying Cloud Control does not support the type                  |
+| Create and delete only, such as the placement group    | Create works. A change fails with 400 naming the changed properties |
+| Read-only, created by AWS, such as an AMI              | 400 on a deploy, saying the type can only be used with `existing`   |
+| Legacy, with a replacement, such as `AWS::IAM::Policy` | 400 naming the replacement                                          |
+| Deprecated service or CloudFormation template feature  | 400 saying Radius does not support the type                         |
 
 UCP reads whether Cloud Control supports a type from CloudFormation at run time, so a type starts working without a Radius release when AWS adds support for it. Recipes never mark a resource of a read-only type as managed by Radius, so deleting a recipe never deletes an AMI it referenced.
 
@@ -112,14 +93,12 @@ resource config 'AWS.S3/Object@default' = {
 }
 ```
 
-Before this design, only the server and the bucket worked. The template failed to build, because Bicep had no type for the other four:
+With Cloud Control and AWS's schemas alone, only the server and the bucket work. The template fails to build, because Bicep has no type for the other four:
 
-- **The AMI** is a read-only type. UCP could already read it, but the Bicep types left out read-only types, so even `existing` couldn't reference it.
-- **The placement group** is a create-and-delete-only type. UCP could already create and delete it, but the Bicep types left out every type Cloud Control can't update.
-- **The DocumentDB cluster** can't be created through Cloud Control. Even with a Bicep type, UCP returned 400.
+- **The AMI** is a read-only type. UCP can read it, but AWS's schemas alone give Bicep no type for it, so even `existing` can't reference it.
+- **The placement group** is a create-and-delete-only type. UCP can create and delete it, but Bicep has no type for a type Cloud Control can't update.
+- **The DocumentDB cluster** can't be created through Cloud Control in most regions. Where it can, Cloud Control deletes it without a final snapshot.
 - **The config file** is an S3 object. S3's API can create one, but CloudFormation has no type for it, so neither Cloud Control nor Bicep knows about it.
-
-With what is built so far, the AMI, the placement group, and the DocumentDB cluster deploy. The config file waits for the S3 object type, which is planned.
 
 ## Goals and non-goals
 
@@ -129,13 +108,16 @@ With what is built so far, the AMI, the placement group, and the DocumentDB clus
 - A user can reference read-only types, such as an AMI, with `existing`.
 - Redeploying behaves the same whichever handler serves the type: it updates the same resource, clears removed properties, and never sends an unchanged password or returns one the user sent.
 - Deleting a database or file system keeps a final snapshot or backup by default, where AWS supports one.
+- A deploy that finds an AWS resource busy, such as a DocumentDB cluster taking its first backup, waits for it instead of failing.
+- Radius removes a member of a shared group or list, such as a user in an IAM group, only when a deploy that succeeded listed it, never because a failed deploy listed it.
 - A recipe can output connection values AWS returns only through a separate call, such as MSK broker addresses.
 
 ### Non-goals
 
-- Types Radius can't serve: those in retired services or services closed to new customers, such as IoT Events, WAF Classic, FinSpace, WorkMail, and Managed Blockchain; those that can't work with AWS credentials or whose parent AWS no longer lets anyone create, such as the Alexa skill and Kinesis SQL application outputs; and those whose lost create AWS gives no way to find, the Chime SDK voice connector group and the WAF API key. There is nothing a new user can deploy to, or a crash during create can't be recovered safely. They keep today's 400, and types Cloud Control already manages in closed services keep working.
-- Credentials AWS returns only once, such as IAM access keys, IAM service-specific credentials, Lightsail bucket access keys, Grafana workspace API keys and service account tokens, and Systems Manager activation codes: a lost create response can't be recovered, and Radius uses role-based credentials (IRSA and EKS Pod Identity) instead. Left out for now; may revisit.
+- Types Radius can't serve: those in retired services or services closed to new customers, such as IoT Events, WAF Classic, FinSpace, WorkMail, and Managed Blockchain; those that can't work with AWS credentials or whose parent AWS no longer lets anyone create, such as the Alexa skill and Kinesis SQL application outputs; and those whose lost create AWS gives no way to find, the Chime SDK voice connector group and the WAF API key. There is nothing a new user can deploy to, or a crash during create can't be recovered safely. They keep the 400, and types Cloud Control already manages in closed services keep working.
+- Credentials AWS returns only once, such as IAM access keys, IAM service-specific credentials, Lightsail bucket access keys, Grafana workspace API keys and service account tokens, and Systems Manager activation codes: a lost create response can't be recovered, and Radius uses role-based credentials (IRSA and EKS Pod Identity) instead. May revisit when customers ask.
 - Types that delete what the template doesn't list, such as Route 53 record sets that remove every other record, all entries of a CloudFront key-value store, and all IP routes of a directory: they would delete things someone else added.
+- Starting long-running training from a deployment, such as Bedrock model customization and Transcribe custom language models: like Azure, where fine-tuning and custom speech training are separate calls outside ARM, a template deploys the service around the model, not the training. May revisit when customers ask.
 - Reading secret values from AWS in a recipe, like Azure's `listKeys()`: it needs its own authorization design.
 - Watching AWS between deploys, for status or for changes made outside Radius: the app graph shows the Radius resource's status, and the next deploy changes back any property the template sets.
 - Checking whether a template's author may do something: Radius acts with its configured AWS credential, so any template can do what that credential allows.
@@ -155,9 +137,9 @@ flowchart LR
   subgraph Radius["Radius control plane"]
     direction LR
     DE("Deployment Engine") --> U("UCP")
-    U --> R{{"No CloudFormation type, or Cloud Control<br/>can't create it in this region?"}}
+    U --> R{{"Native handler, and Cloud Control can't create<br/>the type here or can't replace the handler?"}}
     R -->|"Yes"| N("Native handler<br/><small>new</small>")
-    R -->|"No"| CC("Cloud Control client<br/><small>as today</small>")
+    R -->|"No"| CC("Cloud Control client<br/><small>default</small>")
   end
 
   subgraph AWS["AWS"]
@@ -187,7 +169,7 @@ flowchart LR
 In the example:
 
 - The AMI gets a Bicep type marked read-only, so a template can reference it with `existing`. A declaration that would try to create it gets a Bicep warning (BCP245), and UCP rejects the deploy with its existing 400 telling the user to use `existing`. The placement group gets a Bicep type. UCP already serves both through Cloud Control.
-- The DocumentDB cluster can't be created through Cloud Control in any region today, so its native handler calls `CreateDBCluster`. UCP saves its record under `app-docdb`, so the next deploy updates the same cluster and doesn't resend an unchanged password.
+- The DocumentDB cluster's native handler serves it in every region, because Cloud Control can't create it in most and deletes it without a final snapshot in the rest. The handler calls `CreateDBCluster`. UCP saves its record under `app-docdb`, so the next deploy updates the same cluster and doesn't resend an unchanged password.
 - The config file goes to the S3 object's native handler, which calls `PutObject`. Deleting the app deletes the file.
 
 MSK clusters also get an [extra read](#extra-read-for-msk-clusters) for their broker addresses.
@@ -196,25 +178,32 @@ MSK clusters also get an [extra read](#extra-read-for-msk-clusters) for their br
 
 ### Which handler serves each type
 
-| Type in CloudFormation                                                     | Before this design                     | With this design                                                                                                        |
-|----------------------------------------------------------------------------|----------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
-| Fully managed by Cloud Control                                             | Cloud Control                          | No change                                                                                                               |
-| Create and delete only                                                     | Cloud Control, with no Bicep type      | Cloud Control. Bicep type added                                                                                         |
-| Read-only, created by AWS                                                  | Cloud Control read, with no Bicep type | Cloud Control read. Bicep type marked read-only                                                                         |
-| Can't be created through Cloud Control in the request's region, still used | 400                                    | Native handler for 23 types. The rest keep the 400 (types Radius can't serve, and once-only credentials, are non-goals) |
-| No CloudFormation type                                                     | No Bicep type                          | Native handler with a hand-written schema                                                                               |
-| Legacy, with a replacement                                                 | 400 naming the replacement             | No change. `AWS::IAM::UserToGroupAddition` moves off this list to the native list                                       |
-| Deprecated service or CloudFormation template feature                      | 400                                    | No change                                                                                                               |
+| Type in CloudFormation                                | With Cloud Control alone               | With this design                                                                                                        |
+|-------------------------------------------------------|----------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
+| Fully managed by Cloud Control                        | Cloud Control                          | Cloud Control                                                                                                           |
+| Create and delete only                                | Cloud Control, with no Bicep type      | Cloud Control, with a Bicep type                                                                                        |
+| Read-only, created by AWS                             | Cloud Control read, with no Bicep type | Cloud Control read, with a Bicep type marked read-only                                                                  |
+| Can't be created through Cloud Control in some region | 400 in that region                     | Native handler for 23 types. The rest keep the 400 (types Radius can't serve, and once-only credentials, are non-goals) |
+| No CloudFormation type                                | No Bicep type                          | Native handler with a hand-written schema                                                                               |
+| Legacy, with a replacement                            | 400 naming the replacement             | 400 naming the replacement, except `AWS::IAM::UserToGroupAddition`, which a native handler serves                       |
+| Deprecated service or CloudFormation template feature | 400                                    | 400                                                                                                                     |
 
 UCP picks the handler in three steps:
 
 1. **Hand-written type**, with no CloudFormation type: UCP recognizes it from the list of handlers in the Radius code and always uses its native handler. It never asks CloudFormation about it.
-2. **One of the 23 native types**, also known from that list: UCP calls CloudFormation's `DescribeType` for the type in the request's region. If AWS reports it `NON_PROVISIONABLE`, meaning Cloud Control can't create it there, the native handler serves it. Otherwise Cloud Control does, because AWS maintains it.
-3. **Every other type**: Cloud Control, as today.
+2. **One of the 23 native types**, also known from that list: UCP calls CloudFormation's `DescribeType` for the type in the request's region. If AWS reports it `NON_PROVISIONABLE`, meaning Cloud Control can't create it there, the native handler serves it. Elsewhere the handler's routing decides, as in the table below.
+3. **Every other type**: Cloud Control.
 
-UCP already calls `DescribeType` on every PUT to read the type's schema, and caches each answer for 15 minutes per region and type. So the check adds no AWS calls to a deploy, and a GET, DELETE, or list of a native type usually hits the cache. A region that gains Cloud Control support switches within 15 minutes, without a release.
+| Handler's routing       | Where Cloud Control can create the type                                                         | Which handlers                                                                                                                                                                                                                                                        |
+|-------------------------|-------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Keep native             | The native handler serves it, because it does something Cloud Control doesn't                   | 13: the DocumentDB cluster and FSx file system, whose deletes take a final snapshot or backup; the four types that add members to a shared parent; three types whose identifier joins several values; and four types no region lets Radius compare with Cloud Control |
+| Switch to Cloud Control | Cloud Control serves it, because AWS maintains it there and it does everything the handler does | The other 10, such as CodeBuild `Project`                                                                                                                                                                                                                             |
 
-Legacy types never get a handler, because their replacement already works. They include `AWS::Elasticsearch::Domain`, replaced by `AWS::OpenSearchService::Domain`, and `AWS::Route53::RecordSetGroup`, replaced by `AWS::Route53::RecordSet`.
+Each native handler declares its routing, with a one-line reason, or UCP fails to start. So a handler never loses what only it does, such as a final snapshot, when AWS adds Cloud Control support for its type in a new region.
+
+UCP calls `DescribeType` on every PUT to read the type's schema, and caches each answer for 15 minutes per region and type. So the check adds no AWS calls to a deploy, and a GET, DELETE, or list of a native type usually hits the cache. A region that gains Cloud Control support switches a type whose handler switches within 15 minutes, without a release.
+
+Legacy types never get a handler, because their replacement works. They include `AWS::Elasticsearch::Domain`, replaced by `AWS::OpenSearchService::Domain`, and `AWS::Route53::RecordSetGroup`, replaced by `AWS::Route53::RecordSet`.
 
 ### The 23 native types
 
@@ -229,7 +218,7 @@ Legacy types never get a handler, because their replacement already works. They 
 
 IAM `UserToGroupAddition` was a legacy type, replaced by the `Groups` property of `AWS::IAM::User`. That property only works for users the same template creates, so without this type a template can't add an existing user to its group.
 
-A type is on this list when Cloud Control can't create it in at least one region, and leaves once every region supports it, because AWS adds support region by region. In November 2026, across 17 regions:
+A type is on this list when Cloud Control can't create it in at least one region, because AWS adds support region by region. A type whose handler switches leaves the list once every region supports it. A type whose handler keeps native stays. In November 2026, across 17 regions:
 
 | Type                      | Cloud Control can create it     | Cloud Control can't create it                                       |
 |---------------------------|---------------------------------|---------------------------------------------------------------------|
@@ -245,7 +234,7 @@ Some types behave differently from what their CloudFormation schema suggests:
 | AppSync `GraphQLSchema`   | AppSync has no call to delete a schema, so its metadata sets `onDelete: nothing`. A failed schema creation is a rejected outcome, so the next deploy sends the create again                                                                   |
 | DAX `Cluster`             | `Tags` is an object in the schema, not a list                                                                                                                                                                                                 |
 | DocumentDB `DBCluster`    | A restore, from a snapshot or another cluster, takes fewer properties than a create. A template that restores and also sets one the restore can't take, such as `MasterUserPassword`, gets 400 naming the properties to set in a later deploy |
-| DocumentDB `DBInstance`   | `AutoMinorVersionUpgrade` is now a cluster setting. `ModifyDBInstance` rejects it, and the user gets AWS's 400                                                                                                                                |
+| DocumentDB `DBInstance`   | `AutoMinorVersionUpgrade` is a cluster setting. `ModifyDBInstance` rejects it, and the user gets AWS's 400                                                                                                                                    |
 | Lake Formation `Resource` | `DescribeResource` doesn't return `ResourceArn`, so the handler takes it from the identifier                                                                                                                                                  |
 | MediaLive `Channel`       | A `ChannelClass` change needs `UpdateChannelClass`, which can't carry other changes, so a template that changes the class and other settings is rejected before any call                                                                      |
 
@@ -256,17 +245,18 @@ A region can switch a type to Cloud Control later, so a record must work with ei
 - **Both store the same AWS identifier**: the native schema's primary identifier, computed as the handler declares, even when the service API finds the resource by another value. A type's CloudFormation schema can differ by region. Where Cloud Control serves it, the schema has handlers and its own primary identifier, such as CodeBuild `Name`, Client VPN association `ClientVpnEndpointId|AssociationId`, Service Catalog share `PortfolioId`, and DAX `ClusterName`. Elsewhere the schema has no handlers and a read-only `Id`, which then has no defined value. The native schema copies the version with handlers. For the 13 types with no handlers in any region, the handler defines `Id`, such as `DBClusterIdentifier` for a DocumentDB cluster or `NetworkAclId|RuleNumber|Egress` for a network ACL entry. 19 of the 23 native schemas use `Id`.
 - **Both use the same property names**, because each native schema is in CloudFormation format, so the last-applied properties mean the same to both.
 - **Both apply the native schema's write-only marks**, so a password the CloudFormation schema doesn't mark is never stored, even when Cloud Control serves the request.
-- **An operation in progress finishes with the handler that started it.** The record saves which one, so a resumed create finds the resource the way it was sent.
+- **An operation in progress finishes with the handler that started it**, even if the routing has changed since. The record saves which one, so a resumed create finds the resource the way it was sent.
+- **A delete uses the handler routing picks.** A resource Cloud Control created is deleted natively when routing picks the native handler, so a DocumentDB cluster still gets its final snapshot.
 
 ### How a native handler works
 
 Each handler is hand-written Go, one file per type, built on shared code for retries, waiters, AWS error mapping, and tags. A deploy of the DocumentDB cluster goes through the same steps as a Cloud Control type:
 
-1. UCP asks CloudFormation for the provisioning type of `AWS::DocDB::DBCluster` in the request's region. It is `NON_PROVISIONABLE`, so UCP uses the native handler for the rest of the request.
+1. UCP picks the native handler for `AWS::DocDB::DBCluster`, as in [Which handler serves each type](#which-handler-serves-each-type).
 2. UCP reads the record for `app-docdb` and checks the owner. With no record, it takes over a cluster AWS already has, found by `DBClusterIdentifier`, or creates one.
 3. With a record, UCP reads the cluster through the handler and compares it with the template and the last-applied properties. If nothing changed, it returns 200 without calling AWS. A change to a create-only property gets 400 from the native schema before the handler is called, because a service API may ignore a change Cloud Control would reject.
 4. UCP saves the record as in progress, with the new last-applied properties and fingerprints as pending values, and which handler serves the operation.
-5. The handler makes the service's start call, such as `CreateDBCluster` or `ModifyDBCluster`. If AWS rejects it, the user gets 400 with AWS's message, and UCP drops the pending values. If AWS throttles it, the user gets 429 with the code `Throttled`, which the Deployment Engine retries.
+5. The handler makes the service's start call, such as `CreateDBCluster` or `ModifyDBCluster`. If AWS rejects it, the user gets 400 with AWS's message, and UCP drops the pending values. If the cluster is busy, UCP waits, as in [Waiting for a busy resource](#waiting-for-a-busy-resource).
 6. UCP saves the operation and returns the same response a Cloud Control type returns.
 7. A UCP worker polls the handler's read until the cluster is `available`, then saves the AWS identifier and moves the pending values to last-applied.
 
@@ -274,31 +264,36 @@ Only steps 5 and 7 differ from Cloud Control, which returns a request token for 
 
 Many native operations take more than one AWS call: an update followed by tag calls (DocumentDB, DAX, EMR, FSx, MediaLive), CodeBuild's visibility and webhook calls, a Client VPN endpoint with its authorization policy, members applied one per call (IAM user-to-group, ELB v2 listener certificates, VPN gateway route propagation), and Lake Formation permissions (revoke, then grant) and resources (deregister, then register to switch to the service-linked role). Any of them can fail partway, so UCP sorts each failed operation into one of four outcomes:
 
-| Outcome                                               | What UCP does                                                                                                                                 |
-|-------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
-| Rejected before any change                            | Drops the pending values, as if nothing happened                                                                                              |
-| Partly applied                                        | Keeps the pending values as possibly applied, so a later removal clears them. The next deploy reads AWS and makes only the calls still needed |
-| Unknown, because UCP stopped before it saw the result | The same as partly applied                                                                                                                    |
-| Fully applied                                         | Moves the pending values to last-applied, as for any success                                                                                  |
+| Outcome                                                | What UCP does                                                                                                                                 |
+|--------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------|
+| Rejected before any change                             | Drops the pending values, as if nothing happened                                                                                              |
+| Partly applied                                         | Keeps the pending values as possibly applied, so a later removal clears them. The next deploy reads AWS and makes only the calls still needed |
+| Unknown, because UCP can't tell whether AWS applied it | The same as partly applied                                                                                                                    |
+| Fully applied                                          | Moves the pending values to last-applied, as for any success                                                                                  |
 
 UCP reconciles from what AWS shows instead of saving progress for each call, because a normal update already reads AWS and makes only the changes still needed.
 
-Four types add members to a parent: IAM `UserToGroupAddition`, ELB v2 `ListenerCertificate`, `VPNGatewayRoutePropagation`, and Lake Formation `Permissions`. Each manages only the members its template lists, so members added outside Radius stay through take-over, update, and delete. For the first three, the identifier is the parent plus a name from the operation ID. An update removes members first, and a failure while removing counts as rejected, so the record keeps every member it may still have to remove. Two aliases never hold the same member: a deploy that lists a member another alias holds gets 409 naming that alias. Lake Formation `DataLakeSettings` with `MutationType: APPEND` works the same way for data lake admins.
+AWS's answer doesn't always say what happened, so two rules decide the outcome:
+
+- **A retried call is unknown.** The AWS SDK retries a call after a server error or a lost response. If AWS then answers with a client error, such as `AlreadyExists` or "the cluster is not available", the change may come from the call's own earlier attempt. So UCP counts it as unknown, not rejected. A handler checks whether the SDK retried before it reads any answer as busy or rejected. A call whose read to confirm the result fails is unknown too.
+- **Throttling is 429.** When AWS throttles a call, the user gets 429 with the code `Throttled`, which the Deployment Engine retries. AWS changed nothing, unless an earlier attempt of the call may have reached it, and then the outcome is unknown. The same holds for a throttled read that confirms a change.
 
 Each handler also declares:
 
 - **Its schema**, in CloudFormation format, which UCP uses instead of the schema CloudFormation returns, with either handler, so validation, comparison, and Bicep types work as for other types.
+- **Its routing**, keep native or switch to Cloud Control, with its reason.
 - **How to compute and encode its identifier.** By default UCP joins the primary identifier's values with `|`, but a DynamoDB item's key sits inside `Item`, typed by the table's key schema, and an S3 key can contain any character, including `|` and `/`. The AWS identifier stays as AWS gives it, such as a Lake Formation resource ARN with an S3 path. Only the resource address escapes it into one segment. Create, `existing`, recovery, and delete all use the same identifier.
 - **Which operations it supports**, because some types can't list, and some list only under a parent, such as a bucket for S3 objects or a key for KMS grants.
 - **Every secret as write-only**, including ones the CloudFormation schema doesn't mark.
 - **Input-only properties as write-only**, ones a call takes but AWS never returns, so UCP compares them by fingerprint instead of seeing a change on every deploy. Examples are DocumentDB's restore inputs, such as `SnapshotIdentifier` and `RestoreToTime`, AppSync `Definition`, DMS `AllowMajorVersionUpgrade`, FSx `BackupId`, and MediaLive `DryRun`. Arrays AWS returns in its own order get `insertionOrder: false`.
 - **Create-only marks AWS's schema leaves out**, such as DMS `ReplicationInstanceIdentifier` and `AvailabilityZone`, IAM `GroupName`, and FSx fields `UpdateFileSystem` can't change.
-- **Values AWS returns in another form**, such as engine version `5.0` that comes back as `5.0.0`, or a DAX cluster name AWS stores in lowercase, so they don't count as changes. Where it can, it uses the schema's `propertyTransform`, as UCP already does for Cloud Control types.
+- **Values AWS returns in another form**, such as engine version `5.0` that comes back as `5.0.0`, or a DAX cluster name AWS stores in lowercase, so they don't count as changes. Where it can, it uses the schema's `propertyTransform`, as UCP does for Cloud Control types.
 - **A filter when the API also returns other products.** The DocumentDB API also returns RDS and Neptune clusters, so the handler checks `Engine=docdb` before every read, update, and delete, and never changes or deletes an Aurora cluster. A PUT, GET, or `existing` that finds another product gets 409 naming the identifier, and a list leaves it out. A delete treats it as not found: the managed resource is gone and the identifier was reused, so UCP removes the record and the delete succeeds.
 - **Create, update, and delete timeouts**, such as how long a DocumentDB cluster may take to become `available`.
+- **How long to wait for a busy resource**, and **how long AWS may take to show a create**, as described below.
 - **The property that holds the resource's ARN**, in its metadata, so recipes save it on their output resources.
 
-Write-only values are fingerprinted, never stored, and removed from every response: create, read, `existing`, list, and operation results. Before this design, UCP removed only secrets copied from the request, but some APIs return secrets too, such as MediaLive's `CreateChannel`, `UpdateChannel`, `DeleteChannel`, and `DescribeChannel`. Four of the 23 types take secrets. AWS's schema already marks EMR's, and the native schemas of the other 3 mark theirs:
+Write-only values are fingerprinted, never stored, and removed from every response: create, read, `existing`, list, and operation results. Some APIs return secrets too, such as MediaLive's `CreateChannel`, `UpdateChannel`, `DeleteChannel`, and `DescribeChannel`. Four of the 23 types take secrets. AWS's schema already marks EMR's, and the native schemas of the other 3 mark theirs:
 
 | Type                   | Secret property                                                                                   | AWS marks it write-only |
 |------------------------|---------------------------------------------------------------------------------------------------|-------------------------|
@@ -311,33 +306,77 @@ Write-only values are fingerprinted, never stored, and removed from every respon
 
 The other 19 types take none, as listed in the [appendix](#appendix-native-types-with-no-secrets). A property that only points to a secret stored elsewhere, such as MediaLive's `PasswordParam` or FSx's `DomainJoinServiceAccountSecret`, is not a secret.
 
-### Waiting for a busy parent
+### Empty strings AWS can't take
 
-Some AWS resources can't change while a resource they belong to is busy. For example, RDS changes one tenant database of a DB instance at a time, and rejects a change to another until it finishes. A handler handles this in one of two ways:
+Some AWS values can't be `""`. The AWS SDK leaves an enum set to `""` out of the call, and a value that names something, such as a role ARN, a restore source like FSx `BackupId`, or a route table, has no meaning as `""`. If UCP dropped such a value, AWS would keep its old value or use a default, so the template would read as changed on every deploy, or a create would build something the template didn't ask for.
 
-| Handler                                                                 | What the user sees                                                                                                                                    |
-|-------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Answers 409, as RDS tenant databases and Redshift Serverless add-ons do | The deploy gets 409 naming the busy parent, and nothing is sent to AWS. The template orders the resources with `dependsOn`, or the user deploys again |
-| Sets a ready timeout. No handler does yet                               | UCP accepts the request, and its worker sends the call once AWS takes it, or fails the operation once the timeout passes                              |
+So a native handler rejects a template's `""` with 400 naming the property, before its create or update calls, and an enum's error lists the values AWS takes. Only a template's create or update is checked. An `existing` lookup, an identifier, and the values of a lost create that UCP sends again from the record read `""` as before, so a resource deployed earlier can still be read and deleted.
 
-UCP waits only for the first attempt of a call that carries no write-only value, because it never stores those values to send later. A new PUT or DELETE replaces an operation that still waits, because nothing of it reached AWS, and the replaced operation never overwrites the new one's state on the record. CloudFormation's resource handlers work the same way: a handler can report that it is still in progress before it makes any call.
+Some handlers must reject a template before UCP saves anything, because a DELETE would send the saved template again or the deploy would take a setting over: ELB v2 listener certificates, VPN gateway route propagation, and S3 Multi-Region Access Point routes. These handlers also have a validator, which UCP calls on a PUT after it reads the record and before it recovers, reserves, or takes over anything. It calls the validator of the handler that serves the PUT, which is the one that started an unfinished operation.
 
-### Finding a create after a crash
+### Members of a shared parent
 
-If UCP stops after AWS accepted a create but before it saved the result, the next deploy must find that resource instead of creating a second one. Cloud Control does this with the record's client token, a UUID saved before the first create. A service API doesn't, so each native handler says how it finds the resource:
+Some types add a **member**, an entry in a group or list that others can add to as well, to a parent that already exists: IAM `UserToGroupAddition` (users in a group), ELB v2 `ListenerCertificate`, `VPNGatewayRoutePropagation`, Chime Voice Connector termination credentials, Lake Formation `Permissions`, and Lake Formation `DataLakeSettings` with `MutationType: APPEND` (data lake admins). For the first three, the identifier is the parent plus a name from the operation ID.
 
-| Types                                                                                                                                                                           | How the handler finds the resource                                                                                                                                                                                                                                                                      |
-|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| The identifier is known before the create, because the template sets it or the handler generates it: DocumentDB cluster, DAX cluster, DMS replication instance, and most others | UCP saves the identifier on the record before the create and reads AWS by it. If AWS has the resource, UCP waits for it. Otherwise it sends the create again                                                                                                                                            |
-| AWS assigns the identifier, and the API takes an idempotency token: EC2 Client VPN endpoint and association, FSx file system, MediaLive channel                                 | The handler sends the record's client token as that token, so a resent create returns the first resource                                                                                                                                                                                                |
-| The call is safe to repeat: IAM user-to-group addition                                                                                                                          | The handler sends it again. Adding a user who is already in the group changes nothing                                                                                                                                                                                                                   |
-| AWS assigns the identifier, and the API takes no token: EMR cluster, EC2 network interface permission, Kinesis Analytics logging option                                         | Where the API takes tags, such as for an EMR cluster, the handler tags the create with a marker and finds the resource by that tag. UCP removes the marker once it saves the create. Otherwise it finds the resource by values AWS keeps unique, such as the network interface, account, and permission |
+An alias owns the members its template lists, and reads, changes, and removes only those. So members someone else added, outside Radius or by another alias, stay through take-over, create, update, and delete. A failed create or update is the hard case: its template may list a member the parent already had, and the alias must not own that member, or a rollback or delete would remove it. So before a create, UCP reads which of the template's members the parent has, and the create adds only the others. UCP saves the members the alias owns on the record before each call that adds members, and after each removal AWS confirms:
+
+| Case                                            | What the alias owns afterward                                                                                                                                                               |
+|-------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Create or update that succeeds                  | Every member the template lists                                                                                                                                                             |
+| Create that fails, or that UCP stops in         | The members it added, as saved before its last call                                                                                                                                         |
+| Lost create that UCP sends again                | The members the first create may have added, not the resend's template                                                                                                                      |
+| Update that AWS rejects                         | What it owned before                                                                                                                                                                        |
+| Update that fails partway, or that UCP stops in | What it owned before, minus removals AWS confirmed, plus the members the update may have added: ones the parent didn't show before, whose add succeeded, may have applied, or was in flight |
+
+A member the parent had before a failed create or update is never owned just because that template lists it. An update removes members first. A removal AWS didn't confirm, such as one whose response was lost, keeps the member owned. Two aliases never hold the same member: a deploy that lists a member another alias holds gets 409 naming that alias.
+
+### Waiting for a busy resource
+
+Some AWS resources can't change while they, or a resource they belong to, are busy. For example, DocumentDB backs a new cluster up right after it becomes available, and modifies or deletes a cluster only while it is available. Without help, a delete in that minute fails.
+
+A handler that finds its resource or parent busy, before the call or from AWS's answer, tells UCP that AWS can't take the call yet. UCP accepts the request and returns 201 or 202 as for any operation. Its worker sends the same call later, with the same client, update, or delete token, until AWS takes it. Each such handler waits up to 30 minutes. So a deploy waits for AWS's own work, such as a backup, that a template's `dependsOn` can't order:
+
+| Case                                                                                                                     | What the user sees                                                                                                                                                               |
+|--------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| The first attempt of a call with no write-only values                                                                    | The deploy waits, then continues as any operation once AWS takes the call. A delete that waited still takes one final snapshot, because its token is saved before the first call |
+| The wait passes 30 minutes                                                                                               | The operation fails with 409, saying nothing was sent to AWS. The next deploy starts fresh                                                                                       |
+| The call carries a write-only value, such as a DocumentDB instance's CA change, which sends `CertificateRotationRestart` | 409 naming the busy resource, and nothing is sent. UCP never stores write-only values, so its worker can't send the call later. The user deploys again once the resource is free |
+| A call UCP sends again because AWS may already have it, such as a delete after a lost response                           | 409 naming the busy resource. A later attempt sends the same token                                                                                                               |
+| The resource won't become free on its own, such as a stopped cluster                                                     | AWS's error, without waiting                                                                                                                                                     |
+| A new PUT or DELETE arrives while the operation still waits                                                              | The new request replaces it, because nothing of it reached AWS                                                                                                                   |
+
+A busy answer to a call the SDK retried may come from the call's own earlier attempt, such as a delete that is already taking the final snapshot. So that answer is unknown, not busy, as in [How a native handler works](#how-a-native-handler-works). Only one worker sends a waiting call: it claims the call on the record before it calls AWS. CloudFormation's resource handlers work the same way: a handler can report that it is still in progress before it makes any call.
+
+### Finding a lost create
+
+If UCP stops after AWS accepted a create but before it saved the result, or the response is lost, the next deploy must find that resource instead of creating a second one. Cloud Control does this with the record's client token, a UUID saved before the first create. A service API doesn't, so each native handler says how it finds the resource:
+
+| Types                                                                                                                                                                           | How the handler finds the resource                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| The identifier is known before the create, because the template sets it or the handler generates it: DocumentDB cluster, DAX cluster, DMS replication instance, and most others | UCP saves the identifier on the record before the create and reads AWS by it. If AWS has the resource, UCP waits for it. Otherwise it sends the create again                                                                                                                                                                                                                                                                                                                                               |
+| AWS assigns the identifier, and the API takes an idempotency token: EC2 Client VPN endpoint and association, FSx file system, MediaLive channel                                 | The handler sends the record's client token as that token, so a resent create returns the first resource. UCP then updates it to the template, sending every write-only value, because it may hold the first attempt's values                                                                                                                                                                                                                                                                              |
+| The call is safe to repeat: IAM user-to-group addition                                                                                                                          | The handler sends it again. Adding a user who is already in the group changes nothing                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| AWS assigns the identifier, and the API takes no token: EMR cluster, EC2 network interface permission, Kinesis Analytics logging option, Redshift Serverless usage limit        | The handler searches for the resource with the first attempt's values. Where the API takes tags, such as for an EMR cluster, it tags the create with a marker and searches by that tag, and UCP removes the marker once it saves the create. Otherwise it searches by values AWS keeps unique, such as the network interface, account, and permission. A search skips resources other aliases hold, and one that still matches more than one resource fails naming them, so UCP never adopts the wrong one |
 
 When AWS lets the caller choose the identifier but the template leaves it out, as the Cloud Control type allows for CodeBuild `Project.Name`, the handler generates `radius-` followed by 12 lowercase hex characters from a SHA-256 hash of the record's client token, such as `radius-3f9a1c0b7d2e`, cut to the property's `maxLength`, and saves it on the record before calling AWS. Every retry of one create sends the same name. A name that can't fit the property's `minLength` or `pattern` gets 400 before any AWS call, asking for a name in the template. It never makes the property required, because the same template must also work through Cloud Control in another region.
 
-So every in-scope type has an idempotency token, a tag marker, or a name saved before the call. AWS allows one Kinesis Analytics logging option per application, and one OpenSearch outbound connection between two domains in each mode, so a duplicate is always rejected. For the Outposts capacity task, which is planned, implementation checks that AWS rejects duplicates, and if it doesn't, the type joins the types Radius can't serve. The EC2 network interface permission stays in scope: its handler finds a lost create by the network interface, account, and permission, which works whether or not AWS rejects duplicates. AWS grants this permission only to receiving accounts it authorizes, so its duplicate behavior couldn't be tested.
+So every in-scope type has an idempotency token, a tag marker, or a name saved before the call. AWS allows one Kinesis Analytics logging option per application, and one OpenSearch outbound connection between two domains in each mode, so a duplicate is always rejected. A type with none of these, whose duplicates AWS would accept, such as the Outposts capacity task, joins the types Radius can't serve. The EC2 network interface permission stays in scope: its handler finds a lost create by the network interface, account, and permission, which works whether or not AWS rejects duplicates. AWS grants this permission only to receiving accounts it authorizes, so its duplicate behavior couldn't be tested.
 
-A DELETE of a record whose create may have reached AWS uses the same steps to find the resource first. That resend has no write-only values, and FSx rejects the reused token with `IncompatibleParameterError`, so the FSx handler also tags the create with a marker and finds the resource by that tag.
+A PUT and a DELETE that find a lost create at the same moment never both send it again: UCP reserves the record before it searches or sends, and the other request gets 409. A DELETE of a record whose create may have reached AWS uses the same steps to find the resource first. That resend has no write-only values, and FSx rejects the reused token with `IncompatibleParameterError`, so the FSx handler also tags the create with a marker and finds the resource by that tag.
+
+### Creates AWS shows late
+
+Some AWS lists and describes show a new resource a few seconds after AWS accepts the create, such as SNS platform applications. A lookup in that time can't tell "AWS never got the create" from "AWS doesn't show it yet". Without help, a DELETE right after a lost create would remove the record and leave the resource in AWS, and a PUT would send the create again and could make a second resource.
+
+So a handler whose AWS shows creates late declares a **visibility window**, how long AWS may take to show a create, at most 2 minutes: 10 seconds for Chime settings, 15 seconds for SNS platform applications, and 30 seconds for most others, from the lag seen plus a margin. UCP saves on the record when it last sent the create. Within the window, plus 5 seconds for clock differences between UCP replicas, a lookup that finds nothing counts as "not shown yet":
+
+| Who looks                                                                           | What happens within the window                                                                                                                                                                                                                                  |
+|-------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| The worker, waiting for a create                                                    | It reads again, at least a second apart, until AWS shows the resource or the window passes                                                                                                                                                                      |
+| A PUT or DELETE that finds a lost create, or a PUT that reads the record's resource | It looks again for at most 20 seconds in all, because a request has 60 seconds and still has to save the record and call AWS. If AWS still doesn't show the resource, the request gets 409 saying how many seconds to wait, keeps the record, and sends nothing |
+| A DELETE whose delete call AWS answers as not found                                 | The same 409. The record stays, and the next DELETE tries again                                                                                                                                                                                                 |
+
+So a PUT or DELETE right after a create, or right after someone deletes the resource outside Radius, can wait or get 409. A lag longer than the window still has the gap, so each window covers the lag seen with a margin.
 
 ### Deleting a resource
 
@@ -352,21 +391,21 @@ Before the delete call, UCP saves a delete token on the record, so a retried del
 - **DocumentDB cluster and RDS tenant database**: the token is the final snapshot name, which the delete call takes.
 - **FSx file system**: `DeleteFileSystem` takes no name for the final backup, so UCP sends the token as `ClientRequestToken` on every attempt, and a retry is the same delete.
 
-Radius never deletes these snapshots or backups. Letting a user skip the final snapshot is tracked separately; Cloud Control types like RDS have the same behavior today.
+Radius never deletes these snapshots or backups, and a template can't skip them, as with Cloud Control types like RDS.
 
 ### Types with no CloudFormation type
 
 These AWS resources have no CloudFormation type, and no property of another type covers them. They fall in five groups:
 
-| Group                          | Examples                                                                                 | Status                                                                                                          |
-|--------------------------------|------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------|
-| Resources apps and recipes use | KMS grant, RDS tenant database, OpenSearch VPC endpoint, Redshift Serverless usage limit | 39 types done. Bedrock and Transcribe fine-tuning, SageMaker hub content, and more Redshift add-ons are planned |
-| Platform resources             | Main route table association, AMI made from an instance, VPC peering options             | Planned, tracked separately                                                                                     |
-| Account and region settings    | IAM password policy, account-wide S3 public access block, EBS encryption by default      | Planned, tracked separately                                                                                     |
-| Purchases                      | RDS reserved instance, Savings Plan, domain registration                                 | Planned, tracked separately                                                                                     |
-| Data writes                    | S3 object, DynamoDB item, CloudFront key-value entry                                     | Planned, tracked separately                                                                                     |
+| Group                                     | Examples                                                                                                                                                                                                                               |
+|-------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Add-ons to resources apps and recipes use | KMS grant, RDS tenant database, Neptune custom endpoint, OpenSearch VPC endpoint, Redshift snapshot authorization, Redshift Serverless usage limit, SES identity policy, SNS platform application, and SageMaker hub content reference |
+| Platform resources                        | Main route table association, AMI made from an instance, VPC peering options                                                                                                                                                           |
+| Account and region settings               | IAM password policy, account-wide S3 public access block, EBS encryption by default                                                                                                                                                    |
+| Purchases                                 | RDS reserved instance, Savings Plan, domain registration                                                                                                                                                                               |
+| Data writes                               | S3 object, DynamoDB item, CloudFront key-value entry                                                                                                                                                                                   |
 
-The per-type list is kept in the implementation issues.
+Every hand-written type follows the same rules as the 23 native types, described above: waiting for a busy resource, visibility windows, members of a shared parent, empty strings AWS can't take, throttling, and retried calls. [AWS support in UCP](../../../docs/ucp/aws.md) lists every hand-written type and its handler's behavior.
 
 **Schema.** Each type gets a schema written by hand in CloudFormation's JSON schema format: properties, primary identifier, and create-only, read-only, and write-only properties, with a `handlers` section that names the AWS calls each operation makes. Because the format is the same, everything else works as for the 23 native types. The schema lives in the Radius repo, in `pkg/aws/schemas/handwritten/`, the only copy, and `bicep-types-aws` reads it from a pinned Radius commit. For the config file:
 
@@ -420,8 +459,6 @@ The per-type list is kept in the implementation issues.
 A handover, here or when one of the 23 native types leaves the list, changes only where new operations go. The handler stays, so an operation it started still finishes with it. A later release can remove the handler only with an upgrade preflight check that refuses to upgrade while any record has an unfinished native operation of that type, because unfinished operations live in each installation's records.
 
 ### Data writes, settings, and purchases
-
-This section is planned and tracked separately.
 
 These types write data, change a setting that has one value per account or region, or buy something, so delete differs by kind:
 
@@ -483,17 +520,15 @@ A setting that protects the account or region does nothing in AWS on delete, bec
 | GuardDuty organization configuration                                                                     | Nothing in AWS    |
 | IAM account alias                                                                                        | Deletes the alias |
 
-**Long-running creates.** Some creates run for hours, such as fine-tuning a Bedrock custom model or training a Transcribe language model. Each type's handler sets its own create timeout, and the worker waits until it passes.
-
 ### Actions
 
-Some AWS operations accept a request, take over something AWS made, run something, or set a state. Each gets a hand-written schema, so a template declares it like any other resource. Setting an instance's running state is built, as `AWS::EC2::InstanceState` and `AWS::RDS::DBInstanceState`. The other kinds are planned and tracked separately:
+Some AWS operations accept a request, take over something AWS made, run something, or set a state. Each gets a hand-written schema, so a template declares it like any other resource. Setting an instance's running state uses `AWS::EC2::InstanceState` and `AWS::RDS::DBInstanceState`:
 
 | Kind                                  | Examples                                                                                                                   | What a deploy does                                                                     | What delete does in AWS                                                                    |
 |---------------------------------------|----------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
 | Accept a request from another account | VPC peering, a RAM resource share, a Transit Gateway attachment, a Direct Connect interface                                | Accepts the request the template names. The type's resource is the acceptance          | What AWS allows for the type, as its schema says: reject the request, leave it, or nothing |
 | Take over a resource AWS created      | The default VPC, subnet, security group, network ACL, and route table, and a Cognito user pool client another service made | Finds the resource and applies the template's settings                                 | Nothing, because AWS created it and other things may depend on it                          |
-| Run something during a deploy         | A Lambda invocation, a Redshift Data SQL statement, a SageMaker training job                                               | Runs it and waits like a create, only when its inputs changed                          | Nothing. Radius never undoes what a run did                                                |
+| Run something during a deploy         | A Lambda invocation, a Redshift Data SQL statement                                                                         | Runs it and waits like a create, only when its inputs changed                          | Nothing. Radius never undoes what a run did                                                |
 | Set an instance's running state       | An EC2 or RDS instance kept `running` or `stopped`                                                                         | Compares the state like any property, and starts or stops the instance when it differs | Nothing. The instance stays as it is                                                       |
 
 **Running something.** A run happens at least once, so what it runs must be safe to repeat. Before calling AWS, UCP saves the run's identity on the record, such as a job name, and passes it where AWS drops duplicates, such as a Redshift Data client token. The record keeps a fingerprint of the run's inputs, never the inputs, and responses leave them out, because a payload can hold a secret. A deploy runs again only when the fingerprint of the template's inputs changed:
@@ -535,26 +570,30 @@ Beyond AWS's schemas, `bicep-types-aws` does five things:
 4. **Extra read-only properties**, such as the MSK broker addresses: it adds each type's list from the Radius repo, so the Bicep type differs from the CloudFormation schema only by that list. If AWS adds a property with the same name, AWS's property wins in both places: UCP returns and sends Cloud Control's value as for any property, and the refresh skips the extra property in Bicep and opens or updates one issue instead of failing. So the Bicep type still matches what UCP returns.
 5. It accepts types with no last-updated time. Legacy types such as the DocumentDB cluster have none, and the downloader would crash on them.
 
-Before this design, the AWS extension held only AWS's schemas, so any version worked with any Radius. The Radius schemas make it depend on a Radius version, and a versioned extension such as `aws:0.62` must never offer a type the matching Radius release can't deploy:
+An extension built only from AWS's schemas works with any Radius. The Radius schemas make it depend on a Radius version, and a versioned extension such as `aws:0.62` must never offer a type the matching Radius release can't deploy:
 
-- `bicep-types-aws` main pins a Radius main commit as a git submodule, and a pin update moves it forward. Its merges publish the edge extension (`latest`), which edge `rad` uses.
+- `bicep-types-aws` main pins a Radius main commit as a git submodule, and a pin update moves it forward. Its merges publish the edge extension (`latest`), which edge `rad` uses. So the Bicep type of a new hand-written type reaches users once the pin includes its schema.
 - A release pins the Radius commit it ships, `source.productCommit` in `.github/release-plans/vX.Y.Z.yaml`. After the release is approved, the release controller opens a pull request that changes only the pin on the `bicep-types-aws` release branch, checks the commit that lands, and tags that commit. The release plan check fails if the pin differs.
 
 ## Failure handling
 
-Every failure the [idempotent AWS deployments design](2026-10-idempotent-aws-deployments.md) covers applies here too, such as a failed read of the record, another owner holding the alias, or an operation already in progress. Partial native operations, purchases, settings that do nothing on delete, and runs during a deploy follow the tables in their sections. This table lists the rest:
+Every failure the [idempotent AWS deployments design](2026-10-idempotent-aws-deployments.md) covers applies here too, such as a failed read of the record, another owner holding the alias, or an operation already in progress. Partial native operations, busy resources, purchases, settings that do nothing on delete, and runs during a deploy follow the tables in their sections. This table lists the rest:
 
 | Scenario                                                                                                                                                  | What the user sees                                                                                                                                                                                                                                                |
 |-----------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | AWS rejects the start call                                                                                                                                | 400 with AWS's message. Pending values are dropped, so the previous last-applied properties stay                                                                                                                                                                  |
-| AWS throttles a call                                                                                                                                      | 429 with the code `Throttled`, which the Deployment Engine retries. AWS changed nothing, unless an earlier attempt of the call may have reached it, and then the outcome is unknown                                                                               |
-| AWS can't take a call yet, because a parent is busy                                                                                                       | 409 naming the parent, or UCP waits, as in [Waiting for a busy parent](#waiting-for-a-busy-parent)                                                                                                                                                                |
+| AWS throttles a call                                                                                                                                      | 429 with the code `Throttled`, which the Deployment Engine retries                                                                                                                                                                                                |
+| AWS answers a call the SDK retried with an error, or the read that confirms a change fails                                                                | The outcome is unknown. The pending values count as possibly applied, and the next deploy reads AWS and finishes the change                                                                                                                                       |
+| A resource or its parent is busy                                                                                                                          | The deploy waits up to 30 minutes, or gets 409, as in [Waiting for a busy resource](#waiting-for-a-busy-resource)                                                                                                                                                 |
 | A template changes a create-only property of a native type                                                                                                | 400 naming the property. Nothing is sent to AWS                                                                                                                                                                                                                   |
+| A template sets `""` where AWS can't take it                                                                                                              | 400 naming the property, and for an enum, the values AWS takes. Nothing is sent to AWS                                                                                                                                                                            |
 | Reading the resource fails for any reason except "not found"                                                                                              | The deploy fails. Nothing is created or changed                                                                                                                                                                                                                   |
 | The identifier now names another product, such as an Aurora cluster                                                                                       | A PUT, GET, or `existing` gets 409 naming the identifier, and a list leaves it out. A delete treats it as not found: UCP removes the record and the delete succeeds, so deleting the app isn't blocked. UCP never changes or deletes the other product's resource |
-| Waiting passes the type's timeout, including a long-running create such as model fine-tuning                                                              | The operation fails, naming the state UCP waited for. The next deploy reads the resource and continues                                                                                                                                                            |
+| Waiting for a create, update, or delete passes the type's timeout                                                                                         | The operation fails, naming the state UCP waited for. The next deploy reads the resource and continues                                                                                                                                                            |
 | The worker restarts                                                                                                                                       | The wait runs again. Nothing is changed in AWS twice                                                                                                                                                                                                              |
-| UCP stopped after AWS accepted a create                                                                                                                   | The next deploy finds the resource, as in [Finding a create after a crash](#finding-a-create-after-a-crash)                                                                                                                                                       |
+| UCP stopped after AWS accepted a create, or the response was lost                                                                                         | The next deploy finds the resource, as in [Finding a lost create](#finding-a-lost-create)                                                                                                                                                                         |
+| AWS doesn't show a create yet                                                                                                                             | The request looks again for up to 20 seconds, then gets 409 saying how many seconds to wait. The record stays, and nothing is sent                                                                                                                                |
+| A create or update of members of a shared parent fails partway                                                                                            | The alias owns only the members it may have added, as in [Members of a shared parent](#members-of-a-shared-parent). A later delete never removes a member the parent had before                                                                                   |
 | The final snapshot or backup fails                                                                                                                        | The delete fails, and the resource stays. A retry reuses the saved DocumentDB snapshot name, or sends the saved FSx delete token again                                                                                                                            |
 | `DescribeType` fails for a native type, such as a throttle, a missing `cloudformation:DescribeType` permission, or a type AWS doesn't offer in the region | The request fails with that error. UCP never guesses the handler                                                                                                                                                                                                  |
 | `GetBootstrapBrokers` fails, such as a missing permission                                                                                                 | The read fails with AWS's error, naming `kafka:GetBootstrapBrokers`: 429 when AWS throttled it, 400 for another client fault, and 500 otherwise. UCP never leaves the addresses out silently                                                                      |
@@ -583,18 +622,22 @@ Every failure the [idempotent AWS deployments design](2026-10-idempotent-aws-dep
 
 Unit tests cover every rule and table row in [Detailed design](#detailed-design) and every row in [Failure handling](#failure-handling). Beyond those:
 
-- **Shared suite for each native handler**: create, read, update, delete, and list where the type supports it; redeploy with no change; resource deleted outside Radius; create-only change; unchanged and changed write-only values; removed property; worker restart while waiting; finding a lost create; delete with a final snapshot or backup, and a retried delete that reuses the saved snapshot name or FSx delete token and takes no second copy. Also:
+- **Shared suite for each native handler**, run through UCP's real frontend and worker with an in-memory AWS: create, read, update, delete, and list where the type supports it; redeploy with no change; resource deleted outside Radius; create-only change; unchanged and changed write-only values; removed property; worker restart while waiting; finding a lost create; delete with a final snapshot or backup, and a retried delete that reuses the saved snapshot name or FSx delete token and takes no second copy. Also:
   - create with one handler, then read, update, and delete with the other, in both orders, including a template that leaves out an optional identifier, where the generated name is the same on a retry of one operation and fits the type's name rules
   - the identifier round-trips through create, `existing`, recovery, and delete, including an S3 key with `|` and `/` and a typed DynamoDB key
   - for a multi-call operation, a failure between every two calls, then a redeploy that ends fully applied
-  - for a member type, a member added outside Radius stays through take-over, update, and delete
+  - a create, update, and delete while the resource or its parent is busy, where every attempt sends the same token
+  - for a type with a visibility window, a create AWS shows late, and a PUT and a DELETE right after a lost create
+  - for a member type, each call of a create and an update rejected, lost before it reached AWS, and lost after it took effect, after which a rollback and a delete remove only the members the alias owns
   - an identifier that now names another product: a delete removes the record, succeeds, and makes no change or delete call in AWS, while a PUT and a GET fail naming the identifier
-
-  Each handler's fake follows the rules AWS documents for each call the handler makes, and the suite fails if the handler makes a call with no recorded rules. Each handler also runs create, read, update, and delete through the real AWS SDK in CI, against AWS responses recorded from a real account. A handler is recorded again against real AWS when the handler or its AWS SDK changes. Where the recording account can't create a type, its responses are written by hand from AWS's API reference. A rotating sample run against real AWS, such as weekly or monthly with a few low-cost types each time, is planned, to catch AWS changing behavior after a recording. A nightly run of every handler isn't planned, because it would cost too much, run for hours, and hit account quotas for resources such as VPCs. Live runs of purchases and other types that can't be undone are opt-in, with a budget. Recordings use sizes every test region offers, such as `dms.t3.small`, because us-west-2 doesn't offer `dms.t3.micro`.
+- **Suite coverage tests** fail the build when a schema has no handler, when a handler with a visibility window or members of a shared parent has no suite case for them, or when a schema's permissions miss a call the handler makes, list one it doesn't, or, for a handler that sends a lost create again during a delete, miss a create permission under `delete`.
+- **Fake rules check**: each handler's fake of the AWS API follows the rules AWS documents for each call the handler makes, such as defaults, value limits, and states a resource must be in. The suite fails if the handler makes a call with no recorded rules, or the fake accepts a call AWS's docs say it rejects.
+- **Replays from real AWS**: each handler runs create, read, update, and delete through the real AWS SDK in CI, against AWS responses recorded from a real account, including an SDK retry and a throttle. A handler is recorded again against real AWS when the handler or its AWS SDK changes. Where the recording account can't create a type, its responses are written by hand from AWS's API reference. Recordings use sizes every test region offers, such as `dms.t3.small`, because us-west-2 doesn't offer `dms.t3.micro`.
+- **Rotating run against real AWS**: a few low-cost types each time, such as weekly or monthly, to catch AWS changing behavior after a recording. A nightly run of every handler would cost too much, run for hours, and hit account quotas for resources such as VPCs. Live runs of purchases and other types that can't be undone are opt-in, with a budget.
+- **Functional tests through the Deployment Engine**, run three times a day against real AWS: deploy the placement group, redeploy it, and change it; reference the AMI with `existing`, and check that declaring it without `existing` fails the deploy with UCP's 400; deploy, redeploy, and delete a DocumentDB cluster, and check the redeploy sends nothing and the delete keeps one final snapshot; deploy a recipe with an MSK serverless cluster that outputs `BootstrapBrokerStringSaslIam`, then redeploy and check nothing is sent to AWS; and deploy and delete the example template, and check the config file is gone.
 - **Secrets**: no secret appears on any response path, including the DocumentDB password and MediaLive's `StaticKeyValue` and `Salt` from every channel call, and the record holds no `Body`, item, CloudFront value, run input, plain checksum, or plain ETag.
 - **Redeploys send nothing unchanged**: the MSK broker addresses, an S3 object with the same content (while a changed `ContentType` alone is sent), a copy from a source uploaded in parts, and a run with the same inputs.
 - **Multipart copy**: a source overwritten between two part copies, and while the copy is stopped, both restart the copy and never complete a mixed object.
-- **Functional tests through the Deployment Engine**, run three times a day against real AWS: deploy the placement group, redeploy it, and change it; reference the AMI with `existing`, and check that declaring it without `existing` fails the deploy with UCP's 400; deploy, redeploy, and delete a DocumentDB cluster, and check the redeploy sends nothing and the delete keeps one final snapshot; deploy a recipe with an MSK serverless cluster that outputs `BootstrapBrokerStringSaslIam`, then redeploy and check nothing is sent to AWS. Deploying and deleting the whole example template, and checking the config file is gone, is planned with the S3 object.
 - **Bicep types**: a type with no last-updated time; read-only types are marked, keep their primary identifier settable for `existing`, and a declaration without `existing` gets the BCP245 warning; the MSK extra properties; hand-written types from the pinned Radius commit; the release check fails when the release branch's pinned Radius commit differs from the release plan's `productCommit`; a type name clash keeps the Radius type, an extra property clash keeps AWS's property in Bicep and in UCP's response, and each opens one issue that a second run updates.
 
 ## Alternatives considered
@@ -604,7 +647,9 @@ Unit tests cover every rule and table row in [Detailed design](#detailed-design)
 - **Native handlers for every type, without Cloud Control**: gives up the types AWS maintains through Cloud Control.
 - **One CloudFormation stack per resource for these types**: needs a stack per resource, hits account stack limits, and doesn't help outside CloudFormation.
 - **Native handlers for the legacy types**: Cloud Control already manages their replacements.
-- **Always use the native handler for a native type, in every region**: gives up Cloud Control where AWS already supports the type, and needs a Radius release to switch.
+- **Always use the native handler for a native type, in every region**: gives up Cloud Control where it does everything the handler does, and needs a Radius release to switch.
+- **Always switch to Cloud Control where it can create the type**: Cloud Control deletes a DocumentDB cluster or an FSx file system without a final snapshot or backup, and doesn't limit what it reads and removes in a shared group to the members the alias manages.
+- **Answer 409 for a busy resource and ask the template for `dependsOn`**: a template can't order a resource after AWS's own work, such as the backup DocumentDB takes right after a create, so the deploy still fails.
 - **Decide the native list from one region**: AWS adds support region by region, so a type that works in us-west-2 can still be missing in us-east-2.
 
 ## Appendix: native types with no secrets
