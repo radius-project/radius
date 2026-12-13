@@ -52,10 +52,10 @@ const (
 	confirmReads = 20
 	confirmPause = time.Second
 
-	// createReads is how many times a create's progress reads before it takes a member or alias AWS doesn't show as
-	// one AWS never got, and createPause is how long it waits between reads.
-	createReads = 10
-	createPause = 2 * time.Second
+	// createVisibility is how long after a create AWS may still not show the new folder member or alias (see
+	// native.Options.CreateVisibility). AWS doesn't document how soon a read shows a new folder member or template
+	// alias; not verified against AWS.
+	createVisibility = 30 * time.Second
 )
 
 // pause waits for d, or until ctx ends.
@@ -109,30 +109,6 @@ func startError(typeName string, what string, err error) error {
 		return busy(typeName, what, err)
 	}
 	return awsapi.Rejected(err)
-}
-
-// createProgress reads how far a create has got: it is done once find finds the resource. AWS doesn't say how soon a
-// read shows a new folder member or alias, and a create whose answer UCP lost never waited for that, so find gets up
-// to createReads tries, createPause apart, before createProgress returns ErrNotFound, which makes UCP send the create
-// again, or a DELETE remove only the record.
-func createProgress(ctx context.Context, wait pause, find func(ctx context.Context) error) (native.Progress, error) {
-	var err error
-	for i := range createReads {
-		if i > 0 {
-			wait(ctx, createPause)
-		}
-		// The wait can return for the timer even after ctx ended, so check before every read, including the first.
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if err = find(ctx); !errors.Is(err, native.ErrNotFound) {
-			break
-		}
-	}
-	if err != nil {
-		return native.Progress{}, err
-	}
-	return native.Progress{Done: true, State: "found"}, nil
 }
 
 // rejected reports whether err is a call AWS rejected, so it applied none of it: a failure whose outcome says so, or a

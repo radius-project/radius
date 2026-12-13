@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
@@ -147,6 +149,29 @@ func (s showsLate) Delete(ctx context.Context, region string, identifier string)
 	return s.Handler.Delete(ctx, region, identifier)
 }
 
+// tokenDeleteShowsLate sends a delete token, and its first hidden DeleteWithToken calls find no resource though AWS has
+// it, as AWS's reads of a new resource can lag its create. It counts DeleteToken calls and records each delete's token.
+type tokenDeleteShowsLate struct {
+	native.Handler
+	hidden   *int
+	prepared *int
+	tokens   *[]string
+}
+
+func (d tokenDeleteShowsLate) DeleteToken(ctx context.Context, region string, identifier string) (string, error) {
+	*d.prepared++
+	return d.Handler.(native.DeletePreparer).DeleteToken(ctx, region, identifier)
+}
+
+func (d tokenDeleteShowsLate) DeleteWithToken(ctx context.Context, region string, identifier string, token string) error {
+	*d.tokens = append(*d.tokens, token)
+	if *d.hidden > 0 {
+		*d.hidden--
+		return native.ErrNotFound
+	}
+	return d.Handler.(native.DeletePreparer).DeleteWithToken(ctx, region, identifier, token)
+}
+
 // firstDeleteFails reports the first delete as failed while AWS is still deleting the resource.
 type firstDeleteFails struct {
 	*nativefake.Handler
@@ -198,7 +223,11 @@ func Test_Lifecycle_Cleanup(t *testing.T) {
 	})
 
 	t.Run("a partly applied create is deleted in cleanup", func(t *testing.T) {
-		for _, err := range []error{&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial}, errors.New("the response was lost")} {
+		// A client fault after the SDK retried the create, whose earlier attempt may have made the resource.
+		var exists *smithy.OperationError
+		require.ErrorAs(t, nativefake.ClientError("AlreadyExistsFault", "already exists"), &exists)
+		retried := &smithy.OperationError{ServiceID: exists.ServiceID, OperationName: exists.OperationName, Err: &awsretry.MaxAttemptsError{Attempt: 3, Err: exists.Err}}
+		for _, err := range []error{&native.Failure{Message: "partly applied", Outcome: native.OutcomePartial}, errors.New("the response was lost"), retried} {
 			l, h, store := newRun(t, true)
 			l.Handler = createFails{Handler: h, err: err, reached: true}
 			f := newFakeTB(t)
@@ -256,6 +285,24 @@ func Test_Lifecycle_Cleanup(t *testing.T) {
 		require.Len(t, f.errors, 1, f.errors)
 		require.Equal(t, 2, deletes(h))
 		require.Equal(t, 1, h.Copies(), "the second delete reuses the first one's token")
+		require.Zero(t, store.Count(typeName))
+	})
+
+	t.Run("a delete that finds nothing is sent again with the same token", func(t *testing.T) {
+		l, h, store := newRun(t, true)
+		hidden, prepared, tokens := 3, 0, []string{}
+		l.Handler = tokenDeleteShowsLate{Handler: h.DeleteTokens(), hidden: &hidden, prepared: &prepared, tokens: &tokens}
+		l.settle = time.Minute
+		f := newFakeTB(t)
+		l.Between = func() { f.Fatalf("boom") }
+		f.run(func() { l.Run(f) })
+		require.Len(t, f.errors, 1, f.errors)
+		require.Equal(t, 1, prepared, "cleanup gets one delete token")
+		require.Len(t, tokens, 4)
+		for _, token := range tokens {
+			require.Equal(t, tokens[0], token, "every delete sends the first one's token")
+		}
+		require.Equal(t, 1, h.Copies())
 		require.Zero(t, store.Count(typeName))
 	})
 

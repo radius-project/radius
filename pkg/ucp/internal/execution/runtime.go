@@ -20,6 +20,7 @@ import (
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -73,6 +74,8 @@ const (
 	APICallback    = "callback"
 	APIChildren    = "children"
 	APILeases      = "leases"
+	// APIAWSPlane binds AWS-plane requests and worker operations to records.
+	APIAWSPlane = "awsPlane"
 )
 
 var (
@@ -114,6 +117,7 @@ var requirements = map[string][]string{
 	APICallback:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterSubmitter, AdapterRouter},
 	APIChildren:    {AdapterStore, AdapterCatalog, AdapterWorkCallback, AdapterRouter, AdapterDependencies},
 	APILeases:      {AdapterStore},
+	APIAWSPlane:    {AdapterStore, AdapterCatalog},
 }
 
 // RuntimeOptions are the UCP-owned dependencies of the execution APIs. Any
@@ -134,11 +138,24 @@ type RuntimeOptions struct {
 	Policy       PolicyEvaluator
 	Router       ComponentRouter
 	Dependencies DependencyResolver
+	// Environments reads the cloud scope an existing environment declares.
+	// When it is unset, work with a cloud route outside a scope its own
+	// expansion declares fails closed.
+	Environments EnvironmentScopes
 	// Submitter is the component that submits root records, such as
 	// bicep-de.<namespace>.svc.
-	Submitter     string
+	Submitter string
+	// Controller enables controller source records (see Authority.IssueSource)
+	// and binding a controller's deployment PUT to one with RecordHeader (see
+	// bindSourceRecord). When nil, a request carrying a controller's record
+	// header is denied.
+	Controller    *ControllerSources
 	Now           func() time.Time
 	LeaseDuration time.Duration
+	// SlotKey is the per-installation key of the evidence of runtime slots
+	// that read secret outputs; see slotMAC. Without a key of at least
+	// MinSlotKeyBytes, every such slot is denied; other slots are unaffected.
+	SlotKey []byte
 }
 
 // Runtime serves the execution APIs in UCP.
@@ -240,8 +257,9 @@ func (r *Runtime) authority() (*Authority, error) {
 	return NewAuthority(AuthorityOptions{
 		Store: r.options.Store, Catalog: r.options.Catalog, Identities: ContextIdentities{},
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
-		Submitter: r.options.Submitter, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		Submitter: r.options.Submitter, Controller: r.options.Controller, Now: r.options.Now,
+		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
+		SlotKey: r.options.SlotKey,
 	})
 }
 
@@ -250,7 +268,8 @@ func (r *Runtime) provider() (*ProviderAuthority, error) {
 		Store: r.options.Store, Catalog: r.options.Catalog, Identity: model.ContextIdentity{},
 		Router: r.options.Router, Dependencies: r.options.Dependencies, Subjects: r.options.Subjects,
 		Work: r.options.Work, Policy: r.options.Policy, Now: r.options.Now,
-		ComponentMode: r.options.ComponentMode,
+		ComponentMode: r.options.ComponentMode, SlotKey: r.options.SlotKey,
+		Controller: r.options.Controller, Submitter: r.options.Submitter,
 	})
 }
 
@@ -282,6 +301,13 @@ func (r *Runtime) leases() (*WorkerLeaseAPI, error) {
 // escaping of req's path is denied, because the operation would bind a
 // spelling the caller did not send.
 func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http.Request, rest.Response) {
+	// The controller never sends a callback, and none of its mutations may be
+	// forwarded unbound: each one must name the source record issued for its
+	// deployment PUT, so it is checked before the headers are read as a
+	// callback anchor.
+	if r.controllerRequest(req) {
+		return r.bindControllerRequest(req, escapedPath)
+	}
 	anchor, named, anchorErr := callbackAnchor(req.Header)
 	removeHeader(req.Header, RecordHeader)
 	removeHeader(req.Header, AttemptHeader)
@@ -318,11 +344,7 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		return req, nil
 	}
 	if err != nil {
-		var invalid *invalidRequestError
-		if errors.As(err, &invalid) {
-			return nil, rest.NewBadRequestResponse(invalid.Error())
-		}
-		return nil, ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
+		return nil, bindErrorResponse(req, err)
 	}
 	if finish != nil {
 		req = req.WithContext(withFinalizer(req.Context(), finish))
@@ -334,6 +356,14 @@ func (r *Runtime) BindProxyRequest(req *http.Request, escapedPath string) (*http
 		return req, nil
 	}
 	return withRoutedPath(req, op), nil
+}
+
+func bindErrorResponse(req *http.Request, err error) rest.Response {
+	var invalid *invalidRequestError
+	if errors.As(err, &invalid) {
+		return rest.NewBadRequestResponse(invalid.Error())
+	}
+	return ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
 }
 
 // callbackAnchor decodes a callback's anchor from header. named reports
@@ -424,6 +454,17 @@ func removeHeader(header http.Header, name string) {
 			delete(header, key)
 		}
 	}
+}
+
+// StripInboundHeaders removes, from every request UCP receives, the headers
+// only UCP may send to a component: the Azure metadata a preflight carries.
+// The deployment engine trusts that header from UCP's authenticated call, so
+// no caller may have UCP forward one.
+func StripInboundHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		removeHeader(req.Header, preflight.AzureMetadataHeader)
+		next.ServeHTTP(w, req)
+	})
 }
 
 // bindCallback binds a callback. A write gets a new callback operation and
@@ -518,9 +559,26 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 		model.SameID(checks[0].Permission, "Microsoft.Resources/deployments/listOutputsWithSecureValues/action")) {
 		// A read is checked but creates no operation, so it never holds a
 		// route's one open operation. It may read what the submitter owns.
+		// A read of a write's resource that slots read outputs of records
+		// them once the write has succeeded, and so does a nested
+		// deployment's listOutputsWithSecureValues that slots read secret
+		// outputs of, on the deployment's callback operation.
+		if outputs := slotOutputs(record.Approval.Bodies, target); method == http.MethodGet && len(outputs) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target); err == nil {
+				return nil, r.readOutputs(recordID, binding, outputs, false), component, nil
+			}
+		}
+		if secrets := secretSlotOutputs(record.Approval.Bodies, target); method == http.MethodPost && len(secrets) > 0 {
+			if binding, err := sourceBinding(r.options.Catalog, target[:strings.LastIndex(target, "/")]); err == nil {
+				return nil, r.readOutputs(recordID, binding, secrets, true), component, nil
+			}
+		}
 		return nil, nil, component, nil
 	}
-	if component == record.Approval.Submitter {
+	// A write routed back to the record's submitter, or to the deployment
+	// engine that runs a controller source record, would let the caller
+	// approve its own work.
+	if component == record.Approval.Submitter || component == r.options.Submitter {
 		return nil, nil, "", deny(v1.CodeAuthorizationUnavailable, method, target, nil)
 	}
 	binding, err := model.BindInput(strings.ToLower(checks[0].Target), checks[0].Permission, component, input)
@@ -535,7 +593,8 @@ func (r *Runtime) bindCallback(req *http.Request, anchor CallbackAnchor, anchorE
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return op, r.finalizer(recordID, op.ID, writeOutcomeFor(rewritePrefixes(req, target))), "", nil
+	return op, r.writeFinalizer(recordID, op.ID, slotOutputs(record.Approval.Bodies, target), secretSlotOutputs(record.Approval.Bodies, target),
+		writeOutcomeFor(rewritePrefixes(req, target))), "", nil
 }
 
 // createCallbackOperation creates a callback operation for binding and its
@@ -584,14 +643,16 @@ func (r *Runtime) checkIsolation(ctx context.Context) error {
 	return nil
 }
 
-// bindNestedDeployment binds a planned nested deployment PUT the submitter
-// makes while it runs anchor's operation. The deployment engine runs the
+// bindNestedDeployment binds a planned nested deployment PUT the record's
+// executor makes while it runs anchor's operation. The executor is the
+// submitter, or the deployment engine on a controller source root, whose
+// nested record's root operation is then a source root too. The deployment engine runs the
 // nested deployment itself, so the PUT gets its own nested record, issued by
 // Authority.issueNestedDeployment from a preflight of its body, and a root
-// operation of that record assigned to the submitter; the request carries
+// operation of that record assigned to the executor; the request carries
 // that operation's envelope. The parent record gets a callback operation for
 // the planned deployment write, which the PUT's response and the
-// submitter's status reads finalize. A nested record whose PUT fails is
+// executor's status reads finalize. A nested record whose PUT fails is
 // revoked.
 func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor, authority *Authority, check authorization.Check, input model.Input) (*model.Operation, callbackFinalizer, error) {
 	ctx := req.Context()
@@ -604,12 +665,26 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	if record == nil || !record.Active(r.options.Now()) {
 		return nil, nil, deny(v1.CodeExecutionRecordNotActive, method, target, nil)
 	}
+	// A source record acts only while C3's mapping publication is complete at
+	// its generation; the nested record's generation CAS cannot see a mapping
+	// committed before the generation advances.
+	if err := checkGeneration(ctx, r.options.Store, record, method, target); err != nil {
+		return nil, nil, err
+	}
 	id, err := resources.ParseResource(check.Target)
 	if err != nil {
 		return nil, nil, deny(v1.CodeGrantScopeExceeded, method, target, err)
 	}
+	// The deployment engine runs a controller source record's deployment, so
+	// it is that record's executor only on the source root (see
+	// Authority.sourceRoot). Without that operation the executor stays the
+	// submitter, and recheckAnchor denies a caller that does not hold it.
+	executor := record.Approval.Submitter
+	if read, err := r.options.Store.GetOperation(ctx, recordID, anchor.Envelope.OperationID); err == nil && read != nil && read.Operation != nil {
+		executor = authority.executor(record, read.Operation)
+	}
 	component, err := r.options.Router.ComponentFor(ctx, id.Type())
-	if err != nil || component != record.Approval.Submitter {
+	if err != nil || component != executor {
 		return nil, nil, deny(v1.CodeAuthorizationUnavailable, method, target, err)
 	}
 	binding, err := model.BindInput(strings.ToLower(check.Target), check.Permission, component, input)
@@ -668,15 +743,26 @@ func (r *Runtime) bindNestedDeployment(req *http.Request, anchor CallbackAnchor,
 	if err != nil {
 		return cleanup(deny(recordReadCode(err), method, target, err))
 	}
-	op, _, err := r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+	// Under a controller source record the nested record's root is also a
+	// source root, so the deployment engine can anchor its callbacks.
+	var op *model.Operation
+	if executor != record.Approval.Submitter {
+		op, err = r.options.Store.createSourceRoot(ctx, nested.ID, nestedETag, binding)
+	} else {
+		op, _, err = r.options.Store.CreateOperation(ctx, nested.ID, nestedETag, binding)
+	}
 	if err != nil {
 		return cleanup(deny(v1.CodeExecutionRecordNotActive, method, target, err))
 	}
 	if err := authority.recheckAnchor(ctx, anchor, req); err != nil {
 		return cleanup(err)
 	}
+	// Publication may have begun during the slow issuance reads.
+	if err := checkGeneration(ctx, r.options.Store, nested, method, target); err != nil {
+		return cleanup(err)
+	}
 	// The parent operation ends the nested record when it fails.
-	return op, r.finalizer(recordID, parentOp.ID, writeOutcomeFor(rewritePrefixes(req, target))), nil
+	return op, r.writeFinalizer(recordID, parentOp.ID, slotOutputs(record.Approval.Bodies, target), nil, writeOutcomeFor(rewritePrefixes(req, target))), nil
 }
 
 // ErrCallbackInProgress means the record already has an open operation for a
@@ -723,6 +809,11 @@ func ErrorResponse(ctx context.Context, err error, method, target string) rest.R
 	var denied *authz.DeniedError
 	if errors.As(err, &denied) {
 		if response, rerr := denied.Response(); rerr == nil {
+			if slot, ok := errors.AsType[*slotEvidenceError](err); ok {
+				if r, ok := response.(*authz.DeniedResponse); ok && r.Body.Error != nil {
+					r.Body.Error.Message += ": " + slot.Error()
+				}
+			}
 			return response
 		}
 	}

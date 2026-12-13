@@ -24,12 +24,17 @@ type Input struct {
 	// SecureParameterNames are the template's securestring and secureobject
 	// parameters, as declared.
 	SecureParameterNames []string
+	// Azure is the subscription and resource group the deployment's
+	// AzureResourceManager provider configuration names, or nil when it names
+	// none.
+	Azure *AzureScope
 }
 
 var (
 	bodyKeys       = []string{"properties", "location", "tags"}
 	propertiesKeys = []string{"mode", "parameters", "providerConfig", "template"}
 	secureValue    = &node{kind: 'o', keys: []string{"$secure"}, items: []*node{{kind: 'b', value: true}}}
+	runtimeValue   = &node{kind: 'o', keys: []string{"$runtime"}, items: []*node{{kind: 'b', value: true}}}
 )
 
 // ParseInput reads a deployment PUT body and computes the input digest the
@@ -94,10 +99,73 @@ func ParseInput(body []byte) (Input, error) {
 	if err != nil {
 		return Input{}, err
 	}
+	azure, err := azureScope(values["providerConfig"])
+	if err != nil {
+		return Input{}, err
+	}
 	digest := &node{kind: 'o', keys: propertiesKeys, items: []*node{values["mode"], parameters, values["providerConfig"], template}}
 	var buf bytes.Buffer
 	digest.canonical(&buf)
-	return Input{Digest: digestBytes(buf.Bytes()), SecureParameterNames: secure}, nil
+	return Input{Digest: digestBytes(buf.Bytes()), SecureParameterNames: secure, Azure: azure}, nil
+}
+
+// azureScope returns the subscription and resource group that the
+// providerConfig entry of type AzureResourceManager names in value.scope, as
+// the deployment engine reads it: the type is matched ignoring case, a
+// missing or blank scope names none, and any other scope must be
+// /subscriptions/<subscription>/resourceGroups/<group>, ignoring empty
+// segments and the case of the segment names. The engine uses the first such
+// entry, so more than one is rejected rather than depend on its order.
+func azureScope(config *node) (*AzureScope, error) {
+	if config.kind == 'z' {
+		return nil, nil
+	}
+	if config.kind != 'o' {
+		return nil, errors.New("deployment providerConfig must be an object")
+	}
+	var found *node
+	for _, entry := range config.items {
+		if entry.kind != 'o' {
+			continue
+		}
+		kind, err := entry.field("type")
+		if err != nil {
+			return nil, err
+		}
+		if kind == nil || kind.kind != 's' || !strings.EqualFold(kind.text, "AzureResourceManager") {
+			continue
+		}
+		if found != nil {
+			return nil, errors.New("deployment providerConfig names more than one AzureResourceManager provider")
+		}
+		found = entry
+	}
+	if found == nil {
+		return nil, nil
+	}
+	value, err := found.field("value")
+	if err != nil || value == nil || value.kind == 'z' {
+		return nil, err
+	}
+	if value.kind != 'o' {
+		return nil, errors.New("deployment AzureResourceManager provider value must be an object")
+	}
+	scope, err := value.field("scope")
+	if err != nil || scope == nil || scope.kind == 'z' {
+		return nil, err
+	}
+	if scope.kind != 's' {
+		return nil, errors.New("deployment AzureResourceManager provider scope must be a string")
+	}
+	if strings.TrimSpace(scope.text) == "" {
+		return nil, nil
+	}
+	segments := strings.FieldsFunc(scope.text, func(r rune) bool { return r == '/' })
+	if len(segments) != 4 || !strings.EqualFold(segments[0], "subscriptions") || !strings.EqualFold(segments[2], "resourceGroups") ||
+		strings.TrimSpace(segments[1]) == "" || strings.TrimSpace(segments[3]) == "" {
+		return nil, errors.New("deployment AzureResourceManager provider scope must be /subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}")
+	}
+	return &AzureScope{SubscriptionID: segments[1], ResourceGroupName: segments[3]}, nil
 }
 
 // onlyKeys rejects keys that are not a case variant of an allowed key, and

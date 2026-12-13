@@ -97,6 +97,10 @@ const (
 	// the environment or the execution record (403).
 	CodeCredentialIssuanceDenied = "CredentialIssuanceDenied"
 
+	// Used when the execution source, or one of its verified owners, is being deleted, so no
+	// new work is issued for it (409).
+	CodeSourceDeleting = "SourceDeleting"
+
 	// Used when a Kubernetes admission control rejects an application workload (403).
 	CodeAdmissionPolicyDenied = "AdmissionPolicyDenied"
 

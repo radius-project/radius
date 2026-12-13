@@ -44,6 +44,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	radius_frontend "github.com/radius-project/radius/pkg/ucp/frontend/radius"
 	"github.com/radius-project/radius/pkg/ucp/frontend/versions"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
@@ -132,10 +133,13 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 
 	app := http.Handler(r)
 	app = servicecontext.ARMRequestCtx(s.options.Config.Server.PathBase, s.options.Config.Environment.RoleLocation)(app)
+	// Internal components may call only the routes in their standing permissions.
+	app = authorization.ComponentAllowList(s.options.Config.Authorization.EffectiveMode(), s.options.Config.Server.PathBase)(app)
 	app = middleware.WithLogger(app)
 	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authenticator.Middleware(app)
+	app = execution.StripInboundHeaders(app)
 
 	app = otelhttp.NewHandler(
 		middleware.NormalizePath(app),

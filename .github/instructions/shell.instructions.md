@@ -24,7 +24,9 @@ Instructions for writing clean, safe, and maintainable shell scripts for bash, s
 - Only add functions when needed to simplify logic
 - Use shellcheck for static analysis when available
 - Assume scripts are for automation and testing rather than production systems unless specified otherwise
-- Use the correct and latest conventions for Bash, version 5.3 release
+- Follow the repository's existing platform and shell-version requirements first; they take precedence over these defaults
+- Do not impose Bash on a repository's native Windows or macOS entry points, such as PowerShell scripts or scripts that must run with macOS's default Bash 3.2; keep the established entry point for each platform
+- Where no requirement exists, use the correct and latest conventions for Bash, version 5.3 release
 - Prefer safe expansions: double-quote variable references (`"$var"`), use `${var}` for clarity, and avoid `eval`
 - Use modern Bash features (`[[ ]]`, `local`, arrays) when portability requirements allow; fall back to POSIX constructs only when needed
 - Choose reliable parsers for structured data instead of ad-hoc text processing
@@ -46,7 +48,8 @@ When it's obvious errors should be visible or users explicitly request that erro
 
 - NEVER redirect stderr to `/dev/null` or suppress error output
 - Allow commands to fail naturally and show their native error messages
-- Use `|| echo ""` pattern only when you need to capture output but allow graceful failure
+- Handle expected absence explicitly: test for the optional file, variable or resource first, or check the command's documented "not found" result, and use an empty or default value only in that case
+- Surface unexpected discovery errors, such as permission, authentication, network or parse failures, with their original message and exit status; do not mask them with `|| echo ""` or `|| true`
 - Prefer natural bash error propagation over complex error capture and re-display
 - Let tools like `az login` fail naturally with their built-in error messages
 

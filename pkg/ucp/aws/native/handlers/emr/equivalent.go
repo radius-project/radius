@@ -124,10 +124,21 @@ func lowerNames(v any) any {
 
 // covers reports whether aws has every value template sets. An object covers another when it has each of its
 // properties with a covering value. A list of objects covers another of the same length when each item has its own
-// covering item, in any order, or of any length when extra is true. Other values must be equal.
+// covering item, in any order, or of any length when extra is true. A "" covers no value, an object covers no value
+// when each of its values does, and other values must be equal.
 func covers(template any, aws any, extra bool) bool {
 	switch t := template.(type) {
 	case map[string]any:
+		if aws == nil {
+			// A read leaves out an object that holds only empty values, so an object AWS doesn't have covers one whose
+			// values all cover no value, such as {"some.setting": ""}.
+			for _, v := range t {
+				if !covers(v, nil, false) {
+					return false
+				}
+			}
+			return true
+		}
 		a, ok := aws.(map[string]any)
 		if !ok {
 			return false
@@ -155,6 +166,10 @@ func covers(template any, aws any, extra bool) bool {
 		}
 		_, ok = matching(matches)
 		return ok
+	}
+	if t, ok := template.(string); ok && t == "" {
+		// A read leaves out AWS's "", so the template's "" matches only a value AWS doesn't have.
+		return aws == nil || aws == ""
 	}
 	return reflect.DeepEqual(template, aws)
 }
@@ -208,7 +223,8 @@ func scaledGroupsCover(template any, aws any) bool {
 				if asMap(ti)["AutoScalingPolicy"] == nil {
 					continue
 				}
-				ti, aj = withoutCount(ti), withoutCount(aj)
+				matches[i][j] = coversWithout(ti, aj, "InstanceCount")
+				continue
 			}
 			matches[i][j] = covers(ti, aj, false)
 		}

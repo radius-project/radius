@@ -228,6 +228,10 @@ func TestAggregationComponentTrustSeparation(t *testing.T) {
 							if assertion == "header" || assertion == "identity trailer" {
 								require.Equal(t, http.StatusUnauthorized, response.StatusCode, string(body))
 								require.Contains(t, string(body), "InvalidAuthenticationInfo")
+							} else if mode == authz.ModeEnforce {
+								// The test plane is outside every component's standing permissions.
+								require.Equal(t, http.StatusForbidden, response.StatusCode, string(body))
+								require.Contains(t, string(body), authz.CodeAuthorizationFailed)
 							} else {
 								require.Equal(t, http.StatusNoContent, response.StatusCode, string(body))
 								if mode != authz.ModeOff {

@@ -62,7 +62,10 @@ func (s *Store) CreateNestedRecord(ctx context.Context, parentID, parentETag str
 	if err := model.ValidateNarrowing(parent, approval, expiresAt); err != nil {
 		return nil, "", err
 	}
-	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt, Status: model.RecordActive}
+	// A child inherits its parent's policy generation, so advancing the
+	// generation retires the whole tree.
+	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt, Status: model.RecordActive,
+		PolicyGeneration: parent.PolicyGeneration}
 	key, err := model.RecordKey(r.ID)
 	if err != nil {
 		return nil, "", err
@@ -96,7 +99,8 @@ func (s *Store) abandon(ctx context.Context, r *model.Record) error {
 }
 
 // activeParent reads the parent and requires it and its ancestors to be
-// active, its ETag to equal etag and room for one more level.
+// active, a policy-bound parent to carry the current policy generation, its
+// ETag to equal etag and room for one more level.
 func (s *Store) activeParent(ctx context.Context, id, etag string) (*model.Record, error) {
 	parent, current, err := s.GetRecord(ctx, id)
 	if err != nil {
@@ -104,6 +108,9 @@ func (s *Store) activeParent(ctx context.Context, id, etag string) (*model.Recor
 	}
 	depth, err := s.checkEffective(ctx, parent)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkPolicyGeneration(ctx, parent); err != nil {
 		return nil, err
 	}
 	if err := matchETag(etag, current); err != nil {

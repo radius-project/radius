@@ -234,24 +234,45 @@ func requireRejected(t *testing.T, mode authz.Mode, resp rogue.Response, status 
 	require.Equal(t, code, body.Error.Code)
 }
 
-// denialLogs finds applications-rp AuthorizationFailed denial (enforce) or would-deny (dryRun)
-// lines for a caller on the operations route. The caller check log has no peer address, so a
-// match is tied to this test by requiring more matching lines in a pod than that pod had before
-// the request. Logs are not filtered by time: SinceTime is compared with the node clock, and host
-// clock skew could exclude the denial line.
+// denialLogs finds a component's denial (enforce) or would-deny (dryRun) lines that match. The
+// applications-rp caller check log has no peer address, so a match is tied to a test by requiring
+// more matching lines in a pod than that pod had before the request. Logs are not filtered by
+// time: SinceTime is compared with the node clock, and host clock skew could exclude the denial
+// line.
 type denialLogs struct {
-	client   k8s.Interface
-	marker   string
-	caller   string
+	client    k8s.Interface
+	marker    string
+	component string
+	// subject names what the denial is for in failure messages.
+	subject  string
+	match    func(entry map[string]any) bool
 	baseline map[string]int
+}
+
+// applicationsRPDenial matches applications-rp AuthorizationFailed lines for caller on the
+// operations route.
+func applicationsRPDenial(mode authz.Mode, caller string) *denialLogs {
+	return &denialLogs{marker: denialMarker(mode), component: "applications-rp", subject: "caller " + caller,
+		match: func(entry map[string]any) bool {
+			return entry[authz.LogFieldCode] == authz.CodeAuthorizationFailed &&
+				entry[mtls.LogFieldCaller] == caller &&
+				entry[authz.LogFieldAction] == http.MethodGet &&
+				entry[authz.LogFieldTarget] == applicationsRPOperationsPath
+		}}
 }
 
 func newDenialLogs(t *testing.T, client k8s.Interface, mode authz.Mode, caller string) *denialLogs {
 	t.Helper()
-	d := &denialLogs{client: client, marker: denialMarker(mode), caller: caller}
+	return applicationsRPDenial(mode, caller).start(t, client)
+}
+
+// start records how many lines already match before the request.
+func (d *denialLogs) start(t *testing.T, client k8s.Interface) *denialLogs {
+	t.Helper()
+	d.client = client
 	var last string
 	d.baseline, last = d.count(t.Context(), t)
-	t.Logf("applications-rp %s lines for %s before the request: %v; last logs:\n%s", d.marker, caller, d.baseline, tail(last, 5))
+	t.Logf("%s %s lines for %s before the request: %v; last logs:\n%s", d.component, d.marker, d.subject, d.baseline, tail(last, 5))
 	return d
 }
 
@@ -276,13 +297,13 @@ func (d *denialLogs) requireNew(t *testing.T) {
 		}
 		return false, nil
 	})
-	require.NoErrorf(t, err, "applications-rp did not log %s with %s=%s for caller %s on %s after the request; last logs:\n%s",
-		d.marker, authz.LogFieldCode, authz.CodeAuthorizationFailed, d.caller, applicationsRPOperationsPath, tail(last, 20))
+	require.NoErrorf(t, err, "%s did not log %s with %s=%s for %s after the request; last logs:\n%s",
+		d.component, d.marker, authz.LogFieldCode, authz.CodeAuthorizationFailed, d.subject, tail(last, 20))
 }
 
 func (d *denialLogs) count(ctx context.Context, t *testing.T) (map[string]int, string) {
 	t.Helper()
-	pods, err := d.client.CoreV1().Pods(radiusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=applications-rp"})
+	pods, err := d.client.CoreV1().Pods(radiusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + d.component})
 	require.NoError(t, err)
 
 	counts := map[string]int{}
@@ -291,7 +312,7 @@ func (d *denialLogs) count(ctx context.Context, t *testing.T) (map[string]int, s
 		if pod.Status.Phase != corev1.PodRunning {
 			continue
 		}
-		stream, err := d.client.CoreV1().Pods(radiusNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: "applications-rp"}).Stream(ctx)
+		stream, err := d.client.CoreV1().Pods(radiusNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: d.component}).Stream(ctx)
 		require.NoError(t, err, "failed to read logs for %s", pod.Name)
 		data, err := io.ReadAll(stream)
 		stream.Close()
@@ -309,12 +330,7 @@ func (d *denialLogs) count(ctx context.Context, t *testing.T) (map[string]int, s
 
 func (d *denialLogs) matches(line string) bool {
 	entry, ok := jsonLogEntry(line)
-	return ok &&
-		entry[d.marker] == true &&
-		entry[authz.LogFieldCode] == authz.CodeAuthorizationFailed &&
-		entry[mtls.LogFieldCaller] == d.caller &&
-		entry[authz.LogFieldAction] == http.MethodGet &&
-		entry[authz.LogFieldTarget] == applicationsRPOperationsPath
+	return ok && entry[d.marker] == true && d.match(entry)
 }
 
 // requireInternalAuthMode returns the installed authorization mode, skipping the test when it
@@ -452,8 +468,7 @@ func Test_DenialLogsMatches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			d := &denialLogs{marker: denialMarker(tt.mode), caller: caller}
-			require.Equal(t, tt.want, d.matches(tt.line))
+			require.Equal(t, tt.want, applicationsRPDenial(tt.mode, caller).matches(tt.line))
 		})
 	}
 }

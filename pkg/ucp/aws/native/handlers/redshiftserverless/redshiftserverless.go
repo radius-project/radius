@@ -126,12 +126,14 @@ func created(identifier string, err error) (string, error) {
 
 // unconfirmed is the failure of a create or an update AWS answered with ConflictException, err, when the read that
 // would show whether an earlier attempt of it reached AWS failed with readErr. It may be applied, so its outcome is
-// unknown, and UCP keeps the record and its values.
+// unknown, and UCP keeps the record and its values. It is throttled when AWS throttled the read.
 func unconfirmed(err error, readErr error) error {
+	var read *native.Failure
 	return &native.Failure{
 		Message: fmt.Sprintf("AWS answered the change with %s, and reading the resource to see whether an earlier attempt "+
 			"of it reached AWS failed: %s. Deploy again.", err.Error(), readErr.Error()),
-		Outcome: native.OutcomeUnknown,
+		Throttled: errors.As(awsapi.RejectedRead(readErr), &read) && read.Throttled,
+		Outcome:   native.OutcomeUnknown,
 	}
 }
 

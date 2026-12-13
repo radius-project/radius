@@ -62,9 +62,33 @@ func sourceApproval(p model.Provenance) model.Approval {
 
 func admitAll(context.Context, model.Approval) error { return nil }
 
+// currentGeneration advances s to policy generation 1 if it has none, as a
+// controller host does before it publishes its first policy, and returns the
+// current generation.
+func currentGeneration(t *testing.T, s *Store) uint64 {
+	t.Helper()
+	current, err := s.PolicyGeneration(t.Context())
+	require.NoError(t, err)
+	if current == 0 {
+		current, err = s.AdvancePolicyGeneration(t.Context(), 1)
+		require.NoError(t, err)
+	}
+	return current
+}
+
+// policyGeneration returns the generation a record for a must carry: the
+// current one for a policy-bound record and 0 otherwise.
+func policyGeneration(t *testing.T, s *Store, a model.Approval) uint64 {
+	t.Helper()
+	if !model.PolicyBound(a) {
+		return 0
+	}
+	return currentGeneration(t, s)
+}
+
 func createSource(t *testing.T, s *Store, a model.Approval) *model.Record {
 	t.Helper()
-	r, _, err := s.CreateSourceRecord(t.Context(), a, time.Time{}, admitAll)
+	r, _, err := s.CreateSourceRecord(t.Context(), a, policyGeneration(t, s, a), time.Time{}, admitAll)
 	require.NoError(t, err)
 	return r
 }
@@ -99,7 +123,7 @@ func TestCreateSourceRecord(t *testing.T) {
 	s, _ := fixture(t)
 	p := sourceProvenance()
 	var seen []model.Approval
-	r, etag, err := s.CreateSourceRecord(t.Context(), sourceApproval(p), time.Time{}, func(_ context.Context, a model.Approval) error {
+	r, etag, err := s.CreateSourceRecord(t.Context(), sourceApproval(p), currentGeneration(t, s), time.Time{}, func(_ context.Context, a model.Approval) error {
 		seen = append(seen, a)
 		a.Provenance.Source.UID = ownerUID // a callback cannot alter what is stored
 		return nil
@@ -121,7 +145,7 @@ func TestCreateSourceRecordAdmissionCannotMutateApproval(t *testing.T) {
 	queueWaitLimit := 5 * time.Minute
 	approval.QueueWaitLimit = &queueWaitLimit
 
-	r, _, err := s.CreateSourceRecord(t.Context(), approval, time.Time{}, func(_ context.Context, a model.Approval) error {
+	r, _, err := s.CreateSourceRecord(t.Context(), approval, policyGeneration(t, s, approval), time.Time{}, func(_ context.Context, a model.Approval) error {
 		a.Recipe.Reference = "registry/mutated@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 		*a.QueueWaitLimit = time.Hour
 		a.Provenance.Snapshot.Generation = 99
@@ -165,7 +189,7 @@ func TestCreateSourceRecordRejections(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := fixture(t)
-			_, _, err := s.CreateSourceRecord(t.Context(), tc.approval, time.Time{}, tc.admit)
+			_, _, err := s.CreateSourceRecord(t.Context(), tc.approval, policyGeneration(t, s, tc.approval), time.Time{}, tc.admit)
 			require.ErrorIs(t, err, &database.ErrInvalid{})
 			require.Empty(t, activeRecords(t, s))
 		})
@@ -176,7 +200,7 @@ func TestCreateSourceRecordAdmission(t *testing.T) {
 	denied := errors.New("namespace principal's effective permissions deny")
 	t.Run("denied before write", func(t *testing.T) {
 		s, _ := fixture(t)
-		_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(sourceProvenance()), time.Time{},
+		_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(sourceProvenance()), currentGeneration(t, s), time.Time{},
 			func(context.Context, model.Approval) error { return denied })
 		require.ErrorIs(t, err, ErrNotAdmitted)
 		require.ErrorIs(t, err, denied)
@@ -185,7 +209,7 @@ func TestCreateSourceRecordAdmission(t *testing.T) {
 	t.Run("narrowed during write", func(t *testing.T) {
 		s, _ := fixture(t)
 		calls := 0
-		_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(sourceProvenance()), time.Time{},
+		_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(sourceProvenance()), currentGeneration(t, s), time.Time{},
 			func(context.Context, model.Approval) error {
 				if calls++; calls == 2 {
 					return denied
@@ -364,7 +388,7 @@ func TestRevokeNamespaceRaceWithIssuance(t *testing.T) {
 			wg.Go(func() {
 				<-start
 				prov := withSource(p, "web", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee0"+string(rune('0'+i)))
-				_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(prov), time.Time{}, admit)
+				_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(prov), currentGeneration(t, s), time.Time{}, admit)
 				if err != nil && !errors.Is(err, ErrNotAdmitted) {
 					t.Errorf("unexpected issuance error: %v", err)
 				}
@@ -386,6 +410,7 @@ func TestRevokeNamespaceBetweenWriteAndRecheck(t *testing.T) {
 	now := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
 	s := NewStore(db, func() time.Time { return now })
 	p := sourceProvenance()
+	generation := currentGeneration(t, s)
 	var narrowed atomic.Bool
 	var ended []string
 	db.afterSave = func() {
@@ -394,7 +419,7 @@ func TestRevokeNamespaceBetweenWriteAndRecheck(t *testing.T) {
 		ended, err = s.RevokeNamespace(t.Context(), sourceCluster, p.Namespace, func(model.Approval) bool { return false })
 		require.NoError(t, err)
 	}
-	_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(p), time.Time{}, func(context.Context, model.Approval) error {
+	_, _, err := s.CreateSourceRecord(t.Context(), sourceApproval(p), generation, time.Time{}, func(context.Context, model.Approval) error {
 		if narrowed.Load() {
 			return errors.New("narrowed")
 		}
@@ -498,9 +523,9 @@ func TestRevokeResumesOnlyMatchingCascades(t *testing.T) {
 	otherNamespace.Namespace = model.NamespaceKey{Name: "team-b", UID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}
 	otherNamespace.Source.Namespace = "team-b"
 	otherNamespace.Owners = nil
-	r1, etag1, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherSource), time.Time{}, admitAll)
+	r1, etag1, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherSource), currentGeneration(t, s), time.Time{}, admitAll)
 	require.NoError(t, err)
-	r2, etag2, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherNamespace), time.Time{}, admitAll)
+	r2, etag2, err := s.CreateSourceRecord(t.Context(), sourceApproval(otherNamespace), currentGeneration(t, s), time.Time{}, admitAll)
 	require.NoError(t, err)
 	unrelated := []sourceWrite{
 		claimOn(t, s, r1, etag1, ownedWrite, ownedResource),
@@ -534,9 +559,9 @@ func TestFindActiveRecord(t *testing.T) {
 	a := sourceApproval(sourceProvenance())
 	_, _, err := s.FindActiveRecord(t.Context(), a)
 	require.ErrorIs(t, err, &database.ErrNotFound{})
-	first, _, err := s.CreateSourceRecord(t.Context(), a, now.Add(time.Hour), admitAll)
+	first, _, err := s.CreateSourceRecord(t.Context(), a, policyGeneration(t, s, a), now.Add(time.Hour), admitAll)
 	require.NoError(t, err)
-	later, _, err := s.CreateSourceRecord(t.Context(), a, now.Add(2*time.Hour), admitAll)
+	later, _, err := s.CreateSourceRecord(t.Context(), a, policyGeneration(t, s, a), now.Add(2*time.Hour), admitAll)
 	require.NoError(t, err)
 	got, _, err := s.FindActiveRecord(t.Context(), a)
 	require.NoError(t, err)

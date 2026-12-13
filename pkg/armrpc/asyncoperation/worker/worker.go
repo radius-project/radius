@@ -37,8 +37,6 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 
-	"uuid"
-
 	"golang.org/x/sync/semaphore"
 )
 
@@ -187,18 +185,23 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 				return
 			}
 
-			if msgreq.DequeueCount > w.options.MaxOperationRetryCount {
-				// If the operation was already completed on a prior attempt (for example, the panic
-				// recovery recorded the real failure cause) but the message could not be finished then,
-				// just finish it now instead of overwriting the recorded status with a generic
-				// retry-count error.
-				if w.isOperationTerminal(reqCtx, op) {
-					if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
-						opLogger.Error(err, "failed to finish the message")
-					}
-					return
+			status, err := w.sm.Get(reqCtx, armReqCtx.ResourceID, op.OperationID)
+			missing := errors.Is(err, &database.ErrNotFound{})
+			if err != nil && !missing {
+				opLogger.Error(err, "failed to read operation status; leaving message for retry")
+				return
+			}
+			// Status is persisted before enqueue. A delivery after completion or expiry must
+			// never touch the target, even when the message has exhausted its retries.
+			if missing || status.Status.IsTerminal() {
+				opLogger.Info("finishing stale async operation message", "statusMissing", missing)
+				if err := w.requestQueue.FinishMessage(reqCtx, msgreq); err != nil {
+					opLogger.Error(err, "failed to finish the message")
 				}
+				return
+			}
 
+			if msgreq.DequeueCount > w.options.MaxOperationRetryCount {
 				errMsg := fmt.Sprintf("exceeded max retry count to process async operation message: %d", msgreq.DequeueCount)
 				opLogger.Error(nil, errMsg)
 				failed := ctrl.NewFailedResult(v1.ErrorDetails{
@@ -213,12 +216,7 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 			// 1. The same message is delivered twice in multiple instances.
 			// 2. provisioningState is not matched between resource and operationStatuses
 
-			dup, err := w.isDuplicated(reqCtx, op.ResourceID, op.OperationID)
-			if err != nil {
-				opLogger.Error(err, "failed to check potential deduplication.")
-				return
-			}
-			if dup {
+			if w.recentlyUpdating(status) {
 				opLogger.Info("duplicated message detected")
 				return
 			}
@@ -415,48 +413,9 @@ func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context
 	return nil
 }
 
-// isOperationTerminal reports whether the operation status has already reached a terminal
-// provisioning state (for example, it was completed as Failed by the panic recovery on the final
-// attempt). It is used to avoid overwriting an already-recorded terminal status with a generic
-// retry-count error. It returns false if the status cannot be read.
-func (w *AsyncRequestProcessWorker) isOperationTerminal(ctx context.Context, op *ctrl.Request) bool {
-	if w.sm == nil {
-		return false
-	}
-
-	rID, err := resources.ParseResource(op.ResourceID)
-	if err != nil {
-		return false
-	}
-
-	status, err := w.sm.Get(ctx, rID, op.OperationID)
-	if err != nil {
-		return false
-	}
-
-	return status.Status.IsTerminal()
-}
-
-func (w *AsyncRequestProcessWorker) isDuplicated(ctx context.Context, resourceID string, operationID uuid.UUID) (bool, error) {
-	rID, err := resources.ParseResource(resourceID)
-	if err != nil {
-		return false, err
-	}
-
-	status, err := w.sm.Get(ctx, rID, operationID)
-	if err != nil {
-		return false, err
-	}
-
-	// 1. If the operation is in updating state and the last updated time is within the deduplication duration, we consider it as a duplicated operation.
-	// 2. If the operation is in terminal state, we consider it as a duplicated operation.
-	if (status.Status == v1.ProvisioningStateUpdating && !status.LastUpdatedTime.IsZero() &&
-		status.LastUpdatedTime.Add(w.options.DeduplicationDuration).After(time.Now().UTC())) ||
-		status.Status.IsTerminal() {
-		return true, nil
-	}
-
-	return false, nil
+func (w *AsyncRequestProcessWorker) recentlyUpdating(status *manager.Status) bool {
+	return status.Status == v1.ProvisioningStateUpdating && !status.LastUpdatedTime.IsZero() &&
+		status.LastUpdatedTime.Add(w.options.DeduplicationDuration).After(time.Now().UTC())
 }
 
 func (w *AsyncRequestProcessWorker) getMessageExtendDuration(visibleAt time.Time) time.Duration {

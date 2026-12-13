@@ -713,6 +713,7 @@ envVariables
 environmentVariables
 envsubst
 envtest
+envtools
 etag
 etcd
 etcd's
@@ -832,6 +833,7 @@ jsonResponse
 jsondiff
 judgement
 jwt
+katex
 keyid
 keyspace
 keyvault

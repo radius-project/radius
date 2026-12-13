@@ -397,12 +397,14 @@ func Test_DataShareAuthorization_ConfirmsWrites(t *testing.T) {
 	var failure *native.Failure
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "AWS may have applied the change no read showed")
+	require.False(t, failure.Throttled)
 	require.Contains(t, failure.Message, "Deploy again")
 
 	f.errs["DescribeDataShares"] = dataShareError("ThrottlingException", "slow down")
 	_, err = h.Create(t.Context(), native.CreateRequest{Region: dataShareRegionName, Properties: dataShareWith(writes, map[string]any{"ConsumerIdentifier": dataShareOtherConsumer})})
 	require.ErrorAs(t, err, &failure)
 	require.Equal(t, native.OutcomeUnknown, failure.Outcome, "a throttled read after an accepted create is never reported as rejected")
+	require.True(t, failure.Throttled, "UCP answers a throttled last read with 429")
 	require.Contains(t, failure.Message, "ThrottlingException")
 }
 

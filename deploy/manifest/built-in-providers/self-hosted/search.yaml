@@ -70,6 +70,10 @@ types:
               type: string
               description: The endpoint used to connect to the search service. Mapped from the recipe module's output.
               readOnly: true
+            awsIamPolicy:
+              type: string
+              readOnly: true
+              description: "(Read Only) A JSON IAM policy document that grants access to the search service. Set by Recipes whose service authorizes apps with IAM credentials instead of an API key, such as the Amazon OpenSearch Service Recipe in the aws-eks pack. That pack's containers Recipe adds it to the IAM role of each connected container. It isn't injected as an environment variable."
             secrets:
               type: object
               description: >-

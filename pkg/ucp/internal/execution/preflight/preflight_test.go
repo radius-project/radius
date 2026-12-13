@@ -274,11 +274,18 @@ func TestDecodeResultBody(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"/properties/password"}, r.Deployment.Operations[0].Body.SecurePaths, "secure paths come from the sentinels")
 
-	slotted := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"url":""}}`)
-	slotted.Body.RuntimeSlots = []preflighttest.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+	slotted := preflighttest.Op(preflight.KindWrite, container).WithBody(`{"properties":{"url":{"$runtime":true},"host":{"$runtime":true}}}`)
+	slotted.Body.RuntimeSlots = []preflighttest.RuntimeSlot{
+		{Path: "/properties/url", Source: "db", Output: "/properties/url"},
+		{Path: "/properties/host", Source: "db", Output: "/properties/host"},
+	}
 	r, err = preflight.DecodeResult(marshal(t, result(t, slotted)))
 	require.NoError(t, err)
-	require.Equal(t, []preflight.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}, r.Deployment.Operations[0].Body.RuntimeSlots)
+	require.Equal(t, []preflight.RuntimeSlot{
+		{Path: "/properties/host", Source: "db", Output: "/properties/host"},
+		{Path: "/properties/url", Source: "db", Output: "/properties/url"},
+	}, r.Deployment.Operations[0].Body.RuntimeSlots, "slots are sorted by path")
+	require.Nil(t, r.Deployment.Operations[0].Body.SecurePaths, "a runtime value is not secure")
 
 	for name, change := range map[string]func(map[string]any){
 		"absent": func(op map[string]any) { delete(op, "body") },
@@ -303,16 +310,27 @@ func TestDecodeResultBody(t *testing.T) {
 		"null slots":    func(b map[string]any) { b["runtimeSlots"] = nil },
 		"extra field":   func(b map[string]any) { b["value"] = "x" },
 		"slot path": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "a..b", "source": "db", "output": "url"}}
+			withSlots(b, map[string]any{"path": "properties.url", "source": "db", "output": "/url"})
 		},
 		"slot source": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "", "output": "url"}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "", "output": "/url"})
 		},
 		"slot output": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": ""}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "url"})
 		},
 		"slot extra field": func(b map[string]any) {
-			b["runtimeSlots"] = []any{map[string]any{"path": "properties.url", "source": "db", "output": "url", "x": 1}}
+			withSlots(b, map[string]any{"path": "/properties/url", "source": "db", "output": "/url", "x": 1})
+		},
+		"runtime value without slot": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true}}}
+		},
+		"duplicate slot": func(b map[string]any) {
+			slot := map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}
+			withSlots(b, slot, slot)
+		},
+		"malformed runtime value": func(b map[string]any) {
+			b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true, "value": "x"}}}
+			b["runtimeSlots"] = []any{map[string]any{"path": "/properties/url", "source": "db", "output": "/url"}}
 		},
 		"not an object":     func(b map[string]any) { b["content"] = 1 },
 		"slot not object":   func(b map[string]any) { b["runtimeSlots"] = []any{"properties.url"} },
@@ -323,6 +341,16 @@ func TestDecodeResultBody(t *testing.T) {
 		_, err := preflight.DecodeResult(marshal(t, reseal(t, r)))
 		require.Error(t, err, name)
 	}
+}
+
+// withSlots gives a body one runtime value at /properties/url and slots.
+func withSlots(b map[string]any, slots ...map[string]any) {
+	b["content"] = map[string]any{"properties": map[string]any{"url": map[string]any{"$runtime": true}}}
+	items := make([]any, len(slots))
+	for i, slot := range slots {
+		items[i] = slot
+	}
+	b["runtimeSlots"] = items
 }
 
 func TestDecodeResultRejects(t *testing.T) {
@@ -534,7 +562,7 @@ func TestClientPreflight(t *testing.T) {
 	})
 	client, err := preflight.NewClient(server.URL+"/", http.DefaultTransport, 0)
 	require.NoError(t, err)
-	r, err := client.Preflight(t.Context(), deploymentPath, request)
+	r, err := client.Preflight(t.Context(), deploymentPath, request, nil)
 	require.NoError(t, err)
 	input, err := preflight.ParseInput(request)
 	require.NoError(t, err)
@@ -598,7 +626,7 @@ func TestClientPreflightFailures(t *testing.T) {
 			server := preflighttest.NewServer(t, tc.handle)
 			client, err := preflight.NewClient(server.URL, http.DefaultTransport, 30*time.Second)
 			require.NoError(t, err)
-			_, err = client.Preflight(t.Context(), deploymentPath, body("s1", "v"))
+			_, err = client.Preflight(t.Context(), deploymentPath, body("s1", "v"), nil)
 			require.Error(t, err)
 			var rejected *preflight.RejectedError
 			if tc.status != 0 {
@@ -625,7 +653,7 @@ func TestClientPreflightCancellation(t *testing.T) {
 	})
 	client, err := preflight.NewClient(server.URL, http.DefaultTransport, 30*time.Second)
 	require.NoError(t, err)
-	_, err = client.Preflight(ctx, deploymentPath, body("s1", "v"))
+	_, err = client.Preflight(ctx, deploymentPath, body("s1", "v"), nil)
 	require.ErrorIs(t, err, context.Canceled)
 	require.Len(t, server.Requests(), 1)
 }

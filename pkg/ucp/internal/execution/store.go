@@ -102,13 +102,17 @@ func (s *Store) CreateRecord(ctx context.Context, approval model.Approval, expir
 	if approval.Provenance != nil || approval.DeleteOnly {
 		return nil, "", invalid("source-bound execution records require CreateSourceRecord")
 	}
-	return s.createRoot(ctx, approval, expiresAt)
+	return s.createRoot(ctx, approval, 0, expiresAt)
 }
 
-// createRoot validates and stores a root record under a new ID.
-func (s *Store) createRoot(ctx context.Context, approval model.Approval, expiresAt time.Time) (*model.Record, string, error) {
+// createRoot validates and stores a root record under a new ID, stamped with
+// generation. Only policy-bound records carry a generation, and they must.
+func (s *Store) createRoot(ctx context.Context, approval model.Approval, generation uint64, expiresAt time.Time) (*model.Record, string, error) {
 	if err := validateApproval(approval); err != nil {
 		return nil, "", err
+	}
+	if model.PolicyBound(approval) != (generation != 0) || generation > model.MaxPolicyGeneration {
+		return nil, "", invalid("execution policy generation does not match the record")
 	}
 	now := s.now().UTC()
 	if expiresAt.IsZero() {
@@ -117,7 +121,8 @@ func (s *Store) createRoot(ctx context.Context, approval model.Approval, expires
 	if !expiresAt.After(now) {
 		return nil, "", invalid("execution expiry must be in the future")
 	}
-	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt.UTC(), Status: model.RecordActive}
+	r := &model.Record{ID: uuid.NewString(), Approval: approval, CreatedAt: now, ExpiresAt: expiresAt.UTC(), Status: model.RecordActive,
+		PolicyGeneration: generation}
 	key, err := model.RecordKey(r.ID)
 	if err != nil {
 		return nil, "", err
@@ -390,6 +395,36 @@ func (s *Store) createChildOperation(ctx context.Context, recordID, etag string,
 	return existing, nil
 }
 
+// sourceRootOperationNamespace scopes the root operation ID of a controller
+// source record's deployment.
+var sourceRootOperationNamespace = uuid.MustParse("0c9e4b71-5a2d-4e83-b6f0-8d17a3c2e954")
+
+// sourceRootOperationID derives the one root operation ID a controller source
+// record's deployment PUT may create, so the record binds at most once.
+func sourceRootOperationID(recordID string) string {
+	return uuid.NewSHA1(sourceRootOperationNamespace, []byte(recordID)).String()
+}
+
+// createSourceRoot creates a source record's deployment operation under its
+// derived ID with a create-only write, so a second PUT under the record fails
+// even when the first one's operation has finished.
+func (s *Store) createSourceRoot(ctx context.Context, recordID, etag string, approval model.OperationApproval) (*model.Operation, error) {
+	key, err := model.OperationKey(sourceRootOperationID(recordID))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.db.Get(ctx, key); err == nil {
+		return nil, fmt.Errorf("%w: the source record is already bound", ErrNotActive)
+	} else if !errors.Is(err, &database.ErrNotFound{}) {
+		return nil, fmt.Errorf("read execution operation: %w", err)
+	}
+	op, _, err := s.insertOperation(ctx, recordID, etag, sourceRootOperationID(recordID), approval, "", "", "")
+	if err != nil {
+		return nil, err
+	}
+	return op, nil
+}
+
 // childOperationNamespace scopes derived child operation IDs.
 var childOperationNamespace = uuid.MustParse("6f0d3c8e-2b4a-4f61-9a57-3e1c0b7d9a24")
 
@@ -497,12 +532,18 @@ func (s *Store) TransitionOperation(ctx context.Context, recordID, operationID, 
 	return s.saveOperation(ctx, read)
 }
 
+// checkRecord requires the record and its ancestors to be active, a
+// policy-bound record to carry the current policy generation and, when
+// expected is set, its ETag to equal expected.
 func (s *Store) checkRecord(ctx context.Context, id, expected string) (*model.Record, error) {
 	r, etag, err := s.GetRecord(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := s.checkEffective(ctx, r); err != nil {
+		return nil, err
+	}
+	if err := s.checkPolicyGeneration(ctx, r); err != nil {
 		return nil, err
 	}
 	if expected != "" {
@@ -586,8 +627,90 @@ func validApprovedBodies(bodies []model.ApprovedBody) error {
 				return invalid("approved body secure paths must be JSON Pointers")
 			}
 		}
+		if err := validBodySlots(body, bodies); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validBodySlots checks body's runtime slots: bounded, sorted and distinct by
+// path, JSON Pointers that overlap no secure path, whole-value or combined
+// (see validSlotParts), and each output from the target of a PUT body in the
+// same approval or from a list action (see validSlotRef).
+func validBodySlots(body model.ApprovedBody, bodies []model.ApprovedBody) error {
+	slots := body.Slots
+	if (slots != nil && len(slots) == 0) || len(slots) > model.MaxBodySlots ||
+		!slices.IsSortedFunc(slots, func(a, b model.BodySlot) int { return strings.Compare(a.Path, b.Path) }) {
+		return invalid("approved body slots must be nil when empty, bounded and sorted")
+	}
+	paths := slices.Clone(body.SecurePaths)
+	refs := 0
+	for _, slot := range slots {
+		if !preflight.ValidSecurePath(slot.Path) {
+			return invalid("approved body slot paths must be JSON Pointers")
+		}
+		if slot.Parts != nil && (slot.Source != "" || slot.Action != "" || slot.Output != "" ||
+			!model.ValidRender(slot.Render) || !validSlotParts(slot.Parts, slot.Render)) {
+			return invalid("approved body combined slots must have only a render mode and bounded, alternating parts with an output")
+		}
+		if slot.Parts == nil && slot.Render != "" {
+			return invalid("approved body whole-value slots must have no render mode")
+		}
+		for _, ref := range slot.Refs() {
+			if !validSlotRef(ref, bodies) {
+				return invalid("approved body slots must be JSON Pointers from an approved write or list action")
+			}
+			refs++
+		}
+		paths = append(paths, slot.Path)
+	}
+	if refs > model.MaxBodySlots {
+		return invalid("approved body slots must read a bounded number of outputs")
+	}
+	if preflight.PathsOverlap(paths) {
+		return invalid("approved body masked paths must be distinct and not overlap")
+	}
+	return nil
+}
+
+// validSlotParts checks a combined slot's parts: at most model.MaxSlotParts,
+// each text or an output, at least one output and no two adjacent texts. A
+// text may be empty only in render mode model.RenderConcat.
+func validSlotParts(parts []model.SlotPart, render string) bool {
+	if len(parts) == 0 || len(parts) > model.MaxSlotParts {
+		return false
+	}
+	refs := 0
+	for i, part := range parts {
+		switch {
+		case part.Ref():
+			if part.Text != "" {
+				return false
+			}
+			refs++
+		case (part.Text == "" && render != model.RenderConcat) || part.Action != "" || part.Output != "" || (i > 0 && !parts[i-1].Ref()):
+			return false
+		}
+	}
+	return refs > 0
+}
+
+// validSlotRef checks an output a slot reads: a JSON Pointer in the resource
+// of the target of a PUT body in bodies, or in the response of a list action:
+// listOutputsWithSecureValues of such a nested deployment, or a list* action
+// of a Radius resource.
+func validSlotRef(ref model.SlotRef, bodies []model.ApprovedBody) bool {
+	if ref.Source == "" || !preflight.ValidSecurePath(ref.Output) {
+		return false
+	}
+	written := slices.ContainsFunc(bodies, func(b model.ApprovedBody) bool {
+		return b.Method == http.MethodPut && model.SameID(b.Target, ref.Source)
+	})
+	if ref.Action == "" || strings.EqualFold(ref.Action, model.ListOutputsWithSecureValues) {
+		return written
+	}
+	return listAction(ref.Action) && strings.HasPrefix(strings.ToLower(ref.Source), "/planes/radius/")
 }
 
 func validateApproval(a model.Approval) error {
@@ -632,7 +755,10 @@ func validateApproval(a model.Approval) error {
 			return err
 		}
 	}
-	return model.ValidateDeleteOnly(a)
+	if err := model.ValidateDeleteOnly(a); err != nil {
+		return err
+	}
+	return model.ValidateRootInput(a)
 }
 
 func validateQueueWaitLimit(limit *time.Duration) error {

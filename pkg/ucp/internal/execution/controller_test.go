@@ -28,6 +28,8 @@ import (
 type stubVerifier struct {
 	err   atomic.Pointer[error]
 	calls atomic.Int32
+	// terminating fails only the creation-aware check.
+	terminating atomic.Pointer[error]
 }
 
 func (v *stubVerifier) VerifySource(context.Context, model.Provenance) error {
@@ -38,7 +40,22 @@ func (v *stubVerifier) VerifySource(context.Context, model.Provenance) error {
 	return nil
 }
 
+func (v *stubVerifier) VerifyCreationSource(ctx context.Context, prov model.Provenance) error {
+	if err := v.VerifySource(ctx, prov); err != nil {
+		return err
+	}
+	if err := v.terminating.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 func (v *stubVerifier) fail(err error) { v.err.Store(&err) }
+
+func (v *stubVerifier) terminate() {
+	err := fmt.Errorf("%w: creation source is terminating", model.ErrSourceChanged)
+	v.terminating.Store(&err)
+}
 
 // newControllerFixture returns an authority that accepts source records from
 // controllerComponent on sourceCluster, with the fixture's verified component
@@ -66,9 +83,18 @@ func controllerAuthority(t *testing.T, f *authorityFixture, v model.SourceVerifi
 	return a
 }
 
+// sourceGeneration returns the current policy generation of a's store,
+// advancing it to 1 if it has none, with its mapping publication complete.
+func sourceGeneration(t *testing.T, a *Authority) uint64 {
+	t.Helper()
+	s, ok := a.options.Store.(*Store)
+	require.True(t, ok, "the authority must use a *Store")
+	return publishedGeneration(t, s)
+}
+
 func issueSource(t *testing.T, a *Authority) *model.Record {
 	t.Helper()
-	r, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), admitAll)
+	r, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), sourceGeneration(t, a), admitAll)
 	require.NoError(t, err)
 	return r
 }
@@ -176,7 +202,7 @@ func TestIssueSourceDenials(t *testing.T) {
 			f, a, v := newControllerFixture(t)
 			p, admit := sourceProvenance(), Admission(admitAll)
 			tc.change(f, v, &p, &admit)
-			_, err := a.IssueSource(t.Context(), authorityRequest(), p, admit)
+			_, err := a.IssueSource(t.Context(), authorityRequest(), p, sourceGeneration(t, a), admit)
 			requireAuthorityCode(t, err, tc.code)
 			require.Empty(t, activeRecords(t, f.store))
 		})
@@ -184,13 +210,13 @@ func TestIssueSourceDenials(t *testing.T) {
 
 	t.Run("no controller configured", func(t *testing.T) {
 		f, a := newAuthorityFixture(t)
-		_, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), admitAll)
+		_, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), sourceGeneration(t, a), admitAll)
 		requireAuthorityCode(t, err, v1.CodeAuthorizationFailed)
 		require.Empty(t, activeRecords(t, f.store))
 	})
 	t.Run("nil admission", func(t *testing.T) {
 		f, a, _ := newControllerFixture(t)
-		_, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), nil)
+		_, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), sourceGeneration(t, a), nil)
 		requireAuthorityCode(t, err, v1.CodeGrantScopeExceeded)
 		require.Empty(t, activeRecords(t, f.store))
 	})
@@ -204,7 +230,7 @@ func TestIssueSourceDenials(t *testing.T) {
 			Controller: &ControllerSources{Component: controllerComponent, ClusterID: sourceCluster, Verifier: &stubVerifier{}},
 		})
 		require.NoError(t, err)
-		_, err = a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), admitAll)
+		_, err = a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), sourceGeneration(t, a), admitAll)
 		require.ErrorIs(t, err, ErrEnforcementDisabled)
 		_, err = a.DeriveDeleteOnly(t.Context(), sourceProvenance())
 		require.ErrorIs(t, err, ErrEnforcementDisabled)
@@ -223,7 +249,7 @@ func TestIssueSourceRevalidatesAcrossPublication(t *testing.T) {
 					sourceErr = errors.New("live source read unavailable")
 					code = v1.CodeAuthorizationUnavailable
 				}
-				record, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(),
+				record, err := a.IssueSource(t.Context(), authorityRequest(), sourceProvenance(), sourceGeneration(t, a),
 					func(context.Context, model.Approval) error {
 						calls++
 						if calls != phase {
@@ -266,8 +292,9 @@ func TestSourceCallbackDenials(t *testing.T) {
 		"other component": {func(_ *testing.T, f *authorityFixture, _ *stubVerifier, _ *model.Record) {
 			f.component = "bicep-de.radius-system.svc"
 		}, v1.CodeAuthorizationFailed},
+		// A record without provenance carries no policy generation.
 		"provenance removed": {func(t *testing.T, f *authorityFixture, _ *stubVerifier, r *model.Record) {
-			r.Approval.Provenance = nil
+			r.Approval.Provenance, r.PolicyGeneration = nil, 0
 			storeRecord(t, f.store, *r)
 		}, v1.CodeGrantScopeExceeded},
 		// The anchor's operation can no longer be read under a malformed record.
@@ -852,7 +879,7 @@ func sourceProviderFixture(t *testing.T) (*providerFixture, *ProviderAuthority, 
 	approval.Submitter = controllerComponent
 	prov := sourceProvenance()
 	approval.Provenance = &prov
-	record, etag, err := p.store.CreateSourceRecord(t.Context(), approval, time.Time{}, admitAll)
+	record, etag, err := p.store.CreateSourceRecord(t.Context(), approval, publishedGeneration(t, p.store), time.Time{}, admitAll)
 	require.NoError(t, err)
 	work := parentWork()
 	binding, err := model.BindInput(work.ResourceID, work.Action, containerOwner, work.Input)

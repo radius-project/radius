@@ -93,6 +93,7 @@ func (h *Grant) Options() native.Options {
 	return native.Options{
 		List:          native.ListParent,
 		Recovery:      native.RecoverBySearch,
+		FindMayCreate: true,
 		Equivalent:    sameKey,
 		CreateTimeout: 15 * time.Minute,
 		DeleteTimeout: 15 * time.Minute,

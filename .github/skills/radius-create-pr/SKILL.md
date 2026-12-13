@@ -47,7 +47,7 @@ Analyze the changes using `git diff` and `git log` against the default branch.
 
 - Maximum 80 characters
 - Use `<type>[optional scope][!]: <description>` with a lowercase type
-- Read the [PR title guide](../../../docs/contributing/contributing-pull-requests/README.md#3-use-a-conventional-commit-pull-request-title) and use its allowed types
+- Read the [PR title guide](../../../docs/contributing/contributing-pull-requests/README.md#3-use-a-conventional-commit-pull-request-title) and use its allowed types; the shared [`conventional-commit`](../conventional-commit/SKILL.md) skill can draft the title from the diff
 - Use noun phrases in the description, for example `feat(api): authentication improvements`
 
 **PR Description:**

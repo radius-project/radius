@@ -161,6 +161,9 @@ func (h *ActivityStream) Create(ctx context.Context, request native.CreateReques
 	if err != nil {
 		return "", err
 	}
+	if err := awsapi.CheckEnums(request.Properties, &rds.StartActivityStreamInput{}); err != nil {
+		return "", err
+	}
 	_, err = h.api.StartActivityStream(ctx, &rds.StartActivityStreamInput{
 		ResourceArn:      aws.String(identifier),
 		Mode:             types.ActivityStreamMode(awsapi.String(request.Properties, "Mode")),

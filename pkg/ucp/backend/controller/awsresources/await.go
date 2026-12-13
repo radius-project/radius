@@ -32,11 +32,13 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/worker"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -48,33 +50,49 @@ var (
 )
 
 // AwaitController waits for an AWS resource operation to finish and updates the record. It polls Cloud Control with
-// the request token saved on the record. Polling only reads AWS, so a redelivered message or a restarted worker runs
-// it again safely.
+// the request token saved on the record. Native create completion may also clean up temporary AWS tags, which
+// requires separate write admission.
 type AwaitController struct {
 	ctrl.BaseController
 	clients ucp_aws.Clients
+	binder  ExecutionBinder
 	method  v1.OperationMethod
 }
 
-// NewAwaitController creates an AwaitController for PUT or DELETE.
+// ExecutionBinder binds an operation to the execution record work of the request that queued it, such as
+// execution.Runtime. It returns ctx unbound when component authorization is not enforced.
+type ExecutionBinder interface {
+	BindAWSPlaneWork(ctx context.Context, work execution.AWSPlaneWork) (context.Context, error)
+}
+
+// NewAwaitController creates an AwaitController for PUT or DELETE that never binds an operation to an execution
+// record.
 func NewAwaitController(opts ctrl.Options, clients ucp_aws.Clients, method v1.OperationMethod) (ctrl.Controller, error) {
+	return NewBoundAwaitController(opts, clients, nil, method)
+}
+
+// NewBoundAwaitController creates an AwaitController for PUT or DELETE that binds each operation with binder to the
+// execution record work its request was bound to. A nil binder binds nothing.
+func NewBoundAwaitController(opts ctrl.Options, clients ucp_aws.Clients, binder ExecutionBinder, method v1.OperationMethod) (ctrl.Controller, error) {
 	if clients.CloudControl == nil {
 		return nil, errors.New("the AWS Cloud Control client is required")
 	}
 	return &AwaitController{
 		BaseController: ctrl.NewBaseAsyncController(opts),
 		clients:        clients,
+		binder:         binder,
 		method:         method,
 	}, nil
 }
 
-// Register registers an AwaitController for PUT and DELETE under the AWS resource operation type.
-func Register(registry *worker.ControllerRegistry, clients ucp_aws.Clients, opts ctrl.Options) error {
+// Register registers an AwaitController for PUT and DELETE under the AWS resource operation type. Each binds its
+// operations with binder (see NewBoundAwaitController).
+func Register(registry *worker.ControllerRegistry, clients ucp_aws.Clients, binder ExecutionBinder, opts ctrl.Options) error {
 	var err error
 	for _, operationType := range []string{records.OperationType, records.NativeOperationType} {
 		for _, method := range []v1.OperationMethod{v1.OperationPut, v1.OperationDelete} {
 			err = errors.Join(err, registry.Register(operationType, method, func(opts ctrl.Options) (ctrl.Controller, error) {
-				return NewAwaitController(opts, clients, method)
+				return NewBoundAwaitController(opts, clients, binder, method)
 			}, opts))
 		}
 	}
@@ -99,7 +117,7 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 	}
 
 	store := records.NewStore(c.DatabaseClient())
-	rec, _, err := store.Get(ctx, id)
+	rec, etag, err := store.Get(ctx, id)
 	if err != nil {
 		// Without the record, UCP cannot tell which AWS request to poll.
 		return requeue(ctx, err), nil
@@ -118,30 +136,48 @@ func (c *AwaitController) Run(ctx context.Context, request *ctrl.Request) (ctrl.
 		return superseded(id), nil
 	}
 
+	if result, adopted := adoptLegacySendTime(ctx, store, rec, etag); !adopted {
+		return result, nil
+	}
+
 	op := records.PendingOperation(rec)
 	if c.method == v1.OperationDelete {
 		op = records.OperationDelete
 	}
 	requestToken := rec.Properties.RequestToken
 
+	starting := rec.Properties.Handler == records.HandlerNative && rec.Properties.StartState != ""
+	if !starting {
+		var result ctrl.Result
+		var bound bool
+		if ctx, result, bound = c.bind(ctx, id, rec, op); !bound {
+			return result, nil
+		}
+	}
+
 	// Save the record while waiting, so a request does not take the operation for a stale one.
 	if err := store.Touch(ctx, id); err != nil {
 		logger.Error(err, "Failed to save the record of a running AWS operation", "alias", id.Name())
 	}
 	stop := heartbeat(ctx, store, id, heartbeatInterval)
-	if rec.Properties.Handler == records.HandlerNative && rec.Properties.StartState != "" {
+	if starting {
 		var result ctrl.Result
 		rec, result, err = c.sendStart(ctx, store, id, request, op)
 		if rec == nil {
 			stop()
 			return result, err
 		}
+		var bound bool
+		if ctx, result, bound = c.bind(ctx, id, rec, op); !bound {
+			stop()
+			return result, nil
+		}
 	}
 	if rec.Properties.Handler == records.HandlerNative {
 		logger.Info("Waiting for the native AWS handler", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
-		progress, err := c.waitNative(ctx, id, rec.Properties.AWSIdentifier, op, rec.Properties.UpdateState)
+		progress, err := c.waitNative(ctx, id, rec, op)
 		stop()
-		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec.Properties.AWSIdentifier, rec.Properties.ClientToken) })
+		return finishNative(ctx, store, id, request, op, progress, err, func() { c.cleanup(ctx, id, rec) })
 	}
 	logger.Info("Waiting for AWS Cloud Control", "alias", id.Name(), "awsIdentifier", rec.Properties.AWSIdentifier, "operation", op)
 	status, err := ucp_aws.WaitForRequest(ctx, c.clients.CloudControl, id.FindScope(resources_aws.ScopeRegions), requestToken)
@@ -261,6 +297,46 @@ func (c *AwaitController) noRecord(ctx context.Context, id resources.ID, request
 		return requeue(ctx, err), nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// bind binds ctx to the execution record work of the request that queued the operation, when the record saved it for
+// this operation. Legacy unbound operations remain unbound. A deferred first send also requires the saved action
+// and pending operation to match the actual call. A denial fails without calling AWS; an unavailable check requeues.
+func (c *AwaitController) bind(ctx context.Context, id resources.ID, rec *datamodel.AWSResource, op string) (context.Context, ctrl.Result, bool) {
+	saved := rec.Properties.Execution
+	starting := rec.Properties.StartState != ""
+	if saved == nil || (!starting && (c.binder == nil || saved.RequestToken != rec.Properties.RequestToken)) {
+		return ctx, ctrl.Result{}, true
+	}
+	work := execution.AWSPlaneWork{RecordID: saved.RecordID, ResourceID: strings.ToLower(id.String()), Action: saved.Action}
+	verb := execution.AWSPlaneWrite
+	if op == records.OperationDelete {
+		verb = execution.AWSPlaneDelete
+	}
+	var bound context.Context
+	var err error
+	if starting && (records.PendingOperation(rec) != op || saved.RecordID == "" || saved.RequestToken != rec.Properties.RequestToken || saved.Action != execution.AWSPlaneAction(id, verb)) {
+		err = &authz.DeniedError{Code: v1.CodeGrantScopeExceeded, Action: work.Action, Target: work.ResourceID}
+	} else {
+		bound, err = c.bindWork(ctx, work)
+	}
+	if err == nil {
+		return bound, ctrl.Result{}, true
+	}
+	details, retry := execution.AWSPlaneFailure(ctx, err, work)
+	if retry {
+		return ctx, requeue(ctx, err), false
+	}
+	ucplog.FromContextOrDiscard(ctx).Info("The execution record no longer approves the AWS operation", "alias", id.Name(), "record", work.RecordID, "action", work.Action, "code", details.Code)
+	return ctx, ctrl.NewFailedResult(details), false
+}
+
+// bindWork binds ctx to work, or fails as unavailable without a binder.
+func (c *AwaitController) bindWork(ctx context.Context, work execution.AWSPlaneWork) (context.Context, error) {
+	if c.binder == nil {
+		return ctx, execution.ErrAdapterUnavailable
+	}
+	return c.binder.BindAWSPlaneWork(ctx, work)
 }
 
 // unknownRequest returns the result of an operation whose record is gone and whose request UCP can't read: a delete
@@ -383,6 +459,25 @@ func heartbeat(ctx context.Context, store *records.Store, id resources.ID, inter
 		cancel()
 		<-done
 	}
+}
+
+// adoptLegacySendTime gives a record an older UCP saved with an interrupted native create its send time
+// (records.AdoptLegacySendTime), and saves it with etag, the ETag the worker read rec with, before the worker writes
+// anything else. The heartbeat and the operation's result save copies of the record they read again, and a finished
+// create clears the client token a later request would take the time from, so the time must be stored before them, or
+// it is lost. A save that loses a race, or fails, requeues the operation, which reads the record again. It reports false,
+// with the result to return, when the operation stops here.
+func adoptLegacySendTime(ctx context.Context, store *records.Store, rec *datamodel.AWSResource, etag string) (ctrl.Result, bool) {
+	if rec.Properties.CreateSentAt != nil {
+		return ctrl.Result{}, true
+	}
+	if records.AdoptLegacySendTime(rec); rec.Properties.CreateSentAt == nil {
+		return ctrl.Result{}, true
+	}
+	if _, err := store.Save(ctx, rec, etag); err != nil {
+		return requeue(ctx, fmt.Errorf("failed to save the send time of the AWS resource %q: %w", rec.Name, err)), false
+	}
+	return ctrl.Result{}, true
 }
 
 // requeue returns a result that keeps the operation in progress and has the worker run it again later.

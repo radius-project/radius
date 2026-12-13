@@ -439,7 +439,7 @@ jobs:
         # federated OIDC to assume a role instead of static access keys; the
         # action exports short-lived AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY /
         # AWS_SESSION_TOKEN into the environment for the test step below.
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
           role-session-name: ${{ github.run_id }}
@@ -477,16 +477,17 @@ jobs:
           #   - Test_ACI: tracked in #12044 (cleanup timeout flake).
           #   - Test_RadiusCore_AzureMySql_PortalLink: v0.60 deletes the environment
           #     before its application, so recipe cleanup fails. Tracked in #12701.
+          #   - Test_BicepRecipe_ResourceCreationFailure: v0.63.0 keeps the inventory of a
+          #     failed Bicep recipe (#13794) but can't delete a resource whose application ID
+          #     isn't a resource ID, so the app delete fails with RecipeDeletionFailed. Fixed
+          #     on main in #14093 (reported in #14066); remove this skip once LRT runs v0.64.0
+          #     or later.
           # Skip these exact tests until a release that includes the fixes is cut.
-          # See #12044, #12163, #12247, and #12701.
+          # See #12044, #12163, #12247, #12701, and #14093.
           # Separately, the authz startup-log smoke test belongs to fresh-install CI:
           # persistent pods can outlive log retention (#13558). Keep readiness checks
           # below, but do not require startup logs or restart the control plane.
-          # Test_TerraformCloudBackend_S3 and Test_TerraformCloudBackend_AzureRM run
-          # in parallel in the released code, and the AWS provider can miss
-          # Terraform's plugin start timeout (#13934). #13949 runs them one at a
-          # time. Remove them from this list once LRT runs v0.63.0 or later.
-          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_AuthzMode_LoggedByEveryComponent|Test_TerraformCloudBackend_S3|Test_TerraformCloudBackend_AzureRM)$$'"
+          GOTEST_OPTS: "-skip='^(Test_ACI|Test_RadiusCore_AzureMySql_PortalLink|Test_BicepRecipe_ResourceCreationFailure|Test_AuthzMode_LoggedByEveryComponent)$$'"
         working-directory: ${{ steps.checkout-release-codebase.outputs.release-dir }}
         run: |
           set -euo pipefail

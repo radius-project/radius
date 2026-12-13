@@ -313,6 +313,17 @@ status:
 			want: healthResult{Status: "Progressing", Message: "Deleting Radius deployment template"},
 		},
 		{
+			name: "Deleted phrase reports Progressing",
+			obj: `
+metadata:
+  generation: 2
+status:
+  phrase: Deleted
+  observedGeneration: 2
+`,
+			want: healthResult{Status: "Progressing", Message: "Deleting Radius deployment template"},
+		},
+		{
 			name: "unknown phrase reports Progressing",
 			obj: `
 metadata:
@@ -378,6 +389,14 @@ status:
 			obj: `
 status:
   phrase: Deleting
+`,
+			want: healthResult{Status: "Progressing", Message: "Cleanup in progress: removed from the desired template"},
+		},
+		{
+			name: "Deleted phrase reports Progressing",
+			obj: `
+status:
+  phrase: Deleted
 `,
 			want: healthResult{Status: "Progressing", Message: "Cleanup in progress: removed from the desired template"},
 		},
@@ -461,7 +480,7 @@ func Test_ArgoCDHealthCustomizations_ConfigSync(t *testing.T) {
 	require.Len(t, values.RepoServer.ExtraContainers, 1)
 	sidecar := values.RepoServer.ExtraContainers[0]
 	require.Equal(t, "radius-bicep", sidecar.Name)
-	require.Equal(t, "ghcr.io/radius-project/argocd-plugin:latest", sidecar.Image)
+	require.Equal(t, "ghcr.io/radius-project/argocd-plugin:edge", sidecar.Image)
 	require.Equal(t, []string{"/var/run/argocd/argocd-cmp-server"}, sidecar.Command)
 	require.Len(t, sidecar.VolumeMounts, 3)
 

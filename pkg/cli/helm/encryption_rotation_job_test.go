@@ -38,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 	controller_runtime "sigs.k8s.io/controller-runtime/pkg/client"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
@@ -64,8 +63,7 @@ func TestEncryptionKeyRotationJob(t *testing.T) {
 	runtimelog.SetLogger(logr.Discard())
 
 	kubeconfig, client := startTestAPIServer(t)
-	restConfig, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	restConfig := newTestRESTConfig(t, kubeconfig)
 	runtimeClient, err := controller_runtime.New(restConfig, controller_runtime.Options{})
 	require.NoError(t, err)
 	_, chart := shippingTemplatesChart(t, "_helpers.tpl", "dynamic-rp/secret.yaml", "encryption-rotation-cronjob.yaml")

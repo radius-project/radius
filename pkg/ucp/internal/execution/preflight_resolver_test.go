@@ -21,9 +21,6 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
-	"github.com/radius-project/radius/pkg/corerp/api/v20231001preview"
-	"github.com/radius-project/radius/pkg/corerp/api/v20250801preview"
-	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	pt "github.com/radius-project/radius/pkg/ucp/internal/execution/preflight/preflighttest"
@@ -213,10 +210,32 @@ func TestPreflightResolverExpandRequiresBodies(t *testing.T) {
 			inner.Children = []pt.Operation{pt.Op(preflight.KindWrite, pfDatabase)}
 			return []pt.Operation{inner}
 		}, ErrUnreportedBody},
-		"runtime slot": {func() []pt.Operation {
-			web := pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"url":""}}`)
-			web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "properties.url", Source: "db", Output: "url"}}
+		"runtime slot not a dependency": {func() []pt.Operation {
+			web, db := slotted(pfDatabase)
+			web.DependsOn = []string{}
+			return []pt.Operation{web, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from another level": {func() []pt.Operation {
+			web, db := slotted(pfDatabase)
+			inner := pt.Op(preflight.KindNestedDeployment, pfNested).WithBody(`{"properties":{}}`)
+			inner.Children = []pt.Operation{web}
+			return []pt.Operation{inner, db}
+		}, ErrRuntimeSlot},
+		"runtime slot from itself": {func() []pt.Operation {
+			web, _ := slotted(pfDatabase)
+			web.Body.RuntimeSlots[0].Source = web.OperationID
+			web.DependsOn = []string{web.OperationID}
 			return []pt.Operation{web}
+		}, ErrRuntimeSlot},
+		"runtime slot from a read": {func() []pt.Operation {
+			web, _ := slotted(pfDatabase)
+			read := pt.Op(preflight.KindRead, pfDatabase)
+			web.Body.RuntimeSlots[0].Source, web.DependsOn = read.OperationID, []string{read.OperationID}
+			return []pt.Operation{web, read}
+		}, ErrRuntimeSlot},
+		"runtime slot from AWS": {func() []pt.Operation {
+			web, db := slotted("/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b")
+			return []pt.Operation{web, db}
 		}, ErrRuntimeSlot},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -373,13 +392,14 @@ func BenchmarkSecureParameterSetComparison(b *testing.B) {
 
 // recordingClient captures the context the resolver calls preflight with.
 type recordingClient struct {
+	azure  []preflight.AzureTarget
 	ctx    context.Context
 	result *preflight.Result
 	err    error
 }
 
-func (c *recordingClient) Preflight(ctx context.Context, _ string, _ []byte) (*preflight.Result, error) {
-	c.ctx = ctx
+func (c *recordingClient) Preflight(ctx context.Context, _ string, _ []byte, azure []preflight.AzureTarget) (*preflight.Result, error) {
+	c.ctx, c.azure = ctx, azure
 	return c.result, c.err
 }
 
@@ -553,7 +573,23 @@ func TestPreflightResolverDenies(t *testing.T) {
 			return ops
 		})},
 		"non-UCP id": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
-			return append(ops, pt.Op(preflight.KindWrite, "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a"))
+			return append(ops, pt.Op(preflight.KindWrite, "/tenants/t/providers/Microsoft.Storage/storageAccounts/a"))
+		})},
+		"cloud collection write": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			return append(ops, pt.Op(preflight.KindWrite, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))
+		})},
+		"cloud get on a collection": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			return append(ops, pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))
+		})},
+		"aws lookup on a resource": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			read := pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b").WithBody(`{}`)
+			read.Method = str(http.MethodPost)
+			return append(ops, read)
+		})},
+		"aws lookup without a body": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
+			read := pt.Op(preflight.KindRead, "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket")
+			read.Method = str(http.MethodPost)
+			return append(ops, read)
 		})},
 		"escaped id": {ops: withOps(func(ops []pt.Operation) []pt.Operation {
 			return append(ops, pt.Op(preflight.KindWrite, pfScope+"/providers/Applications.Core/containers/w%2Fx"))
@@ -1060,14 +1096,18 @@ func TestPreflightAuthorityAssociationsAreCallerError(t *testing.T) {
 	})
 }
 
-func TestPreflightRejectsUnboundCredentialWrites(t *testing.T) {
+// A gateway or settings write that names a credential is approved with the
+// credential as a planned read of the deployment and its use checked as a
+// reference of the write. A write that reports no credential is approved
+// without one, and a callback naming one is refused.
+func TestPreflightApprovesCredentialWrites(t *testing.T) {
 	const secret = "credential-reference-sentinel"
 	for _, resource := range []struct {
-		typ, path, credential string
+		typ, path, credential, targetType string
 	}{
-		{"Applications.Core/gateways", "properties.tls.certificateFrom", pfSecret},
-		{"Radius.Core/bicepSettings", "properties.registryAuthentications['registry.example'].basicAuthSecretId", pfScope + "/providers/Radius.Security/secrets/" + secret},
-		{"Radius.Core/terraformSettings", "properties.terraformrc.credentials['registry.example'].secret", pfScope + "/providers/Radius.Security/secrets/" + secret},
+		{"Applications.Core/gateways", "properties.tls.certificateFrom", pfSecret, "Applications.Core/secretStores"},
+		{"Radius.Core/bicepSettings", "properties.registryAuthentications['registry.example'].basicAuthSecretId", pfScope + "/providers/Radius.Security/secrets/registry", "Radius.Security/secrets"},
+		{"Radius.Core/terraformSettings", "properties.terraformrc.credentials['registry.example'].secret", pfScope + "/providers/Radius.Security/secrets/registry", "Radius.Security/secrets"},
 	} {
 		for _, variant := range []string{"direct", "nested", "no references", "no type", "mixed case"} {
 			t.Run(resource.typ+"/"+variant, func(t *testing.T) {
@@ -1093,30 +1133,20 @@ func TestPreflightRejectsUnboundCredentialWrites(t *testing.T) {
 					return operations
 				}
 				f, a := newAuthorityFixture(t)
-				parent, err := a.Issue(t.Context(), authorityRequest())
-				require.NoError(t, err)
 				a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
-				for api, issue := range map[string]func(*http.Request) (*model.Record, error){
-					"root": func(req *http.Request) (*model.Record, error) { return a.Issue(t.Context(), req) },
-					"nested": func(req *http.Request) (*model.Record, error) {
-						return a.IssueNested(t.Context(), parent.ID, req)
-					},
-				} {
-					req := pfRequest(pfBody(secret))
-					record, err := issue(req)
-					require.Nil(t, record, api)
-					require.ErrorIs(t, err, ErrUnboundCredentialWrite, api)
-					var invalid *invalidRequestError
-					require.ErrorAs(t, err, &invalid, api)
-					w := httptest.NewRecorder()
-					require.NoError(t, ErrorResponse(t.Context(), err, req.Method, req.URL.Path).Apply(t.Context(), w, req))
-					requireHTTPCode(t, w, http.StatusBadRequest, v1.CodeInvalid)
-					require.Contains(t, w.Body.String(), "credential-reference permission checks")
-					require.NotContains(t, w.Body.String(), secret)
-					require.NotContains(t, w.Body.String(), resource.credential)
-					require.NotContains(t, w.Body.String(), "Try again later")
-					require.Empty(t, w.Header().Get("Retry-After"))
+				record, err := a.Issue(t.Context(), pfRequest(pfBody(secret)))
+				require.NoError(t, err)
+				connect := model.ActionTarget{Action: resource.targetType + "/connect/action", Target: strings.ToLower(resource.credential)}
+				if variant == "no references" {
+					require.Empty(t, record.Approval.PropertyReferences)
+					require.NotContains(t, record.Approval.Bounds, connect)
+					return
 				}
+				require.Len(t, record.Approval.PropertyReferences, 1)
+				require.Equal(t, resource.credential, record.Approval.PropertyReferences[0].Target)
+				require.Contains(t, record.Approval.Bounds, connect)
+				require.True(t, slices.ContainsFunc(record.Approval.Targets, func(target string) bool { return model.SameID(target, resource.credential) }),
+					"the credential is a planned read")
 			})
 		}
 		t.Run(resource.typ+"/read", func(t *testing.T) {
@@ -1231,9 +1261,11 @@ func TestPreflightResolverPropertyReferenceDenies(t *testing.T) {
 		"secret reference property": {ops: legacy(pt.UnknownProp("properties.environment", "secretReference"))},
 		"two environments":          {ops: legacy(pt.Prop("properties.other", pfEnvironment+"2"))},
 		"two applications":          {ops: legacy(pt.Prop("properties.other", pfApplication+"2"))},
-		"subscription id": {ops: legacy(pt.Prop("properties.storage",
-			"/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/a"))},
-		"other plane":        {ops: legacy(pt.Prop("properties.bucket", "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/b"))},
+		"azure resource group":      {ops: legacy(pt.Prop("properties.storage", "/subscriptions/s/resourceGroups/rg"))},
+		"aws global resource":       {ops: legacy(pt.Prop("properties.role", "/planes/aws/aws/accounts/1/providers/AWS.IAM/Role/r"))},
+		"aws collection":            {ops: legacy(pt.Prop("properties.bucket", "/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket"))},
+		"escaped cloud id": {ops: legacy(pt.Prop("properties.bucket",
+			"/planes/aws/aws/accounts/1/regions/r/providers/AWS.S3/Bucket/a%2Fb"))},
 		"malformed id":       {ops: legacy(pt.Prop("properties.target", "/planes/radius/local/resourcegroups"))},
 		"escaped id":         {ops: legacy(pt.Prop("properties.target", pfScope+"/providers/Applications.Core/containers/a%2Fb"))},
 		"property on a read": {ops: readWithProperty},
@@ -1503,9 +1535,9 @@ func testCatalog(t *testing.T) *authorization.Catalog {
 }
 
 // An environment that declares a cloud provider needs credential use on the
-// trusted cloud plane, which a callback cannot establish from the IDs in its
-// body: an AWS scope is not a resource ID. The callback is refused before it
-// is sent whenever the catalog would require that check.
+// trusted cloud plane. A callback requires that check exactly when the
+// catalog would, so it must be among the record's bounds and the user's
+// policy evaluates it.
 func TestCallbackCloudProviders(t *testing.T) {
 	t.Parallel()
 	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
@@ -1514,25 +1546,26 @@ func TestCallbackCloudProviders(t *testing.T) {
 		target := authorityScope + "/providers/" + typ + "/env"
 		for name, tc := range map[string]struct {
 			body    string
-			refused bool
+			checked bool
 		}{
 			"no cloud":      {body: `{"properties":{"compute":{"kind":"kubernetes","namespace":"default"}}}`},
-			"aws scope":     {body: `{"properties":{"providers":{"aws":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, refused: true},
-			"azure scope":   {body: `{"properties":{"providers":{"azure":{"scope":"/subscriptions/sub/resourceGroups/rg"}}}}`, refused: true},
-			"other casing":  {body: `{"Properties":{"Providers":{"AWS":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, refused: true},
+			"aws scope":     {body: `{"properties":{"providers":{"aws":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, checked: true},
+			"azure scope":   {body: `{"properties":{"providers":{"azure":{"scope":"/subscriptions/sub/resourceGroups/rg"}}}}`, checked: true},
+			"other casing":  {body: `{"Properties":{"Providers":{"AWS":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, checked: true},
 			"no providers":  {body: `{"properties":{"providers":{}}}`},
 			"empty request": {body: ``}, // a PUT always sends an approved body
 		} {
 			req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+target+"?api-version="+testAPIVersion, strings.NewReader(tc.body))
-			_, _, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, tc.body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
-			if tc.refused || tc.body == "" {
+			_, extra, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, tc.body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
+			if tc.body == "" {
 				require.ErrorIs(t, err, ErrUnplannedBody, "%s %s", typ, name)
-			} else {
-				require.NoError(t, err, "%s %s", typ, name)
+				continue
 			}
+			require.NoError(t, err, "%s %s", typ, name)
+			require.Equal(t, tc.checked, hasCredentialCheck(extra), "%s %s", typ, name)
 
 			// The catalog's own decision requires the credential check exactly
-			// when the callback is refused.
+			// when the callback does.
 			if tc.body == "" || strings.Contains(tc.body, "Properties") {
 				continue
 			}
@@ -1540,132 +1573,169 @@ func TestCallbackCloudProviders(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(tc.body), &doc))
 			checks, err := r.catalog.ReferenceChecks(http.MethodPut, target, doc, authorization.ReferenceOptions{CloudPlanes: cloudPlanes})
 			require.NoError(t, err, "%s %s", typ, name)
-			credential := slices.ContainsFunc(checks, func(c authorization.Check) bool { return strings.HasSuffix(c.Permission, "/credentials/use/action") })
-			require.Equal(t, tc.refused, credential, "%s %s", typ, name)
-		}
-	}
-}
-
-// converterRetainsCloud reports whether the resource provider's own decoder
-// and converter for typ keep an Azure or AWS declaration from body, which is
-// what the provider would save. A body the converter refuses saves nothing.
-func converterRetainsCloud(t *testing.T, typ, body string) bool {
-	t.Helper()
-	switch typ {
-	case "Applications.Core/environments":
-		var env v20231001preview.EnvironmentResource
-		require.NoError(t, json.Unmarshal([]byte(body), &env), body)
-		if env.Properties == nil {
-			return false
-		}
-		converted, err := env.ConvertTo()
-		if err != nil {
-			return false
-		}
-		p := converted.(*datamodel.Environment).Properties.Providers
-		return p.Azure.Scope != "" || p.AWS.Scope != ""
-	case "Radius.Core/environments":
-		var env v20250801preview.EnvironmentResource
-		require.NoError(t, json.Unmarshal([]byte(body), &env), body)
-		if env.Properties == nil {
-			return false
-		}
-		converted, err := env.ConvertTo()
-		if err != nil {
-			return false
-		}
-		p := converted.(*datamodel.Environment_v20250801preview).Properties.Providers
-		return p != nil && (p.Azure != nil || p.AWS != nil)
-	}
-	t.Fatalf("no converter for %s", typ)
-	return false
-}
-
-// The resource providers decode an environment's controls by exact member
-// name, so where a body spells properties, providers or a cloud with case
-// variants, the one they keep may be any of them. A callback is refused
-// whenever a provider's converter would keep a cloud declaration, whatever
-// the member order, and the decision never depends on map iteration: every
-// spelling of each control is inspected and any cloud declaration refuses.
-// Case variants alone, and in unrelated dictionaries, do not refuse.
-func TestCallbackCloudProvidersAgreeWithConverters(t *testing.T) {
-	t.Parallel()
-	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
-	object := func(members ...string) string { return "{" + strings.Join(members, ",") + "}" }
-	member := func(name, value string) string { return `"` + name + `":` + value }
-	for typ, tc := range map[string]struct {
-		base       []string
-		clean      string
-		azure, aws string
-	}{
-		"Applications.Core/environments": {
-			base:  []string{member("compute", `{"kind":"kubernetes","namespace":"default"}`)},
-			clean: `{}`,
-			azure: `{"scope":"/subscriptions/sub/resourceGroups/rg"}`,
-			aws:   `{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}`,
-		},
-		"Radius.Core/environments": {
-			clean: `{"kubernetes":{"namespace":"default"}}`,
-			azure: `{"subscriptionId":"sub","resourceGroupName":"rg"}`,
-			aws:   `{"accountId":"123456789012","region":"us-west-2"}`,
-		},
-	} {
-		target := authorityScope + "/providers/" + typ + "/env"
-		props := func(providers ...string) string { return object(append(slices.Clone(tc.base), providers...)...) }
-		cloud := object(member("azure", tc.azure))
-		// Each place puts the members of a case where its spellings compete:
-		// the document, properties, providers or an unrelated dictionary.
-		document := func(members ...string) string { return object(members...) }
-		properties := func(members ...string) string { return object(member("properties", props(members...))) }
-		providers := func(members ...string) string {
-			return object(member("properties", props(member("providers", object(members...)))))
-		}
-		tags := func(members ...string) string {
-			return object(member("tags", object(members...)), member("properties", props(member("providers", tc.clean))))
-		}
-		// retained is what the provider's converter keeps, checked on its own
-		// before refused, which is UCP's decision.
-		cases := map[string]struct {
-			place             func(...string) string
-			members           []string
-			retained, refused bool
-		}{
-			"no cloud":                {place: properties, members: []string{member("providers", tc.clean)}},
-			"unrelated variants":      {place: tags, members: []string{member("team", `"a"`), member("Team", `"b"`)}},
-			"clean properties alias":  {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", tc.clean)))}},
-			"clean providers alias":   {place: properties, members: []string{member("Providers", tc.clean), member("providers", tc.clean)}},
-			"azure":                   {place: properties, members: []string{member("providers", cloud)}, retained: true, refused: true},
-			"aws":                     {place: properties, members: []string{member("providers", object(member("aws", tc.aws)))}, retained: true, refused: true},
-			"other casing":            {place: document, members: []string{member("PROPERTIES", props(member("Providers", object(member("AWS", tc.aws)))))}, refused: true},
-			"properties alias":        {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", cloud)))}, retained: true, refused: true},
-			"properties variant only": {place: document, members: []string{member("Properties", props(member("providers", cloud))), member("properties", props(member("providers", tc.clean)))}, refused: true},
-			"providers alias":         {place: properties, members: []string{member("Providers", tc.clean), member("providers", cloud)}, retained: true, refused: true},
-			"providers variant only":  {place: properties, members: []string{member("Providers", cloud), member("providers", tc.clean)}, refused: true},
-			"cloud alias":             {place: providers, members: []string{member("AZURE", `{}`), member("azure", tc.azure)}, retained: true, refused: true},
-		}
-		for name, c := range cases {
-			bodies := []string{c.place(c.members...)}
-			if len(c.members) > 1 {
-				reversed := slices.Clone(c.members)
-				slices.Reverse(reversed)
-				bodies = append(bodies, c.place(reversed...))
-				require.NotEqual(t, bodies[0], bodies[1], "%s %s: both member orders", typ, name)
-			}
-			for _, body := range bodies {
-				label := fmt.Sprintf("%s %s: %s", typ, name, body)
-				require.Equal(t, c.retained, converterRetainsCloud(t, typ, body), "the converter's cloud declaration: %s", label)
-				// Go randomizes map iteration, so a decision that depended
-				// on it would differ across these attempts.
-				for range 64 {
-					req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+target+"?api-version="+testAPIVersion, strings.NewReader(body))
-					_, _, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
-					if c.refused {
-						require.ErrorIs(t, err, ErrUnplannedBody, label)
-					} else {
-						require.NoError(t, err, label)
-					}
+			require.Equal(t, tc.checked, hasCredentialCheck(checks), "%s %s", typ, name)
+			for _, check := range checks {
+				if strings.HasSuffix(check.Permission, "/credentials/use/action") {
+					require.Contains(t, extra, check, "%s %s", typ, name)
 				}
 			}
 		}
 	}
+}
+
+// hasCredentialCheck reports whether checks include credential use on a cloud
+// plane.
+func hasCredentialCheck(checks []authorization.Check) bool {
+	return slices.ContainsFunc(checks, func(c authorization.Check) bool { return strings.HasSuffix(c.Permission, "/credentials/use/action") })
+}
+
+// A gateway or settings callback may name in a credential field only a secret
+// approved as the write's property reference, under any member spelling.
+func TestCallbackCredentialFields(t *testing.T) {
+	t.Parallel()
+	r := pfResolver(t, pfEngine(t, pfOperations, nil), time.Now())
+	gateway := pfScope + "/providers/Applications.Core/gateways/g"
+	other := pfScope + "/providers/Applications.Core/secretStores/other"
+	approved := []model.PropertyReference{{Source: gateway, Path: "properties.tls.certificateFrom", Target: pfSecret}}
+	for name, tc := range map[string]struct {
+		body    string
+		refs    []model.PropertyReference
+		allowed bool
+	}{
+		"approved":           {body: `{"properties":{"tls":{"certificateFrom":"` + pfSecret + `"}}}`, refs: approved, allowed: true},
+		"none":               {body: `{"properties":{"tls":{}}}`, allowed: true},
+		"unapproved":         {body: `{"properties":{"tls":{"certificateFrom":"` + other + `"}}}`, refs: approved},
+		"unapproved variant": {body: `{"properties":{"tls":{"certificateFrom":"` + pfSecret + `","CertificateFrom":"` + other + `"}}}`, refs: approved},
+		"not a string":       {body: `{"properties":{"tls":{"certificateFrom":7}}}`, refs: approved},
+	} {
+		_, _, err := r.Callback(t.Context(), callbackWork(http.MethodPut, gateway, tc.body, tc.refs))
+		if tc.allowed {
+			require.NoError(t, err, name)
+		} else {
+			require.ErrorIs(t, err, ErrUnplannedBody, name)
+		}
+	}
+}
+
+// An environment write that declares a cloud plans credential use on that
+// cloud's trusted plane, so its callback is within bounds and the user's
+// policy evaluates the check at issue.
+func TestPreflightPlansCloudCredentialUse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		checks []model.ActionTarget
+	}{
+		"none":  {body: `{"properties":{"compute":{"kind":"kubernetes","namespace":"default"}}}`},
+		"azure": {body: `{"properties":{"providers":{"Azure":{"scope":"/subscriptions/sub/resourceGroups/rg"}}}}`, checks: []model.ActionTarget{{Action: "System.Azure/credentials/use/action", Target: "/planes/azure/azure"}}},
+		"both": {body: `{"properties":{"providers":{"azure":{"scope":"/subscriptions/sub/resourceGroups/rg"},"aws":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}}`, checks: []model.ActionTarget{
+			{Action: "System.AWS/credentials/use/action", Target: "/planes/aws/aws"}, {Action: "System.Azure/credentials/use/action", Target: "/planes/azure/azure"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ops := func() []pt.Operation {
+				return append(pfOperations(), pt.Op(preflight.KindWrite, pfEnvironment).WithBody(tc.body))
+			}
+			f, a := newAuthorityFixture(t)
+			a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
+			record, err := a.Issue(t.Context(), pfRequest(pfBody("s")))
+			require.NoError(t, err)
+			var credentials []model.ActionTarget
+			for _, bound := range record.Approval.Bounds {
+				if strings.HasSuffix(bound.Action, "/credentials/use/action") {
+					credentials = append(credentials, bound)
+				}
+			}
+			require.Equal(t, tc.checks, credentials)
+			require.NotContains(t, record.Approval.Routes, model.ActionTarget{Action: "System.AWS/credentials/use/action", Target: "/planes/aws/aws"}, "credential use routes no request")
+		})
+	}
+}
+
+type fakeAzureMetadata struct {
+	target preflight.AzureTarget
+	err    error
+	calls  [][2]string
+}
+
+func (f *fakeAzureMetadata) Lookup(_ context.Context, subscriptionID, resourceGroupName string) (preflight.AzureTarget, error) {
+	f.calls = append(f.calls, [2]string{subscriptionID, resourceGroupName})
+	return f.target, f.err
+}
+
+func TestPreflightResolverAzureMetadata(t *testing.T) {
+	t.Parallel()
+	azureBody := []byte(strings.Replace(string(pfBody("s1")), `"providerconfig":{`,
+		`"providerconfig":{"az":{"type":"AzureResourceManager","value":{"scope":"/subscriptions/Sub/resourceGroups/RG"}},`, 1))
+	target := preflight.AzureTarget{
+		SubscriptionID: "Sub", ResourceGroupName: "RG", TenantID: "tenant",
+		Subscription: preflight.AzureSubscription{ID: "/subscriptions/sub"},
+		ResourceGroup: preflight.AzureResourceGroup{
+			ID: "/subscriptions/sub/resourceGroups/rg", Name: "rg", Location: "eastus", Type: "Microsoft.Resources/resourceGroups",
+		},
+	}
+	now := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+
+	t.Run("sends the metadata of the named group", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{target: target}
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(allowAzureLookup(t.Context()), pfRequest(azureBody))
+		require.NoError(t, err)
+		require.Equal(t, [][2]string{{"Sub", "RG"}}, lookup.calls)
+		want, err := preflight.EncodeAzureMetadata(target)
+		require.NoError(t, err)
+		require.Equal(t, []string{want}, server.Requests()[0].AzureMetadata)
+		require.Equal(t, "/planes/azure/azure/subscriptions/sub/resourcegroups/rg", plan.AzureScope)
+	})
+
+	t.Run("no Azure provider reads nothing", func(t *testing.T) {
+		t.Parallel()
+		server := pfEngine(t, pfOperations, nil)
+		lookup := &fakeAzureMetadata{err: errors.New("unexpected")}
+		plan, err := pfResolver(t, server, now).WithAzureMetadata(lookup).Expand(t.Context(), pfRequest(pfBody("s1")))
+		require.NoError(t, err)
+		require.Empty(t, lookup.calls)
+		require.Nil(t, server.Requests()[0].AzureMetadata)
+		require.Empty(t, plan.AzureScope)
+	})
+}
+
+// allowAzureLookup returns ctx with a gate that admits every Azure metadata
+// lookup, as an authorized caller's Issue sets.
+func allowAzureLookup(ctx context.Context) context.Context {
+	return withAzureLookupGate(ctx, func(context.Context) error { return nil })
+}
+
+// slotted returns a container write whose body takes /properties/url from the
+// output of a write to source, which it depends on.
+func slotted(source string) (web, db pt.Operation) {
+	db = pt.Op(preflight.KindWrite, source)
+	web = pt.Op(preflight.KindWrite, pfContainer).WithBody(`{"properties":{"image":"x","url":{"$runtime":true}}}`)
+	web.Body.RuntimeSlots = []pt.RuntimeSlot{{Path: "/properties/url", Source: db.OperationID, Output: "/properties/host"}}
+	web.DependsOn = []string{db.OperationID}
+	return web, db
+}
+
+// A body value the engine takes from the output of a Radius write it depends
+// on at its level is approved as a slot, which names that write's target, so
+// the callback can check the value against what UCP saw the write return.
+func TestPreflightResolverExpandRuntimeSlots(t *testing.T) {
+	t.Parallel()
+	ops := func() []pt.Operation {
+		web, db := slotted(pfDatabase)
+		app := pt.Op(preflight.KindWrite, pfApplication)
+		app.References = []pt.Reference{pt.Ref(preflight.ReferenceRead, pfEnvironment)}
+		web.References = []pt.Reference{pt.Ref(preflight.ReferenceDependency, pfApplication)}
+		return []pt.Operation{app, db, web}
+	}
+	plan, err := pfResolver(t, pfEngine(t, ops, nil), time.Now()).Expand(t.Context(), pfRequest(pfBody("s1")))
+	require.NoError(t, err)
+	i := slices.IndexFunc(plan.Bodies, func(b model.ApprovedBody) bool { return b.Target == pfContainer })
+	require.GreaterOrEqual(t, i, 0)
+	body := plan.Bodies[i]
+	require.Equal(t, []model.BodySlot{{Path: "/properties/url", Source: pfDatabase, Output: "/properties/host"}}, body.Slots)
+	require.Nil(t, body.SecurePaths)
+	want, err := preflight.Digest([]byte(`{"properties":{"image":"x","url":{"$runtime":true}}}`))
+	require.NoError(t, err)
+	require.Equal(t, want, body.Digest, "the pin masks the runtime value")
 }

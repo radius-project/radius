@@ -63,6 +63,10 @@ func TestReaderIdentifiers(t *testing.T) {
 		_, _, err = r.GetRecord(t.Context(), recordID)
 		require.ErrorIs(t, err, &database.ErrInvalid{})
 	}
+	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey},
+		Data: Record{ID: recordID, Status: RecordActive, ExpiresAt: time.Now().Add(time.Hour), Approval: Approval{RootInputHash: "unbound"}}}))
+	_, _, err = r.GetRecord(t.Context(), recordID)
+	require.ErrorIs(t, err, &database.ErrInvalid{}, "only a policy-bound root record pins a root input")
 	require.NoError(t, db.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: recordKey}, Data: "malformed"}))
 	_, _, err = r.GetRecord(t.Context(), recordID)
 	require.Error(t, err)

@@ -64,6 +64,7 @@ func Test_Suite_GraphQLSchema(t *testing.T) {
 		Changed:            map[string]any{"ApiId": apiID, "Definition": "type Query { hello: String, bye: String }"},
 		ChangedWriteOnly:   map[string]any{"ApiId": apiID, "Definition": "type Query { hi: String }"},
 		CreateOnlyChange:   map[string]any{"ApiId": "other-api", "Definition": "type Query { hello: String }"},
+		EmptyRejected:      []string{"Definition"},
 	})
 }
 
@@ -192,6 +193,32 @@ func Test_Update(t *testing.T) {
 	require.NoError(t, h.Update(t.Context(), moved))
 	require.Nil(t, wait(t, h, native.OperationUpdate).Failure)
 	require.Equal(t, "type Query { b: String }", api.store.Resource(schemaType, apiID)["Definition"])
+}
+
+// Test_EmptyDefinition checks that a template whose only definition is "" is rejected before any AWS call, on create
+// and on update, while one that leaves both out of an update keeps the schema AWS has.
+func Test_EmptyDefinition(t *testing.T) {
+	h, api := newHandler(t)
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: map[string]any{"ApiId": apiID, "Definition": "type Query { a: String }"}})
+	require.NoError(t, err)
+	wait(t, h, native.OperationCreate)
+	current := map[string]any{"ApiId": apiID, "Id": apiID}
+	for _, name := range []string{"Definition", "DefinitionS3Location"} {
+		t.Run(name, func(t *testing.T) {
+			api.calls = nil
+			desired := map[string]any{"ApiId": apiID, name: ""}
+			_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: desired})
+			failure := &native.Failure{}
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, name+" can't be empty: set the schema's definition in Definition, or its S3 location in DefinitionS3Location", failure.Message)
+			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+
+			err = h.Update(t.Context(), native.UpdateRequest{Region: region, Identifier: apiID, Current: current, Desired: desired, Patch: patchOf(t, `[{"op":"add","path":"/`+name+`","value":""}]`)})
+			require.ErrorAs(t, err, &failure)
+			require.Contains(t, failure.Message, name+" can't be empty")
+			require.Empty(t, api.calls, "nothing reaches AWS")
+		})
+	}
 }
 
 func Test_NotFound(t *testing.T) {

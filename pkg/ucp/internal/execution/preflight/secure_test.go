@@ -99,3 +99,46 @@ func TestMaskedDigest(t *testing.T) {
 		require.True(t, preflight.ValidSecurePath(path), path)
 	}
 }
+
+// A reported body carries {"$runtime":true} where the engine fills a value
+// while it runs. UCP pins the masked body and where those values are, and a
+// request matches its pin whatever runtime value it carries.
+func TestRuntimeValues(t *testing.T) {
+	t.Parallel()
+	const content = `{"properties":{"url":{"$runtime":true},"password":{"$secure":true},"list":[{"$runtime":true}],"image":"x"}}`
+	pin, secure, runtime, err := preflight.PinSlotBody([]byte(content))
+	require.NoError(t, err)
+	require.Equal(t, []string{"/properties/password"}, secure)
+	require.Equal(t, []string{"/properties/list/0", "/properties/url"}, runtime)
+	_, _, err = preflight.PinBody([]byte(content))
+	require.Error(t, err, "PinBody admits no runtime value")
+
+	request := func(url, image string) []byte {
+		return []byte(`{"properties":{"url":` + url + `,"password":"s3cret","list":[1],"image":"` + image + `"}}`)
+	}
+	for _, url := range []string{`"https://db"`, `null`, `{"a":[1]}`} {
+		got, err := preflight.MaskedSlotDigest(request(url, "x"), secure, runtime)
+		require.NoError(t, err, url)
+		require.Equal(t, pin, got, url)
+	}
+	changed, err := preflight.MaskedSlotDigest(request(`"u"`, "attacker"), secure, runtime)
+	require.NoError(t, err)
+	require.NotEqual(t, pin, changed, "values outside the slots stay bound")
+	unmasked, err := preflight.MaskedDigest(request(`"u"`, "x"), secure)
+	require.NoError(t, err)
+	require.NotEqual(t, pin, unmasked, "a runtime value must be masked as one")
+	_, err = preflight.MaskedSlotDigest([]byte(`{"properties":{"password":"s","list":[1],"image":"x"}}`), secure, runtime)
+	require.Error(t, err, "a missing runtime value is not null")
+	_, err = preflight.MaskedSlotDigest(request(`"u"`, "x"), []string{"/properties"}, runtime)
+	require.Error(t, err, "masked paths must not overlap")
+
+	for name, content := range map[string]string{
+		"extra key":    `{"p":{"$runtime":true,"value":"s"}}`,
+		"case variant": `{"p":{"$RUNTIME":true}}`,
+		"whole body":   `{"$runtime":true}`,
+		"both markers": `{"p":{"$runtime":true,"$secure":true}}`,
+	} {
+		_, _, _, err := preflight.PinSlotBody([]byte(content))
+		require.Error(t, err, name)
+	}
+}

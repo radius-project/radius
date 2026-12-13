@@ -388,7 +388,7 @@ external database password Secret.
 {{- if and (include "radius.database.externalHost" .) $secretName -}}
 {{- $secrets = append $secrets $secretName -}}
 {{- end -}}
-{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
+{{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "radius-execution-slot-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
 {{- $c := .Values.global.rbac.certificates | default dict -}}
 {{- if and (eq (include "radius.authz.certificates.mode" .) "caSecret") $c.caSecret -}}{{- $secrets = append $secrets $c.caSecret -}}{{- end -}}
@@ -646,6 +646,72 @@ the authorization mode is off, so a default install is unchanged.
 authorization:
   mode: {{ $mode | quote }}
   {{- include "radius.authz.identityConfig" . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders global.rbac.namespaceMappings when the authorization mode is not off. Fields are rendered
+explicitly because toYaml prints Helm's float-decoded integers as 1e+06.
+*/}}
+{{- define "radius.authz.namespaceMappingsConfig" -}}
+{{- $mappings := (.Values.global.rbac | default dict).namespaceMappings -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $mappings }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+namespaceMappings:
+{{- range $namespace := keys $mappings | sortAlpha }}
+{{- $mapping := get $mappings $namespace }}
+  {{ $namespace | quote }}:
+    revision: {{ $mapping.revision | int64 }}
+    {{- with $mapping.resourceGroups }}
+    resourceGroups: {{ toJson . }}
+    {{- end }}
+    {{- with $mapping.environments }}
+    environments: {{ toJson . }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the authorization config for UCP and the controller: the shared block plus the mappings.
+*/}}
+{{- define "radius.authz.controllerServerConfig" -}}
+{{- include "radius.authz.serverConfig" . }}
+{{- with include "radius.authz.namespaceMappingsConfig" . | trim }}
+{{ . | indent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the administrator-trusted global.rbac.gitopsSources for the controller only, when the
+authorization mode is not off. Each entry pins a Flux GitRepository by namespace, name and URL to
+the namespaces it may write. controlPlaneNamespace is rendered here only when the namespace
+mappings do not already render it. Fields are rendered explicitly for the integer revision.
+*/}}
+{{- define "radius.authz.gitopsSourcesConfig" -}}
+{{- $sources := (.Values.global.rbac | default dict).gitopsSources -}}
+{{- if and (ne (include "radius.authz.mode" .) "off") $sources }}
+{{- if not (include "radius.authz.namespaceMappingsConfig" . | trim) }}
+controlPlaneNamespace: {{ .Release.Namespace | quote }}
+{{- end }}
+gitopsSources:
+{{- range $source := $sources }}
+- namespace: {{ $source.namespace | quote }}
+  name: {{ $source.name | quote }}
+  url: {{ $source.url | quote }}
+  revision: {{ $source.revision | int64 }}
+  destinations: {{ toJson $source.destinations }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Renders the controller authorization config: the UCP and controller block plus the GitOps sources.
+*/}}
+{{- define "radius.authz.fluxControllerServerConfig" -}}
+{{- include "radius.authz.controllerServerConfig" . }}
+{{- with include "radius.authz.gitopsSourcesConfig" . | trim }}
+{{ . | indent 2 }}
 {{- end }}
 {{- end -}}
 

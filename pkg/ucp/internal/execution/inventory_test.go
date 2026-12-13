@@ -43,7 +43,7 @@ func claimWrite(t *testing.T, s *Store, base model.Approval, action, resourceID 
 	a.Actions, a.Targets = []string{action}, []string{resourceID}
 	a.Bounds = []model.ActionTarget{{Action: action, Target: resourceID}}
 	a.Routes = a.Bounds
-	r, etag, err := s.CreateSourceRecord(t.Context(), a, time.Time{}, admitAll)
+	r, etag, err := s.CreateSourceRecord(t.Context(), a, policyGeneration(t, s, a), time.Time{}, admitAll)
 	require.NoError(t, err)
 	return claimOn(t, s, r, etag, action, resourceID)
 }

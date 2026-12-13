@@ -311,7 +311,7 @@ func Test_NewAwaitController_RequiresCloudControl(t *testing.T) {
 
 func Test_Register(t *testing.T) {
 	registry := worker.NewControllerRegistry()
-	require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: awsfake.NewCloudControl()}, ctrl.Options{DatabaseClient: inmemory.NewClient()}))
+	require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: awsfake.NewCloudControl()}, nil, ctrl.Options{DatabaseClient: inmemory.NewClient()}))
 	for _, operationType := range []string{records.OperationType, records.NativeOperationType} {
 		for _, method := range []v1.OperationMethod{v1.OperationPut, v1.OperationDelete} {
 			c, err := registry.Get(v1.OperationType{Type: operationType, Method: method})
@@ -379,7 +379,7 @@ func Test_Worker_ReplacedOperation(t *testing.T) {
 			before := f.record()
 
 			registry := worker.NewControllerRegistry()
-			require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: f.cc}, ctrl.Options{DatabaseClient: f.db}))
+			require.NoError(t, Register(registry, ucp_aws.Clients{CloudControl: f.cc}, nil, ctrl.Options{DatabaseClient: f.db}))
 			internalQ := queueinmemory.NewInMemQueue(time.Minute)
 			q := queueinmemory.New(internalQ)
 			w := worker.New(worker.Options{MaxOperationRetryCount: maxRetries, DequeueIntervalDuration: time.Millisecond}, sm, q, registry)

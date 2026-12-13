@@ -40,7 +40,7 @@ import (
 
 func TestNewExecutionRuntimeWithoutIsolationCheck(t *testing.T) {
 	db := inmemory.NewClient()
-	runtime, err := NewExecutionRuntime(&Config{Authorization: authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-system"}}, db, nil)
+	runtime, err := NewExecutionRuntime(&Config{Authorization: authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-system"}}, db, nil, nil, ControllerSource{})
 	require.NoError(t, err)
 	router := chi.NewRouter()
 	runtime.Mount(router, "")
@@ -66,7 +66,7 @@ func TestNewExecutionRuntimeHyphenatedOwnership(t *testing.T) {
 				t.Parallel()
 				config := &Config{Authorization: authz.Options{Mode: mode, Namespace: "radius-system"},
 					Routing: RoutingConfig{ComponentOwners: []execution.ComponentOwnership{owner}}}
-				runtime, err := NewExecutionRuntime(config, inmemory.NewClient(), nil)
+				runtime, err := NewExecutionRuntime(config, inmemory.NewClient(), nil, nil, ControllerSource{})
 				require.NoError(t, err)
 				require.NotNil(t, runtime)
 				status := runtime.Status()
@@ -197,7 +197,7 @@ func TestExecutionRuntimeWorkAdapter(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, receiver, mtls.TokenFile), []byte("test-token"), 0o600))
 	}
 	workMissing := func() bool {
-		r, err := NewExecutionRuntime(config, nil, nil)
+		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 		require.NoError(t, err)
 		var missing *execution.MissingAdaptersError
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -212,7 +212,7 @@ func TestExecutionRuntimeWorkAdapter(t *testing.T) {
 
 	config.Routing.AuthenticateDeploymentEngine = true
 	require.False(t, workMissing())
-	r, err := NewExecutionRuntime(config, nil, nil)
+	r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 	require.NoError(t, err)
 	var missing *execution.MissingAdaptersError
 	require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -298,7 +298,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPlaneEndpoint(t *testing.T) {
 
 	for name, planes := range map[string][]Plane{"good first": {local, staging}, "bad first": {staging, local}} {
 		config.Initialization.Planes = planes
-		r, err := NewExecutionRuntime(config, nil, nil)
+		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 		require.NoError(t, err, name)
 		var missing *execution.MissingAdaptersError
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing, name)
@@ -316,7 +316,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPlaneEndpoint(t *testing.T) {
 	}
 
 	config.Initialization.Planes = []Plane{staging}
-	r, err := NewExecutionRuntime(config, nil, nil)
+	r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 	require.NoError(t, err)
 	var missing *execution.MissingAdaptersError
 	require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -356,7 +356,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 		return err
 	}
 	workMissing := func(t *testing.T) bool {
-		r, err := NewExecutionRuntime(config, nil, nil)
+		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 		require.NoError(t, err)
 		var missing *execution.MissingAdaptersError
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -382,7 +382,7 @@ func TestExecutionRuntimeWorkAdapterAmbiguousPlane(t *testing.T) {
 				resolver, err := newPreflightResolver(&config, preflightCatalog(t))
 				require.NoError(t, err)
 				require.Nil(t, resolver, "no plane has an unambiguous client")
-				r, err := NewExecutionRuntime(&config, nil, nil)
+				r, err := NewExecutionRuntime(&config, nil, nil, nil, ControllerSource{})
 				require.NoError(t, err)
 				var missing *execution.MissingAdaptersError
 				require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -610,7 +610,7 @@ func TestExecutionRuntimeWorkAdapterInvalidPort(t *testing.T) {
 		return Plane{ID: "/planes/radius/" + name, Properties: PlaneProperties{ResourceProviders: map[string]string{"Microsoft.Resources": endpoint}}}
 	}
 	workMissing := func(t *testing.T, config *Config) bool {
-		r, err := NewExecutionRuntime(config, nil, nil)
+		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 		require.NoError(t, err)
 		var missing *execution.MissingAdaptersError
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -713,7 +713,7 @@ func TestExecutionRuntimeWorkAdapterManagedTLS(t *testing.T) {
 		config.Initialization.Planes = []Plane{{ID: "/planes/radius/local", Properties: PlaneProperties{
 			ResourceProviders: map[string]string{"Microsoft.Resources": endpoint},
 		}}}
-		r, err := NewExecutionRuntime(config, nil, nil)
+		r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{})
 		require.NoError(t, err)
 		var missing *execution.MissingAdaptersError
 		require.ErrorAs(t, r.Missing(execution.APIIssueNested), &missing)
@@ -756,4 +756,155 @@ func preflightCatalog(t *testing.T) *authorization.Catalog {
 	catalog, err := authorization.NewCatalog(nil)
 	require.NoError(t, err)
 	return catalog
+}
+
+// ExecutionRuntimeOrFallback is nil only when component authorization is off. Without a
+// configured runtime it returns one that fails closed.
+func TestExecutionRuntimeOrFallback(t *testing.T) {
+	off := &Options{Config: &Config{Authorization: authz.Options{Mode: authz.ModeOff}}}
+	require.Nil(t, ExecutionRuntimeOrFallback(off))
+
+	configured := &Options{Config: &Config{Authorization: authz.Options{Mode: authz.ModeEnforce}}, Execution: execution.NewRuntime(execution.RuntimeOptions{})}
+	require.Same(t, configured.Execution, ExecutionRuntimeOrFallback(configured))
+
+	for _, mode := range []authz.Mode{authz.ModeDryRun, authz.ModeEnforce} {
+		fallback := ExecutionRuntimeOrFallback(&Options{Config: &Config{Authorization: authz.Options{Mode: mode, Namespace: "radius-test"}}})
+		require.NotNil(t, fallback)
+		require.Equal(t, mode, fallback.Mode())
+		require.Error(t, fallback.Missing(execution.APIAWSPlane))
+		ctx := authz.WithIdentity(t.Context(), authz.Identity{Component: "bicep-de", Namespace: "radius-test"})
+		req := httptest.NewRequest(http.MethodPut, "/planes/aws/aws/accounts/123456789012/regions/us-east-1/providers/AWS.S3/Bucket/b1", strings.NewReader("{}")).WithContext(ctx)
+		bound, response := fallback.BindAWSPlaneRequest(req, "")
+		if mode == authz.ModeEnforce {
+			require.Nil(t, bound)
+			require.NotNil(t, response)
+			w := httptest.NewRecorder()
+			require.NoError(t, response.Apply(ctx, w, req))
+			require.Equal(t, http.StatusForbidden, w.Code)
+			require.Contains(t, w.Body.String(), "ExecutionRecordNotActive")
+		} else {
+			require.Nil(t, response)
+			require.Same(t, req, bound)
+		}
+	}
+}
+
+func TestLoadExecutionSlotKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid")
+	require.NoError(t, os.WriteFile(valid, []byte(strings.Repeat("k", execution.MinSlotKeyBytes)), 0o600))
+	short := filepath.Join(dir, "short")
+	require.NoError(t, os.WriteFile(short, []byte("secret-short-key"), 0o600))
+
+	key, err := LoadExecutionSlotKey(valid)
+	require.NoError(t, err)
+	require.Len(t, key, execution.MinSlotKeyBytes)
+
+	_, err = LoadExecutionSlotKey(short)
+	require.ErrorContains(t, err, ExecutionSlotKeySecretName)
+	require.NotContains(t, err.Error(), "secret-short-key", "errors never name the key")
+
+	_, err = LoadExecutionSlotKey(filepath.Join(dir, "missing"))
+	require.ErrorContains(t, err, ExecutionSlotKeySecretName)
+}
+
+type acceptSources struct{}
+
+func (acceptSources) VerifySource(context.Context, model.Provenance) error { return nil }
+
+func (acceptSources) VerifyCreationSource(context.Context, model.Provenance) error { return nil }
+
+// Controller source records' namespace principals resolve beside the
+// installation's Kubernetes service accounts, whose checks are unchanged, and
+// only when a controller is configured.
+func TestExecutionSubjects(t *testing.T) {
+	t.Parallel()
+	principal := func(issuer, subject string) authzapi.Principal {
+		typ := authzapi.PrincipalTypeWorkload
+		return authzapi.Principal{Type: &typ, Issuer: &issuer, Subject: &subject}
+	}
+	namespace := principal("radius-controller", "team-a")
+	account := principal("kubernetes:cluster-a", "system:serviceaccount:apps:deployer")
+	withIssuer := &Config{KubernetesCallerAuthentication: &authorization.KubernetesRequestHeaderOptions{KubernetesIssuer: "kubernetes:cluster-a"}}
+	for name, tt := range map[string]struct {
+		config     *Config
+		controller bool
+		resolves   []authzapi.Principal
+		rejects    []authzapi.Principal
+	}{
+		"kubernetes only": {config: withIssuer, resolves: []authzapi.Principal{account}, rejects: []authzapi.Principal{namespace}},
+		"kubernetes and controller": {config: withIssuer, controller: true, resolves: []authzapi.Principal{account, namespace},
+			rejects: []authzapi.Principal{principal("kubernetes:other", "system:serviceaccount:apps:deployer"), principal("radius-controller", "Not A Namespace")}},
+		"controller only": {config: &Config{}, controller: true, resolves: []authzapi.Principal{namespace}, rejects: []authzapi.Principal{account}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			subjects, err := executionSubjects(tt.config, tt.controller)
+			require.NoError(t, err)
+			for _, p := range tt.resolves {
+				identity, err := subjects.Resolve(t.Context(), p)
+				require.NoError(t, err, *p.Subject)
+				require.Equal(t, p, identity.Principal)
+			}
+			for _, p := range tt.rejects {
+				_, err := subjects.Resolve(t.Context(), p)
+				require.Error(t, err, *p.Subject)
+			}
+		})
+	}
+	subjects, err := executionSubjects(&Config{}, false)
+	require.NoError(t, err)
+	require.Nil(t, subjects, "without an issuer or a controller no principal resolves")
+
+	invalid := &Config{Authorization: authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-system"},
+		KubernetesCallerAuthentication: &authorization.KubernetesRequestHeaderOptions{KubernetesIssuer: "oidc:cluster-a"}}
+	_, err = NewExecutionRuntime(invalid, nil, nil, nil, ControllerSource{})
+	require.ErrorContains(t, err, "create execution subject resolver")
+}
+
+// The user-policy overlay is either the configured runtime or an untyped nil,
+// which the execution checks treat as no overlay.
+func TestUserPolicy(t *testing.T) {
+	t.Parallel()
+	require.Nil(t, userPolicy(nil))
+	policy := &authorization.PolicyRuntime{}
+	require.Same(t, policy, userPolicy(policy))
+}
+
+func TestControllerSources(t *testing.T) {
+	t.Parallel()
+	config := &Config{Authorization: authz.Options{Mode: authz.ModeEnforce, Namespace: "radius-test"}}
+
+	sources, err := controllerSources(config, ControllerSource{})
+	require.NoError(t, err)
+	require.Nil(t, sources, "an unconfigured controller leaves source records disabled")
+
+	verifier := acceptSources{}
+	sources, err = controllerSources(config, ControllerSource{ClusterID: "cluster-a", Verifier: verifier})
+	require.NoError(t, err)
+	require.Equal(t, &execution.ControllerSources{
+		Component: "controller.radius-test.svc", ClusterID: "cluster-a", Verifier: verifier,
+	}, sources)
+
+	for name, source := range map[string]ControllerSource{
+		"cluster ID only": {ClusterID: "cluster-a"},
+		"verifier only":   {Verifier: verifier},
+	} {
+		_, err := controllerSources(config, source)
+		require.Error(t, err, name)
+	}
+
+	// The runtime validates the sources it installs, so an unusable
+	// configuration stops startup instead of failing every request.
+	r, err := NewExecutionRuntime(config, nil, nil, nil, ControllerSource{ClusterID: "cluster-a", Verifier: verifier})
+	require.NoError(t, err)
+	require.NotNil(t, r)
+	for name, source := range map[string]ControllerSource{
+		"partial":            {Verifier: verifier},
+		"invalid cluster ID": {ClusterID: "Not A Cluster!", Verifier: verifier},
+	} {
+		_, err := NewExecutionRuntime(config, nil, nil, nil, source)
+		require.Error(t, err, name)
+	}
 }

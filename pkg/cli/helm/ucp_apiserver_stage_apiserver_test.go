@@ -44,7 +44,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/cli-runtime/pkg/genericclioptions"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -59,8 +58,7 @@ func TestStagedUCPAPIServerCAAdoptedByHelm_APIServer(t *testing.T) {
 	}
 	runtimelog.SetLogger(logr.Discard())
 	kubeconfig, client := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	installCertManagerTestCRDs(t, apiextclient.NewForConfigOrDie(config))

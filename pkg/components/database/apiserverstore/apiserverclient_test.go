@@ -20,12 +20,15 @@ package apiserverstore
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -807,6 +810,193 @@ func Test_APIServer_Client(t *testing.T) {
 		err = rc.Get(ctx, runtimeclient.ObjectKey{Namespace: ns, Name: resourceName}, &resource)
 		require.True(t, apierrors.IsNotFound(err))
 	})
+
+	// The sweep tests read one Kubernetes object per page, so every legacy copy and its current copy are on different
+	// pages, in both name orders.
+	sweepQuery := database.Query{RootScope: "/planes/radius/local/resourceGroups/sweep", ResourceType: "Applications.Test/things"}
+	seedSweep := func(t *testing.T) sweepIDs {
+		clear(t)
+		ids := newSweepIDs(t)
+		for _, id := range []resources.ID{ids.legacyFirst, ids.currentFirst, ids.plain[0], ids.plain[1]} {
+			require.NoError(t, rc.Create(ctx, fallbackTestResource(t, ns, resourceName(id), "current", []resources.ID{id})))
+		}
+		for _, id := range []resources.ID{ids.legacyFirst, ids.currentFirst, ids.legacyOnly} {
+			require.NoError(t, rc.Create(ctx, fallbackTestResource(t, ns, legacyResourceName(id), "legacy", []resources.ID{id})))
+		}
+		return ids
+	}
+	sweep := func(t *testing.T, client *APIServerClient, betweenPages func()) map[string]string {
+		visited := map[string]string{}
+		token := ""
+		for {
+			page, err := client.Query(ctx, sweepQuery, database.WithSweepPaging(), database.WithMaxQueryItemCount(1), database.WithPaginationToken(token))
+			require.NoError(t, err)
+			for _, item := range page.Items {
+				require.NotContains(t, visited, item.ID, "a sweep must visit each entry once")
+				visited[item.ID] = item.ETag
+			}
+			if page.PaginationToken == "" {
+				return visited
+			}
+			require.NotEqual(t, token, page.PaginationToken)
+			token = page.PaginationToken
+			betweenPages()
+		}
+	}
+
+	t.Run("sweep_paging_reads_bounded_pages_and_selects_current_copies", func(t *testing.T) {
+		ids := seedSweep(t)
+		recorder := &listRecorder{Client: rc}
+		client := NewAPIServerClient(recorder, ns)
+
+		visited := sweep(t, client, func() {})
+		expected := map[string]string{
+			ids.legacyFirst.String():  "current-etag",
+			ids.currentFirst.String(): "current-etag",
+			ids.legacyOnly.String():   "legacy-etag",
+			ids.plain[0].String():     "current-etag",
+			ids.plain[1].String():     "current-etag",
+		}
+		require.Equal(t, expected, visited)
+
+		pages, lookups := recorder.split()
+		require.Len(t, pages, 7, "one page per Kubernetes object")
+		for i, page := range pages {
+			require.Equal(t, int64(1), page.options.Limit)
+			if i == 0 {
+				require.Empty(t, page.options.Continue)
+			} else {
+				require.NotEmpty(t, page.options.Continue)
+				require.Equal(t, pages[i-1].result.Continue, page.options.Continue, "each page continues the previous one")
+			}
+			require.Equal(t, pages[0].result.ResourceVersion, page.result.ResourceVersion, "every page reads one snapshot")
+		}
+		require.Empty(t, pages[len(pages)-1].result.Continue)
+
+		// Each legacy copy is checked against its current object in the snapshot of its page.
+		looked := []string{}
+		for _, lookup := range lookups {
+			require.Equal(t, metav1.ResourceVersionMatchExact, lookup.options.ResourceVersionMatch)
+			require.Equal(t, pages[0].result.ResourceVersion, lookup.options.ResourceVersion)
+			require.Zero(t, lookup.options.Limit)
+			looked = append(looked, lookup.options.FieldSelector)
+		}
+		require.ElementsMatch(t, []string{
+			"metadata.name=" + resourceName(ids.legacyFirst),
+			"metadata.name=" + resourceName(ids.currentFirst),
+			"metadata.name=" + resourceName(ids.legacyOnly),
+		}, looked)
+
+		// The pages select the same copies as an unpaged query, which ignores the page size.
+		recorder.reset()
+		all, err := client.Query(ctx, sweepQuery, database.WithMaxQueryItemCount(1))
+		require.NoError(t, err)
+		require.Empty(t, all.PaginationToken)
+		unpaged := map[string]string{}
+		for _, item := range all.Items {
+			unpaged[item.ID] = item.ETag
+		}
+		require.Equal(t, expected, unpaged)
+		pages, lookups = recorder.split()
+		require.Len(t, pages, 1)
+		require.Zero(t, pages[0].options.Limit)
+		require.Empty(t, lookups)
+	})
+
+	t.Run("sweep_paging_keeps_the_snapshot_of_its_first_page", func(t *testing.T) {
+		ids := seedSweep(t)
+		client := NewAPIServerClient(rc, ns)
+
+		// Removing the current copies after the first page, as a delete in progress would, does not make the sweep
+		// visit a legacy copy in place of, or in addition to, a current copy.
+		removed := false
+		visited := sweep(t, client, func() {
+			if removed {
+				return
+			}
+			removed = true
+			for _, id := range []resources.ID{ids.legacyFirst, ids.currentFirst} {
+				err := rc.Delete(ctx, &ucpv1alpha1.Resource{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: resourceName(id)}})
+				require.NoError(t, runtimeclient.IgnoreNotFound(err))
+			}
+		})
+		require.Equal(t, "current-etag", visited[ids.legacyFirst.String()])
+		require.Equal(t, "current-etag", visited[ids.currentFirst.String()])
+		require.Len(t, visited, 5)
+	})
+}
+
+// sweepIDs are resource IDs whose current and legacy object names sort in each order.
+type sweepIDs struct {
+	legacyFirst  resources.ID
+	currentFirst resources.ID
+	legacyOnly   resources.ID
+	plain        [2]resources.ID
+}
+
+func newSweepIDs(t *testing.T) sweepIDs {
+	t.Helper()
+	ids := sweepIDs{}
+	others := []resources.ID{}
+	for i := 0; ids.legacyFirst.IsEmpty() || ids.currentFirst.IsEmpty() || len(others) < 3; i++ {
+		require.Less(t, i, 1000)
+		id := resources.MustParse(fmt.Sprintf("/planes/radius/local/resourceGroups/sweep/providers/Applications.Test/things/r%d", i))
+		switch {
+		case ids.legacyFirst.IsEmpty() && legacyResourceName(id) < resourceName(id):
+			ids.legacyFirst = id
+		case ids.currentFirst.IsEmpty() && resourceName(id) < legacyResourceName(id):
+			ids.currentFirst = id
+		case len(others) < 3:
+			others = append(others, id)
+		}
+	}
+	ids.legacyOnly, ids.plain = others[0], [2]resources.ID{others[1], others[2]}
+	return ids
+}
+
+// listCall is one List call: its options and the metadata of its result.
+type listCall struct {
+	options metav1.ListOptions
+	result  metav1.ListMeta
+}
+
+// listRecorder records the List calls of a client.
+type listRecorder struct {
+	runtimeclient.Client
+	mu    sync.Mutex
+	calls []listCall
+}
+
+func (r *listRecorder) List(ctx context.Context, list runtimeclient.ObjectList, opts ...runtimeclient.ListOption) error {
+	err := r.Client.List(ctx, list, opts...)
+	call := listCall{options: *(&runtimeclient.ListOptions{}).ApplyOptions(opts).AsListOptions()}
+	if err == nil {
+		call.result = list.(*ucpv1alpha1.ResourceList).ListMeta
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, call)
+	return err
+}
+
+func (r *listRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = nil
+}
+
+// split returns the list calls that read pages and those that look up an object by name.
+func (r *listRecorder) split() (pages []listCall, lookups []listCall) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, call := range r.calls {
+		if call.options.FieldSelector != "" {
+			lookups = append(lookups, call)
+		} else {
+			pages = append(pages, call)
+		}
+	}
+	return pages, lookups
 }
 
 // requireTombstone requires that the current object of id holds no entry for id and its tombstone.

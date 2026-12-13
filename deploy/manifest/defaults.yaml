@@ -55,24 +55,24 @@ resourceTypes:
     tag: "Radius.Compute/v0.5.0"
   - name: Radius.Data
     repo: github.com/radius-project/resource-types-contrib
-    ref: 581148d94d2fc6a29371db487b52cf69ee6305ae
-    tag: "Radius.Data/v0.4.0"
+    ref: 900d7f49d5883cfd158b6846a64cdb670e22c966
+    tag: "Radius.Data/v0.5.0"
   - name: Radius.Security
     repo: github.com/radius-project/resource-types-contrib
     ref: 581148d94d2fc6a29371db487b52cf69ee6305ae
     tag: "Radius.Security/v0.3.0"
   - name: Radius.Messaging
     repo: github.com/radius-project/resource-types-contrib
-    ref: 0c3eaf14e7acc074420e78fda4d66c51541a8145
-    tag: "Radius.Messaging/v0.2.3"
+    ref: 900d7f49d5883cfd158b6846a64cdb670e22c966
+    tag: "Radius.Messaging/v0.3.0"
   - name: Radius.AI
     repo: github.com/radius-project/resource-types-contrib
-    ref: c559e26e73e1964421e8b9b9c0a551dd47ce3372
-    tag: "Radius.AI/v0.4.0"
+    ref: 900d7f49d5883cfd158b6846a64cdb670e22c966
+    tag: "Radius.AI/v0.5.0"
   - name: Radius.Storage
     repo: github.com/radius-project/resource-types-contrib
-    ref: 0c3eaf14e7acc074420e78fda4d66c51541a8145
-    tag: "Radius.Storage/v0.2.3"
+    ref: 900d7f49d5883cfd158b6846a64cdb670e22c966
+    tag: "Radius.Storage/v0.3.0"
 recipePacks:
   - name: azure-aks
     repo: github.com/radius-project/resource-types-contrib

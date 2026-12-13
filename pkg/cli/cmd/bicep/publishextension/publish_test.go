@@ -59,6 +59,12 @@ func TestPublishHelper(t *testing.T) {
 	require.True(t, filepath.IsAbs(os.Args[2]))
 	require.Equal(t, "index.json", filepath.Base(os.Args[2]))
 	require.FileExists(t, os.Args[2])
+	if ready := os.Getenv("RADIUS_PUBLISH_READY_FILE"); ready != "" {
+		require.NoError(t, os.WriteFile(ready, nil, 0600))
+		// If cancellation is broken, finish normally so the parent fails instead of hanging.
+		time.Sleep(10 * time.Second)
+		return
+	}
 	directory, err := os.Getwd()
 	require.NoError(t, err)
 	require.Equal(t, os.Getenv(publishHelperEnv), directory)
@@ -120,7 +126,7 @@ func TestRunner_Run(t *testing.T) {
 		{name: "OCI false", target: "br:ghcr.io/example/extension:v1", config: `{"experimentalFeaturesEnabled":{"ociEnabled":false}}`},
 		{name: "OCI unset", target: "br:ghcr.io/example/extension:v1", config: `{}`},
 		{name: "subprocess failure", target: "br:ghcr.io/example/extension:v1", config: `{}`, fail: true},
-		{name: "cancellation", target: "./output.tgz", config: `{}`, canceled: true},
+		{name: "pre-start cancellation", target: "./output.tgz", config: `{}`, canceled: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			caller, err := filepath.EvalSymlinks(t.TempDir())
@@ -183,4 +189,48 @@ func TestRunner_Run(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunner_Run_CancelActivePublish(t *testing.T) {
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	temp := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, temp)
+	}
+	caller := t.TempDir()
+	ready := filepath.Join(caller, "ready")
+	target := filepath.Join(caller, "output.tgz")
+	t.Setenv(bicep.BicepEnvVar, executable)
+	t.Setenv(publishHelperEnv, caller)
+	t.Setenv("RADIUS_PUBLISH_TARGET", target)
+	t.Setenv("RADIUS_PUBLISH_READY_FILE", ready)
+
+	logs := &output.MockOutput{}
+	runner := &Runner{Output: logs, ResourceProviderManifestFilePath: "testdata/valid.yaml", Target: target}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err = runner.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	<-done
+
+	var exitError *exec.ExitError
+	require.ErrorAs(t, err, &exitError)
+	require.Empty(t, logs.Writes)
+	require.NoFileExists(t, target)
+	entries, err := os.ReadDir(temp)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }

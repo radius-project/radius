@@ -161,11 +161,18 @@ func (e *cleanupRowError) Error() string { return e.err.Error() }
 func (e *cleanupRowError) Unwrap() error { return e.err }
 
 // sweep deletes every object of kind that due selects. It collects the due
-// objects from every page first and deletes each by its read ETag.
+// objects from every page first and deletes each by its read ETag. A pass that
+// continues in a newer snapshot can return an object again with the same ETag,
+// for example after a migration moved it to a later name; it is deleted once.
 func (s *Store) sweep(ctx context.Context, kind string, due func(database.Object) (bool, error)) error {
+	type version struct{ id, etag string }
 	var remove []database.Object
+	queued := map[version]bool{}
 	var rowErrors []error
 	if err := s.each(ctx, kind, func(obj database.Object) error {
+		if queued[version{obj.ID, obj.ETag}] {
+			return nil
+		}
 		ok, err := due(obj)
 		var rowErr *cleanupRowError
 		if errors.As(err, &rowErr) {
@@ -176,6 +183,7 @@ func (s *Store) sweep(ctx context.Context, kind string, due func(database.Object
 			return err
 		}
 		if ok {
+			queued[version{obj.ID, obj.ETag}] = true
 			remove = append(remove, obj)
 		}
 		return nil
@@ -321,7 +329,7 @@ func (s *Store) each(ctx context.Context, kind string, visit func(database.Objec
 			return errors.Join(append(rowErrors, err)...)
 		}
 		page, err := s.db.Query(ctx, database.Query{RootScope: model.RootScope, ResourceType: kind},
-			database.WithPaginationToken(token), database.WithMaxQueryItemCount(100))
+			database.WithPaginationToken(token), database.WithMaxQueryItemCount(100), database.WithSweepPaging())
 		if err != nil {
 			return errors.Join(append(rowErrors, fmt.Errorf("query execution state: %w", err))...)
 		}

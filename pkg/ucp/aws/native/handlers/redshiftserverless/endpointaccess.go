@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/redshiftserverless"
@@ -39,6 +40,11 @@ const (
 	endpointDeleting = "DELETING"
 
 	maxEndpointName = 30
+
+	// endpointCreateVisibility is how long after CreateEndpointAccess GetEndpointAccess may still not show the new
+	// endpoint (native.Options.CreateVisibility). AWS doesn't document how soon Redshift Serverless shows a new
+	// managed VPC endpoint; not verified against AWS.
+	endpointCreateVisibility = 30 * time.Second
 )
 
 var (
@@ -75,9 +81,10 @@ func (h *EndpointAccess) TypeName() string {
 // so a change UCP doesn't need is not sent.
 func (h *EndpointAccess) Options() native.Options {
 	return native.Options{
-		List:         native.ListRegion,
-		Recovery:     native.RecoverByIdentifier,
-		NameProperty: "EndpointName",
+		List:             native.ListRegion,
+		Recovery:         native.RecoverByIdentifier,
+		NameProperty:     "EndpointName",
+		CreateVisibility: endpointCreateVisibility,
 	}
 }
 
@@ -202,6 +209,11 @@ func (h *EndpointAccess) Create(ctx context.Context, request native.CreateReques
 	p := request.Properties
 	if err := validateEndpoint(p); err != nil {
 		return "", err
+	}
+	if awsapi.SetsEmpty(p, "OwnerAccount") {
+		// Leaving "" out of the create would make the endpoint in the caller's account, not one the template names.
+		// OwnerAccount is create-only and write-only, so only a create checks it: an update never sends it.
+		return "", awsapi.Empty("OwnerAccount", "set a 12-digit account ID, or leave it out for the caller's account")
 	}
 	subnets, _ := stringList(endpointAccessType, p, "SubnetIds")
 	groups, _ := stringList(endpointAccessType, p, "VpcSecurityGroupIds")

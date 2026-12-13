@@ -250,7 +250,14 @@ Radius runs on Kubernetes.
   object and using optimistic concurrency (Kubernetes resource versions) with
   retry logic (up to 10 retries).
 - Queries use Kubernetes label selectors as "hints" and then post-filter results
-  in-process against the full query criteria.
+  in-process against the full query criteria. A query returns every match in
+  one page, because Kubernetes continue tokens expire within minutes. Only a
+  sweep page (`database.WithSweepPaging`) honors the page size: it reads that
+  many Kubernetes objects with a list limit and continue token. The pages of a
+  sweep read one snapshot, and a legacy copy is checked against its current
+  object at the resource version of that snapshot, so the pages return the
+  same copies as one unpaged query. When a token expires, the sweep continues
+  in the latest snapshot.
 
 **Configuration:**
 

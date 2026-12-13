@@ -129,11 +129,14 @@ func Test_Suite_ClusterEndpoint(t *testing.T) {
 			store.Put(endpointType, identifier, map[string]any{"DBClusterEndpointIdentifier": identifier, "DBClusterIdentifier": "aurora-app", "EndpointType": "ANY"})
 		},
 		MultiCall: with(endpoint, map[string]any{"EndpointType": "ANY", "Tags": tags("env", "dev", "team", "b")}),
-		Calls:     3,
+		// ModifyDBClusterEndpoint, the last call, is sent once (noRetry).
+		LastCallSentOnce: true,
+		Calls:            3,
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: clusterEndpointAPI,
+		API:           clusterEndpointAPI,
+		EmptyRejected: []string{"DBClusterIdentifier", "EndpointType"},
 	})
 }
 

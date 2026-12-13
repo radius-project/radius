@@ -108,6 +108,7 @@ func TestValidateNarrowing(t *testing.T) {
 		"bodies": func(a *Approval) {
 			a.Bodies = []ApprovedBody{{Method: "PUT", Target: testPath, Digest: "sha256:" + strings.Repeat("d", 64)}}
 		},
+		"root input":         func(a *Approval) { a.RootInputHash = InputHashPrefix + strings.Repeat("a", 64) },
 		"no queue limit":     func(a *Approval) { a.QueueWaitLimit = nil },
 		"longer queue limit": func(a *Approval) { d := 2 * time.Hour; a.QueueWaitLimit = &d },
 	} {

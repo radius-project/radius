@@ -36,7 +36,7 @@ const service = "application.opensearchservice.amazonaws.com"
 
 func newAccessHandler() (*VpcEndpointAccess, *fakeAPI) {
 	api := newFakeAPI(awsfake.NewCloudControl())
-	return accessHandler(api), api
+	return NewVpcEndpointAccess(api), api
 }
 
 func createAccess(t *testing.T, h *VpcEndpointAccess, properties map[string]any) string {
@@ -152,7 +152,7 @@ func Test_VpcEndpointAccess_Service(t *testing.T) {
 	require.Equal(t, with(properties, map[string]any{"Principal": service, "PrincipalType": "AWS_SERVICE"}), read)
 
 	revoked := &revokeInputs{fakeAPI: api}
-	h = accessHandler(revoked)
+	h = NewVpcEndpointAccess(revoked)
 	require.NoError(t, h.Delete(t.Context(), region, id))
 	require.Len(t, revoked.inputs, 1)
 	require.Equal(t, []string{"us-east-1", "eu-west-1"}, revoked.inputs[0].ServiceOptions.SupportedRegions)

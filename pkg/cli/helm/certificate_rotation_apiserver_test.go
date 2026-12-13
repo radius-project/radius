@@ -33,7 +33,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -64,8 +63,7 @@ func newRotationTestStore(t *testing.T) (*rotationStore, *rest.Config, []byte, [
 	}
 	runtimelog.SetLogger(logr.Discard())
 	kubeconfig, kube := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	client, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	_, err = kube.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{

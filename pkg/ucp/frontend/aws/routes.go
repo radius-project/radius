@@ -42,6 +42,7 @@ import (
 	awsproxy_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/awsproxy"
 	aws_credential_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/credentials/aws"
 	planes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/planes"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/validator"
 )
@@ -107,6 +108,11 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 
 	baseRouter := server.NewSubrouter(m.router, m.options.Config.Server.PathBase+"/")
 
+	// AWS resource requests that name an execution record are bound to it (see execution.BindAWSPlaneRequest), and
+	// operation status and result requests drop the record header. A nil runtime, when component authorization is
+	// off, leaves requests unbound.
+	executionRuntime := ucp.ExecutionRuntimeOrFallback(m.options)
+
 	apiValidator := validator.APIValidator(validator.Options{
 		SpecLoader:         m.options.SpecLoader,
 		ResourceTypeGetter: validator.UCPResourceTypeGetter,
@@ -163,7 +169,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 		{
 			// URLs for standard UCP resource async status result.
-			ParentRouter:  server.NewSubrouter(baseRouter, operationResultsPath),
+			ParentRouter:  server.NewSubrouter(baseRouter, operationResultsPath, execution.AWSPlaneStatusMiddleware),
 			Method:        v1.OperationGet,
 			OperationType: &v1.OperationType{Type: OperationResultsResourceType, Method: v1.OperationGet},
 			ResourceType:  OperationResultsResourceType,
@@ -173,7 +179,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 		{
 			// URLs for standard UCP resource async status.
-			ParentRouter:  server.NewSubrouter(baseRouter, operationStatusesPath),
+			ParentRouter:  server.NewSubrouter(baseRouter, operationStatusesPath, execution.AWSPlaneStatusMiddleware),
 			Method:        v1.OperationGet,
 			OperationType: &v1.OperationType{Type: OperationStatusResourceType, Method: v1.OperationGet},
 			ResourceType:  OperationStatusResourceType,
@@ -183,7 +189,7 @@ func (m *Module) Initialize(ctx context.Context) (http.Handler, error) {
 		},
 	}
 
-	resourceCollectionRouter := server.NewSubrouter(baseRouter, resourceCollectionPath)
+	resourceCollectionRouter := server.NewSubrouter(baseRouter, resourceCollectionPath, execution.AWSPlaneMiddleware(executionRuntime, m.options.Config.Server.PathBase))
 	handlerOptions = append(handlerOptions, []server.HandlerOptions{
 		{
 			// URLs for standard UCP resource lifecycle operations.

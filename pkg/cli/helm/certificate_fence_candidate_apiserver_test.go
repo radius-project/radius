@@ -35,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	runtimelog "sigs.k8s.io/controller-runtime/pkg/log"
@@ -47,8 +46,7 @@ func TestCandidateTrustFenceAPIServiceQueuedApply(t *testing.T) {
 	}
 	runtimelog.SetLogger(logr.Discard())
 	kubeconfig, kube := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	admin, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	services := admin.Resource(candidateAPIResource)

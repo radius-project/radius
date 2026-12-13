@@ -95,6 +95,8 @@ func (h *Cluster) TypeName() string {
 // native.DefaultTimeout.
 func (h *Cluster) Options() native.Options {
 	return native.Options{
+		// Cloud Control deletes a cluster without the final snapshot this handler takes.
+		Routing:      native.KeepNative,
 		List:         native.ListRegion,
 		Recovery:     native.RecoverByIdentifier,
 		NameProperty: "DBClusterIdentifier",
@@ -205,6 +207,13 @@ func (h *Cluster) properties(ctx context.Context, region string, c *types.DBClus
 // SnapshotIdentifier or SourceDBClusterIdentifier.
 func (h *Cluster) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	p := request.Properties
+	// Treating "" as left out would create a new cluster instead of the restore the template names.
+	if awsapi.SetsEmpty(p, "SnapshotIdentifier") {
+		return "", awsapi.Empty("SnapshotIdentifier", "set the snapshot to restore, or leave it out (null) to create a new cluster")
+	}
+	if awsapi.SetsEmpty(p, "SourceDBClusterIdentifier") {
+		return "", awsapi.Empty("SourceDBClusterIdentifier", "set the cluster to restore, or leave it out (null) to create a new cluster")
+	}
 	identifier, _ := h.Identifier(p)
 	opt := inRegion(request.Region)
 	var err error
