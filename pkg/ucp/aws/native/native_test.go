@@ -18,6 +18,7 @@ package native_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"testing"
@@ -460,4 +461,17 @@ func Test_Type_StartDelete(t *testing.T) {
 func Test_NotReady(t *testing.T) {
 	var err error = &native.NotReady{Reason: `the DB instance "cdb1" is backing-up`}
 	require.EqualError(t, err, `the DB instance "cdb1" is backing-up`)
+}
+
+// Test_MarkWriteOnly checks that a NotReady wrapped in another error is marked as a call that sends a write-only value,
+// and that any other error, or none, comes back as it was.
+func Test_MarkWriteOnly(t *testing.T) {
+	notReady := &native.NotReady{Reason: "busy"}
+	err := native.MarkWriteOnly(fmt.Errorf("update: %w", notReady))
+	require.ErrorIs(t, err, notReady)
+	require.True(t, notReady.WriteOnly)
+
+	other := errors.New("throttled")
+	require.Equal(t, other, native.MarkWriteOnly(other))
+	require.NoError(t, native.MarkWriteOnly(nil))
 }

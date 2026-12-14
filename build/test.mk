@@ -126,8 +126,14 @@ test-manage-radius-installation: ## Tests Radius installation lifecycle reconcil
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
 .PHONY: test-init-external-db
-test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker and GNU timeout)
 	@bash ./deploy/init-db/init-external-db_test.sh
+
+.PHONY: test-docker-hub-mirror
+test-docker-hub-mirror: ## Tests the CI Docker Hub mirror setup with fake sudo, systemctl and docker (requires jq)
+	@bash ./.github/actions/create-local-registry/use-docker-hub-mirror_test.sh
+
+test-scripts: test-docker-hub-mirror
 
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
@@ -236,6 +242,12 @@ test-unit-test-groups: install-yq ## Tests how make test splits the Go unit test
 
 test-scripts: test-unit-test-groups
 
+.PHONY: test-needed-jobs
+test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every needed job and matrix leg (requires Node.js)
+	@node --test ./.github/scripts/check-needed-jobs.test.mjs
+
+test-scripts: test-needed-jobs
+
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
@@ -297,8 +309,8 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 	@bash ./.github/scripts/release-version-format_test.sh
 
 .PHONY: test-workflow-changes
-test-workflow-changes: ## Tests reusable workflow change detection
-	@node --test ./.github/scripts/changes_test.mjs
+test-workflow-changes: install-yq ## Tests reusable workflow change detection (installs pinned yq)
+	@PATH="$(abspath $(YQ_BIN_DIR)):$$PATH" node --test ./.github/scripts/changes_test.mjs
 
 test-scripts: test-workflow-changes
 
