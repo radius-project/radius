@@ -28,6 +28,18 @@ radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerK
 # GitRepository event retries.
 radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/gitops".*"authzTarget":[[:space:]]*"flux-system/(flux-basic-repo|flux-complex-repo)".*"authzRule":[[:space:]]*""
 
+# A DeploymentTemplate reconcile re-reads its live source before it dispatches.
+# When the fixture updates or deletes the template after the cache read, the live
+# object no longer matches; Enforce stops that reconcile and the next event retries.
+radius-project/radius#13674 "serviceName":[[:space:]]*"controller".*"controllerKind":[[:space:]]*"DeploymentTemplate".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"controller/reconcile".*"authzTarget":[[:space:]]*"(dt-env-ns/dt-env|dt-module-ns/dt-module|dt-recipe-ns/dt-recipe|flux-basic/flux-basic[.]bicep|flux-complex/flux-complex[.]bicep)".*"authzRule":[[:space:]]*""
+
+# With de.internalAuth.enabled=true, UCP verifies the engine's identity. DryRun
+# forwards the root deployment unbound, so the engine has no execution record to
+# name and UCP reports each of its resource PUTs as a missing anchor. Enforce binds
+# the root deployment and the engine names its record. Remove this entry when
+# DryRun previews engine child operations (radius-project/radius#14047).
+radius-project/radius#14047 "serviceName":[[:space:]]*"ucplogger".*"authzCode":[[:space:]]*"ExecutionRecordNotActive".*"authzAction":[[:space:]]*"PUT".*"authzTarget":[[:space:]]*"/planes/radius/local/resourcegroups/(kind-radius/providers/Applications[.]Core/environments/kind-radius|dt-env/providers/Applications[.]Core/environments/dt-env-env|dt-module/providers/(Applications[.]Core/(applications/dt-module-app|environments/dt-module-env)|Microsoft[.]Resources/deployments/module)|dt-recipe/providers/(Applications[.]Core/(applications/dt-recipe-app|environments/dt-recipe-env)|Applications[.]Datastores/redisCaches/dt-recipe-recipe)|flux-basic/providers/Applications[.]Core/environments/flux-basic-env|flux-complex/providers/(Applications[.]Core/(applications/flux-complex-app|containers/flux-complex-container(-2)?|environments/flux-complex-env)|Microsoft[.]Resources/deployments/flux-complex-dependency(-2)?))".*"authzRule":[[:space:]]*""
+
 # DryRun previews execution record issuance. The controller still sends its
 # deployment PUT, resource-group PUT and output DELETEs without a record,
 # so UCP logs would-deny even for these mapped fixtures.

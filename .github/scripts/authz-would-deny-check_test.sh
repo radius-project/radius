@@ -298,6 +298,65 @@ for repo in flux-basic-repo flux-complex-repo; do
     done
 done
 
+echo "Test: template source-change exceptions admit only the fixture templates"
+for template in dt-env-ns/dt-env dt-module-ns/dt-module dt-recipe-ns/dt-recipe \
+    flux-basic/flux-basic.bicep flux-complex/flux-complex.bicep; do
+    for change in none kind service code action target rule; do
+        service=controller
+        kind=DeploymentTemplate
+        code=ExecutionRecordNotActive
+        action=controller/reconcile
+        target="${template}"
+        rule=
+        want=1
+        case "${change}" in
+            none) want=0 ;;
+            kind) kind=DeploymentResource ;;
+            service) service=ucplogger ;;
+            code) code=AuthorizationFailed ;;
+            action) action=controller/gitops ;;
+            target) target="${template}-extra" ;;
+            rule) rule=controllerSourceRecord ;;
+        esac
+        printf '{"serviceName":"%s","controllerKind":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${kind}" "${code}" "${action}" "${target}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status "${want}"
+    done
+done
+
+echo "Test: engine missing-anchor exceptions admit only the fixture resource PUTs"
+for target in \
+    kind-radius/providers/Applications.Core/environments/kind-radius \
+    dt-module/providers/Microsoft.Resources/deployments/module \
+    dt-recipe/providers/Applications.Datastores/redisCaches/dt-recipe-recipe \
+    flux-complex/providers/Applications.Core/containers/flux-complex-container-2 \
+    flux-complex/providers/Microsoft.Resources/deployments/flux-complex-dependency; do
+    for change in none service code method group suffix rule; do
+        service=ucplogger
+        code=ExecutionRecordNotActive
+        method=PUT
+        path="/planes/radius/local/resourcegroups/${target}"
+        rule=
+        want=1
+        case "${change}" in
+            none) want=0 ;;
+            service) service=controller ;;
+            code) code=AuthorizationFailed ;;
+            method) method=DELETE ;;
+            group) path="/planes/radius/local/resourcegroups/other/providers/${target#*/providers/}" ;;
+            suffix) path="${path}-extra" ;;
+            rule) rule=componentStandingPermission/de ;;
+        esac
+        printf '{"serviceName":"%s","authzWouldDeny":true,"authzCode":"%s","authzAction":"%s","authzTarget":"%s","authzRule":"%s"}\n' \
+            "${service}" "${code}" "${method}" "${path}" "${rule}" >"${TEST_ROOT}/controller-rollout/pod.log"
+        run_check --logs-dir "${TEST_ROOT}/controller-rollout" \
+            --allowlist "${SCRIPT_DIR}/authz-would-deny-allowlist.txt"
+        assert_status "${want}"
+    done
+done
+
 echo "Test: C6 UCP rollout exceptions admit only tracked controller fixture mutations"
 G=/planes/radius/local/resourcegroups
 D=providers/Microsoft.Resources/deployments/deploymenttemplate-55abf84bee2f4d53a874d3e34a7bd1b0-252492cf
