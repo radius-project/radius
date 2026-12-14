@@ -14,7 +14,6 @@ import (
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/ucp"
-	"github.com/radius-project/radius/pkg/ucp/authorization"
 	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/dependency"
@@ -42,7 +41,7 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	catalog, err := authorization.NewCatalog(nil)
+	catalog, err := ucp.NewComponentCatalog(s.options.Config)
 	if err != nil {
 		return err
 	}
