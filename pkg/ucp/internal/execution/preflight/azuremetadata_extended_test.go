@@ -123,3 +123,32 @@ func TestParseInputAzureScope(t *testing.T) {
 		require.Error(t, err, name)
 	}
 }
+
+func TestParseInputAWSScope(t *testing.T) {
+	t.Parallel()
+	deployment := func(providerConfig string) []byte {
+		return []byte(`{"properties":{"mode":"Incremental","template":{},"providerConfig":` + providerConfig + `}}`)
+	}
+	for name, tc := range map[string]struct {
+		config string
+		want   string
+	}{
+		"scope":       {config: `{"aws":{"type":"AWS","value":{"scope":"/planes/aws/aws/accounts/123456789012/regions/us-west-2"}}}`, want: "/planes/aws/aws/accounts/123456789012/regions/us-west-2"},
+		"any case":    {config: `{"x":{"Type":"aws","Value":{"Scope":"/Planes/AWS/aws/Accounts/123456789012/Regions/US-WEST-2/"}}}`, want: "/planes/aws/aws/accounts/123456789012/regions/us-west-2"},
+		"absent":      {config: `null`},
+		"azure only":  {config: `{"az":{"type":"AzureResourceManager","value":{"scope":"/subscriptions/s/resourceGroups/r"}}}`},
+		"blank scope": {config: `{"aws":{"type":"AWS","value":{"scope":""}}}`},
+	} {
+		input, err := preflight.ParseInput(deployment(tc.config))
+		require.NoError(t, err, name)
+		require.Equal(t, tc.want, input.AWS, name)
+	}
+	for name, config := range map[string]string{
+		"no region":     `{"aws":{"type":"AWS","value":{"scope":"/planes/aws/aws/accounts/123456789012"}}}`,
+		"other plane":   `{"aws":{"type":"AWS","value":{"scope":"/planes/radius/local/accounts/a/regions/r"}}}`,
+		"two providers": `{"a":{"type":"AWS","value":{"scope":"/planes/aws/aws/accounts/1/regions/r"}},"b":{"type":"AWS","value":{"scope":"/planes/aws/aws/accounts/1/regions/r"}}}`,
+	} {
+		_, err := preflight.ParseInput(deployment(config))
+		require.Error(t, err, name)
+	}
+}

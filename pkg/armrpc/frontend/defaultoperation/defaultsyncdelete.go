@@ -19,6 +19,7 @@ package defaultoperation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -44,7 +45,8 @@ func NewDefaultSyncDelete[P interface {
 }
 
 // Run executes synchronous deletion operation. It retrieves the resource from the store, runs custom delete filters,
-// and then deletes the resource from the data store. If the resource is not found, a No Content response is returned.
+// and then deletes that exact incarnation (conditioned on its ETag) from the data store. A concurrent change returns
+// 409 Conflict with nothing written. If the resource is not found, a No Content response is returned.
 // If an error occurs during the delete, an error is returned.
 func (e *DefaultSyncDelete[P, T]) Run(ctx context.Context, w http.ResponseWriter, req *http.Request) (rest.Response, error) {
 	serviceCtx := v1.ARMRequestContextFromContext(ctx)
@@ -68,9 +70,13 @@ func (e *DefaultSyncDelete[P, T]) Run(ctx context.Context, w http.ResponseWriter
 		}
 	}
 
-	if err := e.DatabaseClient().Delete(ctx, serviceCtx.ResourceID.String()); err != nil {
+	// Delete only the incarnation that was read and checked; a concurrent change writes nothing.
+	if err := e.DatabaseClient().Delete(ctx, serviceCtx.ResourceID.String(), database.WithETag(etag)); err != nil {
 		if errors.Is(&database.ErrNotFound{ID: serviceCtx.ResourceID.String()}, err) {
 			return rest.NewNoContentResponse(), nil
+		}
+		if errors.Is(err, &database.ErrConcurrency{}) {
+			return rest.NewConflictResponse(fmt.Sprintf("resource %s was modified concurrently; retry the delete", serviceCtx.ResourceID.String())), nil
 		}
 		return nil, err
 	}

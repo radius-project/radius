@@ -113,10 +113,7 @@ func (f *dynamicRPDataAccess) resolver(t *testing.T, component string) *dataacce
 func (f *dynamicRPDataAccess) assign(t *testing.T, method, target string) dataaccess.Operation {
 	t.Helper()
 	resourceType := strings.SplitN(strings.SplitN(target, "/providers/", 2)[1], "/", 3)
-	action := resourceType[0] + "/" + resourceType[1] + "/write"
-	if method == http.MethodDelete {
-		action = resourceType[0] + "/" + resourceType[1] + "/delete"
-	}
+	action := resourceType[0] + "/" + resourceType[1] + map[string]string{http.MethodPut: "/write", http.MethodDelete: "/delete"}[method]
 	work := model.RoutedWork{ResourceID: target, Action: action, Input: model.Input{
 		Method: method, Path: target, APIVersion: "2025-08-01-preview", Body: []byte(`{"properties":{}}`),
 	}}
@@ -158,11 +155,16 @@ func requireDenied(t *testing.T, err error, code string) {
 	require.Equal(t, code, remote.Details.Code)
 }
 
-func deleteThroughDynamicRP(t *testing.T, resolver *dataaccess.Resolver, op dataaccess.Operation, target string) error {
+// deleteThroughDynamicRP runs dynamic-rp's delete controller for target, holding op when it is set.
+func deleteThroughDynamicRP(t *testing.T, resolver *dataaccess.Resolver, op *dataaccess.Operation, target string) error {
 	t.Helper()
 	controller, err := dynamiccontroller.NewInertDeleteController(ctrl.Options{DatabaseClient: failingDatabase{}, DataAccess: resolver})
 	require.NoError(t, err)
-	_, err = controller.Run(dataaccess.WithOperation(t.Context(), op), &ctrl.Request{ResourceID: target})
+	ctx := t.Context()
+	if op != nil {
+		ctx = dataaccess.WithOperation(ctx, *op)
+	}
+	_, err = controller.Run(ctx, &ctrl.Request{ResourceID: target})
 	return err
 }
 
@@ -193,7 +195,8 @@ func Test_DynamicRPDataAccess_AssignedWritesSucceed(t *testing.T) {
 		require.Equal(t, map[string]any{"name": "updated"}, stored.Data)
 
 		f.seed(t, target)
-		require.NoError(t, deleteThroughDynamicRP(t, resolver, f.assign(t, http.MethodDelete, target), target), target)
+		op = f.assign(t, http.MethodDelete, target)
+		require.NoError(t, deleteThroughDynamicRP(t, resolver, &op, target), target)
 		_, err = f.db.Get(t.Context(), target)
 		require.ErrorIs(t, err, &database.ErrNotFound{})
 	}
@@ -201,49 +204,38 @@ func Test_DynamicRPDataAccess_AssignedWritesSucceed(t *testing.T) {
 
 func Test_DynamicRPDataAccess_RogueAndUnassignedWritesDenied(t *testing.T) {
 	t.Parallel()
+	f := newDynamicRPDataAccess(t)
+	dynamicRP, rogue := f.resolver(t, "dynamic-rp"), f.resolver(t, "applications-rp")
+	seeded := map[string]*database.Object{}
+	for _, id := range []string{dynamicContainer, otherContainer, unlistedWidget} {
+		seeded[id] = f.seed(t, id)
+	}
 
-	t.Run("rogue component holding dynamic-rp's operation", func(t *testing.T) {
-		t.Parallel()
-		f := newDynamicRPDataAccess(t)
-		seeded := f.seed(t, dynamicContainer)
-		rogue := f.resolver(t, "applications-rp")
-		requireDenied(t, deleteThroughDynamicRP(t, rogue, f.assign(t, http.MethodDelete, dynamicContainer), dynamicContainer), "OperationNotAssigned")
-		store, err := rogue.Store(dataaccess.WithOperation(t.Context(), f.assign(t, http.MethodPut, dynamicContainer)))
-		require.NoError(t, err)
-		requireDenied(t, store.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: dynamicContainer}, Data: map[string]any{"name": "rogue"}},
-			database.WithETag(seeded.ETag)), "OperationNotAssigned")
-		f.requireUnchanged(t, seeded)
-	})
+	for name, tc := range map[string]struct {
+		resolver         *dataaccess.Resolver
+		assigned, target string
+		code             string
+	}{
+		"rogue component holding dynamic-rp's operation": {rogue, dynamicContainer, dynamicContainer, "OperationNotAssigned"},
+		"target outside the assigned operation":          {dynamicRP, dynamicContainer, otherContainer, "GrantScopeExceeded"},
+		// The conditional delete reads its ETag first; UCP's read authority has no owner for the type.
+		"custom type the ownership table does not list": {dynamicRP, unlistedWidget, unlistedWidget, "AuthorizationUnavailable"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			op := f.assign(t, http.MethodDelete, tc.assigned)
+			requireDenied(t, deleteThroughDynamicRP(t, tc.resolver, &op, tc.target), tc.code)
+		})
+	}
 
-	t.Run("target outside the assigned operation", func(t *testing.T) {
-		t.Parallel()
-		f := newDynamicRPDataAccess(t)
-		seeded := f.seed(t, otherContainer)
-		resolver := f.resolver(t, "dynamic-rp")
-		err := deleteThroughDynamicRP(t, resolver, f.assign(t, http.MethodDelete, dynamicContainer), otherContainer)
-		require.Error(t, err)
-		requireDenied(t, err, "GrantScopeExceeded")
-		f.requireUnchanged(t, seeded)
-	})
+	store, err := rogue.Store(dataaccess.WithOperation(t.Context(), f.assign(t, http.MethodPut, dynamicContainer)))
+	require.NoError(t, err)
+	requireDenied(t, store.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: dynamicContainer}, Data: map[string]any{"name": "rogue"}},
+		database.WithETag(seeded[dynamicContainer].ETag)), "OperationNotAssigned")
 
-	t.Run("custom type the ownership table does not list", func(t *testing.T) {
-		t.Parallel()
-		f := newDynamicRPDataAccess(t)
-		seeded := f.seed(t, unlistedWidget)
-		resolver := f.resolver(t, "dynamic-rp")
-		requireDenied(t, deleteThroughDynamicRP(t, resolver, f.assign(t, http.MethodDelete, unlistedWidget), unlistedWidget), "GrantScopeExceeded")
-		f.requireUnchanged(t, seeded)
-	})
+	var denied *authz.DeniedError
+	require.ErrorAs(t, deleteThroughDynamicRP(t, dynamicRP, nil, dynamicContainer), &denied, "no held operation")
 
-	t.Run("no held operation", func(t *testing.T) {
-		t.Parallel()
-		f := newDynamicRPDataAccess(t)
-		seeded := f.seed(t, dynamicContainer)
-		controller, err := dynamiccontroller.NewInertDeleteController(ctrl.Options{DatabaseClient: failingDatabase{}, DataAccess: f.resolver(t, "dynamic-rp")})
-		require.NoError(t, err)
-		_, err = controller.Run(t.Context(), &ctrl.Request{ResourceID: dynamicContainer})
-		var denied *authz.DeniedError
-		require.ErrorAs(t, err, &denied)
-		f.requireUnchanged(t, seeded)
-	})
+	for _, obj := range seeded {
+		f.requireUnchanged(t, obj)
+	}
 }

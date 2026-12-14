@@ -251,3 +251,59 @@ func TestServiceDeleteOnlyNeverGrantsReplacement(t *testing.T) {
 	require.Zero(t, backend.writes)
 	require.Zero(t, f.db.saves)
 }
+
+type failingGetClient struct {
+	database.Client
+	err error
+}
+
+func (c failingGetClient) Get(context.Context, string, ...database.GetOptions) (*database.Object, error) {
+	return nil, c.err
+}
+
+// An output that names only its application, under a record that spans
+// several environments, is inventoried with its application's environment,
+// so cleanup still has one after the application is gone.
+func TestServiceInventoriesApplicationOnlyOutputEnvironment(t *testing.T) {
+	const (
+		group = "/planes/radius/local/resourceGroups/team"
+		app   = group + "/providers/Radius.Core/applications/a"
+		envA  = group + "/providers/Radius.Core/environments/env-a"
+		envB  = group + "/providers/Radius.Core/environments/env-b"
+	)
+	multiEnvironment := func(t *testing.T) *serviceFixture {
+		f, _ := sourceServiceFixture(t, false)
+		f.changeRecord(t, func(record *model.Record) {
+			record.Approval.Application, record.Approval.Environment = app, ""
+			record.Approval.Applications, record.Approval.Environments = []string{app}, []string{envA, envB}
+		})
+		require.NoError(t, f.db.Client.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: app},
+			Data: map[string]any{"properties": map[string]any{"environment": envB}}}))
+		return f
+	}
+	output := func(f *serviceFixture) *database.Object {
+		return &database.Object{Metadata: database.Metadata{ID: f.work.ResourceID},
+			Data: map[string]any{"properties": map[string]any{"application": app}}}
+	}
+
+	t.Run("records the application's environment", func(t *testing.T) {
+		f := multiEnvironment(t)
+		require.NoError(t, f.service.SaveResource(f.ctx, f.env, f.attempt, f.work, output(f), database.WithCreateOnly()))
+		require.NoError(t, f.db.Client.Delete(t.Context(), app))
+		entry, _, err := f.store.GetOwnedOutput(t.Context(), f.work.ResourceID)
+		require.NoError(t, err)
+		require.Equal(t, app, entry.Application)
+		require.Equal(t, envB, entry.Environment)
+	})
+	t.Run("a failed application read writes nothing", func(t *testing.T) {
+		f := multiEnvironment(t)
+		expected := errors.New("application store unavailable")
+		f.options.Database = failingGetClient{Client: f.db, err: expected}
+		service, err := NewService(f.options)
+		require.NoError(t, err)
+		require.ErrorIs(t, service.SaveResource(f.ctx, f.env, f.attempt, f.work, output(f), database.WithCreateOnly()), expected)
+		require.Zero(t, f.db.saves)
+		_, _, err = f.store.GetOwnedOutput(t.Context(), f.work.ResourceID)
+		require.ErrorIs(t, err, &database.ErrNotFound{})
+	})
+}

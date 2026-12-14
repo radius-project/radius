@@ -237,7 +237,7 @@ func (w *AsyncRequestProcessWorker) Start(ctx context.Context) error {
 					w.completeOperation(reqCtx, msgreq, ctrl.NewFailedResult(v1.ErrorDetails{Code: v1.CodeInternal, Message: "bound operation exceeded queue retry limit"}), nil)
 					return
 				}
-				if err := w.updateBound(reqCtx, v1.ProvisioningStateUpdating, nil); err != nil {
+				if err := w.updateBound(reqCtx, v1.ProvisioningStateUpdating, nil, nil); err != nil {
 					opLogger.Error(err, "bound updating status denied")
 					return
 				}
@@ -505,7 +505,7 @@ func (w *AsyncRequestProcessWorker) completeOperation(ctx context.Context, messa
 
 func (w *AsyncRequestProcessWorker) updateResourceAndOperationStatus(ctx context.Context, asyncCtrl ctrl.Controller, req *ctrl.Request, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
 	if req.Execution != nil {
-		return w.updateBound(ctx, state, opErr)
+		return w.updateBound(ctx, state, opErr, properties)
 	}
 	if w.options.DataAccess != nil {
 		return errors.New("worker data-access refuses direct status updates")

@@ -23,9 +23,9 @@ import (
 )
 
 const (
-	// environmentReadTimeout bounds one read of an environment's cloud scope.
+	// environmentReadTimeout bounds one read of an environment or application.
 	environmentReadTimeout = 30 * time.Second
-	// maxEnvironmentBody bounds the environment body UCP decodes.
+	// maxEnvironmentBody bounds the environment or application body UCP decodes.
 	maxEnvironmentBody = 4 << 20
 )
 
@@ -36,12 +36,23 @@ var environmentAPIVersions = map[string]string{
 	"radius.core/environments":       "2025-08-01-preview",
 }
 
-// environmentScopes reads the cloud scope an existing environment declares
-// from the resource provider that owns it, through the routing and transport
-// UCP uses to proxy that environment.
+// applicationAPIVersions are the versions UCP reads each application type at;
+// both carry properties.environment.
+var applicationAPIVersions = map[string]string{
+	"applications.core/applications": "2023-10-01-preview",
+	"radius.core/applications":       "2025-08-01-preview",
+}
+
+// errResourceNotFound means the resource UCP reads does not exist.
+var errResourceNotFound = errors.New("the resource does not exist")
+
+// environmentScopes reads an existing environment's cloud scope and an
+// existing application's environment from the resource provider that owns
+// each, through the routing and transport UCP uses to proxy it.
 type environmentScopes struct {
 	client *http.Client
-	// downstream returns the resource provider address for id.
+	// downstream returns the resource provider address for id, or an error
+	// wrapping errResourceNotFound when id's resource group does not exist.
 	downstream func(ctx context.Context, id resources.ID, apiVersion string) (*url.URL, error)
 }
 
@@ -57,7 +68,7 @@ func newEnvironmentScopes(db database.Client, transport http.RoundTripper, defau
 		downstream: func(ctx context.Context, id resources.ID, apiVersion string) (*url.URL, error) {
 			address, err := resourcegroups.ValidateDownstream(ctx, db, id, v1.LocationGlobal, apiVersion)
 			if errors.Is(err, &resourcegroups.NotFoundError{}) {
-				return nil, fmt.Errorf("%w: %w", execution.ErrEnvironmentNotFound, err)
+				return nil, fmt.Errorf("%w: %w", errResourceNotFound, err)
 			}
 			if err != nil {
 				return nil, err
@@ -73,17 +84,44 @@ func newEnvironmentScopes(db database.Client, transport http.RoundTripper, defau
 // CloudScope implements execution.EnvironmentScopes. Any failure other than a
 // missing environment is an error, so the caller fails closed.
 func (s *environmentScopes) CloudScope(ctx context.Context, environment string) (execution.CloudScope, error) {
-	id, err := resources.ParseResource(environment)
-	if err != nil {
-		return execution.CloudScope{}, fmt.Errorf("environment %q is not a resource ID: %w", environment, err)
+	id, body, err := s.read(ctx, environment, environmentAPIVersions)
+	if errors.Is(err, errResourceNotFound) {
+		return execution.CloudScope{}, fmt.Errorf("%w: %w", execution.ErrEnvironmentNotFound, err)
 	}
-	apiVersion, ok := environmentAPIVersions[strings.ToLower(id.Type())]
+	if err != nil {
+		return execution.CloudScope{}, err
+	}
+	return execution.EnvironmentCloudScope(id.Type(), body)
+}
+
+// ApplicationEnvironment implements execution.EnvironmentScopes. It returns
+// the application's stored properties.environment, which is empty when the
+// record names none. Any failure other than a missing application is an
+// error, so the caller fails closed.
+func (s *environmentScopes) ApplicationEnvironment(ctx context.Context, application string) (string, error) {
+	_, body, err := s.read(ctx, application, applicationAPIVersions)
+	if errors.Is(err, errResourceNotFound) {
+		return "", fmt.Errorf("%w: %w", execution.ErrApplicationNotFound, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	return execution.ApplicationRecordEnvironment(body)
+}
+
+// read GETs resource, whose type must be a key of versions, at its version.
+func (s *environmentScopes) read(ctx context.Context, resource string, versions map[string]string) (resources.ID, []byte, error) {
+	id, err := resources.ParseResource(resource)
+	if err != nil {
+		return resources.ID{}, nil, fmt.Errorf("%q is not a resource ID: %w", resource, err)
+	}
+	apiVersion, ok := versions[strings.ToLower(id.Type())]
 	if !ok {
-		return execution.CloudScope{}, fmt.Errorf("%q is not an environment", environment)
+		return resources.ID{}, nil, fmt.Errorf("%q is not a supported resource type", resource)
 	}
 	address, err := s.downstream(ctx, id, apiVersion)
 	if err != nil {
-		return execution.CloudScope{}, err
+		return resources.ID{}, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, environmentReadTimeout)
 	defer cancel()
@@ -91,31 +129,31 @@ func (s *environmentScopes) CloudScope(ctx context.Context, environment string) 
 	destination.RawQuery = url.Values{"api-version": {apiVersion}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, destination.String(), nil)
 	if err != nil {
-		return execution.CloudScope{}, err
+		return resources.ID{}, nil, err
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: %w", environment, err)
+		return resources.ID{}, nil, fmt.Errorf("read %q: %w", resource, err)
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return execution.CloudScope{}, execution.ErrEnvironmentNotFound
+		return resources.ID{}, nil, errResourceNotFound
 	case resp.StatusCode != http.StatusOK:
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: status %d", environment, resp.StatusCode)
+		return resources.ID{}, nil, fmt.Errorf("read %q: status %d", resource, resp.StatusCode)
 	}
 	if media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err != nil || media != "application/json" {
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: response is not JSON", environment)
+		return resources.ID{}, nil, fmt.Errorf("read %q: response is not JSON", resource)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxEnvironmentBody+1))
 	if err != nil {
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: %w", environment, err)
+		return resources.ID{}, nil, fmt.Errorf("read %q: %w", resource, err)
 	}
 	if len(body) > maxEnvironmentBody {
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: body exceeds %d bytes", environment, maxEnvironmentBody)
+		return resources.ID{}, nil, fmt.Errorf("read %q: body exceeds %d bytes", resource, maxEnvironmentBody)
 	}
 	if !json.Valid(body) {
-		return execution.CloudScope{}, fmt.Errorf("read environment %q: body is not JSON", environment)
+		return resources.ID{}, nil, fmt.Errorf("read %q: body is not JSON", resource)
 	}
-	return execution.EnvironmentCloudScope(id.Type(), body)
+	return id, body, nil
 }

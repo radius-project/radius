@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -45,6 +47,10 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	backends, err := s.componentBackends(ctx, router)
+	if err != nil {
+		return err
+	}
 	store := execution.NewStore(db, time.Now)
 	queues := map[string]queue.Client{}
 	for component, options := range s.options.Config.DataAccessQueues {
@@ -61,7 +67,7 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 		queues[component] = client
 	}
 	mutations, err := dataaccess.NewService(dataaccess.Options{
-		Database: db, Reader: store.Reader, Inventory: store, Identity: identity,
+		Database: backends, Reader: store.Reader, Inventory: store, Identity: identity,
 		Catalog: catalog, Location: s.options.Config.Environment.RoleLocation, Now: time.Now, Queues: queues,
 	})
 	if err != nil {
@@ -75,10 +81,36 @@ func (s *Service) initializeDataAccess(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reads, err := dataaccess.NewResourceReader(db, authority)
+	reads, err := dataaccess.NewResourceReader(backends, authority)
 	if err != nil {
 		return err
 	}
-	s.dataAccess, err = dataaccess.NewHandler(mutations, reads, identity)
+	handler, err := dataaccess.NewHandler(mutations, reads, identity)
+	if err != nil {
+		return err
+	}
+	components, err := dataaccess.NewComponentService(backends, mutations, identity)
+	if err != nil {
+		return err
+	}
+	s.dataAccess, err = dataaccess.NewComponentHandler(components, identity, handler)
 	return err
+}
+
+// componentBackends opens each owning component's store. UCP's own database is never used for
+// component records: an owner without a configured backend is denied as unavailable.
+func (s *Service) componentBackends(ctx context.Context, router *execution.ConfiguredRouter) (*dataaccess.Backends, error) {
+	config := s.options.Config
+	if err := ucp.ValidateDataAccessBackends(config); err != nil {
+		return nil, err
+	}
+	clients := map[string]database.Client{}
+	for _, backend := range config.DataAccess.Backends {
+		client, err := databaseprovider.FromOptions(backend.Database).GetClient(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("data access backend for %s: %w", backend.Component, err)
+		}
+		clients[backend.Component] = client
+	}
+	return dataaccess.NewBackends(router, config.Routing.ComponentOwners, clients)
 }

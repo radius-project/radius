@@ -109,7 +109,11 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 	createOnly := config.CreateOnly
 	component, target := read.Operation.Approval.AssignedComponent, read.Operation.Approval.ResourceID
 	var preparation string
+	var scope execution.OutputScope
 	if createOnly {
+		if scope, err = s.ownedOutputScope(ctx, read.Record.Approval, obj.Data); err != nil {
+			return err
+		}
 		if preparation, err = s.inventory.PrepareCreate(ctx, envelope, component, attempt, target); err != nil {
 			return fmt.Errorf("prepare create inventory before resource save: %w", err)
 		}
@@ -126,7 +130,7 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 		return err
 	}
 	if createOnly {
-		_, err := s.inventory.RecordOwnedOutput(ctx, envelope, component, attempt, target, preparation)
+		_, err := s.inventory.RecordOwnedOutput(ctx, envelope, component, attempt, target, preparation, scope)
 		if err != nil {
 			return fmt.Errorf("resource saved but owned-output inventory failed (no rollback or resource retry): %w", err)
 		}
@@ -134,11 +138,18 @@ func (s *Service) SaveResource(ctx context.Context, envelope execution.Envelope,
 	return nil
 }
 
-// DeleteResource deletes only the exact persisted operation resource.
+// DeleteResource deletes only the exact persisted operation resource incarnation.
+// Exactly one conditional delete is issued with the caller's nonempty ETag,
+// which the caller read before deciding to delete. The backend outcome is
+// returned unchanged: ErrConcurrency means nothing was deleted. This method
+// never refetches the ETag or retries.
 func (s *Service) DeleteResource(ctx context.Context, envelope execution.Envelope, attempt execution.Attempt, work execution.RoutedWork, target string, options ...database.DeleteOptions) error {
 	_, err := s.admit(ctx, envelope, attempt, work, target, DeleteResource)
 	if err != nil {
 		return err
+	}
+	if database.NewDeleteConfig(options...).ETag == "" {
+		return &database.ErrInvalid{Message: "data access delete requires the nonempty ETag of the resource read before deleting"}
 	}
 	return s.database.Delete(ctx, target, options...)
 }
@@ -255,8 +266,9 @@ func setOrDelete(fields map[string]json.RawMessage, field string, value any, len
 // StatusUpdate exposes lifecycle fields only. Status IDs, links, location,
 // request identity, start time and timestamps are never supplied by the caller.
 type StatusUpdate struct {
-	State v1.ProvisioningState
-	Error *v1.ErrorDetails
+	State      v1.ProvisioningState
+	Error      *v1.ErrorDetails
+	Properties map[string]any
 }
 
 // CreateStatus creates the current operation's server-derived Accepted status.
@@ -358,6 +370,9 @@ func (s *Service) UpdateStatus(ctx context.Context, envelope execution.Envelope,
 	if update.Error != nil {
 		fields["error"] = update.Error
 	}
+	if update.Properties != nil {
+		fields["properties"] = update.Properties
+	}
 	return s.patch(ctx, obj, fields)
 }
 
@@ -401,4 +416,44 @@ func validateState(state v1.ProvisioningState) error {
 	default:
 		return &database.ErrInvalid{Message: "unknown provisioning state"}
 	}
+}
+
+// ownedOutputScope returns the scope to inventory for a created output. An
+// output that names only its application, under an approval that does not
+// fix one environment, takes the environment its application's stored
+// record names: cleanup needs that environment to scope its credential.
+// It reads before any write, so a failed read leaves nothing to undo.
+func (s *Service) ownedOutputScope(ctx context.Context, approval execution.Approval, data any) (execution.OutputScope, error) {
+	scope := outputScope(data)
+	if approval.Provenance == nil || scope.Application == "" || scope.Environment != "" || approval.Environment != "" {
+		return scope, nil
+	}
+	app, err := s.database.Get(ctx, scope.Application)
+	switch {
+	case errors.Is(err, &database.ErrNotFound{}):
+		return scope, nil
+	case err != nil:
+		return execution.OutputScope{}, fmt.Errorf("read the output's application environment before resource save: %w", err)
+	}
+	scope.Environment = outputScope(app.Data).Environment
+	return scope, nil
+}
+
+// outputScope returns the application and environment a saved resource names.
+// A resource whose data names neither has an empty scope.
+func outputScope(data any) execution.OutputScope {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return execution.OutputScope{}
+	}
+	var refs struct {
+		Properties struct {
+			Application string `json:"application"`
+			Environment string `json:"environment"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &refs); err != nil {
+		return execution.OutputScope{}
+	}
+	return execution.OutputScope{Application: refs.Properties.Application, Environment: refs.Properties.Environment}
 }

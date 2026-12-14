@@ -334,6 +334,11 @@ func isEnvironmentType(typ string) bool {
 	return model.SameID(typ, "Applications.Core/environments") || model.SameID(typ, "Radius.Core/environments")
 }
 
+// isApplicationType reports whether typ is an application type.
+func isApplicationType(typ string) bool {
+	return model.SameID(typ, "Applications.Core/applications") || model.SameID(typ, "Radius.Core/applications")
+}
+
 // cloudCredentialChecks returns credential use on the trusted plane of each
 // cloud an environment body at path declares, sorted. The providers decode
 // properties, providers, azure and aws by exact member name, but a body may
@@ -366,8 +371,13 @@ var ErrUnsupportedDeploymentVersion = errors.New("preflight requires exactly " +
 // rejects locally, before any preflight call.
 var ErrMalformedDeployment = errors.New("the deployment is not a supported inline incremental deployment")
 
-// ErrPlanScope means a complete expansion cannot fit one execution approval.
-var ErrPlanScope = errors.New("preflight must name exactly one application and one environment")
+// ErrApplicationNotFound means a deployment references an existing
+// application that does not exist, so it has no environment to bind.
+var ErrApplicationNotFound = errors.New("the deployment's existing application does not exist")
+
+// ErrApplicationEnvironment means an existing application's stored record
+// names no environment the deployment can be bound to.
+var ErrApplicationEnvironment = errors.New("the deployment's existing application names no environment")
 
 // ErrUnboundPropertyWrite rejects writes with unresolved semantic reference checks.
 var ErrUnboundPropertyWrite = errors.New("preflight cannot approve writes with property references until semantic reference permission checks are available")
@@ -586,8 +596,17 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
 	}
-	if len(e.applications) != 1 || len(e.environments) != 1 {
-		return DeploymentPlan{}, ErrPlanScope
+	if len(e.kubernetesOperations) > 0 {
+		return DeploymentPlan{}, ErrKubernetesNamespaceUnbound
+	}
+	// A deployment may name any number of applications and environments. An
+	// application it references but does not write is existing: the
+	// authority adds the environment that application's stored record names.
+	var existing []string
+	for _, id := range e.applications {
+		if !model.ContainsID(e.writtenApplications, id) {
+			existing = append(existing, id)
+		}
 	}
 	for _, collection := range e.lookupReferences {
 		if !e.seen[Route{Method: http.MethodPost, Path: collection + awsLookupSuffix}] {
@@ -595,8 +614,16 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		}
 	}
 	var environmentScope *CloudScope
-	if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
-		environmentScope = &scope
+	environmentScopes := make(map[string]CloudScope, len(e.scopes))
+	for _, id := range e.environments {
+		if scope, ok := e.scopes[strings.ToLower(id)]; ok {
+			environmentScopes[strings.ToLower(id)] = scope
+		}
+	}
+	if len(e.environments) == 1 {
+		if scope, ok := e.scopes[strings.ToLower(e.environments[0])]; ok {
+			environmentScope = &scope
+		}
 	}
 	checks, dependencies, err := propertyChecks(r.catalog, e.properties)
 	if err != nil {
@@ -608,17 +635,21 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	}
 	return DeploymentPlan{
 		Bounds: WorkBounds{
-			Application: e.applications[0], Environment: e.environments[0],
+			Application: single(e.applications), Environment: single(e.environments),
+			Applications: e.applications, Environments: e.environments,
 			TemplateDigest: input.Digest, ExpansionDigest: result.ExpansionDigest,
 			PropertyReferences: e.properties,
 		},
-		Requests:         e.routes,
-		Reads:            e.reads,
-		Checks:           checks,
-		Bodies:           e.bodies,
-		EnvironmentScope: environmentScope,
-		AzureScope:       azureScope,
-		ExpiresAt:        now.Add(DefaultLifetime),
+		Requests:             e.routes,
+		Reads:                e.reads,
+		Checks:               checks,
+		Bodies:               e.bodies,
+		EnvironmentScope:     environmentScope,
+		AzureScope:           azureScope,
+		AWSScope:             input.AWS,
+		EnvironmentScopes:    environmentScopes,
+		ExistingApplications: existing,
+		ExpiresAt:            now.Add(DefaultLifetime),
 	}, nil
 }
 
@@ -661,8 +692,10 @@ type expansion struct {
 	seen         map[Route]bool
 	applications []string
 	environments []string
-	properties   []model.PropertyReference
-	bodies       []model.ApprovedBody
+	// writtenApplications are the applications the expansion writes.
+	writtenApplications []string
+	properties          []model.PropertyReference
+	bodies              []model.ApprovedBody
 	// credentials are credential use on the cloud planes the environment
 	// writes declare.
 	credentials []authorization.Check
@@ -672,6 +705,9 @@ type expansion struct {
 	// lookupReferences are the AWS collections that read references name;
 	// each must be the target of a planned read by identifier.
 	lookupReferences []string
+	// kubernetesOperations are the expansion's Kubernetes extension
+	// operations.
+	kubernetesOperations []KubernetesOperation
 }
 
 // add records a planned request once. GETs and AWS reads by identifier are
@@ -715,12 +751,21 @@ func (e *expansion) operations(ops []preflight.Operation) error {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
 		}
 		opID := armToUCP(*op.ID)
+		if isKubernetesPath(opID) {
+			if err := e.kubernetes(op, opID); err != nil {
+				return err
+			}
+			continue
+		}
 		id, err := e.target(opID, lookup)
 		if err != nil {
 			return err
 		}
 		if lookup != (id.IsResourceCollection()) {
 			return fmt.Errorf("preflight operation %q is not a concrete %s", op.OperationID, method)
+		}
+		if op.Kind == preflight.KindWrite && isApplicationType(id.Type()) {
+			e.writtenApplications = appendFold(e.writtenApplications, opID)
 		}
 		if op.Type != nil && !model.SameID(*op.Type, id.Type()) {
 			return fmt.Errorf("preflight operation %q type does not match its target", op.OperationID)
@@ -915,6 +960,10 @@ func (e *expansion) reference(ref preflight.Reference) error {
 	if ref.Kind == preflight.ReferenceDependency {
 		// A dependency orders work the expansion already lists; it needs no
 		// route of its own, but a named target must still be well formed.
+		if ref.ID != nil && isKubernetesPath(armToUCP(*ref.ID)) {
+			_, err := kubernetesTarget(armToUCP(*ref.ID))
+			return err
+		}
 		if ref.ID != nil {
 			_, err := e.target(armToUCP(*ref.ID), true)
 			return err
@@ -1047,6 +1096,9 @@ func (e *expansion) target(id string, collection bool) (resources.ID, error) {
 		}
 		return resources.ID{}, fmt.Errorf("preflight target %q is not one cloud resource in a scope UCP can bound", id)
 	}
+	if isKubernetesPath(id) {
+		return resources.ID{}, fmt.Errorf("preflight target %q is a Kubernetes resource, which only a Kubernetes extension operation may name", id)
+	}
 	if !strings.HasPrefix(strings.ToLower(id), "/planes/") || strings.ContainsAny(id, "%?#") ||
 		strings.ContainsFunc(id, isSpace) || strings.Contains(id, "//") || strings.HasSuffix(id, "/") {
 		return resources.ID{}, fmt.Errorf("preflight target %q is not a canonical UCP resource ID", id)
@@ -1082,6 +1134,14 @@ func actionPath(id, action string) (string, error) {
 
 func isSpace(r rune) bool {
 	return r <= ' ' || r == 0x7f || r == 0x85 || r == 0xa0 || r == 0x2028 || r == 0x2029
+}
+
+// single returns the only member of ids, or "" when it has none or several.
+func single(ids []string) string {
+	if len(ids) == 1 {
+		return ids[0]
+	}
+	return ""
 }
 
 func appendFold(values []string, value string) []string {

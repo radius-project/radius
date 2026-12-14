@@ -33,9 +33,11 @@ func Test_NewDataAccessClientFromUCPConfig(t *testing.T) {
 	on := func(mode authz.Mode) authz.Options {
 		return authz.Options{Mode: mode, CertificateDirectory: certDir, TokenDirectory: tokenDir, Namespace: "radius-system"}
 	}
-	direct := func(endpoint string) *UCPOptions {
-		return &UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: endpoint}}
+	// The business connection never supplies the data-access origin.
+	endpoint := func(origin string) *UCPOptions {
+		return &UCPOptions{Kind: UCPConnectionKindKubernetes, DataAccessEndpoint: origin}
 	}
+	const origin = "https://ucp.radius-system.svc:9444"
 
 	tests := []struct {
 		name          string
@@ -44,17 +46,23 @@ func Test_NewDataAccessClientFromUCPConfig(t *testing.T) {
 		wantNil       bool
 		wantErr       string
 	}{
-		{name: "off returns no client", option: direct("http://localhost:9000/apis/api.ucp.dev/v1alpha3"), wantNil: true},
+		{name: "off returns no client", option: endpoint(origin), wantNil: true},
 		{name: "off kubernetes returns no client", option: &UCPOptions{Kind: UCPConnectionKindKubernetes}, wantNil: true},
-		{name: "enforce direct path is reduced to origin", option: direct("https://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3"), authorization: on(authz.ModeEnforce)},
-		{name: "dryRun returns no client", option: direct("https://ucp.radius-system.svc:9444"), authorization: on(authz.ModeDryRun), wantNil: true},
-		{name: "dryRun kubernetes returns no client", option: &UCPOptions{Kind: UCPConnectionKindKubernetes}, authorization: on(authz.ModeDryRun), wantNil: true},
-		{name: "enforce kubernetes has no internal endpoint", option: &UCPOptions{Kind: UCPConnectionKindKubernetes}, authorization: on(authz.ModeEnforce), wantErr: "requires a direct UCP connection"},
-		{name: "enforce missing endpoint", option: &UCPOptions{Kind: UCPConnectionKindDirect}, authorization: on(authz.ModeEnforce), wantErr: ".ucp.direct.endpoint is required"},
-		{name: "enforce http rejected", option: direct("http://ucp.radius-system.svc:9444"), authorization: on(authz.ModeEnforce), wantErr: "scheme must match"},
-		{name: "enforce userinfo rejected", option: direct("https://user@ucp.radius-system.svc:9444/apis"), authorization: on(authz.ModeEnforce), wantErr: "must not carry credentials, query, or fragment"},
-		{name: "enforce query rejected", option: direct("https://ucp.radius-system.svc:9444/apis?x=1"), authorization: on(authz.ModeEnforce), wantErr: "must not carry credentials, query, or fragment"},
-		{name: "enforce missing token", option: direct("https://ucp.radius-system.svc:9444"), authorization: authz.Options{Mode: authz.ModeEnforce, CertificateDirectory: certDir, TokenDirectory: t.TempDir(), Namespace: "radius-system"}, wantErr: "token"},
+		{name: "enforce kubernetes business connection with endpoint", option: endpoint(origin), authorization: on(authz.ModeEnforce)},
+		{name: "dryRun returns no client", option: endpoint(origin), authorization: on(authz.ModeDryRun), wantNil: true},
+		{name: "dryRun without endpoint returns no client", option: &UCPOptions{Kind: UCPConnectionKindKubernetes}, authorization: on(authz.ModeDryRun), wantNil: true},
+		{name: "enforce direct business connection with endpoint", option: &UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: "http://localhost:9000/apis/api.ucp.dev/v1alpha3"}, DataAccessEndpoint: origin}, authorization: on(authz.ModeEnforce)},
+		{name: "enforce trailing slash origin", option: endpoint(origin + "/"), authorization: on(authz.ModeEnforce)},
+		{name: "enforce nil options", authorization: on(authz.ModeEnforce), wantErr: ".ucp.dataAccessEndpoint is required"},
+		{name: "enforce missing endpoint", option: &UCPOptions{Kind: UCPConnectionKindKubernetes}, authorization: on(authz.ModeEnforce), wantErr: ".ucp.dataAccessEndpoint is required"},
+		{name: "enforce direct endpoint is not a fallback", option: &UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: origin}}, authorization: on(authz.ModeEnforce), wantErr: ".ucp.dataAccessEndpoint is required"},
+		{name: "enforce http rejected", option: endpoint("http://ucp.radius-system.svc:9444"), authorization: on(authz.ModeEnforce), wantErr: "scheme must match"},
+		{name: "enforce path rejected", option: endpoint(origin + "/apis/api.ucp.dev/v1alpha3"), authorization: on(authz.ModeEnforce), wantErr: "must be an origin"},
+		{name: "enforce userinfo rejected", option: endpoint("https://user@ucp.radius-system.svc:9444"), authorization: on(authz.ModeEnforce), wantErr: "must be an origin"},
+		{name: "enforce query rejected", option: endpoint(origin + "?x=1"), authorization: on(authz.ModeEnforce), wantErr: "must be an origin"},
+		{name: "enforce fragment rejected", option: endpoint(origin + "#f"), authorization: on(authz.ModeEnforce), wantErr: "must be an origin"},
+		{name: "enforce relative rejected", option: endpoint("ucp.radius-system.svc:9444"), authorization: on(authz.ModeEnforce), wantErr: "must be an origin"},
+		{name: "enforce missing token", option: endpoint(origin), authorization: authz.Options{Mode: authz.ModeEnforce, CertificateDirectory: certDir, TokenDirectory: t.TempDir(), Namespace: "radius-system"}, wantErr: "token"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -74,8 +82,8 @@ func Test_NewDataAccessClientFromUCPConfig(t *testing.T) {
 	}
 }
 
-// The configured business endpoint carries the UCP API path; data access
-// must call the internal route at the origin, with this component's token.
+// Data access calls the internal route at the configured origin with this
+// component's token, independent of the business connection.
 func Test_NewDataAccessClientFromUCPConfig_CallsOrigin(t *testing.T) {
 	_, tokenDir, _ := writeCertificate(t, "ucp")
 	var path, bearer string
@@ -88,7 +96,7 @@ func Test_NewDataAccessClientFromUCPConfig_CallsOrigin(t *testing.T) {
 	defer server.Close()
 
 	client, err := NewDataAccessClientFromUCPConfig(
-		&UCPOptions{Kind: UCPConnectionKindDirect, Direct: &UCPDirectConnectionOptions{Endpoint: server.URL + "/apis/api.ucp.dev/v1alpha3"}},
+		&UCPOptions{Kind: UCPConnectionKindKubernetes, DataAccessEndpoint: server.URL},
 		authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, TokenDirectory: tokenDir, Namespace: "radius-system"})
 	require.NoError(t, err)
 

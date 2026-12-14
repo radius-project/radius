@@ -401,7 +401,7 @@ database:
   enabled: false # Enable PostgreSQL storage. Installs an in-cluster server unless database.external.host is set.
   # Connect to an existing PostgreSQL server instead of installing one in-cluster. The server must already
   # have the ucp, applications_rp, and dynamic_rp databases with the resources table, and the users that
-  # authMode needs; see deploy/init-db/init-external-db.sh.
+  # authMode needs; see deploy/init-db/init-external-db.sh. Supported only when global.rbac authorization is off.
   external:
     host: ""
     port: 5432
