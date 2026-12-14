@@ -242,6 +242,12 @@ test-unit-test-groups: install-yq ## Tests how make test splits the Go unit test
 
 test-scripts: test-unit-test-groups
 
+.PHONY: test-needed-jobs
+test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every needed job and matrix leg (requires Node.js)
+	@node --test ./.github/scripts/check-needed-jobs.test.mjs
+
+test-scripts: test-needed-jobs
+
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
@@ -303,8 +309,8 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 	@bash ./.github/scripts/release-version-format_test.sh
 
 .PHONY: test-workflow-changes
-test-workflow-changes: ## Tests reusable workflow change detection
-	@node --test ./.github/scripts/changes_test.mjs
+test-workflow-changes: install-yq ## Tests reusable workflow change detection (installs pinned yq)
+	@PATH="$(abspath $(YQ_BIN_DIR)):$$PATH" node --test ./.github/scripts/changes_test.mjs
 
 test-scripts: test-workflow-changes
 
