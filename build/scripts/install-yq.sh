@@ -139,7 +139,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the yq version to install"
 
-    if command -v yq >/dev/null 2>&1 && yq --version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v yq >/dev/null 2>&1 && yq --version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "yq ${version} already installed: $(command -v yq)"
         return 0
     fi
