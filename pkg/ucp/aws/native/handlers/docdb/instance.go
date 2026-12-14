@@ -134,7 +134,7 @@ func (h *Instance) Create(ctx context.Context, request native.CreateRequest) (st
 	input.Engine = aws.String(Engine)
 	input.Tags = awsapi.SDKTags[types.Tag](awsapi.Tags(request.Properties))
 	if _, err := h.api.CreateDBInstance(ctx, input, inRegion(request.Region)); err != nil {
-		return "", err
+		return "", awsapi.Rejected(err)
 	}
 	return h.Identifier(request.Properties)
 }
@@ -196,7 +196,7 @@ func (h *Instance) Update(ctx context.Context, request native.UpdateRequest) err
 	if slices.Contains(changed, "Tags") {
 		calls = append(calls, tagCalls(ctx, h.api, instance.DBInstanceArn, request, opt)...)
 	}
-	return awsapi.Calls(calls...)
+	return awsapi.Rejected(awsapi.Calls(calls...))
 }
 
 // Delete deletes the instance. An instance AWS is already deleting had a delete reach AWS before, so the delete
@@ -215,7 +215,7 @@ func (h *Instance) Delete(ctx context.Context, region string, identifier string)
 			return nil
 		}
 	}
-	return awsapi.NotFound(err, "DBInstanceNotFound", "DBInstanceNotFoundFault")
+	return awsapi.Rejected(awsapi.NotFound(err, "DBInstanceNotFound", "DBInstanceNotFoundFault"))
 }
 
 // List returns every DocumentDB instance in the region. Instances of other products are left out.
