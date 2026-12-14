@@ -91,6 +91,9 @@ type Config struct {
 
 	// Queue is the configuration for the message queue.
 	Queue queueprovider.QueueProviderOptions `yaml:"queueProvider"`
+	// DataAccessQueues routes held operations to component queues. Absence denies
+	// publication; it never falls back to UCP's privileged default queue.
+	DataAccessQueues map[string]queueprovider.QueueProviderOptions `yaml:"dataAccessQueues,omitempty"`
 
 	// Secrets is the configuration for the secret storage system.
 	Secrets secretprovider.SecretProviderOptions `yaml:"secretProvider"`

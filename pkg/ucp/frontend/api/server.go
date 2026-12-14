@@ -44,6 +44,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
 	radius_frontend "github.com/radius-project/radius/pkg/ucp/frontend/radius"
 	"github.com/radius-project/radius/pkg/ucp/frontend/versions"
+	"github.com/radius-project/radius/pkg/ucp/internal/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -61,6 +62,7 @@ type Service struct {
 	aggregationSource          *mtls.Source
 	aggregationProof           *mtls.AggregationProof
 	aggregationPodUID          string
+	dataAccess                 http.Handler
 }
 
 // DefaultModules returns a list of default modules that will be registered with the router.
@@ -291,6 +293,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.initializeDataAccess(ctx); err != nil {
+		return fmt.Errorf("initialize internal data access: %w", err)
+	}
 	// Capture shared routes before adding aggregation-only identity headers or
 	// TLS policy. Internal component traffic must not attest the API-server route.
 	internal := s.internalServer(service)
@@ -354,9 +359,21 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	// Even a certificate trusted by both CAs cannot assert user identity here.
 	// Component token authentication remains the responsibility of mtls.Serve.
 	componentBoundary := &authorization.RequestHeaderAuthenticator{}
+	sharedHandler := aggregation.Handler
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.options.Config.Authorization.EffectiveMode() == authz.ModeEnforce && dataaccess.IsPath(r.URL.Path) {
+			if s.dataAccess == nil {
+				http.Error(w, "Data access is not initialized", http.StatusServiceUnavailable)
+				return
+			}
+			s.dataAccess.ServeHTTP(w, r)
+			return
+		}
+		sharedHandler.ServeHTTP(w, r)
+	})
 	return &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:           componentBoundary.Middleware(mtls.WithInternalIdentityHandler(aggregation.Handler, s.options.Config.Authorization, "ucp")),
+		Handler:           componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp")),
 		BaseContext:       aggregation.BaseContext,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
