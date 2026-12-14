@@ -20,13 +20,83 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/require"
+	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
+	"helm.sh/helm/v4/pkg/engine"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
 	releasev1 "helm.sh/helm/v4/pkg/release/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+func TestRequireInternalAuthChart(t *testing.T) {
+	selected := certificateTestChart(t)
+	probe := &chart.Chart{Metadata: selected.Metadata}
+	for _, file := range selected.Templates {
+		if strings.HasSuffix(file.Name, ".tpl") {
+			probe.Templates = append(probe.Templates, file)
+		}
+	}
+	probe.Templates = append(probe.Templates, &common.File{Name: "templates/precondition", Data: []byte(`{{ include "radius.authz.requireInternalAuth" . }}`)})
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		t.Run(string(mode), func(t *testing.T) {
+			values := resolveEffectiveChartValues(selected.Values, nil, modeValues(mode))
+			_, err := engine.Render(probe, common.Values{"Values": values})
+			if want := authz.RequireInternalAuth(mode); want != nil {
+				require.ErrorContains(t, err, want.Error())
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestDEAuthenticationModePreflight(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		for _, provider := range []string{"radius", "external"} {
+			t.Run(string(mode)+"/"+provider, func(t *testing.T) {
+				selected := certificateTestChart(t)
+				current := modeValues(mode)
+				require.NoError(t, unstructured.SetNestedField(selected.Values, provider, "global", "rbac", "tls", "provider"))
+				impl := &Impl{}
+				for _, upgrade := range []bool{false, true} {
+					options := NewDefaultClusterOptions()
+					options.RadiusInstalled = upgrade
+					_, target, err := impl.prepareTLSProvider(options, selected, current, nil)
+					require.NoError(t, err)
+					require.Equal(t, mode, target.mode)
+				}
+
+				// Reuse a legacy saved opt-out without silently preserving anonymous DE calls.
+				options := NewDefaultClusterOptions()
+				options.RadiusInstalled = true
+				options.RadiusReleaseValues = copyValues(current)
+				setCertificateValues(options.RadiusReleaseValues, map[string]any{"mode": "selfSigned"})
+				require.NoError(t, unstructured.SetNestedField(options.RadiusReleaseValues, false, "de", "internalAuth", "enabled"))
+				_, _, err := impl.prepareTLSProvider(options, selected, current, nil)
+				if mode == authz.ModeOff {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "de.internalAuth.enabled=false")
+					require.ErrorContains(t, err, "rad upgrade kubernetes --set de.internalAuth.enabled=null")
+				}
+				options.Radius.SetArgs = []string{"de.internalAuth.enabled=null"}
+				overrides, err := parseUserValuesFromCLI(&options.Radius)
+				require.NoError(t, err)
+				merged, target, err := impl.prepareTLSProvider(options, selected, overrides, nil)
+				require.NoError(t, err)
+				require.Equal(t, mode, target.mode)
+				_, found, err := unstructured.NestedBool(merged, "de", "internalAuth", "enabled")
+				require.NoError(t, err)
+				require.False(t, found)
+				_, err = impl.prepareCertificateSelection(t.Context(), options, selected, overrides, "", nil)
+				require.NoError(t, err, "recovery must preserve stored certificate settings without --reset-values")
+			})
+		}
+	}
+}
 
 func TestTLSProviderFlags(t *testing.T) {
 	for _, tt := range []struct {

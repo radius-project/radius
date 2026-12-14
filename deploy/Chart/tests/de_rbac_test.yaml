@@ -23,10 +23,12 @@ tests:
       de.tag: source-test-only
     asserts: *clusterAdmin
 
-  - it: keeps cluster-admin in enforce for an engine without the broker client
+  - it: drops cluster-admin in enforce with default engine authentication
     set:
       global.rbac.enabled: true
-    asserts: *clusterAdmin
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: drops cluster-admin in enforce when the engine deploys with broker-issued tokens
     set:

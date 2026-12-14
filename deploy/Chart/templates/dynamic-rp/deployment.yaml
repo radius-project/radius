@@ -59,7 +59,7 @@ spec:
       # run regardless of whether Terraform or BuildKit are enabled --
       # otherwise the runtime trust store is empty and TLS breaks.
       - name: append-root-ca
-        image: "{{ .Values.rp.image }}:{{ .Values.rp.tag | default $appversion }}"
+        image: "{{ include "radius.image" (dict "image" .Values.rp.image "tag" (.Values.rp.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}"
         command:
         - sh
         - -c

@@ -48,7 +48,7 @@ spec:
       initContainers:
       {{- if .Values.global.appendRootCA.cert }}
       - name: append-root-ca
-        image: "{{ .Values.rp.image }}:{{ .Values.rp.tag | default $appversion }}"
+        image: "{{ include "radius.image" (dict "image" .Values.rp.image "tag" (.Values.rp.tag | default .Values.global.imageTag | default $appversion) "global" .Values.global) }}"
         command:
         - sh
         - -c

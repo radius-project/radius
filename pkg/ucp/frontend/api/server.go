@@ -33,6 +33,7 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/servicecontext"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/authz/mtls"
+	"github.com/radius-project/radius/pkg/authz/token"
 	"github.com/radius-project/radius/pkg/components/hosting"
 	"github.com/radius-project/radius/pkg/middleware"
 	"github.com/radius-project/radius/pkg/ucp"
@@ -63,6 +64,8 @@ type Service struct {
 	aggregationSource          *mtls.Source
 	aggregationProof           *mtls.AggregationProof
 	aggregationPodUID          string
+	aggregationVerifier        *token.Verifier
+	applicationHandler         http.Handler
 	dataAccess                 http.Handler
 	credentialBroker           http.Handler
 	// componentStores routes component records to the owning component's store. Data access
@@ -122,6 +125,17 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 			return nil, fmt.Errorf("configure Kubernetes request-header trust: %w", err)
 		}
 	}
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		if config.Server.TLSCertificateDirectory == "" {
+			return nil, errors.New("aggregated caller authentication requires a TLS server certificate directory")
+		}
+		if s.aggregationVerifier == nil {
+			s.aggregationVerifier, err = mtls.NewTokenVerifier(config.Authorization, mtls.Receiver{Name: "ucp"})
+			if err != nil {
+				return nil, fmt.Errorf("initialize aggregated caller authentication: %w", err)
+			}
+		}
+	}
 	r := chi.NewRouter()
 
 	// Allow tests to override the default modules.
@@ -150,31 +164,47 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authenticator.Middleware(app)
 	app = execution.StripInboundHeaders(app)
-
-	app = otelhttp.NewHandler(
-		middleware.NormalizePath(app),
-		"ucp",
-		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
-		otelhttp.WithTracerProvider(otel.GetTracerProvider()))
-
-	// TODO: This is the workaround to fix the high cardinality of otelhttp.
-	// Remove this once otelhttp middleware is fixed - https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3765
-	app = middleware.RemoveRemoteAddr(app)
+	s.applicationHandler = app
+	if config.Authorization.EffectiveMode() != authz.ModeOff {
+		component := mtls.TokenMiddleware(s.aggregationVerifier, config.Authorization.EffectiveMode(), nil)(app)
+		proxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A proxy certificate authorizes this transport, not a component
+			// identity or reuse of a caller-supplied bearer token downstream.
+			r = r.WithContext(authz.WithoutIdentity(r.Context()))
+			r.Header = r.Header.Clone()
+			r.Header.Del("Authorization")
+			s.applicationHandler.ServeHTTP(w, r)
+		})
+		app = authenticator.ProxyMiddleware(config.Authorization.EffectiveMode(), proxy, component)
+	}
 
 	server := &http.Server{
-		Addr:              s.options.Config.Server.Address(),
-		TLSConfig:         authenticator.TLSConfig(),
-		ReadHeaderTimeout: 10 * time.Second,
+		Addr:                         s.options.Config.Server.Address(),
+		TLSConfig:                    authenticator.TLSConfig(),
+		ReadHeaderTimeout:            10 * time.Second,
+		DisableGeneralOptionsHandler: config.Authorization.EffectiveMode() != authz.ModeOff,
 		// Need to be able to respond to requests with planes and resourcegroups segments with any casing e.g.: /Planes, /resourceGroups
 		// AWS SDK is case sensitive. Therefore, cannot use lowercase middleware. Therefore, introducing a new middleware that translates
 		// the path for only these segments and preserves the case for the other parts of the path.
 		// TODO: https://github.com/radius-project/radius/issues/5921
-		Handler: app,
+		Handler: commonHTTPMiddleware(app),
 		BaseContext: func(ln net.Listener) context.Context {
 			return ctx
 		},
 	}
 	return server, nil
+}
+
+func commonHTTPMiddleware(next http.Handler) http.Handler {
+	next = otelhttp.NewHandler(
+		middleware.NormalizePath(next),
+		"ucp",
+		otelhttp.WithMeterProvider(otel.GetMeterProvider()),
+		otelhttp.WithTracerProvider(otel.GetTracerProvider()))
+
+	// TODO: Remove the high-cardinality workaround when opentelemetry-go fixes
+	// https://github.com/open-telemetry/opentelemetry-go-contrib/issues/3765.
+	return middleware.RemoveRemoteAddr(next)
 }
 
 // configureDefaultPlanes reads the configuration file specified by the env var to configure default planes into UCP
@@ -296,6 +326,8 @@ func (s *Service) listenAndServe(ctx context.Context, service *http.Server) erro
 // Run sets up a server to listen on a given address, and shuts it down when the context is done. It returns an
 // error if the server fails to start or stops unexpectedly.
 func (s *Service) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	logger := ucplog.FromContextOrDiscard(ctx)
 	service, err := s.Initialize(ctx)
 	if err != nil {
@@ -306,6 +338,12 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if err := s.initializeCredentialBroker(ctx); err != nil {
 		return fmt.Errorf("initialize credential broker: %w", err)
+	}
+	if s.aggregationVerifier != nil {
+		if err := s.aggregationVerifier.Refresh(ctx); err != nil {
+			logger.Error(err, "Failed to load aggregated caller token signing keys; retrying in the background")
+		}
+		go s.aggregationVerifier.Run(ctx)
 	}
 	// Capture shared routes before adding aggregation-only identity headers or
 	// TLS policy. Internal component traffic must not attest the API-server route.
@@ -370,7 +408,10 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	// Even a certificate trusted by both CAs cannot assert user identity here.
 	// Component token authentication remains the responsibility of mtls.Serve.
 	componentBoundary := &authorization.RequestHeaderAuthenticator{}
-	sharedHandler := aggregation.Handler
+	sharedHandler := s.applicationHandler
+	if sharedHandler == nil {
+		sharedHandler = aggregation.Handler
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.options.Config.Authorization.EffectiveMode() == authz.ModeEnforce && dataaccess.IsPath(r.URL.Path) {
 			if s.dataAccess == nil {
@@ -400,7 +441,7 @@ func (s *Service) internalServer(aggregation *http.Server) *http.Server {
 	})
 	return &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.options.Config.Server.Host, s.options.Config.Server.InternalPort),
-		Handler:           componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp")),
+		Handler:           commonHTTPMiddleware(componentBoundary.Middleware(mtls.WithInternalIdentityHandler(handler, s.options.Config.Authorization, "ucp"))),
 		BaseContext:       aggregation.BaseContext,
 		ReadHeaderTimeout: 10 * time.Second,
 	}

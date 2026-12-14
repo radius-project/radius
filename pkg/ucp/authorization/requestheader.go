@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strings"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/rest"
+	"github.com/radius-project/radius/pkg/authz"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -147,6 +149,7 @@ func (a *RequestHeaderAuthenticator) TLSConfig() *tls.Config {
 }
 
 type identityContextKey struct{}
+type verifiedProxyContextKey struct{}
 
 // IdentityFromContext returns only the identity established by request-header
 // authentication. False means unidentified, not an anonymous authenticated user.
@@ -162,11 +165,23 @@ func (a *RequestHeaderAuthenticator) Authenticate(r *http.Request) (Identity, er
 	if hasRemoteHeaders(r.Trailer) {
 		return Identity{}, fmt.Errorf("request-header identity must not be supplied in trailers")
 	}
+	if r.Context().Value(verifiedProxyContextKey{}) != a {
+		if err := a.VerifyProxy(r); err != nil {
+			return Identity{}, err
+		}
+	}
+
+	return a.authenticateHeaders(r)
+}
+
+// VerifyProxy verifies the transport against the dedicated aggregation proxy CA
+// and allowed names without accepting any forwarded user identity.
+func (a *RequestHeaderAuthenticator) VerifyProxy(r *http.Request) error {
 	if a.roots == nil {
-		return Identity{}, fmt.Errorf("request-header authentication is not configured")
+		return fmt.Errorf("request-header authentication is not configured")
 	}
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
-		return Identity{}, fmt.Errorf("request-header authentication requires a TLS client certificate")
+		return fmt.Errorf("request-header authentication requires a TLS client certificate")
 	}
 	certs := r.TLS.PeerCertificates
 	intermediates := x509.NewCertPool()
@@ -176,17 +191,41 @@ func (a *RequestHeaderAuthenticator) Authenticate(r *http.Request) (Identity, er
 	if _, err := certs[0].Verify(x509.VerifyOptions{
 		Roots: a.roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}); err != nil {
-		return Identity{}, fmt.Errorf("verify request-header client certificate: %w", err)
+		return fmt.Errorf("verify request-header client certificate: %w", err)
 	}
 	// x509.Verify also permits absent EKU and Any; proxy identity requires an
 	// explicit clientAuth purpose on the leaf, not merely an unrestricted key.
 	if !slices.Contains(certs[0].ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
-		return Identity{}, fmt.Errorf("request-header client certificate must explicitly permit client authentication")
+		return fmt.Errorf("request-header client certificate must explicitly permit client authentication")
 	}
 	if len(a.allowedNames) > 0 && !slices.Contains(a.allowedNames, certs[0].Subject.CommonName) {
-		return Identity{}, fmt.Errorf("client certificate is not an allowed request-header proxy")
+		return fmt.Errorf("client certificate is not an allowed request-header proxy")
 	}
+	return nil
+}
 
+// ProxyMiddleware dispatches verified proxy transports to next without inventing
+// a user identity. Other transports go to unverified for component authentication.
+// DryRun logs headerless proxy requests and preserves their unidentified Off behavior.
+func (a *RequestHeaderAuthenticator) ProxyMiddleware(mode authz.Mode, next, unverified http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.VerifyProxy(r) != nil {
+			unverified.ServeHTTP(w, r)
+			return
+		}
+		if mode == authz.ModeDryRun && !hasRemoteHeaders(r.Header) && !hasRemoteHeaders(r.Trailer) {
+			_ = authz.Apply(r.Context(), mode, authz.Decision{
+				Code: v1.CodeInvalidAuthenticationInfo, Action: r.Method, Target: r.URL.Path,
+			})
+			next.ServeHTTP(w, r)
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), verifiedProxyContextKey{}, a))
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *RequestHeaderAuthenticator) authenticateHeaders(r *http.Request) (Identity, error) {
 	users := headerValues(r.Header, "X-Remote-User")
 	if len(users) != 1 || strings.TrimSpace(users[0]) == "" {
 		return Identity{}, fmt.Errorf("request-header authentication requires exactly one nonempty user")
@@ -219,13 +258,13 @@ func (a *RequestHeaderAuthenticator) Authenticate(r *http.Request) (Identity, er
 }
 
 // Middleware rejects unverified forwarded headers in every enforcement mode.
-// Headerless requests continue unidentified for compatibility; protected
-// endpoints must require IdentityFromContext themselves. Remote headers are
-// consumed here and never forwarded to downstream handlers. Announced remote
+// Headerless non-proxy requests continue unidentified for compatibility; verified
+// proxy requests require a user. Protected endpoints must require IdentityFromContext
+// themselves. Remote headers are consumed here and never forwarded to downstream handlers. Announced remote
 // trailers are always rejected before body consumption, even from trusted peers.
 func (a *RequestHeaderAuthenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hasRemoteHeaders(r.Header) && !hasRemoteHeaders(r.Trailer) {
+		if r.Context().Value(verifiedProxyContextKey{}) != a && !hasRemoteHeaders(r.Header) && !hasRemoteHeaders(r.Trailer) {
 			next.ServeHTTP(w, r)
 			return
 		}
