@@ -156,7 +156,7 @@ tools:
 
   - name: helm
     makePrefix: HELM
-    version: v4.3.2
+    version: v4.3.3
     source:
       type: github-release
       repository: helm/helm
@@ -165,16 +165,16 @@ tools:
     platforms:
       linux_amd64:
         asset: helm-{version}-linux-amd64.tar.gz
-        checksum: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+        checksum: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
       linux_arm64:
         asset: helm-{version}-linux-arm64.tar.gz
-        checksum: df31cb61680ef728f82c770e5280dd565617bee6b039d37e85c677288be4bbb0
+        checksum: 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637
       darwin_amd64:
         asset: helm-{version}-darwin-amd64.tar.gz
-        checksum: 9e0068e9ae18c441d27388190ee7f53ae65eba44bfe910b40bdac44c4b51fa71
+        checksum: 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe
       darwin_arm64:
         asset: helm-{version}-darwin-arm64.tar.gz
-        checksum: 6f3421de3a8cc2ac578c8cfb33b8edde290dde2871bc1bab12e24f2e5caeaa90
+        checksum: f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462
     checksumSource:
       type: url-file
       urlTemplate: https://get.helm.sh/{asset}.sha256sum
@@ -451,7 +451,7 @@ tools:
 
   - name: shellcheck
     makePrefix: SHELLCHECK
-    version: v0.11.0
+    version: v0.12.0
     source:
       type: github-release
       repository: koalaman/shellcheck
@@ -460,16 +460,16 @@ tools:
     platforms:
       linux_amd64:
         asset: shellcheck-{version}.linux.x86_64.tar.xz
-        checksum: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
+        checksum: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
       linux_arm64:
         asset: shellcheck-{version}.linux.aarch64.tar.xz
-        checksum: 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+        checksum: ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491
       darwin_amd64:
         asset: shellcheck-{version}.darwin.x86_64.tar.xz
-        checksum: 3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6
+        checksum: 31b90f7479ff233e612e5a30b8120bd16194bc7453e9dfdbec40328ad791850a
       darwin_arm64:
         asset: shellcheck-{version}.darwin.aarch64.tar.xz
-        checksum: 56affdd8de5527894dca6dc3d7e0a99a873b0f004d7aabc30ae407d3f48b0a79
+        checksum: 4ea9ce683eb2a3350fb87940161b0c2c15e5d98dff3f410860401c9c9664c11a
     checksumSource:
       type: download
 
