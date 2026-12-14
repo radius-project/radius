@@ -191,7 +191,7 @@ collect_diagnostics() {
     for cluster in "${CONTROL_PLANE_A}" "${CONTROL_PLANE_B}"; do
         if ! k3d cluster list --no-headers \
             | awk '{print $1}' \
-            | grep -Fxq "${cluster}"; then
+            | grep -Fx "${cluster}" >/dev/null; then
             continue
         fi
 
@@ -328,7 +328,7 @@ cluster_exists() {
     local cluster="$1"
     k3d cluster list --no-headers \
         | awk '{print $1}' \
-        | grep -Fxq "${cluster}"
+        | grep -Fx "${cluster}" >/dev/null
 }
 
 wait_for_kubernetes_api() {
@@ -576,7 +576,7 @@ assert_workload_phase() {
     for _ in {1..30}; do
         if kubectl --kubeconfig "${HOST_WORKLOAD_KUBECONFIG}" \
             logs --namespace "${WORKLOAD_NAMESPACE}" "${pod}" \
-            | grep -Fq "${phase}"; then
+            | grep -F "${phase}" >/dev/null; then
             return 0
         fi
         sleep 1

@@ -410,7 +410,7 @@ EOF
         "${layout}/rad/linux-amd64:0.61.0" \
         --output "${pull_dir}" > /dev/null
     if [[ ! -f "${pull_dir}/rad" ]] ||
-        find "${pull_dir}" -mindepth 2 -type f | grep -q .; then
+        find "${pull_dir}" -mindepth 2 -type f | grep . > /dev/null; then
         fail_test "real ORAS push did not preserve the CLI basename"
         return
     fi
