@@ -172,6 +172,76 @@ func TestBindAWSPlaneRequest(t *testing.T) {
 	}
 }
 
+// TestBindAWSPlaneIssuedRecord binds AWS-plane requests and work to a record
+// that Authority.Issue planned, rather than one the test constructs.
+func TestBindAWSPlaneIssuedRecord(t *testing.T) {
+	const approved = `{"properties":{"grantee":"approved"}}`
+	issue := func(t *testing.T) (*authorityFixture, *Runtime, *model.Record) {
+		t.Helper()
+		f, r := enforcedRuntime(t)
+		r.options.Environments = &fakeEnvironments{scope: CloudScope{AWS: awsScope}}
+		f.plan.Requests = append(f.plan.Requests, Route{Method: http.MethodPut, Path: awsBucket}, Route{Method: http.MethodDelete, Path: awsBucket})
+		f.plan.Bodies = append(f.plan.Bodies, approvedBody(t, http.MethodPut, awsBucketID, approved))
+		record := issueRecord(t, r, requestHeaderContext(t, t.Context(), "alice"))
+		for _, action := range []string{"aws.s3/bucket/write", "aws.s3/bucket/delete"} {
+			pair := model.ActionTarget{Action: action, Target: awsBucketID}
+			require.Contains(t, record.Approval.Routes, pair)
+			require.Contains(t, record.Approval.Bounds, pair)
+		}
+		return f, r, record
+	}
+	bind := func(t *testing.T, r *Runtime, method, path, recordID, body string) (*http.Request, rest.Response) {
+		req := awsRequest(componentContext(t.Context(), "bicep-de"), method, path, recordID)
+		if body != "" {
+			req.Body = io.NopCloser(strings.NewReader(body))
+		}
+		return r.BindAWSPlaneRequest(req, awsPathBase)
+	}
+
+	for _, tc := range []struct {
+		method, action, body string
+	}{
+		{method: http.MethodPut, action: "aws.s3/bucket/write", body: approved},
+		{method: http.MethodDelete, action: "aws.s3/bucket/delete"},
+	} {
+		t.Run("binds "+tc.method, func(t *testing.T) {
+			_, r, record := issue(t)
+			bound, response := bind(t, r, tc.method, awsBucket, record.ID, tc.body)
+			require.Nil(t, response)
+			want := AWSPlaneWork{RecordID: record.ID, ResourceID: awsBucketID, Action: tc.action}
+			work, ok := BoundAWSPlaneWork(bound.Context())
+			require.True(t, ok)
+			require.Equal(t, want, work)
+			ctx, err := r.BindAWSPlaneWork(t.Context(), want)
+			require.NoError(t, err)
+			work, ok = BoundAWSPlaneWork(ctx)
+			require.True(t, ok)
+			require.Equal(t, want, work)
+		})
+	}
+
+	for _, tc := range []struct {
+		name, method, path, body string
+	}{
+		{name: "changed body", method: http.MethodPut, path: awsBucket, body: `{"properties":{"grantee":"attacker"}}`},
+		{name: "unplanned verb", method: http.MethodGet, path: awsBucket},
+		{name: "other resource", method: http.MethodPut, path: awsOther, body: approved},
+	} {
+		t.Run("denies "+tc.name, func(t *testing.T) {
+			_, r, record := issue(t)
+			bound, response := bind(t, r, tc.method, tc.path, record.ID, tc.body)
+			require.Nil(t, bound)
+			requireResponse(t, response, http.StatusForbidden, v1.CodeGrantScopeExceeded)
+		})
+	}
+
+	t.Run("denies unplanned work", func(t *testing.T) {
+		_, r, record := issue(t)
+		_, err := r.BindAWSPlaneWork(t.Context(), AWSPlaneWork{RecordID: record.ID, ResourceID: strings.ToLower(awsOther), Action: "aws.s3/bucket/write"})
+		requireWorkDenied(t, err, v1.CodeGrantScopeExceeded)
+	})
+}
+
 // requireWorkDenied requires a BindAWSPlaneWork error to be a denial, not an
 // outage, with code.
 func requireWorkDenied(t *testing.T, err error, code string) {
