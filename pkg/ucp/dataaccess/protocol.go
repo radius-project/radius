@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz/execution"
+	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 )
 
 // Path is served only on UCP's authenticated internal component endpoint.
@@ -42,6 +43,18 @@ type Target struct {
 	Operation
 	Target string `json:"target"`
 	ETag   string `json:"etag,omitempty"`
+}
+
+// CleanupInventory replaces only a resource's recipe cleanup inventory:
+// properties.status.outputResources and properties.status.pendingRecipeDeployments.
+// UCP permits it for a held delete, which may not replace the resource. ETag is
+// the caller's last read and is required.
+type CleanupInventory struct {
+	Operation
+	Target                   string                `json:"target"`
+	ETag                     string                `json:"etag"`
+	OutputResources          []rpv1.OutputResource `json:"outputResources"`
+	PendingRecipeDeployments []string              `json:"pendingRecipeDeployments"`
 }
 
 // Read allows standing owned-type access or a held exact dependency read.

@@ -91,3 +91,30 @@ func TestProtectedFrontendRejectsForcedHeldDelete(t *testing.T) {
 	require.Zero(t, client.calls)
 	require.Equal(t, "etag", etag)
 }
+
+func TestSaveResourceCreatesOnlyWhenBoundTargetWasAbsent(t *testing.T) {
+	held := dataaccess.WithOperation(t.Context(), dataaccess.Operation{Envelope: execution.Envelope{RecordID: "record", OperationID: "op"}, Attempt: execution.Attempt{ID: "attempt", Generation: 1}})
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		etag       string
+		createOnly bool
+	}{
+		{name: "bound create", ctx: held, createOnly: true},
+		{name: "bound update", ctx: held, etag: "e1"},
+		{name: "direct", ctx: t.Context()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := database.NewMockClient(gomock.NewController(t))
+			db.EXPECT().Save(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ *database.Object, options ...database.SaveOptions) error {
+				cfg := database.NewSaveConfig(options...)
+				require.Equal(t, tc.createOnly, cfg.CreateOnly)
+				require.Equal(t, tc.etag, cfg.ETag)
+				return nil
+			})
+			op := NewOperation[*v1.BaseResource, v1.BaseResource](Options{DatabaseClient: db}, ResourceOptions[v1.BaseResource]{})
+			_, err := op.SaveResource(tc.ctx, "/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/test", &v1.BaseResource{}, tc.etag)
+			require.NoError(t, err)
+		})
+	}
+}
