@@ -611,6 +611,24 @@ func Test_RejectedRead(t *testing.T) {
 	}
 }
 
+// Test_Unconfirmed checks that a retried change whose confirming read failed has an unknown outcome, even when the read
+// failed with a 4xx, which alone reads as a client fault, and that it is throttled only when AWS throttled the read.
+func Test_Unconfirmed(t *testing.T) {
+	change := attempts(response(http.StatusServiceUnavailable, &smithy.GenericAPIError{Code: "ServiceUnavailable"}), response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidDBClusterStateFault"}))
+	denied := response(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"})
+	throttling := response(http.StatusBadRequest, &smithy.GenericAPIError{Code: "Throttling", Message: "Rate exceeded"})
+
+	for read, throttled := range map[error]bool{denied: false, throttling: true} {
+		var failure *native.Failure
+		require.ErrorAs(t, Unconfirmed("delete", change, read), &failure)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.Equal(t, throttled, failure.Throttled)
+		require.Contains(t, failure.Message, "AWS answered a retry of the delete with")
+		require.Contains(t, failure.Message, "whether an earlier attempt started the delete failed")
+	}
+}
+
 // Test_Throttled checks that a throttle is told from AWS's error or from a failure that says so, such as one Rejected
 // made, so a handler that builds its own failure from either keeps the 429.
 func Test_Throttled(t *testing.T) {
