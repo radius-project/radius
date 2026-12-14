@@ -95,6 +95,13 @@ jobs:
         if: needs.changes.outputs.only_changed == 'true'
         run: make install-jq install-git-cliff
 
+      # Tests create and remove throwaway git repos. Git's background maintenance can still
+      # be writing to one when the test removes it, which fails the removal. Global config
+      # also reaches the git processes that serve pushes to local remotes.
+      - name: Turn off background git maintenance
+        if: needs.changes.outputs.only_changed == 'true'
+        run: git config --global maintenance.auto false
+
       - name: Test release metadata
         if: needs.changes.outputs.only_changed == 'true'
         run: |
