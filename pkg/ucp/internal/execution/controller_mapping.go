@@ -98,7 +98,6 @@ func (p *MappingRevocationPlan) Changes() []NamespaceMappingChange {
 // The protected host must inject the same store used by this authority.
 type MappingRevocationStore interface {
 	controllerMappingStateStore
-	checkControllerMappingBootstrap(context.Context, uint64) error
 	PolicyGeneration(context.Context) (uint64, error)
 	AdvancePolicyGenerationFrom(context.Context, uint64, uint64) (uint64, error)
 	RevokeControllerMappingBefore(context.Context, string, model.NamespaceKey, uint64, func(model.Approval) bool, func(context.Context, model.NamespaceKey) error) ([]string, error)
@@ -263,7 +262,7 @@ func (a *ControllerAuthority) commitMappingRevision(ctx context.Context, store M
 			return ControllerMappingState{}, err
 		}
 		if missing {
-			if err := store.checkControllerMappingBootstrap(ctx, generation); err != nil {
+			if err := checkMappingBootstrap(generation); err != nil {
 				return ControllerMappingState{}, err
 			}
 			state = ControllerMappingState{ID: controllerMappingStateID, Namespaces: make(map[string]PublishedNamespaceMapping)}
