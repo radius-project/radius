@@ -514,7 +514,6 @@ jobs:
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
           fi
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" && "${AUTHZ_DRY_RUN}" == "true" ]]; then
-            args+=" --set de.internalAuth.enabled=true"
             for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
               args+=" --set global.rbac.namespaceMappings.${namespace}.revision=1"
