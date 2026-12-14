@@ -237,6 +237,26 @@ for (const [files, expected] of [
     ],
     true
   ],
+  [["pkg/server/apiservice.go"], true],
+  [["pkg/server/asyncworker.go"], true],
+  [["pkg/corerp/frontend/controller/gateways/validator.go"], true],
+  [["pkg/corerp/frontend/controller/containers/validator.go"], true],
+  [["pkg/corerp/frontend/controller/volumes/validator.go"], true],
+  [["pkg/corerp/frontend/controller/extenders/listsecretsextender.go"], true],
+  [["pkg/corerp/frontend/controller/bicepsettings/validator.go"], true],
+  [["pkg/corerp/frontend/controller/terraformsettings/validator.go"], true],
+  [
+    [
+      "pkg/corerp/frontend/controller/recipepacks/createorupdaterecipepack.go"
+    ],
+    true
+  ],
+  [["pkg/corerp/handlers/kubernetes.go"], true],
+  [["pkg/corerp/renderers/container/rbac.go"], true],
+  [["pkg/dynamicrp/frontend/service.go"], true],
+  [["pkg/recipes/engine/engine.go"], true],
+  [["pkg/recipes/driver/bicep/bicep.go"], true],
+  [["pkg/controller/reconciler/authorization.go"], true],
   [["pkg/kubeutil/namespace.go"], true],
   [["pkg/kubeutil/namespace_test.go"], true],
   [["pkg/cli/helm/cert_manager.go"], true],
