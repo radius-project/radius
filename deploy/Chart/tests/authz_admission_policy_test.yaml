@@ -53,7 +53,23 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:radius-deployers:radius-template-") ||
             request.userInfo.username in [] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
+        documentIndex: 0
+      - equal:
+          path: spec.matchConstraints.resourceRules
+          value:
+            - apiGroups: [""]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["pods", "replicationcontrollers"]
+            - apiGroups: ["apps"]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+            - apiGroups: ["batch"]
+              apiVersions: ["v1"]
+              operations: ["CREATE", "UPDATE"]
+              resources: ["jobs", "cronjobs"]
         documentIndex: 0
       - isKind:
           of: ValidatingAdmissionPolicyBinding
@@ -122,7 +138,7 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:radius-deployers:radius-template-") ||
             request.userInfo.username in ["o'brien \"co\"\\path"] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
         documentIndex: 0
 
   - it: uses custom application identities and template namespace
@@ -139,5 +155,5 @@ tests:
           value: >-
             request.userInfo.username.startsWith("system:serviceaccount:team-deployers:radius-template-") ||
             request.userInfo.username in ["system:serviceaccount:apps:template","alice"] ||
-            request.userInfo.username == "system:serviceaccount:radius-system:applications-rp"
+            request.userInfo.username in ["system:serviceaccount:radius-system:applications-rp","system:serviceaccount:radius-system:dynamic-rp"]
         documentIndex: 0

@@ -23,22 +23,27 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["pods"]
+        resources: ["pods", "replicationcontrollers"]
       - apiGroups: ["apps"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["deployments"]
-  # Every workload a broker-issued template identity, an additional application identity or
-  # applications-rp writes, labeled or not: applications-rp renders Applications.Core containers
-  # with its own identity, and object labels are caller-controlled. The recipe identity and
-  # Radius's own install are not matched.
-  {{- $applicationsRP := printf "system:serviceaccount:%s:applications-rp" .Release.Namespace | toJson }}
+        resources: ["deployments", "statefulsets", "replicasets", "daemonsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  # Every workload a broker-issued template identity, an additional application identity,
+  # applications-rp or dynamic-rp writes, labeled or not: applications-rp renders
+  # Applications.Core containers and dynamic-rp runs recipes for user-defined types with their own
+  # identities, and object labels are caller-controlled. The recipe identity and Radius's own
+  # install are not matched.
+  {{- $resourceProviders := list (printf "system:serviceaccount:%s:applications-rp" .Release.Namespace) (printf "system:serviceaccount:%s:dynamic-rp" .Release.Namespace) | toJson }}
   matchConditions:
     - name: application-identity
       expression: >-
         request.userInfo.username.startsWith({{ include "radius.authz.templateIdentityPrefix" . | toJson }}) ||
         request.userInfo.username in {{ include "radius.authz.applicationIdentities" . }} ||
-        request.userInfo.username == {{ $applicationsRP }}
+        request.userInfo.username in {{ $resourceProviders }}
   variables:
     - name: controlPlaneNamespace
       expression: {{ .Release.Namespace | toJson | squote }}
@@ -49,7 +54,10 @@ spec:
     - name: inControlPlaneNamespace
       expression: "request.namespace == variables.controlPlaneNamespace"
     - name: podSpec
-      expression: "object.kind == 'Pod' ? object.spec : dyn(object.spec).template.spec"
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? dyn(object.spec).jobTemplate.spec.template.spec :
+        dyn(object.spec).template.spec
     - name: containers
       expression: >-
         (has(variables.podSpec.containers) ? variables.podSpec.containers : []) +

@@ -527,7 +527,7 @@ remoteTarget.provisioning), so the two stay identical.
 {{/*
 Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
 default: the policy always checks the broker-issued template identities by username prefix
-(radius.authz.templateIdentityPrefix) and applications-rp.
+(radius.authz.templateIdentityPrefix), applications-rp and dynamic-rp.
 */}}
 {{- define "radius.authz.applicationIdentities" -}}
 {{- $admission := (.Values.global.rbac | default dict).admission | default dict -}}
