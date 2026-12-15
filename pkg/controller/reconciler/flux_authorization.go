@@ -109,8 +109,23 @@ func fluxArtifactCurrent(repository *sourcev1.GitRepository) bool {
 		len(repository.Status.ObservedInclude) == 0
 }
 
+// errFluxSourceGone reports that the live GitRepository or its namespace no longer exists. The
+// cached copy being reconciled is stale, so the reconcile stops without a decision or requeue;
+// a deleted source has nothing left to authorize.
+var errFluxSourceGone = errors.New("the GitRepository or its namespace was deleted")
+
+// stopOnSourceGone ends the reconcile without requeue when the source was deleted mid-reconcile.
+func stopOnSourceGone(ctx context.Context, err error) error {
+	if errors.Is(err, errFluxSourceGone) {
+		ucplog.FromContextOrDiscard(ctx).Info("Stopping reconcile: " + err.Error())
+		return nil
+	}
+	return err
+}
+
 // verifyFluxSource checks continuity through uncached reads. It is not proof that
 // Flux created a template: workload authors can forge owner refs and annotations.
+// It returns errFluxSourceGone when the live source or its namespace is not found.
 func (r *FluxController) verifyFluxSource(ctx context.Context, repository *sourcev1.GitRepository) (string, error) {
 	if r.SourceReader == nil {
 		return "", r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable, "A live Kubernetes source reader is unavailable.")
@@ -118,9 +133,15 @@ func (r *FluxController) verifyFluxSource(ctx context.Context, repository *sourc
 	live := &sourcev1.GitRepository{}
 	namespace := &corev1.Namespace{}
 	if err := r.SourceReader.Get(ctx, client.ObjectKeyFromObject(repository), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", errFluxSourceGone
+		}
 		return "", r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable, fmt.Sprintf("Cannot verify live GitRepository: %v", err))
 	}
 	if err := r.SourceReader.Get(ctx, client.ObjectKey{Name: repository.Namespace}, namespace); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", errFluxSourceGone
+		}
 		return "", r.fluxDecision(ctx, repository, v1.CodeAuthorizationUnavailable, fmt.Sprintf("Cannot verify source namespace: %v", err))
 	}
 	if repository.UID == "" || namespace.UID == "" || live.UID != repository.UID ||

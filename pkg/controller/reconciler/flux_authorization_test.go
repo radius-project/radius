@@ -239,6 +239,9 @@ func TestC3FluxLiveSourceContinuity(t *testing.T) {
 				if tc == "unchanged" {
 					require.NoError(t, err)
 					require.Equal(t, string(ns.UID), uid)
+				} else if tc == "namespace missing" {
+					require.ErrorIs(t, err, errFluxSourceGone)
+					require.Empty(t, uid)
 				} else if mode == authz.ModeEnforce {
 					require.Error(t, err)
 					require.Empty(t, uid)
@@ -249,6 +252,40 @@ func TestC3FluxLiveSourceContinuity(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A GitRepository deleted while the controller reconciles its cached copy must end the
+// reconcile without a denial, Warning event, artifact fetch or requeue in every mode.
+func TestFluxSourceDeletedDuringReconcile(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		for _, gone := range []string{"repository", "namespace"} {
+			t.Run(string(mode)+"/"+gone, func(t *testing.T) {
+				repo := c9Repo()
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: repo.Namespace, UID: c9NamespaceUID}}
+				recorder := record.NewFakeRecorder(10)
+				r := &FluxController{
+					Client: c3FluxClient(t, repo.DeepCopy(), ns.DeepCopy()), Authorization: c9Authorization(t, mode),
+					EventRecorder: recorder, FileSystem: filesystem.NewOSFS(), ArchiveFetcher: c3FailFetch{t: t},
+				}
+				// The cache still holds the source; the uncached read sees the deletion.
+				r.SourceReader = c3Client(t, ns)
+				if gone == "namespace" {
+					r.SourceReader = c3Client(t, repo.DeepCopy())
+				}
+				result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
+				require.NoError(t, err)
+				require.Zero(t, result)
+				require.Empty(t, drainC3Events(recorder))
+			})
+		}
+	}
+}
+
+type c3FailFetch struct{ t *testing.T }
+
+func (f c3FailFetch) Fetch(string, string, string) error {
+	f.t.Error("a deleted source must not fetch its artifact")
+	return errors.New("not fetched")
 }
 
 type c3UnavailableReader struct{ client.Reader }
