@@ -82,6 +82,25 @@ type DownstreamError struct {
 
 	// Code is the downstream ARM error code.
 	Code string
+
+	// Message is the downstream message, kept only for codes whose message is public by
+	// contract: TargetClusterNotReady names missing Kubernetes objects and permissions.
+	Message string
+}
+
+// maxPublicDownstreamMessage bounds a downstream message reported to the caller.
+const maxPublicDownstreamMessage = 2048
+
+// PublicDownstreamMessage returns message when code's downstream message is public, truncated
+// to a bounded length, and "" otherwise.
+func PublicDownstreamMessage(code, message string) string {
+	if code != CodeTargetClusterNotReady {
+		return ""
+	}
+	if len(message) > maxPublicDownstreamMessage {
+		return message[:maxPublicDownstreamMessage]
+	}
+	return message
 }
 
 // Error returns the service, status and code, never the downstream message.
@@ -111,10 +130,19 @@ var (
 
 // Public returns the HTTP status and error details a caller reports for e. A 403 stays 403 and a
 // 409 stays 409, keeping the downstream code when it is in the closed set and otherwise using
-// AuthorizationFailed or Conflict. Every other status is reported as 500 Internal. The message is
-// fixed text, so no downstream message reaches the caller.
+// AuthorizationFailed or Conflict. A 503 TargetClusterNotReady stays 503 with its public message,
+// which names what the deployment target cluster lacks. Every other status is reported as 500
+// Internal. Every other message is fixed text, so no other downstream message reaches the caller.
 func (e *DownstreamError) Public() (int, ErrorDetails) {
 	switch e.StatusCode {
+	case http.StatusServiceUnavailable:
+		if e.Code == CodeTargetClusterNotReady {
+			message := PublicDownstreamMessage(e.Code, e.Message)
+			if message == "" {
+				message = fmt.Sprintf("%s reported that the deployment target cluster is not ready.", e.Service)
+			}
+			return http.StatusServiceUnavailable, ErrorDetails{Code: e.Code, Message: message}
+		}
 	case http.StatusForbidden:
 		code := CodeAuthorizationFailed
 		if downstreamForbiddenCodes[e.Code] {

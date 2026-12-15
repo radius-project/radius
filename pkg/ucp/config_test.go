@@ -175,3 +175,26 @@ func Test_LoadConfig_UserAuthorization(t *testing.T) {
 	_, err := LoadConfig([]byte("userAuthorization:\n  mode: Disabled\n"))
 	require.ErrorContains(t, err, "field mode not found")
 }
+
+func Test_LoadConfig_RemoteTargetProvisioning(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte(`credentialBroker:
+  kubernetes:
+    enabled: true
+    remoteTarget:
+      kubeconfig: /etc/target/kubeconfig
+      namespace: radius-system
+      provisioning:
+        recipeClusterRole: cluster-admin
+        templateRules:
+          - apiGroups: [""]
+            resources: [configmaps]
+            verbs: [get, create]
+`))
+	require.NoError(t, err)
+	require.Equal(t, &RemoteTargetProvisioningConfig{
+		RecipeClusterRole: "cluster-admin",
+		TemplateRules:     []PolicyRuleConfig{{APIGroups: []string{""}, Resources: []string{"configmaps"}, Verbs: []string{"get", "create"}}},
+	}, config.CredentialBroker.Kubernetes.RemoteTarget.Provisioning)
+}

@@ -468,6 +468,63 @@ Namespace of the per-environment template ServiceAccounts UCP creates (global/de
 {{- end -}}
 
 {{/*
+Rules of ClusterRole radius-template, as a YAML list. The chart renders it on the control-plane
+cluster, and UCP creates it from the same rules on a target cluster (credentialBroker.kubernetes.
+remoteTarget.provisioning), so the two stay identical.
+*/}}
+{{- define "radius.authz.templateRules" -}}
+{{- $identities := (.Values.global.rbac | default dict).identities | default dict }}
+{{- $verbs := list "get" "list" "watch" "create" "update" "patch" "delete" "deletecollection" }}
+# Explicit namespaced core resources: a wildcard would include the namespace object itself,
+# which RBAC treats as belonging to its own namespace.
+- apiGroups: [""]
+  resources:
+    - configmaps
+    - endpoints
+    - events
+    - persistentvolumeclaims
+    - pods
+    - pods/attach
+    - pods/eviction
+    - pods/exec
+    - pods/log
+    - pods/portforward
+    - podtemplates
+    - replicationcontrollers
+    - replicationcontrollers/scale
+    - secrets
+    - serviceaccounts
+    - serviceaccounts/token
+    - services
+  verbs: {{ $verbs | toJson }}
+# Read-only access to the namespace object. Bound by a RoleBinding, it reaches only the bound
+# namespace itself; the Kubernetes provider reads it before a namespaced save.
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get"]
+# Applications RP applies a Role and RoleBinding for each container's service account. RBAC
+# escalation checks still apply: without escalate or bind, a Role or RoleBinding may grant
+# only permissions the template already holds in the same namespace.
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings"]
+  verbs: ["create", "get", "update", "patch", "delete"]
+- apiGroups:
+    - apps
+    - autoscaling
+    - batch
+    - coordination.k8s.io
+    - discovery.k8s.io
+    - events.k8s.io
+    - networking.k8s.io
+    - policy
+  resources: ["*"]
+  verbs: {{ $verbs | toJson }}
+{{- with $identities.templateAdditionalRules }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Additional usernames whose requests the admission policy validates, as a JSON list. Empty by
 default: the policy always checks the broker-issued template identities by username prefix
 (radius.authz.templateIdentityPrefix) and applications-rp.

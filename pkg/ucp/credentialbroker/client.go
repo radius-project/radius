@@ -37,10 +37,13 @@ func (e *ResponseError) Error() string {
 	return fmt.Sprintf("credential broker returned HTTP %d %s: %s", e.StatusCode, e.Code, e.Message)
 }
 
-// Unwrap exposes the status and code, without the message, so callers report a
-// broker denial or conflict as one instead of as an internal error.
+// Unwrap exposes the status and code, so callers report a broker denial or conflict as one
+// instead of as an internal error. It keeps the message only when it is public by contract.
 func (e *ResponseError) Unwrap() error {
-	return &v1.DownstreamError{Service: "UCP credential broker", StatusCode: e.StatusCode, Code: e.Code}
+	return &v1.DownstreamError{
+		Service: "UCP credential broker", StatusCode: e.StatusCode, Code: e.Code,
+		Message: v1.PublicDownstreamMessage(e.Code, e.Message),
+	}
 }
 
 // Client calls the broker through the receiver-bound component token

@@ -90,14 +90,16 @@ type KubernetesIssuer interface {
 type TargetAuthorizationFunc func(ctx context.Context, opts authz.Options, namespace string) (authz.Options, error)
 
 // TargetIdentities are the remote target's deployment service accounts. The
-// cluster operator provisions RecipeServiceAccount in Namespace and binds its
-// RBAC on the target. The broker creates each environment's template service
-// account in TemplateNamespace on the target, and binds it in the environment
-// namespace and in application namespaces Radius created for that environment.
+// broker creates RecipeServiceAccount in Namespace and binds it as Provisioning
+// says, when the target kubeconfig may; otherwise the cluster operator does. The
+// broker creates each environment's template service account in
+// TemplateNamespace on the target, and binds it in the environment namespace and
+// in application namespaces Radius created for that environment.
 type TargetIdentities struct {
 	Namespace            string
 	RecipeServiceAccount string
 	TemplateNamespace    string
+	Provisioning         TargetProvisioning
 }
 
 // RemoteTarget issues tokens on the remote target cluster. It is the only
@@ -113,6 +115,8 @@ type RemoteTarget struct {
 	// defaultNamespace is the namespace the target kubeconfig's current
 	// context pins, or empty.
 	defaultNamespace string
+	readiness        targetReadiness
+	now              func() time.Time
 }
 
 var _ KubernetesIssuer = (*RemoteTarget)(nil)
@@ -191,6 +195,7 @@ func newRemoteTarget(tokens kubernetes.Interface, controlPlane, target runtime_c
 	return &RemoteTarget{
 		tokens: tokens, controlPlane: controlPlane, target: target, endpoint: endpoint, identities: identities,
 		templates: templateIdentities{client: tokens, namespace: identities.TemplateNamespace, createNamespace: true},
+		now:       time.Now,
 	}, nil
 }
 
@@ -219,6 +224,9 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 			}
 			return nil
 		})
+		if notReady := issuanceNotReady("", "", err); notReady != nil {
+			return KubernetesIssuedToken{}, fmt.Errorf("%w: %w", notReady, err)
+		}
 		if err != nil {
 			return KubernetesIssuedToken{}, err
 		}
@@ -244,16 +252,18 @@ func (r *RemoteTarget) sweepTemplateIdentities(ctx context.Context, exists Envir
 
 // remoteTokenError names the target service account and, for the common
 // misconfigurations, the prerequisite the operator must provision on the target.
-// UCP logs it; the broker's caller receives only a generic failure.
+// For those it wraps a *TargetNotReadyError, which the caller receives.
 func remoteTokenError(namespace, name string, err error) error {
+	var described error
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Errorf("service account %s/%s does not exist on the remote target; create it before deploying: %w", namespace, name, err)
+		described = fmt.Errorf("service account %s/%s does not exist on the remote target; create it before deploying: %w", namespace, name, err)
 	case apierrors.IsForbidden(err):
-		return fmt.Errorf("the target kubeconfig needs \"create\" on \"serviceaccounts/token\" for %s in namespace %s; see deploy/Chart/README.md: %w", name, namespace, err)
+		described = fmt.Errorf("the target kubeconfig needs \"create\" on \"serviceaccounts/token\" for %s in namespace %s; see deploy/Chart/README.md: %w", name, namespace, err)
 	default:
 		return fmt.Errorf("request token for service account %s/%s on the remote target: %w", namespace, name, err)
 	}
+	return fmt.Errorf("%w: %w", issuanceNotReady(namespace, name, err), described)
 }
 
 // KubernetesToken issues a service account token for the current holder's
@@ -307,7 +317,10 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	issuer := b.controlPlane
 	if b.remoteTarget != nil {
 		if !opts.TargetClusterIsDistinct {
-			return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("remote target is the control-plane cluster"))
+			return nil, deny(work, v1.CodeCredentialIssuanceDenied, errTargetIsControlPlane)
+		}
+		if err := b.remoteTarget.ready(ctx, distinctProven); err != nil {
+			return nil, b.targetNotReady(work.Input.Method, work.Input.Path, err)
 		}
 		issuer = b.remoteTarget
 	}
@@ -325,6 +338,10 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	})
 	if errors.Is(err, errTemplateIdentityConflict) {
 		return nil, deny(work, v1.CodeCredentialIssuanceDenied, err)
+	}
+	if notReady := (*TargetNotReadyError)(nil); b.remoteTarget != nil && errors.As(err, &notReady) {
+		b.remoteTarget.invalidate()
+		return nil, deny(work, v1.CodeTargetClusterNotReady, err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("issue Kubernetes token: %w", err)

@@ -108,6 +108,11 @@ const (
 	// refused rather than guessed (503).
 	CodeAuthorizationUnavailable = "AuthorizationUnavailable"
 
+	// Used when the deployment target cluster lacks an identity, a ClusterRole or a permission of
+	// the target kubeconfig that the credential broker needs. The message names the missing
+	// Kubernetes objects and permissions (503).
+	CodeTargetClusterNotReady = "TargetClusterNotReady"
+
 	// Used when a cloud provider limited the rate of calls Radius made for the request, so the
 	// caller tries again later (429).
 	CodeThrottled = "Throttled"

@@ -160,6 +160,28 @@ type RemoteTargetIssuerConfig struct {
 	Kubeconfig string `yaml:"kubeconfig"`
 	// Namespace is the target cluster namespace of the deployment identities.
 	Namespace string `yaml:"namespace"`
+	// Provisioning is what UCP creates on the target before it issues tokens there. Nil creates
+	// nothing; UCP then only checks that the identities and the kubeconfig's permissions exist.
+	Provisioning *RemoteTargetProvisioningConfig `yaml:"provisioning,omitempty"`
+}
+
+// RemoteTargetProvisioningConfig is the RBAC UCP creates on a remote target when the target
+// kubeconfig may create it. The chart renders the same values it uses on the control-plane cluster.
+type RemoteTargetProvisioningConfig struct {
+	// RecipeClusterRole is the ClusterRole bound cluster-wide to the radius-recipe identity.
+	// Empty binds nothing.
+	RecipeClusterRole string `yaml:"recipeClusterRole,omitempty"`
+	// TemplateRules are the rules of ClusterRole radius-template. Empty creates no ClusterRole.
+	TemplateRules []PolicyRuleConfig `yaml:"templateRules,omitempty"`
+}
+
+// PolicyRuleConfig is a Kubernetes RBAC policy rule in UCP configuration.
+type PolicyRuleConfig struct {
+	APIGroups       []string `yaml:"apiGroups,omitempty"`
+	Resources       []string `yaml:"resources,omitempty"`
+	ResourceNames   []string `yaml:"resourceNames,omitempty"`
+	NonResourceURLs []string `yaml:"nonResourceURLs,omitempty"`
+	Verbs           []string `yaml:"verbs"`
 }
 
 // CredentialIssuerConfig configures one broker token issuer.

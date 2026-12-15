@@ -181,7 +181,12 @@ func (b *Broker) EnsureKubernetesNamespace(ctx context.Context, request credenti
 		return nil, denied(v1.CodeAuthorizationUnavailable, fmt.Errorf("identify deployment target: %w", err))
 	}
 	if b.remoteTarget != nil && !opts.TargetClusterIsDistinct {
-		return nil, denied(v1.CodeAuthorizationFailed, errors.New("remote target is the control-plane cluster"))
+		return nil, denied(v1.CodeAuthorizationFailed, errTargetIsControlPlane)
+	}
+	if b.remoteTarget != nil {
+		if err := b.remoteTarget.ready(ctx, distinctProven); err != nil {
+			return nil, b.targetNotReady("POST", credentialbroker.KubernetesNamespacePath, err)
+		}
 	}
 	if opts.IsControlPlaneNamespace(request.Namespace) {
 		return nil, denied(v1.CodeAdmissionPolicyDenied, errors.New("namespace is the control-plane namespace"))
@@ -191,6 +196,10 @@ func (b *Broker) EnsureKubernetesNamespace(ctx context.Context, request credenti
 	uid, created, err := provisioner.provisionNamespace(ctx, request.Namespace, owner, opts.PodSecurityLabels(request.Namespace), request.Create)
 	if errors.Is(err, errProtectedNamespace) {
 		return nil, denied(v1.CodeAdmissionPolicyDenied, err)
+	}
+	if b.remoteTarget != nil && apierrors.IsForbidden(err) {
+		b.remoteTarget.invalidate()
+		return nil, denied(v1.CodeTargetClusterNotReady, fmt.Errorf("%w: %w", issuanceNotReady("", "", err), err))
 	}
 	if err != nil {
 		return nil, err
