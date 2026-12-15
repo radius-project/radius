@@ -164,3 +164,71 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+func TestRecipeRegistration(t *testing.T) {
+	const (
+		legacy  = "/planes/radius/local/resourceGroups/rg/providers/Applications.Core/environments/env"
+		current = "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/environments/env"
+		packA   = "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/recipePacks/a"
+		packB   = "/planes/radius/local/resourceGroups/rg/providers/Radius.Core/recipePacks/b"
+		redis   = "Applications.Datastores/redisCaches"
+	)
+	legacyEnv := `{"properties":{"recipes":{"applications.datastores/rediscaches":{"default":{"templateKind":"bicep","templatePath":"reg/redis:1"}}}}}`
+	currentEnv := `{"properties":{"recipePacks":["` + packA + `","` + packB + `"]}}`
+	packWithout := `{"properties":{"recipes":{"Radius.Data/mySqlDatabases":{"kind":"bicep","source":"reg/mysql:1"}}}}`
+	packWith := `{"properties":{"recipes":{"Applications.Datastores/redisCaches":{"kind":"terraform","source":"git::redis"}}}}`
+
+	for name, tc := range map[string]struct {
+		env       string
+		recipe    string
+		responses map[string]string // path -> 200 body; others are 404
+		want      execution.RecipeRegistration
+		err       error // nil for any error but the ones the caller distinguishes
+		wantErr   bool
+	}{
+		"applications core, case-insensitive type": {env: legacy, recipe: "default", responses: map[string]string{legacy: legacyEnv},
+			want: execution.RecipeRegistration{Kind: "bicep", TemplatePath: "reg/redis:1"}},
+		"applications core, other name": {env: legacy, recipe: "other", responses: map[string]string{legacy: legacyEnv}, err: execution.ErrRecipeNotRegistered},
+		"applications core, other type": {env: legacy, recipe: "default", responses: map[string]string{legacy: `{"properties":{"recipes":{}}}`}, err: execution.ErrRecipeNotRegistered},
+		"applications core, ambiguous type": {env: legacy, recipe: "default", responses: map[string]string{legacy: `{"properties":{"recipes":{"` + redis + `":{"default":{}},"applications.datastores/rediscaches":{"default":{}}}}}`},
+			wantErr: true},
+		"radius core, first pack with the type": {env: current, recipe: "default", responses: map[string]string{current: currentEnv, packA: packWithout, packB: packWith},
+			want: execution.RecipeRegistration{Kind: "terraform", TemplatePath: "git::redis"}},
+		"radius core, no pack has the type": {env: current, recipe: "default", responses: map[string]string{current: currentEnv, packA: packWithout, packB: packWithout}, err: execution.ErrRecipeNotRegistered},
+		"radius core, unreadable pack":      {env: current, recipe: "default", responses: map[string]string{current: currentEnv, packB: packWith}, wantErr: true},
+		"missing environment":               {env: legacy, recipe: "default", err: execution.ErrEnvironmentNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				for path, body := range tc.responses {
+					if strings.EqualFold(path, r.URL.Path) {
+						_, _ = w.Write([]byte(body))
+						return
+					}
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			t.Cleanup(server.Close)
+			r := &environmentScopes{
+				client: server.Client(),
+				downstream: func(context.Context, resources.ID, string) (*url.URL, error) {
+					return must(url.Parse(server.URL)), nil
+				},
+			}
+			got, err := r.RecipeRegistration(t.Context(), tc.env, redis, tc.recipe)
+			switch {
+			case tc.err != nil:
+				require.ErrorIs(t, err, tc.err)
+			case tc.wantErr:
+				require.Error(t, err)
+				require.NotErrorIs(t, err, execution.ErrRecipeNotRegistered)
+				require.NotErrorIs(t, err, execution.ErrEnvironmentNotFound)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			}
+		})
+	}
+}

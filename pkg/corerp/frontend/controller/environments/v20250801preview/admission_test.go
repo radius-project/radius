@@ -176,7 +176,8 @@ func (f *fakeNamespaceEnsurer) EnsureKubernetesNamespace(_ context.Context, requ
 
 // In enforce UCP validates the environment namespace on the deployment target and applies the
 // control-plane-namespace rule there, so the frontend neither reads a cluster nor denies the
-// control-plane namespace name itself.
+// control-plane namespace name itself. The namespace and its radius-template RoleBinding must
+// already exist: UCP creates neither.
 func TestCreateOrUpdateEnvironment_EnforceValidatesNamespaceThroughUCP(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -184,9 +185,18 @@ func TestCreateOrUpdateEnvironment_EnforceValidatesNamespaceThroughUCP(t *testin
 		wantStatus int
 		wantCode   string
 		wantError  string
+		wantBody   string
 	}{
-		{name: "exists", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "uid"}}, wantStatus: http.StatusOK},
-		{name: "missing", ensurer: &fakeNamespaceEnsurer{}, wantStatus: http.StatusBadRequest},
+		{name: "exists and bound", ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{UID: "uid", TemplateServiceAccount: "radius-deployers/radius-template-0123456789abcdef0123"}}, wantStatus: http.StatusOK},
+		{name: "missing", ensurer: &fakeNamespaceEnsurer{}, wantStatus: http.StatusBadRequest, wantBody: "Namespace 'default' does not exist in the Kubernetes cluster. Please create it before proceeding."},
+		{
+			name: "template binding missing",
+			ensurer: &fakeNamespaceEnsurer{result: credentialbroker.KubernetesNamespace{
+				UID: "uid", TemplateServiceAccount: "radius-deployers/radius-template-0123456789abcdef0123", TemplateUnbound: true,
+			}},
+			wantStatus: http.StatusBadRequest,
+			wantBody:   "Namespace 'default' has no RoleBinding that grants ClusterRole 'radius-template' to service account 'radius-deployers/radius-template-0123456789abcdef0123'.",
+		},
 		{name: "UCP admission denial", ensurer: &fakeNamespaceEnsurer{err: &credentialbroker.ResponseError{StatusCode: http.StatusForbidden, Code: v1.CodeAdmissionPolicyDenied}}, wantCode: v1.CodeAdmissionPolicyDenied},
 		{name: "UCP failure", ensurer: &fakeNamespaceEnsurer{err: errors.New("unavailable")}, wantError: "unavailable"},
 	}
@@ -226,7 +236,7 @@ func TestCreateOrUpdateEnvironment_EnforceValidatesNamespaceThroughUCP(t *testin
 
 			resp, err := ctl.Run(ctx, w, req)
 			require.Equal(t, []credentialbroker.KubernetesNamespaceRequest{{
-				Environment: v1.ARMRequestContextFromContext(ctx).ResourceID.String(), Namespace: "default", Create: true, PodSecurityLevel: "baseline",
+				Environment: v1.ARMRequestContextFromContext(ctx).ResourceID.String(), Namespace: "default", RequireTemplateBinding: true, PodSecurityLevel: "baseline",
 			}}, tt.ensurer.requests)
 			switch {
 			case tt.wantError != "":
@@ -240,6 +250,7 @@ func TestCreateOrUpdateEnvironment_EnforceValidatesNamespaceThroughUCP(t *testin
 				require.NoError(t, err)
 				require.NoError(t, resp.Apply(ctx, w, req))
 				require.Equal(t, tt.wantStatus, w.Result().StatusCode)
+				require.Contains(t, w.Body.String(), tt.wantBody)
 			}
 		})
 	}
@@ -287,7 +298,7 @@ func TestCreateOrUpdateEnvironment_EnforceDefaultsNamespaceThroughUCP(t *testing
 	environment := v1.ARMRequestContextFromContext(ctx).ResourceID.String()
 	require.Equal(t, []credentialbroker.KubernetesNamespaceRequest{
 		{Environment: environment, ResolveDefault: true},
-		{Environment: environment, Namespace: "workloads", Create: true, PodSecurityLevel: "baseline"},
+		{Environment: environment, Namespace: "workloads", RequireTemplateBinding: true, PodSecurityLevel: "baseline"},
 	}, ensurer.requests)
 	require.Equal(t, "workloads", saved)
 }
