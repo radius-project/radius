@@ -28,6 +28,7 @@ const dryRunSuites = [
   "corerp-noncloud",
   "dynamicrp-noncloud",
   "kubernetes-noncloud",
+  "multicluster-noncloud",
   "ucp-noncloud"
 ];
 

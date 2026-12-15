@@ -304,7 +304,7 @@ for scenario in latch install rollout tests; do
     esac
 done
 
-# The multicluster leg migrates its off-mode install with a target cluster to enforce.
+# The multicluster dry-run leg migrates its install with a target cluster to enforce.
 [[ "$(yq -r '.jobs[].steps[] | select(.id == "multicluster-enforce-tests") |
     .env.RADIUS_TEST_EXPECT_TARGET_PROVISIONED' "${FRESH_WORKFLOW}")" == "true" ]] \
     || fail "multicluster enforce step no longer expects target provisioning"
@@ -314,7 +314,7 @@ cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
 expected=(install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}"
-    --set global.rbac.enabled=true --set de.internalAuth.enabled=true
+    --set global.rbac.dryRun=false --set global.rbac.enabled=true --set de.internalAuth.enabled=true
     --set ucp.executionModeFence.confirmNonEnforceStopped=3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f)
 [[ "$#" == "${#expected[@]}" ]]
 for arg in "${expected[@]}"; do

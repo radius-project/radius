@@ -158,6 +158,7 @@ test("full runs preserve all base suites and authorization dry runs", () => {
       "corerp-noncloud",
       "dynamicrp-noncloud",
       "kubernetes-noncloud",
+      "multicluster-noncloud",
       "ucp-noncloud"
     ]
   );
