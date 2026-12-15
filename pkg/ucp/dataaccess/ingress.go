@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
@@ -117,8 +118,68 @@ func (i *FrontendIngress) Admit(next http.Handler) http.Handler {
 			return
 		}
 		execution.RemoveEnvelopeHeader(r.Header)
-		next.ServeHTTP(w, r.WithContext(claimed))
+		held, _ := OperationFromContext(claimed)
+		tracked := &heldResponseWriter{ResponseWriter: w, ctx: claimed, client: i.client, held: held}
+		next.ServeHTTP(tracked, r.WithContext(withHandoffTracker(claimed, &tracked.handedOff)))
 	})
+}
+
+// heldResponseWriter fails the claimed operation when the controller rejects the request without
+// handing the work off. Otherwise the operation stays held until its lease expires, and UCP answers
+// the caller's retry of the same callback with a conflict that hides the controller's error. The
+// operation is completed before the rejection is written, so the retry finds it final.
+type heldResponseWriter struct {
+	http.ResponseWriter
+	ctx         context.Context
+	client      *Client
+	held        Operation
+	handedOff   atomic.Bool
+	wroteHeader bool
+}
+
+func (w *heldResponseWriter) WriteHeader(status int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		if status >= http.StatusBadRequest && !w.handedOff.Load() {
+			w.fail()
+		}
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *heldResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *heldResponseWriter) fail() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), heldFailureTimeout)
+	defer cancel()
+	err := w.client.Complete(ctx, Complete{Operation: w.held, State: execution.OperationFailed, Result: json.RawMessage(`{"state":"Failed"}`)})
+	if err != nil {
+		ucplog.FromContextOrDiscard(w.ctx).Error(err, "Failed to complete a rejected routed request's operation; it stays held until its lease expires",
+			"recordId", w.held.Envelope.RecordID, "operationId", w.held.Envelope.OperationID)
+	}
+}
+
+// heldFailureTimeout bounds completing a rejected request's operation.
+const heldFailureTimeout = 10 * time.Second
+
+type handoffKey struct{}
+
+// withHandoffTracker lets StartHeldAsync record that the controller handed the held operation off.
+func withHandoffTracker(ctx context.Context, handedOff *atomic.Bool) context.Context {
+	return context.WithValue(ctx, handoffKey{}, handedOff)
+}
+
+// markHandoff records that the held operation was handed off, so a later rejection leaves it to
+// the hand-off's own lifecycle.
+func markHandoff(ctx context.Context) {
+	if handedOff, ok := ctx.Value(handoffKey{}).(*atomic.Bool); ok {
+		handedOff.Store(true)
+	}
 }
 
 // routedWork names the work the provider received. ClaimFrontend requires the ARM context's

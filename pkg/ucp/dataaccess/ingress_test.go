@@ -341,6 +341,36 @@ func TestFrontendIngressStartsAsyncPatch(t *testing.T) {
 	require.JSONEq(t, patch, string(request.Execution.Work.Input.Body))
 }
 
+func TestFrontendIngressFailsARejectedRequestsOperation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handoff bool
+		code    int
+		want    model.OperationStatus
+	}{
+		{name: "rejected without hand-off", code: http.StatusServiceUnavailable, want: model.OperationFailed},
+		{name: "rejected after hand-off", handoff: true, code: http.StatusInternalServerError, want: model.OperationQueued},
+		{name: "accepted", code: http.StatusOK, want: model.OperationRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			client := h.client(t, applicationsRP)
+			handler := h.frontend(t, "ucp", func(w http.ResponseWriter, r *http.Request) {
+				if tc.handoff {
+					_, err := client.StartHeldAsync(r.Context(), dataaccess.Object{ID: ingressPath, Data: []byte(ingressBody)}, "", time.Minute)
+					require.NoError(t, err)
+				}
+				w.WriteHeader(tc.code)
+			})
+
+			envelope := h.direct(t, http.MethodPut, containerWrite, ingressBody)
+			w := serve(t, handler, http.MethodPut, ingressBody, header(t, envelope))
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			require.Equal(t, tc.want, h.status(t, envelope))
+		})
+	}
+}
+
 func TestFrontendIngressDoesNotDispatchCompletedWork(t *testing.T) {
 	h := newHarness(t)
 	op := h.queue(t, ingressPath, applicationsRP)
