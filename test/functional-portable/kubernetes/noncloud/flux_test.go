@@ -377,8 +377,9 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 	}
 
 	// Delete the GitRepository and wait for it to be gone before deleting its
-	// DeploymentTemplates, so an in-flight Radius Flux reconcile cannot recreate
-	// a template that the teardown below has just deleted.
+	// DeploymentTemplates. An in-flight Radius Flux reconcile then stops at its
+	// next live source check instead of writing; only a reconcile already past
+	// its last check can still write once.
 	deleteGitRepositoryAndWait(ctx, t, fluxGitRepository, opts.Client)
 
 	// Tear down any DeploymentTemplate that still exists (and wait for full

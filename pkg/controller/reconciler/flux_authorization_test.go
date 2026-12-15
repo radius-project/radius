@@ -281,6 +281,119 @@ func TestFluxSourceDeletedDuringReconcile(t *testing.T) {
 	}
 }
 
+// A source deleted after the initial check stops the reconcile at the next continuity check:
+// earlier template writes stay, and the guarded write does not run.
+func TestFluxSourceDeletedBeforeTemplateWrite(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun} {
+		t.Run(string(mode), func(t *testing.T) {
+			config := "config:\n- name: a.bicep\n  namespace: team-a\n  resourceGroup: rg-a\n" +
+				"- name: b.bicep\n  namespace: team-a\n  resourceGroup: rg-a\n"
+			r, repo := c3FluxFixture(t, mode, config)
+			r.ArchiveFetcher = c3FilesArchive{config: config, files: []string{"a.bicep", "b.bicep"}}
+			recorder := record.NewFakeRecorder(10)
+			reader := &c3FluxGoneReader{Reader: r.Client}
+			builds := 0
+			compiler := bicep.NewMockInterface(gomock.NewController(t))
+			compiler.EXPECT().Call("build", gomock.Any(), "--outfile", gomock.Any()).Times(2).
+				DoAndReturn(func(args ...string) ([]byte, error) {
+					builds++
+					reader.gone = builds == 2
+					return nil, os.WriteFile(args[3], []byte(`{"resources":[]}`), 0600)
+				})
+			r.SourceReader, r.Bicep, r.EventRecorder = reader, compiler, recorder
+
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
+			require.NoError(t, err)
+			require.Zero(t, result)
+			requireNoLiveSourceEvent(t, recorder)
+			dt := &radappiov1alpha3.DeploymentTemplate{}
+			require.NoError(t, r.Client.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "a.bicep"}, dt), "earlier write stays")
+			err = r.Client.Get(t.Context(), client.ObjectKey{Namespace: "team-a", Name: "b.bicep"}, dt)
+			require.True(t, apierrors.IsNotFound(err), "guarded write must not run: %v", err)
+		})
+	}
+}
+
+// Enforce never prunes, so only the compatibility modes reach the prune continuity check.
+func TestFluxSourceDeletedBeforePrune(t *testing.T) {
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun} {
+		t.Run(string(mode), func(t *testing.T) {
+			var stale []client.Object
+			for _, name := range []string{"old-a.bicep", "old-b.bicep"} {
+				dt := makeDeploymentTemplate(client.ObjectKey{Namespace: "team-a", Name: name}, "{}", "{}", nil)
+				dt.Spec.Repository = "repo"
+				bindFluxSource(dt, c3FluxRepository(), "namespace-uid")
+				stale = append(stale, dt)
+			}
+			r, repo := c3FluxFixture(t, mode, c3FluxConfig, stale...)
+			recorder := record.NewFakeRecorder(10)
+			reader := &c3FluxGoneReader{Reader: r.Client}
+			deletes := 0
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, object client.Object, options ...client.DeleteOption) error {
+					deletes++
+					reader.gone = true
+					return c.Delete(ctx, object, options...)
+				},
+			})
+			r.SourceReader, r.Bicep, r.EventRecorder = reader, c3BuildOK(t), recorder
+
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(repo)})
+			require.NoError(t, err)
+			require.Zero(t, result)
+			requireNoLiveSourceEvent(t, recorder)
+			require.Equal(t, 1, deletes, "the delete after the source disappears must not run")
+			remaining := &radappiov1alpha3.DeploymentTemplateList{}
+			require.NoError(t, r.Client.List(t.Context(), remaining, client.InNamespace("team-a")))
+			names := []string{}
+			for _, dt := range remaining.Items {
+				names = append(names, dt.Name)
+			}
+			require.Len(t, names, 2, "main.bicep and one stale template remain: %v", names)
+			require.Contains(t, names, "main.bicep")
+		})
+	}
+}
+
+// requireNoLiveSourceEvent ignores the c3 fixture's unrelated DryRun warnings (no source
+// registry or reference checker) and checks that the deletion itself was not reported.
+func requireNoLiveSourceEvent(t *testing.T, recorder *record.FakeRecorder) {
+	t.Helper()
+	for _, event := range drainC3Events(recorder) {
+		require.NotContains(t, event, "Cannot verify live GitRepository")
+	}
+}
+
+// c3FluxGoneReader reports the source as deleted once gone is set.
+type c3FluxGoneReader struct {
+	client.Reader
+	gone bool
+}
+
+func (r *c3FluxGoneReader) Get(ctx context.Context, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	if r.gone {
+		return apierrors.NewNotFound(sourcev1.GroupVersion.WithResource("gitrepositories").GroupResource(), key.Name)
+	}
+	return r.Reader.Get(ctx, key, object, options...)
+}
+
+type c3FilesArchive struct {
+	config string
+	files  []string
+}
+
+func (a c3FilesArchive) Fetch(_, _, dir string) error {
+	if err := os.WriteFile(filepath.Join(dir, radiusConfigFileName), []byte(a.config), 0600); err != nil {
+		return err
+	}
+	for _, name := range a.files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("// fixture"), 0600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type c3FailFetch struct{ t *testing.T }
 
 func (f c3FailFetch) Fetch(string, string, string) error {
