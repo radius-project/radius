@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -42,20 +43,31 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
+func TestAggregationEndpoint_UnverifiedCallers(t *testing.T) {
 	t.Parallel()
 
 	const pathBase = "/apis/api.ucp.dev/v1alpha3"
 	specLoader, err := validator.LoadSpec(t.Context(), "ucp", swagger.SpecFilesUCP, []string{pathBase}, "")
 	require.NoError(t, err)
 
-	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, tt := range []struct {
+		mode        authz.Mode
+		observeOnly bool
+		rejected    bool
+	}{
+		{mode: authz.ModeOff},
+		{mode: authz.ModeOff, observeOnly: true},
+		{mode: authz.ModeDryRun},
+		{mode: authz.ModeEnforce, rejected: true},
+		{mode: authz.ModeEnforce, observeOnly: true},
+	} {
+		t.Run(fmt.Sprintf("%s observeOnly=%t", tt.mode, tt.observeOnly), func(t *testing.T) {
 			t.Parallel()
 			service := NewService(&ucp.Options{
 				Config: &ucp.Config{
-					Authorization: authz.Options{Mode: mode},
-					Environment:   hostoptions.EnvironmentOptions{RoleLocation: "local"},
+					Authorization:   authz.Options{Mode: tt.mode},
+					CallerAdmission: authorization.CallerAdmissionOptions{ObserveOnly: tt.observeOnly},
+					Environment:     hostoptions.EnvironmentOptions{RoleLocation: "local"},
 					Server: hostoptions.ServerOptions{
 						PathBase: pathBase,
 					},
@@ -71,8 +83,6 @@ func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
 			aggregation, err := service.Initialize(t.Context())
 			require.NoError(t, err)
 
-			// Headerless aggregation requests remain unidentified. This does not
-			// bypass the token policy on the separate internal listener.
 			server := httptest.NewUnstartedServer(aggregation.Handler)
 			server.TLS = aggregation.TLSConfig
 			server.StartTLS()
@@ -80,14 +90,43 @@ func TestAggregationEndpoint_HeaderlessCompatibility(t *testing.T) {
 			client := server.Client()
 			t.Cleanup(client.CloseIdleConnections)
 
-			for _, path := range []string{"/version", "/planes?api-version=" + versions.DefaultAPIVersion} {
-				response, err := client.Get(server.URL + service.options.Config.Server.PathBase + path)
+			// Discovery, OpenAPI and version documents serve probes and API aggregation.
+			for _, path := range []string{pathBase, pathBase + "/version", "/openapi/v2", "/openapi/v3"} {
+				response, err := client.Get(server.URL + path)
 				require.NoError(t, err)
 				body, err := io.ReadAll(response.Body)
 				require.NoError(t, response.Body.Close())
 				require.NoError(t, err)
 				require.Equal(t, http.StatusOK, response.StatusCode, "%s: %s", path, body)
 			}
+
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				request, err := http.NewRequest(method, server.URL+pathBase+"/planes?api-version="+versions.DefaultAPIVersion, nil)
+				require.NoError(t, err)
+				response, err := client.Do(request)
+				require.NoError(t, err)
+				body, err := io.ReadAll(response.Body)
+				require.NoError(t, response.Body.Close())
+				require.NoError(t, err)
+				if tt.rejected {
+					require.Equal(t, http.StatusUnauthorized, response.StatusCode, string(body))
+					require.Contains(t, string(body), "InvalidAuthenticationInfo")
+				} else {
+					require.NotEqual(t, http.StatusUnauthorized, response.StatusCode, string(body))
+				}
+			}
+
+			// A verified component identity, established by the internal
+			// listener's token middleware, passes caller admission in every
+			// mode; per-component route policy still applies afterwards.
+			request := httptest.NewRequest(http.MethodGet, pathBase+"/planes?api-version="+versions.DefaultAPIVersion, nil)
+			request = request.WithContext(authz.WithIdentity(request.Context(), authz.Identity{
+				Component: "applications-rp", Namespace: "radius-system",
+			}))
+			response := httptest.NewRecorder()
+			aggregation.Handler.ServeHTTP(response, request)
+			require.NotEqual(t, http.StatusUnauthorized, response.Code, response.Body.String())
+			require.NotContains(t, response.Body.String(), "InvalidAuthenticationInfo")
 		})
 	}
 }

@@ -24,6 +24,13 @@ data:
       {{- end }}
     kubernetesCallerAuthentication:
       kubernetesIssuer: {{ .Values.ucp.kubernetesIssuer | default "kubernetes:local" | quote }}
+    {{- /* Derived only from de.internalAuth.enabled: without the engine
+    credential, enforce logs unverified aggregated API callers instead of
+    rejecting them. */}}
+    {{- if and (ne (include "radius.authz.mode" .) "off") (ne (include "radius.de.internalAuth.enabled" .) "true") }}
+    callerAdmission:
+      observeOnly: true
+    {{- end }}
     databaseProvider:
     {{- if .Values.database.enabled }}
       provider: "postgresql"

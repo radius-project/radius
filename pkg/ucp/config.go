@@ -54,6 +54,10 @@ type Config struct {
 	// the cluster at startup. It is mutually exclusive with CallerAuthentication.
 	KubernetesCallerAuthentication *authorization.KubernetesRequestHeaderOptions `yaml:"kubernetesCallerAuthentication,omitempty"`
 
+	// CallerAdmission configures how UCP treats callers that present neither
+	// verified request-header identity nor a verified component credential.
+	CallerAdmission authorization.CallerAdmissionOptions `yaml:"callerAdmission,omitempty"`
+
 	// UserAuthorization enables the user-facing policy runtime, not enforcement.
 	UserAuthorization authorization.RuntimeOptions `yaml:"userAuthorization"`
 

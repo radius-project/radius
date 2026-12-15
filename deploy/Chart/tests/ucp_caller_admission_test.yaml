@@ -1,0 +1,51 @@
+suite: test UCP caller admission rendering
+templates:
+  - ucp/configmaps.yaml
+release:
+  name: radius
+  namespace: radius-test
+tests:
+  - it: omits caller admission settings when authorization is off
+    asserts:
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: callerAdmission
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: observeOnly
+
+  - it: observes unverified callers in dryRun without the engine credential
+    set:
+      global.rbac.dryRun: true
+    asserts: &observeOnly
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: "(?m)^callerAdmission:\\n  observeOnly: true$"
+
+  - it: observes unverified callers in enforce without the engine credential
+    set:
+      global.rbac.enabled: true
+    asserts: *observeOnly
+
+  - it: enforces caller admission when the engine credential is enabled
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    asserts: &enforced
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: callerAdmission
+      - notMatchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: observeOnly
+
+  - it: does not accept an independent observe-only override
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+      ucp.callerAdmission.observeOnly: true
+    asserts: *enforced

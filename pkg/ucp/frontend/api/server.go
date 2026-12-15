@@ -140,6 +140,8 @@ func (s *Service) Initialize(ctx context.Context) (*http.Server, error) {
 	app = middleware.WithLogger(app)
 	app = authorization.Inspection(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
 	app = authorization.ObserveRequests(s.options.UserAuthorization, s.options.Config.Server.PathBase)(app)
+	app = authorization.RequireVerifiedCaller(s.options.Config.Authorization.EffectiveMode(),
+		s.options.Config.Server.PathBase, config.CallerAdmission)(app)
 	app = authenticator.Middleware(app)
 	app = execution.StripInboundHeaders(app)
 

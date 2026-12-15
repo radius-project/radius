@@ -108,10 +108,14 @@ func TestServiceRequestHeaderTLS(t *testing.T) {
 				{name: "verified proxy", cert: &clientCertificate, headers: true, status: http.StatusOK},
 				{name: "spoofed headers with no cert", headers: true, status: http.StatusUnauthorized},
 				{name: "untrusted cert", cert: &untrustedCertificate, headers: true, status: http.StatusUnauthorized},
-				{name: "headerless compatibility", status: http.StatusNoContent},
+				{name: "headerless", status: http.StatusNoContent},
 				{name: "certificate alone is not caller identity", cert: &clientCertificate, status: http.StatusNoContent},
 			} {
 				t.Run(tt.name, func(t *testing.T) {
+					if mode == authz.ModeEnforce && tt.status == http.StatusNoContent {
+						// Enforce admits only verified callers to business routes.
+						tt.status = http.StatusUnauthorized
+					}
 					transport := listener.Client().Transport.(*http.Transport).Clone()
 					defer transport.CloseIdleConnections()
 					transport.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -298,7 +302,8 @@ func TestServiceRequestHeaderTrailers(t *testing.T) {
 											if peer.cert != nil {
 												require.Positive(t, observed.peers)
 											}
-											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate")
+											forbidden := trailer != "X-Safe-Trailer" || (headers && peer.name != "verified certificate") ||
+												(!headers && mode == authz.ModeEnforce)
 											if forbidden {
 												require.Equal(t, http.StatusUnauthorized, response.StatusCode, string(body))
 												require.Contains(t, string(body), "InvalidAuthenticationInfo")

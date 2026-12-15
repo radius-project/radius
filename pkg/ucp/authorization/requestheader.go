@@ -219,8 +219,9 @@ func (a *RequestHeaderAuthenticator) Authenticate(r *http.Request) (Identity, er
 }
 
 // Middleware rejects unverified forwarded headers in every enforcement mode.
-// Headerless requests continue unidentified for compatibility; protected
-// endpoints must require IdentityFromContext themselves. Remote headers are
+// Headerless requests continue unidentified; RequireVerifiedCaller decides
+// whether they are admitted, and protected user endpoints must still require
+// IdentityFromContext themselves. Remote headers are
 // consumed here and never forwarded to downstream handlers. Announced remote
 // trailers are always rejected before body consumption, even from trusted peers.
 func (a *RequestHeaderAuthenticator) Middleware(next http.Handler) http.Handler {
