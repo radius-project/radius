@@ -10,7 +10,7 @@ import {
   signedByReleaseApp,
   writeReceipt
 } from "./aws-pin-receipt.mjs";
-import { waitForReleaseState } from "./release-reconciliation.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 import { verifyFinalInputs } from "./verify-aws-final-inputs.mjs";
 
 const owner = "radius-project";
@@ -54,7 +54,7 @@ async function createRef(github, branch, commit, { log, wait }) {
       sha: commit
     });
   } catch (error) {
-    const observed = await waitForReleaseState(
+    const observed = await waitForWrittenState(
       async () => (await getRef(github, branch)) ?? undefined,
       {
         core: { info: log },

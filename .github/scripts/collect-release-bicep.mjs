@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tool } from "./bicep-types.mjs";
-import { waitForReleaseState } from "./release-reconciliation.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 import {
   plannedBicepExtensions,
   usesGhcrBicepExtensions,
@@ -589,7 +589,7 @@ export async function requestAwsPublication(
     createError = error;
   }
   // GitHub can briefly return 404 for a ref it has just created.
-  const persisted = await waitForReleaseState(read, {
+  const persisted = await waitForWrittenState(read, {
     core,
     sleep,
     cause: createError,
@@ -672,7 +672,7 @@ export async function persistAwsEvidence(
     createError = error;
   }
   // GitHub can briefly return 404 for a ref it has just created.
-  const persisted = await waitForReleaseState(
+  const persisted = await waitForWrittenState(
     () => readAwsEvidence(github, plan, sourceSha),
     {
       core,

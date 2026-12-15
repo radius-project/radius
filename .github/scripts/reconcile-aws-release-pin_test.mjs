@@ -87,6 +87,9 @@ function fixture(t, state = "wrong") {
     blockedPolls: 0,
     // createRef: "lost" writes then drops the response, "failed" never writes.
     refResponse: undefined,
+    refStatus: 502,
+    // A concurrent writer that created the ref at this SHA first.
+    refWinner: undefined,
     refLag: 0,
     staleRef: undefined,
     staleReads: 0,
@@ -150,19 +153,14 @@ function fixture(t, state = "wrong") {
         },
         async createRef({ ref, sha }) {
           calls.push("ref");
-          if (config.refResponse === "failed") {
-            throw Object.assign(new Error("ref response lost"), {
-              status: 502
-            });
-          }
-          git("update-ref", ref, sha, "0".repeat(40));
+          const failure = Object.assign(new Error("ref response lost"), {
+            status: config.refStatus
+          });
+          if (config.refResponse === "failed") throw failure;
+          git("update-ref", ref, config.refWinner ?? sha, "0".repeat(40));
           config.staleRef = ref;
           config.staleReads = config.refLag;
-          if (config.refResponse === "lost") {
-            throw Object.assign(new Error("ref response lost"), {
-              status: 502
-            });
-          }
+          if (config.refResponse === "lost") throw failure;
         },
         async createTree({ base_tree, tree }) {
           assert.deepEqual(tree, [
@@ -420,6 +418,41 @@ test("a lost ref creation response is adopted once its lagging ref is visible", 
   assert.equal(f.git("rev-parse", `${landed}:radius`), product);
   assert.deepEqual(f.config.waits, [1000, 2000, 1000, 2000]);
 });
+
+for (const status of [409, 422]) {
+  test(`an HTTP ${status} ref creation is adopted when the ref has the intended SHA`, async (t) => {
+    const f = fixture(t);
+    f.config.refResponse = "lost";
+    f.config.refStatus = status;
+    f.config.refLag = 1;
+    const landed = await f.approve();
+    assert.equal(f.git("rev-parse", `${landed}:radius`), product);
+    assert.deepEqual(f.config.waits, [1000, 1000]);
+  });
+}
+
+test("an HTTP 409 ref creation fails when another writer's ref has a different SHA", async (t) => {
+  const f = fixture(t);
+  f.git("branch", target, f.base);
+  f.config.refResponse = "lost";
+  f.config.refStatus = 409;
+  f.config.refWinner = f.base;
+  f.config.refLag = 1;
+  await assert.rejects(f.approve(), /ref response lost/);
+  assert.deepEqual(f.config.waits, [1000]);
+  assert.ok(!f.calls.includes("pr"));
+});
+
+for (const status of [401, 403]) {
+  test(`an HTTP ${status} ref creation fails without reading back`, async (t) => {
+    const f = fixture(t);
+    f.config.refResponse = "lost";
+    f.config.refStatus = status;
+    await assert.rejects(f.approve(), /ref response lost/);
+    assert.deepEqual(f.config.waits, []);
+    assert.deepEqual(f.calls, ["ref"]);
+  });
+}
 
 test("a ref creation that never lands rethrows its error after waiting", async (t) => {
   const f = fixture(t);

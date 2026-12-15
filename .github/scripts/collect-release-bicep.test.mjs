@@ -247,7 +247,10 @@ function fixture() {
             throw Object.assign(new Error("exists"), { status: 422 });
           state.evidence = state.pending;
           state.staleReads = state.lag;
-          if (state.failCreate) throw new Error("uncertain create response");
+          if (state.failCreate)
+            throw Object.assign(new Error("uncertain create response"), {
+              status: state.createStatus
+            });
         }
       },
       repos: {
@@ -637,6 +640,67 @@ test("state readback waits for a just-created ref; only the create winner dispat
         client.calls.length,
         kind === "request" && !failCreate ? 1 : 0
       );
+    }
+  }
+});
+
+test("an HTTP 409 create adopts identical state, and a recovered marker never dispatches", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const lag of [0, 1]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.failCreate = true;
+      f.state.createStatus = 409;
+      f.state.lag = lag;
+      await persistState(f, kind, client, sleeps);
+      assert.deepEqual(sleeps, lag ? [1000] : []);
+      assert.equal(f.state.refWrites, 1);
+      assert.equal(client.calls.length, 0);
+    }
+  }
+});
+
+test("an HTTP 409 create with different verified state fails as a conflict", async () => {
+  for (const kind of ["evidence", "request"]) {
+    const f = fixture();
+    const client = dispatcher();
+    const create = f.github.rest.git.createRef;
+    f.github.rest.git.createRef = async (args) => {
+      await create(args);
+      const other = structuredClone(f.state.evidence);
+      if (kind === "evidence")
+        other.artifact.digest = `sha256:${"e".repeat(64)}`;
+      else other.clientPayload.sourceCommit = sourceSha;
+      f.state.evidence = other;
+      throw Object.assign(new Error("conflict"), { status: 409 });
+    };
+    await assert.rejects(
+      persistState(f, kind, client),
+      kind === "evidence" ?
+        /Concurrent AWS evidence conflicts/
+      : /Concurrent AWS request conflicts/
+    );
+    assert.equal(client.calls.length, 0);
+  }
+});
+
+test("an HTTP 401 or 403 create fails without reading state back", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const status of [401, 403]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.failCreate = true;
+      f.state.createStatus = status;
+      const reads = f.state.contentReads;
+      await assert.rejects(
+        persistState(f, kind, client, sleeps),
+        (error) => error.status === status
+      );
+      assert.equal(f.state.contentReads, reads);
+      assert.deepEqual(sleeps, []);
+      assert.equal(client.calls.length, 0);
     }
   }
 });

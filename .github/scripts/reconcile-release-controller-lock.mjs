@@ -17,10 +17,7 @@
 // @ts-check
 
 import { tagCommit } from "./coordinate-release.mjs";
-import {
-  waitForReleaseState,
-  waitForState
-} from "./release-reconciliation.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 
 const commitPattern = /^[0-9a-f]{40}$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
@@ -288,13 +285,10 @@ export default async function reconcileReleaseControllerLock({
         sha: inputs.releaseSourceCommit
       });
     } catch (error) {
-      if (errorStatus(error) !== 422) {
-        throw error;
-      }
       createError = error;
     }
     // GitHub can briefly return 404 for a ref it has just created.
-    reference = await waitForReleaseState(
+    reference = await waitForWrittenState(
       () => getRef(github, owner, repo, branch),
       {
         core,
@@ -340,16 +334,10 @@ export default async function reconcileReleaseControllerLock({
       });
       written = data.commit.sha;
     } catch (error) {
-      const status = errorStatus(error);
-      if (status >= 400 && status < 500 && status !== 409 && status !== 422) {
-        throw error;
-      }
       writeError = error;
     }
-    // GitHub can serve the old ref for a moment after the write lands. A
-    // conflicting write is still read back, since a concurrent writer gets a
-    // 409 or 422.
-    ({ reference, content } = await waitForState(
+    // GitHub can serve the old ref for a moment after the write lands.
+    ({ reference, content } = await waitForWrittenState(
       async () => {
         const observed = await getRef(github, owner, repo, branch);
         if (!observed || observed.object.sha === inputs.releaseSourceCommit) {
@@ -369,8 +357,7 @@ export default async function reconcileReleaseControllerLock({
         sleep,
         cause: writeError,
         failureError: writeError,
-        description: `Deployment Engine lock on ${branch}`,
-        failureMessage: `Deployment Engine lock on ${branch} was not visible after 5 attempts; preserve existing release state and resume after verification`
+        description: `Deployment Engine lock on ${branch}`
       }
     ));
     if (!writeError && reference.object.sha !== written) {

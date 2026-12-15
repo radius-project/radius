@@ -73,6 +73,9 @@ function fixture() {
     metadataVerified: true,
     conflict: false,
     lostResponse: false,
+    lostStatus: 504,
+    // createRef status thrown after (landed) or instead of (rejected) writing.
+    createFailure: undefined,
     // Reads of the source ref that still see the value from before a write.
     lag: { create: 0, commit: 0 },
     staleReads: 0,
@@ -114,9 +117,15 @@ function fixture() {
           assert.equal(ref, `refs/heads/${branch}`);
           assert.equal(sha, product);
           state.creates++;
+          const failure = state.createFailure;
+          const error = Object.assign(new Error("createRef failed"), {
+            status: failure?.status
+          });
+          if (failure?.rejected) throw error;
           state.staleReads = state.lag.create;
           state.staleHead = state.head;
           state.head = sha;
+          if (failure) throw error;
         }
       },
       repos: {
@@ -156,7 +165,9 @@ function fixture() {
         state.head = state.landedHead;
       }
       if (state.lostResponse) {
-        throw Object.assign(new Error("Response lost"), { status: 504 });
+        throw Object.assign(new Error("Response lost"), {
+          status: state.lostStatus
+        });
       }
       return { createCommitOnBranch: { commit: { oid: release } } };
     }
@@ -292,6 +303,42 @@ test("an interrupted freeze commit that never lands rethrows its error", async (
   assert.equal(f.state.mutations.length, 1);
   assert.equal(f.core.outputs["release-commit"], undefined);
 });
+
+for (const status of [409, 422, 502]) {
+  test(`adopts the source ref and freeze commit after HTTP ${status} responses`, async () => {
+    const f = fixture();
+    f.state.createFailure = { status };
+    f.state.lag.create = 1;
+    f.state.lostResponse = true;
+    f.state.lostStatus = status;
+    f.state.lag.commit = 1;
+    await f.run();
+    assert.equal(f.core.outputs["release-commit"], release);
+    assert.deepEqual(f.state.sleeps, [1000, 1000]);
+    assert.equal(f.state.creates, 1);
+    assert.equal(f.state.mutations.length, 1);
+  });
+}
+
+for (const status of [401, 403]) {
+  test(`fails an HTTP ${status} source ref or freeze commit without reading back`, async () => {
+    const rejected = fixture();
+    rejected.state.createFailure = { status, rejected: true };
+    await assert.rejects(rejected.run(), (error) => error.status === status);
+    assert.equal(rejected.state.mutations.length, 0);
+
+    const denied = fixture();
+    denied.state.head = product;
+    denied.state.lostResponse = true;
+    denied.state.lostStatus = status;
+    denied.state.landedHead = undefined;
+    await assert.rejects(denied.run(), (error) => error.status === status);
+    for (const f of [rejected, denied]) {
+      assert.deepEqual(f.state.sleeps, []);
+      assert.equal(f.core.outputs["release-commit"], undefined);
+    }
+  });
+}
 
 for (const [name, mutate, error] of [
   [

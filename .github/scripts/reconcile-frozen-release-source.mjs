@@ -17,7 +17,7 @@
 // @ts-check
 
 import { errorStatus, getRef } from "./reconcile-release-controller-lock.mjs";
-import { waitForReleaseState } from "./release-reconciliation.mjs";
+import { waitForWrittenState } from "./release-reconciliation.mjs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -328,11 +328,10 @@ export default async function reconcileFrozenReleaseSource({
         sha: product
       });
     } catch (error) {
-      if (errorStatus(error) !== 422) throw error;
       createError = error;
     }
     // GitHub can briefly return 404 for a ref it has just created.
-    reference = await waitForReleaseState(
+    reference = await waitForWrittenState(
       () => getRef(github, owner, repo, branch),
       {
         core,
@@ -370,7 +369,7 @@ export default async function reconcileFrozenReleaseSource({
   }
   // GitHub can serve the product commit for a moment after the write lands,
   // so a stale read is retried rather than treated as a failed write.
-  reference = await waitForReleaseState(
+  reference = await waitForWrittenState(
     async () => {
       const observed = await getRef(github, owner, repo, branch);
       return observed && observed.object.sha !== product ? observed : undefined;
