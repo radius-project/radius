@@ -123,17 +123,17 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 const admissionTestRBACName = "radius-authz-admission-test-workloads"
 
 // grantAdmissionTestWorkloadCreate lets the applications-rp and dynamic-rp service accounts create
-// every workload kind the admission policy matches in namespaces, for the duration of the test.
-// The chart's roles do not grant create on all of these kinds, and Kubernetes RBAC would otherwise
-// reject the request before admission evaluates it.
+// the workload kinds that the admission policy matches but the chart's roles do not grant, in
+// namespaces, for the duration of the test. Without it, Kubernetes RBAC rejects those requests
+// before admission evaluates them.
 func grantAdmissionTestWorkloadCreate(t *testing.T, client k8s.Interface, namespaces ...string) {
 	t.Helper()
 	ctx := t.Context()
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: admissionTestRBACName},
 		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{""}, Resources: []string{"pods", "replicationcontrollers"}, Verbs: []string{"create"}},
-			{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets", "replicasets", "daemonsets"}, Verbs: []string{"create"}},
+			{APIGroups: []string{""}, Resources: []string{"replicationcontrollers"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, Verbs: []string{"create"}},
 			{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"create"}},
 		},
 	}
