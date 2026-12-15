@@ -515,7 +515,10 @@ test("native stack verification accepts a matching single-PR stack and checks bo
   });
   const mutations = {
     "single-PR stack disagrees": (fixture) => {
-      fixture.liveStack = { ...structuredClone(fixture.live.stack), position: 3 };
+      fixture.liveStack = {
+        ...structuredClone(fixture.live.stack),
+        position: 3
+      };
     },
     "no listed PR": (fixture) => {
       fixture.listed = [];
