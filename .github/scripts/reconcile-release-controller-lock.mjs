@@ -340,10 +340,15 @@ export default async function reconcileReleaseControllerLock({
       });
       written = data.commit.sha;
     } catch (error) {
+      const status = errorStatus(error);
+      if (status >= 400 && status < 500 && status !== 409 && status !== 422) {
+        throw error;
+      }
       writeError = error;
     }
     // GitHub can serve the old ref for a moment after the write lands. A
-    // failed write is still read back, since a concurrent writer gets a 409.
+    // conflicting write is still read back, since a concurrent writer gets a
+    // 409 or 422.
     ({ reference, content } = await waitForState(
       async () => {
         const observed = await getRef(github, owner, repo, branch);

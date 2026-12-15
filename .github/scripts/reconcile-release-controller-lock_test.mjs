@@ -178,6 +178,7 @@ test("rethrows a failed lock write that never landed", async () => {
   };
   await assert.rejects(reconcileLock(ctx), (error) => error === denied);
   assert.deepEqual(ctx.outputs, {});
+  assert.deepEqual(ctx.state.sleeps, []);
 });
 
 test("rejects a branch that shows a different commit than the created lock", async () => {
