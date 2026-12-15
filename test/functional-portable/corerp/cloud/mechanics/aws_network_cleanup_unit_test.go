@@ -18,6 +18,7 @@ package mechanics_test
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -304,6 +305,10 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var workflow struct {
+		Concurrency struct {
+			Group            string `yaml:"group"`
+			CancelInProgress bool   `yaml:"cancel-in-progress"`
+		} `yaml:"concurrency"`
 		On struct {
 			WorkflowRun struct {
 				Workflows []string `yaml:"workflows"`
@@ -323,6 +328,8 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 		} `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(data, &workflow))
+	require.Equal(t, "cleanup-aws-test-networks", workflow.Concurrency.Group)
+	require.False(t, workflow.Concurrency.CancelInProgress)
 	require.Equal(t, []string{"Functional Tests (with Cloud Resources)"}, workflow.On.WorkflowRun.Workflows)
 	require.Equal(t, []string{"completed"}, workflow.On.WorkflowRun.Types)
 	require.NotEmpty(t, workflow.On.Schedule)
@@ -348,4 +355,259 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 	}
 	require.Equal(t, 1, checkouts)
 	require.Equal(t, 1, invocations)
+}
+
+type networkRecoveryTransport func(*http.Request) (*http.Response, error)
+
+func (f networkRecoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestAWSNetworkStatefulRecovery(t *testing.T) {
+	for _, scenario := range []string{
+		"docdb-owned", "docdb-foreign-cluster", "docdb-delete-denied", "docdb-snapshot-denied",
+		"msk-owned", "msk-delete-denied",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAWSNetworkStatefulRecoveryProcess$", "-test.timeout=3m", "-test.v")
+			command.Env = append(os.Environ(), "AWS_NETWORK_STATEFUL_CASE="+scenario)
+			output, err := command.CombinedOutput()
+			if strings.HasSuffix(scenario, "owned") {
+				require.NoError(t, err, "%s", output)
+				require.Contains(t, string(output), "confirmed stateful recovery")
+			} else {
+				require.Error(t, err, "%s", output)
+				if scenario == "docdb-foreign-cluster" {
+					require.Contains(t, string(output), "refusing unowned DocumentDB resource")
+				} else if scenario == "docdb-snapshot-denied" {
+					require.Contains(t, string(output), "failed to delete the final snapshots of DocumentDB cluster")
+				} else {
+					require.Contains(t, string(output), "AccessDenied")
+				}
+				require.Contains(t, string(output), "confirmed retained dependencies")
+			}
+		})
+	}
+}
+
+func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
+	scenario := os.Getenv("AWS_NETWORK_STATEFUL_CASE")
+	if scenario == "" {
+		t.Skip("only used by TestAWSNetworkStatefulRecovery")
+	}
+	n := testNetwork{
+		id: "vpc-owned", name: "radiusfunctionaltest-owned", timestamp: "1700000000",
+		repository: "radius-project/radius", runID: "123", attempt: "2", kind: "docdb",
+	}
+	if strings.HasPrefix(scenario, "msk-") {
+		n.kind = "msk"
+	}
+	cluster, snapshot, subnetGroup, subnet, vpc := true, n.kind == "docdb", n.kind == "docdb", true, true
+	clusterDeleting, snapshotDeleting, vpcDeleting := false, false, false
+	clusterPolls, snapshotPolls, clusterDeletes, snapshotDeletes := 0, 0, 0, 0
+	networkDeletes, vpcPolls := 0, 0
+	start := time.Now()
+	t.Cleanup(func() {
+		if strings.HasSuffix(scenario, "owned") {
+			require.False(t, cluster || snapshot || subnetGroup || subnet || vpc, "resources remain")
+			require.GreaterOrEqual(t, clusterDeletes, 2, "transient delete rejection was not retried")
+			require.GreaterOrEqual(t, clusterPolls, 2, "cluster disappearance was not checked")
+			require.GreaterOrEqual(t, vpcPolls, 2, "VPC disappearance was not checked")
+			require.GreaterOrEqual(t, time.Since(start), 45*time.Second, "delayed states were not polled")
+			if n.kind == "docdb" {
+				require.Equal(t, 1, snapshotDeletes)
+				require.GreaterOrEqual(t, snapshotPolls, 2)
+			}
+			t.Log("confirmed stateful recovery")
+		} else {
+			require.True(t, subnet && vpc, "removed network with a retained dependency")
+			if scenario == "docdb-foreign-cluster" {
+				require.Zero(t, clusterDeletes)
+				require.Zero(t, networkDeletes, "ownership failure attempted deletion")
+			} else if scenario == "docdb-snapshot-denied" {
+				require.False(t, cluster)
+				require.True(t, snapshot)
+				require.Equal(t, 1, snapshotDeletes)
+			} else {
+				require.True(t, cluster)
+				require.Equal(t, 1, clusterDeletes)
+				require.Zero(t, snapshotDeletes)
+			}
+			t.Log("confirmed retained dependencies")
+		}
+	})
+	cfg := aws.Config{
+		Region: "us-west-2", Credentials: aws.AnonymousCredentials{}, RetryMaxAttempts: 1,
+		HTTPClient: &http.Client{Transport: networkRecoveryTransport(func(r *http.Request) (*http.Response, error) {
+			if err := r.Context().Err(); err != nil {
+				return nil, err
+			}
+			require.NoError(t, r.ParseForm())
+			action := r.Form.Get("Action")
+			switch {
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/clusters/"):
+				action = "DeleteCluster"
+			case r.URL.Path == "/api/v2/clusters":
+				action = "ListClustersV2"
+			case strings.HasPrefix(r.URL.Path, "/api/v2/clusters/"):
+				action = "DescribeClusterV2"
+			}
+			status, body, contentType := http.StatusOK, "", "text/xml"
+			fail := func(code string) {
+				status = http.StatusBadRequest
+				if n.kind == "msk" && action == "DeleteCluster" {
+					contentType = "application/json"
+					body = fmt.Sprintf(`{"__type":%q,"message":%q}`, code, code)
+				} else if action == "DeleteSubnet" || action == "DeleteVpc" || action == "DescribeVpcs" {
+					body = fmt.Sprintf(`<Response><Errors><Error><Code>%s</Code><Message>%s</Message></Error></Errors></Response>`, code, code)
+				} else {
+					body = fmt.Sprintf(`<ErrorResponse><Error><Code>%s</Code><Message>%s</Message></Error></ErrorResponse>`, code, code)
+				}
+			}
+			pollCluster := func() {
+				if clusterDeleting {
+					clusterPolls++
+					if clusterPolls >= 2 {
+						cluster = false
+					}
+				}
+			}
+			switch action {
+			case "DescribeSubnets":
+				body = `<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-owned</subnetId><vpcId>vpc-owned</vpcId><tagSet>`
+				for key, value := range map[string]string{
+					"Name": n.name, "RadiusCreationTimestamp": n.timestamp, networkKindTag: n.kind,
+					networkRepositoryTag: n.repository, networkRunTag: n.runID, networkAttemptTag: n.attempt,
+				} {
+					body += fmt.Sprintf("<item><key>%s</key><value>%s</value></item>", key, value)
+				}
+				body += `</tagSet></item></subnetSet></DescribeSubnetsResponse>`
+			case "DescribeDBClusters":
+				pollCluster()
+				items := ""
+				if cluster {
+					state := "available"
+					if clusterDeleting {
+						state = "deleting"
+					}
+					items = fmt.Sprintf(`<DBCluster><DBClusterIdentifier>%s</DBClusterIdentifier><DBClusterArn>arn:aws:rds:us-west-2:123456789012:cluster:%s</DBClusterArn><DBSubnetGroup>%s</DBSubnetGroup><Status>%s</Status></DBCluster>`, n.name, n.name, n.name, state)
+				}
+				body = `<DescribeDBClustersResponse><DescribeDBClustersResult><DBClusters>` + items + `</DBClusters></DescribeDBClustersResult></DescribeDBClustersResponse>`
+			case "DescribeDBSubnetGroups":
+				body = fmt.Sprintf(`<DescribeDBSubnetGroupsResponse><DescribeDBSubnetGroupsResult><DBSubnetGroups><DBSubnetGroup><VpcId>%s</VpcId><DBSubnetGroupArn>arn:aws:rds:us-west-2:123456789012:subgrp:%s</DBSubnetGroupArn></DBSubnetGroup></DBSubnetGroups></DescribeDBSubnetGroupsResult></DescribeDBSubnetGroupsResponse>`, n.id, n.name)
+			case "ListTagsForResource":
+				timestamp := n.timestamp
+				if scenario == "docdb-foreign-cluster" {
+					timestamp = "1800000000"
+				}
+				body = fmt.Sprintf(`<ListTagsForResourceResponse><ListTagsForResourceResult><TagList><Tag><Key>RadiusCreationTimestamp</Key><Value>%s</Value></Tag></TagList></ListTagsForResourceResult></ListTagsForResourceResponse>`, timestamp)
+			case "DeleteDBCluster", "DeleteCluster":
+				clusterDeletes++
+				if strings.HasSuffix(scenario, "delete-denied") {
+					fail("AccessDeniedException")
+				} else if clusterDeletes == 1 || clusterDeleting {
+					if action == "DeleteCluster" {
+						fail("BadRequestException")
+					} else {
+						fail("InvalidDBClusterStateFault")
+					}
+				} else {
+					clusterDeleting = true
+					if action == "DeleteDBCluster" {
+						require.Equal(t, n.name, r.Form.Get("DBClusterIdentifier"))
+						require.Equal(t, "true", r.Form.Get("SkipFinalSnapshot"))
+						body = `<DeleteDBClusterResponse><DeleteDBClusterResult><DBCluster/></DeleteDBClusterResult></DeleteDBClusterResponse>`
+					} else {
+						body, contentType = `{}`, "application/json"
+					}
+				}
+			case "DescribeDBClusterSnapshots":
+				require.False(t, cluster, "snapshot cleanup started before cluster disappeared")
+				require.Equal(t, n.name, r.Form.Get("DBClusterIdentifier"))
+				require.Equal(t, "manual", r.Form.Get("SnapshotType"))
+				if snapshotDeleting {
+					snapshotPolls++
+					if snapshotPolls >= 2 {
+						snapshot = false
+					}
+				}
+				items := ""
+				if snapshot {
+					state := "available"
+					if snapshotDeleting {
+						state = "deleting"
+					}
+					items = fmt.Sprintf(`<DBClusterSnapshot><DBClusterSnapshotIdentifier>%s-final-1</DBClusterSnapshotIdentifier><Status>%s</Status></DBClusterSnapshot>`, n.name, state)
+				}
+				body = `<DescribeDBClusterSnapshotsResponse><DescribeDBClusterSnapshotsResult><DBClusterSnapshots>` + items + `</DBClusterSnapshots></DescribeDBClusterSnapshotsResult></DescribeDBClusterSnapshotsResponse>`
+			case "DeleteDBClusterSnapshot":
+				snapshotDeletes++
+				require.Equal(t, n.name+"-final-1", r.Form.Get("DBClusterSnapshotIdentifier"))
+				if scenario == "docdb-snapshot-denied" {
+					fail("AccessDeniedException")
+				} else {
+					snapshotDeleting = true
+					body = `<DeleteDBClusterSnapshotResponse><DeleteDBClusterSnapshotResult><DBClusterSnapshot/></DeleteDBClusterSnapshotResult></DeleteDBClusterSnapshotResponse>`
+				}
+			case "ListClustersV2":
+				pollCluster()
+				contentType, body = "application/json", `{"clusterInfoList":[]}`
+				if cluster {
+					body = fmt.Sprintf(`{"clusterInfoList":[{"clusterName":%q,"clusterArn":"arn:aws:kafka:us-west-2:123456789012:cluster/owned/id"}]}`, n.name)
+				}
+			case "DescribeClusterV2":
+				contentType = "application/json"
+				body = fmt.Sprintf(`{"clusterInfo":{"clusterName":%q,"tags":{"RadiusCreationTimestamp":%q},"serverless":{"vpcConfigs":[{"subnetIds":["subnet-owned"]}]}}}`, n.name, n.timestamp)
+			case "DeleteDBSubnetGroup":
+				networkDeletes++
+				require.Equal(t, n.name, r.Form.Get("DBSubnetGroupName"))
+				if cluster || snapshot {
+					fail("AccessDeniedException")
+				} else {
+					subnetGroup = false
+					body = `<DeleteDBSubnetGroupResponse/>`
+				}
+			case "DeleteSubnet":
+				networkDeletes++
+				require.Equal(t, "subnet-owned", r.Form.Get("SubnetId"))
+				if cluster || snapshot || subnetGroup {
+					fail("AccessDeniedException")
+				} else {
+					subnet = false
+					body = `<DeleteSubnetResponse><return>true</return></DeleteSubnetResponse>`
+				}
+			case "DeleteVpc":
+				networkDeletes++
+				require.Equal(t, n.id, r.Form.Get("VpcId"))
+				if subnet || cluster || snapshot {
+					fail("AccessDeniedException")
+				} else {
+					vpcDeleting = true
+					body = `<DeleteVpcResponse><return>true</return></DeleteVpcResponse>`
+				}
+			case "DescribeVpcs":
+				vpcPolls++
+				if cluster || snapshot || subnetGroup || subnet {
+					fail("AccessDeniedException")
+					break
+				}
+				if vpcDeleting && vpcPolls >= 2 {
+					vpc = false
+				}
+				if vpc {
+					body = `<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-owned</vpcId></item></vpcSet></DescribeVpcsResponse>`
+				} else {
+					fail("InvalidVpcID.NotFound")
+				}
+			default:
+				t.Fatalf("unexpected AWS action %s %s %s", action, r.Method, r.URL.Path)
+			}
+			return &http.Response{
+				StatusCode: status, Header: http.Header{"Content-Type": []string{contentType}},
+				Body: io.NopCloser(strings.NewReader(body)), Request: r,
+			}, nil
+		})},
+	}
+	recoverTestNetwork(t, cfg, n)
 }

@@ -12,6 +12,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: cleanup-aws-test-networks
+  cancel-in-progress: false
+
 jobs:
   cleanup:
     if: github.repository == 'radius-project/radius'
