@@ -300,9 +300,16 @@ function prSetupFixture({ stacked = true, baseRef = "main" } = {}) {
             }
           },
           pulls: {
+            // Mirrors GitHub: the single-PR endpoint omits `stack`, the list endpoint returns it.
             get: async (request) => {
               pulls.push(request);
-              return { data: fixture.live };
+              return {
+                data: { ...fixture.live, stack: fixture.liveStack ?? null }
+              };
+            },
+            list: async (request) => {
+              pulls.push(request);
+              return { data: fixture.listed ?? [fixture.live] };
             }
           }
         }
@@ -328,7 +335,15 @@ test("native stacks protect the ultimate target but retain the layer diff and ca
       await setup(fixture.args);
       assert.deepEqual(fixture.branches, ["main", baseRef]);
       assert.deepEqual(fixture.pulls, [
-        { owner: "radius-project", repo: "radius", pull_number: 123 }
+        { owner: "radius-project", repo: "radius", pull_number: 123 },
+        {
+          owner: "radius-project",
+          repo: "radius",
+          state: "open",
+          head: "radius-project:candidate",
+          base: pr.base.ref,
+          per_page: 2
+        }
       ]);
       assert.equal(fixture.outputs.CHECKOUT_REPO, pr.head.repo.full_name);
       assert.equal(fixture.outputs.CHECKOUT_REF, pr.head.sha);
@@ -489,6 +504,62 @@ test("native stack verification rejects stale or spoofed event metadata and API 
       assert.deepEqual(fixture.outputs, {});
     });
   }
+});
+
+test("native stack verification accepts a matching single-PR stack and checks both endpoints", async (t) => {
+  await t.test("single-PR endpoint also returns the stack", async () => {
+    const fixture = prSetupFixture();
+    fixture.liveStack = structuredClone(fixture.live.stack);
+    await setup(fixture.args);
+    assert.equal(fixture.outputs.CHECKOUT_REF, fixture.live.head.sha);
+  });
+  const mutations = {
+    "single-PR stack disagrees": (fixture) => {
+      fixture.liveStack = { ...structuredClone(fixture.live.stack), position: 3 };
+    },
+    "no listed PR": (fixture) => {
+      fixture.listed = [];
+    },
+    "multiple listed PRs": (fixture) => {
+      fixture.listed = [fixture.live, fixture.live];
+    },
+    "listed response is not an array": (fixture) => {
+      fixture.listed = { ...fixture.live };
+    },
+    "listed PR has no stack": (fixture) => {
+      fixture.listed = [{ ...fixture.live, stack: null }];
+    },
+    "listed PR is another PR": (fixture) => {
+      fixture.listed = [{ ...fixture.live, number: 124 }];
+    },
+    "listed PR has another head commit": (fixture) => {
+      fixture.listed = [
+        { ...fixture.live, head: { ...fixture.live.head, sha: "e".repeat(40) } }
+      ];
+    },
+    "listed stack base changed": (fixture) => {
+      const listed = structuredClone(fixture.live);
+      listed.stack.base.sha = "e".repeat(40);
+      fixture.listed = [listed];
+    }
+  };
+  for (const [name, mutate] of Object.entries(mutations)) {
+    await t.test(name, async () => {
+      const fixture = prSetupFixture();
+      mutate(fixture);
+      await assert.rejects(setup(fixture.args), /stack.*changed|stack.*match/i);
+      assert.deepEqual(fixture.outputs, {});
+    });
+  }
+  await t.test("list API failure", async () => {
+    const fixture = prSetupFixture();
+    const error = Object.assign(new Error("GitHub API 502"), { status: 502 });
+    fixture.args.github.rest.pulls.list = async () => {
+      throw error;
+    };
+    await assert.rejects(setup(fixture.args), (actual) => actual === error);
+    assert.deepEqual(fixture.outputs, {});
+  });
 });
 
 test("PR setup requires execution on main even when a non-main ref matches the target", async () => {

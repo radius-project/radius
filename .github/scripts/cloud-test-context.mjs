@@ -69,25 +69,46 @@ export async function setup({ github, context, core }) {
       );
       // Only verified native stack membership can substitute the ultimate target for the direct base.
       // Verify the event snapshot; never replace the approved candidate with live head.
+      const sameRevision = (live) =>
+        live?.number === pr.number &&
+        live.state === "open" &&
+        live.head?.repo?.full_name === pr.head.repo.full_name &&
+        live.head?.ref === pr.head.ref &&
+        live.head?.sha === pr.head.sha &&
+        live.base?.repo?.full_name === repository &&
+        live.base?.ref === pr.base.ref &&
+        live.base?.sha === pr.base.sha;
+      const sameStack = (live) =>
+        live?.number === stack.number &&
+        live.position === stack.position &&
+        live.size === stack.size &&
+        live.base?.ref === stack.base.ref &&
+        live.base?.sha === stack.base.sha;
+      const mismatch =
+        "Native PR stack changed or does not match the event; start a fresh run";
       const { data: live } = await github.rest.pulls.get({
         ...repo,
         pull_number: pr.number
       });
       requireValue(
-        live?.number === pr.number &&
-          live.state === "open" &&
-          live.head?.repo?.full_name === pr.head.repo.full_name &&
-          live.head?.ref === pr.head.ref &&
-          live.head?.sha === pr.head.sha &&
-          live.base?.repo?.full_name === repository &&
-          live.base?.ref === pr.base.ref &&
-          live.base?.sha === pr.base.sha &&
-          live.stack?.number === stack.number &&
-          live.stack?.position === stack.position &&
-          live.stack?.size === stack.size &&
-          live.stack?.base?.ref === stack.base.ref &&
-          live.stack?.base?.sha === stack.base.sha,
-        "Native PR stack changed or does not match the event; start a fresh run"
+        sameRevision(live) && (live.stack == null || sameStack(live.stack)),
+        mismatch
+      );
+      // GET /pulls/{number} can return `stack: null` for a stack member, but the
+      // list endpoint returns it. Head and base identify at most one open PR.
+      const { data: listed } = await github.rest.pulls.list({
+        ...repo,
+        state: "open",
+        head: `${repo.owner}:${pr.head.ref}`,
+        base: pr.base.ref,
+        per_page: 2
+      });
+      requireValue(
+        Array.isArray(listed) &&
+          listed.length === 1 &&
+          sameRevision(listed[0]) &&
+          sameStack(listed[0].stack),
+        mismatch
       );
     }
     const { data: base } = await github.rest.repos.getBranch({
