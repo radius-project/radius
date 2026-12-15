@@ -371,7 +371,7 @@ func recordIssued(t *testing.T, f *authorityFixture, record *model.Record) {
 	t.Helper()
 	w := claimOn(t, f.store, record, etagOf(t, f.store, record.ID), ownedWrite, ownedResource)
 	w.prepare(t, f.store, ownedResource)
-	_, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, ownedResource, w.preparationID)
+	_, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, ownedResource, w.preparationID, model.OutputScope{})
 	require.NoError(t, err)
 }
 
@@ -833,7 +833,7 @@ func TestDeriveDeleteOnlyRaceWithRecording(t *testing.T) {
 	)
 	for id, w := range writes {
 		wg.Go(func() {
-			if _, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, id, w.preparationID); err != nil {
+			if _, err := f.store.RecordOwnedOutput(t.Context(), w.envelope, worker, w.attempt, id, w.preparationID, model.OutputScope{}); err != nil {
 				t.Errorf("record output: %v", err)
 			}
 		})

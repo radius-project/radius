@@ -17,7 +17,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["radius-self-host.yaml"]
-          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","root-ca-cert","target-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
+          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","database-ucp","database-applications-rp","database-dynamic-rp","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","root-ca-cert","target-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
 
   - it: renders configured Secret names in enforce
     set:
@@ -27,20 +27,30 @@ tests:
     asserts:
       - matchRegex:
           path: data["radius-self-host.yaml"]
-          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","custom-ca","custom-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
+          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","database-ucp","database-applications-rp","database-dynamic-rp","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","custom-ca","custom-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
 
-  - it: protects the external database password Secret
+  - it: uses an external database in dryRun
     set:
-      global.rbac.enabled: true
+      global.rbac.dryRun: true
       database.enabled: true
       database.external.host: pg.example.com
       database.external.existingSecret: radius-db
     asserts:
       - matchRegex:
           path: data["radius-self-host.yaml"]
-          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","radius-db","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","root-ca-cert","target-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
+          pattern: 'pg\.example\.com'
 
-  - it: adds no database password Secret with Entra sign-in
+  - it: refuses an external database in enforce
+    set:
+      global.rbac.enabled: true
+      database.enabled: true
+      database.external.host: pg.example.com
+      database.external.existingSecret: radius-db
+    asserts:
+      - failedTemplate:
+          errorPattern: database.external.host is not supported when global.rbac.enabled is true
+
+  - it: refuses an external database with Entra sign-in in enforce
     set:
       global.rbac.enabled: true
       database.enabled: true
@@ -49,6 +59,5 @@ tests:
       database.external.azure.user: radius-mi
       database.external.azure.credential: managedIdentity
     asserts:
-      - matchRegex:
-          path: data["radius-self-host.yaml"]
-          pattern: '(?m)^  controlPlaneSecrets: \["database-secret","radius-encryption-key","radius-aws-fingerprint-key","radius-execution-slot-key","ucp-cert","ucp-apiserver-tls","radius-ca","radius-apiserver-ca","radius-apiserver-trust","root-ca-cert","target-kubeconfig","ucp-spiffe","applications-rp-spiffe","dynamic-rp-spiffe"\]$'
+      - failedTemplate:
+          errorPattern: database.external.host is not supported when global.rbac.enabled is true

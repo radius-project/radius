@@ -56,6 +56,16 @@ func (w *Service) Name() string {
 
 // Run runs the service.
 func (w *Service) Run(ctx context.Context) error {
+	if err := w.initialize(ctx); err != nil {
+		return err
+	}
+	return w.Start(ctx)
+}
+
+// initialize wires the worker's stores and registers its controllers. In enforce mode the
+// database client is the UCP component store and bound messages claim, update status and
+// complete through the data-access client.
+func (w *Service) initialize(ctx context.Context) error {
 	if w.options.Config.Worker.MaxOperationConcurrency != nil {
 		w.Service.Options.MaxOperationConcurrency = *w.options.Config.Worker.MaxOperationConcurrency
 	}
@@ -86,13 +96,11 @@ func (w *Service) Run(ctx context.Context) error {
 	w.Service.DatabaseClient = databaseClient
 	w.Service.QueueClient = queueClient
 	w.Service.OperationStatusManager = w.options.StatusManager
-
-	err = w.registerControllers()
-	if err != nil {
-		return err
+	if w.options.DataAccessClient != nil {
+		w.Service.Options.DataAccess = w.options.DataAccessClient
 	}
 
-	return w.Start(ctx)
+	return w.registerControllers()
 }
 
 func (w *Service) registerControllers() error {

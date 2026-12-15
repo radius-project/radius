@@ -35,9 +35,23 @@ func (contextIdentity) VerifiedComponent(ctx context.Context) (string, bool) {
 
 type stateClient struct {
 	database.Client
-	beforeSave func()
-	saveErr    error
-	saves      int
+	beforeSave   func()
+	saveErr      error
+	saves        int
+	beforeDelete func()
+	deleteErr    error
+	deletes      int
+}
+
+func (c *stateClient) Delete(ctx context.Context, id string, opts ...database.DeleteOptions) error {
+	c.deletes++
+	if c.beforeDelete != nil {
+		c.beforeDelete()
+	}
+	if c.deleteErr != nil {
+		return c.deleteErr
+	}
+	return c.Client.Delete(ctx, id, opts...)
 }
 
 func (c *stateClient) Save(ctx context.Context, obj *database.Object, opts ...database.SaveOptions) error {
@@ -112,6 +126,18 @@ func (f *serviceFixture) startOperation(t *testing.T, recordID, etag, target str
 	claim, err := f.store.ClaimOperation(t.Context(), f.env, holder, f.work, time.Minute)
 	require.NoError(t, err)
 	f.attempt = claim.Attempt()
+}
+
+// useContextIdentity rebuilds the service to authenticate callers with the
+// real context identity and returns that identity.
+func (f *serviceFixture) useContextIdentity(t *testing.T) *ContextIdentity {
+	t.Helper()
+	identity, err := NewContextIdentity("radius-system")
+	require.NoError(t, err)
+	f.options.Identity = identity
+	f.service, err = NewService(f.options)
+	require.NoError(t, err)
+	return identity
 }
 
 func (f *serviceFixture) revoke(t *testing.T) {
@@ -233,6 +259,47 @@ func TestServiceMutations(t *testing.T) {
 		require.NoError(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(obj.ETag)))
 		_, err = f.db.Get(t.Context(), resourceID)
 		require.ErrorIs(t, err, &database.ErrNotFound{})
+	})
+}
+
+func TestServiceDeleteRequiresOneConditionalDelete(t *testing.T) {
+	seed := func(t *testing.T, f *serviceFixture) *database.Object {
+		obj := &database.Object{Metadata: database.Metadata{ID: resourceID}, Data: map[string]any{"provisioningState": "Deleting"}}
+		require.NoError(t, f.db.Client.Save(t.Context(), obj, database.WithCreateOnly()))
+		return obj
+	}
+	t.Run("unconditional delete is rejected without a backend delete", func(t *testing.T) {
+		f := newServiceFixture(t, "DELETE")
+		seed(t, f)
+		err := f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID)
+		require.ErrorIs(t, err, &database.ErrInvalid{})
+		require.Zero(t, f.db.deletes)
+		_, err = f.db.Get(t.Context(), resourceID)
+		require.NoError(t, err)
+	})
+	t.Run("stale incarnation ETag cannot delete an identical replacement", func(t *testing.T) {
+		f := newServiceFixture(t, "DELETE")
+		first := seed(t, f)
+		require.NoError(t, f.db.Client.Delete(t.Context(), resourceID, database.WithETag(first.ETag)))
+		replacement := seed(t, f)
+		require.NotEqual(t, first.ETag, replacement.ETag)
+		require.ErrorIs(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(first.ETag)), &database.ErrConcurrency{})
+		require.Equal(t, 1, f.db.deletes)
+		stored, err := f.db.Get(t.Context(), resourceID)
+		require.NoError(t, err)
+		require.Equal(t, replacement.ETag, stored.ETag)
+		require.NoError(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(replacement.ETag)))
+		require.Equal(t, 2, f.db.deletes)
+	})
+	t.Run("backend outcome is forwarded unchanged", func(t *testing.T) {
+		for _, backendErr := range []error{&database.ErrNotFound{ID: resourceID}, errors.New("backend unavailable")} {
+			f := newServiceFixture(t, "DELETE")
+			obj := seed(t, f)
+			f.db.deleteErr = backendErr
+			err := f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, resourceID, database.WithETag(obj.ETag))
+			require.Same(t, backendErr, err)
+			require.Equal(t, 1, f.db.deletes)
+		}
 	})
 }
 
@@ -406,6 +473,12 @@ func TestServiceRejectsMismatchedStatusAssociation(t *testing.T) {
 		"name":       {"name", func(*serviceFixture, *testing.T) string { return "other" }},
 		"resourceID": {"resourceID", func(*serviceFixture, *testing.T) string { return "other" }},
 		"location":   {"location", func(*serviceFixture, *testing.T) string { return "other" }},
+		"unicode id": {"id", func(f *serviceFixture, t *testing.T) string {
+			return strings.Replace(f.statusID(t), "operationstatuses", "operationſtatuses", 1)
+		}},
+		"unicode resourceID": {"resourceID", func(*serviceFixture, *testing.T) string {
+			return strings.Replace(resourceID, "/widgets/", "/widgetſ/", 1)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newServiceFixture(t, "PUT")
@@ -549,4 +622,15 @@ func TestServiceHolderHandoffUsesReleasedGeneration(t *testing.T) {
 	require.ErrorIs(t, api.Release(f.ctx, f.env, f.attempt), executionstore.ErrNotLeaseHolder)
 	_, err = api.Claim(f.ctx, f.env, f.work)
 	require.ErrorIs(t, err, executionstore.ErrLeaseHeld)
+}
+
+func TestOutputScope(t *testing.T) {
+	const env = "/planes/radius/local/resourceGroups/g/providers/Radius.Core/environments/e"
+	const app = "/planes/radius/local/resourceGroups/g/providers/Radius.Core/applications/a"
+	require.Equal(t, model.OutputScope{Application: app, Environment: env},
+		outputScope(map[string]any{"properties": map[string]any{"application": app, "environment": env}}))
+	require.Equal(t, model.OutputScope{Environment: env},
+		outputScope(map[string]any{"properties": map[string]any{"environment": env}}))
+	require.Equal(t, model.OutputScope{}, outputScope(map[string]any{"name": "x"}))
+	require.Equal(t, model.OutputScope{}, outputScope(map[string]any{"properties": "not an object"}))
 }

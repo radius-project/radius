@@ -215,44 +215,29 @@ password
 {{- end -}}
 
 {{/*
-Returns the name of the Secret whose POSTGRES_PASSWORD key holds the resource provider password,
-or "" when the resource providers sign in with a Microsoft Entra token.
+Returns database.external.existingSecret, whose POSTGRES_PASSWORD key holds the password every
+resource provider user shares on an external server, or "" when they sign in with a Microsoft
+Entra token (authMode azure). An external server is not supported in enforce mode: the chart cannot
+give each component its own credential there, or revoke provider logins.
 */}}
-{{- define "radius.database.secretName" -}}
-{{- if not (include "radius.database.externalHost" .) -}}
-database-secret
-{{- else if eq (include "radius.database.authMode" .) "password" -}}
+*/}}
+{{- define "radius.database.externalSecretName" -}}
+{{- if eq (include "radius.authz.mode" .) "enforce" -}}
+{{- fail "database.external.host is not supported when global.rbac.enabled is true: enforce needs per-component credentials and provider login revocation, which only the in-cluster server provides" -}}
+{{- end -}}
+{{- if eq (include "radius.database.authMode" .) "password" -}}
 {{- required "database.external.existingSecret is required when database.external.host is set" .Values.database.external.existingSecret | toString -}}
 {{- end -}}
 {{- end -}}
 
 {{/*
-Returns the PostgreSQL connection URL for a resource provider. Pass a dict with "ctx" (the root
-context) and "name" (the database name, and the user name with a password). POSTGRES_PASSWORD is
-expanded at runtime by the database provider. With authMode azure, all resource providers sign in
-as database.external.azure.user and the URL has no password.
-*/}}
-{{- define "radius.database.url" -}}
-{{- $external := .ctx.Values.database.external | default dict -}}
-{{- if include "radius.database.externalHost" .ctx -}}
-{{- if eq (include "radius.database.authMode" .ctx) "azure" -}}
-postgresql://{{ $external.azure.user }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ .name }}?sslmode=verify-full
-{{- else -}}
-postgresql://{{ .name }}:${POSTGRES_PASSWORD}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ .name }}?sslmode={{ $external.sslmode | default "verify-full" }}
-{{- end -}}
-{{- else -}}
-postgresql://{{ .name }}:${POSTGRES_PASSWORD}@database.{{ .ctx.Release.Namespace }}:5432/{{ .name }}?sslmode=disable
-{{- end -}}
-{{- end -}}
-
-{{/*
-Returns the databaseProvider.postgresql settings for a resource provider. Pass the same dict as
-radius.database.url.
+Database configuration for a component: its URL and, for Microsoft Entra sign-in on an external
+server, the azure settings. Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD").
 */}}
 {{- define "radius.database.postgresql" -}}
 url: "{{ include "radius.database.url" . }}"
-{{- if eq (include "radius.database.authMode" .ctx) "azure" }}
-{{- $azure := .ctx.Values.database.external.azure }}
+{{- if and (include "radius.database.externalHost" .root) (eq (include "radius.database.authMode" .root) "azure") }}
+{{- $azure := .root.Values.database.external.azure }}
 authMode: azure
 azure:
   credential: {{ $azure.credential | default "workloadIdentity" | toString | quote }}
@@ -383,10 +368,11 @@ external database password Secret.
 {{- end -}}
 
 {{- define "radius.authz.controlPlaneSecrets" -}}
-{{- $secrets := list "database-secret" -}}
-{{- $secretName := include "radius.database.secretName" . -}}
-{{- if and (include "radius.database.externalHost" .) $secretName -}}
-{{- $secrets = append $secrets $secretName -}}
+{{- $secrets := list "database-secret" "database-ucp" "database-applications-rp" "database-dynamic-rp" -}}
+{{- if include "radius.database.externalHost" . -}}
+{{- with include "radius.database.externalSecretName" . -}}
+{{- $secrets = append $secrets . -}}
+{{- end -}}
 {{- end -}}
 {{- $secrets = concat $secrets (list "radius-encryption-key" "radius-aws-fingerprint-key" "radius-execution-slot-key" "ucp-cert" "ucp-apiserver-tls" "radius-ca" "radius-apiserver-ca" "radius-apiserver-trust" .Values.global.rootCA.secretName .Values.global.targetCluster.secretName) -}}
 {{- if ne (include "radius.authz.mode" .) "off" -}}
@@ -720,12 +706,89 @@ Renders the ucp connection block for a component that calls UCP. When the author
 mode is not off, the component calls UCP's internal port directly instead of going
 through the Kubernetes API server.
 */}}
+{{/*
+UCP's internal listener origin, with no path. Used only when the authorization mode is not off.
+*/}}
+{{- define "radius.ucp.internalOrigin" -}}
+{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444
+{{- end -}}
+
+{{/*
+Per-component PostgreSQL credentials. Each component has its own role, database and Secret
+(database-<component>, key "password"). An existing Secret's password is kept on upgrade.
+Arguments: (dict "root" $ "component" "applications-rp").
+*/}}
+{{- define "radius.database.components" -}}
+{{- list "ucp" "applications-rp" "dynamic-rp" | toJson -}}
+{{- end -}}
+
+{{- define "radius.database.secretName" -}}
+database-{{ . }}
+{{- end -}}
+
+{{- define "radius.database.role" -}}
+{{ . | replace "-" "_" }}
+{{- end -}}
+
+{{- define "radius.database.passwordEnv" -}}
+{{ . | replace "-" "_" | upper }}_DATABASE_PASSWORD
+{{- end -}}
+
+{{/*
+PostgreSQL URL for a component, with its password read from the named variable. The optional
+"database" names another component whose database the component's role connects to.
+Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD" ["database" "dynamic-rp"]).
+*/}}
+{{- define "radius.database.url" -}}
+{{- $role := include "radius.database.role" .component -}}
+{{- $db := include "radius.database.role" (.database | default .component) -}}
+{{- if include "radius.database.externalHost" .root -}}
+{{- $_ := include "radius.database.externalSecretName" .root -}}
+{{- $external := .root.Values.database.external -}}
+{{- if eq (include "radius.database.authMode" .root) "azure" -}}
+postgresql://{{ $external.azure.user }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ $db }}?sslmode=verify-full
+{{- else -}}
+postgresql://{{ $role }}:${{ "{" }}{{ .env }}{{ "}" }}@{{ $external.host }}:{{ $external.port | default 5432 }}/{{ $db }}?sslmode={{ $external.sslmode | default "verify-full" }}
+{{- end -}}
+{{- else -}}
+postgresql://{{ $role }}:${{ "{" }}{{ .env }}{{ "}" }}@database.{{ .root.Release.Namespace }}:5432/{{ $db }}?sslmode=disable
+{{- end -}}
+{{- end -}}
+
+{{/*
+Environment entry that reads a component's PostgreSQL password into the named variable. Only
+enforce mode uses the per-component Secrets. In off and dryRun modes every component reads the
+shared credential that earlier charts used: database-secret for the in-cluster server, so a rollback
+to such a chart keeps database access, or the existingSecret for an external server. With Microsoft
+Entra sign-in (authMode azure) there is no password, so the entry is empty.
+Arguments: (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD").
+*/}}
+{{- define "radius.database.passwordEnvEntry" -}}
+{{- if not (and (include "radius.database.externalHost" .root) (not (include "radius.database.externalSecretName" .root))) -}}
+- name: {{ .env }}
+  valueFrom:
+    secretKeyRef:
+{{- if include "radius.database.externalHost" .root }}
+      name: {{ include "radius.database.externalSecretName" .root | quote }}
+      key: POSTGRES_PASSWORD
+{{- else if ne (include "radius.authz.mode" .root) "enforce" }}
+      name: database-secret
+      key: POSTGRES_PASSWORD
+{{- else }}
+      name: {{ include "radius.database.secretName" .component }}
+      key: password
+{{- end }}
+{{- end -}}
+{{- end -}}
+
 {{- define "radius.authz.ucpConnection" -}}
 {{- if ne (include "radius.authz.mode" .) "off" }}
 ucp:
   kind: direct
   direct:
-    endpoint: "{{ if eq (include "radius.authz.tls.provider" .) "radius" }}https{{ else }}http{{ end }}://ucp.{{ .Release.Namespace }}.svc:9444/apis/api.ucp.dev/v1alpha3"
+    endpoint: "{{ include "radius.ucp.internalOrigin" . }}/apis/api.ucp.dev/v1alpha3"
+  # Providers reach their store, queue and cloud credentials only through UCP's data-access service.
+  dataAccessEndpoint: "{{ include "radius.ucp.internalOrigin" . }}"
 {{- else }}
 ucp:
   kind: kubernetes

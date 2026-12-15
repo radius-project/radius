@@ -179,8 +179,10 @@ func TestServiceDeleteOnlyExactDeleteAndMissingInventory(t *testing.T) {
 				_, err = f.db.Get(t.Context(), f.work.ResourceID)
 				require.NoError(t, err)
 			} else {
-				require.NoError(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, f.work.ResourceID))
-				_, err := f.db.Get(t.Context(), f.work.ResourceID)
+				stored, err := f.db.Get(t.Context(), f.work.ResourceID)
+				require.NoError(t, err)
+				require.NoError(t, f.service.DeleteResource(f.ctx, f.env, f.attempt, f.work, f.work.ResourceID, database.WithETag(stored.ETag)))
+				_, err = f.db.Get(t.Context(), f.work.ResourceID)
 				require.ErrorIs(t, err, &database.ErrNotFound{})
 			}
 		})

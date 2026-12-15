@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,44 +21,49 @@ type clientTransport func(*http.Request) (*http.Response, error)
 
 func (f clientTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// stubClient returns a radius-system client whose UCP answers each request with respond.
+func stubClient(respond func(*http.Request) (int, string)) *Client {
+	return &Client{baseURL: "http://ucp:9444", namespace: "radius-system", http: &http.Client{Transport: clientTransport(func(r *http.Request) (*http.Response, error) {
+		status, body := respond(r)
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}}
+}
+
 func TestClientTypedRequestsAndErrors(t *testing.T) {
-	c := &Client{baseURL: "http://ucp:9444", http: &http.Client{Transport: clientTransport(func(r *http.Request) (*http.Response, error) {
+	status, body := 200, `{"id":"/target","etag":"one","data":{"ok":true}}`
+	c := stubClient(func(r *http.Request) (int, string) {
 		require.Equal(t, "POST", r.Method)
 		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
 		require.Equal(t, "/internal/dataaccess/v1/get", r.URL.Path)
 		require.Empty(t, r.Header.Get("Authorization"))
-		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id":"/target","etag":"one","data":{"ok":true}}`))}, nil
-	})}}
+		return status, body
+	})
 	obj, err := c.Get(t.Context(), Read{Target: "/target"})
 	require.NoError(t, err)
 	require.Equal(t, "one", obj.ETag)
-	c.http.Transport = clientTransport(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"Conflict","message":"Resource concurrency conflict"}}`))}, nil
-	})
+	status, body = 409, `{"error":{"code":"Conflict","message":"Resource concurrency conflict"}}`
 	_, err = c.Get(t.Context(), Read{Target: "/target"})
 	require.ErrorIs(t, err, &database.ErrConcurrency{})
 }
 
-func TestClientRequiresRealTokenTransportConfiguration(t *testing.T) {
-	for _, base := range []string{"", "http://ucp/path", "http://user:pass@ucp", "http://ucp?token=x"} {
-		_, err := NewClient(base, authz.Options{})
-		require.Error(t, err)
+func TestClientRejectsUnicodeFoldedIdentity(t *testing.T) {
+	respond := func(id string) *Client {
+		return stubClient(func(*http.Request) (int, string) { return 200, `{"id":"` + id + `","etag":"one","data":{}}` })
 	}
-	dir := t.TempDir()
-	options := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system", TokenDirectory: dir}
-	_, err := NewClient("http://ucp:9444", options)
-	require.Error(t, err)
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "ucp"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ucp", "token"), []byte("actual-projected-token"), 0600))
-	c, err := NewClient("http://ucp:9444", options)
+	_, err := respond("/TARGETS").Get(t.Context(), Read{Target: "/targets"})
 	require.NoError(t, err)
-	r, err := http.NewRequestWithContext(t.Context(), "POST", "http://unconfigured:9444"+Path+"/get", nil)
-	require.NoError(t, err)
-	_, err = c.http.Transport.RoundTrip(r)
-	require.ErrorContains(t, err, "unconfigured destination")
-	options.Mode = authz.ModeOff
-	_, err = NewClient("http://ucp:9444", options)
-	require.Error(t, err)
+	_, err = respond("/targetſ").Get(t.Context(), Read{Target: "/targets"})
+	require.ErrorContains(t, err, "mismatched resource identity")
+	_, err = respond("/targetſ").GetOwned(t.Context(), OwnedRead{Target: "/targets"})
+	require.ErrorContains(t, err, "mismatched resource identity")
+	_, err = respond("/targetſ").Save(t.Context(), Save{Object: Object{ID: "/targets"}, CreateOnly: true})
+	require.ErrorContains(t, err, "invalid resource metadata")
+}
+
+// The origin and transport rules are covered by credentialbroker.NewOriginClient's tests.
+func TestNewClientValidatesOrigin(t *testing.T) {
+	_, err := NewClient("http://ucp/path", authz.Options{})
+	require.ErrorContains(t, err, "data access client requires an absolute UCP internal origin")
 }
 
 func TestRemoteErrorUnwrapsToDownstreamErrorWithoutMessage(t *testing.T) {

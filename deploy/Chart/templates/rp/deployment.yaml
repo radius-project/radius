@@ -27,7 +27,7 @@ spec:
         radius.io/profiler-enabled: {{ .Values.rp.profilerEnabled | default false | quote }}
         checksum/authz-config: {{ include "radius.authz.configChecksum" . }}
         {{- if and .Values.database.enabled (include "radius.database.externalHost" .) }}
-        checksum/database-config: {{ include "radius.database.postgresql" (dict "ctx" . "name" "applications_rp") | sha256sum }}
+        checksum/database-config: {{ include "radius.database.postgresql" (dict "root" . "component" "applications-rp" "env" "POSTGRES_PASSWORD") | sha256sum }}
         {{- end }}
         checksum/metrics-port: {{ .Values.global.prometheus.port | toString | sha256sum }}
         checksum/terraform-loglevel: {{ .Values.global.terraform.loglevel | default "ERROR" | toString | sha256sum }}
@@ -168,12 +168,10 @@ spec:
         - --config-file=/etc/config/radius-self-host.yaml
         env:
         {{- include "radius.internalIdentity.podEnv" . | nindent 8 }}
-        {{- if and .Values.database.enabled (include "radius.database.secretName" .) }}
-        - name: POSTGRES_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: {{ include "radius.database.secretName" . | quote }}
-              key: POSTGRES_PASSWORD
+        {{- if and .Values.database.enabled (ne (include "radius.authz.mode" .) "enforce") }}
+        {{- with include "radius.database.passwordEnvEntry" (dict "root" $ "component" "applications-rp" "env" "POSTGRES_PASSWORD") }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- end }}
         - name: SKIP_ARM
           value: 'false'

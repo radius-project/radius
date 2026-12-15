@@ -27,11 +27,12 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/worker"
 	"github.com/radius-project/radius/pkg/armrpc/builder"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
-	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/corerp/backend/deployment"
 	"github.com/radius-project/radius/pkg/corerp/model"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/config"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
@@ -77,17 +78,21 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 		}
 	}
 
-	queueProvider := queueprovider.New(w.options.Config.QueueProvider)
-	databaseProvider := databaseprovider.FromOptions(w.options.Config.DatabaseProvider)
-
-	databaseClient, err := databaseProvider.GetClient(ctx)
+	cfg := w.options.Config
+	// In enforce mode the worker never opens the database; it consumes its own queue for
+	// the bound claim path and enqueues nothing directly.
+	databaseClient, _, err := config.NewProviderDatabase(ctx, &cfg.UCP, cfg.Authorization, cfg.DatabaseProvider)
 	if err != nil {
 		return err
 	}
 
-	queueClient, err := queueProvider.GetClient(ctx)
+	queueClient, err := queueprovider.New(cfg.QueueProvider).GetClient(ctx)
 	if err != nil {
 		return err
+	}
+	producer := queueClient
+	if cfg.Authorization.EffectiveMode() == authz.ModeEnforce {
+		producer = config.NewProviderProducerQueue()
 	}
 
 	// In enforce, record-bound persistence and queued work go through
@@ -101,7 +106,7 @@ func (w *AsyncWorker) init(ctx context.Context) error {
 		workerOptions.DataAccess = client
 	}
 
-	statusManager := statusmanager.New(databaseClient, queueClient, w.options.Config.Env.RoleLocation)
+	statusManager := statusmanager.New(databaseClient, producer, cfg.Env.RoleLocation)
 
 	w.Service = worker.Service{
 		DatabaseClient:         databaseClient,

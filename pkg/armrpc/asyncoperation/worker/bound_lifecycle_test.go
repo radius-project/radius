@@ -182,8 +182,10 @@ func TestBoundClaimRetriesOnlyTransientlyHeldLeases(t *testing.T) {
 		wantErr   bool
 	}{
 		{name: "frontend handoff", failures: 2, status: http.StatusConflict, code: v1.CodeOperationNotAssigned, wantCalls: 3},
+		{name: "lost concurrent operation write", failures: 1, status: http.StatusConflict, code: v1.CodeConflict, wantCalls: 2},
 		{name: "still held", failures: 10, status: http.StatusConflict, code: v1.CodeOperationNotAssigned, wantCalls: 4, wantErr: true},
 		{name: "not assigned", failures: 1, status: http.StatusForbidden, code: v1.CodeOperationNotAssigned, wantCalls: 1, wantErr: true},
+		{name: "input mismatch", failures: 1, status: http.StatusConflict, code: v1.CodeInvalidRequestContent, wantCalls: 1, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &heldClaimClient{failures: tt.failures, status: tt.status, code: tt.code, claim: acquired}

@@ -52,7 +52,10 @@ func (s *Service) Enqueue(ctx context.Context, request wire.Enqueue) error {
 	if err != nil {
 		return fmt.Errorf("parse stored async ID: %w", err)
 	}
-	resource, err := resources.ParseResource(op.Approval.ResourceID)
+	// The approval stores the lowercased canonical ID, which the holder check
+	// has matched case-insensitively to the work. Providers get the routed ID
+	// so case-sensitive lookups such as recipe types see the original casing.
+	resource, err := resources.ParseResource(request.Work.ResourceID)
 	if err != nil {
 		return err
 	}
@@ -61,7 +64,7 @@ func (s *Service) Enqueue(ctx context.Context, request wire.Enqueue) error {
 		return &database.ErrInvalid{Message: "queue publication supports exact PUT, PATCH or DELETE operations"}
 	}
 	operationType := (v1.OperationType{Type: resource.Type(), Method: v1.OperationMethod(method)}).String()
-	message := &ctrl.Request{OperationID: asyncID, ResourceID: op.Approval.ResourceID, APIVersion: request.Work.Input.APIVersion,
+	message := &ctrl.Request{OperationID: asyncID, ResourceID: request.Work.ResourceID, APIVersion: request.Work.Input.APIVersion,
 		OperationType: operationType, OperationTimeout: &request.Timeout,
 		Execution: &wire.ClaimRequest{Envelope: request.Envelope, Work: request.Work}}
 	// Encode once before publication. A failure may have committed; no replay or status deletion.

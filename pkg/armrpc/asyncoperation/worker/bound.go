@@ -35,13 +35,19 @@ type BoundClient interface {
 var _ BoundClient = (*dataaccess.Client)(nil)
 
 // defaultClaimRetryDelays bounds the wait for a frontend handoff: the frontend
-// enqueues while it holds the lease and releases it immediately afterwards.
+// enqueues while it holds the lease and releases it immediately afterwards, and
+// a claim racing that release or another operation write loses its ETag.
 var defaultClaimRetryDelays = []time.Duration{100 * time.Millisecond, 250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second}
 
-// leaseHeld reports UCP's ErrLeaseHeld response, which a handoff makes transient.
-func leaseHeld(err error) bool {
+// handoffTransient reports a claim denial that a frontend handoff makes
+// transient: UCP's ErrLeaseHeld (OperationNotAssigned), or ErrOperationChanged
+// (Conflict), where the claim lost its conditional write to a concurrent
+// operation update and wrote nothing. Retrying re-runs every claim check
+// against the current operation.
+func handoffTransient(err error) bool {
 	remote, ok := errors.AsType[*dataaccess.RemoteError](err)
-	return ok && remote.Status == http.StatusConflict && remote.Details.Code == v1.CodeOperationNotAssigned
+	return ok && remote.Status == http.StatusConflict &&
+		(remote.Details.Code == v1.CodeOperationNotAssigned || remote.Details.Code == v1.CodeConflict)
 }
 
 // finalClaimCodes are claim denials that no redelivery can change. UCP has
@@ -62,7 +68,8 @@ func (w *AsyncRequestProcessWorker) unclaimable(err error, message *queue.Messag
 	return message.DequeueCount > w.options.MaxOperationRetryCount
 }
 
-// claimWithRetry retries a claim only while another attempt holds the lease.
+// claimWithRetry retries a claim only while another attempt holds the lease or
+// the claim lost a concurrent operation write.
 func (w *AsyncRequestProcessWorker) claimWithRetry(ctx context.Context, request dataaccess.ClaimRequest) (*dataaccess.ClaimResult, error) {
 	delays := w.claimRetryDelays
 	if delays == nil {
@@ -70,7 +77,7 @@ func (w *AsyncRequestProcessWorker) claimWithRetry(ctx context.Context, request 
 	}
 	for i := 0; ; i++ {
 		claim, err := w.options.DataAccess.Claim(ctx, request)
-		if !leaseHeld(err) || i >= len(delays) {
+		if !handoffTransient(err) || i >= len(delays) {
 			return claim, err
 		}
 		timer := time.NewTimer(delays[i])
@@ -121,7 +128,7 @@ func (w *AsyncRequestProcessWorker) claimBound(ctx context.Context, request *ctr
 	return dataaccess.WithOperation(ctx, held), false, nil
 }
 
-func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.ProvisioningState, opErr *v1.ErrorDetails) error {
+func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.ProvisioningState, opErr *v1.ErrorDetails, properties map[string]any) error {
 	held, ok := dataaccess.OperationFromContext(ctx)
 	if !ok || w.options.DataAccess == nil {
 		return errors.New("record-bound status update requires a current UCP data-access claim")
@@ -132,7 +139,7 @@ func (w *AsyncRequestProcessWorker) updateBound(ctx context.Context, state v1.Pr
 	} else if err != nil {
 		return err
 	}
-	return w.options.DataAccess.UpdateStatus(ctx, dataaccess.Status{Operation: held, State: state, Error: opErr})
+	return w.options.DataAccess.UpdateStatus(ctx, dataaccess.Status{Operation: held, State: state, Error: opErr, Properties: properties})
 }
 
 func (w *AsyncRequestProcessWorker) completeBound(ctx context.Context, message *queue.Message, result ctrl.Result) error {
@@ -155,7 +162,7 @@ func (w *AsyncRequestProcessWorker) completeBound(ctx context.Context, message *
 	default:
 		return fmt.Errorf("nonterminal worker result %s cannot complete execution", result.ProvisioningState())
 	}
-	if err := w.updateBound(ctx, result.ProvisioningState(), result.Error); err != nil {
+	if err := w.updateBound(ctx, result.ProvisioningState(), result.Error, result.Properties); err != nil {
 		return err
 	}
 	body, err := json.Marshal(struct {
