@@ -246,9 +246,7 @@ for (const [files, expected] of [
   [["pkg/corerp/frontend/controller/bicepsettings/validator.go"], true],
   [["pkg/corerp/frontend/controller/terraformsettings/validator.go"], true],
   [
-    [
-      "pkg/corerp/frontend/controller/recipepacks/createorupdaterecipepack.go"
-    ],
+    ["pkg/corerp/frontend/controller/recipepacks/createorupdaterecipepack.go"],
     true
   ],
   [["pkg/corerp/handlers/kubernetes.go"], true],
