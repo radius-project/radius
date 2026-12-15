@@ -30,6 +30,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8s "k8s.io/client-go/kubernetes"
@@ -64,6 +65,7 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
+	grantAdmissionTestWorkloadCreate(t, options.K8sClient, radiusNamespace, "default")
 
 	tests := []struct {
 		name      string
@@ -116,6 +118,53 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		_, err = client.AppsV1().Deployments(radiusNamespace).Update(ctx, existing, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}})
 		requireAdmissionRule(t, mode, "control-plane-service-account", err, warnings)
 	})
+}
+
+const admissionTestRBACName = "radius-authz-admission-test-workloads"
+
+// grantAdmissionTestWorkloadCreate lets the applications-rp and dynamic-rp service accounts create
+// every workload kind the admission policy matches in namespaces, for the duration of the test.
+// The chart's roles do not grant create on all of these kinds, and Kubernetes RBAC would otherwise
+// reject the request before admission evaluates it.
+func grantAdmissionTestWorkloadCreate(t *testing.T, client k8s.Interface, namespaces ...string) {
+	t.Helper()
+	ctx := t.Context()
+	role := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: admissionTestRBACName},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"pods", "replicationcontrollers"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments", "statefulsets", "replicasets", "daemonsets"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"create"}},
+		},
+	}
+	_, err := client.RbacV1().ClusterRoles().Create(ctx, role, metav1.CreateOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		// t.Context() is cancelled before cleanup runs.
+		err := client.RbacV1().ClusterRoles().Delete(context.Background(), admissionTestRBACName, metav1.DeleteOptions{}) //nolint:usetesting
+		if !apierrors.IsNotFound(err) {
+			assert.NoError(t, err)
+		}
+	})
+
+	for _, namespace := range namespaces {
+		binding := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: admissionTestRBACName, Namespace: namespace},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: admissionTestRBACName},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.ServiceAccountKind, Name: "applications-rp", Namespace: radiusNamespace},
+				{Kind: rbacv1.ServiceAccountKind, Name: "dynamic-rp", Namespace: radiusNamespace},
+			},
+		}
+		_, err := client.RbacV1().RoleBindings(namespace).Create(ctx, binding, metav1.CreateOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			err := client.RbacV1().RoleBindings(namespace).Delete(context.Background(), admissionTestRBACName, metav1.DeleteOptions{}) //nolint:usetesting
+			if !apierrors.IsNotFound(err) {
+				assert.NoError(t, err)
+			}
+		})
+	}
 }
 
 // createAdmissionTestWorkload sends a server-side dry-run CREATE of kind in namespace, with the
