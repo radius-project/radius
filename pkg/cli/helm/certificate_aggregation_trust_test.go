@@ -155,7 +155,7 @@ func TestRollbackUnsupportedAggregationStopsBeforeDependencies(t *testing.T) {
 			} else {
 				err = impl.RollbackRadius(t.Context(), "test-context")
 			}
-			require.ErrorIs(t, err, errCertificateObserverUnavailable)
+			requireEnableFromOffRefused(t, err)
 		})
 	}
 }

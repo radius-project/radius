@@ -912,6 +912,8 @@ func TestBootstrapPurgeRetriesPinnedDelete(t *testing.T) {
 			require.ErrorContains(t, err, "changed or unconfirmed")
 			var removed *RadiusRemovedError
 			require.False(t, errors.As(err, &removed))
+			var refused *PurgeRefusedAfterRemovalError
+			require.ErrorAs(t, err, &refused)
 			require.Equal(t, 1, deletes)
 		} else {
 			require.NoError(t, err)
@@ -1555,6 +1557,57 @@ func TestUninstallExclusionBeforeHelm(t *testing.T) {
 			err = b.impl.UninstallRadius(t.Context(), NewDefaultClusterOptions(), "test-context", CertManagerRelease{})
 			require.NotErrorIs(t, err, stop)
 			require.ErrorContains(t, err, identityProviderJournal)
+		})
+	}
+}
+
+// Helm returns from the uninstall before the garbage collector deletes the Pods of the Deployments it removed, and a
+// UCP Pod that has no deletionTimestamp yet still mounts the bootstrap CA. A purge waits for it to go instead of
+// failing with "cannot purge namespace containing referenced Secret", and still refuses a Pod that stays.
+func TestBootstrapPurgeWaitsForRemovedPods(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		listsLeft int
+	}{{"goes", 3}, {"remains", -1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := initialControllerFixture(t, "caSecret", "radius")
+			require.NoError(t, b.run(t.Context()))
+			b.impl.logger = func(string, ...any) {}
+			b.impl.purgeReferenceTimeout, b.impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+			kube := b.store.kube.(*kubefake.Clientset)
+			lists := 0
+			initialUninstallFixture(t, b, func() {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ucp-old", Namespace: b.store.namespace}}
+				for _, pin := range b.state.Sources {
+					volume := corev1.Volume{Name: pin.Name}
+					if pin.Kind == "ConfigMap" {
+						volume.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: pin.Name}}
+					} else {
+						volume.Secret = &corev1.SecretVolumeSource{SecretName: pin.Name}
+					}
+					pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
+				}
+				_, err := kube.CoreV1().Pods(b.store.namespace).Create(t.Context(), pod, metav1.CreateOptions{})
+				require.NoError(t, err)
+				kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					lists++
+					if tc.listsLeft >= 0 && lists > tc.listsLeft {
+						return true, &corev1.PodList{}, nil
+					}
+					return false, nil, nil
+				})
+			})
+			options := NewDefaultClusterOptions()
+			options.Purge = true
+			err := b.impl.UninstallRadius(t.Context(), options, "", CertManagerRelease{})
+			if tc.listsLeft < 0 {
+				require.ErrorContains(t, err, "Pod ucp-old still uses it")
+				return
+			}
+			require.NoError(t, err)
+			require.Greater(t, lists, tc.listsLeft, "the purge must recheck the reference until it goes")
+			_, err = kube.CoreV1().ConfigMaps(b.store.namespace).Get(t.Context(), initialCertificateJournal, metav1.GetOptions{})
+			require.True(t, apierrors.IsNotFound(err), "got %v", err)
 		})
 	}
 }
