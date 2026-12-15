@@ -49,7 +49,7 @@
       "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/22"
     },
     "Radius.AI/search@2025-08-01-preview": {
-      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/41"
+      "$ref": "radius/radius.ai/2025-08-01-preview/types.json#/42"
     },
     "Radius.Compute/containerImages@2025-08-01-preview": {
       "$ref": "radius/radius.compute/2025-08-01-preview/types.json#/23"
