@@ -1,0 +1,351 @@
+/*
+Copyright 2026 The Radius Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mechanics_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
+)
+
+func testOwnedNetwork(t *testing.T) (testNetwork, []ec2types.Tag) {
+	t.Helper()
+	t.Setenv("GITHUB_REPOSITORY", "radius-project/radius")
+	t.Setenv("GITHUB_RUN_ID", "123")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "2")
+	tags, err := testNetworkTags("radiusfunctionaltest-owned", "1700000000", "docdb")
+	require.NoError(t, err)
+	n, err := ownedTestNetwork(ec2types.Vpc{VpcId: aws.String("vpc-owned"), Tags: tags}, "radius-project/radius")
+	require.NoError(t, err)
+	return n, tags
+}
+
+func TestAWSNetworkOwnership(t *testing.T) {
+	n, tags := testOwnedNetwork(t)
+	for _, key := range []string{"Name", "RadiusCreationTimestamp", networkRepositoryTag, networkRunTag, networkAttemptTag, networkKindTag} {
+		t.Run("missing "+key, func(t *testing.T) {
+			filtered := slices.DeleteFunc(slices.Clone(tags), func(tag ec2types.Tag) bool { return aws.ToString(tag.Key) == key })
+			_, err := ownedTestNetwork(ec2types.Vpc{VpcId: aws.String(n.id), Tags: filtered}, n.repository)
+			require.Error(t, err)
+		})
+	}
+	_, err := ownedTestNetwork(ec2types.Vpc{VpcId: aws.String(n.id), Tags: tags}, "another/repository")
+	require.Error(t, err)
+	now := time.Unix(1700000000, 0)
+	require.False(t, n.selected("", "", now.Add(5*time.Hour)))
+	require.True(t, n.selected("", "", now.Add(6*time.Hour)))
+	require.False(t, n.selected("", "", now.Add(-time.Hour)))
+	require.True(t, n.selected("123", "2", now))
+	require.False(t, n.selected("123", "1", now))
+	require.False(t, n.selected("456", "2", now))
+
+	t.Setenv("GITHUB_RUN_ATTEMPT", "")
+	_, err = testNetworkTags(n.name, n.timestamp, n.kind)
+	require.Error(t, err)
+	t.Setenv("GITHUB_REPOSITORY", "")
+	t.Setenv("GITHUB_RUN_ID", "")
+	localTags, err := testNetworkTags(n.name, n.timestamp, n.kind)
+	require.NoError(t, err)
+	_, err = ownedTestNetwork(ec2types.Vpc{VpcId: aws.String(n.id), Tags: localTags}, n.repository)
+	require.Error(t, err, "scheduled cleanup must not claim local fixtures")
+}
+
+func TestAWSNetworkRunCompleted(t *testing.T) {
+	n, _ := testOwnedNetwork(t)
+	for _, tt := range []struct {
+		name, body string
+		status     int
+		completed  bool
+		wantError  bool
+	}{
+		{"completed", `{"id":123,"run_attempt":2,"status":"completed"}`, 200, true, false},
+		{"running", `{"id":123,"run_attempt":2,"status":"in_progress"}`, 200, false, false},
+		{"waiting", `{"id":123,"run_attempt":2,"status":"waiting"}`, 200, false, false},
+		{"different attempt", `{"id":123,"run_attempt":3,"status":"completed"}`, 200, false, true},
+		{"different run", `{"id":456,"run_attempt":2,"status":"completed"}`, 200, false, true},
+		{"invalid status", `{"id":123,"run_attempt":2}`, 200, false, true},
+		{"malformed", `{`, 200, false, true},
+		{"denied", `{}`, 403, false, true},
+		{"unknown run", `{}`, 404, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/repos/radius-project/radius/actions/runs/123/attempts/2", r.URL.Path)
+				w.WriteHeader(tt.status)
+				_, err := fmt.Fprint(w, tt.body)
+				assert.NoError(t, err)
+			}))
+			defer server.Close()
+			completed, err := networkRunCompleted(t.Context(), server.Client(), server.URL, "test-token", n)
+			require.Equal(t, tt.completed, completed)
+			if tt.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// A child test process lets the parent check cleanup after Fatal without failing itself.
+func TestAWSNetworkRecoveryProcess(t *testing.T) {
+	endpoint := os.Getenv("AWS_NETWORK_MOCK_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("only used by TestAWSNetworkRecovery")
+	}
+	n := testNetwork{
+		id: "vpc-owned", name: "radiusfunctionaltest-owned", timestamp: "1700000000",
+		repository: "radius-project/radius", runID: "123", attempt: "2", kind: "docdb",
+	}
+	if strings.HasPrefix(os.Getenv("AWS_NETWORK_MOCK_CASE"), "msk-") {
+		n.kind = "msk"
+	}
+	cfg := aws.Config{
+		Region: "us-west-2", Credentials: aws.AnonymousCredentials{},
+		BaseEndpoint: aws.String(endpoint), RetryMaxAttempts: 1,
+	}
+	recoverTestNetwork(t, cfg, n)
+	if strings.HasSuffix(os.Getenv("AWS_NETWORK_MOCK_CASE"), "failed-test") {
+		t.Fatal("injected test failure after cleanup registration")
+	}
+}
+
+func TestAWSNetworkRecovery(t *testing.T) {
+	_, tags := testOwnedNetwork(t)
+	for _, scenario := range []string{
+		"failed-test", "partial-setup", "already-deleted", "foreign-subnet", "foreign-subnet-group", "discovery-error",
+		"msk-failed-test", "msk-partial-setup", "msk-foreign-cluster", "msk-foreign-network",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			var mu sync.Mutex
+			var calls []string
+			var clusterLists int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, r.ParseForm())
+				action := r.Form.Get("Action")
+				if r.URL.Path == "/api/v2/clusters" {
+					action = "ListClustersV2"
+				} else if strings.HasPrefix(r.URL.Path, "/api/v2/clusters/") {
+					action = "DescribeClusterV2"
+				}
+				mu.Lock()
+				calls = append(calls, action)
+				if action == "ListClustersV2" {
+					clusterLists++
+				}
+				lists := clusterLists
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/xml")
+				switch action {
+				case "ListClustersV2":
+					w.Header().Set("Content-Type", "application/json")
+					if scenario == "msk-partial-setup" || lists > 1 {
+						fmt.Fprint(w, `{"clusterInfoList":[]}`)
+					} else {
+						fmt.Fprint(w, `{"clusterInfoList":[{"clusterName":"radiusfunctionaltest-owned","clusterArn":"arn:aws:kafka:us-west-2:123456789012:cluster/radiusfunctionaltest-owned/id"}]}`)
+					}
+				case "DescribeClusterV2":
+					w.Header().Set("Content-Type", "application/json")
+					timestamp, subnet := "1700000000", "subnet-owned"
+					if scenario == "msk-foreign-cluster" {
+						timestamp = "1800000000"
+					}
+					if scenario == "msk-foreign-network" {
+						subnet = "subnet-another-test"
+					}
+					fmt.Fprintf(w, `{"clusterInfo":{"clusterName":"radiusfunctionaltest-owned","tags":{"RadiusCreationTimestamp":"%s"},"serverless":{"vpcConfigs":[{"subnetIds":["%s"]}]}}}`, timestamp, subnet)
+				case "DescribeSubnets":
+					if scenario == "discovery-error" {
+						w.WriteHeader(http.StatusForbidden)
+						fmt.Fprint(w, `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>denied</Message></Error></Errors></Response>`)
+						return
+					}
+					fmt.Fprint(w, `<DescribeSubnetsResponse><subnetSet>`)
+					if !strings.HasSuffix(scenario, "partial-setup") && scenario != "already-deleted" {
+						fmt.Fprint(w, `<item><subnetId>subnet-owned</subnetId><vpcId>vpc-owned</vpcId><tagSet>`)
+						for _, tag := range tags {
+							value := aws.ToString(tag.Value)
+							if strings.HasPrefix(scenario, "msk-") && aws.ToString(tag.Key) == networkKindTag {
+								value = "msk"
+							}
+							if scenario == "foreign-subnet" && aws.ToString(tag.Key) == networkRunTag {
+								value = "456"
+							}
+							fmt.Fprintf(w, "<item><key>%s</key><value>%s</value></item>", aws.ToString(tag.Key), value)
+						}
+						fmt.Fprint(w, `</tagSet></item>`)
+					}
+					fmt.Fprint(w, `</subnetSet></DescribeSubnetsResponse>`)
+				case "DescribeDBClusters":
+					fmt.Fprint(w, `<DescribeDBClustersResponse><DescribeDBClustersResult><DBClusters/></DescribeDBClustersResult></DescribeDBClustersResponse>`)
+				case "DescribeDBSubnetGroups":
+					if scenario == "partial-setup" || scenario == "already-deleted" {
+						w.WriteHeader(http.StatusBadRequest)
+						fmt.Fprint(w, `<ErrorResponse><Error><Code>DBSubnetGroupNotFoundFault</Code><Message>gone</Message></Error></ErrorResponse>`)
+					} else {
+						fmt.Fprint(w, `<DescribeDBSubnetGroupsResponse><DescribeDBSubnetGroupsResult><DBSubnetGroups><DBSubnetGroup><DBSubnetGroupName>radiusfunctionaltest-owned</DBSubnetGroupName><DBSubnetGroupArn>arn:aws:rds:us-west-2:123456789012:subgrp:radiusfunctionaltest-owned</DBSubnetGroupArn><VpcId>vpc-owned</VpcId></DBSubnetGroup></DBSubnetGroups></DescribeDBSubnetGroupsResult></DescribeDBSubnetGroupsResponse>`)
+					}
+				case "ListTagsForResource":
+					timestamp := "1700000000"
+					if scenario == "foreign-subnet-group" {
+						timestamp = "1800000000"
+					}
+					fmt.Fprintf(w, `<ListTagsForResourceResponse><ListTagsForResourceResult><TagList><Tag><Key>RadiusCreationTimestamp</Key><Value>%s</Value></Tag></TagList></ListTagsForResourceResult></ListTagsForResourceResponse>`, timestamp)
+				case "DescribeDBClusterSnapshots":
+					fmt.Fprint(w, `<DescribeDBClusterSnapshotsResponse><DescribeDBClusterSnapshotsResult><DBClusterSnapshots/></DescribeDBClusterSnapshotsResult></DescribeDBClusterSnapshotsResponse>`)
+				case "DeleteDBSubnetGroup":
+					assert.Equal(t, "radiusfunctionaltest-owned", r.Form.Get("DBSubnetGroupName"))
+					fmt.Fprint(w, `<DeleteDBSubnetGroupResponse/>`)
+				case "DeleteSubnet":
+					assert.Equal(t, "subnet-owned", r.Form.Get("SubnetId"))
+					fmt.Fprint(w, `<DeleteSubnetResponse><return>true</return></DeleteSubnetResponse>`)
+				case "DeleteVpc":
+					assert.Equal(t, "vpc-owned", r.Form.Get("VpcId"))
+					if scenario == "already-deleted" {
+						w.WriteHeader(http.StatusBadRequest)
+						fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidVpcID.NotFound</Code><Message>gone</Message></Error></Errors></Response>`)
+					} else {
+						fmt.Fprint(w, `<DeleteVpcResponse><return>true</return></DeleteVpcResponse>`)
+					}
+				case "DescribeVpcs":
+					assert.Equal(t, "vpc-owned", r.Form.Get("VpcId.1"))
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidVpcID.NotFound</Code><Message>gone</Message></Error></Errors></Response>`)
+				default:
+					t.Errorf("unexpected AWS action %q", action)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAWSNetworkRecoveryProcess$", "-test.v")
+			command.Env = append(os.Environ(), "AWS_NETWORK_MOCK_ENDPOINT="+server.URL, "AWS_NETWORK_MOCK_CASE="+scenario)
+			output, err := command.CombinedOutput()
+			if strings.Contains(scenario, "failed-test") || strings.Contains(scenario, "foreign-") || scenario == "discovery-error" {
+				require.Error(t, err, "%s", output)
+			} else {
+				require.NoError(t, err, "%s", output)
+			}
+			mu.Lock()
+			recorded := slices.Clone(calls)
+			listCount := clusterLists
+			mu.Unlock()
+			var deletes []string
+			for _, action := range recorded {
+				if strings.HasPrefix(action, "Delete") {
+					deletes = append(deletes, action)
+				}
+			}
+			switch scenario {
+			case "foreign-subnet":
+				require.Contains(t, string(output), "refusing unowned subnet")
+				require.Empty(t, deletes, "%s", output)
+			case "foreign-subnet-group":
+				require.Contains(t, string(output), "refusing unowned DocumentDB resource")
+				require.Empty(t, deletes, "%s", output)
+			case "discovery-error":
+				require.Contains(t, string(output), "UnauthorizedOperation")
+				require.Empty(t, deletes, "%s", output)
+			case "msk-foreign-cluster":
+				require.Contains(t, string(output), "refusing unowned MSK cluster")
+				require.Empty(t, deletes, "%s", output)
+			case "msk-foreign-network":
+				require.Contains(t, string(output), "refusing an MSK cluster outside VPC")
+				require.Empty(t, deletes, "%s", output)
+			case "msk-failed-test":
+				require.Contains(t, string(output), "injected test failure")
+				require.Equal(t, []string{"DeleteSubnet", "DeleteVpc"}, deletes, "%s", output)
+				require.Equal(t, 2, listCount)
+				require.Equal(t, "DescribeVpcs", recorded[len(recorded)-1])
+			case "msk-partial-setup":
+				require.Equal(t, []string{"DeleteVpc"}, deletes, "%s", output)
+				require.Equal(t, "DescribeVpcs", recorded[len(recorded)-1])
+			case "partial-setup", "already-deleted":
+				require.Equal(t, []string{"DeleteDBSubnetGroup", "DeleteVpc"}, deletes, "%s", output)
+				require.Equal(t, "DescribeVpcs", recorded[len(recorded)-1])
+			default:
+				require.Contains(t, string(output), "injected test failure")
+				require.Equal(t, []string{"DeleteDBSubnetGroup", "DeleteSubnet", "DeleteVpc"}, deletes, "%s", output)
+				require.Equal(t, "DescribeVpcs", recorded[len(recorded)-1])
+			}
+		})
+	}
+}
+
+func TestAWSNetworkCleanupWorkflow(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "..", ".github", "workflows", "cleanup-aws-test-networks.yaml")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var workflow struct {
+		On struct {
+			WorkflowRun struct {
+				Workflows []string `yaml:"workflows"`
+				Types     []string `yaml:"types"`
+			} `yaml:"workflow_run"`
+			Schedule []map[string]string `yaml:"schedule"`
+		} `yaml:"on"`
+		Jobs map[string]struct {
+			If          string            `yaml:"if"`
+			Permissions map[string]string `yaml:"permissions"`
+			Steps       []struct {
+				Uses string            `yaml:"uses"`
+				Run  string            `yaml:"run"`
+				With map[string]any    `yaml:"with"`
+				Env  map[string]string `yaml:"env"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &workflow))
+	require.Equal(t, []string{"Functional Tests (with Cloud Resources)"}, workflow.On.WorkflowRun.Workflows)
+	require.Equal(t, []string{"completed"}, workflow.On.WorkflowRun.Types)
+	require.NotEmpty(t, workflow.On.Schedule)
+	job := workflow.Jobs["cleanup"]
+	require.Equal(t, "github.repository == 'radius-project/radius'", job.If)
+	require.Equal(t, "read", job.Permissions["actions"])
+	var checkouts, invocations int
+	for _, step := range job.Steps {
+		require.NotContains(t, step.Uses, "download-artifact")
+		if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			checkouts++
+			require.Equal(t, "refs/heads/main", step.With["ref"])
+			require.Equal(t, false, step.With["persist-credentials"])
+		}
+		if step.Run != "" {
+			invocations++
+			require.Contains(t, step.Run, "-run '^Test_AWSCleanupNetworks$'")
+			require.Contains(t, step.Run, "-count=1")
+			require.Contains(t, step.Env["RADIUS_TEST_AWS_NETWORK_CLEANUP"], "github.event_name == 'workflow_run'")
+			require.Equal(t, "${{ github.event.workflow_run.id }}", step.Env["CLEANUP_RUN_ID"])
+			require.Equal(t, "${{ github.event.workflow_run.run_attempt }}", step.Env["CLEANUP_RUN_ATTEMPT"])
+		}
+	}
+	require.Equal(t, 1, checkouts)
+	require.Equal(t, 1, invocations)
+}

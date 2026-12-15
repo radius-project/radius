@@ -111,6 +111,9 @@ jobs:
       - name: Test tool metadata and installers
         run: go test ./internal/tooling ./cmd/tool-updater
 
+      - name: Test AWS network cleanup without cloud credentials
+        run: go test ./test/functional-portable/corerp/cloud/mechanics -run '^TestAWSNetwork' -race
+
       # Helm is required because `make test` depends on the `test-helm` target,
       # which installs the helm-unittest plugin and runs the chart unit tests.
       - name: Install helm

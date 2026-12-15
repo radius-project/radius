@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+---
+name: Cleanup AWS test networks
+
+on:
+  workflow_run:
+    workflows: ["Functional Tests (with Cloud Resources)"]
+    types: [completed]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cleanup:
+    if: github.repository == 'radius-project/radius'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # Never execute the completed run's checkout or download its artifacts.
+      - name: Checkout trusted cleanup code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_GH_ACTIONS_ROLE }}
+          role-session-name: network-cleanup-${{ github.run_id }}
+          role-duration-seconds: 3600
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Delete owned test networks and dependencies
+        run: go test ./test/functional-portable/corerp/cloud/mechanics -run '^Test_AWSCleanupNetworks$' -count=1 -parallel 4 -timeout 35m -v
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RADIUS_TEST_AWS_NETWORK_CLEANUP: ${{ github.event_name == 'workflow_run' && 'run' || 'stale' }}
+          CLEANUP_RUN_ID: ${{ github.event.workflow_run.id }}
+          CLEANUP_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}

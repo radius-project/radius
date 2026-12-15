@@ -222,7 +222,7 @@ func Test_AWSNativeTypeRedeployAndDelete(t *testing.T) {
 	})
 
 	rpTest.PreSetup = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
-		subnetIDs := createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterIdentifier, creationTimestamp)
+		subnetIDs := createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterIdentifier, creationTimestamp, "docdb")
 		createDocDBSubnetGroup(ctx, t, newDocDBClient(ctx, t), clusterIdentifier, subnetIDs, creationTimestamp)
 		// Cleanups run in reverse order: the test deletes the cluster if it remains and its final snapshots, then the
 		// subnet group and network.
@@ -299,7 +299,7 @@ func Test_AWSExtraReadPropertyRedeploySendsNothing(t *testing.T) {
 	})
 
 	rpTest.PreSetup = func(ctx context.Context, t *testing.T, ct rp.RPTest) {
-		subnetIDs = createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterName, creationTimestamp)
+		subnetIDs = createTestNetwork(ctx, t, newEC2Client(ctx, t), clusterName, creationTimestamp, "msk")
 		// Cleanups run in reverse order: Radius deletes the app, which deletes the cluster, then the test makes sure
 		// the cluster is gone, then deletes the network.
 		cleanupMSKClusters(t, newKafkaClient(ctx, t), clusterName)

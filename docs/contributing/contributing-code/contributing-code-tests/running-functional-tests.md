@@ -496,6 +496,22 @@ DIAGNOSTICS_LOG_NAMESPACES=radius-system \
 
 Run `make test-cluster-diagnostics` to exercise collection, limits, failures, command status preservation, and sampler cancellation with a stubbed `kubectl`; it does not access a cluster. This optional target requires `jq` and GNU coreutils (`timeout`). The Run Script Tests CI job invokes it separately; it is not a prerequisite of `make test` or `make test-scripts`, so those commands do not acquire these additional tool requirements.
 
+### AWS test-network cleanup
+
+The DocumentDB and MSK mechanics tests each create their own VPC, subnets, cluster, and, for DocumentDB, subnet group. Test-local cleanup runs after assertion failures and waits for dependencies before deleting the network. In CI, the VPC and subnets also receive repository, workflow run, run attempt, and fixture-kind tags when they are created. These tags allow recovery even if setup stops before it returns the resource IDs.
+
+The [AWS network cleanup workflow](../../../../.github/workflows/cleanup-aws-test-networks.yaml) runs on a separate runner when the cloud functional workflow completes, including failure or cancellation. It runs trusted `main` code, checks that the owning run attempt has completed, and deletes only that attempt's tagged networks and their named test dependencies. An hourly recovery pass applies the same checks to networks at least six hours old. Active runs and resources without complete ownership tags are not claimed. A failed ownership check, GitHub lookup, AWS request, or deletion fails cleanup rather than reporting success. Existing untagged leaks need an owner's review; this workflow does not claim them.
+
+The cleanup runner needs the existing AWS test role, the configured `AWS_REGION`, and a GitHub token with Actions read access. The role must permit EC2 VPC/subnet discovery and deletion, DocumentDB cluster/subnet-group/snapshot discovery and deletion, and MSK cluster discovery and deletion. It must also permit reading the dependency tags. No shared network is introduced, and cleanup never force-deletes AWS-managed network interfaces. Local runs retain test-local cleanup; a stopped local test process has no CI recovery workflow.
+
+Run the recovery regression tests without cloud credentials:
+
+```bash
+go test ./test/functional-portable/corerp/cloud/mechanics -run '^TestAWSNetwork' -count=20 -race
+```
+
+They exercise ownership and run-state checks, partial setup, failed tests, repeated deletion, dependency ordering, and discovery errors against local HTTP endpoints. The destructive `Test_AWSCleanupNetworks` entry point is skipped unless `RADIUS_TEST_AWS_NETWORK_CLEANUP` is explicitly set by the cleanup workflow.
+
 ### Cloud credentials in CI (federated identity)
 
 The cloud CI workflows - `functional-test-cloud.yaml`, the long-running test `long-running-azure.yaml` ("LRT"), and the two scheduled purge jobs - authenticate to Azure and AWS with **federated identity only**. No static cloud secrets (service-principal passwords or AWS access keys) are stored in GitHub; every credential is a short-lived token minted from an OIDC trust. Two distinct trusts are in play:
