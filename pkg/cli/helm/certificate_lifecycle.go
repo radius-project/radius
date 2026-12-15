@@ -63,6 +63,9 @@ type certificateLifecycle struct {
 	Planes        map[string]certificateLifecyclePlane `json:"planes"`
 	Consumers     []certificateConsumerPin             `json:"consumers,omitempty"`
 	Execution     *certificateLifecycleExecution       `json:"execution,omitempty"`
+	// ProviderHistory preserves what a completed radius->external provider
+	// transition removed when it rewrote this journal for the external chart.
+	ProviderHistory *certificateProviderHistory `json:"providerHistory,omitempty"`
 }
 
 type certificateLifecyclePlane struct {
@@ -212,6 +215,12 @@ func (state certificateLifecycle) validate(now time.Time) error {
 			state.Mode != "issuerRef" && plane.Signer == nil {
 			return errors.New("CA signer ownership differs from certificate mode")
 		}
+	}
+	if state.ProviderHistory != nil {
+		if err := state.validateProviderHistory(now); err != nil {
+			return err
+		}
+		affected = affected || state.ProviderHistory.PriorPlanes["internal"].Affected
 	}
 	if !affected {
 		return errors.New("CA lifecycle affects no trust plane")

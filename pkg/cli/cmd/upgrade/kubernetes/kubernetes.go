@@ -77,11 +77,6 @@ before issuance and finishes only when every component is observed on the previo
 alone; from issuance onward the lifecycle is forward-only. Recovery after CA expiry or
 compromise is not supported.
 
-Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed.
-The 'global.rbac.enabled' and 'global.rbac.dryRun' Helm settings are experimental,
-including when their values are preserved from a previous installation.
-Do not rely on RBAC for production access control.
-
 When Contour is installed, the upgrade also upgrades it. Contour chart values can be set with
 '--contour-set' and '--contour-set-file'. They take precedence over the values stored on the Contour
 release and over the values that Radius sets, and --reset-values discards the stored Contour values too.
@@ -164,6 +159,7 @@ rad upgrade kubernetes --contour-set "contour.extraArgs={--disable-feature=tlsro
 	commonflags.AddKubeContextFlagVar(cmd, &runner.KubeContext)
 	runner.Certificates.AddFlags(cmd.Flags())
 	runner.TLS.AddFlags(cmd.Flags())
+	runner.TLS.AddTransitionFlags(cmd.Flags())
 	cmd.Flags().StringVar(&runner.Chart, "chart", "", "Specify a file path to a helm chart to upgrade Radius from")
 	cmd.Flags().StringVar(&runner.Version, "version", "", "Specify the version to upgrade to (default: CLI version, use 'latest' for latest available)")
 	cmd.Flags().StringArrayVar(&runner.Set, "set", []string{}, "Set values on the command line (can specify multiple or separate values with commas: key1=val1,key2=val2)")
@@ -242,9 +238,22 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	currentVersion := state.RadiusVersion
+	if r.TLS.Recover {
+		if r.Chart != "" || r.Version != "" || len(r.Set) != 0 || len(r.SetFile) != 0 || len(r.ContourSet) != 0 ||
+			len(r.ContourSetFile) != 0 || r.ResetValues || r.PreflightOnly || r.Certificates.RotationPhase != "" || r.Certificates.RotateCA {
+			return fmt.Errorf("TLS provider transition recovery cannot be combined with CA rotation, chart, version, values, preflight, or Contour changes")
+		}
+		options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{TLS: r.TLS})
+		options.RadiusReleaseValues = state.RadiusValues
+		if err := r.Helm.UpgradeRadius(ctx, options, r.KubeContext); err != nil {
+			return err
+		}
+		r.Output.LogInfo("TLS provider transition recovered; the source provider is running.")
+		return nil
+	}
 	if r.Certificates.RotationPhase != "" || r.Certificates.RotateCA {
 		if r.Chart != "" || r.Version != "" || len(r.Set) != 0 || len(r.SetFile) != 0 ||
-			len(r.ContourSet) != 0 || len(r.ContourSetFile) != 0 || r.ResetValues || r.TLS.Provider != "" {
+			len(r.ContourSet) != 0 || len(r.ContourSetFile) != 0 || r.ResetValues || r.TLS.Provider != "" || r.TLS.ConfirmOutage {
 			return fmt.Errorf("CA rotation cannot be combined with TLS provider, chart, version, values, or Contour changes")
 		}
 		options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{Certificates: r.Certificates, TLS: r.TLS})

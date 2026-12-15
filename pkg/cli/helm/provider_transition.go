@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"helm.sh/helm/v4/pkg/chart/common"
 	chart "helm.sh/helm/v4/pkg/chart/v2"
 	releasecommon "helm.sh/helm/v4/pkg/release/common"
@@ -47,47 +48,36 @@ const (
 
 type providerTransitionPhase string
 
+// Stopping drains every workload and is the only recoverable phase. Applying is
+// the point of no return: it rewrites the CA journal and the Helm release.
 const (
-	providerStopping  providerTransitionPhase = "stopping"
-	providerStaging   providerTransitionPhase = "staging"
-	providerStarting  providerTransitionPhase = "starting"
-	providerVerifying providerTransitionPhase = "verifying"
-	providerRecording providerTransitionPhase = "recording"
-	providerComplete  providerTransitionPhase = "complete"
+	providerStopping   providerTransitionPhase = "stopping"
+	providerApplying   providerTransitionPhase = "applying"
+	providerVerifying  providerTransitionPhase = "verifying"
+	providerComplete   providerTransitionPhase = "complete"
+	providerRecovering providerTransitionPhase = "recovering"
+	providerReverted   providerTransitionPhase = "reverted"
 )
+
+var providerTransitionWorkloads = []string{"ucp", "applications-rp", "dynamic-rp", "controller", "bicep-de"}
 
 type providerAggregationSnapshot = aggregationTransitionSnapshot
 
+// providerTransitionWorkload records the source replica count that recovery and
+// the post-apply restore use instead of the chart default.
 type providerTransitionWorkload struct {
-	Name               string    `json:"name"`
-	UID                types.UID `json:"uid"`
-	ResourceVersion    string    `json:"resourceVersion"`
-	Replicas           int32     `json:"replicas"`
-	SourceSHA256       string    `json:"sourceSHA256"`
-	TargetSHA256       string    `json:"targetSHA256"`
-	MetadataSHA256     string    `json:"metadataSHA256"`
-	HelmMetadataSHA256 string    `json:"helmMetadataSHA256,omitempty"`
-	PreviousMarker     string    `json:"previousMarker,omitempty"`
+	Name     string    `json:"name"`
+	UID      types.UID `json:"uid"`
+	Replicas int32     `json:"replicas"`
 }
 
-type providerTransitionConfig struct {
-	Name            string    `json:"name"`
-	UID             types.UID `json:"uid"`
-	ResourceVersion string    `json:"resourceVersion"`
-	SHA256          string    `json:"sha256"`
+// providerCARewrite pins the completed CA journal that applying rewrites in place.
+type providerCARewrite struct {
+	JournalUID           types.UID `json:"journalUID"`
+	PriorResourceVersion string    `json:"priorResourceVersion"`
+	PriorSHA256          string    `json:"priorSHA256"`
 }
 
-type providerHelmIntent struct {
-	SourceRevision       int      `json:"sourceRevision"`
-	ChartSHA256          string   `json:"chartSHA256"`
-	SourceValuesSHA256   string   `json:"sourceValuesSHA256"`
-	SourceManifestSHA256 string   `json:"sourceManifestSHA256"`
-	TargetValuesSHA256   string   `json:"targetValuesSHA256"`
-	TargetConfigurations []string `json:"targetConfigurations"`
-}
-
-// Retain the saved v2 schema for read-only operation guards. Provider execution
-// is deferred; accepting a complete document here does not authorize a transition.
 type providerTransitionPlan struct {
 	ID                     string                       `json:"id"`
 	Namespace              string                       `json:"namespace"`
@@ -97,16 +87,22 @@ type providerTransitionPlan struct {
 	Mode                   string                       `json:"mode"`
 	PreviousJournalUID     types.UID                    `json:"previousJournalUID,omitempty"`
 	PreviousJournalVersion string                       `json:"previousJournalVersion,omitempty"`
+	BaselineRevision       int                          `json:"baselineRevision"`
 	Aggregation            providerAggregationSnapshot  `json:"aggregation"`
 	Workloads              []providerTransitionWorkload `json:"workloads"`
-	Configurations         []providerTransitionConfig   `json:"configurations,omitempty"`
-	Helm                   *providerHelmIntent          `json:"helm,omitempty"`
+	CARewrite              *providerCARewrite           `json:"caRewrite,omitempty"`
+	Internal               *providerInternalStage       `json:"internal,omitempty"`
 }
 
 type providerTransitionState struct {
-	Version int                     `json:"version"`
-	Plan    providerTransitionPlan  `json:"plan"`
-	Phase   providerTransitionPhase `json:"phase"`
+	Version         int                     `json:"version"`
+	Plan            providerTransitionPlan  `json:"plan"`
+	Phase           providerTransitionPhase `json:"phase"`
+	AppliedRevision int                     `json:"appliedRevision,omitempty"`
+}
+
+func (s providerTransitionState) terminal() bool {
+	return s.Phase == providerComplete || s.Phase == providerReverted
 }
 
 func (s providerTransitionState) validate() error {
@@ -117,75 +113,61 @@ func (s providerTransitionState) validate() error {
 		!slices.Contains([]string{"radius", "external"}, p.Source) ||
 		!slices.Contains([]string{"radius", "external"}, p.Target) || p.Source == p.Target ||
 		!slices.Contains([]string{"dryRun", "enforce"}, p.Mode) ||
-		!slices.Contains([]providerTransitionPhase{providerStopping, providerStaging, providerStarting, providerVerifying, providerRecording, providerComplete}, s.Phase) {
+		!slices.Contains([]providerTransitionPhase{providerStopping, providerApplying, providerVerifying, providerComplete, providerRecovering, providerReverted}, s.Phase) {
 		return errors.New("invalid provider transition identity, mode or phase")
 	}
 	if (p.PreviousJournalUID == "") != (p.PreviousJournalVersion == "") {
 		return errors.New("provider transition predecessor requires both UID and resourceVersion")
 	}
-	a := p.Aggregation
-	transaction, phase, found := strings.Cut(a.Revision, "/")
-	aggregateID, aggregateErr := uuid.Parse(transaction)
-	if !a.Complete || a.APIServiceUID == "" || a.JournalUID == "" || a.Revision == "" ||
-		!found || phase != "complete" || aggregateErr != nil || aggregateID == uuid.Nil || aggregateID.String() != transaction ||
-		!validCertificateHash(a.TrustSHA256) || !validCertificateHash(a.SignerSHA256) ||
-		!slices.Contains([]rotationScope{rotationComponentsAndAggregation, rotationAggregationOnly}, a.Scope) {
-		return errors.New("provider transition requires pinned managed aggregation identity")
+	if p.BaselineRevision < 1 {
+		return errors.New("provider transition requires its baseline Helm revision")
 	}
-	workloads := []string{"ucp", "applications-rp", "dynamic-rp", "controller", "bicep-de"}
-	if len(p.Workloads) != len(workloads) {
+	a := p.Aggregation
+	if a.APIServiceUID == "" || !validCertificateHash(a.TrustSHA256) {
+		return errors.New("provider transition requires pinned aggregation trust")
+	}
+	if a.Complete {
+		transaction, phase, found := strings.Cut(a.Revision, "/")
+		aggregateID, aggregateErr := uuid.Parse(transaction)
+		if a.JournalUID == "" || !found || phase != "complete" || aggregateErr != nil || aggregateID == uuid.Nil ||
+			aggregateID.String() != transaction || !validCertificateHash(a.SignerSHA256) ||
+			!slices.Contains([]rotationScope{rotationComponentsAndAggregation, rotationAggregationOnly}, a.Scope) {
+			return errors.New("provider transition requires pinned managed aggregation identity")
+		}
+	} else if a.JournalUID != "" || a.Revision != "" || a.SignerSHA256 != "" || a.Scope != "" {
+		return errors.New("provider transition without a CA journal cannot pin lifecycle identity")
+	}
+	if len(p.Workloads) != len(providerTransitionWorkloads) {
 		return errors.New("provider transition requires all five workloads")
 	}
 	seen := map[string]bool{}
 	for _, w := range p.Workloads {
-		if !slices.Contains(workloads, w.Name) || seen[w.Name] || w.UID == "" ||
-			w.ResourceVersion == "" || w.Replicas < 0 ||
-			!validCertificateHash(w.SourceSHA256) || !validCertificateHash(w.TargetSHA256) ||
-			!validCertificateHash(w.MetadataSHA256) || w.SourceSHA256 == w.TargetSHA256 {
+		if !slices.Contains(providerTransitionWorkloads, w.Name) || seen[w.Name] || w.UID == "" || w.Replicas < 1 {
 			return errors.New("invalid provider transition workload")
-		}
-		if (p.Helm != nil || w.HelmMetadataSHA256 != "") && !validCertificateHash(w.HelmMetadataSHA256) {
-			return errors.New("provider Helm recording requires exact workload metadata pins")
-		}
-		if w.PreviousMarker != "" {
-			previous, phase, found := strings.Cut(w.PreviousMarker, "/")
-			id, err := uuid.Parse(previous)
-			if p.PreviousJournalUID == "" || !found || phase != string(providerStarting) ||
-				err != nil || id == uuid.Nil || id.String() != previous || previous == p.ID {
-				return errors.New("provider transition workload has no valid completed predecessor")
-			}
 		}
 		seen[w.Name] = true
 	}
-	seen = map[string]bool{}
-	for _, config := range p.Configurations {
-		if len(validation.IsDNS1123Subdomain(config.Name)) != 0 || seen[config.Name] ||
-			config.UID == "" || config.ResourceVersion == "" || !validCertificateHash(config.SHA256) {
-			return errors.New("invalid or duplicate provider configuration pin")
+	rewrites := a.Complete
+	if r := p.CARewrite; r != nil {
+		if !rewrites || r.JournalUID != a.JournalUID || r.PriorResourceVersion == "" || !validCertificateHash(r.PriorSHA256) {
+			return errors.New("CA journal rewrite must pin the completed lifecycle journal")
 		}
-		seen[config.Name] = true
 	}
-	if s.Phase == providerRecording && p.Helm == nil {
-		return errors.New("provider recording requires pinned Helm intent")
+	if err := p.Internal.validate(p, s.Phase); err != nil {
+		return err
 	}
-	if h := p.Helm; h != nil {
-		if h.SourceRevision < 1 || !validCertificateHash(h.ChartSHA256) ||
-			!validCertificateHash(h.SourceValuesSHA256) || !validCertificateHash(h.SourceManifestSHA256) ||
-			!validCertificateHash(h.TargetValuesSHA256) {
-			return errors.New("invalid provider Helm intent")
+	switch s.Phase {
+	case providerStopping, providerRecovering, providerReverted:
+		if p.CARewrite != nil || s.AppliedRevision != 0 {
+			return errors.New("a recoverable provider transition cannot record applied state")
 		}
-		targets := map[string]bool{}
-		for _, name := range h.TargetConfigurations {
-			if !seen[name] || targets[name] {
-				return errors.New("provider Helm intent requires distinct pinned target configurations")
-			}
-			targets[name] = true
+	case providerApplying:
+		if rewrites != (p.CARewrite != nil) || s.AppliedRevision != 0 {
+			return errors.New("applying provider transition requires exactly its CA journal rewrite intent")
 		}
-		generation := strings.ReplaceAll(p.ID, "-", "")
-		for _, base := range []string{"ucp-config", "applications-rp-config", "dynamic-rp-config", "controller-config", "bicep-de-config"} {
-			if !targets[base+"-"+generation] {
-				return errors.New("provider Helm intent is missing a generated target configuration")
-			}
+	default:
+		if rewrites != (p.CARewrite != nil) || s.AppliedRevision <= p.BaselineRevision {
+			return errors.New("applied provider transition requires a newer Helm revision")
 		}
 	}
 	data, err := json.Marshal(s)
@@ -257,15 +239,50 @@ func decodeProviderTransitionJournal(cm *corev1.ConfigMap, namespace, release st
 // validateCompletedProviderTransitionJournal validates the exact object observed
 // by the shared operation guard, not a second GET that could race its snapshot.
 // The guard must hold the operation lease and recheck this object's UID/version.
+// Complete and reverted journals are terminal; any other phase blocks.
 func validateCompletedProviderTransitionJournal(cm *corev1.ConfigMap, namespace, release string) error {
 	state, err := decodeProviderTransitionJournal(cm, namespace, release)
 	if err != nil {
 		return err
 	}
-	if state.Phase != providerComplete {
-		return errors.New("provider transition is unfinished; execution and recovery are unsupported in this release; preserve the journal for investigation before changing the CA")
+	if !state.terminal() {
+		return errUnfinishedProviderTransition(state, nil)
 	}
 	return nil
+}
+
+// errUnfinishedProviderTransition names the commands the phase accepts. A nil
+// kubeContext means the caller does not know the context it used.
+func errUnfinishedProviderTransition(state providerTransitionState, kubeContext *string) error {
+	forward := fmt.Sprintf("finish it with %s and the same chart and settings (mode %s)",
+		radUpgradeCommand(kubeContext, fmt.Sprintf("--tls-provider %s --%s", state.Plan.Target, confirmProviderOutageFlag)), state.Plan.Mode)
+	recover := radUpgradeCommand(kubeContext, "--"+recoverProviderTransitionFlag)
+	var next string
+	switch state.Phase {
+	case providerRecovering:
+		next = "finish recovery with " + recover
+	case providerStopping:
+		next = forward + ", or restore the source provider with " + recover
+	default:
+		next = forward
+	}
+	guidance := ""
+	if kubeContext != nil {
+		guidance = UnnamedContextGuidance(*kubeContext)
+	}
+	return fmt.Errorf("TLS provider transition to %s is unfinished in %s; %s.%s", state.Plan.Target, state.Phase, next, guidance)
+}
+
+// radUpgradeCommand returns a rad upgrade command for the cluster kubeContext selects.
+func radUpgradeCommand(kubeContext *string, arguments string) string {
+	command := "rad upgrade kubernetes " + arguments
+	switch {
+	case kubeContext == nil:
+		command += " and the --kubecontext this command used"
+	case !clikubernetes.IsUnnamedKubeContext(*kubeContext):
+		command += " --kubecontext " + QuoteFlagValue(*kubeContext)
+	}
+	return command
 }
 
 func (i *Impl) completedProviderJournalValidator(namespace, release string) func(*corev1.ConfigMap) error {
@@ -285,8 +302,8 @@ const providerTransitionTemplate = "templates/global/provider-transition.yaml"
 // checkProviderBeforeChange applies the chart's provider guard
 // (templates/global/provider-transition.yaml) once, before install, upgrade,
 // reinstall or a bootstrap retry changes dependencies, Secrets or the release.
-// The chart rejects every provider transition journal and a conflicting live
-// ucp-config; this refuses them earlier with guidance. A bootstrap applies its
+// The chart admits terminal provider transition journals and, only while applying,
+// the transition's own provider change; this refuses the rest earlier with guidance. A bootstrap applies its
 // own record check. Otherwise a missing record is refused only for a release
 // that has deployed: the chart also admits a published initial bootstrap, and it
 // decides the retries of releases that never deployed.
@@ -296,11 +313,17 @@ func (i *Impl) checkProviderBeforeChange(ctx context.Context, kubeContext string
 	if err != nil {
 		return fmt.Errorf("cannot check the installed TLS provider before %s: %w", operation, err)
 	}
-	_, err = store.kube.CoreV1().ConfigMaps(namespace).Get(ctx, providerTransitionJournal, metav1.GetOptions{})
+	transition := providerTransitionConsented(ctx)
+	journal, err := store.kube.CoreV1().ConfigMaps(namespace).Get(ctx, providerTransitionJournal, metav1.GetOptions{})
 	if err == nil {
-		return fmt.Errorf("cannot %s Radius while provider transition journal %s/%s exists because the chart rejects it; preserve it for an explicit supported migration", operation, namespace, providerTransitionJournal)
-	}
-	if !apierrors.IsNotFound(err) {
+		state, err := decodeProviderTransitionJournal(journal, namespace, release)
+		if err != nil {
+			return fmt.Errorf("cannot %s Radius: %w; preserve the provider transition journal for investigation", operation, err)
+		}
+		if !state.terminal() && !transition {
+			return fmt.Errorf("cannot %s Radius: %w", operation, errUnfinishedProviderTransition(state, &kubeContext))
+		}
+	} else if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("cannot inspect provider transition journal: %w", err)
 	}
 	if bootstrap != nil {
@@ -345,10 +368,25 @@ func (i *Impl) checkProviderBeforeChange(ctx context.Context, kubeContext string
 	if selectedProvider, found, _ := unstructured.NestedString(values, "global", "rbac", "tls", "provider"); found {
 		target = selectedProvider
 	}
-	if provider != target {
-		return fmt.Errorf("cannot %s Radius: ucp-config records TLS provider %q but %q is selected, and provider transitions are unavailable; preserve the installed provider", operation, provider, target)
+	// A consented transition revalidates the installed provider under the operation Lease.
+	if provider != target && !transition {
+		return fmt.Errorf("cannot %s Radius: ucp-config records TLS provider %q but %q is selected; change the provider only with rad upgrade kubernetes --%s", operation, provider, target, confirmProviderOutageFlag)
 	}
 	return nil
+}
+
+type providerTransitionConsentKey struct{}
+
+// withProviderTransitionConsent lets the preflight guards admit an unfinished
+// provider transition journal and a provider change. The executor revalidates
+// both under the operation Lease before it mutates anything.
+func withProviderTransitionConsent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, providerTransitionConsentKey{}, true)
+}
+
+func providerTransitionConsented(ctx context.Context) bool {
+	consented, _ := ctx.Value(providerTransitionConsentKey{}).(bool)
+	return consented
 }
 
 func (i *Impl) checkCompletedProviderJournal(ctx context.Context, store *rotationStore) error {
@@ -358,6 +396,10 @@ func (i *Impl) checkCompletedProviderJournal(ctx context.Context, store *rotatio
 	}
 	if err != nil {
 		return fmt.Errorf("cannot inspect provider transition journal: %w", err)
+	}
+	if providerTransitionConsented(ctx) {
+		_, err := decodeProviderTransitionJournal(journal, store.namespace, store.release)
+		return err
 	}
 	return i.completedProviderJournalValidator(store.namespace, store.release)(journal)
 }
