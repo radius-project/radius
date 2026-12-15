@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tool } from "./bicep-types.mjs";
+import { waitForReleaseState } from "./release-reconciliation.mjs";
 import {
   plannedBicepExtensions,
   usesGhcrBicepExtensions,
@@ -530,7 +531,8 @@ export async function requestAwsPublication(
   stateGithub,
   dispatchGithub,
   plan,
-  sourceSha
+  sourceSha,
+  { core = console, sleep } = {}
 ) {
   const expected = plannedBicepExtensions(plan, sourceSha)[0];
   const branch = `automation/aws-bicep-request-${plan.version.slice(1)}`;
@@ -575,6 +577,7 @@ export async function requestAwsPublication(
     parents: [sourceSha],
     request: request()
   });
+  let createError;
   try {
     await stateGithub.rest.git.createRef({
       ...radius,
@@ -583,15 +586,23 @@ export async function requestAwsPublication(
       request: { ...request(), retries: 0 }
     });
   } catch (error) {
-    if (error.status === 401 || error.status === 403) throw error;
-    const recovered = await read();
-    if (!recovered) throw error;
-    assert.deepEqual(recovered, marker, "Concurrent AWS request conflicts");
+    createError = error;
+  }
+  // GitHub can briefly return 404 for a ref it has just created.
+  const persisted = await waitForReleaseState(read, {
+    core,
+    sleep,
+    cause: createError,
+    failureError: createError,
+    description: `AWS request marker on ${branch}`
+  });
+  if (createError) {
+    assert.deepEqual(persisted, marker, "Concurrent AWS request conflicts");
     // Only the confirmed create winner may dispatch, even if this write landed.
     return;
   }
   assert.deepEqual(
-    await read(),
+    persisted,
     marker,
     "AWS request persistence readback failed"
   );
@@ -610,7 +621,13 @@ export async function requestAwsPublication(
   }
 }
 
-export async function persistAwsEvidence(github, plan, sourceSha, evidence) {
+export async function persistAwsEvidence(
+  github,
+  plan,
+  sourceSha,
+  evidence,
+  { core = console, sleep } = {}
+) {
   validateAwsEvidence(plan, sourceSha, evidence);
   const existing = await readAwsEvidence(github, plan, sourceSha);
   if (existing) {
@@ -642,22 +659,35 @@ export async function persistAwsEvidence(github, plan, sourceSha, evidence) {
     parents: [sourceSha],
     request: request()
   });
+  const branch = `automation/bicep-release-state-${plan.version.slice(1)}`;
+  let createError;
   try {
     await github.rest.git.createRef({
       ...radius,
-      ref: `refs/heads/automation/bicep-release-state-${plan.version.slice(1)}`,
+      ref: `refs/heads/${branch}`,
       sha: commit.sha,
       request: request()
     });
   } catch (error) {
-    const recovered = await readAwsEvidence(github, plan, sourceSha);
-    if (!recovered) throw error;
-    assert.deepEqual(recovered, evidence, "Concurrent AWS evidence conflicts");
+    createError = error;
   }
+  // GitHub can briefly return 404 for a ref it has just created.
+  const persisted = await waitForReleaseState(
+    () => readAwsEvidence(github, plan, sourceSha),
+    {
+      core,
+      sleep,
+      cause: createError,
+      failureError: createError,
+      description: `AWS evidence on ${branch}`
+    }
+  );
   assert.deepEqual(
-    await readAwsEvidence(github, plan, sourceSha),
+    persisted,
     evidence,
-    "AWS evidence persistence readback failed"
+    createError ?
+      "Concurrent AWS evidence conflicts"
+    : "AWS evidence persistence readback failed"
   );
 }
 
@@ -701,7 +731,9 @@ export default async function collect({
     );
     const publishing = await selectAwsPublication(github, plan, sourceSha, {
       dispatch: () =>
-        requestAwsPublication(stateGithub, dispatchGithub, plan, sourceSha)
+        requestAwsPublication(stateGithub, dispatchGithub, plan, sourceSha, {
+          core
+        })
     });
     await save(join(directory, "publishing.json"), publishing);
     core.setOutput("run_id", publishing.runId);
@@ -745,7 +777,7 @@ export default async function collect({
     const evidence = await load(join(directory, "aws-evidence.json"));
     validateAwsEvidence(plan, sourceSha, evidence);
     await observeExtension(evidence.artifact);
-    await persistAwsEvidence(github, plan, sourceSha, evidence);
+    await persistAwsEvidence(github, plan, sourceSha, evidence, { core });
   } else {
     throw new Error(`Unknown Bicep evidence operation: ${operation}`);
   }

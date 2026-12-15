@@ -17,6 +17,7 @@
 // @ts-check
 
 import { errorStatus, getRef } from "./reconcile-release-controller-lock.mjs";
+import { waitForReleaseState } from "./release-reconciliation.mjs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -220,11 +221,12 @@ export async function updateFrozenPreparation({ github, context, core }) {
   core.setOutput("pull-request-url", pull.html_url);
 }
 
-/** @param {{github: any, context: any, core: any}} options */
+/** @param {{github: any, context: any, core: any, sleep?: (milliseconds: number) => Promise<unknown>}} options */
 export default async function reconcileFrozenReleaseSource({
   github,
   context,
-  core
+  core,
+  sleep
 }) {
   const mode = core.getInput("MODE", { required: true });
   const version = core.getInput("VERSION", { required: true });
@@ -317,6 +319,7 @@ export default async function reconcileFrozenReleaseSource({
     )
   );
   if (!reference) {
+    let createError;
     try {
       await github.rest.git.createRef({
         owner,
@@ -326,9 +329,18 @@ export default async function reconcileFrozenReleaseSource({
       });
     } catch (error) {
       if (errorStatus(error) !== 422) throw error;
+      createError = error;
     }
-    reference = await getRef(github, owner, repo, branch);
-    if (!reference) throw new Error(`Could not create ${branch}`);
+    // GitHub can briefly return 404 for a ref it has just created.
+    reference = await waitForReleaseState(
+      () => getRef(github, owner, repo, branch),
+      {
+        core,
+        sleep,
+        cause: createError,
+        description: `Frozen source branch ${branch}`
+      }
+    );
     if (reference.object.sha !== product) {
       await verify(reference);
       return;
@@ -338,8 +350,10 @@ export default async function reconcileFrozenReleaseSource({
   // The App-authenticated API signs one atomic commit, guarded by its parent.
   // An interrupted request is adopted only after its exact tree and signature
   // have been checked; this ref is never reset or force-updated.
+  let created;
+  let commitError;
   try {
-    await commitMetadata(
+    const result = await commitMetadata(
       github,
       `${owner}/${repo}`,
       branch,
@@ -350,16 +364,36 @@ export default async function reconcileFrozenReleaseSource({
         body: trailer
       }
     );
+    created = result.createCommitOnBranch.commit.oid;
   } catch (error) {
-    reference = await getRef(github, owner, repo, branch);
-    if (!reference || reference.object.sha === product) throw error;
+    commitError = error;
+  }
+  // GitHub can serve the product commit for a moment after the write lands,
+  // so a stale read is retried rather than treated as a failed write.
+  reference = await waitForReleaseState(
+    async () => {
+      const observed = await getRef(github, owner, repo, branch);
+      return observed && observed.object.sha !== product ? observed : undefined;
+    },
+    {
+      core,
+      sleep,
+      cause: commitError,
+      failureError: commitError,
+      description:
+        created ?
+          `Frozen metadata commit ${created} on ${branch}`
+        : `Frozen metadata commit on ${branch}`
+    }
+  );
+  if (commitError) {
     core.notice(
       "Adopting the frozen commit after an interrupted creation response"
     );
-  }
-  reference = await getRef(github, owner, repo, branch);
-  if (!reference || reference.object.sha === product) {
-    throw new Error(`No frozen metadata commit was created on ${branch}`);
+  } else if (reference.object.sha !== created) {
+    throw new Error(
+      `${branch} points to ${reference.object.sha}, not the created frozen commit ${created}`
+    );
   }
   await verify(reference);
 }

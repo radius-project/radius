@@ -175,7 +175,10 @@ function fixture() {
     parent: sourceSha,
     files: [{ filename: evidencePath, status: "added" }],
     refWrites: 0,
-    failCreate: false
+    failCreate: false,
+    // Reads that still return 404 for the ref after it is created.
+    lag: 0,
+    staleReads: 0
   };
   const notFound = () => {
     throw Object.assign(new Error("not found"), { status: 404 });
@@ -211,10 +214,15 @@ function fixture() {
         ]
       },
       git: {
-        getRef: async () =>
-          state.evidence ?
-            { data: { object: { sha: "d".repeat(40) } } }
-          : notFound(),
+        getRef: async () => {
+          if (state.staleReads > 0) {
+            state.staleReads--;
+            return notFound();
+          }
+          return state.evidence ?
+              { data: { object: { sha: "d".repeat(40) } } }
+            : notFound();
+        },
         getCommit: async () => ({ data: { tree: { sha: "e".repeat(40) } } }),
         createTree: async ({ tree }) => {
           assert.equal(tree.length, 1);
@@ -238,6 +246,7 @@ function fixture() {
           if (state.evidence)
             throw Object.assign(new Error("exists"), { status: 422 });
           state.evidence = state.pending;
+          state.staleReads = state.lag;
           if (state.failCreate) throw new Error("uncertain create response");
         }
       },
@@ -601,6 +610,52 @@ test("uncertain state creation recovers only identical committed content", async
   f.state.failCreate = true;
   await persistAwsEvidence(f.github, plan, sourceSha, f.evidence);
   assert.equal(f.state.refWrites, 1);
+});
+
+function persistState(f, kind, client, sleeps = []) {
+  const options = {
+    core: { info() {} },
+    sleep: async (milliseconds) => sleeps.push(milliseconds)
+  };
+  return kind === "evidence" ?
+      persistAwsEvidence(f.github, plan, sourceSha, f.evidence, options)
+    : requestAwsPublication(f.github, client, plan, sourceSha, options);
+}
+
+test("state readback waits for a just-created ref; only the create winner dispatches", async () => {
+  for (const kind of ["evidence", "request"]) {
+    for (const failCreate of [false, true]) {
+      const f = fixture();
+      const client = dispatcher();
+      const sleeps = [];
+      f.state.lag = 2;
+      f.state.failCreate = failCreate;
+      await persistState(f, kind, client, sleeps);
+      assert.deepEqual(sleeps, [1000, 2000]);
+      assert.equal(f.state.refWrites, 1);
+      assert.equal(
+        client.calls.length,
+        kind === "request" && !failCreate ? 1 : 0
+      );
+    }
+  }
+});
+
+test("state that never becomes visible fails without dispatch", async () => {
+  for (const kind of ["evidence", "request"]) {
+    const f = fixture();
+    const client = dispatcher();
+    const sleeps = [];
+    f.state.lag = Infinity;
+    await assert.rejects(
+      persistState(f, kind, client, sleeps),
+      new RegExp(
+        `AWS ${kind === "evidence" ? "evidence on automation/bicep-release-state" : "request marker on automation/aws-bicep-request"}-0\\.62\\.0-rc\\.1 was not visible after 5 attempts`
+      )
+    );
+    assert.deepEqual(sleeps, [1000, 2000, 4000, 8000]);
+    assert.equal(client.calls.length, 0);
+  }
 });
 
 test("state rejects wrong parent, altered files, source and new unknown selector", async () => {
