@@ -27,7 +27,9 @@ import (
 
 	"uuid"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsretry "github.com/aws/aws-sdk-go-v2/aws/retry"
+	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/require"
 
@@ -39,6 +41,8 @@ import (
 	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsreplay"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/records"
 	"github.com/radius-project/radius/pkg/ucp/datamodel"
@@ -708,6 +712,58 @@ func Test_Run_WaitingStartThrottled(t *testing.T) {
 			rec := f.record()
 			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
 			require.Equal(t, "token", rec.Properties.ClientToken, "an earlier attempt may have made the resource")
+		})
+	}
+}
+
+// Test_Run_WaitingStartRetriedBySDK checks #13965 against errors a real RDS client returns, with the attempts
+// awsapi.RecordAttempts keeps, as every native handler's client does: AWS answers the first attempt of the worker's
+// deferred create with a 503, which it may have applied, and the SDK's retry with a 4xx. The worker reports the outcome
+// as unknown, as the request does since #14111, so it keeps what finds the resource instead of failing with BadRequest
+// and dropping it. A throttled retry is Throttled.
+func Test_Run_WaitingStartRetriedBySDK(t *testing.T) {
+	if awsreplay.Recording() {
+		t.Skip("the cassette is written by hand from RDS's error responses; recording it needs AWS to fail on purpose")
+	}
+	s := awsreplay.New(t, "testdata/waited-start-retries.json")
+	cfg := s.Config(t.Context())
+	cfg.RetryMaxAttempts = 3
+	cfg.Retryer = func() aws.Retryer {
+		return awsretry.NewStandard(func(o *awsretry.StandardOptions) {
+			o.Backoff = awsretry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+		})
+	}
+	client := rds.NewFromConfig(cfg)
+	create := func() error {
+		_, err := client.CreateTenantDatabase(t.Context(), &rds.CreateTenantDatabaseInput{
+			DBInstanceIdentifier: aws.String("radius-rec-cdb"),
+			TenantDBName:         aws.String("pdbrec"),
+			MasterUsername:       aws.String("admin"),
+			MasterUserPassword:   aws.String("Abc@12345678"),
+		})
+		return err
+	}
+
+	for _, tc := range []struct {
+		name string
+		code string
+	}{
+		{"AWS rejects the retry with TenantDatabaseAlreadyExists", v1.CodeInternal},
+		{"AWS throttles the retry", v1.CodeThrottled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := create()
+			require.True(t, awsapi.Retried(err), "%v", err)
+			f := newStartFixture(t, records.OperationCreate)
+			f.fake.Errors["Create"] = err
+			result := f.run(v1.OperationPut, f.db)
+			require.NotNil(t, result.Error)
+			require.Equal(t, tc.code, result.Error.Code, result.Error.Message)
+			require.Contains(t, result.Error.Message, "an earlier attempt may have reached AWS")
+			rec := f.record()
+			require.Equal(t, v1.ProvisioningStateFailed, rec.ProvisioningState())
+			require.Equal(t, "token", rec.Properties.ClientToken, "an earlier attempt may have made the resource")
+			require.Equal(t, "app-native", rec.Properties.AWSIdentifier)
 		})
 	}
 }

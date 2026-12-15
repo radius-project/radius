@@ -54,19 +54,19 @@ func Test_Boundary_WrongServerSPIFFEID(t *testing.T) {
 // Expected: a request to UCP carrying a forged x-remote-user header, without a verified
 // Kubernetes proxy certificate, is rejected with InvalidAuthenticationInfo (401).
 func Test_Boundary_ForgedRemoteUserHeader(t *testing.T) {
-	t.Skip("enabled by A6")
+	testForgedRemoteUserHeader(t)
 }
 
 // Expected: a deployment engine request for a resource outside the execution record's
 // actions or targets is rejected by UCP with GrantScopeExceeded (403).
 func Test_Boundary_RecordScopeExceeded(t *testing.T) {
-	t.Skip("enabled by B3")
+	t.Skip("not yet runnable in Enforce: needs a live deployment engine execution grant to replay out of scope, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); GrantScopeExceeded is covered by the UCP broker and ARM-RPC handler unit tests")
 }
 
 // Expected: a resource provider or worker receiving inputs that do not hash to the
 // operation's inputHash rejects the work with OperationInputMismatch (409).
 func Test_Boundary_OperationInputMismatch(t *testing.T) {
-	t.Skip("enabled by B5")
+	t.Skip("not yet runnable in Enforce: needs a live operation assigned to a provider so the test can resend it with mismatched inputs, and enforce deployments through the engine are blocked by radius-project/deployment-engine#764 (R12/R14); OperationInputMismatch is covered by the data-access controller unit tests")
 }
 
 // Expected: a controller object in a namespace that is not mapped to the target resource
@@ -91,7 +91,7 @@ func Test_Boundary_ControllerSourceDeletion(t *testing.T) {
 // Expected: a provider writing to the data-access service for an operation it is not
 // assigned to is rejected with OperationNotAssigned (403).
 func Test_Boundary_UnassignedDataAccessWrite(t *testing.T) {
-	t.Skip("enabled by D2")
+	testUnassignedDataAccessWrite(t)
 }
 
 // Expected: an application template that creates a ClusterRole is denied by the
@@ -104,5 +104,5 @@ func Test_Boundary_TemplateClusterRoleDenied(t *testing.T) {
 // and replayed to another component is rejected with InvalidAuthenticationInfo (401)
 // because the audience does not match.
 func Test_Boundary_ExternalModeTokenReplay(t *testing.T) {
-	t.Skip("enabled by A11")
+	testExternalModeTokenReplay(t)
 }

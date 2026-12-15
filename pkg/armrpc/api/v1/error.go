@@ -19,6 +19,7 @@ package v1
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 var (
@@ -66,4 +67,66 @@ func NewClientErrInvalidRequest(message string) *ErrClientRP {
 	err.Message = message
 	err.Code = CodeInvalid
 	return err
+}
+
+// DownstreamError is a non-success response from an internal Radius service that a component
+// called, such as UCP's data-access service or credential broker. It keeps only the HTTP status
+// and the ARM error code. The downstream message is never kept, because it can name protected
+// targets or describe credentials.
+type DownstreamError struct {
+	// Service names the called service in logs, such as "UCP data access".
+	Service string
+
+	// StatusCode is the downstream HTTP status.
+	StatusCode int
+
+	// Code is the downstream ARM error code.
+	Code string
+}
+
+// Error returns the service, status and code, never the downstream message.
+func (e *DownstreamError) Error() string {
+	return fmt.Sprintf("%s returned HTTP %d (%s)", e.Service, e.StatusCode, e.Code)
+}
+
+// downstreamForbiddenCodes and downstreamConflictCodes are the closed sets of downstream codes a
+// caller reports unchanged. Any other code is replaced by the generic code for its status.
+var (
+	downstreamForbiddenCodes = map[string]bool{
+		CodeAuthorizationFailed:      true,
+		CodeExecutionRecordNotActive: true,
+		CodeGrantScopeExceeded:       true,
+		CodeOperationNotAssigned:     true,
+		CodeQueueWaitLimitExceeded:   true,
+		CodeCredentialIssuanceDenied: true,
+		CodeAdmissionPolicyDenied:    true,
+	}
+	downstreamConflictCodes = map[string]bool{
+		CodeConflict:               true,
+		CodeOperationInputMismatch: true,
+		CodeOperationCanceled:      true,
+		CodeSourceDeleting:         true,
+	}
+)
+
+// Public returns the HTTP status and error details a caller reports for e. A 403 stays 403 and a
+// 409 stays 409, keeping the downstream code when it is in the closed set and otherwise using
+// AuthorizationFailed or Conflict. Every other status is reported as 500 Internal. The message is
+// fixed text, so no downstream message reaches the caller.
+func (e *DownstreamError) Public() (int, ErrorDetails) {
+	switch e.StatusCode {
+	case http.StatusForbidden:
+		code := CodeAuthorizationFailed
+		if downstreamForbiddenCodes[e.Code] {
+			code = e.Code
+		}
+		return http.StatusForbidden, ErrorDetails{Code: code, Message: fmt.Sprintf("%s denied the request.", e.Service)}
+	case http.StatusConflict:
+		code := CodeConflict
+		if downstreamConflictCodes[e.Code] {
+			code = e.Code
+		}
+		return http.StatusConflict, ErrorDetails{Code: code, Message: fmt.Sprintf("%s rejected the request because of a conflict.", e.Service)}
+	}
+	return http.StatusInternalServerError, ErrorDetails{Code: CodeInternal, Message: fmt.Sprintf("%s failed with HTTP %d.", e.Service, e.StatusCode)}
 }
