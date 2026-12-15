@@ -264,6 +264,20 @@ de:
     # in-cluster CA. Override when the API server certificate does not cover
     # kubernetes.default.svc. Empty uses https://kubernetes.default.svc:443.
     apiServer: ""
+  # Experimental single-replica Kubernetes persistence for deployment state.
+  # Volatile preserves the existing in-memory behavior and renders no persistence
+  # Secret, key mount, readiness probe, or persistence-specific RBAC.
+  persistence:
+    mode: Volatile
+    # Stable Secret name for the encrypted state document. In Kubernetes mode the
+    # chart creates this empty Opaque Secret with helm.sh/resource-policy=keep and
+    # never templates its data, so upgrades and rollbacks do not reset runtime state.
+    stateSecretName: deployment-engine-state
+    # Name of an existing operator-managed Secret containing key `key`. Kubernetes
+    # decodes Secret data before mounting it; the mounted file must contain exactly
+    # 32 random bytes, not a base64 string. The chart never creates or rotates this
+    # Secret, keeping key bytes out of Helm values and release history.
+    encryptionKeySecretName: ""
   resources:
     requests:
       # request memory is the average memory usage + 10% buffer.

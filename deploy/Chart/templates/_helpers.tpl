@@ -358,6 +358,57 @@ host the API server certificate covers.
 {{- $endpoint -}}
 {{- end -}}
 
+{{/* Returns and validates the deployment-engine persistence mode. */}}
+{{- define "radius.de.persistence.mode" -}}
+{{- $settings := .Values.de.persistence | default dict -}}
+{{- $mode := "Volatile" -}}
+{{- if hasKey $settings "mode" -}}
+{{- $mode = $settings.mode -}}
+{{- end -}}
+{{- if not (kindIs "string" $mode) -}}
+{{- fail "de.persistence.mode must be a string" -}}
+{{- end -}}
+{{- if not (has $mode (list "Volatile" "Kubernetes")) -}}
+{{- fail "de.persistence.mode must be Volatile or Kubernetes" -}}
+{{- end -}}
+{{- if and (eq $mode "Kubernetes") (eq (.Values.de.image | default "deployment-engine") "deployment-engine") (empty .Values.de.tag) -}}
+{{- fail "de.persistence.mode=Kubernetes requires an explicitly selected compatible engine image via de.image or de.tag" -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
+
+{{/* Returns the stable Kubernetes state Secret name. */}}
+{{- define "radius.de.persistence.stateSecretName" -}}
+{{- $settings := .Values.de.persistence | default dict -}}
+{{- $name := $settings.stateSecretName | default "deployment-engine-state" -}}
+{{- if not (kindIs "string" $name) -}}
+{{- fail "de.persistence.stateSecretName must be a string" -}}
+{{- end -}}
+{{- if or (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name)) -}}
+{{- fail "de.persistence.stateSecretName must be a valid Kubernetes Secret name" -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
+{{/* Returns the required existing encryption-key Secret name in Kubernetes mode. */}}
+{{- define "radius.de.persistence.encryptionKeySecretName" -}}
+{{- $settings := .Values.de.persistence | default dict -}}
+{{- $name := $settings.encryptionKeySecretName | default "" -}}
+{{- if not (kindIs "string" $name) -}}
+{{- fail "de.persistence.encryptionKeySecretName must be a string" -}}
+{{- end -}}
+{{- if and (eq (include "radius.de.persistence.mode" .) "Kubernetes") (empty $name) -}}
+{{- fail "de.persistence.encryptionKeySecretName is required when de.persistence.mode=Kubernetes" -}}
+{{- end -}}
+{{- if and (not (empty $name)) (or (gt (len $name) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $name))) -}}
+{{- fail "de.persistence.encryptionKeySecretName must be a valid Kubernetes Secret name" -}}
+{{- end -}}
+{{- if and (eq (include "radius.de.persistence.mode" .) "Kubernetes") (eq $name (include "radius.de.persistence.stateSecretName" .)) -}}
+{{- fail "de.persistence.encryptionKeySecretName must differ from de.persistence.stateSecretName" -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
 {{/*
 Returns the Pod Security Admission level (baseline or restricted) from global.rbac.podSecurityLevel.
 An empty value defaults to baseline. Fails rendering for any other value.
