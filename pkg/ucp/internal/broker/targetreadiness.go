@@ -5,6 +5,8 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	runtime_client "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // TargetProvisioning is the RBAC UCP creates on a remote target when the target kubeconfig may.
@@ -38,6 +41,15 @@ type TargetProvisioning struct {
 
 // targetManagedByLabel marks target objects UCP created. UCP updates only objects that carry it.
 const targetManagedByLabel = "app.kubernetes.io/managed-by"
+
+// recipeInstallAnnotation records, on a recipe service account UCP created, the installation
+// that created it. UCP binds, and later deletes, only an account that carries its own value.
+const recipeInstallAnnotation = "radius.dev/recipe-install"
+
+// recipeSubjectAnnotationPrefix, followed by the installation ID, records on a recipe
+// ClusterRoleBinding UCP manages the subject that installation added, as <namespace>/<name>.
+// UCP removes only subjects it recorded, so operators' and other installations' subjects stay.
+const recipeSubjectAnnotationPrefix = "radius.dev/recipe-subject-"
 
 // targetReadinessRetry is how long a failed readiness check is reported before it is repeated.
 const targetReadinessRetry = 10 * time.Second
@@ -127,6 +139,13 @@ func (r *RemoteTarget) invalidate() {
 // checks the permissions the broker uses on every issuance. It returns a *TargetNotReadyError
 // for what is still missing, or another error when the target cannot be read.
 func (r *RemoteTarget) reconcile(ctx context.Context) error {
+	if r.install == "" {
+		install, err := r.installID(ctx)
+		if err != nil {
+			return err
+		}
+		r.install = install
+	}
 	report := &TargetNotReadyError{}
 	steps := []func(context.Context, *TargetNotReadyError) error{
 		r.ensureRecipeIdentity, r.ensureTemplateRole, r.checkAccess,
@@ -140,6 +159,29 @@ func (r *RemoteTarget) reconcile(ctx context.Context) error {
 		return nil
 	}
 	return report
+}
+
+// installID identifies this Radius installation on a target that several installations may
+// share: the control-plane cluster's kube-system Namespace UID and the control-plane namespace.
+func (r *RemoteTarget) installID(ctx context.Context) (string, error) {
+	system := &corev1.Namespace{}
+	if err := r.controlPlane.Get(ctx, runtime_client.ObjectKey{Name: "kube-system"}, system); err != nil {
+		return "", fmt.Errorf("identify the control-plane cluster: %w", err)
+	}
+	if system.UID == "" {
+		return "", errors.New("identify the control-plane cluster: kube-system namespace UID is empty")
+	}
+	sum := sha256.Sum256([]byte(string(system.UID) + "/" + r.identities.ControlPlaneNamespace))
+	return hex.EncodeToString(sum[:8]), nil
+}
+
+func (r *RemoteTarget) subjectAnnotation() string { return recipeSubjectAnnotationPrefix + r.install }
+
+func subjectString(subject rbacv1.Subject) string { return subject.Namespace + "/" + subject.Name }
+
+// ownsRecipeAccount reports whether this installation created account.
+func (r *RemoteTarget) ownsRecipeAccount(account metav1.Object) bool {
+	return managedByUCP(account) && account.GetAnnotations()[recipeInstallAnnotation] == r.install
 }
 
 func provisioningLabels(name string) map[string]string {
@@ -205,17 +247,20 @@ func (r *RemoteTarget) ensureRecipeIdentity(ctx context.Context, report *TargetN
 		func() (*corev1.ServiceAccount, error) { return accounts.Get(ctx, name, metav1.GetOptions{}) },
 		func() (*corev1.ServiceAccount, error) {
 			return accounts.Create(ctx, &corev1.ServiceAccount{
-				ObjectMeta:                   metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: provisioningLabels(name)},
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: provisioningLabels(name),
+					Annotations: map[string]string{recipeInstallAnnotation: r.install}},
 				AutomountServiceAccountToken: &automount,
 			}, metav1.CreateOptions{})
 		})
 	if err != nil {
 		return err
 	}
-	if err := r.ensureRecipeBinding(ctx, report, account != nil && managedByUCP(account)); err != nil {
+	// Prune first, so the current binding no longer holds a subject this installation recorded
+	// before identityNamespace changed when ensureRecipeBinding records the current one.
+	if err := r.pruneRecipeBindings(ctx, report); err != nil {
 		return err
 	}
-	return r.pruneRecipeBindings(ctx, report)
+	return r.ensureRecipeBinding(ctx, report, account != nil && r.ownsRecipeAccount(account))
 }
 
 // ensureRecipeBinding binds the recipe service account to the configured recipe ClusterRole. It
@@ -242,8 +287,9 @@ func (r *RemoteTarget) ensureRecipeBinding(ctx context.Context, report *TargetNo
 	if bindable {
 		create = func() (*rbacv1.ClusterRoleBinding, error) {
 			return bindings.Create(ctx, &rbacv1.ClusterRoleBinding{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: provisioningLabels(RecipeServiceAccount)},
-				RoleRef:    roleRef, Subjects: []rbacv1.Subject{subject},
+				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: provisioningLabels(RecipeServiceAccount),
+					Annotations: map[string]string{r.subjectAnnotation(): subjectString(subject)}},
+				RoleRef: roleRef, Subjects: []rbacv1.Subject{subject},
 			}, metav1.CreateOptions{})
 		}
 	} else {
@@ -264,17 +310,21 @@ func (r *RemoteTarget) ensureRecipeBinding(ctx context.Context, report *TargetNo
 		return nil
 	}
 	existing.Subjects = append(existing.Subjects, subject)
+	if existing.Annotations == nil {
+		existing.Annotations = map[string]string{}
+	}
+	existing.Annotations[r.subjectAnnotation()] = subjectString(subject)
 	return r.updateTarget(report, "update clusterrolebindings "+name, func() error {
 		_, err := bindings.Update(ctx, existing, metav1.UpdateOptions{})
 		return err
 	})
 }
 
-// pruneRecipeBindings removes the recipe service account from the recipe bindings UCP created
-// for a recipe ClusterRole other than the configured one, such as after recipeClusterRole is
-// narrowed, and deletes a binding that is left without subjects. Other installations that share
-// the target keep their subjects. A kubeconfig that may not list ClusterRoleBindings could not
-// have created them, so UCP then skips the step.
+// pruneRecipeBindings undoes this installation's recipe grants that the configuration no longer
+// uses: a subject it recorded on a binding of a previous recipeClusterRole, or a subject for a
+// previous identityNamespace. It deletes a binding left without subjects and, best effort, the
+// previous recipe service account when this installation created it. It never removes a subject
+// it did not record, so operators' and other installations' grants stay.
 func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNotReadyError) error {
 	bindings := r.tokens.RbacV1().ClusterRoleBindings()
 	selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: map[string]string{
@@ -282,23 +332,33 @@ func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNo
 	}})
 	list, err := bindings.List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if apierrors.IsForbidden(err) {
-		return nil
+		return r.requireListIfCreator(ctx, report)
 	} else if err != nil {
 		return fmt.Errorf("list recipe ClusterRoleBindings on the remote target: %w", err)
 	}
-	subject := r.recipeSubject()
-	current := ""
+	key, current := r.subjectAnnotation(), subjectString(r.recipeSubject())
+	currentBinding := ""
 	if role := r.identities.Provisioning.RecipeClusterRole; role != "" {
-		current = recipeBindingName(role)
+		currentBinding = recipeBindingName(role)
 	}
 	for i := range list.Items {
 		binding := &list.Items[i]
-		if binding.Name == current || !slices.Contains(binding.Subjects, subject) {
+		recorded, ok := binding.Annotations[key]
+		if !ok || (binding.Name == currentBinding && recorded == current) {
 			continue
 		}
-		binding.Subjects = slices.DeleteFunc(binding.Subjects, func(s rbacv1.Subject) bool { return s == subject })
+		namespace, name, _ := strings.Cut(recorded, "/")
+		stale := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: namespace}
+		if recorded != current {
+			if err := r.deleteRecipeAccount(ctx, namespace, name); err != nil {
+				return err
+			}
+		}
+		binding.Subjects = slices.DeleteFunc(binding.Subjects, func(s rbacv1.Subject) bool { return s == stale })
+		delete(binding.Annotations, key)
+		reason := " (it holds a recipe grant this installation no longer uses)"
 		if len(binding.Subjects) == 0 {
-			err = r.updateTarget(report, "delete clusterrolebindings "+binding.Name+" (it grants a previous recipe ClusterRole)", func() error {
+			err = r.updateTarget(report, "delete clusterrolebindings "+binding.Name+reason, func() error {
 				err := bindings.Delete(ctx, binding.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{ResourceVersion: &binding.ResourceVersion}})
 				if apierrors.IsNotFound(err) {
 					return nil
@@ -306,7 +366,7 @@ func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNo
 				return err
 			})
 		} else {
-			err = r.updateTarget(report, "update clusterrolebindings "+binding.Name+" (it grants a previous recipe ClusterRole)", func() error {
+			err = r.updateTarget(report, "update clusterrolebindings "+binding.Name+reason, func() error {
 				_, err := bindings.Update(ctx, binding, metav1.UpdateOptions{})
 				return err
 			})
@@ -316,6 +376,46 @@ func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNo
 		}
 	}
 	return nil
+}
+
+// requireListIfCreator handles a kubeconfig that may not list ClusterRoleBindings. One that may
+// create them could have created recipe grants it now cannot find to remove, so UCP reports the
+// missing list permission. One that may not create them, such as the narrow kubeconfig in the
+// chart README, has no grants to remove, and UCP skips the step.
+func (r *RemoteTarget) requireListIfCreator(ctx context.Context, report *TargetNotReadyError) error {
+	create := accessCheck{verb: "create", group: rbacv1.GroupName, resource: "clusterrolebindings", clusterScoped: true}
+	allowed, err := r.allowed(ctx, create)
+	if err != nil || !allowed {
+		return err
+	}
+	list := create
+	list.verb = "list"
+	report.Denied = append(report.Denied, list.String()+" (UCP may create recipe ClusterRoleBindings and must find them to remove previous grants)")
+	return nil
+}
+
+// deleteRecipeAccount deletes a previous recipe service account when this installation created
+// it. It is best effort: the binding entry, which grants the role, is what must be removed, so a
+// missing account, or one the kubeconfig may not read or delete, is left alone.
+func (r *RemoteTarget) deleteRecipeAccount(ctx context.Context, namespace, name string) error {
+	if namespace == "" || name == "" {
+		return nil
+	}
+	accounts := r.tokens.CoreV1().ServiceAccounts(namespace)
+	account, err := accounts.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("read previous recipe ServiceAccount %s/%s on the remote target: %w", namespace, name, err)
+	}
+	if !r.ownsRecipeAccount(account) {
+		return nil
+	}
+	err = accounts.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &account.UID}})
+	if err == nil || apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return fmt.Errorf("delete previous recipe ServiceAccount %s/%s on the remote target: %w", namespace, name, err)
 }
 
 func recipeBindingName(role string) string { return RecipeServiceAccount + "-" + role }
@@ -416,22 +516,30 @@ func (r *RemoteTarget) accessChecks() []accessCheck {
 // checkAccess asks the target API server, with SelfSubjectAccessReview, whether the kubeconfig
 // holds each permission in accessChecks.
 func (r *RemoteTarget) checkAccess(ctx context.Context, report *TargetNotReadyError) error {
-	reviews := r.tokens.AuthorizationV1().SelfSubjectAccessReviews()
 	for _, check := range r.accessChecks() {
-		review, err := reviews.Create(ctx, &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: check.verb, Group: check.group, Resource: check.resource, Subresource: check.subresource,
-				Namespace: check.namespace, Name: check.name,
-			},
-		}}, metav1.CreateOptions{})
+		allowed, err := r.allowed(ctx, check)
 		if err != nil {
-			return fmt.Errorf("check %q on the remote target: %w", check, err)
+			return err
 		}
-		if !review.Status.Allowed {
+		if !allowed {
 			report.Denied = append(report.Denied, check.String())
 		}
 	}
 	return nil
+}
+
+// allowed asks the target API server, with a SelfSubjectAccessReview, whether the kubeconfig holds check.
+func (r *RemoteTarget) allowed(ctx context.Context, check accessCheck) (bool, error) {
+	review, err := r.tokens.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+		ResourceAttributes: &authorizationv1.ResourceAttributes{
+			Verb: check.verb, Group: check.group, Resource: check.resource, Subresource: check.subresource,
+			Namespace: check.namespace, Name: check.name,
+		},
+	}}, metav1.CreateOptions{})
+	if err != nil {
+		return false, fmt.Errorf("check %q on the remote target: %w", check, err)
+	}
+	return review.Status.Allowed, nil
 }
 
 // issuanceNotReady wraps err in a *TargetNotReadyError when the target refused a token or

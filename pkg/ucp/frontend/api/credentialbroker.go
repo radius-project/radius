@@ -225,10 +225,11 @@ func (s *Service) kubernetesIssuers(config *ucp.KubernetesIssuerConfig, options 
 	templateNamespace := cmp.Or(config.TemplateNamespace, broker.DefaultTemplateNamespace)
 	if remote != nil {
 		options.RemoteTarget, err = broker.NewRemoteTargetFromKubeconfig(remote.Kubeconfig, clients.Runtime, broker.TargetIdentities{
-			Namespace:            remote.Namespace,
-			RecipeServiceAccount: broker.RecipeServiceAccount,
-			TemplateNamespace:    templateNamespace,
-			Provisioning:         targetProvisioning(remote.Provisioning),
+			Namespace:             remote.Namespace,
+			RecipeServiceAccount:  broker.RecipeServiceAccount,
+			TemplateNamespace:     templateNamespace,
+			Provisioning:          targetProvisioning(remote.Provisioning),
+			ControlPlaneNamespace: s.options.Config.Authorization.EffectiveControlPlaneNamespace(),
 		})
 		return err
 	}

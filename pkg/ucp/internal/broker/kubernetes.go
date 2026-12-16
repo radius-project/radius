@@ -99,6 +99,9 @@ type TargetIdentities struct {
 	RecipeServiceAccount string
 	TemplateNamespace    string
 	Provisioning         TargetProvisioning
+	// ControlPlaneNamespace is the control-plane namespace. With the control-plane cluster's
+	// identity it tells this installation's target objects apart from other installations'.
+	ControlPlaneNamespace string
 }
 
 // RemoteTarget issues tokens on the remote target cluster. It is the only
@@ -115,7 +118,10 @@ type RemoteTarget struct {
 	// context pins, or empty.
 	defaultNamespace string
 	readiness        targetReadiness
-	now              func() time.Time
+	// install identifies this installation on the target; see installID. reconcile sets it
+	// under the readiness mutex.
+	install string
+	now     func() time.Time
 }
 
 var _ KubernetesIssuer = (*RemoteTarget)(nil)
@@ -244,9 +250,31 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 	}, nil
 }
 
-// sweepTemplateIdentities removes the target template identities of deleted environments.
+// sweepTemplateIdentities removes the target template identities of deleted environments, and
+// the recipe grants this installation no longer uses, such as one an old UCP pod recreated
+// during a rollout that changed identityNamespace.
 func (r *RemoteTarget) sweepTemplateIdentities(ctx context.Context, exists EnvironmentExistsFunc) error {
-	return r.templates.sweep(ctx, exists)
+	return errors.Join(r.templates.sweep(ctx, exists), r.sweepRecipeGrants(ctx))
+}
+
+// sweepRecipeGrants prunes the recipe grants of a ready target. Until the target is ready, the
+// readiness check prunes them.
+func (r *RemoteTarget) sweepRecipeGrants(ctx context.Context) error {
+	r.readiness.mu.Lock()
+	defer r.readiness.mu.Unlock()
+	if !r.readiness.ready {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, targetReadinessTimeout)
+	defer cancel()
+	report := &TargetNotReadyError{}
+	if err := r.pruneRecipeBindings(ctx, report); err != nil {
+		return err
+	}
+	if !report.empty() {
+		return report
+	}
+	return nil
 }
 
 // remoteTokenError reports a refused token request for the target service account. A missing
