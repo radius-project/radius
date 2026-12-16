@@ -49,7 +49,7 @@ func RequireVerifiedCaller(mode authz.Mode, pathBase string, options CallerAdmis
 			err := authz.Apply(r.Context(), mode, authz.Decision{
 				Code:   v1.CodeInvalidAuthenticationInfo,
 				Action: r.Method,
-				Target: r.URL.Path,
+				Target: RedactTarget(r.URL.Path),
 				Rule:   "verifiedCaller",
 			})
 			if err == nil {

@@ -94,3 +94,14 @@ func TestRequireVerifiedCaller_NoPathBase(t *testing.T) {
 		require.Equal(t, status, response.Code, path)
 	}
 }
+
+func TestRequireVerifiedCaller_RedactsProtectedTargets(t *testing.T) {
+	t.Parallel()
+	handler := RequireVerifiedCaller(authz.ModeEnforce, "", CallerAdmissionOptions{})(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/providers/Radius.Core/roleAssignments/private-id", nil))
+	require.Equal(t, http.StatusUnauthorized, response.Code)
+	require.NotContains(t, response.Body.String(), "private-id")
+	require.Contains(t, response.Body.String(), redactedTarget)
+}
