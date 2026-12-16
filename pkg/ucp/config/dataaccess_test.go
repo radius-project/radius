@@ -23,12 +23,19 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
+	"github.com/radius-project/radius/pkg/components/queue"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
-func Test_NewDataAccessClientFromUCPConfig(t *testing.T) {
+const providerTarget = "/planes/radius/local/resourceGroups/g/providers/Applications.Core/containers/c"
+
+// Data access and the credential broker share the internal origin and its rules.
+func Test_ClientsFromUCPConfig(t *testing.T) {
 	certDir, tokenDir, _ := writeCertificate(t, "ucp")
 	on := func(mode authz.Mode) authz.Options {
 		return authz.Options{Mode: mode, CertificateDirectory: certDir, TokenDirectory: tokenDir, Namespace: "radius-system"}
@@ -66,42 +73,84 @@ func Test_NewDataAccessClientFromUCPConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			client, err := NewDataAccessClientFromUCPConfig(tt.option, tt.authorization)
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				require.Nil(t, client)
-				return
+			dataAccess, err := NewDataAccessClientFromUCPConfig(tt.option, tt.authorization)
+			broker, brokerErr := NewCredentialBrokerClientFromUCPConfig(tt.option, tt.authorization)
+			for _, result := range []struct {
+				isNil bool
+				err   error
+			}{{dataAccess == nil, err}, {broker == nil, brokerErr}} {
+				if tt.wantErr != "" {
+					require.ErrorContains(t, result.err, tt.wantErr)
+				} else {
+					require.NoError(t, result.err)
+				}
+				require.Equal(t, tt.wantNil || tt.wantErr != "", result.isNil)
 			}
-			require.NoError(t, err)
-			if tt.wantNil {
-				require.Nil(t, client)
-				return
-			}
-			require.NotNil(t, client)
 		})
 	}
 }
 
-// Data access calls the internal route at the configured origin with this
+// Both clients call their internal route at the configured origin with this
 // component's token, independent of the business connection.
-func Test_NewDataAccessClientFromUCPConfig_CallsOrigin(t *testing.T) {
+func Test_ClientsFromUCPConfig_CallOrigin(t *testing.T) {
 	_, tokenDir, _ := writeCertificate(t, "ucp")
-	var path, bearer string
+	var paths []string
+	var bearer string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, bearer = r.URL.Path, r.Header.Get("Authorization")
+		paths, bearer = append(paths, r.URL.Path), r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":{"code":"NotFound","message":"missing"}}`))
 	}))
 	defer server.Close()
+	option := &UCPOptions{Kind: UCPConnectionKindKubernetes, DataAccessEndpoint: server.URL}
+	external := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, TokenDirectory: tokenDir, Namespace: "radius-system"}
 
-	client, err := NewDataAccessClientFromUCPConfig(
-		&UCPOptions{Kind: UCPConnectionKindKubernetes, DataAccessEndpoint: server.URL},
-		authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, TokenDirectory: tokenDir, Namespace: "radius-system"})
+	client, err := NewDataAccessClientFromUCPConfig(option, external)
 	require.NoError(t, err)
-
-	_, err = client.Get(t.Context(), dataaccess.Read{Target: "/planes/radius/local/resourceGroups/g/providers/Applications.Core/containers/c"})
+	_, err = client.Get(t.Context(), dataaccess.Read{Target: providerTarget})
 	require.ErrorIs(t, err, &database.ErrNotFound{})
-	require.Equal(t, dataaccess.Path+"/get", path)
 	require.Equal(t, "Bearer "+testToken, bearer)
+
+	broker, err := NewCredentialBrokerClientFromUCPConfig(option, external)
+	require.NoError(t, err)
+	_, err = broker.AWSToken(t.Context(), credentialbroker.Grant{})
+	require.Error(t, err)
+	require.Equal(t, []string{dataaccess.Path + "/get", credentialbroker.AWSTokenPath}, paths)
+}
+
+func Test_NewProviderDatabase(t *testing.T) {
+	_, tokenDir, _ := writeCertificate(t, "ucp")
+	ucp := &UCPOptions{Kind: UCPConnectionKindKubernetes, DataAccessEndpoint: "http://ucp.radius-system.svc:9444"}
+	// Unreachable credentials: any attempt to open the backend fails the test.
+	postgres := databaseprovider.Options{Provider: databaseprovider.TypePostgreSQL, PostgreSQL: databaseprovider.PostgreSQLOptions{URL: "postgres://applications_rp@127.0.0.1:1/applications_rp?connect_timeout=1"}}
+	object := &database.Object{Metadata: database.Metadata{ID: providerTarget}, Data: map[string]any{}}
+
+	store, client, err := NewProviderDatabase(t.Context(), ucp, authz.Options{}, databaseprovider.Options{Provider: databaseprovider.TypeInMemory})
+	require.NoError(t, err)
+	require.Nil(t, client, "off opens the configured backend")
+	require.NoError(t, store.Save(t.Context(), object))
+
+	for _, mode := range []authz.Mode{authz.ModeEnforce} {
+		options := authz.Options{Mode: mode, TLSProvider: authz.TLSProviderExternal, TokenDirectory: tokenDir, Namespace: "radius-system"}
+		store, client, err := NewProviderDatabase(t.Context(), ucp, options, postgres)
+		require.NoError(t, err, "%s never opens the backend", mode)
+		require.NotNil(t, client)
+		// Writes without a held operation are denied locally, never written directly.
+		var denied *authz.DeniedError
+		require.ErrorAs(t, store.Save(t.Context(), object), &denied)
+		require.Equal(t, v1.CodeOperationNotAssigned, denied.Code)
+
+		_, _, err = NewProviderDatabase(t.Context(), &UCPOptions{Kind: UCPConnectionKindKubernetes}, options, postgres)
+		require.ErrorContains(t, err, ".ucp.dataAccessEndpoint is required", "%s without an endpoint fails startup", mode)
+	}
+}
+
+func Test_ProviderProducerQueue(t *testing.T) {
+	q := NewProviderProducerQueue()
+	require.ErrorIs(t, q.Enqueue(t.Context(), &queue.Message{}), ErrProviderEnqueue)
+	_, err := q.Dequeue(t.Context(), queue.QueueClientConfig{})
+	require.ErrorIs(t, err, ErrProviderEnqueue)
+	require.ErrorIs(t, q.FinishMessage(t.Context(), &queue.Message{}), ErrProviderEnqueue)
+	require.ErrorIs(t, q.ExtendMessage(t.Context(), &queue.Message{}), ErrProviderEnqueue)
 }

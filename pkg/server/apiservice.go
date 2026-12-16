@@ -26,6 +26,8 @@ import (
 	apictrl "github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 )
 
@@ -61,18 +63,24 @@ func (s *APIService) Run(ctx context.Context) error {
 		return err
 	}
 
-	dataAccess, dataAccessClient, err := newDataAccessResolver(s.Options.Config, databaseClient)
-	if err != nil {
-		return err
-	}
+	dataAccess := newDataAccessResolver(s.Options.Config.Authorization.EffectiveMode(), s.DataAccessClient, databaseClient)
 	// In enforce mode, every routed write must carry a verifiable execution envelope.
 	var ingress server.Ingress
-	if dataAccessClient != nil {
-		frontendIngress, err := dataaccess.NewFrontendIngress(dataAccessClient, "applications-rp")
-		if err != nil {
+	if s.DataAccessClient != nil {
+		if ingress, err = dataaccess.NewFrontendIngress(s.DataAccessClient, "applications-rp"); err != nil {
 			return err
 		}
-		ingress = frontendIngress
+	}
+
+	// In enforce, UCP creates environment and application namespaces on the deployment target.
+	// A nil client must stay a nil interface.
+	var namespaces credentialbroker.KubernetesNamespaceEnsurer
+	broker, err := config.NewCredentialBrokerClientFromUCPConfig(&s.Options.Config.UCP, s.Options.Config.Authorization)
+	if err != nil {
+		return fmt.Errorf("failed to initialize credential broker client: %w", err)
+	}
+	if broker != nil {
+		namespaces = broker
 	}
 
 	address := fmt.Sprintf("%s:%d", s.Options.Config.Server.Host, s.Options.Config.Server.Port)
@@ -95,6 +103,7 @@ func (s *APIService) Run(ctx context.Context) error {
 					StatusManager:  s.OperationStatusManager,
 					Authorization:  s.Options.Config.Authorization,
 					DataAccess:     dataAccess,
+					Namespaces:     namespaces,
 				}
 
 				validator, err := builder.NewOpenAPIValidator(ctx, opts.PathBase, b.Namespace())

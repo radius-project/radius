@@ -94,6 +94,22 @@ func (s *environmentScopes) CloudScope(ctx context.Context, environment string) 
 	return execution.EnvironmentCloudScope(id.Type(), body)
 }
 
+// KubernetesNamespace implements execution.EnvironmentScopes. It returns the
+// Kubernetes namespace the environment's stored record names, which is empty
+// when it names none. Any failure other than a missing environment is an
+// error, so the caller fails closed.
+func (s *environmentScopes) KubernetesNamespace(ctx context.Context, environment string) (string, error) {
+	id, body, err := s.read(ctx, environment, environmentAPIVersions)
+	if errors.Is(err, errResourceNotFound) {
+		return "", fmt.Errorf("%w: %w", execution.ErrEnvironmentNotFound, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	namespace, _, err := execution.EnvironmentKubernetesNamespace(id.Type(), body)
+	return namespace, err
+}
+
 // ApplicationEnvironment implements execution.EnvironmentScopes. It returns
 // the application's stored properties.environment, which is empty when the
 // record names none. Any failure other than a missing application is an

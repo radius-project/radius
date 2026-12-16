@@ -132,6 +132,13 @@ type Approval struct {
 	// and no deployment bounds, bodies, recipe, provenance or parent. The
 	// submitter is the provider that owns the target. See ValidateDirect.
 	Direct bool `json:"direct,omitempty"`
+	// KubernetesNamespaces are the namespaces of the Kubernetes extension
+	// resources a deployment record's expansion reads or writes, sorted.
+	// UCP approved each only as the Kubernetes namespace of an environment
+	// the deployment binds, and a nested record keeps its parent's. The
+	// broker issues the template identity's token for a held deployment only
+	// for one of them.
+	KubernetesNamespaces []string `json:"kubernetesNamespaces,omitempty"`
 }
 
 // ApplicationIDs returns every application the approved work names.

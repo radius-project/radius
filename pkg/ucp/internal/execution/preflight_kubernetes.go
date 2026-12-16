@@ -4,12 +4,15 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 )
 
@@ -23,9 +26,8 @@ const kubernetesExtension = "Kubernetes"
 
 // ErrKubernetesNamespaceUnbound denies a deployment with a Kubernetes extension
 // operation outside every namespace UCP binds to an environment the deployment
-// binds, including a cluster-scoped resource, which has no namespace. UCP does
-// not yet bind any namespace, so it denies every Kubernetes extension
-// operation.
+// binds, including a cluster-scoped resource, which has no namespace. See
+// Authority.checkKubernetesNamespaces.
 var ErrKubernetesNamespaceUnbound = errors.New("the deployment reads or writes a Kubernetes resource outside a namespace bound to an environment the deployment binds")
 
 var kubernetesTargetPattern = regexp.MustCompile(`^/planes/kubernetes/local/namespaces/([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)/providers/(core|[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)/([A-Z][A-Za-z0-9]{0,62})/([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)$`)
@@ -103,4 +105,66 @@ func (e *expansion) kubernetes(op preflight.Operation, id string) error {
 	}
 	e.kubernetesOperations = append(e.kubernetesOperations, k)
 	return nil
+}
+
+// checkKubernetesNamespaces approves plan's Kubernetes extension operations.
+// Each must be in the Kubernetes namespace of an environment the plan binds:
+// the namespace the expansion's own write of that environment names, with an
+// empty one resolved to the deployment target's default as the resource
+// provider resolves it, else the namespace the existing environment's stored
+// record names. It returns the sorted, distinct namespaces the operations use,
+// which the approval carries to the credential broker.
+func (a *Authority) checkKubernetesNamespaces(ctx context.Context, req *http.Request, plan DeploymentPlan) ([]string, error) {
+	if len(plan.Kubernetes) == 0 {
+		return nil, nil
+	}
+	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	if len(environments) == 0 {
+		return nil, badRequest(fmt.Errorf("%w: the deployment names no environment", ErrKubernetesNamespaceUnbound))
+	}
+	bound := make([]string, 0, len(environments))
+	for _, environment := range environments {
+		namespace, err := a.kubernetesNamespace(ctx, req, plan, environment)
+		if err != nil {
+			return nil, err
+		}
+		if namespace != "" {
+			bound = append(bound, namespace)
+		}
+	}
+	var namespaces []string
+	for _, op := range plan.Kubernetes {
+		if !slices.Contains(bound, op.Namespace) {
+			return nil, badRequest(ErrKubernetesNamespaceUnbound)
+		}
+		namespaces = append(namespaces, op.Namespace)
+	}
+	slices.Sort(namespaces)
+	return slices.Compact(namespaces), nil
+}
+
+// kubernetesNamespace returns the Kubernetes namespace environment binds, or
+// "" when it binds none.
+func (a *Authority) kubernetesNamespace(ctx context.Context, req *http.Request, plan DeploymentPlan, environment string) (string, error) {
+	if written, ok := plan.EnvironmentNamespaces[strings.ToLower(environment)]; ok {
+		switch {
+		case !written.Defaulted:
+			return written.Name, nil
+		case a.options.DefaultKubernetesNamespace == "":
+			return "", denial(v1.CodeAuthorizationUnavailable, req, errors.New("Kubernetes extension resources require the deployment target's default namespace"))
+		default:
+			return a.options.DefaultKubernetesNamespace, nil
+		}
+	}
+	if a.options.Environments == nil {
+		return "", denial(v1.CodeAuthorizationUnavailable, req, errors.New("Kubernetes extension resources require an environment reader"))
+	}
+	namespace, err := a.options.Environments.KubernetesNamespace(ctx, environment)
+	if errors.Is(err, ErrEnvironmentNotFound) {
+		return "", denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	if err != nil {
+		return "", denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+	return namespace, nil
 }

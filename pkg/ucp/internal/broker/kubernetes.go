@@ -110,6 +110,9 @@ type RemoteTarget struct {
 	endpoint     credentialbroker.KubernetesEndpoint
 	identities   TargetIdentities
 	templates    templateIdentities
+	// defaultNamespace is the namespace the target kubeconfig's current
+	// context pins, or empty.
+	defaultNamespace string
 }
 
 var _ KubernetesIssuer = (*RemoteTarget)(nil)
@@ -122,7 +125,12 @@ func NewRemoteTargetFromKubeconfig(path string, controlPlane runtime_client.Clie
 	if err != nil {
 		return nil, fmt.Errorf("load remote target kubeconfig: %w", err)
 	}
-	return NewRemoteTarget(config, controlPlane, identities)
+	target, err := NewRemoteTarget(config, controlPlane, identities)
+	if err != nil {
+		return nil, err
+	}
+	target.defaultNamespace = kubeutil.KubeconfigDefaultNamespace(path)
+	return target, nil
 }
 
 // NewRemoteTarget requires a TLS-verified https target. It does not contact it.
@@ -249,8 +257,8 @@ func remoteTokenError(namespace, name string, err error) error {
 }
 
 // KubernetesToken issues a service account token for the current holder's
-// deployment identity: the recipe identity when the record pins a recipe,
-// otherwise the template identity. The token is never for the control-plane
+// deployment identity: the recipe identity when the held operation's origin is
+// a recipe, otherwise the template identity. The token is never for the control-plane
 // namespace on the control-plane cluster, and a remote target must be proven a
 // separate cluster by distinct live kube-system UIDs on every issuance. The
 // lifetime is capped at record expiry, but never below the TokenRequest
@@ -263,9 +271,9 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 	if b.remoteTarget == nil && b.controlPlane == nil {
 		return nil, deny(work, v1.CodeAuthorizationUnavailable, errors.New("kubernetes credential issuance is not configured"))
 	}
-	identity := KubernetesTemplateIdentity
-	if read.Record.Approval.Recipe != nil {
-		identity = KubernetesRecipeIdentity
+	identity, err := kubernetesIdentity(read.Operation)
+	if err != nil {
+		return nil, deny(work, v1.CodeAuthorizationUnavailable, err)
 	}
 	approval, err := b.scopedApproval(ctx, read, work)
 	if err != nil {
@@ -276,6 +284,13 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		return nil, denyScope(work, err)
 	}
 	namespace := environment.name
+	// The deployment engine uses its deployment's template identity only for
+	// Bicep `extension kubernetes` resources, which UCP approved only in the
+	// namespaces the record carries.
+	if identity == KubernetesTemplateIdentity && execution.SameID(read.Operation.Approval.Action, execution.NestedDeploymentAction) &&
+		!slices.Contains(approval.KubernetesNamespaces, namespace) {
+		return nil, deny(work, v1.CodeCredentialIssuanceDenied, errors.New("the deployment has no approved Kubernetes extension resource in the environment namespace"))
+	}
 	var application resolvedNamespace
 	if identity == KubernetesTemplateIdentity {
 		if application, err = b.applicationNamespace(ctx, approval, namespace); err != nil {
@@ -321,6 +336,19 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 		Token: issued.Token, ExpirationTimestamp: issued.ExpirationTimestamp, Endpoint: issued.Endpoint,
 		Namespace: namespace, ServiceAccount: issued.ServiceAccount,
 	}, nil
+}
+
+// kubernetesIdentity selects the deployment identity from the held operation's
+// UCP-written origin only. It never reads the record's approval, so a missing
+// or invalid origin fails closed instead of falling back.
+func kubernetesIdentity(op *execution.Operation) (KubernetesIdentity, error) {
+	if op == nil || !op.Origin.Valid() {
+		return "", errors.New("held operation has no valid origin")
+	}
+	if op.Origin.Kind == execution.OriginRecipe {
+		return KubernetesRecipeIdentity, nil
+	}
+	return KubernetesTemplateIdentity, nil
 }
 
 // resolvedNamespace is an environment's or application's resolved namespace and the UID

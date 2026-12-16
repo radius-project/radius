@@ -92,7 +92,7 @@ tests:
               verbs: ["bind"]
             - apiGroups: [""]
               resources: ["namespaces"]
-              verbs: ["get"]
+              verbs: ["get", "create", "update"]
         documentIndex: 8
       - equal:
           path: subjects

@@ -1603,11 +1603,14 @@ func TestPreflightResolverDeploymentEngineResponses(t *testing.T) {
 		}
 	}
 
-	// The engine names the namespace of each Kubernetes extension resource,
-	// and UCP parses them but approves none yet.
+	// The engine names the namespace of each Kubernetes extension resource.
 	for _, v := range vectors.Kubernetes {
-		_, err := expand(v.Body, v.Response)
-		require.ErrorIs(t, err, ErrKubernetesNamespaceUnbound, v.Name)
+		plan, err := expand(v.Body, v.Response)
+		require.NoError(t, err, v.Name)
+		require.Equal(t, []KubernetesOperation{
+			{Method: http.MethodGet, Namespace: "env-ns", Type: "core/ConfigMap", Name: "shared"},
+			{Method: http.MethodPut, Namespace: "env-ns", Type: "core/ConfigMap", Name: "tbcm"},
+		}, plan.Kubernetes, v.Name)
 	}
 }
 

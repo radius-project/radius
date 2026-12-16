@@ -48,6 +48,10 @@ type Options struct {
 	// first to use mocks.
 	AWSClients ucp_aws.Clients
 
+	// AWSPlaneIssuer is the credential broker for the AWS plane's clients in Enforce. The frontend sets it when it
+	// builds the broker; until then brokered AWS-plane calls fail.
+	AWSPlaneIssuer *DeferredAWSPlaneIssuer
+
 	// Config is the configuration for the server.
 	Config *Config
 
@@ -94,6 +98,8 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 		Config: config,
 
 		Modules: nil, // Default to nil, which implies the default set of modules.
+
+		AWSPlaneIssuer: &DeferredAWSPlaneIssuer{},
 
 		DatabaseProvider: databaseprovider.FromOptions(config.Database),
 		QueueProvider:    queueprovider.New(config.Queue),

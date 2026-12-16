@@ -44,6 +44,10 @@ spec:
         {{- with include "radius.authz.namespaceMappingsConfig" . | trim }}
         checksum/namespace-mappings: {{ sha256sum . }}
         {{- end }}
+        {{- if include "radius.targetCluster.mounted" (dict "root" . "component" "ucp") }}
+        {{- /* UCP builds its remote-target issuer at startup from ucp-config; roll it when that changes. */}}
+        checksum/target-cluster: {{ pick .Values.global.targetCluster "secretName" "secretKey" "mountPath" "identityNamespace" | toJson | sha256sum }}
+        {{- end }}
         {{- if eq .Values.global.prometheus.enabled true }}
         prometheus.io/path: "{{ .Values.global.prometheus.path }}"
         prometheus.io/port: "{{ .Values.global.prometheus.port }}"
@@ -92,6 +96,8 @@ spec:
         - name: {{ .Values.global.rootCA.sslCertDirEnvVar }}
           value: {{ .Values.global.rootCA.mountPath }}
         {{- end}}
+        {{- /* The broker's cluster identity check compares kube-system UIDs only when this is set. */}}
+        {{- with include "radius.targetCluster.env" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
         ports:
         - containerPort: 9443
           name: ucp
@@ -164,6 +170,7 @@ spec:
         {{- with include "radius.authz.spiffe.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volumeMount" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumeMounts" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.targetCluster.volumeMount" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
       volumes:
         - name: config-volume
           configMap:
@@ -211,3 +218,4 @@ spec:
         {{- with include "radius.authz.spiffe.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.caBundle.volume" . | trim }}{{ . | nindent 8 }}{{- end }}
         {{- with include "radius.authz.tokens.volumes" (dict "root" . "receivers" $receivers) | trim }}{{ . | nindent 8 }}{{- end }}
+        {{- with include "radius.targetCluster.volume" (dict "root" . "component" "ucp") | trim }}{{ . | nindent 8 }}{{- end }}

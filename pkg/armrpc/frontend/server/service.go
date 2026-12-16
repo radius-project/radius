@@ -30,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/config"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	controller_runtime "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -53,6 +54,9 @@ type Service struct {
 
 	// KubeClient is the Kubernetes controller runtime client.
 	KubeClient controller_runtime.Client
+
+	// DataAccessClient is the UCP data-access client; nil outside enforce mode.
+	DataAccessClient *dataaccess.Client
 }
 
 // Init initializes web service - it initializes the DatabaseProvider, QueueProvider, OperationStatusManager, KubeClient and ARMCertManager
@@ -67,7 +71,7 @@ func (s *Service) Init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.DatabaseProvider = databaseprovider.FromClient(databaseClient)
+	s.DatabaseProvider, s.DataAccessClient = databaseprovider.FromClient(databaseClient), dataAccess
 
 	reqQueueClient := config.NewProviderProducerQueue()
 	if dataAccess == nil {

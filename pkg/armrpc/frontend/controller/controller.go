@@ -29,6 +29,7 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/azure/armauth"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 
 	runtimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -76,6 +77,9 @@ type Options struct {
 	Authorization authz.Options
 	// DataAccess selects the shared record-bound store; nil preserves off mode.
 	DataAccess *dataaccess.Resolver
+	// Namespaces ensures environment and application namespaces through UCP in enforce, where
+	// the frontend holds no deployment target kubeconfig. Nil creates them with KubeClient.
+	Namespaces credentialbroker.KubernetesNamespaceEnsurer
 }
 
 func (o Options) Validate() error {

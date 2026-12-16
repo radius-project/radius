@@ -66,7 +66,7 @@ type RecordGetter interface {
 
 // ValidateNarrowing reports whether child, expiring at expiresAt, is a narrowed
 // copy of parent. The child must name parent, keep the parent's subject,
-// submitter, application, environment, template and expansion digests, property
+// submitter, application, environment, Kubernetes namespaces, template and expansion digests, property
 // references, bodies, recipe, provenance and delete-only restriction exactly, carry
 // exact parent bounds whose actions and targets are exactly its summaries and
 // routes that are parent routes, expire no later than the parent, and wait no longer in the queue. It does not
@@ -83,8 +83,8 @@ func ValidateNarrowing(parent *Record, child Approval, expiresAt time.Time) erro
 	if child.Subject != p.Subject || child.Submitter != p.Submitter || child.Application != p.Application ||
 		child.Environment != p.Environment || !slices.Equal(child.Applications, p.Applications) ||
 		!slices.Equal(child.Environments, p.Environments) || child.CloudEnvironment != p.CloudEnvironment ||
-		!reflect.DeepEqual(child.Recipe, p.Recipe) {
-		return narrowing("nested record must keep its parent's subject, submitter, applications, environments and recipe")
+		!slices.Equal(child.KubernetesNamespaces, p.KubernetesNamespaces) || !reflect.DeepEqual(child.Recipe, p.Recipe) {
+		return narrowing("nested record must keep its parent's subject, submitter, applications, environments, Kubernetes namespaces and recipe")
 	}
 	if child.NestedDeployment == "" {
 		if child.TemplateDigest != p.TemplateDigest || child.ExpansionDigest != p.ExpansionDigest ||

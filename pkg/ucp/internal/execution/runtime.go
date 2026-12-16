@@ -142,6 +142,9 @@ type RuntimeOptions struct {
 	// When it is unset, work with a cloud route outside a scope its own
 	// expansion declares fails closed.
 	Environments EnvironmentScopes
+	// DefaultKubernetesNamespace is the deployment target's default
+	// namespace (see AuthorityOptions).
+	DefaultKubernetesNamespace string
 	// Submitter is the component that submits root records, such as
 	// bicep-de.<namespace>.svc.
 	Submitter string
@@ -268,7 +271,7 @@ func (r *Runtime) authorityOptions() AuthorityOptions {
 		Subjects: r.options.Subjects, Work: r.options.Work, Policy: r.options.Policy,
 		Submitter: r.options.Submitter, Controller: r.options.Controller, Now: r.options.Now,
 		ComponentMode: r.options.ComponentMode, Environments: r.options.Environments,
-		SlotKey: r.options.SlotKey,
+		SlotKey: r.options.SlotKey, DefaultKubernetesNamespace: r.options.DefaultKubernetesNamespace,
 	}
 }
 
