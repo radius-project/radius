@@ -31,6 +31,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/docdb"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -365,8 +367,8 @@ func (f networkRecoveryTransport) RoundTrip(r *http.Request) (*http.Response, er
 
 func TestAWSNetworkStatefulRecovery(t *testing.T) {
 	for _, scenario := range []string{
-		"docdb-owned", "docdb-foreign-cluster", "docdb-delete-denied", "docdb-snapshot-denied",
-		"msk-owned", "msk-delete-denied",
+		"docdb-owned", "docdb-foreign-cluster", "docdb-delete-denied", "docdb-snapshot-denied", "docdb-local-snapshot-denied",
+		"docdb-snapshot-query-denied", "msk-owned", "msk-delete-denied",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
@@ -380,7 +382,7 @@ func TestAWSNetworkStatefulRecovery(t *testing.T) {
 				require.Error(t, err, "%s", output)
 				if scenario == "docdb-foreign-cluster" {
 					require.Contains(t, string(output), "refusing unowned DocumentDB resource")
-				} else if scenario == "docdb-snapshot-denied" {
+				} else if strings.HasSuffix(scenario, "snapshot-denied") {
 					require.Contains(t, string(output), "failed to delete the final snapshots of DocumentDB cluster")
 				} else {
 					require.Contains(t, string(output), "AccessDenied")
@@ -425,10 +427,16 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 			if scenario == "docdb-foreign-cluster" {
 				require.Zero(t, clusterDeletes)
 				require.Zero(t, networkDeletes, "ownership failure attempted deletion")
-			} else if scenario == "docdb-snapshot-denied" {
+			} else if strings.Contains(scenario, "snapshot") {
 				require.False(t, cluster)
 				require.True(t, snapshot)
-				require.Equal(t, 1, snapshotDeletes)
+				if scenario == "docdb-snapshot-query-denied" {
+					require.Zero(t, snapshotDeletes)
+				} else {
+					require.Equal(t, 1, snapshotDeletes)
+				}
+				require.True(t, subnetGroup)
+				require.Zero(t, networkDeletes, "snapshot cleanup failure attempted network deletion")
 			} else {
 				require.True(t, cluster)
 				require.Equal(t, 1, clusterDeletes)
@@ -474,6 +482,16 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 				}
 			}
 			switch action {
+			case "CreateVpc":
+				body = `<CreateVpcResponse><vpc><vpcId>vpc-owned</vpcId></vpc></CreateVpcResponse>`
+			case "ModifyVpcAttribute":
+				body = `<ModifyVpcAttributeResponse><return>true</return></ModifyVpcAttributeResponse>`
+			case "DescribeAvailabilityZones":
+				body = `<DescribeAvailabilityZonesResponse><availabilityZoneInfo><item><zoneName>us-west-2a</zoneName><zoneId>usw2-az1</zoneId></item><item><zoneName>us-west-2b</zoneName><zoneId>usw2-az2</zoneId></item></availabilityZoneInfo></DescribeAvailabilityZonesResponse>`
+			case "CreateSubnet":
+				body = fmt.Sprintf(`<CreateSubnetResponse><subnet><subnetId>subnet-%s</subnetId></subnet></CreateSubnetResponse>`, r.Form.Get("AvailabilityZone"))
+			case "CreateDBSubnetGroup":
+				body = `<CreateDBSubnetGroupResponse><CreateDBSubnetGroupResult><DBSubnetGroup/></CreateDBSubnetGroupResult></CreateDBSubnetGroupResponse>`
 			case "DescribeSubnets":
 				body = `<DescribeSubnetsResponse><subnetSet><item><subnetId>subnet-owned</subnetId><vpcId>vpc-owned</vpcId><tagSet>`
 				for key, value := range map[string]string{
@@ -523,9 +541,12 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 					}
 				}
 			case "DescribeDBClusterSnapshots":
-				require.False(t, cluster, "snapshot cleanup started before cluster disappeared")
 				require.Equal(t, n.name, r.Form.Get("DBClusterIdentifier"))
 				require.Equal(t, "manual", r.Form.Get("SnapshotType"))
+				if scenario == "docdb-snapshot-query-denied" {
+					fail("AccessDeniedException")
+					break
+				}
 				if snapshotDeleting {
 					snapshotPolls++
 					if snapshotPolls >= 2 {
@@ -542,9 +563,10 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 				}
 				body = `<DescribeDBClusterSnapshotsResponse><DescribeDBClusterSnapshotsResult><DBClusterSnapshots>` + items + `</DBClusterSnapshots></DescribeDBClusterSnapshotsResult></DescribeDBClusterSnapshotsResponse>`
 			case "DeleteDBClusterSnapshot":
+				require.False(t, cluster, "snapshot cleanup started before cluster disappeared")
 				snapshotDeletes++
 				require.Equal(t, n.name+"-final-1", r.Form.Get("DBClusterSnapshotIdentifier"))
-				if scenario == "docdb-snapshot-denied" {
+				if strings.HasSuffix(scenario, "snapshot-denied") {
 					fail("AccessDeniedException")
 				} else {
 					snapshotDeleting = true
@@ -562,7 +584,7 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 			case "DeleteDBSubnetGroup":
 				networkDeletes++
 				require.Equal(t, n.name, r.Form.Get("DBSubnetGroupName"))
-				if cluster || snapshot {
+				if cluster {
 					fail("AccessDeniedException")
 				} else {
 					subnetGroup = false
@@ -571,7 +593,7 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 			case "DeleteSubnet":
 				networkDeletes++
 				require.Equal(t, "subnet-owned", r.Form.Get("SubnetId"))
-				if cluster || snapshot || subnetGroup {
+				if cluster || subnetGroup {
 					fail("AccessDeniedException")
 				} else {
 					subnet = false
@@ -580,15 +602,19 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 			case "DeleteVpc":
 				networkDeletes++
 				require.Equal(t, n.id, r.Form.Get("VpcId"))
-				if subnet || cluster || snapshot {
+				if subnet || cluster {
 					fail("AccessDeniedException")
 				} else {
 					vpcDeleting = true
 					body = `<DeleteVpcResponse><return>true</return></DeleteVpcResponse>`
 				}
 			case "DescribeVpcs":
+				if r.Form.Get("VpcId.1") == n.id && scenario == "docdb-local-snapshot-denied" && networkDeletes == 0 {
+					body = `<DescribeVpcsResponse><vpcSet><item><vpcId>vpc-owned</vpcId><state>available</state></item></vpcSet></DescribeVpcsResponse>`
+					break
+				}
 				vpcPolls++
-				if cluster || snapshot || subnetGroup || subnet {
+				if cluster || subnetGroup || subnet {
 					fail("AccessDeniedException")
 					break
 				}
@@ -609,5 +635,14 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 			}, nil
 		})},
 	}
-	recoverTestNetwork(t, cfg, n)
+	if scenario == "docdb-local-snapshot-denied" {
+		docdbClient := docdb.NewFromConfig(cfg)
+		subnetIDs := createTestNetwork(t.Context(), t, ec2.NewFromConfig(cfg), n.name, n.timestamp, n.kind, func() bool {
+			return docDBSnapshotsDeleted(t, docdbClient, n.name)
+		})
+		createDocDBSubnetGroup(t.Context(), t, docdbClient, n.name, subnetIDs, n.timestamp)
+		cleanupDocDBCluster(t, docdbClient, n.name)
+	} else {
+		recoverTestNetwork(t, cfg, n)
+	}
 }

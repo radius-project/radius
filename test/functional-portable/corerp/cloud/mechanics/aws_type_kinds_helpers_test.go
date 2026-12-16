@@ -276,7 +276,7 @@ func poll(ctx context.Context, interval time.Duration, done func() (bool, error)
 
 // createTestNetwork creates a VPC with two subnets in different Availability Zones and returns the subnet IDs. The
 // VPC is deleted when the test ends, after the cleanups registered later.
-func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, name string, creationTimestamp string, kind string) []string {
+func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, name string, creationTimestamp string, kind string, canDelete func() bool) []string {
 	t.Helper()
 	networkTags, err := testNetworkTags(name, creationTimestamp, kind)
 	require.NoError(t, err)
@@ -291,7 +291,11 @@ func createTestNetwork(ctx context.Context, t *testing.T, client *ec2.Client, na
 	require.NoError(t, err)
 	vpcID := aws.ToString(vpc.Vpc.VpcId)
 	subnetIDs := []string{}
-	t.Cleanup(func() { deleteTestNetwork(t, client, vpcID, &subnetIDs) })
+	t.Cleanup(func() {
+		if canDelete == nil || canDelete() {
+			deleteTestNetwork(t, client, vpcID, &subnetIDs)
+		}
+	})
 
 	require.NoError(t, ec2.NewVpcAvailableWaiter(client).Wait(ctx, &ec2.DescribeVpcsInput{VpcIds: []string{vpcID}}, 2*time.Minute))
 	// MSK requires DNS hostnames.
@@ -464,6 +468,9 @@ func createDocDBSubnetGroup(ctx context.Context, t *testing.T, client *docdb.Cli
 }
 
 func deleteDocDBSubnetGroup(t *testing.T, client *docdb.Client, name string) {
+	if !docDBSnapshotsDeleted(t, client, name) {
+		return
+	}
 	ctx, cancel := cleanupContext(t)
 	defer cancel()
 
@@ -525,6 +532,23 @@ func docDBSnapshots(ctx context.Context, client *docdb.Client, identifier string
 		return nil, err
 	}
 	return out.DBClusterSnapshots, nil
+}
+
+// Keep the tagged network discoverable by recovery until all final snapshots are gone.
+func docDBSnapshotsDeleted(t *testing.T, client *docdb.Client, identifier string) bool {
+	t.Helper()
+	ctx, cancel := cleanupContext(t)
+	defer cancel()
+	snapshots, err := docDBSnapshots(ctx, client, identifier)
+	if err != nil {
+		t.Errorf("retaining DocumentDB network %s: failed to check final snapshots: %v", identifier, err)
+		return false
+	}
+	if len(snapshots) != 0 {
+		t.Errorf("retaining DocumentDB network %s: final snapshots remain", identifier)
+		return false
+	}
+	return true
 }
 
 // cleanupDocDBCluster deletes the cluster with the identifier, if the test left it, and then every snapshot of it, when

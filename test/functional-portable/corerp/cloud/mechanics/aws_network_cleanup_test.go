@@ -234,7 +234,11 @@ func recoverTestNetwork(t *testing.T, cfg aws.Config, n testNetwork) {
 			require.Equal(t, n.id, aws.ToString(groups.DBSubnetGroups[0].VpcId))
 			requireDocDBFixtureTag(ctx, t, docdbClient, groups.DBSubnetGroups[0].DBSubnetGroupArn, n.timestamp)
 		}
-		t.Cleanup(func() { deleteTestNetwork(t, client, n.id, &subnetIDs) })
+		t.Cleanup(func() {
+			if docDBSnapshotsDeleted(t, docdbClient, n.name) {
+				deleteTestNetwork(t, client, n.id, &subnetIDs)
+			}
+		})
 		t.Cleanup(func() { deleteDocDBSubnetGroup(t, docdbClient, n.name) })
 		cleanupDocDBCluster(t, docdbClient, n.name)
 		return
