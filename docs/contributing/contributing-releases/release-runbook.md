@@ -98,7 +98,9 @@ Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product 
 
 1. Check the version, product commit, sibling commits (including the `bicep-types-aws` commit), and backports.
 2. For RC/final notes, edit only **Highlights** and **Upgrading**. Keep the image-pinning warning. Patch notes are generated.
-3. Final only: review `recipeSourceCommit` (in `resource-types-contrib`; confirm its `main` push published the signed recipe inventory), `docsSourceCommit`, and `samplesSourceCommit`. They are the commits the last RC validated; the final publishes exactly those.
+3. Final only: review the frozen sources.
+   - `docsSourceCommit` and `samplesSourceCommit` are the commits the last RC validated; the final publishes exactly those.
+   - `recipeSourceCommit` (in `resource-types-contrib`) is frozen from its `main` during final preparation, so it can include changes made after the RC and is not RC-validated. Confirm its `main` push published the signed recipe inventory.
 4. Mark ready, get approval, and **squash-merge** into `main`. A frozen first RC does not need regeneration because `main` advanced.
 5. Existing channel only: also **rebase-merge** the generated metadata backport PR into `release/X.Y`.
 
@@ -106,9 +108,8 @@ Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product 
 
 1. Open the [Release controller](https://github.com/radius-project/radius/actions/workflows/release-controller.yaml). Existing channel: use the run started by the metadata backport, showing **State: validated and ready to reconcile**.
 2. Record the **version** and **source commit** from its summary.
-3. Until v0.63.0 final ships, confirm the Deployment Engine commit includes radius-project/deployment-engine#705 (`e537d7e4b`).
-4. Under **Review deployments**, approve **Approve release reconciliation**.
-5. First RC: after approval, the controller creates a signed release commit. Record the **resolved source SHA** from the summary and use it for any resume.
+3. Under **Review deployments**, approve **Approve release reconciliation**.
+4. First RC: after approval, the controller creates a signed release commit. Record the **resolved source SHA** from the summary and use it for any resume.
 
 The controller creates the Deployment Engine tag and the Radius tag itself.
 
