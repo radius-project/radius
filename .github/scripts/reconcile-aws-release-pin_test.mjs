@@ -99,11 +99,12 @@ function fixture(t, state = "wrong") {
     waits: []
   };
   const calls = [];
-  let pull;
+  const pulls = [];
   const result = (data) => ({ data });
   const github = {
     paginate: async (route, params, map) =>
       map ? map(await route(params))
+      : route === github.rest.pulls.list ? (await route(params)).data
       : params.repo === "radius" ? [{ type: "update" }, { type: "deletion" }]
       : config.rules ?
         [
@@ -120,7 +121,7 @@ function fixture(t, state = "wrong") {
     rest: {
       checks: {
         async listForRef({ ref, check_name }) {
-          assert.equal(ref, pull.head.sha);
+          assert.ok(pulls.some((pr) => pr.head.sha === ref));
           assert.equal(check_name, "Build and test");
           if (config.blockedPolls-- > 0)
             return result({ total_count: 0, check_runs: [] });
@@ -188,8 +189,7 @@ function fixture(t, state = "wrong") {
       users: { getByUsername: async () => result(actor) },
       repos: {
         getCommit: async ({ ref }) => {
-          // The squash is what GitHub creates; everything else is the proposal.
-          const landed = ref === pull?.merge_commit_sha;
+          const landed = pulls.some((pr) => pr.merge_commit_sha === ref);
           return result({
             sha: ref,
             author: landed ? config.landedActor : config.actor,
@@ -231,13 +231,25 @@ function fixture(t, state = "wrong") {
         }
       },
       pulls: {
-        list: async () => result(pull ? [pull] : []),
+        async list({ head, base, state }) {
+          // Only the detail endpoint includes the merged boolean.
+          return result(
+            pulls
+              .filter(
+                (pr) =>
+                  (!head || head === `radius-project:${pr.head.ref}`) &&
+                  pr.base.ref === base &&
+                  (state === "all" || pr.state === state)
+              )
+              .map(({ merged, ...summary }) => summary)
+          );
+        },
         async create({ head, base }) {
           calls.push("pr");
-          pull = {
+          const pull = {
             user: actor,
             state: "open",
-            number: 42,
+            number: 42 + pulls.length,
             mergeable_state: "clean",
             head: {
               ref: head,
@@ -246,15 +258,24 @@ function fixture(t, state = "wrong") {
             },
             base: { ref: base, repo: { full_name: aws } }
           };
+          pulls.push(pull);
           return result(pull);
         },
-        get: async () => result(pull),
-        async merge({ sha, merge_method, commit_title, commit_message }) {
+        get: async ({ pull_number }) =>
+          result(pulls.find((pr) => pr.number === pull_number)),
+        async merge({
+          pull_number,
+          sha,
+          merge_method,
+          commit_title,
+          commit_message
+        }) {
+          const pull = pulls.find((pr) => pr.number === pull_number);
           assert.equal(sha, pull.head.sha);
           assert.equal(merge_method, "squash");
           assert.equal(
             commit_title,
-            `chore(release): pin Radius for ${version} (#42)`
+            `chore(release): pin Radius for ${version} (#${pull.number})`
           );
           assert.match(
             commit_message,
@@ -265,26 +286,40 @@ function fixture(t, state = "wrong") {
               status: config.mergeStatus
             });
           calls.push("merge");
-          const tip = git("rev-parse", `refs/heads/${target}`);
+          let tip = git("rev-parse", `refs/heads/${target}`);
+          if (config.advanceBeforeMerge) {
+            const next = git(
+              "commit-tree",
+              `${tip}^{tree}`,
+              "-p",
+              tip,
+              "-m",
+              "concurrent change"
+            );
+            git("update-ref", `refs/heads/${target}`, next, tip);
+            tip = next;
+          }
           const tree = git(
             "rev-parse",
             `${config.badMerge ? tip : sha}^{tree}`
           );
           // GitHub's default would use the PR body; only the passed message is kept.
+          const message =
+            config.dropSignoff ? commit_title : (
+              `${commit_title}\n\n${commit_message}`
+            );
           const landed = git(
             "commit-tree",
             tree,
             "-p",
             tip,
             "-m",
-            config.dropSignoff ? commit_title : (
-              `${commit_title}\n\n${commit_message}`
-            )
+            config.overrideMessage ?? message
           );
           git("update-ref", `refs/heads/${target}`, landed, tip);
           Object.assign(pull, {
             merged: true,
-            merged_at: "now",
+            merged_at: "2026-12-16T00:00:00Z",
             merge_commit_sha: landed,
             state: "closed"
           });
@@ -323,12 +358,12 @@ function fixture(t, state = "wrong") {
     });
   };
   // Commit on parent with the given keep content and optional Radius gitlink.
-  const child = (parent, keep, link) => {
+  const child = (parent, keep, link, message = "child") => {
     writeFileSync(join(dir, "keep"), keep);
     git("read-tree", parent);
     git("update-index", "keep");
     if (link) git("update-index", "--cacheinfo", `160000,${link},radius`);
-    return git("commit-tree", git("write-tree"), "-p", parent, "-m", "child");
+    return git("commit-tree", git("write-tree"), "-p", parent, "-m", message);
   };
   return {
     plan,
@@ -336,6 +371,7 @@ function fixture(t, state = "wrong") {
     child,
     config,
     calls,
+    pulls,
     git,
     github,
     dir,
@@ -571,6 +607,16 @@ for (const [description, options, failure] of [
     /lost the release App sign-off/
   ],
   [
+    "a manually titled squash with the PR body instead of the sign-off",
+    { overrideMessage: "Pin Radius manually\n\nOnly the submodule changes." },
+    /lost the release App sign-off/
+  ],
+  [
+    "a squash on an unexpected same-tree parent",
+    { advanceBeforeMerge: true },
+    /exactly the planned pin/
+  ],
+  [
     "an unsigned squash after a lost merge response",
     { landedSigned: false, dropResponse: true },
     /did not land as a verified commit authored by the release App/
@@ -607,6 +653,74 @@ test("an already landed historical pin is reused without checking or re-signing 
   f.git("branch", target, pinned);
   assert.equal(await f.approve(frozen), pinned);
   assert.deepEqual(f.calls, []);
+});
+
+function mergedPin(f, parent, mergedAt) {
+  const subject = `chore(release): pin Radius for ${version}`;
+  const signoff = `Signed-off-by: ${actor.login} <123+${actor.login}@users.noreply.github.com>`;
+  const message = `${subject}\n\n${signoff}`;
+  const head = f.child(parent, "original\n", product, message);
+  const pinned = f.git(
+    "-c",
+    "user.name=GitHub",
+    "commit-tree",
+    `${head}^{tree}`,
+    "-p",
+    parent,
+    "-m",
+    message
+  );
+  f.git("update-ref", `refs/heads/${target}`, pinned);
+  f.pulls.push({
+    number: 402,
+    state: "closed",
+    user: actor,
+    merged_at: mergedAt,
+    merge_commit_sha: pinned,
+    base: { ref: target, repo: { full_name: aws } },
+    head: {
+      sha: head,
+      ref: `automation/radius-pin-${version}-${product.slice(0, 12)}-${parent.slice(0, 12)}`,
+      repo: { full_name: aws }
+    }
+  });
+  return pinned;
+}
+
+test("an unsigned historical rebase is reused even with its merged App PR present", async (t) => {
+  const f = fixture(t);
+  const frozen = f.plan();
+  const pinned = mergedPin(f, f.base, "2026-12-04T05:40:37Z");
+  f.config.landedSigned = false;
+  assert.equal(await f.approve(frozen), pinned);
+  assert.deepEqual(f.calls, []);
+});
+
+test("a later verified pin supersedes a rejected squash, not just any same-tree commit", async (t) => {
+  const f = fixture(t);
+  const frozen = f.plan();
+  f.config.dropSignoff = true;
+  await assert.rejects(f.approve(frozen), /lost the release App sign-off/);
+  const next = f.child(f.git("rev-parse", target), "original\n", product);
+  f.git("update-ref", `refs/heads/${target}`, next);
+  await assert.rejects(f.approve(frozen), /lost the release App sign-off/);
+  const pinned = mergedPin(f, next, "2026-12-16T00:05:00Z");
+  assert.equal(await f.approve(frozen), pinned);
+});
+
+test("a reviewed revert of a rejected squash allows a fresh pin and replay", async (t) => {
+  const f = fixture(t);
+  const frozen = f.plan();
+  f.config.dropSignoff = true;
+  await assert.rejects(f.approve(frozen), /lost the release App sign-off/);
+  const rejected = f.git("rev-parse", target);
+  const revert = f.child(rejected, "original\n", wrong);
+  f.git("update-ref", `refs/heads/${target}`, revert, rejected);
+  f.config.dropSignoff = false;
+  const landed = await f.approve(frozen);
+  assert.equal(f.git("rev-parse", `${landed}^`), revert);
+  assert.equal(await f.approve(frozen), landed);
+  assert.equal(f.pulls.length, 2);
 });
 
 test("tampered product or expected tree and intervening backports cannot cause a pin write", async (t) => {
