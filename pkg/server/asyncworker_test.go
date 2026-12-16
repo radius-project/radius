@@ -106,9 +106,7 @@ func Test_init_DataAccessResolver(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(tokens, "ucp"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(tokens, "ucp", "token"), []byte("token"), 0o600))
 	external := authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system", TokenDirectory: tokens}
-	direct := config.UCPOptions{Kind: config.UCPConnectionKindDirect, Direct: &config.UCPDirectConnectionOptions{
-		Endpoint: "http://ucp.radius-system.svc:9444/apis/api.ucp.dev/v1alpha3",
-	}}
+	direct := config.UCPOptions{Kind: config.UCPConnectionKindKubernetes, DataAccessEndpoint: "http://ucp.radius-system.svc:9444"}
 
 	t.Run("off keeps the direct store", func(t *testing.T) {
 		w := newDataAccessTestWorker(t, config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}, authz.Options{})
@@ -128,9 +126,24 @@ func Test_init_DataAccessResolver(t *testing.T) {
 		require.Same(t, w.dataAccess.Client, w.Service.Options.DataAccess)
 	})
 
-	t.Run("enforce without a direct UCP connection fails startup", func(t *testing.T) {
+	t.Run("enforce never opens the provider database", func(t *testing.T) {
+		w := NewAsyncWorker(hostoptions.HostOptions{Config: &hostoptions.ProviderConfig{
+			DatabaseProvider: databaseprovider.Options{Provider: databaseprovider.TypePostgreSQL, PostgreSQL: databaseprovider.PostgreSQLOptions{URL: "postgres://applications_rp@127.0.0.1:1/applications_rp?connect_timeout=1"}},
+			QueueProvider:    queueprovider.QueueProviderOptions{Provider: queueprovider.TypeInmemory, Name: "applications-rp"},
+			UCP:              direct,
+			Authorization:    external,
+		}}, nil)
+		require.NoError(t, w.init(t.Context()))
+		err := w.Service.DatabaseClient.Save(t.Context(), &database.Object{Metadata: database.Metadata{ID: "/planes/radius/local/resourceGroups/g/providers/Applications.Core/containers/c"}})
+		var denied *authz.DeniedError
+		require.ErrorAs(t, err, &denied, "writes without a held operation are denied, not sent to PostgreSQL")
+		// The worker still consumes its own queue; producers go through UCP enqueue.
+		require.NotNil(t, w.Service.QueueClient)
+	})
+
+	t.Run("enforce without a data-access endpoint fails startup", func(t *testing.T) {
 		w := newDataAccessTestWorker(t, config.UCPOptions{Kind: config.UCPConnectionKindKubernetes}, external)
-		require.ErrorContains(t, w.init(t.Context()), "requires a direct UCP connection")
+		require.ErrorContains(t, w.init(t.Context()), ".ucp.dataAccessEndpoint is required")
 	})
 
 	t.Run("dryRun keeps the direct store without a client", func(t *testing.T) {
@@ -158,11 +171,11 @@ func Test_newDataAccessResolver(t *testing.T) {
 		require.Same(t, direct, store)
 	})
 
-	t.Run("enforce without a direct UCP connection fails", func(t *testing.T) {
+	t.Run("enforce without a data-access endpoint fails", func(t *testing.T) {
 		_, _, err := newDataAccessResolver(&hostoptions.ProviderConfig{
 			UCP:           config.UCPOptions{Kind: config.UCPConnectionKindKubernetes},
 			Authorization: authz.Options{Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal, Namespace: "radius-system"},
 		}, direct)
-		require.ErrorContains(t, err, "requires a direct UCP connection")
+		require.ErrorContains(t, err, ".ucp.dataAccessEndpoint is required")
 	})
 }

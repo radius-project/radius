@@ -476,11 +476,13 @@ func TestBindProxyRequest(t *testing.T) {
 	transport, err := NewEnvelopeTransport(next, "radius-system", []string{"applications-rp", "dynamic-rp"})
 	require.NoError(t, err)
 
-	t.Run("user without header is unchanged", func(t *testing.T) {
+	t.Run("user without header is bound as a direct write", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget+"?api-version="+testAPIVersion, nil).WithContext(requestHeaderContext(t, t.Context(), "alice"))
 		out, response := bindProxy(r, req)
 		require.Nil(t, response)
-		require.Same(t, req, out)
+		op := routedOp(out)
+		require.NotNil(t, op)
+		require.Equal(t, testOwner, op.Approval.AssignedComponent)
 	})
 
 	t.Run("empty record header does not bypass binding", func(t *testing.T) {
@@ -559,6 +561,17 @@ func TestBindProxyRequest(t *testing.T) {
 	})
 }
 
+// In enforce, a direct write by a caller that is not a verified component is
+// bound to a direct record, so a runtime that cannot issue one denies it
+// rather than forwarding it unbound.
+func TestBindProxyRequestDirectWriteMissingAdapters(t *testing.T) {
+	r := NewRuntime(RuntimeOptions{ComponentMode: authz.ModeEnforce, Submitter: "bicep-de.radius-system.svc"})
+	req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+authorityTarget, nil).WithContext(t.Context())
+	out, response := bindProxy(r, req)
+	require.Nil(t, out)
+	requireHTTPCode(t, applyResponse(t, response), http.StatusServiceUnavailable, CodeExecutionAdapterUnavailable)
+}
+
 func TestBindProxyRequestUnboundSubmitter(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -575,7 +588,6 @@ func TestBindProxyRequestUnboundSubmitter(t *testing.T) {
 		{"engine get", authz.ModeEnforce, http.MethodGet, "bicep-de", false, false},
 		{"engine head", authz.ModeEnforce, http.MethodHead, "bicep-de", false, false},
 		{"other component put", authz.ModeEnforce, http.MethodPut, "dynamic-rp", false, false},
-		{"unverified put", authz.ModeEnforce, http.MethodPut, "", false, false},
 		{"dry run engine put", authz.ModeDryRun, http.MethodPut, "bicep-de", false, true},
 		{"dry run engine get", authz.ModeDryRun, http.MethodGet, "bicep-de", false, false},
 		{"off engine put", authz.ModeOff, http.MethodPut, "bicep-de", false, false},

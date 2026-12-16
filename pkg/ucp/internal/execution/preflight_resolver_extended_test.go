@@ -110,19 +110,22 @@ func TestCallbackCloudProvidersAgreeWithConverters(t *testing.T) {
 			place             func(...string) string
 			members           []string
 			retained, checked bool
+			// ambiguous bodies spell one reference member twice; UCP
+			// rejects them rather than guess which one the provider keeps.
+			ambiguous bool
 		}{
 			"no cloud":                {place: properties, members: []string{member("providers", tc.clean)}},
 			"unrelated variants":      {place: tags, members: []string{member("team", `"a"`), member("Team", `"b"`)}},
 			"clean properties alias":  {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", tc.clean)))}},
-			"clean providers alias":   {place: properties, members: []string{member("Providers", tc.clean), member("providers", tc.clean)}},
+			"clean providers alias":   {place: properties, members: []string{member("Providers", tc.clean), member("providers", tc.clean)}, ambiguous: true},
 			"azure":                   {place: properties, members: []string{member("providers", cloud)}, retained: true, checked: true},
 			"aws":                     {place: properties, members: []string{member("providers", object(member("aws", tc.aws)))}, retained: true, checked: true},
 			"other casing":            {place: document, members: []string{member("PROPERTIES", props(member("Providers", object(member("AWS", tc.aws)))))}, checked: true},
 			"properties alias":        {place: document, members: []string{member("Properties", props(member("providers", tc.clean))), member("properties", props(member("providers", cloud)))}, retained: true, checked: true},
 			"properties variant only": {place: document, members: []string{member("Properties", props(member("providers", cloud))), member("properties", props(member("providers", tc.clean)))}, checked: true},
-			"providers alias":         {place: properties, members: []string{member("Providers", tc.clean), member("providers", cloud)}, retained: true, checked: true},
-			"providers variant only":  {place: properties, members: []string{member("Providers", cloud), member("providers", tc.clean)}, checked: true},
-			"cloud alias":             {place: providers, members: []string{member("AZURE", `{}`), member("azure", tc.azure)}, retained: true, checked: true},
+			"providers alias":         {place: properties, members: []string{member("Providers", tc.clean), member("providers", cloud)}, retained: true, checked: true, ambiguous: true},
+			"providers variant only":  {place: properties, members: []string{member("Providers", cloud), member("providers", tc.clean)}, checked: true, ambiguous: true},
+			"cloud alias":             {place: providers, members: []string{member("AZURE", `{}`), member("azure", tc.azure)}, retained: true, checked: true, ambiguous: true},
 		}
 		for name, c := range cases {
 			bodies := []string{c.place(c.members...)}
@@ -140,6 +143,10 @@ func TestCallbackCloudProvidersAgreeWithConverters(t *testing.T) {
 				for range 64 {
 					req := httptest.NewRequest(http.MethodPut, "http://applications-rp"+target+"?api-version="+testAPIVersion, strings.NewReader(body))
 					_, extra, err := r.Callback(t.Context(), CallbackWork{Record: pinnedRecord(http.MethodPut, target, body), Anchor: &model.Operation{RecordID: "record"}, Request: req})
+					if c.ambiguous {
+						require.ErrorContains(t, err, "ambiguous field", label)
+						continue
+					}
 					require.NoError(t, err, label)
 					require.Equal(t, c.checked, hasCredentialCheck(extra), label)
 				}
@@ -232,8 +239,9 @@ func TestPreflightResolverDeploymentEngineCloudResponses(t *testing.T) {
 				require.Contains(t, plan.Requests, Route{Method: http.MethodPut, Path: scope + "/providers/Applications.Core/applications/nestedapp"})
 				return
 			}
-			_, err := expand(t, request, string(c.Response))
-			require.ErrorIs(t, err, ErrPlanScope, "an expansion with no application is not a Radius deployment")
+			noApplication, err := expand(t, request, string(c.Response))
+			require.NoError(t, err, "an expansion with no application is an environment-only deployment")
+			require.Empty(t, noApplication.Bounds.Applications)
 
 			plan, err := expand(t, request, withApplication(t, c.Response))
 			require.NoError(t, err)
@@ -355,7 +363,7 @@ func TestPreflightAuthorityCloudReferenceScope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f, a := newAuthorityFixture(t)
 			a.options.Work = pfResolver(t, pfEngine(t, ops, nil), *f.now)
-			a.options.Environments = &fakeEnvironments{scope: tc.scope}
+			a.options.Environments = &fakeEnvironments{scope: tc.scope, applicationEnvironment: pfEnvironment}
 			record, err := a.Issue(t.Context(), pfRequest(pfBody("s1")))
 			if tc.code != "" {
 				requireAuthorityCode(t, err, tc.code)

@@ -714,9 +714,22 @@ func validSlotRef(ref model.SlotRef, bodies []model.ApprovedBody) bool {
 }
 
 func validateApproval(a model.Approval) error {
-	if !nonempty(a.Subject, a.Submitter, a.Application, a.Environment, a.TemplateDigest) ||
+	// A direct record approves one write outside any deployment, so it has
+	// no application, environment or template; ValidateDirect checks its shape.
+	// A deployment, including a controller-sourced one, may name any number
+	// of applications and environments.
+	if !nonempty(a.Subject, a.Submitter) || (!a.Direct && !nonempty(a.TemplateDigest)) ||
 		len(a.Actions) == 0 || !nonempty(a.Actions...) || len(a.Targets) == 0 || !nonempty(a.Targets...) {
 		return invalid("execution approval fields are required")
+	}
+	// The authority checks each ID's type; the store checks only that the sets
+	// and single values agree.
+	nonemptyID := func(id string) bool { return id != "" }
+	if !validScope(a.Application, a.Applications, nonemptyID) || !validScope(a.Environment, a.Environments, nonemptyID) {
+		return invalid("execution applications and environments must be distinct and match their single values")
+	}
+	if a.CloudEnvironment != "" && (len(a.Environments) < 2 || !slices.Contains(a.Environments, a.CloudEnvironment)) {
+		return invalid("execution cloud environment must be one of several approved environments")
 	}
 	for _, bound := range a.Bounds {
 		if !slices.Contains(a.Actions, bound.Action) || !slices.Contains(a.Targets, bound.Target) {
@@ -756,6 +769,9 @@ func validateApproval(a model.Approval) error {
 		}
 	}
 	if err := model.ValidateDeleteOnly(a); err != nil {
+		return err
+	}
+	if err := model.ValidateDirect(a); err != nil {
 		return err
 	}
 	return model.ValidateRootInput(a)

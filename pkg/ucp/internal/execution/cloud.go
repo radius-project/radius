@@ -326,41 +326,101 @@ func userChecks(checks []authorization.Check) []authorization.Check {
 	return slices.DeleteFunc(slices.Clone(checks), isCloudPair)
 }
 
-// checkCloudScope requires the plan's environment to declare the cloud of
-// every cloud pair in checks: the scope the expansion's own environment write
-// declares, or else the one the existing environment declares. A plan with an
-// Azure resource group requires it to declare Azure. The environment's
+// checkCloudScope requires an environment of the plan to declare the cloud
+// of every cloud pair in checks: the scope the expansion's own environment
+// write declares, or else the one the existing environment declares. A plan
+// with an Azure resource group requires it to declare Azure. The environment's
 // credential, not its declared scope, limits where in that cloud the pairs
 // are. A plan without cloud pairs or an Azure resource group reads nothing.
-func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan DeploymentPlan, checks []authorization.Check) error {
-	if !slices.ContainsFunc(checks, isCloudPair) && plan.AzureScope == "" {
-		return nil
-	}
-	var scope CloudScope
-	switch {
-	case plan.EnvironmentScope != nil:
-		scope = *plan.EnvironmentScope
-	case a.options.Environments == nil:
-		return denial(v1.CodeAuthorizationUnavailable, req, errors.New("cloud routes require an environment scope reader"))
-	default:
-		var err error
-		scope, err = a.options.Environments.CloudScope(ctx, plan.Bounds.Environment)
-		if errors.Is(err, ErrEnvironmentNotFound) {
-			return denial(v1.CodeGrantScopeExceeded, req, err)
-		}
-		if err != nil {
-			return denial(v1.CodeAuthorizationUnavailable, req, err)
-		}
-	}
-	if plan.AzureScope != "" && !scope.Declares(plan.AzureScope) {
-		return denial(v1.CodeGrantScopeExceeded, req, errors.New("the deployment's Azure provider requires an environment that declares Azure"))
-	}
+//
+// A Radius resource names its own environment, whose credential the broker
+// issues for its work. A raw cloud resource names none, so its credential is
+// the cloud environment's. A plan with one environment uses it, as before. A
+// plan with several returns the one environment whose providers match the
+// deployment's providerConfig: it declares every cloud the plan uses, and
+// equals each scope the providerConfig names for that cloud. None or more
+// than one is GrantScopeExceeded, so the deployment must name the cloud
+// scope of exactly one of its environments.
+func (a *Authority) checkCloudScope(ctx context.Context, req *http.Request, plan DeploymentPlan, checks []authorization.Check) (string, error) {
+	aws, azure := false, plan.AzureScope != ""
 	for _, check := range checks {
-		if isCloudPair(check) && !scope.Declares(check.Target) {
-			return denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("cloud route %q requires an environment that declares its cloud", check.Target))
+		if !isCloudPair(check) {
+			continue
+		}
+		lower := strings.ToLower(check.Target)
+		aws = aws || strings.HasPrefix(lower, awsPlanePrefix)
+		azure = azure || strings.HasPrefix(lower, azurePlanePrefix)
+	}
+	if !aws && !azure {
+		return "", nil
+	}
+	environments := scopeIDs(plan.Bounds.Environment, plan.Bounds.Environments)
+	if len(environments) == 0 {
+		return "", denial(v1.CodeGrantScopeExceeded, req, errors.New("cloud routes require a deployment that names an environment"))
+	}
+	if len(environments) == 1 {
+		scope := plan.EnvironmentScope
+		if scope == nil {
+			read, err := a.cloudScope(ctx, req, plan, environments[0])
+			if err != nil {
+				return "", err
+			}
+			scope = &read
+		}
+		if plan.AzureScope != "" && !scope.Declares(plan.AzureScope) {
+			return "", denial(v1.CodeGrantScopeExceeded, req, errors.New("the deployment's Azure provider requires an environment that declares Azure"))
+		}
+		for _, check := range checks {
+			if isCloudPair(check) && !scope.Declares(check.Target) {
+				return "", denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("cloud route %q requires an environment that declares its cloud", check.Target))
+			}
+		}
+		return "", nil
+	}
+	var matched []string
+	for _, environment := range environments {
+		scope, err := a.cloudScope(ctx, req, plan, environment)
+		if err != nil {
+			return "", err
+		}
+		if (!aws || scope.AWS != "" && (plan.AWSScope == "" || scope.AWS == plan.AWSScope)) &&
+			(!azure || scope.Azure != "" && (plan.AzureScope == "" || containsAzureScope(scope.Azure, plan.AzureScope))) {
+			matched = append(matched, environment)
 		}
 	}
-	return nil
+	switch len(matched) {
+	case 0:
+		return "", denial(v1.CodeGrantScopeExceeded, req, errors.New("cloud routes require one of the deployment's environments to declare the cloud scope its providerConfig names"))
+	case 1:
+		return matched[0], nil
+	default:
+		return "", denial(v1.CodeGrantScopeExceeded, req, fmt.Errorf("cloud routes match the providers of several of the deployment's environments %v: set providerConfig to the cloud scope of one", matched))
+	}
+}
+
+// cloudScope returns the cloud scope environment declares: the one the
+// expansion's own write declares, else the existing environment's.
+func (a *Authority) cloudScope(ctx context.Context, req *http.Request, plan DeploymentPlan, environment string) (CloudScope, error) {
+	if scope, ok := plan.EnvironmentScopes[strings.ToLower(environment)]; ok {
+		return scope, nil
+	}
+	if a.options.Environments == nil {
+		return CloudScope{}, denial(v1.CodeAuthorizationUnavailable, req, errors.New("cloud routes require an environment scope reader"))
+	}
+	scope, err := a.options.Environments.CloudScope(ctx, environment)
+	if errors.Is(err, ErrEnvironmentNotFound) {
+		return CloudScope{}, denial(v1.CodeGrantScopeExceeded, req, err)
+	}
+	if err != nil {
+		return CloudScope{}, denial(v1.CodeAuthorizationUnavailable, req, err)
+	}
+	return scope, nil
+}
+
+// containsAzureScope reports whether an environment's declared Azure scope,
+// a subscription or one of its resource groups, is or contains target.
+func containsAzureScope(declared, target string) bool {
+	return declared == target || strings.HasPrefix(target, declared+"/resourcegroups/") && !strings.Contains(declared, "/resourcegroups/")
 }
 
 // CloudScope is the cloud scope an environment's providers declare. Each
@@ -383,11 +443,16 @@ func (s CloudScope) Declares(target string) bool {
 		(s.Azure != "" && strings.HasPrefix(lower, azurePlanePrefix))
 }
 
-// EnvironmentScopes reads the cloud scope an existing environment declares.
+// EnvironmentScopes reads the cloud scope an existing environment declares,
+// and the environment an existing application's stored record names.
 type EnvironmentScopes interface {
 	// CloudScope returns ErrEnvironmentNotFound when environment does not
 	// exist.
 	CloudScope(ctx context.Context, environment string) (CloudScope, error)
+	// ApplicationEnvironment returns the environment application's stored
+	// record names, or ErrApplicationNotFound when application does not
+	// exist.
+	ApplicationEnvironment(ctx context.Context, application string) (string, error)
 }
 
 // ErrEnvironmentNotFound means a deployment's environment does not exist, so
@@ -441,6 +506,28 @@ func EnvironmentCloudScope(environmentType string, body []byte) (CloudScope, err
 		return CloudScope{}, fmt.Errorf("%q is not an environment type", environmentType)
 	}
 	return scope, nil
+}
+
+// ApplicationRecordEnvironment returns the properties.environment an
+// application body names, or empty when it names none. A body may carry case
+// variants of either member; variants that disagree, or a value that is not a
+// string, are an error.
+func ApplicationRecordEnvironment(body []byte) (string, error) {
+	found, result := false, ""
+	for _, raw := range jsonMembers(jsonMembers([]json.RawMessage{body}, "properties"), "environment") {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", fmt.Errorf("application environment is not a string")
+		}
+		if found && !model.SameID(value, result) {
+			return "", fmt.Errorf("application names conflicting environments")
+		}
+		if !found {
+			result = value
+		}
+		found = true
+	}
+	return result, nil
 }
 
 // foldString returns the normalized string value of every variant of member

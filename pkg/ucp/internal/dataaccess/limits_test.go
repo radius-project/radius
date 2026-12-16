@@ -27,7 +27,7 @@ func TestServiceCreateStatusAdvertisesDefaultRetryAfter(t *testing.T) {
 }
 
 func TestHTTPHandlerBudgetsEncodedPayloadsAndLimitsDecodedSizes(t *testing.T) {
-	h := newHTTPFixture(t, nil)
+	h := newHTTPFixture(t, "PUT", nil)
 	m := h.m
 	ctx := verifiedTokenContext(t, m.now, "dynamic-rp")
 

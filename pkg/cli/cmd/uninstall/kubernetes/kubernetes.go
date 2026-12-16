@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -158,10 +159,24 @@ func (r *Runner) Run(ctx context.Context) error {
 		return err
 	}
 	if r.Purge {
+		// The Radius API lists only environment namespaces, so find the application namespaces through the marker
+		// that Radius sets when it creates a namespace. A namespace that existed before Radius used it has no marker.
+		created, err := r.Kubernetes.RadiusCreatedNamespaces(ctx, r.KubeContext)
+		if err != nil {
+			return err
+		}
+		added := plan.addNamespaces(slices.Sorted(maps.Keys(created)))
 		// Pin the namespaces the user confirms, so the purge never deletes a namespace that replaced one of them.
 		plan.NamespaceUIDs, err = r.Kubernetes.NamespaceUIDs(ctx, r.KubeContext, plan.Namespaces)
 		if err != nil {
 			return err
+		}
+		// A namespace deleted or replaced since rad found its marker is not the one Radius created.
+		for _, ns := range added {
+			if uid, ok := plan.NamespaceUIDs[ns]; !ok || uid != created[ns] {
+				plan.Namespaces = slices.DeleteFunc(plan.Namespaces, func(name string) bool { return name == ns })
+				delete(plan.NamespaceUIDs, ns)
+			}
 		}
 	}
 
@@ -203,6 +218,16 @@ func (r *Runner) Run(ctx context.Context) error {
 		var removed *helm.RadiusRemovedError
 		if r.Purge && errors.As(err, &removed) {
 			return errors.Join(err, r.purgeAfterRadiusRemoved(ctx, plan))
+		}
+		// rad refused the purge after Helm removed Radius, and a retry finds no release and never purges, so say how
+		// to finish once the cause is resolved. As in purgeAfterRadiusRemoved, offer no commands if the data may now
+		// belong to a new installation.
+		var refused *helm.PurgeRefusedAfterRemovalError
+		if r.Purge && errors.As(err, &refused) {
+			if safeErr := r.checkPurgeStillSafe(ctx); safeErr != nil {
+				return errors.Join(err, safeErr)
+			}
+			return fmt.Errorf("%w. Resolve the cause above, then finish the purge. %s", err, incompletePurgeGuidance(r.KubeContext, plan, nil))
 		}
 		return err
 	}
@@ -482,6 +507,19 @@ func (r *Runner) buildCleanupPlan(ctx context.Context, state helm.InstallState) 
 	}
 
 	return plan, nil
+}
+
+// addNamespaces adds each of namespaces that the plan does not already delete or protect, and returns those it added.
+func (p *cleanupPlan) addNamespaces(namespaces []string) []string {
+	var added []string
+	for _, ns := range namespaces {
+		if ns == defaultNamespace || slices.Contains(p.Namespaces, ns) || slices.Contains(p.ProtectedNamespaces, ns) {
+			continue
+		}
+		p.Namespaces = append(p.Namespaces, ns)
+		added = append(added, ns)
+	}
+	return added
 }
 
 func (r *Runner) describeCleanupPlan(plan cleanupPlan) {

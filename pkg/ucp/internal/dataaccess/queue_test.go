@@ -51,7 +51,9 @@ func TestHolderQueueAuthorityDerivesMessageAndFencesHandoff(t *testing.T) {
 	read, err := f.store.GetOperation(t.Context(), f.env.RecordID, f.env.OperationID)
 	require.NoError(t, err)
 	require.Equal(t, read.Operation.AsyncOperationID, msg.OperationID.String())
-	require.Equal(t, read.Operation.Approval.ResourceID, msg.ResourceID)
+	// The approval is lowercased; providers receive the routed ID's casing.
+	require.NotEqual(t, read.Operation.Approval.ResourceID, msg.ResourceID)
+	require.Equal(t, f.work.ResourceID, msg.ResourceID)
 	require.NotNil(t, msg.Execution)
 	require.Equal(t, f.env, msg.Execution.Envelope)
 	require.NoError(t, f.store.ReleaseLease(t.Context(), f.env, holder, f.attempt))

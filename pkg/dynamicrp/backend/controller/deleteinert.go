@@ -20,6 +20,7 @@ import (
 	"context"
 
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/components/database"
 )
 
 // InertDeleteController is the async operation controller to perform DELETE processing on
@@ -42,7 +43,11 @@ func (c *InertDeleteController) Run(ctx context.Context, request *ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = store.Delete(ctx, request.ResourceID)
+	obj, err := store.Get(ctx, request.ResourceID)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	err = store.Delete(ctx, request.ResourceID, database.WithETag(obj.ETag))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

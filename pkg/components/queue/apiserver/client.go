@@ -249,6 +249,9 @@ func (c *Client) extendItem(ctx context.Context, id string, expectedDequeueCount
 		if getErr != nil {
 			return getErr
 		}
+		if result.Labels[LabelQueueName] != c.opts.Name {
+			return queue.ErrInvalidMessage
+		}
 
 		// Ensure that it doesn't extend the message that another client leased. DequeueCount must be
 		// mismatched if another client leased this message. This can happen by clock skew Because
@@ -325,6 +328,14 @@ func (c *Client) FinishMessage(ctx context.Context, msg *queue.Message) error {
 		getErr := c.client.Get(ctx, runtimeclient.ObjectKey{Namespace: c.opts.Namespace, Name: msg.ID}, result)
 		if getErr != nil {
 			return getErr
+		}
+		// A queue's clients may finish only their own queue's messages, and only under the lease
+		// they dequeued.
+		if result.Labels[LabelQueueName] != c.opts.Name {
+			return queue.ErrInvalidMessage
+		}
+		if result.Spec.DequeueCount != msg.DequeueCount {
+			return queue.ErrDequeuedMessage
 		}
 
 		options := &runtimeclient.DeleteOptions{

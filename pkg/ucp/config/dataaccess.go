@@ -26,30 +26,29 @@ import (
 )
 
 // NewDataAccessClientFromUCPConfig returns the UCP data-access client a resource
-// provider uses for record-bound persistence. It returns nil unless the
-// authorization mode is enforce, so off and dryRun keep the legacy database
-// path: dryRun issues no execution records for a provider to hold.
+// provider uses for record-bound persistence and queued work. It returns nil
+// unless the authorization mode is enforce, so off and dryRun keep the legacy
+// database path: dryRun issues no execution records for a provider to hold.
 //
-// In enforce mode it requires the direct UCP connection, because
-// the data-access route is served only on UCP's internal endpoint. The
-// configured endpoint's API path is dropped; credentials, query and fragment
-// are rejected rather than silently discarded.
+// In enforce mode it requires .ucp.dataAccessEndpoint, the explicit
+// UCP-internal origin. The business connection is never a fallback: a Kubernetes
+// connection cannot carry UCP-audience tokens, and a direct endpoint names the
+// API surface rather than the internal route. Anything but an absolute origin
+// is rejected rather than silently trimmed.
 func NewDataAccessClientFromUCPConfig(option *UCPOptions, authorization authz.Options) (*dataaccess.Client, error) {
 	if authorization.EffectiveMode() != authz.ModeEnforce {
 		return nil, nil
 	}
-	if option == nil || option.Kind != UCPConnectionKindDirect {
-		return nil, fmt.Errorf("data access in authorization mode %q requires a direct UCP connection", authorization.EffectiveMode())
+	if option == nil || option.DataAccessEndpoint == "" {
+		return nil, fmt.Errorf("the property .ucp.dataAccessEndpoint is required for data access in authorization mode %q", authorization.EffectiveMode())
 	}
-	if option.Direct == nil || option.Direct.Endpoint == "" {
-		return nil, errors.New("the property .ucp.direct.endpoint is required for data access")
-	}
-	endpoint, err := url.Parse(option.Direct.Endpoint)
+	endpoint, err := url.Parse(option.DataAccessEndpoint)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse endpoint %q: %w", option.Direct.Endpoint, err)
+		return nil, fmt.Errorf("failed to parse .ucp.dataAccessEndpoint %q: %w", option.DataAccessEndpoint, err)
 	}
-	if endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" {
-		return nil, errors.New("the property .ucp.direct.endpoint must not carry credentials, query, or fragment")
+	if endpoint.Scheme == "" || endpoint.Host == "" || endpoint.Opaque != "" || endpoint.User != nil ||
+		endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") {
+		return nil, errors.New("the property .ucp.dataAccessEndpoint must be an origin without path, credentials, query, or fragment")
 	}
 	origin := url.URL{Scheme: endpoint.Scheme, Host: endpoint.Host}
 	return dataaccess.NewClient(origin.String(), authorization)

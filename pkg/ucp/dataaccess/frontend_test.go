@@ -6,23 +6,32 @@ package dataaccess
 import (
 	"context"
 	"encoding/json"
-	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
-	"github.com/radius-project/radius/pkg/authz"
-	"github.com/radius-project/radius/pkg/authz/execution"
-	"github.com/radius-project/radius/pkg/ucp/resources"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/execution"
+	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/stretchr/testify/require"
 )
 
+const asyncID = "11111111-1111-4111-8111-111111111111"
+
+// claimFrontend calls ClaimFrontend as UCP against a stub claim response.
+func claimFrontend(t *testing.T, response string, arm *v1.ARMRequestContext, request ClaimRequest) (context.Context, *ClaimResult) {
+	t.Helper()
+	c := stubClient(func(*http.Request) (int, string) { return 200, response })
+	ctx := v1.WithARMRequestContext(authz.WithIdentity(t.Context(), authz.Identity{Component: "ucp", Namespace: "radius-system"}), arm)
+	ctx, claim, err := c.ClaimFrontend(ctx, request)
+	require.NoError(t, err)
+	return ctx, claim
+}
+
 func TestClaimFrontendInstallsHeldContextAndPersistedARMID(t *testing.T) {
-	c := &Client{baseURL: "http://ucp", namespace: "radius-system", http: &http.Client{Transport: clientTransport(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"outcome":"acquired","attempt":{"attemptId":"11111111-1111-4111-8111-111111111112","generation":2},"asyncOperationId":"11111111-1111-4111-8111-111111111111"}`))}, nil
-	})}}
 	target, err := resources.ParseResource("/planes/radius/local/resourceGroups/test/providers/Applications.Core/containers/test")
 	require.NoError(t, err)
 	arm := &v1.ARMRequestContext{ResourceID: target}
@@ -30,43 +39,45 @@ func TestClaimFrontendInstallsHeldContextAndPersistedARMID(t *testing.T) {
 	request.Envelope.RecordID = "record"
 	request.Envelope.OperationID = "different-execution-id"
 	request.Work.ResourceID = target.String()
-	ctx, claim, err := c.ClaimFrontend(v1.WithARMRequestContext(authz.WithIdentity(t.Context(), authz.Identity{Component: "ucp", Namespace: "radius-system"}), arm), request)
-	require.NoError(t, err)
+	ctx, claim := claimFrontend(t, `{"outcome":"acquired","attempt":{"attemptId":"11111111-1111-4111-8111-111111111112","generation":2},"asyncOperationId":"`+asyncID+`"}`, arm, request)
 	held, ok := OperationFromContext(ctx)
 	require.True(t, ok)
 	require.Equal(t, claim.Attempt, held.Attempt)
-	require.Equal(t, claim.AsyncOperationID, arm.OperationID.String())
+	require.Equal(t, asyncID, arm.OperationID.String())
 	require.NotEqual(t, request.Envelope.OperationID, arm.OperationID.String())
+}
+
+func TestClaimFrontendCompletedInstallsNoHeldOperation(t *testing.T) {
+	arm := &v1.ARMRequestContext{}
+	ctx, claim := claimFrontend(t, `{"outcome":"completed","asyncOperationId":"`+asyncID+`","result":{"done":true}}`, arm, ClaimRequest{})
+	require.Equal(t, "completed", claim.Outcome)
+	require.Equal(t, asyncID, arm.OperationID.String())
+	_, held := OperationFromContext(ctx)
+	require.False(t, held)
 }
 
 func TestFrontendStatusEnqueueReleaseSequencing(t *testing.T) {
 	for _, failed := range []string{"", "status/create", "enqueue", "release"} {
 		t.Run(failed, func(t *testing.T) {
 			var paths []string
-			c := &Client{baseURL: "http://ucp", namespace: "radius-system", http: &http.Client{Transport: clientTransport(func(r *http.Request) (*http.Response, error) {
+			c := stubClient(func(r *http.Request) (int, string) {
 				step := strings.TrimPrefix(r.URL.Path, Path+"/")
 				paths = append(paths, step)
-				status, body := 200, `{}`
-				if step == "save" {
-					body = `{"id":"/target","etag":"saved","data":{}}`
+				switch step {
+				case failed:
+					return 500, `{"error":{"code":"Internal","message":"partial outcome"}}`
+				case "save":
+					return 200, `{"id":"` + boundTarget + `","etag":"saved","data":{}}`
 				}
-				if step == failed {
-					status, body = 500, `{"error":{"code":"Internal","message":"partial outcome"}}`
-				}
-				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
-			})}}
-			held := Operation{Attempt: execution.Attempt{ID: "11111111-1111-4111-8111-111111111112", Generation: 1}}
-			held.Envelope.RecordID = "record"
-			held.Envelope.OperationID = "operation"
-			held.Work.Input.Method = "PUT"
-			held.Work.ResourceID = "/target"
-			_, err := c.StartHeldAsync(WithOperation(t.Context(), held), Object{ID: "/target", Data: []byte(`{}`)}, "", time.Minute)
+				return 200, `{}`
+			})
+			_, err := c.StartHeldAsync(WithOperation(t.Context(), boundOperation), Object{ID: boundTarget, Data: []byte(`{}`)}, "", time.Minute)
+			want := []string{"save", "status/create", "enqueue", "release"}
 			if failed == "" {
 				require.NoError(t, err)
 			} else {
 				require.Error(t, err)
 			}
-			want := []string{"save", "status/create", "enqueue", "release"}
 			if failed == "status/create" {
 				want = []string{"save", "status/create", "state", "release"}
 			}
@@ -151,17 +162,43 @@ func TestFrontendHeldDeleteCarriesIfMatch(t *testing.T) {
 	require.NotContains(t, bodies["state"], "etag")
 }
 
-func TestClaimFrontendCompletedInstallsNoHeldOperation(t *testing.T) {
-	c := &Client{baseURL: "http://ucp", namespace: "radius-system", http: &http.Client{Transport: clientTransport(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"outcome":"completed","asyncOperationId":"11111111-1111-4111-8111-111111111111","result":{"done":true}}`))}, nil
-	})}}
-	arm := &v1.ARMRequestContext{}
-	ctx, result, err := c.ClaimFrontend(v1.WithARMRequestContext(authz.WithIdentity(t.Context(), authz.Identity{Component: "ucp", Namespace: "radius-system"}), arm), ClaimRequest{})
-	require.NoError(t, err)
-	require.Equal(t, "completed", result.Outcome)
-	require.Equal(t, "11111111-1111-4111-8111-111111111111", arm.OperationID.String())
-	_, held := OperationFromContext(ctx)
-	require.False(t, held)
+// A PATCH saves the resource under its own held operation, whose work keeps the PATCH
+// method; any other method is refused before UCP is asked to write.
+func TestFrontendHeldAsyncMethods(t *testing.T) {
+	for method, want := range map[string][]string{
+		"PATCH":  {"save", "status/create", "enqueue", "release"},
+		"DELETE": {"state", "status/create", "enqueue", "release"},
+		"POST":   {"release"},
+	} {
+		t.Run(method, func(t *testing.T) {
+			var paths []string
+			var saved Save
+			c := stubClient(func(r *http.Request) (int, string) {
+				step := strings.TrimPrefix(r.URL.Path, Path+"/")
+				paths = append(paths, step)
+				if step == "save" {
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&saved))
+					return 200, `{"id":"` + boundTarget + `","etag":"saved","data":{}}`
+				}
+				return 200, `{}`
+			})
+			op := boundOperation
+			op.Work.Input.Method = method
+			etag, err := c.StartHeldAsync(WithOperation(t.Context(), op), Object{ID: boundTarget, Data: []byte(`{}`)}, "current", time.Minute)
+			require.Equal(t, want, paths)
+			if method == "POST" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if method == "PATCH" {
+				require.Equal(t, "saved", etag)
+				require.Equal(t, "PATCH", saved.Work.Input.Method)
+				require.Equal(t, "current", saved.ETag)
+				require.False(t, saved.CreateOnly)
+			}
+		})
+	}
 }
 
 func TestFrontendCannotClaimFromIdentityFreeDryRunOrAnotherCaller(t *testing.T) {
