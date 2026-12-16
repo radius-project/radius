@@ -1,0 +1,107 @@
+suite: test control plane cloud workload identity by authorization mode
+templates:
+  - rp/deployment.yaml
+  - dynamic-rp/deployment.yaml
+  - ucp/deployment.yaml
+  - de/deployment.yaml
+  - ucp/configmaps.yaml
+release:
+  name: radius
+  namespace: radius-system
+set:
+  global.azureWorkloadIdentity.enabled: true
+  global.aws.irsa.enabled: true
+tests:
+  - it: keeps workload identity and IRSA on every IRSA pod when authorization is off
+    templates: &irsaPods
+      - rp/deployment.yaml
+      - dynamic-rp/deployment.yaml
+      - ucp/deployment.yaml
+    asserts: &allKeep
+      - equal:
+          path: spec.template.metadata.labels["azure.workload.identity/use"]
+          value: "true"
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: aws-iam-token
+            projected:
+              sources:
+                - serviceAccountToken:
+                    path: token
+                    expirationSeconds: 86400
+                    audience: sts.amazonaws.com
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: aws-iam-token
+            mountPath: /var/run/secrets/eks.amazonaws.com/serviceaccount
+
+  - it: keeps workload identity and IRSA on every IRSA pod in dryRun
+    templates: *irsaPods
+    set:
+      global.rbac.dryRun: true
+    asserts: *allKeep
+
+  - it: keeps workload identity and IRSA on UCP in enforce
+    template: ucp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts: *allKeep
+
+  - it: removes workload identity and IRSA from applications-rp in enforce
+    template: rp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts: &rpRemoved
+      - notExists:
+          path: spec.template.metadata.labels["azure.workload.identity/use"]
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: aws-iam-token
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: aws-iam-token
+          any: true
+
+  - it: removes workload identity and IRSA from dynamic-rp in enforce
+    template: dynamic-rp/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts: *rpRemoved
+
+  - it: keeps workload identity on bicep-de when authorization is off
+    template: de/deployment.yaml
+    asserts: &deKeep
+      - equal:
+          path: spec.template.metadata.labels["azure.workload.identity/use"]
+          value: "true"
+
+  - it: keeps workload identity on bicep-de in dryRun
+    template: de/deployment.yaml
+    set:
+      global.rbac.dryRun: true
+    asserts: *deKeep
+
+  - it: removes workload identity from bicep-de in enforce
+    template: de/deployment.yaml
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.metadata.labels["azure.workload.identity/use"]
+
+  - it: issues brokered Azure tokens from UCP's registered credential in enforce
+    template: ucp/configmaps.yaml
+    set:
+      global.rbac.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^  authMethod: UCPCredential$'
+      - matchRegex:
+          path: data["ucp-config.yaml"]
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: true\n'

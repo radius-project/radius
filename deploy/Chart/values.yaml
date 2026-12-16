@@ -54,12 +54,15 @@ global:
   #
 
   # Configure global.azureWorkloadIdentity.enabled=true to enable Azure Workload Identity.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp,
+  # dynamic-rp and the deployment engine don't get workload identity: they use tokens from UCP's
+  # credential broker, so only the ucp service account needs a federated credential.
   azureWorkloadIdentity:
     enabled: false
 
   # Configure global.aws.irsa.enabled=true to enable AWS IRSA.
-  # Disabled by default.
+  # Disabled by default. When authorization is enforced (global.rbac.enabled), applications-rp and
+  # dynamic-rp don't get the IRSA token: they use tokens from UCP's credential broker.
   aws:
     irsa:
       enabled: false

@@ -96,7 +96,7 @@ tests:
         template: ucp/deployment.yaml
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: true\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n    remoteTarget:\n      kubeconfig: "/etc/radius/target-kubeconfig/kubeconfig"\n      namespace: "radius-identities"\n'
         template: ucp/configmaps.yaml
 
   - it: lets UCP provision the recipe binding and template ClusterRole on the target in enforce
@@ -220,5 +220,5 @@ tests:
         template: ucp/deployment.yaml
       - matchRegex:
           path: data["ucp-config.yaml"]
-          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: false\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n\S'
+          pattern: '(?m)^credentialBroker:\n  aws:\n    enabled: true\n  azure:\n    enabled: true\n  kubernetes:\n    enabled: true\n    templateNamespace: "radius-deployers"\n\S'
         template: ucp/configmaps.yaml

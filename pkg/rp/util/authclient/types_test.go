@@ -18,9 +18,11 @@ package authclient
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -29,6 +31,9 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/containers/azcontainerregistry"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/recipes"
 	"github.com/radius-project/radius/pkg/rp/util"
 	"github.com/stretchr/testify/require"
@@ -45,6 +50,50 @@ const (
 	clientID     = "test-client-id"
 	tenantID     = "test-tenant-id"
 )
+
+func Test_GetNewRegistryAuthClientForMode(t *testing.T) {
+	irsa := recipes.SecretData{Type: AWSIRSAType, Data: map[string]string{"roleARN": "arn:aws:iam::123456789012:role/r"}}
+	wi := recipes.SecretData{Type: AzureWorkloadIdentityType, Data: map[string]string{"clientId": clientID, "tenantId": tenantID}}
+	basic := recipes.SecretData{Type: BasicAuthenticationType, Data: map[string]string{"username": username, "password": password}}
+
+	type modeCase struct {
+		mode     authz.Mode
+		secrets  recipes.SecretData
+		rejected bool
+	}
+	var tests []modeCase
+	for _, mode := range []authz.Mode{"", "Enforce"} {
+		t.Run("invalid mode "+string(mode), func(t *testing.T) {
+			_, err := GetNewRegistryAuthClientForMode(mode, basic)
+			require.ErrorContains(t, err, fmt.Sprintf("requires an effective authorization mode, got %q", mode))
+		})
+	}
+	for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+		for _, secrets := range []recipes.SecretData{irsa, wi, basic} {
+			tests = append(tests, modeCase{mode: mode, secrets: secrets, rejected: mode == authz.ModeEnforce && secrets.Type != BasicAuthenticationType})
+		}
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.mode)+"/"+tt.secrets.Type, func(t *testing.T) {
+			got, err := GetNewRegistryAuthClientForMode(tt.mode, tt.secrets)
+			if tt.rejected {
+				require.ErrorContains(t, err, fmt.Sprintf("registry authentication type %q is not available in authorization mode \"enforce\"", tt.secrets.Type))
+				require.ErrorContains(t, err, `as type "basicAuthentication"`)
+				clientErr, ok := errors.AsType[*v1.ErrClientRP](err)
+				require.True(t, ok)
+				require.Equal(t, v1.CodeInvalid, clientErr.Code)
+				w := httptest.NewRecorder()
+				server.HandleError(t.Context(), w, httptest.NewRequest(http.MethodGet, "/", nil), err)
+				require.Equal(t, http.StatusBadRequest, w.Code)
+				return
+			}
+			require.NoError(t, err)
+			want, err := GetNewRegistryAuthClient(tt.secrets)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+	}
+}
 
 func Test_getRegistryAuthClient(t *testing.T) {
 	testset := []struct {

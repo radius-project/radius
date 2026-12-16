@@ -22,7 +22,7 @@ spec:
         control-plane: bicep-de
         app.kubernetes.io/name: bicep-de
         app.kubernetes.io/part-of: radius
-        {{- if eq .Values.global.azureWorkloadIdentity.enabled true }}
+        {{- if and (eq .Values.global.azureWorkloadIdentity.enabled true) (ne (include "radius.authz.mode" .) "enforce") }}
         azure.workload.identity/use: "true"
         {{- end }}
       {{- if $auth }}
