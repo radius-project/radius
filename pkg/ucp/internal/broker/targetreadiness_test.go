@@ -6,12 +6,14 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,6 +52,15 @@ func forbidWrites(tokens *tokenRequests) {
 	}
 	tokens.client.PrependReactor("create", "*", forbid)
 	tokens.client.PrependReactor("update", "*", forbid)
+}
+
+// rbacDenied is the Forbidden error the Kubernetes authorization filter returns.
+func rbacDenied(resource schema.GroupResource, name, verb, requested, namespace string) error {
+	reason := fmt.Sprintf(`User "radius-target-deployer" cannot %s resource %q in API group %q`, verb, requested, resource.Group)
+	if namespace != "" {
+		reason += fmt.Sprintf(` in the namespace %q`, namespace)
+	}
+	return apierrors.NewForbidden(resource, name, errors.New(reason))
 }
 
 func TestRemoteTargetReadiness(t *testing.T) {
@@ -152,6 +163,112 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		require.Empty(t, binding.Subjects)
 	})
 
+	recipeSubject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "radius-recipe", Namespace: testIdentities.Namespace}
+	operatorAccount := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: testIdentities.RecipeServiceAccount, Namespace: testIdentities.Namespace}}
+	t.Run("binds only a recipe service account that UCP created", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole, operatorAccount}}
+		remote := newTarget(t, tokens)
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{"ClusterRoleBinding radius-recipe-recipe-deployer from ClusterRole recipe-deployer to ServiceAccount " +
+			testIdentities.Namespace + "/radius-recipe (UCP binds only a ServiceAccount it created)"}, notReady.Missing)
+		_, err := tokens.client.RbacV1().ClusterRoleBindings().Get(t.Context(), "radius-recipe-recipe-deployer", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "UCP must not bind an account it did not create")
+
+		// An operator's binding of that account is used as it is.
+		tokens = &tokenRequests{objects: []runtime.Object{recipeRole, operatorAccount, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "radius-recipe-recipe-deployer"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "recipe-deployer"},
+			Subjects:   []rbacv1.Subject{recipeSubject},
+		}}}
+		require.NoError(t, newTarget(t, tokens).ready(t.Context(), distinctProven))
+	})
+
+	t.Run("reports a read the kubeconfig may not make", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole}}
+		remote := newTarget(t, tokens)
+		tokens.client.PrependReactor("get", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			get := action.(k8stesting.GetAction)
+			if get.GetResource().Resource == "serviceaccounts" || get.GetResource().Resource == "clusterrolebindings" {
+				return true, nil, apierrors.NewForbidden(get.GetResource().GroupResource(), get.GetName(), errors.New("denied"))
+			}
+			return false, nil, nil
+		})
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{
+			"get serviceaccounts radius-recipe in namespace " + testIdentities.Namespace,
+			"get clusterrolebindings.rbac.authorization.k8s.io radius-recipe-recipe-deployer",
+		}, notReady.Denied)
+		require.Equal(t, []string{"create namespaces", "create clusterroles"}, targetWrites(tokens), "UCP creates no account or binding it cannot read")
+	})
+
+	t.Run("uses an object another writer created after the read", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole}}
+		remote := newTarget(t, tokens)
+		tokens.client.PrependReactor("create", "serviceaccounts", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetSubresource() != "" {
+				return false, nil, nil
+			}
+			// The other writer is an operator, so UCP must not bind the account.
+			require.NoError(t, tokens.client.Tracker().Add(operatorAccount))
+			return true, nil, apierrors.NewAlreadyExists(action.GetResource().GroupResource(), testIdentities.RecipeServiceAccount)
+		})
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Len(t, notReady.Missing, 1)
+		require.Contains(t, notReady.Missing[0], "UCP binds only a ServiceAccount it created")
+	})
+
+	t.Run("removes the recipe account from bindings of a previous recipe role", func(t *testing.T) {
+		managed := provisioningLabels(RecipeServiceAccount)
+		other := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "radius-recipe", Namespace: "other-install"}
+		stale := func(name string, subjects ...rbacv1.Subject) *rbacv1.ClusterRoleBinding {
+			return &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: managed},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+				Subjects:   subjects,
+			}
+		}
+		operatorOwned := stale("operator-cluster-admin", recipeSubject)
+		operatorOwned.Labels = nil
+		tokens := &tokenRequests{objects: []runtime.Object{
+			recipeRole,
+			stale("radius-recipe-cluster-admin", recipeSubject),
+			stale("radius-recipe-shared-admin", recipeSubject, other),
+			operatorOwned,
+		}}
+		require.NoError(t, newTarget(t, tokens).ready(t.Context(), distinctProven))
+
+		bindings := tokens.client.RbacV1().ClusterRoleBindings()
+		_, err := bindings.Get(t.Context(), "radius-recipe-cluster-admin", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "a binding left without subjects is deleted")
+		shared, err := bindings.Get(t.Context(), "radius-recipe-shared-admin", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, []rbacv1.Subject{other}, shared.Subjects, "another installation keeps its subject")
+		kept, err := bindings.Get(t.Context(), "operator-cluster-admin", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, []rbacv1.Subject{recipeSubject}, kept.Subjects, "UCP leaves bindings it did not create")
+		current, err := bindings.Get(t.Context(), "radius-recipe-recipe-deployer", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, []rbacv1.Subject{recipeSubject}, current.Subjects)
+	})
+
+	t.Run("reports a previous recipe grant the kubeconfig may not remove", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "radius-recipe-cluster-admin", Labels: provisioningLabels(RecipeServiceAccount)},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+			Subjects:   []rbacv1.Subject{recipeSubject},
+		}}}
+		remote := newTarget(t, tokens)
+		tokens.client.PrependReactor("delete", "clusterrolebindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "radius-recipe-cluster-admin", errors.New("denied"))
+		})
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{"delete clusterrolebindings radius-recipe-cluster-admin (it grants a previous recipe ClusterRole)"}, notReady.Denied)
+	})
+
 	t.Run("repeats a failed check after the retry interval or when invalidated", func(t *testing.T) {
 		tokens := &tokenRequests{}
 		remote := newTarget(t, tokens)
@@ -172,6 +289,24 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		tokens.client.ClearActions()
 		require.NoError(t, remote.ready(t.Context(), distinctProven))
 		require.NotEmpty(t, tokens.client.Actions(), "an invalidated target is checked again")
+	})
+
+	t.Run("bounds a check that hangs, and keeps no result of a cancelled caller", func(t *testing.T) {
+		remote := newTarget(t, &tokenRequests{objects: []runtime.Object{recipeRole}})
+		previous := targetReadinessTimeout
+		targetReadinessTimeout = 10 * time.Millisecond
+		t.Cleanup(func() { targetReadinessTimeout = previous })
+		hang := func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		require.ErrorIs(t, remote.ready(t.Context(), hang), context.DeadlineExceeded)
+
+		remote.readiness.err = nil
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, remote.ready(cancelled, hang), context.Canceled)
+		require.NoError(t, remote.ready(t.Context(), distinctProven), "another caller checks the target again")
 	})
 }
 
@@ -247,7 +382,7 @@ func TestRemoteTargetNotReadyDenials(t *testing.T) {
 	})
 
 	forbidKubeSystem := &interceptor.Funcs{Get: func(context.Context, runtime_client.WithWatch, runtime_client.ObjectKey, runtime_client.Object, ...runtime_client.GetOption) error {
-		return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "kube-system", errors.New("denied"))
+		return rbacDenied(schema.GroupResource{Resource: "namespaces"}, "kube-system", "get", "namespaces", "")
 	}}
 	t.Run("a kubeconfig that may not identify the target", func(t *testing.T) {
 		f := newRemoteFixture(t, remoteConfig{target: clusterWithKubeSystem(targetUID, forbidKubeSystem)})
@@ -258,7 +393,7 @@ func TestRemoteTargetNotReadyDenials(t *testing.T) {
 			var denied *authz.DeniedError
 			require.ErrorAs(t, err, &denied, name)
 			require.Equal(t, v1.CodeTargetClusterNotReady, denied.Code, name)
-			require.Contains(t, denied.Detail, "access namespaces kube-system", name)
+			require.Contains(t, denied.Detail, "get namespaces", name)
 		}
 	})
 

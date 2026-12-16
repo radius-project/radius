@@ -334,6 +334,11 @@ func TestKubernetesTokenRemoteTarget(t *testing.T) {
 				detail: "ServiceAccount radius-deployers/" + account,
 			},
 			"kubeconfig may not request tokens": {
+				err:    rbacDenied(resource, account, "create", "serviceaccounts/token", DefaultTemplateNamespace),
+				want:   "The target kubeconfig is not allowed to: create serviceaccounts/token " + account + " in namespace radius-deployers",
+				detail: "The target kubeconfig is not allowed to: create serviceaccounts/token " + account + " in namespace radius-deployers",
+			},
+			"forbidden without the authorizer's reason": {
 				err:    apierrors.NewForbidden(resource, account, errors.New("no")),
 				want:   "The target kubeconfig is not allowed to: access serviceaccounts " + account,
 				detail: "The target kubeconfig is not allowed to: access serviceaccounts " + account,

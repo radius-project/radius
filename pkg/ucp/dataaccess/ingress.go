@@ -124,10 +124,12 @@ func (i *FrontendIngress) Admit(next http.Handler) http.Handler {
 	})
 }
 
-// heldResponseWriter fails the claimed operation when the controller rejects the request without
-// handing the work off. Otherwise the operation stays held until its lease expires, and UCP answers
-// the caller's retry of the same callback with a conflict that hides the controller's error. The
-// operation is completed before the rejection is written, so the retry finds it final.
+// heldResponseWriter releases the claimed operation when the controller rejects the request
+// without handing the work off. Otherwise the operation stays held until its lease expires, and UCP
+// answers the caller's retry of the same callback with a conflict that hides the controller's
+// error. The lease is released before the rejection is written, so the retry claims the operation
+// again and runs the controller, which reports the error again or, once its cause is fixed,
+// succeeds. Completing the operation instead would make the retry replay it as a success.
 type heldResponseWriter struct {
 	http.ResponseWriter
 	ctx         context.Context
@@ -141,7 +143,7 @@ func (w *heldResponseWriter) WriteHeader(status int) {
 	if !w.wroteHeader {
 		w.wroteHeader = true
 		if status >= http.StatusBadRequest && !w.handedOff.Load() {
-			w.fail()
+			w.release()
 		}
 	}
 	w.ResponseWriter.WriteHeader(status)
@@ -154,18 +156,17 @@ func (w *heldResponseWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-func (w *heldResponseWriter) fail() {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), heldFailureTimeout)
+func (w *heldResponseWriter) release() {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), heldReleaseTimeout)
 	defer cancel()
-	err := w.client.Complete(ctx, Complete{Operation: w.held, State: execution.OperationFailed, Result: json.RawMessage(`{"state":"Failed"}`)})
-	if err != nil {
-		ucplog.FromContextOrDiscard(w.ctx).Error(err, "Failed to complete a rejected routed request's operation; it stays held until its lease expires",
+	if err := w.client.Release(ctx, w.held); err != nil {
+		ucplog.FromContextOrDiscard(w.ctx).Error(err, "Failed to release a rejected routed request's operation; it stays held until its lease expires",
 			"recordId", w.held.Envelope.RecordID, "operationId", w.held.Envelope.OperationID)
 	}
 }
 
-// heldFailureTimeout bounds completing a rejected request's operation.
-const heldFailureTimeout = 10 * time.Second
+// heldReleaseTimeout bounds releasing a rejected request's operation.
+const heldReleaseTimeout = 10 * time.Second
 
 type handoffKey struct{}
 

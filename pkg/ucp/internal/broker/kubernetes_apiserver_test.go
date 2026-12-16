@@ -120,8 +120,10 @@ func TestRemoteTargetAPIServer(t *testing.T) {
 	// target from the control plane and owned namespaces from recreated ones.
 	broker := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "ucp", Namespace: "radius-system"}
 	for namespace, rules := range map[string][]rbacv1.PolicyRule{
-		testIdentities.Namespace: {{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"},
-			ResourceNames: []string{testIdentities.RecipeServiceAccount}}},
+		testIdentities.Namespace: {
+			{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"}, ResourceNames: []string{testIdentities.RecipeServiceAccount}},
+			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, Verbs: []string{"get"}, ResourceNames: []string{testIdentities.RecipeServiceAccount}},
+		},
 		DefaultTemplateNamespace: {
 			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, Verbs: []string{"get", "list", "create", "delete"}},
 			{APIGroups: []string{""}, Resources: []string{"serviceaccounts/token"}, Verbs: []string{"create"}},
@@ -140,7 +142,7 @@ func TestRemoteTargetAPIServer(t *testing.T) {
 		Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "create", "update"}},
 			{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"get", "list", "create", "update", "delete"}},
-			{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"}, Verbs: []string{"bind"}, ResourceNames: []string{TemplateClusterRole}},
+			{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"}, Verbs: []string{"get", "bind"}, ResourceNames: []string{TemplateClusterRole}},
 		},
 	}, metav1.CreateOptions{}))
 	create(adminClient.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{

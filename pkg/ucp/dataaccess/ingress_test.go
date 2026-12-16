@@ -341,21 +341,24 @@ func TestFrontendIngressStartsAsyncPatch(t *testing.T) {
 	require.JSONEq(t, patch, string(request.Execution.Work.Input.Body))
 }
 
-func TestFrontendIngressFailsARejectedRequestsOperation(t *testing.T) {
+func TestFrontendIngressReleasesARejectedRequestsOperation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		handoff bool
 		code    int
 		want    model.OperationStatus
+		retried bool
 	}{
-		{name: "rejected without hand-off", code: http.StatusServiceUnavailable, want: model.OperationFailed},
+		{name: "rejected without hand-off", code: http.StatusServiceUnavailable, want: model.OperationQueued, retried: true},
 		{name: "rejected after hand-off", handoff: true, code: http.StatusInternalServerError, want: model.OperationQueued},
 		{name: "accepted", code: http.StatusOK, want: model.OperationRunning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			client := h.client(t, applicationsRP)
+			calls := 0
 			handler := h.frontend(t, "ucp", func(w http.ResponseWriter, r *http.Request) {
+				calls++
 				if tc.handoff {
 					_, err := client.StartHeldAsync(r.Context(), dataaccess.Object{ID: ingressPath, Data: []byte(ingressBody)}, "", time.Minute)
 					require.NoError(t, err)
@@ -367,6 +370,16 @@ func TestFrontendIngressFailsARejectedRequestsOperation(t *testing.T) {
 			w := serve(t, handler, http.MethodPut, ingressBody, header(t, envelope))
 			require.Equal(t, tc.code, w.Code, w.Body.String())
 			require.Equal(t, tc.want, h.status(t, envelope))
+			if !tc.retried {
+				return
+			}
+
+			// The caller's retry of the same callback runs the controller again and gets its
+			// error, rather than a conflict or a replayed success.
+			w = serve(t, handler, http.MethodPut, ingressBody, header(t, envelope))
+			require.Equal(t, tc.code, w.Code, w.Body.String())
+			require.Equal(t, 2, calls)
+			require.Equal(t, model.OperationQueued, h.status(t, envelope))
 		})
 	}
 }
