@@ -199,7 +199,7 @@ func (b *Broker) EnsureKubernetesNamespace(ctx context.Context, request credenti
 	}
 	if b.remoteTarget != nil && apierrors.IsForbidden(err) {
 		b.remoteTarget.invalidate()
-		return nil, denied(v1.CodeTargetClusterNotReady, fmt.Errorf("%w: %w", issuanceNotReady("", "", err), err))
+		return nil, denied(v1.CodeTargetClusterNotReady, issuanceNotReady("", "", err))
 	}
 	if err != nil {
 		return nil, err

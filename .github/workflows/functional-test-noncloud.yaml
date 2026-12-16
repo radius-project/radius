@@ -512,6 +512,11 @@ jobs:
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
           fi
+          # A target cluster in enforce requires the engine's internal authentication, so the
+          # multicluster leg enables it before the enforce-mode tests switch the install.
+          if [[ "${MATRIX_NAME}" == "multicluster-noncloud" ]]; then
+            args+=" --set de.internalAuth.enabled=true"
+          fi
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" && "${AUTHZ_DRY_RUN}" == "true" ]]; then
             for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
@@ -810,38 +815,6 @@ jobs:
           # local registry; ignored by other legs.
           RADIUS_REGISTRY_CERT_FILE: ${{ steps.create-local-registry.outputs.temp-cert-dir }}/certs/${{ env.LOCAL_REGISTRY_SERVER }}/client.crt
 
-      - name: Run authz enforce-mode tests
-        # The authz leg installs dryRun above. Switch the same installation to enforce and rerun
-        # the internal authentication boundary tests, the controller namespace mapping boundary,
-        # the template and recipe identity boundary, the admission policy rules, and the shared
-        # Applications.Core regression suite.
-        id: authz-enforce-tests
-        if: ${{ !cancelled() && matrix.name == 'authz-noncloud' && steps.functional-tests.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          export PATH=$GITHUB_WORKSPACE/bin:$PATH
-          # The dryRun UCP latched the execution mode fence, which keeps enforce-mode execution
-          # APIs closed until its token is confirmed. Confirm the latest logged token in the switch
-          # to enforce, as deploy/Chart/README.md documents; the switch replaces the dryRun UCP.
-          token="$(kubectl logs deployment/ucp -n radius-system --tail=-1 \
-            | grep 'Published the non-enforce execution mode latch' \
-            | sed -nE 's/.*"token": ?"([0-9a-f-]{36})".*/\1/p' | tail -n 1)"
-          if [[ -z "${token}" ]]; then
-            echo "::error::UCP did not log a non-enforce execution mode latch token"
-            exit 1
-          fi
-          # Keep the stored image/registry values from the initial install.
-          rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
-            --set global.rbac.dryRun=false --set global.rbac.enabled=true \
-            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
-          kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-          make test-functional-authz-noncloud GOTEST_OPTS="-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)\$\$'"
-        env:
-          DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
-          TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}
-          AUTHZ_EXPECTED_MODE: enforce
-          GOTESTSUM_OPTS: --junitfile ./dist/functional_test/results-enforce.xml
-
       - name: Check for authorization would-deny logs
         # Fails the authz dry-run legs if any component logged that an authorization check would
         # deny a request. Under enforcement those requests would be rejected, so this catches
@@ -860,22 +833,21 @@ jobs:
           test -f "${AUTHZ_LOG_DIR}/complete" || { echo "Authorization log collection did not complete"; exit 1; }
           make authz-would-deny-check AUTHZ_WOULD_DENY_ARGS="--cluster --collector-dir ${AUTHZ_LOG_DIR}"
 
-      - name: Run multi-cluster enforce-mode tests
-        # The multicluster dry-run leg installs with authorization in dryRun above. After its
-        # would-deny check, migrate the same installation to enforce, as an existing target-cluster
-        # install would (issue #14118). rad moves an installation to enforce only from dryRun, so the
-        # off leg stays off. UCP becomes the only holder of the target kubeconfig, provisions radius-recipe, its ClusterRoleBinding and
-        # ClusterRole radius-template on the target, and checks the kubeconfig's permissions. Then
-        # rerun the deployments that do not need the Deployment Engine on the target. Bicep
-        # recipes and Kubernetes extension resources reach the target only through an engine that
-        # uses broker-issued target tokens, so Test_MultiCluster_BicepContainer waits for
-        # azure-octo/deployment-engine#764.
-        id: multicluster-enforce-tests
-        if: ${{ !cancelled() && matrix.name == 'multicluster-noncloud' && matrix.authzDryRun && steps.functional-tests.outcome == 'success' }}
+      - name: Run enforce-mode tests
+        # Legs with matrix.enforceTests installed with authorization in dryRun above. After the
+        # would-deny check, which reads the dryRun pods, switch the same installation to enforce,
+        # as an administrator migrating an existing install would, and rerun those tests. The authz
+        # leg reruns its boundary, admission and Applications.Core tests. The multicluster leg
+        # checks that UCP provisioned the target-cluster identities (issue #14118); its Bicep
+        # recipe test waits for azure-octo/deployment-engine#764.
+        id: enforce-tests
+        if: ${{ !cancelled() && matrix.enforceTests != '' && steps.functional-tests.outcome == 'success' }}
         run: |
           set -euo pipefail
           export PATH=$GITHUB_WORKSPACE/bin:$PATH
-          # The dryRun UCP latched the execution mode fence; confirm its latest token in the switch.
+          # The dryRun UCP latched the execution mode fence, which keeps enforce-mode execution
+          # APIs closed until its token is confirmed. Confirm the latest logged token in the switch
+          # to enforce, as deploy/Chart/README.md documents; the switch replaces the dryRun UCP.
           token="$(kubectl logs deployment/ucp -n radius-system --tail=-1 \
             | grep 'Published the non-enforce execution mode latch' \
             | sed -nE 's/.*"token": ?"([0-9a-f-]{36})".*/\1/p' | tail -n 1)"
@@ -883,24 +855,25 @@ jobs:
             echo "::error::UCP did not log a non-enforce execution mode latch token"
             exit 1
           fi
-          # Keep the stored image, registry and target-cluster values from the initial install.
-          # A target cluster in enforce requires the engine's internal authentication.
+          # Keep the stored image, registry and leg values from the initial install.
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
-            --set global.rbac.dryRun=false --set global.rbac.enabled=true --set de.internalAuth.enabled=true \
+            --set global.rbac.dryRun=false --set global.rbac.enabled=true \
             --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
           for deployment in ucp applications-rp dynamic-rp bicep-de; do
             kubectl rollout status "deployment/${deployment}" -n radius-system --timeout=5m
           done
-          make test-functional-multicluster-noncloud GOTEST_OPTS="-run '^Test_MultiCluster_(TargetProvisioning|TargetIdentity|LegacyContainer|TerraformRecipe)\$\$'"
+          make "test-functional-${MATRIX_NAME}" GOTEST_OPTS="-run '^(${ENFORCE_TESTS})\$\$'"
         env:
+          MATRIX_NAME: ${{ matrix.name }}
+          ENFORCE_TESTS: ${{ matrix.enforceTests }}
           DOCKER_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           TEST_TIMEOUT: ${{ env.FUNCTIONALTEST_TIMEOUT }}
-          RADIUS_TEST_EXPECT_TARGET_PROVISIONED: "true"
+          AUTHZ_EXPECTED_MODE: enforce
           RADIUS_CONTAINER_LOG_PATH: ${{ github.workspace }}/${{ env.RADIUS_CONTAINER_LOG_BASE }}
           BICEP_RECIPE_REGISTRY: ${{ env.LOCAL_REGISTRY_NAME }}:${{ env.LOCAL_REGISTRY_PORT }}
           BICEP_RECIPE_TAG_VERSION: ${{ env.BICEP_RECIPE_TAG_VERSION }}
           RADIUS_TEST_FAST_CLEANUP: true
-          GOTESTSUM_OPTS: --junitfile ./dist/functional_test/results-multicluster-enforce.xml
+          GOTESTSUM_OPTS: --junitfile ./dist/functional_test/results-enforce.xml
 
       - name: Upload authorization gate logs
         if: always() && matrix.authzDryRun

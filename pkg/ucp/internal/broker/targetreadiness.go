@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -116,7 +116,7 @@ func (r *RemoteTarget) invalidate() {
 func (r *RemoteTarget) reconcile(ctx context.Context) error {
 	report := &TargetNotReadyError{}
 	steps := []func(context.Context, *TargetNotReadyError) error{
-		r.ensureIdentityNamespace, r.ensureRecipeServiceAccount, r.ensureRecipeBinding, r.ensureTemplateRole, r.checkAccess,
+		r.ensureRecipeServiceAccount, r.ensureRecipeBinding, r.ensureTemplateRole, r.checkAccess,
 	}
 	for _, step := range steps {
 		if err := step(ctx, report); err != nil {
@@ -129,45 +129,60 @@ func (r *RemoteTarget) reconcile(ctx context.Context) error {
 	return report
 }
 
-func (r *RemoteTarget) provisioningLabels(name string) map[string]string {
+func provisioningLabels(name string) map[string]string {
 	return map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/part-of": "radius", targetManagedByLabel: "ucp"}
 }
 
-func (r *RemoteTarget) ensureIdentityNamespace(ctx context.Context, report *TargetNotReadyError) error {
-	name := r.identities.Namespace
-	namespaces := r.tokens.CoreV1().Namespaces()
-	_, err := namespaces.Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsForbidden(err) {
-		// checkAccess reports the missing "get namespaces".
-		return nil
+// ensureTarget reads object description on the target and, when it does not exist, creates it,
+// or reports it missing when create is nil or the kubeconfig may not create it. It returns the
+// object when it exists. A read the kubeconfig may not make is left to checkAccess, or to the
+// token request that needs the object.
+func ensureTarget[T any](report *TargetNotReadyError, description string, get func() (*T, error), create func() (*T, error)) (*T, error) {
+	existing, err := get()
+	switch {
+	case err == nil:
+		return existing, nil
+	case apierrors.IsForbidden(err):
+		return nil, nil
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("read %s on the remote target: %w", description, err)
+	case create == nil:
+		report.Missing = append(report.Missing, description)
+		return nil, nil
 	}
-	if !apierrors.IsNotFound(err) {
-		return readError("namespace "+name, err)
+	_, err = create()
+	switch {
+	case err == nil, apierrors.IsAlreadyExists(err):
+		return nil, nil
+	case apierrors.IsForbidden(err):
+		report.Missing = append(report.Missing, description)
+		return nil, nil
 	}
-	_, err = namespaces.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: name, Labels: map[string]string{"app.kubernetes.io/part-of": "radius", targetManagedByLabel: "ucp"},
-	}}, metav1.CreateOptions{})
-	return createResult(report, "Namespace "+name, err)
+	return nil, fmt.Errorf("create %s on the remote target: %w", description, err)
 }
 
 func (r *RemoteTarget) ensureRecipeServiceAccount(ctx context.Context, report *TargetNotReadyError) error {
 	namespace, name := r.identities.Namespace, r.identities.RecipeServiceAccount
+	namespaces := r.tokens.CoreV1().Namespaces()
+	_, err := ensureTarget(report, "Namespace "+namespace,
+		func() (*corev1.Namespace, error) { return namespaces.Get(ctx, namespace, metav1.GetOptions{}) },
+		func() (*corev1.Namespace, error) {
+			return namespaces.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Labels: provisioningLabels(namespace)}}, metav1.CreateOptions{})
+		})
+	if err != nil {
+		return err
+	}
 	accounts := r.tokens.CoreV1().ServiceAccounts(namespace)
-	_, err := accounts.Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsForbidden(err) {
-		// A kubeconfig that may only request tokens cannot read the account; a token request
-		// for a missing account then reports it.
-		return nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return readError("service account "+namespace+"/"+name, err)
-	}
 	automount := false
-	_, err = accounts.Create(ctx, &corev1.ServiceAccount{
-		ObjectMeta:                   metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: r.provisioningLabels(name)},
-		AutomountServiceAccountToken: &automount,
-	}, metav1.CreateOptions{})
-	return createResult(report, "ServiceAccount "+namespace+"/"+name, err)
+	_, err = ensureTarget(report, "ServiceAccount "+namespace+"/"+name,
+		func() (*corev1.ServiceAccount, error) { return accounts.Get(ctx, name, metav1.GetOptions{}) },
+		func() (*corev1.ServiceAccount, error) {
+			return accounts.Create(ctx, &corev1.ServiceAccount{
+				ObjectMeta:                   metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: provisioningLabels(name)},
+				AutomountServiceAccountToken: &automount,
+			}, metav1.CreateOptions{})
+		})
+	return err
 }
 
 // ensureRecipeBinding binds the recipe service account to the configured recipe ClusterRole. It
@@ -177,75 +192,75 @@ func (r *RemoteTarget) ensureRecipeBinding(ctx context.Context, report *TargetNo
 	if role == "" {
 		return nil
 	}
-	if _, err := r.tokens.RbacV1().ClusterRoles().Get(ctx, role, metav1.GetOptions{}); apierrors.IsNotFound(err) {
-		report.Missing = append(report.Missing, "ClusterRole "+role+" (UCP does not create the recipe role)")
-		return nil
-	} else if err != nil && !apierrors.IsForbidden(err) {
-		return readError("ClusterRole "+role, err)
+	roles, bindings := r.tokens.RbacV1().ClusterRoles(), r.tokens.RbacV1().ClusterRoleBindings()
+	missing := len(report.Missing)
+	if _, err := ensureTarget(report, "ClusterRole "+role+" (UCP does not create the recipe role)",
+		func() (*rbacv1.ClusterRole, error) { return roles.Get(ctx, role, metav1.GetOptions{}) }, nil); err != nil || len(report.Missing) > missing {
+		return err
 	}
 
 	name := RecipeServiceAccount + "-" + role
+	roleRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role}
 	subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: r.identities.RecipeServiceAccount, Namespace: r.identities.Namespace}
 	description := fmt.Sprintf("ClusterRoleBinding %s from ClusterRole %s to ServiceAccount %s/%s", name, role, subject.Namespace, subject.Name)
-	bindings := r.tokens.RbacV1().ClusterRoleBindings()
-	existing, err := bindings.Get(ctx, name, metav1.GetOptions{})
-	switch {
-	case apierrors.IsForbidden(err):
-		return nil
-	case apierrors.IsNotFound(err):
-		_, err = bindings.Create(ctx, &rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: r.provisioningLabels(RecipeServiceAccount)},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
-			Subjects:   []rbacv1.Subject{subject},
-		}, metav1.CreateOptions{})
-		return createResult(report, description, err)
-	case err != nil:
-		return readError("ClusterRoleBinding "+name, err)
+	existing, err := ensureTarget(report, description,
+		func() (*rbacv1.ClusterRoleBinding, error) { return bindings.Get(ctx, name, metav1.GetOptions{}) },
+		func() (*rbacv1.ClusterRoleBinding, error) {
+			return bindings.Create(ctx, &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Labels: provisioningLabels(RecipeServiceAccount)},
+				RoleRef:    roleRef, Subjects: []rbacv1.Subject{subject},
+			}, metav1.CreateOptions{})
+		})
+	if err != nil || existing == nil || (existing.RoleRef == roleRef && slices.Contains(existing.Subjects, subject)) {
+		return err
 	}
-	if existing.RoleRef.Kind == "ClusterRole" && existing.RoleRef.Name == role && slices.Contains(existing.Subjects, subject) {
-		return nil
-	}
-	if existing.Labels[targetManagedByLabel] != "ucp" || existing.RoleRef.Name != role {
+	if existing.Labels[targetManagedByLabel] != "ucp" || existing.RoleRef != roleRef {
 		report.Missing = append(report.Missing, description+" (a ClusterRoleBinding of that name exists that UCP does not manage)")
 		return nil
 	}
 	existing.Subjects = append(existing.Subjects, subject)
-	_, err = bindings.Update(ctx, existing, metav1.UpdateOptions{})
-	return createResult(report, description, err)
+	return r.updateTarget(report, "update clusterrolebindings "+name, func() error {
+		_, err := bindings.Update(ctx, existing, metav1.UpdateOptions{})
+		return err
+	})
 }
 
 // ensureTemplateRole creates ClusterRole radius-template, or updates its rules when UCP created
-// it. A ClusterRole an operator created is used as it is.
+// it. A ClusterRole an operator created is used as it is. Without rules, UCP only checks that it exists.
 func (r *RemoteTarget) ensureTemplateRole(ctx context.Context, report *TargetNotReadyError) error {
 	rules := r.identities.Provisioning.TemplateRules
 	roles := r.tokens.RbacV1().ClusterRoles()
-	existing, err := roles.Get(ctx, TemplateClusterRole, metav1.GetOptions{})
-	switch {
-	case apierrors.IsForbidden(err):
-		return nil
-	case apierrors.IsNotFound(err):
-		if len(rules) == 0 {
-			report.Missing = append(report.Missing, "ClusterRole "+TemplateClusterRole)
-			return nil
+	var create func() (*rbacv1.ClusterRole, error)
+	if len(rules) > 0 {
+		create = func() (*rbacv1.ClusterRole, error) {
+			return roles.Create(ctx, &rbacv1.ClusterRole{
+				ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: provisioningLabels(TemplateClusterRole)},
+				Rules:      rules,
+			}, metav1.CreateOptions{})
 		}
-		_, err = roles.Create(ctx, &rbacv1.ClusterRole{
-			ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: r.provisioningLabels(TemplateClusterRole)},
-			Rules:      rules,
-		}, metav1.CreateOptions{})
-		return createResult(report, "ClusterRole "+TemplateClusterRole, err)
-	case err != nil:
-		return readError("ClusterRole "+TemplateClusterRole, err)
 	}
-	if len(rules) == 0 || existing.Labels[targetManagedByLabel] != "ucp" || equalRules(existing.Rules, rules) {
-		return nil
+	existing, err := ensureTarget(report, "ClusterRole "+TemplateClusterRole,
+		func() (*rbacv1.ClusterRole, error) { return roles.Get(ctx, TemplateClusterRole, metav1.GetOptions{}) }, create)
+	if err != nil || existing == nil || create == nil || existing.Labels[targetManagedByLabel] != "ucp" ||
+		equality.Semantic.DeepEqual(existing.Rules, rules) {
+		return err
 	}
 	existing.Rules = rules
-	if _, err := roles.Update(ctx, existing, metav1.UpdateOptions{}); err != nil {
-		if apierrors.IsForbidden(err) {
-			report.Denied = append(report.Denied, "update clusterroles "+TemplateClusterRole+" (its rules are out of date)")
-			return nil
-		}
-		return fmt.Errorf("update ClusterRole %s on the remote target: %w", TemplateClusterRole, err)
+	return r.updateTarget(report, "update clusterroles "+TemplateClusterRole+" (its rules are out of date)", func() error {
+		_, err := roles.Update(ctx, existing, metav1.UpdateOptions{})
+		return err
+	})
+}
+
+// updateTarget runs update, reporting denied when the kubeconfig may not make it.
+func (r *RemoteTarget) updateTarget(report *TargetNotReadyError, denied string, update func() error) error {
+	err := update()
+	if apierrors.IsForbidden(err) {
+		report.Denied = append(report.Denied, denied)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s on the remote target: %w", denied, err)
 	}
 	return nil
 }
@@ -281,21 +296,20 @@ func (c accessCheck) String() string {
 
 // accessChecks are the permissions the broker uses on every issuance and namespace request.
 func (r *RemoteTarget) accessChecks() []accessCheck {
-	identity, templates := r.identities.Namespace, r.identities.TemplateNamespace
 	checks := []accessCheck{
-		{verb: "create", resource: "serviceaccounts", subresource: "token", namespace: identity, name: r.identities.RecipeServiceAccount},
-		{verb: "create", resource: "serviceaccounts", subresource: "token", namespace: templates},
+		{verb: "create", resource: "serviceaccounts", subresource: "token", namespace: r.identities.Namespace, name: r.identities.RecipeServiceAccount},
+		{verb: "create", resource: "serviceaccounts", subresource: "token", namespace: r.identities.TemplateNamespace},
 	}
-	for _, verb := range []string{"get", "list", "create", "delete"} {
-		checks = append(checks, accessCheck{verb: verb, resource: "serviceaccounts", namespace: templates})
+	each := func(check accessCheck, verbs ...string) {
+		for _, verb := range verbs {
+			check.verb = verb
+			checks = append(checks, check)
+		}
 	}
-	for _, verb := range []string{"get", "list", "create", "update", "delete"} {
-		checks = append(checks, accessCheck{verb: verb, group: rbacv1.GroupName, resource: "rolebindings"})
-	}
-	checks = append(checks, accessCheck{verb: "bind", group: rbacv1.GroupName, resource: "clusterroles", name: TemplateClusterRole, clusterScoped: true})
-	for _, verb := range []string{"get", "create", "update"} {
-		checks = append(checks, accessCheck{verb: verb, resource: "namespaces", clusterScoped: true})
-	}
+	each(accessCheck{resource: "serviceaccounts", namespace: r.identities.TemplateNamespace}, "get", "list", "create", "delete")
+	each(accessCheck{group: rbacv1.GroupName, resource: "rolebindings"}, "get", "list", "create", "update", "delete")
+	each(accessCheck{group: rbacv1.GroupName, resource: "clusterroles", name: TemplateClusterRole, clusterScoped: true}, "bind")
+	each(accessCheck{resource: "namespaces", clusterScoped: true}, "get", "create", "update")
 	return checks
 }
 
@@ -320,58 +334,18 @@ func (r *RemoteTarget) checkAccess(ctx context.Context, report *TargetNotReadyEr
 	return nil
 }
 
-// createResult records an object UCP could not create because the kubeconfig may not.
-func createResult(report *TargetNotReadyError, description string, err error) error {
-	switch {
-	case err == nil, apierrors.IsAlreadyExists(err):
-		return nil
-	case apierrors.IsForbidden(err):
-		report.Missing = append(report.Missing, description)
-		return nil
-	default:
-		return fmt.Errorf("create %s on the remote target: %w", description, err)
-	}
-}
-
-func readError(description string, err error) error {
-	if err == nil {
-		return nil
-	}
-	return fmt.Errorf("read %s on the remote target: %w", description, err)
-}
-
-// equalRules compares policy rules, treating nil and empty lists as equal.
-func equalRules(a, b []rbacv1.PolicyRule) bool {
-	return reflect.DeepEqual(normalizeRules(a), normalizeRules(b))
-}
-
-func normalizeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
-	normalized := make([]rbacv1.PolicyRule, 0, len(rules))
-	orNil := func(values []string) []string {
-		if len(values) == 0 {
-			return nil
-		}
-		return values
-	}
-	for _, rule := range rules {
-		normalized = append(normalized, rbacv1.PolicyRule{
-			Verbs: orNil(rule.Verbs), APIGroups: orNil(rule.APIGroups), Resources: orNil(rule.Resources),
-			ResourceNames: orNil(rule.ResourceNames), NonResourceURLs: orNil(rule.NonResourceURLs),
-		})
-	}
-	return normalized
-}
-
-// issuanceNotReady reports a target refusal of a token or template identity request: a missing
-// service account, or a permission the kubeconfig lacks.
-func issuanceNotReady(namespace, name string, err error) *TargetNotReadyError {
+// issuanceNotReady wraps err in a *TargetNotReadyError when the target refused a token or
+// identity request because a service account is missing or the kubeconfig lacks a permission.
+// It returns nil for any other error.
+func issuanceNotReady(namespace, name string, err error) error {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
 		return nil
 	}
+	var notReady *TargetNotReadyError
 	switch {
 	case apierrors.IsNotFound(err) && name != "":
-		return &TargetNotReadyError{Missing: []string{"ServiceAccount " + namespace + "/" + name}}
+		notReady = &TargetNotReadyError{Missing: []string{"ServiceAccount " + namespace + "/" + name}}
 	case apierrors.IsForbidden(err):
 		details := status.Status().Details
 		denied := "a request the broker makes"
@@ -385,9 +359,11 @@ func issuanceNotReady(namespace, name string, err error) *TargetNotReadyError {
 				denied += " " + details.Name
 			}
 		}
-		return &TargetNotReadyError{Denied: []string{denied}}
+		notReady = &TargetNotReadyError{Denied: []string{denied}}
+	default:
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%w: %w", notReady, err)
 }
 
 // distinctProven is the readiness check's separation proof when the caller has just proven the

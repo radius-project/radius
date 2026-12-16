@@ -319,7 +319,7 @@ func TestKubernetesTokenRemoteTarget(t *testing.T) {
 		})
 	}
 
-	t.Run("a failed TokenRequest names the target service account and the prerequisite", func(t *testing.T) {
+	t.Run("a failed TokenRequest names the missing service account or permission", func(t *testing.T) {
 		resource := schema.GroupResource{Resource: "serviceaccounts"}
 		for name, test := range map[string]struct {
 			err  error
@@ -330,12 +330,12 @@ func TestKubernetesTokenRemoteTarget(t *testing.T) {
 		}{
 			"missing service account": {
 				err:    apierrors.NewNotFound(resource, account),
-				want:   "service account radius-deployers/" + account + " does not exist on the remote target",
+				want:   "Missing on the target cluster, and UCP could not create them: ServiceAccount radius-deployers/" + account,
 				detail: "ServiceAccount radius-deployers/" + account,
 			},
 			"kubeconfig may not request tokens": {
 				err:    apierrors.NewForbidden(resource, account, errors.New("no")),
-				want:   `the target kubeconfig needs "create" on "serviceaccounts/token" for ` + account + ` in namespace radius-deployers`,
+				want:   "The target kubeconfig is not allowed to: access serviceaccounts " + account,
 				detail: "The target kubeconfig is not allowed to: access serviceaccounts " + account,
 			},
 			"other failure": {

@@ -21,8 +21,11 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	runtime_client "sigs.k8s.io/controller-runtime/pkg/client"
@@ -79,6 +82,32 @@ func Test_MultiCluster_TargetIdentity(t *testing.T) {
 		require.Error(t, err)
 		require.True(t, got.IsControlPlaneNamespace(namespace))
 	})
+}
+
+// Test_MultiCluster_TargetProvisioning verifies that, after an install moves to enforce, UCP
+// created the shared target-cluster identities: ServiceAccount radius-recipe in the release
+// namespace, its ClusterRoleBinding to the chart default cluster-admin, and ClusterRole
+// radius-template. It runs only when AUTHZ_EXPECTED_MODE is enforce.
+func Test_MultiCluster_TargetProvisioning(t *testing.T) {
+	if os.Getenv("AUTHZ_EXPECTED_MODE") != string(authz.ModeEnforce) {
+		t.Skip("skipping: AUTHZ_EXPECTED_MODE is not enforce")
+	}
+	external := requireExternalCluster(t).clientset
+	ctx := t.Context()
+	// UCP prepares the target in the background at startup; allow it time to finish.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		_, err := external.CoreV1().ServiceAccounts("radius-system").Get(ctx, "radius-recipe", metav1.GetOptions{})
+		assert.NoError(c, err)
+		binding, err := external.RbacV1().ClusterRoleBindings().Get(ctx, "radius-recipe-cluster-admin", metav1.GetOptions{})
+		if assert.NoError(c, err) {
+			assert.Equal(c, "cluster-admin", binding.RoleRef.Name)
+			assert.Len(c, binding.Subjects, 1)
+		}
+		role, err := external.RbacV1().ClusterRoles().Get(ctx, "radius-template", metav1.GetOptions{})
+		if assert.NoError(c, err) {
+			assert.Equal(c, "ucp", role.Labels["app.kubernetes.io/managed-by"])
+		}
+	}, 3*time.Minute, 5*time.Second)
 }
 
 // aliasConfig returns config with its server reached through a different loopback name, as a

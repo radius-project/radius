@@ -21,7 +21,6 @@ import (
 	"github.com/radius-project/radius/pkg/kubeutil"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -225,7 +224,7 @@ func (r *RemoteTarget) IssueKubernetes(ctx context.Context, request KubernetesIs
 			return nil
 		})
 		if notReady := issuanceNotReady("", "", err); notReady != nil {
-			return KubernetesIssuedToken{}, fmt.Errorf("%w: %w", notReady, err)
+			return KubernetesIssuedToken{}, notReady
 		}
 		if err != nil {
 			return KubernetesIssuedToken{}, err
@@ -250,20 +249,13 @@ func (r *RemoteTarget) sweepTemplateIdentities(ctx context.Context, exists Envir
 	return r.templates.sweep(ctx, exists)
 }
 
-// remoteTokenError names the target service account and, for the common
-// misconfigurations, the prerequisite the operator must provision on the target.
-// For those it wraps a *TargetNotReadyError, which the caller receives.
+// remoteTokenError reports a refused token request for the target service account. A missing
+// account or permission wraps a *TargetNotReadyError, which the caller receives.
 func remoteTokenError(namespace, name string, err error) error {
-	var described error
-	switch {
-	case apierrors.IsNotFound(err):
-		described = fmt.Errorf("service account %s/%s does not exist on the remote target; create it before deploying: %w", namespace, name, err)
-	case apierrors.IsForbidden(err):
-		described = fmt.Errorf("the target kubeconfig needs \"create\" on \"serviceaccounts/token\" for %s in namespace %s; see deploy/Chart/README.md: %w", name, namespace, err)
-	default:
-		return fmt.Errorf("request token for service account %s/%s on the remote target: %w", namespace, name, err)
+	if notReady := issuanceNotReady(namespace, name, err); notReady != nil {
+		return notReady
 	}
-	return fmt.Errorf("%w: %w", issuanceNotReady(namespace, name, err), described)
+	return fmt.Errorf("request token for service account %s/%s on the remote target: %w", namespace, name, err)
 }
 
 // KubernetesToken issues a service account token for the current holder's

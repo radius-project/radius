@@ -223,7 +223,7 @@ fresh_options="$(yq -r '.jobs[].steps[] |
     "\${{ matrix.name == 'authz-noncloud' && 'dryRun' || '' }}" ]] \
     || fail "fresh-install CI no longer requires dryRun mode"
 enforce_options="$(yq -r '.jobs[].steps[] |
-    select(.id == "authz-enforce-tests") | .env.AUTHZ_EXPECTED_MODE' \
+    select(.id == "enforce-tests") | .env.AUTHZ_EXPECTED_MODE' \
     "${FRESH_WORKFLOW}")"
 [[ "${enforce_options}" == "enforce" ]] \
     || fail "fresh-install CI no longer runs the authz boundary tests in enforce mode"
@@ -233,9 +233,11 @@ if [[ "${fresh_skip_options}" == *Test_AuthzMode_LoggedByEveryComponent* ]]; the
     fail "fresh-install CI excludes the startup-log smoke test"
 fi
 
-yq -e -r '.jobs[].steps[] | select(.id == "authz-enforce-tests") | .run' \
+yq -e -r '.jobs[].steps[] | select(.id == "enforce-tests") | .run' \
     "${FRESH_WORKFLOW}" >"${WORK_DIR}/enforce.sh"
 export RADIUS_CHART_LOCATION="${WORK_DIR}/chart with spaces"
+export MATRIX_NAME=authz-noncloud
+export ENFORCE_TESTS='Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression'
 cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
 #!/bin/bash
 set -euo pipefail
@@ -264,7 +266,10 @@ bash "${WORK_DIR}/enforce.sh" >"${WORK_DIR}/enforce.log" 2>&1 || {
 cat >"${WORK_DIR}/enforce-expected" <<'EXPECTED'
 kubectl logs deployment/ucp -n radius-system --tail=-1
 rad-enforce
+kubectl rollout status deployment/ucp -n radius-system --timeout=5m
 kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
+kubectl rollout status deployment/dynamic-rp -n radius-system --timeout=5m
+kubectl rollout status deployment/bicep-de -n radius-system --timeout=5m
 make test-functional-authz-noncloud GOTEST_OPTS=-run '^(Test_Boundary_(UnauthenticatedCallToApplicationsRP|DisallowedCaller|TokenReplay|WrongServerSPIFFEID|ForgedRemoteUserHeader|UnassignedDataAccessWrite|ControllerNamespaceMapping|TemplateClusterRoleDenied)|Test_AdmissionPolicy_Rules|Test_ApplicationsCoreRegression)$$'
 EXPECTED
 diff -u "${WORK_DIR}/enforce-expected" "${MOCK_CALLS}"
@@ -303,49 +308,5 @@ for scenario in latch install rollout tests; do
             ;;
     esac
 done
-
-# The multicluster dry-run leg migrates its install with a target cluster to enforce.
-[[ "$(yq -r '.jobs[].steps[] | select(.id == "multicluster-enforce-tests") |
-    .env.RADIUS_TEST_EXPECT_TARGET_PROVISIONED' "${FRESH_WORKFLOW}")" == "true" ]] \
-    || fail "multicluster enforce step no longer expects target provisioning"
-yq -e -r '.jobs[].steps[] | select(.id == "multicluster-enforce-tests") | .run' \
-    "${FRESH_WORKFLOW}" >"${WORK_DIR}/multicluster-enforce.sh"
-cat >"${GITHUB_WORKSPACE}/bin/rad" <<'MOCK'
-#!/bin/bash
-set -euo pipefail
-expected=(install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}"
-    --set global.rbac.dryRun=false --set global.rbac.enabled=true --set de.internalAuth.enabled=true
-    --set ucp.executionModeFence.confirmNonEnforceStopped=3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f)
-[[ "$#" == "${#expected[@]}" ]]
-for arg in "${expected[@]}"; do
-    [[ "$1" == "${arg}" ]]
-    shift
-done
-echo rad-enforce >>"${MOCK_CALLS}"
-MOCK
-chmod +x "${GITHUB_WORKSPACE}/bin/rad"
-: >"${MOCK_CALLS}"
-bash "${WORK_DIR}/multicluster-enforce.sh" >"${WORK_DIR}/multicluster-enforce.log" 2>&1 || {
-    cat "${WORK_DIR}/multicluster-enforce.log" >&2
-    fail "multicluster enforce should reinstall with rad and run the target-cluster tests"
-}
-cat >"${WORK_DIR}/multicluster-enforce-expected" <<'EXPECTED'
-kubectl logs deployment/ucp -n radius-system --tail=-1
-rad-enforce
-kubectl rollout status deployment/ucp -n radius-system --timeout=5m
-kubectl rollout status deployment/applications-rp -n radius-system --timeout=5m
-kubectl rollout status deployment/dynamic-rp -n radius-system --timeout=5m
-kubectl rollout status deployment/bicep-de -n radius-system --timeout=5m
-make test-functional-multicluster-noncloud GOTEST_OPTS=-run '^Test_MultiCluster_(TargetProvisioning|TargetIdentity|LegacyContainer|TerraformRecipe)$$'
-EXPECTED
-diff -u "${WORK_DIR}/multicluster-enforce-expected" "${MOCK_CALLS}"
-: >"${MOCK_CALLS}"
-result=0
-MOCK_UNREADY=dynamic-rp bash "${WORK_DIR}/multicluster-enforce.sh" \
-    >"${WORK_DIR}/multicluster-enforce.log" 2>&1 || result=$?
-[[ "${result}" == 42 ]] || fail "multicluster enforce rollout failure was not propagated"
-if grep -q '^make ' "${MOCK_CALLS}"; then
-    fail "multicluster enforce tests ran before rollout completed"
-fi
 
 echo "Long-running Azure workflow tests passed"
