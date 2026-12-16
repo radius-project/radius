@@ -176,9 +176,9 @@ func (b *Broker) EnsureKubernetesNamespace(ctx context.Context, request credenti
 		return nil, denied(v1.CodeAuthorizationFailed, err)
 	}
 
-	opts, err := b.targetAuthorization(ctx, b.authz, b.authz.EffectiveControlPlaneNamespace())
+	opts, err := b.identifyTarget(ctx)
 	if err != nil {
-		return nil, denied(v1.CodeAuthorizationUnavailable, fmt.Errorf("identify deployment target: %w", err))
+		return nil, b.targetNotReady("POST", credentialbroker.KubernetesNamespacePath, err)
 	}
 	if b.remoteTarget != nil && !opts.TargetClusterIsDistinct {
 		return nil, denied(v1.CodeAuthorizationFailed, errTargetIsControlPlane)

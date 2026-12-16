@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
+	runtime_client "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/authz"
@@ -243,4 +245,30 @@ func TestRemoteTargetNotReadyDenials(t *testing.T) {
 		require.Contains(t, denied.Detail, "access namespaces")
 		require.False(t, f.broker.remoteTarget.readiness.ready, "a refusal invalidates readiness")
 	})
+
+	forbidKubeSystem := &interceptor.Funcs{Get: func(context.Context, runtime_client.WithWatch, runtime_client.ObjectKey, runtime_client.Object, ...runtime_client.GetOption) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "kube-system", errors.New("denied"))
+	}}
+	t.Run("a kubeconfig that may not identify the target", func(t *testing.T) {
+		f := newRemoteFixture(t, remoteConfig{target: clusterWithKubeSystem(targetUID, forbidKubeSystem)})
+		for name, err := range map[string]error{
+			"token":     second(f.broker.KubernetesToken(f.ctx, f.grant)),
+			"namespace": second(f.broker.EnsureKubernetesNamespace(context.WithValue(t.Context(), testIdentityKey{}, holder), namespaceRequest("team-app"))),
+		} {
+			var denied *authz.DeniedError
+			require.ErrorAs(t, err, &denied, name)
+			require.Equal(t, v1.CodeTargetClusterNotReady, denied.Code, name)
+			require.Contains(t, denied.Detail, "access namespaces kube-system", name)
+		}
+	})
+
+	t.Run("a control-plane identity failure is not a target prerequisite", func(t *testing.T) {
+		f := newRemoteFixture(t, remoteConfig{controlPlane: clusterWithKubeSystem(controlPlaneUID, forbidKubeSystem)})
+		_, err := f.broker.KubernetesToken(f.ctx, f.grant)
+		var denied *authz.DeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, v1.CodeAuthorizationUnavailable, denied.Code)
+	})
 }
+
+func second[T any](_ T, err error) error { return err }

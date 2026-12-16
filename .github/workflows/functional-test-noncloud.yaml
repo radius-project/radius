@@ -512,11 +512,6 @@ jobs:
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
             args+=" --set 'global.rbac.namespaceMappings.authz-boundary-mapped.resourceGroups[0]=/planes/radius/local/resourceGroups/authz-boundary-mapped'"
           fi
-          # A target cluster in enforce requires the engine's internal authentication, so the
-          # multicluster leg enables it before the enforce-mode tests switch the install.
-          if [[ "${MATRIX_NAME}" == "multicluster-noncloud" ]]; then
-            args+=" --set de.internalAuth.enabled=true"
-          fi
           if [[ "${MATRIX_NAME}" == "kubernetes-noncloud" && "${AUTHZ_DRY_RUN}" == "true" ]]; then
             for mapping in dt-env-ns:dt-env dt-module-ns:dt-module dt-recipe-ns:dt-recipe flux-basic:flux-basic flux-complex:flux-complex; do
               namespace="${mapping%%:*}"
@@ -855,10 +850,18 @@ jobs:
             echo "::error::UCP did not log a non-enforce execution mode latch token"
             exit 1
           fi
-          # Keep the stored image, registry and leg values from the initial install.
+          # Keep the stored image, registry and leg values from the initial install. A target
+          # cluster in enforce requires the engine's internal authentication, so the multicluster
+          # leg turns it on in this switch. Turning it on in dryRun would make UCP report each
+          # engine write as missing its execution record, because dryRun forwards the deployment
+          # PUT without binding one.
+          args=()
+          if [[ "${MATRIX_NAME}" == "multicluster-noncloud" ]]; then
+            args+=(--set de.internalAuth.enabled=true)
+          fi
           rad install kubernetes --reinstall --chart "${RADIUS_CHART_LOCATION}" \
             --set global.rbac.dryRun=false --set global.rbac.enabled=true \
-            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}"
+            --set "ucp.executionModeFence.confirmNonEnforceStopped=${token}" "${args[@]}"
           for deployment in ucp applications-rp dynamic-rp bicep-de; do
             kubectl rollout status "deployment/${deployment}" -n radius-system --timeout=5m
           done

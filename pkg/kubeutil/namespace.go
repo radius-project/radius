@@ -18,6 +18,7 @@ package kubeutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -127,6 +128,10 @@ func AddMissingNamespaceLabels(ctx context.Context, client runtime_client.Client
 	return added, nil
 }
 
+// ErrTargetUnidentified marks a failure to read the deployment-target cluster's kube-system
+// namespace, as distinct from a failure to read the control-plane cluster's.
+var ErrTargetUnidentified = errors.New("failed to identify deployment-target cluster")
+
 // DeploymentTargetAuthorization scopes namespace admission and Pod Security labels to the
 // deployment target. A kubeconfig can point back at the control-plane cluster through a
 // different address, so only different live kube-system namespace UIDs establish separation.
@@ -145,7 +150,7 @@ func DeploymentTargetAuthorization(ctx context.Context, opts authz.Options, cont
 	}
 	targetSystem := &corev1.Namespace{}
 	if err := target.Get(ctx, runtime_client.ObjectKey{Name: "kube-system"}, targetSystem); err != nil {
-		return opts, fmt.Errorf("failed to identify deployment-target cluster: %w", err)
+		return opts, fmt.Errorf("%w: %w", ErrTargetUnidentified, err)
 	}
 	if controlPlaneSystem.UID == "" || targetSystem.UID == "" {
 		return opts, fmt.Errorf("cannot identify deployment target: kube-system namespace UID is empty")

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/kubeutil"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -384,6 +386,23 @@ func (b *Broker) targetNotReady(action, target string, err error) error {
 	return denial(action, target, v1.CodeAuthorizationUnavailable, err)
 }
 
+// identifyTarget compares the control-plane and deployment-target cluster identities. When the
+// target kubeconfig may not read the target's kube-system namespace, it reports that as a
+// *TargetNotReadyError so the caller learns which permission to grant.
+func (b *Broker) identifyTarget(ctx context.Context) (authz.Options, error) {
+	opts, err := b.targetAuthorization(ctx, b.authz, b.authz.EffectiveControlPlaneNamespace())
+	if err == nil {
+		return opts, nil
+	}
+	err = fmt.Errorf("identify deployment target: %w", err)
+	if b.remoteTarget != nil && errors.Is(err, kubeutil.ErrTargetUnidentified) {
+		if notReady := issuanceNotReady("", "", err); notReady != nil {
+			return opts, notReady
+		}
+	}
+	return opts, err
+}
+
 // PrepareRemoteTarget creates the remote target's identities and roles, when the target
 // kubeconfig may, and checks the kubeconfig's permissions. It first proves the target a separate
 // cluster, and writes nothing to a target that is the control-plane cluster. Without a remote
@@ -393,9 +412,9 @@ func (b *Broker) PrepareRemoteTarget(ctx context.Context) error {
 		return nil
 	}
 	return b.remoteTarget.ready(ctx, func(ctx context.Context) error {
-		opts, err := b.targetAuthorization(ctx, b.authz, b.authz.EffectiveControlPlaneNamespace())
+		opts, err := b.identifyTarget(ctx)
 		if err != nil {
-			return fmt.Errorf("identify deployment target: %w", err)
+			return err
 		}
 		if !opts.TargetClusterIsDistinct {
 			return errTargetIsControlPlane

@@ -302,9 +302,9 @@ func (b *Broker) KubernetesToken(ctx context.Context, grant credentialbroker.Gra
 
 	// Compare cluster identities for the control-plane namespace so that the
 	// comparison always runs when a target kubeconfig is configured.
-	opts, err := b.targetAuthorization(ctx, b.authz, b.authz.EffectiveControlPlaneNamespace())
+	opts, err := b.identifyTarget(ctx)
 	if err != nil {
-		return nil, deny(work, v1.CodeAuthorizationUnavailable, fmt.Errorf("identify deployment target: %w", err))
+		return nil, b.targetNotReady(work.Input.Method, work.Input.Path, err)
 	}
 	issuer := b.controlPlane
 	if b.remoteTarget != nil {
