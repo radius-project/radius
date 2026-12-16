@@ -316,15 +316,16 @@ validate_plan_fields() {
                                                                    || fail "siblingRepositories must be an array"
     contract="$(radius_release_plan_contract "${channel}")" ||
         fail "planned channel is invalid"
-    # The marker is bound to the channel so a plan cannot opt out of, or into,
-    # the unified contract.
+    # Match the tagged JavaScript readers: a missing marker is not null, and
+    # a quoted "2" would skip the controller's numeric contract check.
     case "${contract}" in
         1)
-            [[ "$(plan_value '.releaseContractVersion')" == "null" ]] ||
+            [[ "$(plan_value 'has("releaseContractVersion")')" == false ]] ||
                 fail "release contract marker is not valid before the unified contract"
             ;;
         2)
-            [[ "$(plan_value '.releaseContractVersion')" == "2" ]] ||
+            [[ "$(plan_value '.releaseContractVersion | type')" == '!!int' &&
+                "$(plan_value '.releaseContractVersion')" == 2 ]] ||
                 fail "release plan must declare releaseContractVersion 2"
             ;;
     esac

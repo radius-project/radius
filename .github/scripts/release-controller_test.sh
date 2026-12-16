@@ -383,6 +383,7 @@ test_release_build_contract() {
         '.jobs.prepare.steps[] | select(.id == "preflight") |
         ((.run | contains("args=(\"${product_commit}\" --require-sibling-releases")) and
           (.run | contains("--require-current-bicep --require-current-engine")) and
+          (.run | contains("args+=(--require-unified-release)")) and
           (.run | contains("--require-current-coordination --expected-targets \"${targets}\")")))' \
         "Prepare Release must check sibling publication and intended targets at the authoritative product cutoff"
     assert_contains "${ROOT}/.github/scripts/resolve-release-controller.mjs" \
@@ -875,7 +876,7 @@ EOF
     de_tag_output="$(
         cd "${root}" &&
             env GITHUB_OUTPUT="${root}/outputs" ARGS_FILE="${root}/args" \
-                VERSION=0.64.0 RELEASE_TYPE=final RELEASE_CANDIDATE=v0.64.0-rc.2 \
+                VERSION=v0.64.0 RELEASE_TYPE=final RELEASE_CANDIDATE=v0.64.0-rc.2 \
                 DE_PLANNED=true PUBLISHED=false PLAN_DE_COMMIT= RC_DE_COMMIT= \
                 PUBLISHED_DE_COMMIT= GH_TOKEN=unused "$@" \
                 bash -euo pipefail -c "${script}" 2>&1
@@ -910,7 +911,7 @@ test_deployment_engine_final_lock() {
     }
 
     expect_de_tag "a unified final that freezes its last RC's lock must verify exactly that commit" \
-        pass "--require-publisher --planned-commit ${plan} 0.64.0" "" \
+        pass "--require-publisher --planned-commit ${plan} v0.64.0" "" \
         "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}"
     expect_de_tag "a unified final must not follow a Deployment Engine commit newer than its last RC's lock" \
         fail "" "A final releases the commit its last release candidate tested" \
@@ -919,13 +920,13 @@ test_deployment_engine_final_lock() {
         fail "" "the release candidate lock has no commit" \
         "PLAN_DE_COMMIT=${plan}"
     expect_de_tag "a unified RC has no earlier lock to follow" \
-        pass "--require-publisher --planned-commit ${plan} 0.64.0" "" \
-        RELEASE_TYPE=rc "PLAN_DE_COMMIT=${plan}"
+        pass "--require-publisher --planned-commit ${plan} v0.64.0-rc.1" "" \
+        RELEASE_TYPE=rc VERSION=v0.64.0-rc.1 RELEASE_CANDIDATE= "PLAN_DE_COMMIT=${plan}"
     expect_de_tag "a unified plan must freeze a full Deployment Engine commit" \
         fail "" "The release plan has no Deployment Engine commit" \
         PLAN_DE_COMMIT=main "RC_DE_COMMIT=${locked}"
     expect_de_tag "a published unified final must match the commit it published" \
-        pass "--planned-commit ${plan} 0.64.0" "" \
+        pass "--planned-commit ${plan} v0.64.0" "" \
         PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
         "PUBLISHED_DE_COMMIT=${plan}"
     expect_de_tag "a published unified final must not accept a different commit" \
@@ -933,19 +934,19 @@ test_deployment_engine_final_lock() {
         PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
         "PUBLISHED_DE_COMMIT=${newer}"
     expect_de_tag "a published unified release must not be missing its Deployment Engine tag" \
-        fail "--planned-commit ${plan} 0.64.0" "tag 0.64.0 is missing" \
+        fail "--planned-commit ${plan} v0.64.0" "tag v0.64.0 is missing" \
         PUBLISHED=true "PLAN_DE_COMMIT=${plan}" "RC_DE_COMMIT=${plan}" \
         "PUBLISHED_DE_COMMIT=${plan}" STUB_STATE=absent
     expect_de_tag "a legacy final must keep verifying the commit its last RC locked" \
-        pass "--require-publisher --allow-absent v0.63.0-rc.3 0.63.0 ${locked}" "" \
-        DE_PLANNED=false VERSION=0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3 \
+        pass "--require-publisher --allow-absent v0.63.0-rc.3 v0.63.0 ${locked}" "" \
+        DE_PLANNED=false VERSION=v0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3 \
         "RC_DE_COMMIT=${locked}"
     expect_de_tag "a legacy final without a readable RC lock must stop" \
         fail "" "the release candidate lock has no commit" \
-        DE_PLANNED=false VERSION=0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3
+        DE_PLANNED=false VERSION=v0.63.0 RELEASE_CANDIDATE=v0.63.0-rc.3
     expect_de_tag "a legacy RC must keep planning its tag at main" \
-        pass "--require-publisher --allow-absent main 0.63.0-rc.4" "" \
-        DE_PLANNED=false RELEASE_TYPE=rc VERSION=0.63.0-rc.4
+        pass "--require-publisher --allow-absent main v0.63.0-rc.4" "" \
+        DE_PLANNED=false RELEASE_TYPE=rc VERSION=v0.63.0-rc.4
 }
 
 main() {

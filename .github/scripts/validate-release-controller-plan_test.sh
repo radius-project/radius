@@ -575,7 +575,7 @@ test_release_contract() {
     init_fixture
     write_initial_files
     base="$(git -C "${REPO}" rev-parse HEAD)"
-    if [[ "${variant}" == legacy-marker ]]; then
+    if [[ "${variant}" == legacy-marker || "${variant}" == legacy-null ]]; then
         channel=0.61
         version=v0.61.0-rc.1
     fi
@@ -589,9 +589,11 @@ test_release_contract() {
         unified | legacy-marker | missing-de)
             yq -i '.releaseContractVersion = 2' "${plan}"
             ;;
+        quoted-marker) yq -i '.releaseContractVersion = "2"' "${plan}" ;;
+        legacy-null) yq -i '.releaseContractVersion = null' "${plan}" ;;
     esac
     case "${variant}" in
-        unified | missing-marker)
+        unified | missing-marker | quoted-marker)
             yq -i '.siblingRepositories += [{"name": "deployment-engine",
                 "repository": "radius-project/deployment-engine",
                 "sourceRef": "main",
@@ -614,9 +616,9 @@ test_release_contract() {
                 return
             }
             ;;
-        missing-marker) assert_failure_contains "must declare releaseContractVersion 2" || return ;;
+        missing-marker | quoted-marker) assert_failure_contains "must declare releaseContractVersion 2" || return ;;
         missing-de) assert_failure_contains "sibling repository state is invalid" || return ;;
-        legacy-marker) assert_failure_contains "marker is not valid before the unified contract" || return ;;
+        legacy-marker | legacy-null) assert_failure_contains "marker is not valid before the unified contract" || return ;;
     esac
     pass_test
 }
@@ -660,8 +662,10 @@ main() {
     test_stable_only_rc_contract frozen-changed-changelog
     test_release_contract unified
     test_release_contract missing-marker
+    test_release_contract quoted-marker
     test_release_contract missing-de
     test_release_contract legacy-marker
+    test_release_contract legacy-null
 
     if ((FAIL > 0)); then
         echo "Controller plan tests failed: ${PASS} passed, ${FAIL} failed"
