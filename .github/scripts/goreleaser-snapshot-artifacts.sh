@@ -71,7 +71,7 @@ for image_id in "${image_ids[@]}"; do
             # per main build; the edge index references the manifests by digest.
             reference="${REGISTRY}/${image_id}:edge-${platform//\//-}"
             docker tag "${image}" "${reference}"
-            docker push "${reference}"
+            bash "${SCRIPT_DIR}/../../build/scripts/docker-push.sh" "${reference}"
             digest="$(oras resolve "${reference}")"
             [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
             sources+=("${REGISTRY}/${image_id}@${digest}")
