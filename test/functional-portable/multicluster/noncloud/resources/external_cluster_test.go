@@ -148,7 +148,7 @@ func requireNoServicesForResource(ctx context.Context, t *testing.T, clientset *
 func deleteExternalNamespacesOnCleanup(t *testing.T, external externalClusterClients, namespaces ...string) {
 	t.Helper()
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 3*time.Minute)
 		defer cancel()
 		for _, namespace := range namespaces {
 			err := external.clientset.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{})
