@@ -19,9 +19,12 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/hostoptions"
+	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	aztoken "github.com/radius-project/radius/pkg/azure/tokencredentials"
 	"github.com/radius-project/radius/pkg/cli/bicep"
 	"github.com/radius-project/radius/pkg/cli/filesystem"
@@ -70,6 +73,33 @@ func (*Service) Name() string {
 // Run implements the main functionality of the service.
 func (s *Service) Run(ctx context.Context) error {
 	logger := ucplog.FromContextOrDiscard(ctx)
+	connection, err := controllerConnection(s.Options)
+	var issuer reconciler.SourceIssuer
+	var deleter reconciler.SourceDeleter
+	var pruner reconciler.SourcePruner
+	if err == nil {
+		issuer, err = sourceIssuer(s.Options.Config.Authorization, connection)
+	}
+	if err == nil && issuer != nil {
+		deleter, err = reconciler.NewSourceDeleter(connection.Endpoint(), connection.Client())
+	}
+	if err == nil && issuer != nil {
+		pruner, err = reconciler.NewSourcePruner(connection.Endpoint(), connection.Client())
+	}
+	if err != nil {
+		return fmt.Errorf("configure controller UCP identity: %w", err)
+	}
+	metrics := s.Options.Config.MetricsProvider
+	proof, err := mtls.ProcessStartupProof(s.Options.Config.Authorization,
+		metrics.Enabled && metrics.Prometheus != nil && metrics.Prometheus.Port > 0 &&
+			metrics.Prometheus.Port <= 65535)
+	if err != nil {
+		return err
+	}
+	var extraHandlers map[string]http.Handler
+	if proof != nil {
+		extraHandlers = map[string]http.Handler{mtls.StartupProofPath: proof}
+	}
 
 	metricsAddr := "0" // Setting the address to 0 will disable the metrics server.
 	if s.Options.Config.MetricsProvider.Enabled {
@@ -81,7 +111,8 @@ func (s *Service) Run(ctx context.Context) error {
 		Logger: logger,
 		Scheme: scheme,
 		Metrics: server.Options{
-			BindAddress: metricsAddr,
+			BindAddress:   metricsAddr,
+			ExtraHandlers: extraHandlers,
 		},
 		HealthProbeBindAddress: fmt.Sprintf(":%d", healthProbePort),
 		LeaderElection:         false,
@@ -100,13 +131,26 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 
 	logger.Info("Registering controllers.")
+	namespacePolicy, err := s.Options.Config.Authorization.NewNamespacePolicy()
+	if err != nil {
+		return fmt.Errorf("configure controller namespace policy: %w", err)
+	}
+	gitopsSources, err := s.Options.Config.Authorization.NewGitOpsSourcePolicy()
+	if err != nil {
+		return fmt.Errorf("configure controller gitops sources: %w", err)
+	}
+	authorization := reconciler.ReconcileAuthorization{Options: s.Options.Config.Authorization, Policy: namespacePolicy, GitOpsSources: gitopsSources, SourceReader: mgr.GetAPIReader(), Issuer: issuer, Deleter: deleter, Pruner: pruner}
 	resourceDeploymentsClient, err := sdkclients.NewResourceDeploymentsClient(&sdkclients.Options{
 		Cred:             &aztoken.AnonymousCredential{},
-		BaseURI:          s.Options.UCPConnection.Endpoint(),
-		ARMClientOptions: sdk.NewClientOptions(s.Options.UCPConnection),
+		BaseURI:          connection.Endpoint(),
+		ARMClientOptions: sdk.NewClientOptions(connection),
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create resource deployments client: %w", err)
+	}
+	secretInputs, err := reconciler.NewSecretInputResolver(s.Options.K8sConfig)
+	if err != nil {
+		return fmt.Errorf("failed to create authorized Secret input reader: %w", err)
 	}
 	discoveryClient, err := discovery.NewDiscoveryClientForConfig(s.Options.K8sConfig)
 	if err != nil {
@@ -118,20 +162,23 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentTemplateReconciler{
+		Authorization:             authorization,
 		Discovery:                 discoveryClient,
 		KubernetesClient:          outputClient,
 		APIReader:                 mgr.GetAPIReader(),
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		EventRecorder:             mgr.GetEventRecorderFor("deploymenttemplate-controller"),
-		Radius:                    reconciler.NewRadiusClient(s.Options.UCPConnection),
+		Radius:                    reconciler.NewRadiusClient(connection),
 		ResourceDeploymentsClient: resourceDeploymentsClient,
+		SecretInputs:              secretInputs,
 	}).SetupWithManager(mgr)
 	if err != nil {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentTemplate", err)
 	}
 	//nolint:staticcheck // SA1019: GetEventRecorderFor is deprecated but migration to new events API requires significant refactoring
 	err = (&reconciler.DeploymentResourceReconciler{
+		Authorization: authorization,
 		APIReader:     mgr.GetAPIReader(),
 		Discovery:     discoveryClient,
 		Client:        mgr.GetClient(),
@@ -142,10 +189,15 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("failed to setup %s controller: %w", "DeploymentResource", err)
 	}
 
+	//nolint:staticcheck // SA1019: use the same event recorder as the deployment reconcilers
 	err = (&reconciler.FluxController{
+		Authorization:  authorization,
+		SourceReader:   mgr.GetAPIReader(),
+		EventRecorder:  mgr.GetEventRecorderFor("flux-controller"),
 		Client:         mgr.GetClient(),
 		ArchiveFetcher: reconciler.NewArchiveFetcher(),
 		FileSystem:     filesystem.NewOSFS(),
+		FileReferences: reconciler.BicepFileReferences,
 		Bicep: &bicep.Impl{
 			FileSystem: filesystem.NewOSFS(),
 		},
@@ -173,4 +225,14 @@ func (s *Service) Run(ctx context.Context) error {
 
 	logger.Info("Running.")
 	return nil
+}
+
+// sourceIssuer returns the execution record issuer, or nil in Off. The
+// authenticated direct connection presents the controller's own identity; UCP
+// re-verifies it and the source before issuing records.
+func sourceIssuer(options authz.Options, connection sdk.Connection) (reconciler.SourceIssuer, error) {
+	if options.EffectiveMode() == authz.ModeOff {
+		return nil, nil
+	}
+	return reconciler.NewSourceIssuer(connection.Endpoint(), connection.Client())
 }

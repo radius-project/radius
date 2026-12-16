@@ -59,6 +59,7 @@ var (
 	_ native.Handler           = (*MultiRegionAccessPointRoutes)(nil)
 	_ native.IdentifierEncoder = (*MultiRegionAccessPointRoutes)(nil)
 	_ native.Resetter          = (*MultiRegionAccessPointRoutes)(nil)
+	_ native.Validator         = (*MultiRegionAccessPointRoutes)(nil)
 )
 
 // MultiRegionAccessPointRoutes serves AWS::S3::MultiRegionAccessPointRoutes, the route configuration of a
@@ -118,8 +119,8 @@ func routesOf(properties map[string]any) ([]types.MultiRegionAccessPointRoute, e
 	return decoded.Routes, nil
 }
 
-// checkRoutes rejects routes AWS doesn't take: one that names neither a bucket nor a Region, or has no
-// TrafficDialPercentage of 0 or 100, and two that name the same bucket or Region.
+// checkRoutes rejects routes AWS doesn't take: one that names neither a bucket nor a Region, sets either to "", or has
+// no TrafficDialPercentage of 0 or 100, and two that name the same bucket or Region.
 func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 	seen := map[string]bool{}
 	for _, r := range routes {
@@ -143,6 +144,33 @@ func checkRoutes(routes []types.MultiRegionAccessPointRoute) error {
 		}
 	}
 	return nil
+}
+
+// checkEmptyRoutes rejects a route that sets Bucket or Region to "". A route is named by its bucket or Region, so ""
+// can't mean left out: it names no route AWS has.
+func checkEmptyRoutes(routes []types.MultiRegionAccessPointRoute) error {
+	for _, r := range routes {
+		if r.Bucket != nil && *r.Bucket == "" {
+			return awsapi.Empty("Routes/*/Bucket", "set the name of a bucket, or leave it out to name the route by Region")
+		}
+		if r.Region != nil && *r.Region == "" {
+			return awsapi.Empty("Routes/*/Region", "set an AWS Region, or leave it out to name the route by Bucket")
+		}
+	}
+	return nil
+}
+
+// Validate rejects a template whose routes set Bucket or Region to "". UCP calls it on PUT before it takes the setting
+// over, so such a template never owns it. Identifier doesn't check it, so an `existing` lookup reads "" as before.
+func (h *MultiRegionAccessPointRoutes) Validate(properties map[string]any) error {
+	if _, ok := properties["Routes"]; !ok {
+		return nil
+	}
+	routes, err := routesOf(properties)
+	if err != nil {
+		return err
+	}
+	return checkEmptyRoutes(routes)
 }
 
 // Identifier returns Mrap. An Mrap that isn't the ARN of a Multi-Region Access Point, and Routes AWS doesn't take,
@@ -197,7 +225,7 @@ func (h *MultiRegionAccessPointRoutes) Read(ctx context.Context, region string, 
 	}
 	routes, err := h.get(ctx, region, account, identifier)
 	if err != nil {
-		return nil, notFoundOrRejected(err, noSuchMrapCode)
+		return nil, readFailed(err, noSuchMrapCode)
 	}
 	list := []any{}
 	for _, r := range routes {
@@ -244,12 +272,15 @@ func (h *MultiRegionAccessPointRoutes) apply(ctx context.Context, region string,
 	if err != nil {
 		return err
 	}
+	if err := checkEmptyRoutes(desired); err != nil {
+		return err
+	}
 	if err := checkRoutes(desired); err != nil {
 		return err
 	}
 	current, err := h.get(ctx, region, account, mrap)
 	if err != nil {
-		return awsapi.Rejected(err)
+		return awsapi.RejectedRead(err)
 	}
 	listed := make([]bool, len(current))
 	for _, d := range desired {
@@ -299,7 +330,7 @@ func (h *MultiRegionAccessPointRoutes) Reset(ctx context.Context, region string,
 	}
 	current, err := h.get(ctx, region, account, identifier)
 	if err != nil {
-		return notFoundOrRejected(err, noSuchMrapCode)
+		return readFailed(err, noSuchMrapCode)
 	}
 	updates := []types.MultiRegionAccessPointRoute{}
 	for _, c := range current {

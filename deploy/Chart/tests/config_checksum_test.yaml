@@ -29,7 +29,19 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: a8235814f5d8f0ba57e9a9251d3ae650ea7f7fcb8cd2ba0a6717c49a05aa66e2
+          value: d085434ab263a3d5c932116df87df8288f674b57260b4d65c77c0d40b0ea6609
+
+  # Gate-off upgrades keep the earlier dryRun checksum above, so pods do not restart.
+  - it: changes the dryRun checksum when the engine gate is enabled
+    set:
+      global.rbac.dryRun: true
+      de.internalAuth.enabled: true
+      de.image: localhost:5000/deployment-engine
+      de.tag: source-test-only
+    asserts:
+      - notEqual:
+          path: spec.template.metadata.annotations["checksum/authz-config"]
+          value: d085434ab263a3d5c932116df87df8288f674b57260b4d65c77c0d40b0ea6609
 
   - it: hashes the enforce mode
     set:
@@ -37,7 +49,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: 1168e8ad578671079e58691b022feab5236004c0855be916295a8004c1081e4b
+          value: 7c98b4c227b4366cbb1b5f2d67f823d04814ada1f187c8da1ab463967cd12ae2
 
   # Clients fix the receiver's expected SPIFFE ID at startup, so a trust-domain-only
   # upgrade must roll every caller.
@@ -48,7 +60,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: bf665dd31bba41fd0528b85e2866902b68861925d866cf3fc368c5fa8af32d52
+          value: 5b1f04265d208e9302d06cb3c0a9231fd64d981c0f30fd95a08277c4be24c170
 
   - it: changes the enforce checksum for a trust-domain-only upgrade
     set:
@@ -57,7 +69,7 @@ tests:
     asserts:
       - equal:
           path: spec.template.metadata.annotations["checksum/authz-config"]
-          value: e4005fee65cb5f6057040b6a53597bcc2ae8745519998fc6d49df415e91b9c3c
+          value: 9b36d62508a0f4936349ce0eefd76a9869b1aeef66ca248712cac56c1aa91226
 
   - it: ignores the trust domain when authorization is off
     set:

@@ -140,7 +140,7 @@ verify_resource_types_available() {
         return 2
     fi
 
-    if echo "${output}" | grep -Fq "Applications.Core"; then
+    if echo "${output}" | grep -F "Applications.Core" > /dev/null; then
         echo "Resource types are available (Applications.Core provider found)."
         return 0
     fi

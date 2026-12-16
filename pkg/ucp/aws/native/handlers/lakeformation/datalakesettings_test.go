@@ -18,7 +18,8 @@ package lakeformation
 
 import (
 	"encoding/json"
-	"errors"
+	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -30,6 +31,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
 // patchOf returns the patch from current to desired for the properties desired sets and the removed ones, as UCP
@@ -76,9 +78,19 @@ func awsSettings(t *testing.T, api *fakeAPI) *types.DataLakeSettings {
 }
 
 func update(t *testing.T, h native.Handler, current map[string]any, desired map[string]any, removed ...string) error {
-	return h.Update(t.Context(), native.UpdateRequest{
+	return h.Update(t.Context(), updateRequest(t, current, desired, removed...))
+}
+
+// updateRequest returns the request of an update of the settings from current to desired, by an alias that owns the
+// admins current lists, as UCP gives it.
+func updateRequest(t *testing.T, current map[string]any, desired map[string]any, removed ...string) native.UpdateRequest {
+	request := native.UpdateRequest{
 		Region: region, Identifier: settingsIdentifier, Current: current, Desired: desired, Patch: patchOf(t, current, desired, removed...),
-	})
+	}
+	if current != nil {
+		request.Owned = []map[string]any{current}
+	}
+	return request
 }
 
 // Test_DataLakeSettings_Append deploys admins with MutationType APPEND to settings that have an admin added outside
@@ -131,44 +143,196 @@ func Test_DataLakeSettings_Append(t *testing.T) {
 	require.Equal(t, []string{adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 }
 
-// Test_DataLakeSettings_AppendRemovalFails fails an APPEND update that removes a managed admin. The failure is
-// rejected, so the record keeps the admin and the next deploy removes it. Other failed updates keep their error.
+// Test_DataLakeSettings_AppendRemovalFails fails an APPEND update that replaces the managed admin adminB with reader.
+// A failed read before the Put changed nothing, and neither did a Put AWS rejected, so the alias owns what it did. A
+// Put AWS may have applied may have added reader, so the alias owns reader too, but never outside, which AWS had
+// before the update and the template also lists. The Put's removal of adminB isn't confirmed, so the alias still owns
+// it.
 func Test_DataLakeSettings_AppendRemovalFails(t *testing.T) {
 	appendAdmins := func(ids ...string) map[string]any {
 		return map[string]any{"MutationType": "APPEND", "Admins": admins(ids...)}
 	}
 	for _, tt := range []struct {
-		name     string
-		call     string
-		err      error
-		current  map[string]any
-		desired  map[string]any
-		rejected bool
-		client   bool
+		name    string
+		call    string
+		err     error
+		current map[string]any
+		desired map[string]any
+		outcome native.Outcome
+		client  bool
+		owned   []string
 	}{
-		{"read fails", "GetDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, false},
-		{"put fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, false},
-		{"put is denied", "PutDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(adminA, adminB), appendAdmins(adminA), true, true},
-		{"an update that only adds admins fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(adminA), appendAdmins(adminA, adminB), false, false},
-		{"an update without APPEND fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), map[string]any{"Admins": admins(adminA, adminB)}, map[string]any{"Admins": admins(adminA)}, false, false},
+		{"read fails", "GetDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, false, nil},
+		{"read is denied", "GetDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, true, nil},
+		{"put fails", "PutDataLakeSettings", nativefake.ServerError("InternalServiceException", "failed"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeUnknown, false, []string{adminA, adminB, reader}},
+		{"put is denied", "PutDataLakeSettings", nativefake.ClientError("AccessDeniedException", "denied"), appendAdmins(outside, adminA, adminB), appendAdmins(outside, adminA, reader), native.OutcomeRejected, true, []string{adminA, adminB}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
 			api.errs[tt.call] = tt.err
-			err := update(t, h, tt.current, tt.desired)
+			request := updateRequest(t, tt.current, tt.desired)
+			request.Owned = []map[string]any{appendAdmins(adminA, adminB)}
+			err := h.Update(t.Context(), request)
 			var failure *native.Failure
-			if !tt.rejected {
-				require.ErrorIs(t, err, tt.err)
-				require.False(t, errors.As(err, &failure))
-				return
-			}
 			require.ErrorAs(t, err, &failure)
-			require.Equal(t, native.OutcomeRejected, failure.Outcome)
+			require.Equal(t, tt.outcome, failure.Outcome)
 			require.Equal(t, tt.client, failure.ClientError)
+			if tt.owned == nil {
+				require.Nil(t, failure.Owned, "nothing was sent, so UCP keeps what the alias owned")
+			} else {
+				require.Equal(t, tt.owned, sortedOwnedAdmins(failure.Owned))
+			}
 			delete(api.errs, tt.call)
 			require.Equal(t, []string{outside, adminA, adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
 		})
 	}
+
+	t.Run("a value the settings can't take is rejected before any change", func(t *testing.T) {
+		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
+		desired := with(appendAdmins(adminA, reader), map[string]any{"Parameters": map[string]any{"CROSS_ACCOUNT_VERSION": 4}})
+		err := update(t, h, appendAdmins(adminA, adminB), desired)
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.True(t, failure.ClientError)
+		require.Nil(t, failure.Owned)
+		require.Equal(t, []string{outside, adminA, adminB}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins))
+	})
+
+	t.Run("an update without APPEND that fails owns the admins it owned and those its Put may add", func(t *testing.T) {
+		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA)})
+		api.errs["PutDataLakeSettings"] = nativefake.ServerError("InternalServiceException", "failed")
+		err := update(t, h, map[string]any{"Admins": admins(adminA)}, map[string]any{"Admins": admins(adminB)})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		require.Contains(t, failure.Message, "failed")
+		require.Equal(t, []string{adminA, adminB}, sortedOwnedAdmins(failure.Owned))
+	})
+
+	t.Run("a throttled put is rejected and not the request's fault", func(t *testing.T) {
+		h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, adminB)})
+		api.errs["PutDataLakeSettings"] = nativefake.ClientError("ThrottlingException", "Rate exceeded")
+		var failure *native.Failure
+		require.ErrorAs(t, update(t, h, appendAdmins(adminA, adminB), appendAdmins(adminA)), &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.True(t, failure.Throttled)
+	})
+}
+
+// Test_DataLakeSettings_CheckpointFromPutSnapshot updates APPEND admins to add reader, after UCP's read showed reader,
+// but someone removed it outside Radius before the update's own read. The Put adds reader back, so the update saves
+// reader as the alias's before the Put, from the read the Put is built from, not from UCP's earlier read.
+func Test_DataLakeSettings_CheckpointFromPutSnapshot(t *testing.T) {
+	appendAdmins := func(ids ...string) map[string]any {
+		return map[string]any{"MutationType": mutationAppend, "Admins": admins(ids...)}
+	}
+	h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA)})
+	request := updateRequest(t, appendAdmins(adminA, reader), appendAdmins(adminA, reader))
+	request.Patch = patchOf(t, appendAdmins(adminA), appendAdmins(adminA, reader))
+	request.Owned = []map[string]any{appendAdmins(adminA)}
+	saved := [][]string{}
+	request.Checkpoint = func(sets []map[string]any) error {
+		saved = append(saved, sortedOwnedAdmins(sets))
+		return nil
+	}
+	api.failer.FailOn(0, nativefake.ServerError("InternalServiceException", "failed"), true)
+	err := h.Update(t.Context(), request)
+	var failure *native.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, [][]string{{adminA, reader}}, saved, "the update saves reader before the Put")
+	require.Equal(t, []string{adminA, reader}, sortedOwnedAdmins(failure.Owned))
+	require.Equal(t, []string{outside, adminA, reader}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put added reader")
+}
+
+// Test_Deploy_ReplaceThenRollback updates APPEND adminA, next to an admin added outside Radius, to REPLACE with
+// reader, and the Put takes effect, but its response is lost, or UCP stops after it. A rollback to APPEND adminA must
+// remove reader, which the alias may have added, and put adminA back. The admin from outside Radius is gone: REPLACE
+// removed it, and nothing can tell UCP it was there.
+func Test_Deploy_ReplaceThenRollback(t *testing.T) {
+	appendA := map[string]any{"MutationType": mutationAppend, "Admins": admins(adminA)}
+	replaceReader := map[string]any{"MutationType": "REPLACE", "Admins": admins(reader)}
+	for name, interrupt := range map[string]func(d *nativetest.Deployment, api *fakeAPI){
+		"the Put's response is lost": func(d *nativetest.Deployment, api *fakeAPI) {
+			api.failer.FailOn(0, nativefake.ServerError("InternalServiceException", "failed"), true)
+			status, _ := d.Put(replaceReader)
+			require.Equal(t, http.StatusInternalServerError, status)
+		},
+		"UCP stops after the Put": func(d *nativetest.Deployment, api *fakeAPI) {
+			d.StopAt(func(stop func()) { api.failer.AfterCall(0, stop) })
+			status, _ := d.Put(replaceReader)
+			require.GreaterOrEqual(t, status, http.StatusBadRequest)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var api *fakeAPI
+			s := settingsSuite(t, mutationAppend)
+			s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+				store.Put(settingsType, settingsIdentifier, map[string]any{"Admins": admins(outside)})
+				api = newFakeAPI(store)
+				return NewDataLakeSettings(api)
+			}
+			d := nativetest.NewDeployment(t, s)
+			d.Deploy(appendA)
+			interrupt(d, api)
+			require.Equal(t, []string{reader}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put applied")
+
+			d.DeployStale(appendA)
+			require.Equal(t, []string{adminA}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the rollback removes reader")
+		})
+	}
+}
+
+// Test_Deploy_ReplaceRetryAfterFailedPut deploys admin adminA, without APPEND, so the template replaces the admins.
+// Someone adds outside as an admin, and a redeploy's Put, which would remove it, fails before it reaches AWS. A retry
+// of the same template must still see outside, which the template doesn't list, and remove it.
+func Test_Deploy_ReplaceRetryAfterFailedPut(t *testing.T) {
+	var api *fakeAPI
+	s := settingsSuite(t, "")
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		api = newFakeAPI(store)
+		return NewDataLakeSettings(api)
+	}
+	d := nativetest.NewDeployment(t, s)
+	replaceA := map[string]any{"Admins": admins(adminA)}
+	d.Deploy(replaceA)
+	store := api.store
+	current := store.Resource(settingsType, settingsIdentifier)
+	current["Admins"] = admins(adminA, outside)
+	store.Put(settingsType, settingsIdentifier, current)
+
+	api.failer.FailOn(0, nativefake.ServerError("InternalServiceException", "failed"), false)
+	status, _ := d.Put(replaceA)
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{adminA, outside}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put never reached AWS")
+
+	d.Deploy(replaceA)
+	require.Equal(t, []string{adminA}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the retry removes outside")
+}
+
+// Test_DataLakeSettings_RemoveOwnedFromPutSnapshot updates APPEND admins from adminA and reader to adminA. UCP's read
+// didn't show reader, but the read the Put is built from does. The alias owns reader, so the Put removes it.
+func Test_DataLakeSettings_RemoveOwnedFromPutSnapshot(t *testing.T) {
+	appendAdmins := func(ids ...string) map[string]any {
+		return map[string]any{"MutationType": mutationAppend, "Admins": admins(ids...)}
+	}
+	h, api := newSettings(t, map[string]any{"Admins": admins(outside, adminA, reader)})
+	request := updateRequest(t, appendAdmins(adminA), appendAdmins(adminA))
+	request.Patch = patchOf(t, appendAdmins(adminA, reader), appendAdmins(adminA))
+	request.Owned = []map[string]any{appendAdmins(adminA, reader)}
+	require.NoError(t, h.Update(t.Context(), request))
+	require.Equal(t, []string{outside, adminA}, sdkPrincipalIDs(awsSettings(t, api).DataLakeAdmins), "the Put removes reader")
+}
+
+// sortedOwnedAdmins returns the admins sets list, each once, sorted.
+func sortedOwnedAdmins(sets []map[string]any) []string {
+	out := []string{}
+	for _, m := range sets {
+		out = union(out, principalIDs(m, "Admins"))
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Test_DataLakeSettings_Removed removes every setting from the template. Each goes back to AWS's default, except

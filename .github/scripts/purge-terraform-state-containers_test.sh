@@ -4,6 +4,7 @@ set -euo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/purge-terraform-state-containers.sh"
 readonly SCRIPT
+command -v yq >/dev/null 2>&1 || { echo "yq v4 is required for the purge workflow tests." >&2; exit 1; }
 WORK_DIR="$(mktemp -d)"
 readonly WORK_DIR
 trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -106,6 +107,9 @@ expect_rejected "missing account" "TEST_TERRAFORM_STATE_STORAGE_ACCOUNT is requi
 expect_rejected "invalid account" "must be 3 to 24 lowercase" "TEST_TERRAFORM_STATE_STORAGE_ACCOUNT=Bad;name"
 expect_rejected "invalid group" "must be an Azure resource group name" "TEST_TERRAFORM_STATE_RESOURCE_GROUP=rg name"
 expect_rejected "group ending in a period" "must be an Azure resource group name" "TEST_TERRAFORM_STATE_RESOURCE_GROUP=rg."
+for group in radtest-shared samplestest-shared tfrgshared RadTest-Shared; do
+    expect_rejected "group ${group}" "which the scheduled purge deletes" "TEST_TERRAFORM_STATE_RESOURCE_GROUP=${group}"
+done
 expect_rejected "invalid age" "must be whole seconds" "MAX_AGE_SECONDS=6*60*60"
 
 run_purge "continues after a failed delete" MOCK_DELETE_FAILS="${OLD}"
@@ -126,5 +130,29 @@ JSON
 run_purge "refuses an unreadable timestamp"
 ((status != 0)) || fail "an unreadable timestamp must fail the step"
 [[ -z "$(deleted)" ]] || fail "must not delete anything when a timestamp is unreadable: $(deleted)"
+
+# The whole-group purge runs before the container purge, so its discovery step must
+# skip the shared state group itself, even if a name slipped past validation.
+yq -e -r '.jobs.purge_azure_resources.steps[] | select(.name == "Find old test resource groups") | .run' \
+    "$(dirname "${SCRIPT}")/../workflows/purge-azure-test-resources.yaml" >"${WORK_DIR}/discover.sh"
+cat >"${WORK_DIR}/bin/az" <<'MOCK'
+#!/bin/bash
+set -euo pipefail
+[[ "$1 $2" == "group list" ]] || exit 0
+printf '%s\tNone\n' radtest-old radtest-shared-state tfrgkeep rg-unrelated
+MOCK
+discover() {
+    : >"${WORK_DIR}/summary"
+    (cd "${WORK_DIR}" && rm -f groups.txt && env -i PATH="${WORK_DIR}/bin:${PATH}" HOME="${HOME}" \
+        GITHUB_STEP_SUMMARY="${WORK_DIR}/summary" AZURE_RG_DELETE_LIST_FILE=groups.txt \
+        VALID_RESOURCE_WINDOW='6*60*60' AZURE_SUBSCRIPTIONID_TESTS=sub "$@" \
+        bash -e "${WORK_DIR}/discover.sh" >/dev/null) || fail "discovery failed"
+    LC_ALL=C sort "${WORK_DIR}/groups.txt" | tr '\n' ' '
+}
+[[ "$(discover TEST_TERRAFORM_STATE_RESOURCE_GROUP=RadTest-Shared-State)" == "radtest-old tfrgkeep " ]] ||
+    fail "discovery must skip the shared state group in any case: $(cat "${WORK_DIR}/groups.txt")"
+grep -Fq ":lock: radtest-shared-state" "${WORK_DIR}/summary" || fail "summary must show the kept group"
+[[ "$(discover)" == "radtest-old radtest-shared-state tfrgkeep " ]] ||
+    fail "discovery without the variable must keep today's behavior: $(cat "${WORK_DIR}/groups.txt")"
 
 echo "PASS: purge-terraform-state-containers"

@@ -32,6 +32,7 @@ import (
 	"github.com/radius-project/radius/pkg/corerp/datamodel/converter"
 	"github.com/radius-project/radius/pkg/corerp/frontend/controller/util"
 	"github.com/radius-project/radius/pkg/kubeutil"
+	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	corev1 "k8s.io/api/core/v1"
@@ -74,60 +75,9 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 		return resp, err
 	}
 
-	// The namespace to add Pod Security labels to after validation, and the client for its cluster.
-	var podSecurityNamespace *corev1.Namespace
-	var podSecurityClient client.Client
-	authorization := e.Options().Authorization
-
-	// Create Query filter to query kubernetes namespace used by the other environment resources.
-	if newResource.Properties.Providers != nil && newResource.Properties.Providers.Kubernetes != nil {
-		namespace := newResource.Properties.Providers.Kubernetes.Namespace
-
-		// Default to the deployment-target cluster's namespace when the environment
-		// does not specify one. In multi-cluster mode this is the namespace pinned by
-		// the injected target kubeconfig (falling back to "default"); in single-cluster
-		// mode it is "default". Persisting it here ensures recipes deploy into a real
-		// namespace rather than the empty string.
-		if namespace == "" {
-			namespace = kubeutil.TargetClusterDefaultNamespace()
-			newResource.Properties.Providers.Kubernetes.Namespace = namespace
-		}
-
-		// Validate the namespace exists on the cluster the application's resources
-		// will deploy to. In multi-cluster mode that is the external cluster named by
-		// RADIUS_TARGET_KUBECONFIG, not the control-plane cluster Radius runs on, so
-		// the check must run against the deployment-target cluster.
-		namespaceClient, err := kubeutil.DeploymentTargetRuntimeClient(e.Options().KubeClient)
-		if err != nil {
-			return nil, err
-		}
-		authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, namespace)
-		if err != nil {
-			return nil, err
-		}
-		if resp, err := e.validateNamespace(ctx, serviceCtx, namespace, old, authorization); resp != nil || err != nil {
-			return resp, err
-		}
-
-		ns := &corev1.Namespace{}
-		err = namespaceClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				return rest.NewBadRequestResponse(fmt.Sprintf("Namespace '%s' does not exist in the Kubernetes cluster. Please create it before proceeding.", namespace)), nil
-			}
-			return nil, err
-		}
-		if authorization.PodSecurityLabels(namespace) != nil {
-			podSecurityNamespace, podSecurityClient = ns, namespaceClient
-		}
-	} else if old != nil {
-		// The environment is dropping its Kubernetes provider entirely. That releases a namespace
-		// claim, which is not permitted once one has been established -- see validateNamespace.
-		if existing := existingNamespace(old); existing != "" {
-			return rest.NewBadRequestResponseWithCode(v1.CodeNamespaceImmutable, util.NamespaceImmutableMessage(existing, "")), nil
-		}
-	}
-
+	// References are validated before the namespace is ensured, so a request
+	// they reject leaves no namespace behind.
+	//
 	// Resolve recipe pack references (names or full IDs) to canonical resource IDs and
 	// validate them, then persist the normalized IDs so downstream readers always see
 	// fully-qualified references.
@@ -146,6 +96,99 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 	if newResource.Properties.BicepSettings != "" {
 		if resp := validateConfigRef(ctx, e, newResource.Properties.BicepSettings, datamodel.BicepSettingsResourceType, "bicepSettings"); resp != nil {
 			return resp, nil
+		}
+	}
+
+	// The namespace to add Pod Security labels to after validation, and the client for its cluster.
+	var podSecurityNamespace *corev1.Namespace
+	var podSecurityClient client.Client
+	authorization := e.Options().Authorization
+
+	// Create Query filter to query kubernetes namespace used by the other environment resources.
+	if newResource.Properties.Providers != nil && newResource.Properties.Providers.Kubernetes != nil {
+		namespace := newResource.Properties.Providers.Kubernetes.Namespace
+
+		// Default to the deployment-target cluster's namespace when the environment
+		// does not specify one. In multi-cluster mode this is the namespace pinned by
+		// the injected target kubeconfig (falling back to "default"); in single-cluster
+		// mode it is "default". Persisting it here ensures recipes deploy into a real
+		// namespace rather than the empty string.
+		if namespace == "" {
+			namespace = kubeutil.TargetClusterDefaultNamespace()
+			// In enforce the frontend holds no target kubeconfig, so UCP, which does, resolves it.
+			if ensurer := e.Options().Namespaces; ensurer != nil {
+				resolved, err := ensurer.EnsureKubernetesNamespace(ctx, credentialbroker.KubernetesNamespaceRequest{
+					Environment: serviceCtx.ResourceID.String(), ResolveDefault: true,
+				})
+				if err != nil {
+					return nil, fmt.Errorf("resolve the deployment target's default namespace through UCP: %w", err)
+				}
+				namespace = resolved.Namespace
+			}
+			newResource.Properties.Providers.Kubernetes.Namespace = namespace
+		}
+
+		// Validate the namespace exists on the cluster the application's resources
+		// will deploy to. In multi-cluster mode that is the external cluster named by
+		// RADIUS_TARGET_KUBECONFIG, not the control-plane cluster Radius runs on, so
+		// the check must run against the deployment-target cluster. In enforce UCP checks it
+		// and adds the missing Pod Security labels there, because the frontend holds no target
+		// kubeconfig.
+		if ensurer := e.Options().Namespaces; ensurer != nil {
+			// UCP applies the control-plane-namespace rule on the deployment target.
+			ucpAuthorization := authorization
+			ucpAuthorization.TargetClusterIsDistinct = true
+			if resp, err := e.validateNamespace(ctx, serviceCtx, namespace, old, ucpAuthorization); resp != nil || err != nil {
+				return resp, err
+			}
+			// Unlike the frontend's own path, UCP creates a missing namespace, so that it can record
+			// the namespace as one Radius created for this environment and bind the environment's
+			// template identity there. It still refuses protected, control-plane and claimed namespaces.
+			ensured, err := util.EnsureNamespaceThroughUCP(ctx, ensurer, credentialbroker.KubernetesNamespaceRequest{
+				Environment: serviceCtx.ResourceID.String(), Namespace: namespace, Create: true,
+				PodSecurityLevel: string(authorization.EffectivePodSecurityLevel()),
+			}, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
+			if err != nil {
+				return nil, err
+			}
+			if ensured.UID == "" {
+				return rest.NewBadRequestResponse(namespaceMissingMessage(namespace)), nil
+			}
+			previousUID := ""
+			if old != nil && old.Properties.Providers != nil && old.Properties.Providers.Kubernetes != nil {
+				previousUID = old.Properties.Providers.Kubernetes.NamespaceUID
+			}
+			newResource.Properties.Providers.Kubernetes.NamespaceUID = util.OwnedNamespaceUID(ensured.Created, ensured.UID, previousUID)
+		} else {
+			namespaceClient, err := kubeutil.DeploymentTargetRuntimeClient(e.Options().KubeClient)
+			if err != nil {
+				return nil, err
+			}
+			authorization, err = kubeutil.DeploymentTargetAuthorization(ctx, authorization, e.Options().KubeClient, namespaceClient, namespace)
+			if err != nil {
+				return nil, err
+			}
+			if resp, err := e.validateNamespace(ctx, serviceCtx, namespace, old, authorization); resp != nil || err != nil {
+				return resp, err
+			}
+
+			ns := &corev1.Namespace{}
+			err = namespaceClient.Get(ctx, client.ObjectKey{Name: namespace}, ns)
+			if err != nil {
+				if apierrors.IsNotFound(err) {
+					return rest.NewBadRequestResponse(namespaceMissingMessage(namespace)), nil
+				}
+				return nil, err
+			}
+			if authorization.PodSecurityLabels(namespace) != nil {
+				podSecurityNamespace, podSecurityClient = ns, namespaceClient
+			}
+		}
+	} else if old != nil {
+		// The environment is dropping its Kubernetes provider entirely. That releases a namespace
+		// claim, which is not permitted once one has been established -- see validateNamespace.
+		if existing := existingNamespace(old); existing != "" {
+			return rest.NewBadRequestResponseWithCode(v1.CodeNamespaceImmutable, util.NamespaceImmutableMessage(existing, "")), nil
 		}
 	}
 
@@ -169,6 +212,10 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 	}
 
 	return e.ConstructSyncResponse(ctx, req.Method, newEtag, newResource)
+}
+
+func namespaceMissingMessage(namespace string) string {
+	return fmt.Sprintf("Namespace '%s' does not exist in the Kubernetes cluster. Please create it before proceeding.", namespace)
 }
 
 // resolveAndValidateRecipePacks resolves each recipe pack reference to a canonical

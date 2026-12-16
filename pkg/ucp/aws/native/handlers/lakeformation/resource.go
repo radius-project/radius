@@ -65,7 +65,12 @@ func (h *Resource) TypeName() string {
 
 // Options returns how UCP uses the handler.
 func (h *Resource) Options() native.Options {
-	return native.Options{List: native.ListRegion, Recovery: native.RecoverByIdentifier}
+	return native.Options{
+		// Cloud Control serves it in every region checked, and does what this handler does.
+		Routing:  native.SwitchToCloudControl,
+		List:     native.ListRegion,
+		Recovery: native.RecoverByIdentifier,
+	}
 }
 
 // Identifier returns ResourceArn.
@@ -114,8 +119,17 @@ func isServiceLinkedRole(roleArn string) bool {
 	return strings.Contains(roleArn, serviceLinkedRolePath)
 }
 
+// emptyRole is the failure for a RoleArn set to "", which AWS can't take: it isn't an IAM role's ARN. Treating it as
+// unset would keep the role AWS has, and the location would be registered again on every deploy.
+func emptyRole() error {
+	return awsapi.Empty("RoleArn", "set the ARN of an IAM role, or set UseServiceLinkedRole instead")
+}
+
 // Create registers the resource.
 func (h *Resource) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if awsapi.SetsEmpty(request.Properties, "RoleArn") {
+		return "", emptyRole()
+	}
 	if err := h.register(ctx, request.Region, request.Properties); err != nil {
 		return "", err
 	}
@@ -150,6 +164,9 @@ func (h *Resource) Update(ctx context.Context, request native.UpdateRequest) err
 	changed := awsapi.Changed(request)
 	if !slices.ContainsFunc(changed, func(name string) bool { return slices.Contains(updatable, name) || name == "UseServiceLinkedRole" }) {
 		return nil
+	}
+	if awsapi.SetsEmpty(request.Desired, "RoleArn") && slices.Contains(changed, "RoleArn") {
+		return emptyRole()
 	}
 	current := aws.ToString(info.RoleArn)
 	useServiceLinkedRole, _ := request.Desired["UseServiceLinkedRole"].(bool)

@@ -116,7 +116,7 @@ func (f *fakeAPI) call(name string, optFns []func(*cloudwatch.Options)) error {
 func (f *fakeAPI) detector(identifier string) (types.AnomalyDetector, error) {
 	props := f.store.Resource(anomalyDetectorType, identifier)
 	d := types.AnomalyDetector{}
-	t, single, err := parseTemplate(props)
+	t, single, err := parseTemplate(props, false)
 	if err != nil {
 		return d, err
 	}

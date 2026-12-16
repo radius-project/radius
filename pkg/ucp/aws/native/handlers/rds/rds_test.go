@@ -114,8 +114,22 @@ func Test_Suite_ActivityStream(t *testing.T) {
 			with(stream, map[string]any{"ResourceArn": arnPrefix + "db:app-oracle"}),
 			with(stream, map[string]any{"ResourceArn": "app-aurora"}),
 		},
-		API: activityStreamAPI,
+		API:           activityStreamAPI,
+		EmptyRejected: []string{"Mode"},
+		Busy: func(_ native.Handler, store *awsfake.CloudControl, _ map[string]any) func() {
+			setStoreCluster(store, "backing-up")
+			return func() { setStoreCluster(store, "available") }
+		},
+		// The type has no update: every property is create-only.
+		BusyOperations: []native.Operation{native.OperationCreate, native.OperationDelete},
 	})
+}
+
+// setStoreCluster sets the status of the cluster app-aurora in store.
+func setStoreCluster(store *awsfake.CloudControl, status string) {
+	c := store.Resource(clusterType, "app-aurora")
+	c["Status"] = status
+	store.Put(clusterType, "app-aurora", c)
 }
 
 var tenant = map[string]any{

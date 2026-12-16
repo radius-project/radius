@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { tagCommit } from "./coordinate-release.mjs";
+import { waitForReleaseState } from "./release-reconciliation.mjs";
 
 const radius = { owner: "radius-project", repo: "radius" };
 const aws = { owner: "radius-project", repo: "bicep-types-aws" };
@@ -229,7 +230,13 @@ function adopt(record, landedCommit) {
   return record;
 }
 
-export async function writeReceipt(github, plan, planBlob, landedCommit) {
+export async function writeReceipt(
+  github,
+  plan,
+  planBlob,
+  landedCommit,
+  { core = console, sleep } = {}
+) {
   const expected = binding(plan, planBlob);
   requireThat(isOid(landedCommit), "Expected a full landed AWS commit SHA");
   const existing = await readReceipt(github, plan, planBlob);
@@ -273,12 +280,18 @@ export async function writeReceipt(github, plan, planBlob, landedCommit) {
   } catch (error) {
     createError = error;
   }
-  const winner = await readReceipt(github, plan, planBlob);
-  if (!winner)
-    throw (
-      createError ??
-      new Error(`Missing AWS pin receipt after create for ${plan.version}`)
-    );
+  // GitHub can briefly return 404 for a ref it has just created, so absence
+  // here is not final. Rejected creates and invalid receipts still fail closed.
+  const winner = await waitForReleaseState(
+    async () => (await readReceipt(github, plan, planBlob)) ?? undefined,
+    {
+      core,
+      sleep,
+      cause: createError,
+      failureError: createError,
+      description: `AWS pin receipt for ${plan.version}`
+    }
+  );
   return adopt(winner, landedCommit);
 }
 

@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3control"
@@ -90,6 +91,17 @@ func Test_BucketRequestPayment_DeleteResets(t *testing.T) {
 	props, err := h.Read(ctx, region, "app-bucket")
 	require.NoError(t, err)
 	require.Equal(t, payment("app-bucket", "BucketOwner"), props, "the bucket is back to S3's default")
+}
+
+// Test_BucketRequestPayment_ReadRetried checks that a read whose SDK retry AWS answers with a 4xx is a client failure,
+// as without the retry, because a read changes nothing.
+func Test_BucketRequestPayment_ReadRetried(t *testing.T) {
+	api := newFakeAPI(awsfake.NewCloudControl())
+	h := NewBucketRequestPayment(api)
+	api.errs["GetBucketRequestPayment"] = &retry.MaxAttemptsError{Attempt: 2, Err: fault("AccessDenied")}
+	_, err := h.Read(t.Context(), region, "app-bucket")
+	requireRejected(t, err, "AccessDenied")
+	require.NotContains(t, err.Error(), "earlier attempt")
 }
 
 func Test_BucketRequestPayment_ReadWithoutPayer(t *testing.T) {

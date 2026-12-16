@@ -86,6 +86,11 @@ type ProvidersAzure_v20250801preview struct {
 type ProvidersKubernetes_v20250801preview struct {
 	// Namespace is the Kubernetes namespace to deploy workloads into.
 	Namespace string `json:"namespace"`
+
+	// NamespaceUID is the UID of Namespace when Radius created it for this environment. In
+	// enforce UCP binds the environment's template identity in its namespace only while its live
+	// UID matches. It is internal and not part of the API.
+	NamespaceUID string `json:"namespaceUid,omitempty"`
 }
 
 // ProvidersAWS_v20250801preview represents the AWS provider configuration.

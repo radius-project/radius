@@ -77,11 +77,11 @@ DOCKER_BUILD_ARCH=arm64 DOCKER_REGISTRY=ghcr.io/my-registry make docker-build do
 
 The Docker daemon must run the selected architecture natively or have suitable emulation for Dockerfile build steps. The [local functional-test runner](../contributing-code-tests/running-functional-tests.md) selects the daemon's architecture automatically; plain `make docker-build` retains its amd64 default.
 
-Run `make test-docker-build` to check architecture selection and Docker platform arguments for every service image without compiling Go or contacting Docker. This test also runs as part of `make test`.
+Run `make test-docker-build` to check architecture selection and Docker platform arguments for every service image without compiling Go or contacting Docker. This test also runs as part of `make test-scripts`.
 
 `make docker-push` and the single-image `docker-push-<name>` targets retry only when Docker exits with code 1 and its last output line is `unknown blob`. They allow three push attempts, with waits of 5 and 10 seconds. Each attempt uses the same local image and tag; it does not repeat the build. Other errors fail at once, and a repeated `unknown blob` error still fails after the third attempt. These retries do not apply to the multi-architecture Buildx targets.
 
-Run `make test-docker-push` to check this behavior with a fake Docker command. This test also runs as part of `make test` and does not need a Docker daemon or registry.
+Run `make test-docker-push` to check this behavior with a fake Docker command. This test also runs as part of `make test-scripts` and does not need a Docker daemon or registry.
 
 If you work with Radius frequently, set `DOCKER_REGISTRY` in your shell profile. The [radius-build-images](../../../../.github/skills/radius-build-images/SKILL.md) skill wraps this workflow, including single-image and multi-architecture builds.
 

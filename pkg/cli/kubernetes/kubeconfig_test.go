@@ -277,3 +277,49 @@ func writeKubeconfigTestFile(t *testing.T, path string, contents string) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 }
+
+// A kubeconfig without a current context resolves to the unnamed sentinel, which client configs treat as no context.
+func Test_ResolveKubeContext_Unnamed(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+
+	resolved, err := ResolveKubeContext("")
+	require.NoError(t, err)
+	require.True(t, IsUnnamedKubeContext(resolved))
+	require.Empty(t, KubeContextName(resolved))
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	resolved, err = ResolveKubeContext("")
+	require.NoError(t, err)
+	require.False(t, IsUnnamedKubeContext(resolved))
+	require.Equal(t, "named", KubeContextName(resolved))
+}
+
+// A context selected after ResolveKubeContext found none must not retarget the command.
+func Test_SelectKubeContext_UnnamedRefusesLaterCurrentContext(t *testing.T) {
+	configPath := k8sutil.IsolateKubeconfig(t)
+	servers := map[string]string{"named": "https://named.example.test"}
+	k8sutil.WriteKubeconfig(t, configPath, "", servers)
+
+	unnamed, err := ResolveKubeContext("")
+	require.NoError(t, err)
+	require.True(t, IsUnnamedKubeContext(unnamed))
+	selected, err := SelectKubeContext(unnamed)
+	require.NoError(t, err)
+	require.Empty(t, selected)
+
+	k8sutil.WriteKubeconfig(t, configPath, "named", servers)
+	_, err = SelectKubeContext(unnamed)
+	require.ErrorContains(t, err, `now selects "named"`)
+	_, err = NewCLIClientConfig(unnamed)
+	require.ErrorContains(t, err, `now selects "named"`)
+
+	// A named context and an omitted one are unaffected.
+	selected, err = SelectKubeContext("named")
+	require.NoError(t, err)
+	require.Equal(t, "named", selected)
+	config, err := NewCLIClientConfig("")
+	require.NoError(t, err)
+	require.Equal(t, "https://named.example.test", config.Host)
+}

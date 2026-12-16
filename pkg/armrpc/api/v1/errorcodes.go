@@ -84,7 +84,7 @@ const (
 	// Used when the request is outside the execution record's approved actions or targets (403).
 	CodeGrantScopeExceeded = "GrantScopeExceeded"
 
-	// Used when the caller is not the operation's assigned component, or the operation is already final (403).
+	// Used when the caller is not the operation's assigned component, does not hold its current lease, or the operation is in the wrong state for the check (403).
 	CodeOperationNotAssigned = "OperationNotAssigned"
 
 	// Used when the work's inputs do not match the operation's approved input hash (409).
@@ -97,10 +97,18 @@ const (
 	// the environment or the execution record (403).
 	CodeCredentialIssuanceDenied = "CredentialIssuanceDenied"
 
+	// Used when the execution source, or one of its verified owners, is being deleted, so no
+	// new work is issued for it (409).
+	CodeSourceDeleting = "SourceDeleting"
+
 	// Used when a Kubernetes admission control rejects an application workload (403).
 	CodeAdmissionPolicyDenied = "AdmissionPolicyDenied"
 
 	// Used when Radius could not read the user's permissions or the execution record, so it
 	// refused rather than guessed (503).
 	CodeAuthorizationUnavailable = "AuthorizationUnavailable"
+
+	// Used when a cloud provider limited the rate of calls Radius made for the request, so the
+	// caller tries again later (429).
+	CodeThrottled = "Throttled"
 )

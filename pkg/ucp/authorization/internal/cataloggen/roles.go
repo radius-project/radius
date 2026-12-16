@@ -50,6 +50,8 @@ var auditPermissions = []string{
 	"Radius.Core/explainAccess/action",
 }
 
+const deploymentSecureOutputs = "Microsoft.Resources/deployments/listOutputsWithSecureValues/action"
+
 func typePermissions(types []string, operations ...string) []string {
 	var permissions []string
 	for _, typ := range types {
@@ -65,8 +67,10 @@ func typePermissions(types []string, operations ...string) []string {
 func ReleaseRoles() map[string][]string {
 	app := typePermissions(applicationTypes, "read", "write", "delete", "connect/action")
 	app = append(app, typePermissions([]string{"Microsoft.Resources/deployments"}, "read", "write", "delete")...)
+	app = append(app, deploymentSecureOutputs)
 	platform := typePermissions(platformTypes, "read", "write", "delete")
 	platform = append(platform,
+		deploymentSecureOutputs,
 		"Radius.Core/environments/use/action", "Applications.Core/environments/use/action",
 		"Radius.Core/recipePacks/read", "Radius.Core/recipePacks/use/action",
 		"Radius.Core/terraformSettings/use/action", "Radius.Core/bicepSettings/use/action",

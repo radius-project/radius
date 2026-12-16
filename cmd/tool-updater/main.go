@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/radius-project/radius/internal/tooling"
 )
@@ -73,21 +75,11 @@ func update(args []string) error {
 	if err != nil {
 		return fmt.Errorf("update tool metadata: %w", err)
 	}
-	for _, held := range result.Held {
-		fmt.Printf("held %s\n", held)
-	}
-	switch {
-	case len(result.Changes) > 0:
-		for _, change := range result.Changes {
-			fmt.Printf("updated %s\n", change)
-		}
+	reportUpdate(os.Stdout, result, os.Getenv("GITHUB_ACTIONS") == "true")
+	if len(result.Changes) > 0 {
 		if _, err := tooling.WriteManifest(*manifestPath, manifest); err != nil {
 			return fmt.Errorf("write manifest: %w", err)
 		}
-	case len(result.Held) > 0:
-		fmt.Println("no tool metadata changes applied; every newer release is still inside the cooldown")
-	default:
-		fmt.Println("tool metadata is current")
 	}
 
 	if err := syncVersionFiles(".", manifest); err != nil {
@@ -100,6 +92,32 @@ func update(args []string) error {
 		return err
 	}
 	return nil
+}
+
+func reportUpdate(output io.Writer, result tooling.UpdateResult, githubActions bool) {
+	for _, warning := range result.Warnings {
+		if githubActions {
+			escaped := strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(warning)
+			fmt.Fprintf(output, "::warning::%s\n", escaped)
+		} else {
+			fmt.Fprintf(output, "warning: %s\n", warning)
+		}
+	}
+	for _, held := range result.Held {
+		fmt.Fprintf(output, "held %s\n", held)
+	}
+	switch {
+	case len(result.Changes) > 0:
+		for _, change := range result.Changes {
+			fmt.Fprintf(output, "updated %s\n", change)
+		}
+	case len(result.Warnings) > 0:
+		fmt.Fprintln(output, "no tool metadata changes applied; some tools require manual checks")
+	case len(result.Held) > 0:
+		fmt.Fprintln(output, "no tool metadata changes applied; every newer release is still inside the cooldown")
+	default:
+		fmt.Fprintln(output, "tool metadata is current")
+	}
 }
 
 func writePullRequestBody(path string, result tooling.UpdateResult) error {

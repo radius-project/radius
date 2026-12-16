@@ -31,6 +31,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/distribution/reference"
@@ -129,6 +130,28 @@ func Test_ReadFromRegistry_GivesUpAfterRetries(t *testing.T) {
 	err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: ts.TestImageURL}, &data, client)
 	require.ErrorContains(t, err, "connection reset by peer")
 	require.Equal(t, 3, client.requests)
+}
+
+func Test_ReadFromRegistry_StopsRetryingAfterDefaultMaxDuration(t *testing.T) {
+	original := registryFetchBackoff
+	registryFetchBackoff = func() goretry.Backoff {
+		return goretry.WithMaxRetries(10, goretry.NewConstant(10*time.Second))
+	}
+	t.Cleanup(func() { registryFetchBackoff = original })
+
+	synctest.Test(t, func(t *testing.T) {
+		requests := 0
+		client := registryClientFunc(func(req *http.Request) (*http.Response, error) {
+			requests++
+			return nil, &url.Error{Op: req.Method, URL: req.URL.String(), Err: connResetErr()}
+		})
+
+		start := time.Now()
+		err := ReadFromRegistry(t.Context(), recipes.EnvironmentDefinition{TemplatePath: "ghcr.io/radius-project/recipes/test:1.0"}, &map[string]any{}, client)
+		require.ErrorContains(t, err, "connection reset by peer")
+		require.Equal(t, 7, requests, "attempts start every 10 seconds until 60 seconds have passed")
+		require.Equal(t, 60*time.Second, time.Since(start))
+	})
 }
 
 func Test_ReadFromRegistry_DoesNotRetryNotFound(t *testing.T) {

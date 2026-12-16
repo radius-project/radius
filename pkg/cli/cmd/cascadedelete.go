@@ -19,6 +19,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +41,29 @@ import (
 
 // MsgDeletingResource is logged for each resource before its deletion is started.
 const MsgDeletingResource = "  Deleting %s..."
+
+// MsgSkippedRecipeDeployments warns that a forced delete skipped recipe deployments whose resources Radius
+// could not confirm.
+const MsgSkippedRecipeDeployments = "  Warning: %s was deleted, but Radius could not confirm which resources its failed recipe deployments created, so the forced delete skipped them: %s. Check for leftover resources and remove them by hand."
+
+// MsgManagedSecretSkippedRecipeDeployments warns that a forced delete of a managed secret may have skipped recipe
+// deployments. rad sees the secret's pending deployments, not the exact list its forced delete skipped.
+const MsgManagedSecretSkippedRecipeDeployments = "  Warning: managed secret %s was deleted with force while Radius could not confirm which resources some of its failed recipe deployments created, so these may have been skipped: %s. Check for leftover resources and remove them by hand."
+
+// MsgMaySkipRecipeDeployments warns that a resource may have been deleted with force before rad could confirm the
+// outcome, so its pending recipe deployments may have been skipped.
+const MsgMaySkipRecipeDeployments = "  Warning: %s may have been deleted with force, and Radius could not confirm which resources some of its failed recipe deployments created, so these may have been skipped: %s. If it no longer exists, check for leftover resources and remove them by hand."
+
+// MsgManagedSecretPendingUnreadable warns that rad couldn't list the pending recipe deployments of a resource's
+// managed secret before a forced delete of the resource, which also deletes the secret with force.
+const MsgManagedSecretPendingUnreadable = "  Warning: could not read the managed secret of %s before the forced delete, so Radius can't list recipe deployments whose resources it may have skipped: %v. If the secret no longer exists, check for leftover resources by hand."
+
+// LogSkippedRecipeDeployments warns about the recipe deployments a forced delete of the resource skipped.
+func LogSkippedRecipeDeployments(out output.Interface, resourceID string, result clients.DeleteResourceResult) {
+	if len(result.SkippedRecipeDeployments) > 0 {
+		out.LogInfo(MsgSkippedRecipeDeployments, resourceID, strings.Join(result.SkippedRecipeDeployments, ", "))
+	}
+}
 
 // MsgSkippingResource is logged for each resource the cascade cannot delete, so the count shown in
 // the confirmation prompt cannot quietly disagree with what was actually deleted.
@@ -100,6 +125,11 @@ func DeleteResourcesInParallel(ctx context.Context, client clients.ApplicationsM
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.SetLimit(maxParallelDeletes)
 	missing := make([]bool, len(selected))
+	// started records the deletes that were sent, and failed the ones that then returned an error. The server can
+	// still finish a forced delete whose poll failed. A forced producer delete also deletes its managed secret.
+	started := make([]bool, len(selected))
+	failed := make([]bool, len(selected))
+	results := make([]clients.DeleteResourceResult, len(selected))
 
 	for i, resource := range selected {
 		if resource.ID == nil || resource.Type == nil {
@@ -120,16 +150,54 @@ func DeleteResourcesInParallel(ctx context.Context, client clients.ApplicationsM
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			deleted, err := client.DeleteResource(groupCtx, resourceType, resourceID, force)
+			started[i] = true
+			result, err := client.DeleteResource(groupCtx, resourceType, resourceID, force)
 			if err != nil && !clients.Is404Error(err) {
+				failed[i] = true
 				return err
 			}
-			missing[i] = !deleted || clients.Is404Error(err)
+			missing[i] = !result.Deleted || clients.Is404Error(err)
+			results[i] = result
 			return nil
 		})
 	}
 
-	if err := g.Wait(); err != nil {
+	err = g.Wait()
+	// Warn after the parallel deletes finish, because output isn't safe for concurrent use.
+	for i, result := range results {
+		if len(result.SkippedRecipeDeployments) > 0 {
+			LogSkippedRecipeDeployments(out, *selected[i].ID, result)
+		}
+	}
+	listed := map[string]generated.GenericResource{}
+	for _, resource := range selected {
+		if resource.ID != nil {
+			listed[deleteResourceKey(*resource.ID)] = resource
+		}
+	}
+	secretIDs := slices.Sorted(maps.Keys(managedSecrets))
+	if err != nil {
+		if force {
+			// A sent delete may still finish on the server, and a sent producer delete may have deleted its managed
+			// secret. A retry can't list their pending deployments once they are gone, so warn about them now.
+			for i, resource := range selected {
+				if failed[i] {
+					LogMaySkipRecipeDeployments(out, *resource.ID, PendingRecipeDeployments(resource.Properties))
+				}
+			}
+			ownerIndex := map[string]int{}
+			for i, resource := range selected {
+				if resource.ID != nil {
+					ownerIndex[deleteResourceKey(*resource.ID)] = i
+				}
+			}
+			for _, id := range secretIDs {
+				i := ownerIndex[deleteResourceKey(managedSecrets[id])]
+				if started[i] && !missing[i] {
+					LogMaySkipRecipeDeployments(out, *listed[id].ID, PendingRecipeDeployments(listed[id].Properties))
+				}
+			}
+		}
 		return err
 	}
 	if len(managedSecrets) == 0 {
@@ -147,20 +215,108 @@ func DeleteResourcesInParallel(ctx context.Context, client clients.ApplicationsM
 	defer cancel()
 	g, groupCtx = errgroup.WithContext(waitCtx)
 	g.SetLimit(maxParallelDeletes)
-	for id, owner := range managedSecrets {
+	skipped := make([][]string, len(secretIDs))
+	waitErrs := make([]error, len(secretIDs))
+	for i, id := range secretIDs {
+		owner := managedSecrets[id]
 		deleteOrphan := missingOwners[deleteResourceKey(owner)]
 		if deleteOrphan {
 			out.LogInfo("  Resource %s is already absent; cleaning up its remaining managed secret %s...", owner, id)
 		}
+		pending := PendingRecipeDeployments(listed[id].Properties)
 		g.Go(func() error {
-			return waitForManagedSecretDeletion(groupCtx, client, id, owner, deleteOrphan, force)
+			skipped[i], waitErrs[i] = waitForManagedSecretDeletion(groupCtx, client, id, owner, pending, deleteOrphan, force)
+			return waitErrs[i]
 		})
 	}
-	return g.Wait()
+	err = g.Wait()
+	// Warn after the waits finish, because output isn't safe for concurrent use.
+	for i, id := range secretIDs {
+		switch {
+		case len(skipped[i]) == 0:
+		case waitErrs[i] == nil:
+			out.LogInfo(MsgManagedSecretSkippedRecipeDeployments, *listed[id].ID, strings.Join(skipped[i], ", "))
+		default:
+			LogMaySkipRecipeDeployments(out, *listed[id].ID, skipped[i])
+		}
+	}
+	return err
+}
+
+// PendingRecipeDeployments reads status.pendingRecipeDeployments from a resource's properties.
+func PendingRecipeDeployments(properties map[string]any) []string {
+	status, _ := properties["status"].(map[string]any)
+	raw, _ := status["pendingRecipeDeployments"].([]any)
+	pending := []string{}
+	for _, item := range raw {
+		if id, ok := item.(string); ok {
+			pending = append(pending, id)
+		}
+	}
+	return pending
 }
 
 func deleteResourceKey(id string) string {
 	return strings.ToLower(strings.TrimSuffix(id, "/"))
+}
+
+// ManagedSecretID returns the ID of the managed Radius.Security/secrets resource that a resource with an ID
+// references through properties.secrets.name, or "" when it references none. The public name is resolved in the
+// resource's root scope. The ID is lowercase, because resource IDs are parsed in lowercase.
+func ManagedSecretID(resource generated.GenericResource) (string, error) {
+	raw, exists := resource.Properties[schemautil.SecretsBlockPropertyName]
+	if !exists || raw == nil {
+		return "", nil
+	}
+	secrets, ok := raw.(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("resource %q has invalid properties.secrets: expected an object", *resource.ID)
+	}
+	rawName, exists := secrets[schemautil.SecretNameReferenceKey]
+	if !exists {
+		return "", nil
+	}
+	name, ok := rawName.(string)
+	if !ok || len(validation.IsDNS1123Label(strings.ToLower(name))) != 0 {
+		return "", fmt.Errorf("resource %q has invalid properties.secrets.name: expected a secret resource name", *resource.ID)
+	}
+	ownerID, err := resources.ParseResource(deleteResourceKey(*resource.ID))
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve managed secret for resource %q: %w", *resource.ID, err)
+	}
+	return deleteResourceKey(ownerID.RootScope() + "/providers/" + managedSecretResourceType + "/" + name), nil
+}
+
+// ManagedSecretPendingRecipeDeployments reads the pending recipe deployments of the managed secret that resource
+// references, before a forced delete of resource deletes the secret with force. It returns the secret's ID as the
+// server reports it, or "" when the resource has none or the secret is gone.
+func ManagedSecretPendingRecipeDeployments(ctx context.Context, client clients.ApplicationsManagementClient, resource generated.GenericResource) (string, []string, error) {
+	if resource.ID == nil {
+		return "", nil, nil
+	}
+	secretID, err := ManagedSecretID(resource)
+	if err != nil || secretID == "" {
+		return "", nil, err
+	}
+	secret, err := client.GetResource(ctx, managedSecretResourceType, secretID)
+	if clients.Is404Error(err) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return secretID, nil, err
+	}
+	if secret.ID != nil {
+		secretID = *secret.ID
+	}
+	return secretID, PendingRecipeDeployments(secret.Properties), nil
+}
+
+// LogMaySkipRecipeDeployments warns about the pending recipe deployments of a managed secret that may have been deleted
+// with force.
+func LogMaySkipRecipeDeployments(out output.Interface, secretID string, pending []string) {
+	if len(pending) > 0 {
+		out.LogInfo(MsgMaySkipRecipeDeployments, secretID, strings.Join(pending, ", "))
+	}
 }
 
 // selectedManagedSecrets maps selected secret IDs to selected producer IDs. The public name is
@@ -178,27 +334,13 @@ func selectedManagedSecrets(selected []generated.GenericResource) (map[string]st
 		if resource.ID == nil || resource.Type == nil {
 			continue
 		}
-		raw, exists := resource.Properties[schemautil.SecretsBlockPropertyName]
-		if !exists || raw == nil {
-			continue
-		}
-		secrets, ok := raw.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("resource %q has invalid properties.secrets: expected an object", *resource.ID)
-		}
-		rawName, exists := secrets[schemautil.SecretNameReferenceKey]
-		if !exists {
-			continue
-		}
-		name, ok := rawName.(string)
-		if !ok || len(validation.IsDNS1123Label(strings.ToLower(name))) != 0 {
-			return nil, fmt.Errorf("resource %q has invalid properties.secrets.name: expected a secret resource name", *resource.ID)
-		}
-		ownerID, err := resources.ParseResource(deleteResourceKey(*resource.ID))
+		secretID, err := ManagedSecretID(resource)
 		if err != nil {
-			return nil, fmt.Errorf("cannot resolve managed secret for resource %q: %w", *resource.ID, err)
+			return nil, err
 		}
-		secretID := ownerID.RootScope() + "/providers/" + managedSecretResourceType + "/" + name
+		if secretID == "" {
+			continue
+		}
 		key := deleteResourceKey(secretID)
 		child, selected := addressable[key]
 		if !selected {
@@ -225,8 +367,12 @@ func selectedManagedSecrets(selected []generated.GenericResource) (map[string]st
 	return owners, nil
 }
 
-func waitForManagedSecretDeletion(ctx context.Context, client clients.ApplicationsManagementClient, id, owner string, deleteOrphan, force bool) error {
+// waitForManagedSecretDeletion waits until the managed secret is gone. For a forced delete it returns the recipe
+// deployments that may have been skipped, even when the wait fails: the exact list from a delete rad sent itself, or
+// else the secret's last seen pending deployments, starting from pending.
+func waitForManagedSecretDeletion(ctx context.Context, client clients.ApplicationsManagementClient, id, owner string, pending []string, deleteOrphan, force bool) ([]string, error) {
 	lastState := "unknown"
+	deletedByRad := false
 	err := wait.PollUntilContextCancel(ctx, managedSecretPollInterval, true, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -237,6 +383,9 @@ func waitForManagedSecretDeletion(ctx context.Context, client clients.Applicatio
 		}
 		if err != nil {
 			return false, err
+		}
+		if !deletedByRad {
+			pending = PendingRecipeDeployments(secret.Properties)
 		}
 		lastState = "unknown"
 		if raw, exists := secret.Properties["provisioningState"]; exists && raw != nil {
@@ -250,9 +399,14 @@ func waitForManagedSecretDeletion(ctx context.Context, client clients.Applicatio
 		// A missing producer may still have an earlier cascade in flight. Only submit a new
 		// DELETE once the secret is terminal, even when the caller requested force.
 		if deleteOrphan && (lastState == "" || strings.EqualFold(lastState, string(v1.ProvisioningStateSucceeded)) || failed) {
-			_, err := client.DeleteResource(ctx, managedSecretResourceType, id, force)
+			result, err := client.DeleteResource(ctx, managedSecretResourceType, id, force)
 			if err != nil && !clients.Is404Error(err) {
 				return false, err
+			}
+			if err == nil && result.Deleted {
+				// rad's own delete reports exactly what it skipped.
+				deletedByRad = true
+				pending = result.SkippedRecipeDeployments
 			}
 			deleteOrphan = false
 			return false, nil
@@ -263,9 +417,12 @@ func waitForManagedSecretDeletion(ctx context.Context, client clients.Applicatio
 		return false, nil
 	})
 	if err != nil {
-		return fmt.Errorf("managed secret %q for resource %q was not confirmed deleted (last state %q); application/environment deletion stopped, inspect the secret before retrying: %w", id, owner, lastState, err)
+		err = fmt.Errorf("managed secret %q for resource %q was not confirmed deleted (last state %q); application/environment deletion stopped, inspect the secret before retrying: %w", id, owner, lastState, err)
 	}
-	return nil
+	if !force {
+		return nil, err
+	}
+	return pending, err
 }
 
 // describeResource returns the most identifying label available for a resource, for use in

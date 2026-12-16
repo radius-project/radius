@@ -283,7 +283,7 @@ function prSetupFixture({ stacked = true, baseRef = "main" } = {}) {
     args: {
       context: {
         ...context,
-        ref: `refs/heads/${baseRef}`,
+        ref: "refs/heads/main",
         payload: { repository, pull_request: pr }
       },
       github: {
@@ -317,7 +317,7 @@ function prSetupFixture({ stacked = true, baseRef = "main" } = {}) {
   return fixture;
 }
 
-test("native stacks protect the ultimate controller but retain the layer diff and candidate SHAs", async () => {
+test("native stacks protect the ultimate target but retain the layer diff and candidate SHAs", async () => {
   for (const baseRef of ["main", "features/platform", "release/0.61"]) {
     for (const position of [4, 2, 1]) {
       const fixture = prSetupFixture({ baseRef });
@@ -491,14 +491,26 @@ test("native stack verification rejects stale or spoofed event metadata and API 
   }
 });
 
-test("PR controllers still require the matching ref and protected main and ultimate base", async () => {
+test("PR setup requires execution on main even when a non-main ref matches the target", async () => {
   for (const stacked of [true, false]) {
-    for (const ref of ["refs/heads/previous-layer", "refs/heads/candidate"]) {
-      const fixture = prSetupFixture({ stacked });
+    for (const ref of [
+      "refs/heads/release/0.61",
+      "refs/heads/previous-layer",
+      "refs/heads/candidate"
+    ]) {
+      const fixture = prSetupFixture({ stacked, baseRef: "release/0.61" });
       fixture.args.context.ref = ref;
-      await assert.rejects(setup(fixture.args), /Unexpected PR base/);
+      await assert.rejects(
+        setup(fixture.args),
+        /workflow must run from protected main/
+      );
       assert.deepEqual(fixture.outputs, {});
     }
+  }
+});
+
+test("PR setup requires both main and the direct or ultimate target to be protected", async () => {
+  for (const stacked of [true, false]) {
     for (const unprotected of ["main", "release/0.61"]) {
       const fixture = prSetupFixture({ stacked, baseRef: "release/0.61" });
       fixture.args.github.rest.repos.getBranch = async ({ branch }) => ({

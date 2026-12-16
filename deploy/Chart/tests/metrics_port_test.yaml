@@ -1,0 +1,42 @@
+suite: metrics listener port
+templates:
+  - global/validate-metrics-port.yaml
+tests:
+  - it: rejects a port above 65535
+    set:
+      global.prometheus.port: 90900
+    asserts: &invalid
+      - failedTemplate:
+          errorMessage: global.prometheus.port must be an integer between 1 and 65535
+  - it: rejects port zero
+    set:
+      global.prometheus.port: 0
+    asserts: *invalid
+  - it: rejects a negative port
+    set:
+      global.prometheus.port: -1
+    asserts: *invalid
+  - it: rejects a fractional port
+    set:
+      global.prometheus.port: 9090.5
+    asserts: *invalid
+  - it: rejects a string port
+    set:
+      global.prometheus.port: "9090"
+    asserts: *invalid
+  - it: rejects the aggregation port
+    set:
+      global.prometheus.port: 9443
+    asserts:
+      - failedTemplate:
+          errorMessage: global.prometheus.port 9443 conflicts with another Radius listener; choose a free port even when scraping is disabled
+  - it: permits port 1
+    set:
+      global.prometheus.port: 1
+    asserts: &valid
+      - hasDocuments:
+          count: 0
+  - it: permits port 65535
+    set:
+      global.prometheus.port: 65535
+    asserts: *valid

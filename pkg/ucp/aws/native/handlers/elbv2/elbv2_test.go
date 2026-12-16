@@ -27,6 +27,7 @@ import (
 
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -61,7 +62,47 @@ func properties(listenerArn string, arns ...string) map[string]any {
 }
 
 func Test_Suite_ListenerCertificate(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, listenerCertificateSuite(t))
+}
+
+// failer returns the Failer of the fake client of a handler newTracked returned.
+func failer(h native.Handler) *nativetest.Failer {
+	return &h.(*tracked).api.failer
+}
+
+// addOutside adds the certificate arn to the listener outside Radius.
+func addOutside(store *awsfake.CloudControl, listenerArn string, arn string) {
+	current := store.Resource(outsideType, listenerArn)
+	if current == nil {
+		current = properties(listenerArn)
+	}
+	current["Certificates"] = append(current["Certificates"].([]any), map[string]any{"CertificateArn": arn})
+	store.Put(outsideType, listenerArn, current)
+}
+
+// Test_Ownership_ListenerCertificate checks which certificates the alias owns after an update fails or UCP stops in
+// it.
+func Test_Ownership_ListenerCertificate(t *testing.T) {
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   listenerCertificateSuite(t),
+		Last:    properties(listener, certA, certB),
+		Next:    properties(listener, certB, outsider, certC, certD),
+		Outside: outsider,
+		Resend:  properties(listener, certB, certC),
+		Emptied: []map[string]any{properties(listener), {"ListenerArn": listener}},
+		Calls:   []nativetest.MemberChange{{Removes: []string{certA}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
+		// The listener has the outsider before the create, so the create adds only the others.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{certB}}, {Adds: []string{certC}}, {Adds: []string{certD}}},
+		Holds:       func(arn string) map[string]any { return properties(listener, arn) },
+		Members:     certificateArns,
+		Add:         func(store *awsfake.CloudControl, arn string) { addOutside(store, listener, arn) },
+		Fail:        nativetest.FailAt(failer),
+		After:       nativetest.AfterAt(failer),
+	})
+}
+
+func listenerCertificateSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName: listenerCertificateType,
 		Schema:   schema(t, "aws-elasticloadbalancingv2-listenercertificate.json"),
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
@@ -75,24 +116,17 @@ func Test_Suite_ListenerCertificate(t *testing.T) {
 		OtherForm:          map[string]any{"Certificates": certificates(certB, certA)},
 		MultiCall:          properties(listener, certB, certC, certD),
 		Calls:              3,
-		RejectedCalls:      1,
-		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
-			return &h.(*tracked).api.failer
-		}),
-		API: listenerCertificateAPI,
+		FailCall:           nativetest.FailCall(3, failer),
+		API:                listenerCertificateAPI,
+		EmptyRejected:      []string{"Certificates/*/CertificateArn"},
 		Outside: func(store *awsfake.CloudControl, props map[string]any) func() bool {
 			listenerArn := props["ListenerArn"].(string)
-			current := store.Resource(outsideType, listenerArn)
-			if current == nil {
-				current = properties(listenerArn)
-			}
-			current["Certificates"] = append(current["Certificates"].([]any), map[string]any{"CertificateArn": outsider})
-			store.Put(outsideType, listenerArn, current)
+			addOutside(store, listenerArn, outsider)
 			return func() bool {
 				return slices.Contains(certificateArns(store.Resource(outsideType, listenerArn)), outsider)
 			}
 		},
-	})
+	}
 }
 
 func Test_ListenerCertificate_CreateAndRead(t *testing.T) {
@@ -120,6 +154,19 @@ func Test_ListenerCertificate_CreateAndRead(t *testing.T) {
 	progress, err := h.Progress(ctx, region, identifier, native.OperationCreate)
 	require.NoError(t, err)
 	require.True(t, progress.Done)
+}
+
+// Test_ListenerCertificate_EmptyArn checks that a certificate ARN of "" is rejected before any call, while a create
+// UCP sends again from a lost create's record, which may hold one from before, leaves it out as it did then.
+func Test_ListenerCertificate_EmptyArn(t *testing.T) {
+	h := newTracked(awsfake.NewCloudControl())
+	_, err := h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token})
+	require.ErrorContains(t, err, "Certificates/*/CertificateArn can't be empty")
+	require.Empty(t, h.api.calls)
+
+	_, err = h.Create(t.Context(), native.CreateRequest{Region: region, Properties: properties(listener, certA, ""), ClientToken: token, FromRecord: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"AddListenerCertificates"}, h.api.calls)
 }
 
 func Test_ListenerCertificate_ReadScoped(t *testing.T) {
@@ -233,13 +280,36 @@ func Test_ListenerCertificate_Update(t *testing.T) {
 	require.Equal(t, []string{"RemoveListenerCertificates", "AddListenerCertificates"}, h.api.calls, "removals first, then adds")
 	require.Equal(t, []string{certB, certC}, certificateArns(store.Resource(listenerCertificateType, identifier)))
 
-	t.Run("a failed removal is rejected", func(t *testing.T) {
+	t.Run("a removal whose response is lost isn't confirmed, so the alias still owns the certificate", func(t *testing.T) {
 		h.api.failer.FailOn(0, errors.New("connection reset"), false)
+		owned := []map[string]any{properties(listener, certB, certC)}
+		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: properties(listener, certB, certC), Desired: properties(listener, certC, certA), Owned: owned})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeUnknown, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.Equal(t, owned, failure.Owned, "the add after it never ran")
+	})
+
+	t.Run("an add whose response is lost may have applied, so the alias owns the certificate", func(t *testing.T) {
+		h.api.failer.FailOn(1, errors.New("connection reset"), true)
+		owned := []map[string]any{properties(listener, certB, certC)}
+		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: properties(listener, certB, certC), Desired: properties(listener, certC, certA), Owned: owned})
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomePartial, failure.Outcome)
+		require.Equal(t, []map[string]any{properties(listener, certC), {"ListenerArn": listener, "Certificates": []any{map[string]any{"CertificateArn": certA}}}}, failure.Owned,
+			"AWS confirmed the removal of certB, and certA may have been added")
+	})
+
+	t.Run("a throttled removal is rejected and not the request's fault", func(t *testing.T) {
+		h.api.failer.FailOn(0, nativefake.ClientError("Throttling", "Rate exceeded"), false)
 		err := h.Update(ctx, native.UpdateRequest{Region: region, Identifier: identifier, Current: properties(listener, certB, certC), Desired: properties(listener, certC)})
 		var failure *native.Failure
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
 		require.False(t, failure.ClientError)
+		require.True(t, failure.Throttled)
 	})
 
 	t.Run("identifier with no listener", func(t *testing.T) {

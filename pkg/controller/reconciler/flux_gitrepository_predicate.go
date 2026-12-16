@@ -23,7 +23,7 @@ import (
 // Based on: https://github.com/fluxcd/source-watcher/blob/main/controllers/gitrepository_predicate.go
 
 // GitRepositoryRevisionChangePredicate triggers an update event
-// when a GitRepository revision changes.
+// when a GitRepository revision changes or its artifact becomes current.
 type GitRepositoryRevisionChangePredicate struct {
 	predicate.Funcs
 }
@@ -65,5 +65,8 @@ func (*GitRepositoryRevisionChangePredicate) Update(e event.UpdateEvent) bool {
 		return true
 	}
 
-	return false
+	// Reconcile when the artifact becomes current, since Enforce skips a stale one.
+	oldRepository, oldOK := e.ObjectOld.(*sourcev1.GitRepository)
+	newRepository, newOK := e.ObjectNew.(*sourcev1.GitRepository)
+	return oldOK && newOK && newRepository.Status.Artifact != nil && !fluxArtifactCurrent(oldRepository) && fluxArtifactCurrent(newRepository)
 }

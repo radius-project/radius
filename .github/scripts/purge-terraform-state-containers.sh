@@ -32,6 +32,8 @@ fi
 # Same rules as azureSharedStateStorageFromEnv in the functional test.
 [[ "${RESOURCE_GROUP}" =~ ^[-A-Za-z0-9_.()]{0,89}[-A-Za-z0-9_()]$ ]] ||
     fail "TEST_TERRAFORM_STATE_RESOURCE_GROUP must be an Azure resource group name."
+[[ ! "${RESOURCE_GROUP,,}" =~ ^(radtest-|samplestest-|tfrg) ]] ||
+    fail "TEST_TERRAFORM_STATE_RESOURCE_GROUP must not start with radtest-, samplestest- or tfrg, which the scheduled purge deletes."
 [[ "${STORAGE_ACCOUNT}" =~ ^[a-z0-9]{3,24}$ ]] ||
     fail "TEST_TERRAFORM_STATE_STORAGE_ACCOUNT must be 3 to 24 lowercase letters and digits."
 [[ "${MAX_AGE_SECONDS}" =~ ^[0-9]+$ && "${NOW_EPOCH}" =~ ^[0-9]+$ ]] ||

@@ -17,6 +17,7 @@ limitations under the License.
 package bicep
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -73,8 +74,8 @@ func DeleteBicep() error {
 // DownloadBicep updates our local copy of bicep
 //
 
-// DownloadBicep() attempts to download a file from a given URI and save it to a local filepath, retrying up to 10 times if
-// the download fails. If an error occurs, an error is returned.
+// DownloadBicep downloads Bicep, retrying transfer failures up to 10 times.
+// Checksum failures are returned immediately.
 func DownloadBicep() error {
 	filepath, err := GetBicepFilePath()
 	if err != nil {
@@ -98,8 +99,8 @@ func DownloadBicep() error {
 func retry(filepath string, attempt, retryAttempts int) (bool, error) {
 	err := tools.DownloadToFolder(filepath)
 	if err != nil {
-		if attempt == retryAttempts {
-			return false, fmt.Errorf("failed to download bicep: %v", err)
+		if errors.Is(err, tools.ErrChecksum) || attempt == retryAttempts {
+			return false, fmt.Errorf("failed to download bicep: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "Attempt %d failed to download bicep: %v\nRetrying...", attempt, err)
 		time.Sleep(retryDelaySecs * time.Second)

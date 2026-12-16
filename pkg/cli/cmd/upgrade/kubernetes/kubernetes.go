@@ -25,6 +25,7 @@ import (
 	"github.com/radius-project/radius/pkg/cli/cmd/commonflags"
 	"github.com/radius-project/radius/pkg/cli/framework"
 	"github.com/radius-project/radius/pkg/cli/helm"
+	clikubernetes "github.com/radius-project/radius/pkg/cli/kubernetes"
 	"github.com/radius-project/radius/pkg/cli/output"
 	"github.com/radius-project/radius/pkg/upgrade/preflight"
 	"github.com/radius-project/radius/pkg/version"
@@ -49,6 +50,27 @@ automatically — the upgrade starts from the new chart's defaults, re-applies t
 stored user-supplied values, and then overlays any --set / --set-file values provided in the
 current invocation. Pass --reset-values to opt out and use only the current --set flags plus
 the new chart's defaults (this mirrors 'helm upgrade --reset-values').
+
+Omitted certificate flags preserve the installed signing CA and trust. '--reset-values' cannot
+discard stored certificate settings. '--ca-secret' or '--ca-cert' with '--ca-key' can confirm the
+same dedicated CA. '--cert-issuer Issuer/name' or 'ClusterIssuer/name' can confirm the stored
+external issuer, optionally with its unchanged public '--ca-bundle'. A connected render checks issuer readiness only. Operators must bind approval to the selected
+issuer, actual request namespace and sole permitted receiver URI or aggregation DNS name,
+without any bypass grant.
+Mode, signing Secret, issuer and trust changes require coordinated CA migration.
+Turning authorization on with a dedicated CA or external issuer also requires the paired
+certificate lifecycle, even when the certificate flags confirm the stored selection.
+Certificate validation cannot be bypassed with '--skip-preflight'; '--preflight-only'
+performs the same live validation without changing resources or Helm history.
+Both TLS providers retain the selected CA: provider radius requires receiver SPIFFE URI and UCP
+aggregation DNS profiles; external requires aggregation DNS only. Local CA feasibility is not
+proof of issuance by an external backend. Public trust staging and convergence require the
+paired certificate lifecycle implementation.
+
+Replacing component images does not enable CA rotation or recovery in this CLI.
+Rotation is blocked before any changes because the CLI cannot verify which trust
+bundles the running components have loaded. Recovery after CA expiry or compromise
+is not supported.
 
 Warning: Radius RBAC is a work in progress. Full functionality is not guaranteed.
 The 'global.rbac.enabled' and 'global.rbac.dryRun' Helm settings are experimental,
@@ -135,6 +157,8 @@ rad upgrade kubernetes --contour-set "contour.extraArgs={--disable-feature=tlsro
 	}
 
 	commonflags.AddKubeContextFlagVar(cmd, &runner.KubeContext)
+	runner.Certificates.AddFlags(cmd.Flags())
+	runner.TLS.AddFlags(cmd.Flags())
 	cmd.Flags().StringVar(&runner.Chart, "chart", "", "Specify a file path to a helm chart to upgrade Radius from")
 	cmd.Flags().StringVar(&runner.Version, "version", "", "Specify the version to upgrade to (default: CLI version, use 'latest' for latest available)")
 	cmd.Flags().StringArrayVar(&runner.Set, "set", []string{}, "Set values on the command line (can specify multiple or separate values with commas: key1=val1,key2=val2)")
@@ -163,6 +187,8 @@ type Runner struct {
 	ResetValues    bool
 	ContourSet     []string
 	ContourSetFile []string
+	Certificates   helm.CertificateOptions
+	TLS            helm.TLSProviderOptions
 
 	// runChecks runs the preflight checks. Tests replace it so that the checks that need a cluster do not run.
 	runChecks func(ctx context.Context, checks []preflight.PreflightCheck) error
@@ -181,11 +207,25 @@ func (r *Runner) Validate(cmd *cobra.Command, args []string) error {
 	if r.SkipPreflight && r.PreflightOnly {
 		return fmt.Errorf("cannot specify both --skip-preflight and --preflight-only")
 	}
-	return nil
+	if cmd != nil {
+		if err := r.TLS.ValidateFlags(cmd.Flags()); err != nil {
+			return err
+		}
+		return r.Certificates.ValidateFlags(cmd.Flags())
+	}
+	if err := r.TLS.ValidateFlags(nil); err != nil {
+		return err
+	}
+	return r.Certificates.Validate()
 }
 
 // Run runs the `rad upgrade kubernetes` command.
 func (r *Runner) Run(ctx context.Context) error {
+	kubeContext, err := clikubernetes.ResolveKubeContext(r.KubeContext)
+	if err != nil {
+		return err
+	}
+	r.KubeContext = kubeContext
 	// Get current installation state
 	state, err := r.Helm.CheckRadiusInstall(r.KubeContext)
 	if err != nil {
@@ -197,6 +237,22 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	currentVersion := state.RadiusVersion
+	if r.Certificates.RotationPhase != "" || r.Certificates.RotateCA {
+		if r.Chart != "" || r.Version != "" || len(r.Set) != 0 || len(r.SetFile) != 0 ||
+			len(r.ContourSet) != 0 || len(r.ContourSetFile) != 0 || r.ResetValues || r.TLS.Provider != "" {
+			return fmt.Errorf("CA rotation cannot be combined with TLS provider, chart, version, values, or Contour changes")
+		}
+		options := helm.PopulateDefaultClusterOptions(helm.CLIClusterOptions{Certificates: r.Certificates, TLS: r.TLS})
+		options.RadiusReleaseValues = state.RadiusValues
+		if r.PreflightOnly {
+			return r.Helm.CheckRadiusCertificates(ctx, options, r.KubeContext)
+		}
+		if err := r.Helm.UpgradeRadius(ctx, options, r.KubeContext); err != nil {
+			return err
+		}
+		r.Output.LogInfo("CA rotation phase %s completed.", r.Certificates.RotationPhase)
+		return nil
+	}
 
 	// Resolve target version
 	targetVersion, err := r.resolveTargetVersion()
@@ -209,6 +265,8 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	// The preflight checks and the upgrade use the same options, so that they agree.
 	cliOptions := helm.CLIClusterOptions{
+		Certificates: r.Certificates,
+		TLS:          r.TLS,
 		Radius: helm.ChartOptions{
 			ChartPath:    r.Chart,
 			ChartVersion: targetVersion,
@@ -223,6 +281,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	clusterOptions := helm.PopulateDefaultClusterOptions(cliOptions)
 	clusterOptions.RadiusReleaseValues = state.RadiusValues
+	clusterOptions.RadiusReleaseChart = state.RadiusChart
+	if r.PreflightOnly {
+		if err := r.Helm.CheckRadiusCertificates(ctx, clusterOptions, r.KubeContext); err != nil {
+			return err
+		}
+	}
 
 	// Run preflight checks unless skipped
 	if !r.SkipPreflight {

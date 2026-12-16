@@ -92,6 +92,36 @@ read_publisher_file() {
     fi
 }
 
+require_executable_parser() {
+    local commit="$1" path=".github/scripts/parse-version.sh"
+    local base="repos/${REPOSITORY}/git/trees" tree ref component
+    tree="$("${GH}" api "${base}/${commit}?recursive=1")" ||
+        fail "could not read the Git tree at ${commit}; check API access"
+    jq -e '(.truncated | type == "boolean") and (.tree | type == "array")' \
+        <<<"${tree}" >/dev/null || fail "invalid Git tree at ${commit}"
+
+    if jq -e --arg path "${path}" \
+        '.truncated and all(.tree[]; .path != $path)' <<<"${tree}" >/dev/null; then
+        # Walk only the pinned directories when the recursive listing omits the parser.
+        ref="${commit}"
+        for component in .github scripts; do
+            tree="$("${GH}" api "${base}/${ref}")" ||
+                fail "could not read the Git tree at ${ref}; check API access"
+            ref="$(jq -er --arg name "${component}" '
+                .tree[] | select(.path == $name and .type == "tree") |
+                .sha | select(test("^[0-9a-f]{40}$"))
+            ' <<<"${tree}")" || fail "cannot verify ${component} directory at ${commit}"
+        done
+        tree="$("${GH}" api "${base}/${ref}")" ||
+            fail "could not read the Git tree at ${ref}; check API access"
+        path="parse-version.sh"
+    fi
+    jq -e --arg path "${path}" \
+        'any(.tree[]; .path == $path and .type == "blob" and .mode == "100755")' \
+        <<<"${tree}" >/dev/null ||
+        fail ".github/scripts/parse-version.sh is missing or not executable at ${commit}; select a reviewed release source before tagging"
+}
+
 write_outputs() {
     local commit="$1"
     local state="$2"
@@ -146,7 +176,8 @@ BASH
                      .key < $p[0].key and (.value | mandatory and
                          (.uses // "" | test("^docker/login-action@[0-9a-f]{40}$")) and
                          .with.registry == "ghcr.io" and .with.username == "${{ github.actor }}" and
-                         .with.password == "${{ github.token }}")) and
+                         (.with.password == "${{ github.token }}" or
+                          .with.password == "${{ secrets.GITHUB_TOKEN }}"))) and
                  ($v[0].value | mandatory and (.run | rtrimstr("\n")) == $parse) and
                  ($p[0].value | mandatory and .env.TAG == "${{ steps.version.outputs.ghcr-tag }}" and
                     .env.REGISTRY == null and (.run == $push or (.run | startswith($push + "\n")))))
@@ -156,15 +187,7 @@ BASH
         jq -e '.type == "file" and (.size | type == "number" and . > 0)' \
             <<<"${metadata}" >/dev/null ||
             fail "${helper} is not a nonempty file at ${commit}; select a reviewed release source before tagging"
-        local tree parser=".github/scripts/parse-version.sh"
-        tree="$("${GH}" api "repos/${REPOSITORY}/git/trees/${commit}?recursive=1")" ||
-            fail "could not read the Git tree at ${commit}; retry the same commit after checking API access"
-        jq -e '.truncated == false and (.tree | type == "array")' \
-            <<<"${tree}" >/dev/null || fail "incomplete Git tree at ${commit}; cannot verify ${parser}"
-        jq -e --arg path "${parser}" \
-            'any(.tree[]; .path == $path and .type == "blob" and .mode == "100755")' \
-            <<<"${tree}" >/dev/null ||
-            fail "${parser} is missing or not executable at ${commit}; select a reviewed release source before tagging"
+        require_executable_parser "${commit}"
     fi
 
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

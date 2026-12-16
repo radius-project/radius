@@ -163,7 +163,10 @@ var activityStreamAPI = map[string]nativetest.Call{
 			},
 		},
 		Unclear: codesUnclear + " The page lists InvalidDBClusterStateFault without saying which states cause it; the " +
-			"fake returns it for a cluster that isn't available, or whose stream isn't stopped. The Aurora guide says " +
+			"fake returns it for a cluster that isn't available, or whose stream isn't stopped, and the handler waits for a " +
+			"cluster that is busy and will be available on its own, or a stream that is stopping (see streamNotReady). The " +
+			"Aurora guide says starting a stream with ApplyImmediately restarts the cluster, without saying which status " +
+			"it reports meanwhile; the fake keeps it available. The Aurora guide says " +
 			"Aurora MySQL supports only async mode, and some instance classes and engine versions none, without naming " +
 			"the error; the fake has one Aurora PostgreSQL cluster and doesn't check them. The page doesn't say what " +
 			"ApplyImmediately defaults to; the fake treats it as false. The page says KmsKeyId can be a key ARN, key " +
@@ -203,7 +206,8 @@ var activityStreamAPI = map[string]nativetest.Call{
 		},
 		Unclear: codesUnclear + " The page lists InvalidDBClusterStateFault without saying which states cause it; the " +
 			"fake returns it for a cluster that isn't available, or whose stream isn't started, and the handler reads " +
-			"the cluster again when AWS returns it. The Aurora guide says deleting a cluster stops its stream; the " +
+			"the cluster again when AWS returns it, and waits for a cluster that is busy and will be available on its own, " +
+			"or a stream that is starting (see streamNotReady). The Aurora guide says deleting a cluster stops its stream; the " +
 			"handler then makes no stop call, and the fake doesn't delete clusters.",
 	},
 	"DescribeDBClusters": {

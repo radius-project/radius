@@ -31,6 +31,7 @@ import (
 	"github.com/radius-project/radius/pkg/recipes/driver/bicep"
 	"github.com/radius-project/radius/pkg/recipes/driver/terraform"
 	"github.com/radius-project/radius/pkg/recipes/engine"
+	"github.com/radius-project/radius/pkg/recipes/kubernetes/clusteraccess"
 	"github.com/radius-project/radius/pkg/sdk"
 	"github.com/radius-project/radius/pkg/sdk/clients"
 )
@@ -96,6 +97,15 @@ func New(options hostoptions.HostOptions) (*RecipeControllerConfig, error) {
 		return nil, err
 	}
 
+	cloudCredentials, err := terraform.NewCloudCredentials(&options.Config.UCP, options.Config.Authorization)
+	if err != nil {
+		return nil, err
+	}
+	clusterAccess, err := clusteraccess.NewResolverForMode(cloudCredentials.Mode, cloudCredentials.Kubernetes)
+	if err != nil {
+		return nil, err
+	}
+
 	cfg.ConfigLoader = configloader.NewEnvironmentLoader(clientOptions)
 	cfg.Engine = engine.NewEngine(engine.Options{
 		ConfigurationLoader: cfg.ConfigLoader,
@@ -108,12 +118,14 @@ func New(options hostoptions.HostOptions) (*RecipeControllerConfig, error) {
 				bicep.BicepOptions{
 					DeleteRetryCount:        bicepDeleteRetryCount,
 					DeleteRetryDelaySeconds: bicepDeleteRetryDeleteSeconds,
+					ClusterAccessResolver:   clusterAccess,
 				},
 			),
 			recipes.TemplateKindTerraform: terraform.NewTerraformDriver(options.UCPConnection, secretprovider.NewSecretProvider(options.Config.SecretProvider),
 				terraform.TerraformOptions{
-					Path:     options.Config.Terraform.Path,
-					LogLevel: options.Config.Terraform.LogLevel,
+					Path:             options.Config.Terraform.Path,
+					LogLevel:         options.Config.Terraform.LogLevel,
+					CloudCredentials: cloudCredentials,
 				}, *cfg.Kubernetes),
 		},
 	})

@@ -26,10 +26,12 @@ import (
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/controller"
 	"github.com/radius-project/radius/pkg/armrpc/frontend/server"
+	"github.com/radius-project/radius/pkg/authz"
 	"github.com/radius-project/radius/pkg/ucp"
 	kubernetes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/kubernetes"
 	planes_ctrl "github.com/radius-project/radius/pkg/ucp/frontend/controller/planes"
 	"github.com/radius-project/radius/pkg/ucp/frontend/modules"
+	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/validator"
 	"github.com/radius-project/radius/pkg/version"
@@ -164,6 +166,18 @@ func Register(ctx context.Context, router chi.Router, planeModules []modules.Ini
 		if err := server.RegisterHandler(ctx, h, ctrlOptions); err != nil {
 			return err
 		}
+	}
+
+	if mode := options.Config.Authorization.EffectiveMode(); mode != authz.ModeOff {
+		runtime := options.Execution
+		if runtime == nil {
+			// A runtime without adapters fails every execution API closed.
+			runtime = execution.NewRuntime(execution.RuntimeOptions{ComponentMode: mode})
+		}
+		runtime.Mount(router, options.Config.Server.PathBase)
+		execution.MountControllerIssuance(router, options.Config.Server.PathBase, runtime, options.Controller)
+		execution.MountControllerDeletion(router, options.Config.Server.PathBase, runtime, options.Controller)
+		execution.MountControllerPrune(router, options.Config.Server.PathBase, runtime, options.Controller)
 	}
 
 	// Register a catch-all route to handle requests that get dispatched to a specific plane.

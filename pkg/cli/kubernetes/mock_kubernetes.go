@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	gomock "go.uber.org/mock/gomock"
+	types "k8s.io/apimachinery/pkg/types"
 	api "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -232,6 +233,45 @@ func (c *MockInterfaceGetKubeContextCall) DoAndReturn(f func() (*api.Config, err
 	return c
 }
 
+// NamespaceUIDs mocks base method.
+func (m *MockInterface) NamespaceUIDs(ctx context.Context, kubeContext string, namespaces []string) (map[string]types.UID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NamespaceUIDs", ctx, kubeContext, namespaces)
+	ret0, _ := ret[0].(map[string]types.UID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NamespaceUIDs indicates an expected call of NamespaceUIDs.
+func (mr *MockInterfaceMockRecorder) NamespaceUIDs(ctx, kubeContext, namespaces any) *MockInterfaceNamespaceUIDsCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NamespaceUIDs", reflect.TypeOf((*MockInterface)(nil).NamespaceUIDs), ctx, kubeContext, namespaces)
+	return &MockInterfaceNamespaceUIDsCall{Call: call}
+}
+
+// MockInterfaceNamespaceUIDsCall wrap *gomock.Call
+type MockInterfaceNamespaceUIDsCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceNamespaceUIDsCall) Return(arg0 map[string]types.UID, arg1 error) *MockInterfaceNamespaceUIDsCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceNamespaceUIDsCall) Do(f func(context.Context, string, []string) (map[string]types.UID, error)) *MockInterfaceNamespaceUIDsCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceNamespaceUIDsCall) DoAndReturn(f func(context.Context, string, []string) (map[string]types.UID, error)) *MockInterfaceNamespaceUIDsCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
 // PerformRadiusCleanup mocks base method.
 func (m *MockInterface) PerformRadiusCleanup(ctx context.Context, kubeContext string, plan CleanupPlan) error {
 	m.ctrl.T.Helper()
@@ -266,6 +306,45 @@ func (c *MockInterfacePerformRadiusCleanupCall) Do(f func(context.Context, strin
 
 // DoAndReturn rewrite *gomock.Call.DoAndReturn
 func (c *MockInterfacePerformRadiusCleanupCall) DoAndReturn(f func(context.Context, string, CleanupPlan) error) *MockInterfacePerformRadiusCleanupCall {
+	c.Call = c.Call.DoAndReturn(f)
+	return c
+}
+
+// RadiusCreatedNamespaces mocks base method.
+func (m *MockInterface) RadiusCreatedNamespaces(ctx context.Context, kubeContext string) (map[string]types.UID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RadiusCreatedNamespaces", ctx, kubeContext)
+	ret0, _ := ret[0].(map[string]types.UID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RadiusCreatedNamespaces indicates an expected call of RadiusCreatedNamespaces.
+func (mr *MockInterfaceMockRecorder) RadiusCreatedNamespaces(ctx, kubeContext any) *MockInterfaceRadiusCreatedNamespacesCall {
+	mr.mock.ctrl.T.Helper()
+	call := mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RadiusCreatedNamespaces", reflect.TypeOf((*MockInterface)(nil).RadiusCreatedNamespaces), ctx, kubeContext)
+	return &MockInterfaceRadiusCreatedNamespacesCall{Call: call}
+}
+
+// MockInterfaceRadiusCreatedNamespacesCall wrap *gomock.Call
+type MockInterfaceRadiusCreatedNamespacesCall struct {
+	*gomock.Call
+}
+
+// Return rewrite *gomock.Call.Return
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Return(arg0 map[string]types.UID, arg1 error) *MockInterfaceRadiusCreatedNamespacesCall {
+	c.Call = c.Call.Return(arg0, arg1)
+	return c
+}
+
+// Do rewrite *gomock.Call.Do
+func (c *MockInterfaceRadiusCreatedNamespacesCall) Do(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
+	c.Call = c.Call.Do(f)
+	return c
+}
+
+// DoAndReturn rewrite *gomock.Call.DoAndReturn
+func (c *MockInterfaceRadiusCreatedNamespacesCall) DoAndReturn(f func(context.Context, string) (map[string]types.UID, error)) *MockInterfaceRadiusCreatedNamespacesCall {
 	c.Call = c.Call.DoAndReturn(f)
 	return c
 }

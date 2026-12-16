@@ -60,13 +60,20 @@ func PatchNamespace(ctx context.Context, client runtime_client.Client, namespace
 }
 
 // CreateNamespace creates a namespace for an environment or application with the Pod Security labels
-// selected by opts. When the namespace already exists, it adds only the Pod Security labels that are
+// selected by opts and the LabelCreatedBy marker. When the namespace already exists, it adds only the Pod Security labels that are
 // not already set, so labels an operator set are never changed. In off mode it creates the namespace
 // without labels and does not read or change an existing namespace. It returns whether the namespace
 // was created and the labels Radius added.
 func CreateNamespace(ctx context.Context, client runtime_client.Client, name string, opts authz.Options) (bool, map[string]string, error) {
 	labels := opts.PodSecurityLabels(name)
-	err := client.Create(ctx, &corev1.Namespace{Name: name, Labels: labels})
+	// The marker records that Radius created the namespace, so rad uninstall kubernetes --purge can delete it without
+	// touching a namespace that existed before Radius used it. It is set only on create and is not returned as added.
+	createLabels := maps.Clone(labels)
+	if createLabels == nil {
+		createLabels = map[string]string{}
+	}
+	createLabels[kubernetes.LabelCreatedBy] = kubernetes.LabelCreatedByRadius
+	err := client.Create(ctx, &corev1.Namespace{Name: name, Labels: createLabels})
 	if err == nil {
 		return true, labels, nil
 	}

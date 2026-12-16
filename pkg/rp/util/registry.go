@@ -62,8 +62,7 @@ func ReadFromRegistry(ctx context.Context, definition recipes.EnvironmentDefinit
 }
 
 // registryFetchBackoff returns the backoff used to retry transient registry
-// failures. A new backoff is created per fetch because backoffs are stateful.
-// It is a variable so tests can shorten the delays.
+// failures. It is a variable so tests can shorten the delays.
 var registryFetchBackoff = retry.DefaultBackoffStrategy
 
 // fetchRecipeWithRetry downloads the recipe layer, retrying the whole manifest and
@@ -75,7 +74,7 @@ var registryFetchBackoff = retry.DefaultBackoffStrategy
 // which is shorter than typical DNS or network blips.
 func fetchRecipeWithRetry(ctx context.Context, repo *remote.Repository, ref string) ([]byte, error) {
 	var result []byte
-	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: registryFetchBackoff()})
+	retryer := retry.NewRetryer(&retry.RetryConfig{BackoffStrategy: registryFetchBackoff(), MaxDuration: retry.DefaultMaxDuration})
 	err := retryer.RetryFunc(ctx, func(ctx context.Context) error {
 		digest, err := getDigestFromManifest(ctx, repo, ref)
 		if err == nil {

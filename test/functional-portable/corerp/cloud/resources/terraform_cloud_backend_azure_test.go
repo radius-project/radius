@@ -71,6 +71,9 @@ const (
 var (
 	azureStorageAccountName = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
 	azureResourceGroupName  = regexp.MustCompile(`^[-\w.()]{0,89}[-\w()]$`)
+	// The scheduled Azure purge deletes whole resource groups with these prefixes, so the
+	// long-lived state group must not use one. Keep in sync with purge-azure-test-resources.yaml.
+	azurePurgedResourceGroup = regexp.MustCompile(`(?i)^(radtest-|samplestest-|tfrg)`)
 )
 
 // azureSharedStateStorage is a long-lived storage account for Terraform state. CI's principal was
@@ -93,6 +96,8 @@ func azureSharedStateStorageFromEnv(getenv func(string) string) (*azureSharedSta
 		return nil, fmt.Errorf("%s is required when %s is set", azureStateAccountEnv, azureStateResourceGroupEnv)
 	case !azureResourceGroupName.MatchString(group):
 		return nil, fmt.Errorf("%s must be an Azure resource group name", azureStateResourceGroupEnv)
+	case azurePurgedResourceGroup.MatchString(group):
+		return nil, fmt.Errorf("%s must not start with radtest-, samplestest- or tfrg, which the scheduled purge deletes", azureStateResourceGroupEnv)
 	case !azureStorageAccountName.MatchString(account):
 		return nil, fmt.Errorf("%s must be 3 to 24 lowercase letters and digits", azureStateAccountEnv)
 	}

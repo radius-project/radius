@@ -108,8 +108,9 @@ Leave `product-commit` empty on reruns. A rerun of a first RC keeps the product 
 
 1. Open the [Release controller](https://github.com/radius-project/radius/actions/workflows/release-controller.yaml). Existing channel: use the run started by the metadata backport, showing **State: validated and ready to reconcile**.
 2. Record the **version** and **source commit** from its summary.
-3. Under **Review deployments**, approve **Approve release reconciliation**.
-4. First RC: after approval, the controller creates a signed release commit. Record the **resolved source SHA** from the summary and use it for any resume.
+3. Read **Validate release plan and source → Report release protection settings (advisory)** in the run. It does not block approval; ask a maintainer to check Settings for anything **Not visible** or missing ([details](./README.md#release-protection-report)).
+4. Under **Review deployments**, approve **Approve release reconciliation**.
+5. First RC: after approval, the controller creates a signed release commit. Record the **resolved source SHA** from the summary and use it for any resume.
 
 The controller creates the Deployment Engine tag and the Radius tag itself.
 

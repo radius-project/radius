@@ -17,11 +17,47 @@ limitations under the License.
 package ucp
 
 import (
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/radius-project/radius/pkg/authz"
+	"github.com/radius-project/radius/pkg/authz/mtls"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDeploymentEngineAuthenticationGate(t *testing.T) {
+	t.Parallel()
+	config, err := LoadConfig([]byte("routing:\n  authenticateDeploymentEngine: true\n"))
+	require.NoError(t, err)
+	_, err = NewDownstreamTransport(config)
+	require.ErrorContains(t, err, "requires a non-off authorization mode")
+
+	config.Authorization = authz.Options{
+		Mode: authz.ModeEnforce, TLSProvider: authz.TLSProviderExternal,
+		Namespace: "radius-test", TokenDirectory: t.TempDir(),
+	}
+	for _, receiver := range authenticatedDownstreams {
+		require.NoError(t, os.Mkdir(filepath.Join(config.Authorization.TokenDirectory, receiver), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, receiver, mtls.TokenFile), []byte("test-token"), 0o600))
+	}
+	_, err = NewDownstreamTransport(config)
+	require.ErrorContains(t, err, filepath.Join("bicep-de", mtls.TokenFile), "opt-in must require the engine receiver token")
+	config.Routing.AuthenticateDeploymentEngine = false
+	_, err = NewDownstreamTransport(config)
+	require.NoError(t, err, "gate-off must not require a token for the legacy engine")
+
+	config.Routing.AuthenticateDeploymentEngine = true
+	require.NoError(t, os.Mkdir(filepath.Join(config.Authorization.TokenDirectory, "bicep-de"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(config.Authorization.TokenDirectory, "bicep-de", mtls.TokenFile), []byte("test-token"), 0o600))
+	transport, err := NewDownstreamTransport(config)
+	require.NoError(t, err)
+	request, err := http.NewRequest(http.MethodGet, "https://bicep-de.radius-test.svc:6443/deployments", nil)
+	require.NoError(t, err)
+	_, err = transport.RoundTrip(request)
+	require.ErrorContains(t, err, "external token transport requires http", "engine must use the authenticated provider transport")
+}
 
 func Test_LoadConfig_AuthorizationMode(t *testing.T) {
 	t.Parallel()
@@ -37,6 +73,7 @@ func Test_LoadConfig_AuthorizationMode(t *testing.T) {
 		{name: "dryRun", input: "authorization:\n  mode: dryRun\n", want: authz.ModeDryRun},
 		{name: "enforce", input: "authorization:\n  mode: enforce\n", want: authz.ModeEnforce},
 		{name: "invalid", input: "authorization:\n  mode: audit\n", wantErr: true},
+		{name: "invalid gitops source", input: "authorization:\n  controlPlaneNamespace: custom-radius\n  gitopsSources:\n  - {namespace: flux-system, name: platform, url: 'https://github.com/example/platform', revision: 1, destinations: [custom-radius]}\n", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -68,6 +105,18 @@ func Test_LoadConfig_AWS(t *testing.T) {
 
 	_, err = LoadConfig([]byte("aws:\n  unknown: true\n"))
 	require.Error(t, err)
+}
+
+func Test_LoadConfig_ExecutionModeFence(t *testing.T) {
+	t.Parallel()
+
+	config, err := LoadConfig([]byte("executionModeFence:\n  confirmNonEnforceStopped: \"3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f\"\n"))
+	require.NoError(t, err)
+	require.Equal(t, "3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f", config.ExecutionModeFence.ConfirmNonEnforceStopped)
+
+	config, err = LoadConfig([]byte("logging:\n  level: info\n"))
+	require.NoError(t, err)
+	require.Empty(t, config.ExecutionModeFence.ConfirmNonEnforceStopped)
 }
 
 func Test_LoadConfig_CallerAuthentication(t *testing.T) {

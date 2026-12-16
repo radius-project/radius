@@ -90,6 +90,44 @@ func (m *Members) memberOf(item any) string {
 	return m.fold(name)
 }
 
+// Owned returns the members owned lists, as property sets, without the members in removed, and with a set of the
+// members in added that owned doesn't list, once each, whose parent is parent, the value of the Parent property.
+// removed and added hold items as the list does, such as {"CertificateArn": ...}. An item of a list of objects keeps
+// only Key, so a set never holds another field, such as a password.
+func (m *Members) Owned(owned []map[string]any, parent any, removed []any, added []any) []map[string]any {
+	drop := map[string]bool{}
+	for _, item := range removed {
+		drop[m.memberOf(item)] = true
+	}
+	have := map[string]bool{}
+	out := []map[string]any{}
+	for _, properties := range owned {
+		kept := m.Without(properties, drop)
+		list, _ := kept[m.List].([]any)
+		for _, item := range list {
+			have[m.memberOf(item)] = true
+		}
+		out = append(out, kept)
+	}
+	items := []any{}
+	for _, item := range added {
+		member := m.memberOf(item)
+		if member == "" || have[member] {
+			continue
+		}
+		have[member] = true
+		if m.Key != "" {
+			object, _ := item.(map[string]any)
+			item = map[string]any{m.Key: object[m.Key]}
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 {
+		return out
+	}
+	return append(out, map[string]any{m.Parent: parent, m.List: items})
+}
+
 func (m *Members) fold(name string) string {
 	if m.IgnoreCase {
 		return strings.ToLower(name)

@@ -35,6 +35,7 @@ import (
 	awsoperations "github.com/radius-project/radius/pkg/aws/operations"
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -129,11 +130,17 @@ func Test_Suite_ClusterEndpoint(t *testing.T) {
 			store.Put(endpointType, identifier, map[string]any{"DBClusterEndpointIdentifier": identifier, "DBClusterIdentifier": "aurora-app", "EndpointType": "ANY"})
 		},
 		MultiCall: with(endpoint, map[string]any{"EndpointType": "ANY", "Tags": tags("env", "dev", "team", "b")}),
-		Calls:     3,
+		// ModifyDBClusterEndpoint, the last call, is sent once (noRetry).
+		LastCallSentOnce: true,
+		Calls:            3,
 		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
 			return &fs.of(h).failer
 		}),
-		API: clusterEndpointAPI,
+		API:           clusterEndpointAPI,
+		EmptyRejected: []string{"DBClusterIdentifier", "EndpointType"},
+		Busy: func(h native.Handler, _ *awsfake.CloudControl, properties map[string]any) func() {
+			return fs.of(h).hold(true, strings.ToLower(awsapi.String(properties, "DBClusterIdentifier")), "backing-up")
+		},
 	})
 }
 

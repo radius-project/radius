@@ -300,6 +300,14 @@ func (c *CloudControl) accept(op cctypes.Operation, typeName string, identifier 
 	return token
 }
 
+// ExpireClientTokens forgets every client token, as AWS does 36 hours after a create, so a create sent again with one
+// is a new create.
+func (c *CloudControl) ExpireClientTokens() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tokens = map[string]clientRequest{}
+}
+
 // GetResource returns a resource, or ResourceNotFoundException.
 func (c *CloudControl) GetResource(ctx context.Context, params *cloudcontrol.GetResourceInput, optFns ...func(*cloudcontrol.Options)) (*cloudcontrol.GetResourceOutput, error) {
 	c.before("GetResource")
@@ -349,6 +357,10 @@ func (c *CloudControl) CreateResource(ctx context.Context, params *cloudcontrol.
 	}
 	identifier, props := c.name(typeName, props)
 	token := c.accept(cctypes.OperationCreate, typeName, identifier)
+	if _, exists := c.resources[key(typeName, identifier)]; exists && c.requests[token].failure == nil {
+		// AWS accepts the create and fails it, as it does for a resource whose identifier is taken.
+		c.requests[token].failure = &cctypes.ProgressEvent{ErrorCode: cctypes.HandlerErrorCodeAlreadyExists, StatusMessage: aws.String("the resource already exists")}
+	}
 	if c.requests[token].failure == nil {
 		c.resources[key(typeName, identifier)] = props
 	}

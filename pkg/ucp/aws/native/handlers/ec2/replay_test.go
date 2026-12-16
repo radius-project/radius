@@ -172,6 +172,37 @@ func Test_Replay_VPNGatewayRoutePropagation(t *testing.T) {
 	}.Run(t)
 }
 
+// Test_Replay_VPNGatewayRoutePropagation_LostEnable replays the same calls, but the update's call that turns on
+// propagation to the second route table reaches AWS and loses its response, and EC2 denies the SDK's retry. EC2 may
+// have turned it on, so the alias owns the second route table, and the first, which EC2 confirmed it turned off, is no
+// longer the alias's.
+func Test_Replay_VPNGatewayRoutePropagation_LostEnable(t *testing.T) {
+	s := awsreplay.New(t, "testdata/vpngatewayroutepropagation.json")
+	h := NewVPNGatewayRoutePropagation(awsec2.NewFromConfig(s.Config(t.Context())))
+	gateway := s.Input("RADIUS_REC_VPN_GATEWAY")
+	second := s.Input("RADIUS_REC_ROUTE_TABLE_2")
+	nativetest.Lifecycle{
+		Handler:    h,
+		Session:    s,
+		Properties: propagation(gateway, s.Input("RADIUS_REC_ROUTE_TABLE")),
+		Update:     propagation(gateway, second),
+		Poll:       5 * time.Second,
+		LoseUpdate: "EnableVgwRoutePropagation",
+		UpdateFailed: func(t testing.TB, err error) {
+			var failure *native.Failure
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, native.OutcomePartial, failure.Outcome)
+			require.False(t, failure.ClientError, "EC2 denied only a retry of a call that may have applied: %v", err)
+			require.Contains(t, failure.Message, "an earlier attempt may have reached AWS", "the SDK retried the call after its response was lost")
+			owned := []string{}
+			for _, set := range failure.Owned {
+				owned = append(owned, routeTables(set)...)
+			}
+			require.Equal(t, []string{second}, owned)
+		},
+	}.Run(t)
+}
+
 // Test_Replay_InstanceState stops a running instance and starts it again, as UCP does once it took the instance over,
 // against responses written by hand from EC2's API reference. A delete changes nothing in AWS, so there is no delete
 // step. To record it, launch an instance with an EBS root volume, wait until it is running, export its ID, and
@@ -182,7 +213,7 @@ func Test_Replay_InstanceState(t *testing.T) {
 	h := NewInstanceState(awsec2.NewFromConfig(s.Config(t.Context())))
 	for _, state := range []string{"stopped", "running"} {
 		properties := map[string]any{"InstanceId": id, "State": state}
-		before, err := h.UpdateState(t.Context(), awsreplay.Region, id)
+		before, err := h.UpdateState(t.Context(), awsreplay.Region, id, nil)
 		require.NoError(t, err)
 		require.NoError(t, h.Update(t.Context(), native.UpdateRequest{Region: awsreplay.Region, Identifier: id, Desired: properties, State: before}))
 		for polls := 0; ; polls++ {

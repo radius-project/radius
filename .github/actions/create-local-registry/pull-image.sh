@@ -23,6 +23,28 @@ fi
 output="$(mktemp)"
 trap 'rm -f "${output}"' EXIT
 
+docker_hub_image() {
+    local host="${INPUT_IMAGE%%/*}"
+    [[ "${INPUT_IMAGE}" != */* ]] && return 0
+    case "${host}" in
+    docker.io | index.docker.io | registry-1.docker.io) return 0 ;;
+    esac
+    # Same rule as Docker's reference parser for a registry host.
+    [[ "${host}" != *[.:[:upper:]]* && "${host}" != localhost ]]
+}
+
+permanent_error() {
+    local lines
+    lines="$(cat "${output}")"
+    if docker_hub_image; then
+        # Docker Hub sometimes briefly rejects anonymous pulls of public images.
+        lines="$(grep -Eiv 'unauthorized: authentication required' \
+            "${output}" || true)"
+    fi
+    grep -Eiq 'unauthorized|authentication required|pull access denied|(^|[[:space:]])denied:|manifest unknown|name unknown|invalid reference format|invalid argument|no matching manifest|x509:|checksum mismatch|digest mismatch|filesystem layer verification failed' \
+        <<< "${lines}"
+}
+
 attempt=1
 wait_seconds="${INPUT_RETRY_WAIT_SECONDS}"
 while true; do
@@ -37,8 +59,7 @@ while true; do
 
     # Docker uses the same exit code for transport and permanent errors.
     if [[ "${status}" -eq 127 || "${status}" -eq 130 ||
-        "${status}" -eq 137 || "${status}" -eq 143 ]] ||
-        grep -Eiq 'unauthorized|authentication required|pull access denied|(^|[[:space:]])denied:|manifest unknown|name unknown|invalid reference format|invalid argument|no matching manifest|x509:|checksum mismatch|digest mismatch|filesystem layer verification failed' "${output}"; then
+        "${status}" -eq 137 || "${status}" -eq 143 ]] || permanent_error; then
         echo "::error::docker pull ${INPUT_IMAGE} failed without retry (exit ${status})"
         exit "${status}"
     fi

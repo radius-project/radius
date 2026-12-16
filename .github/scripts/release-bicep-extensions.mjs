@@ -3,7 +3,6 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
 
 export const bicepExtensionLockName = "bicep-extension-lock.json";
 const providerType = "application/vnd.ms.bicep.provider.";
@@ -227,10 +226,14 @@ export function verifyBicepExtensionOutput(artifact, actual) {
   }
 }
 
-if (
-  process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+// import.meta.main is true only when Node runs this file as its entry point, also through a
+// symlink or after the file is removed. Node before 22.18 leaves it undefined, which would
+// skip the script without an error.
+if (typeof import.meta.main !== "boolean") {
+  throw new Error("This script needs Node.js 22.18 or later.");
+}
+
+if (import.meta.main) {
   const [mode, planFile, sourceSha, lockOrVersion, observedFile] =
     process.argv.slice(2);
   const load = async (file) => JSON.parse(await readFile(file, "utf8"));

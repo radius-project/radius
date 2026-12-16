@@ -1,0 +1,47 @@
+# Use Debian slim image to support the .NET-based Bicep CLI runtime.
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+ARG TARGETARCH
+ARG PREFETCH_EXTENSIONS=true
+
+ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \
+    DOTNET_BUNDLE_EXTRACT_BASE_DIR=/tmp/.dotnet \
+    HOME=/home/argocd \
+    BICEP=/usr/local/bin/bicep
+
+# Install ca-certificates and openssl (required by the Bicep/.NET runtime) and
+# create the non-root argocd user (uid 999) expected by Argo CD CMP sidecars.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates openssl && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 999 argocd && \
+    useradd -u 999 -g 999 -d /home/argocd -m -s /sbin/nologin argocd && \
+    mkdir -p /home/argocd/.rad/bin /home/argocd/.bicep /home/argocd/cmp-server/config /etc/radius && \
+    chown -R 999:999 /home/argocd
+
+# Copy the Radius CLI and pinned Bicep CLI binaries for the target architecture.
+COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/rad /usr/local/bin/rad
+COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/bicep/bicep /usr/local/bin/bicep
+
+# Copy CMP plugin configuration, generation entrypoint, and fallback Bicep config.
+COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/plugin.yaml /home/argocd/cmp-server/config/plugin.yaml
+COPY --chmod=0755 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/radius-generate.sh /usr/local/bin/radius-generate.sh
+COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/prefetch/bicepconfig.json /bicepconfig.json
+COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/prefetch/bicepconfig.json /etc/radius/bicepconfig.json
+COPY --chown=999:999 ./linux_${TARGETARCH:-amd64}/release/argocd-plugin/prefetch/ /tmp/prefetch/
+
+# Run as non-root user (uid 999) so pre-fetched Bicep extensions under
+# /home/argocd/.bicep are owned by the runtime user.
+USER 999
+
+# Link bicep into /home/argocd/.rad/bin/bicep and pre-fetch the Radius Bicep
+# extension into /home/argocd/.bicep so standard syncs need no network egress.
+RUN ln -s /usr/local/bin/bicep /home/argocd/.rad/bin/bicep && \
+    if [ "${PREFETCH_EXTENSIONS}" = "true" ]; then \
+        rad bicep generate-kubernetes-manifest /tmp/prefetch/main.bicep --group default --destination-file - > /dev/null; \
+    fi && \
+    rm -rf /tmp/prefetch /tmp/.dotnet
+
+WORKDIR /home/argocd
+
+ENTRYPOINT ["/var/run/argocd/argocd-cmp-server"]

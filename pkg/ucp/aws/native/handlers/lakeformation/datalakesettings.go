@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lakeformation/types"
 	"github.com/wI2L/jsondiff"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -80,7 +79,12 @@ func (h *DataLakeSettings) TypeName() string {
 
 // Options returns how UCP uses the handler. The settings can't be listed.
 func (h *DataLakeSettings) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{
+		// Cloud Control serves it in every region checked, including MutationType APPEND.
+		Routing:  native.SwitchToCloudControl,
+		List:     native.ListNone,
+		Recovery: native.RecoverByIdentifier,
+	}
 }
 
 // Identifier returns DataLakeSettings, whatever the properties.
@@ -205,17 +209,19 @@ func copySetting(settings *types.DataLakeSettings, from *types.DataLakeSettings,
 	}
 }
 
-// mergeAdmins returns the admins to put. REPLACE puts the template's admins. APPEND keeps the admins AWS has, except
-// the managed ones (current) the template no longer lists, and adds the template's.
-func mergeAdmins(appendMode bool, have []string, current []string, desired []string) []types.DataLakePrincipal {
+// mergeAdmins returns the admins to put. REPLACE puts the template's admins. APPEND keeps the admins AWS has (have),
+// except those the alias owns (owned) that the template no longer lists, and adds the template's.
+func mergeAdmins(appendMode bool, have []string, owned []string, desired []string) []types.DataLakePrincipal {
 	if !appendMode {
 		return principals(desired)
 	}
-	return principals(union(minus(have, minus(current, desired)), desired))
+	return principals(union(minus(have, minus(owned, desired)), desired))
 }
 
 // Create sets the settings the template sets and leaves the others as AWS has them. AWS always has settings, so UCP
-// takes them over with Update, and calls Create only when AWS reports none.
+// takes them over with Update, and calls Create only when AWS reports none. As for Update, when the Put fails, the
+// alias owns the admins it owned (request.Owned), and, unless AWS rejected the Put, the admins the Put adds that its
+// read didn't show (see awsapi.ChangeOwned).
 func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequest) (string, error) {
 	settings, err := h.get(ctx, request.Region)
 	if errors.Is(err, native.ErrNotFound) {
@@ -230,13 +236,19 @@ func (h *DataLakeSettings) Create(ctx context.Context, request native.CreateRequ
 	for name := range request.Properties {
 		copySetting(settings, desired, name)
 	}
+	had := sdkPrincipalIDs(settings.DataLakeAdmins)
 	if _, ok := request.Properties["Admins"]; ok {
-		settings.DataLakeAdmins = mergeAdmins(appends(request.Properties), sdkPrincipalIDs(settings.DataLakeAdmins), nil, sdkPrincipalIDs(desired.DataLakeAdmins))
+		settings.DataLakeAdmins = mergeAdmins(appends(request.Properties), had, nil, sdkPrincipalIDs(desired.DataLakeAdmins))
 	}
 	if desired.Parameters != nil {
 		settings.Parameters = mergeParameters(settings.Parameters, desired.Parameters)
 	}
-	if err := h.put(ctx, request.Region, settings); err != nil {
+	put := func() error { return h.put(ctx, request.Region, settings) }
+	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
+	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
+	if err := awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
+		return ownedAdmins(appends(request.Properties), request.Owned, removedAdmins, addedAdmins)
+	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put}); err != nil {
 		return "", err
 	}
 	return settingsIdentifier, nil
@@ -285,17 +297,26 @@ func applyParameters(settings *types.DataLakeSettings, patch jsondiff.Patch, des
 }
 
 // Update reads the settings and changes only the ones the patch changes. A setting the template removed goes back to
-// AWS's default, except Parameters, which keeps AWS's value. With APPEND, a failure in an update that removes managed
-// admins is rejected, even when the response is lost, so the record keeps every admin it may still have to remove.
+// AWS's default, except Parameters, which keeps AWS's value. A failed read before the Put, or a template value the
+// settings can't take, changed nothing, so it is rejected. A failed Put is sorted by awsapi.Rejected.
+//
+// With APPEND, one Put removes the admins the alias owns (request.Owned) that the template no longer lists, and adds the
+// template's admins, from the read the Put is built from. REPLACE puts the template's admins. Either way, when the Put
+// fails, the alias owns the admins it owned, and, unless AWS rejected the Put, the admins the Put adds that its read
+// didn't show (see awsapi.ChangeOwned), which UCP saves before the Put. An admin added outside Radius before the update
+// stays theirs, even when the template lists it.
 func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequest) error {
-	removes := appends(request.Desired) && len(minus(principalIDs(request.Current, "Admins"), principalIDs(request.Desired, "Admins"))) > 0
 	settings, err := h.get(ctx, request.Region)
 	if err != nil {
-		return removing(removes, err)
+		if errors.Is(err, native.ErrNotFound) {
+			return err
+		}
+		return awsapi.Unapplied(err.Error(), err)
 	}
 	desired, err := decodeSettings(request.Desired)
 	if err != nil {
-		return err
+		// A value the settings can't take, such as a number in Parameters. Nothing was sent.
+		return &native.Failure{Message: err.Error(), ClientError: true, Outcome: native.OutcomeRejected}
 	}
 	defaults := defaultSettings()
 	admins := false
@@ -313,19 +334,47 @@ func (h *DataLakeSettings) Update(ctx context.Context, request native.UpdateRequ
 			}
 		}
 	}
+	had := sdkPrincipalIDs(settings.DataLakeAdmins)
 	if admins {
-		settings.DataLakeAdmins = mergeAdmins(appends(request.Desired), sdkPrincipalIDs(settings.DataLakeAdmins), principalIDs(request.Current, "Admins"), sdkPrincipalIDs(desired.DataLakeAdmins))
+		settings.DataLakeAdmins = mergeAdmins(appends(request.Desired), had, ownedAdminIDs(request.Owned), sdkPrincipalIDs(desired.DataLakeAdmins))
 	}
-	return removing(removes, h.put(ctx, request.Region, settings))
+	put := func() error { return h.put(ctx, request.Region, settings) }
+	removed := minus(had, sdkPrincipalIDs(settings.DataLakeAdmins))
+	added := minus(sdkPrincipalIDs(settings.DataLakeAdmins), had)
+	return awsapi.ChangeOwned(request.Checkpoint, func(removedAdmins []any, addedAdmins []any) []map[string]any {
+		return ownedAdmins(appends(request.Desired), request.Owned, removedAdmins, addedAdmins)
+	}, awsapi.MemberCall{Removes: anyList(removed), Adds: anyList(added), Call: put})
 }
 
-// removing returns err as a failure AWS applied none of when removes is true. Settings AWS doesn't have stay
-// ErrNotFound.
-func removing(removes bool, err error) error {
-	if err == nil || !removes || errors.Is(err, native.ErrNotFound) {
-		return err
+// ownedAdmins returns the admins owned lists, without the admin IDs in removed and with those in added, as one set.
+// With APPEND (appendMode), the set has APPEND, so ReadScoped reads only them. Without it, the template replaces the
+// admins, so the set doesn't have APPEND, and ReadScoped reads every admin, so a retry still sees one the template
+// doesn't list.
+func ownedAdmins(appendMode bool, owned []map[string]any, removed []any, added []any) []map[string]any {
+	ids := ownedAdminIDs(owned)
+	for _, id := range removed {
+		ids = minus(ids, []string{id.(string)})
 	}
-	return &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
+	for _, id := range added {
+		ids = union(ids, []string{id.(string)})
+	}
+	list := []any{}
+	for _, id := range ids {
+		list = append(list, map[string]any{"DataLakePrincipalIdentifier": id})
+	}
+	if !appendMode {
+		return []map[string]any{{"Admins": list}}
+	}
+	return []map[string]any{{"MutationType": mutationAppend, "Admins": list}}
+}
+
+// ownedAdminIDs returns the admins the sets in owned list, each once.
+func ownedAdminIDs(owned []map[string]any) []string {
+	ids := []string{}
+	for _, m := range owned {
+		ids = union(ids, principalIDs(m, "Admins"))
+	}
+	return ids
 }
 
 // Delete changes nothing. The type's metadata makes a delete leave the settings as they are, so UCP never calls it.

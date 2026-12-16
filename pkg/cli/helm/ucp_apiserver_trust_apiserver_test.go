@@ -20,13 +20,10 @@ package helm
 
 import (
 	"bytes"
-	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
 	"io"
-	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,21 +39,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
-// TestUCPAPIServerTrustFollowsCARenewal_APIServer installs the chart's UCP APIService and lets rad point it at
-// radius-apiserver-ca, then reissues that CA without running rad and checks that cert-manager's cainjector adds the
-// reissued CA to the APIService caBundle. Once the old CA certificate expires, the API server, written in Go, rejects
-// it as a root, so a bundle that kept only the old certificate would stop verifying UCP.
+// TestUCPAPIServerPublicSourceProjection_APIServer checks real cainjector
+// propagation from a renewed signer's ca.crt, not lifecycle or serving readiness.
 //
 // It needs cert-manager's cainjector binary, built from the cert-manager release Radius installs, for example:
 //
 //	git clone --depth 1 --branch v1.21.2 https://github.com/cert-manager/cert-manager
 //	(cd cert-manager/cmd/cainjector && go build -o /tmp/cainjector .)
-//	CERT_MANAGER_CAINJECTOR=/tmp/cainjector go test ./pkg/cli/helm -run TestUCPAPIServerTrustFollowsCARenewal_APIServer
-func TestUCPAPIServerTrustFollowsCARenewal_APIServer(t *testing.T) {
+//	CERT_MANAGER_CAINJECTOR=/tmp/cainjector go test ./pkg/cli/helm -run TestUCPAPIServerPublicSourceProjection_APIServer
+func TestUCPAPIServerPublicSourceProjection_APIServer(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("Run make test or set KUBEBUILDER_ASSETS to run the isolated API-server regression.")
 	}
@@ -68,46 +61,35 @@ func TestUCPAPIServerTrustFollowsCARenewal_APIServer(t *testing.T) {
 	require.NoError(t, err, "the test renders the chart with the helm binary")
 
 	kubeconfig, client := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	ctx := t.Context()
 	_, err = client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: RadiusSystemNamespace}}, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	caCertificate, apiService := renderUCPAPIServerTrustObjects(t, helmBinary)
+	_, apiService := renderUCPAPIServerTrustObjects(t, helmBinary)
 	_, err = dynamicClient.Resource(apiServicesResource).Create(ctx, apiService, metav1.CreateOptions{})
 	require.NoError(t, err)
 
-	// cert-manager issues radius-apiserver-ca as the chart's Certificate asks: a self-signed CA whose ca.crt is the
-	// CA certificate itself, with the Certificate's secretTemplate annotations.
-	secretAnnotations, _, err := unstructured.NestedStringMap(caCertificate.Object, "spec", "secretTemplate", "annotations")
-	require.NoError(t, err)
 	// The first CA certificate expires soon, so the test can check trust after it expires.
 	issued := reissueTestCA(t, newTestCA(t, "radius-apiserver-ca"), time.Now().Add(40*time.Second))
-	_, err = client.CoreV1().Secrets(RadiusSystemNamespace).Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: ucpAPIServerCASecretName, Namespace: RadiusSystemNamespace, Annotations: secretAnnotations},
-		Type:       corev1.SecretTypeTLS,
-		Data:       map[string][]byte{corev1.TLSCertKey: issued.pem, corev1.TLSPrivateKeyKey: []byte("key"), caCertificateKey: issued.pem},
-	}, metav1.CreateOptions{})
+	source := apiServerCASecret(issued)
+	source.Annotations[allowDirectInjectionAnnotation] = "true"
+	source.UID, source.ResourceVersion = "", ""
+	_, err = client.CoreV1().Secrets(RadiusSystemNamespace).Create(ctx, source, metav1.CreateOptions{})
 	require.NoError(t, err)
 
 	startCAInjector(t, cainjector, kubeconfig)
 
-	impl := &Impl{
-		newUCPAPIServerTrustClient:  func(string) (kubernetes.Interface, error) { return client, nil },
-		newCertManagerDynamicClient: func(string) (dynamic.Interface, error) { return dynamicClient, nil },
-	}
-	require.NoError(t, impl.reconcileUCPAPIServerTrust(ctx, "test-context", RadiusSystemNamespace, false))
-	requireNoTrustSecret(t, client)
 	requireAPIServiceCABundle(t, dynamicClient, issued)
 
-	// cert-manager renews the CA with the same key (rotationPolicy: Never). rad does not run.
+	// Issuance is a fixture; propagation uses the real cainjector without Helm.
 	renewed := reissueTestCA(t, issued, time.Now().Add(2*time.Hour))
 	secret, err := client.CoreV1().Secrets(RadiusSystemNamespace).Get(ctx, ucpAPIServerCASecretName, metav1.GetOptions{})
 	require.NoError(t, err)
-	secret.Data[corev1.TLSCertKey], secret.Data[caCertificateKey] = renewed.pem, renewed.pem
+	secret.Data[caCertificateKey] = renewed.pem
+	secret.Data[corev1.TLSCertKey] = renewed.pem
 	_, err = client.CoreV1().Secrets(RadiusSystemNamespace).Update(ctx, secret, metav1.UpdateOptions{})
 	require.NoError(t, err)
 
@@ -115,14 +97,14 @@ func TestUCPAPIServerTrustFollowsCARenewal_APIServer(t *testing.T) {
 
 	// The API server verifies UCP's certificate against the bundle after the first CA certificate expired.
 	leaf := mustParseCertificate(t, issueUCPCertificate(t, renewed))
-	time.Sleep(time.Until(issued.cert.NotAfter.Add(time.Second)))
+	future := issued.cert.NotAfter.Add(time.Second)
 	roots := x509.NewCertPool()
 	require.True(t, roots.AppendCertsFromPEM(bundle))
-	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: future, DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	require.NoError(t, err)
 	onlyFirst := x509.NewCertPool()
 	onlyFirst.AddCert(issued.cert)
-	_, err = leaf.Verify(x509.VerifyOptions{Roots: onlyFirst, DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: onlyFirst, CurrentTime: future, DNSName: "ucp." + RadiusSystemNamespace + ".svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	require.Error(t, err, "a bundle that kept only the expired CA certificate must not verify UCP")
 }
 
@@ -139,8 +121,7 @@ func TestUCPOffTrustPatch_APIServer(t *testing.T) {
 	ucpAPIServiceTimeout = 10 * time.Second
 
 	kubeconfig, _ := startTestAPIServer(t)
-	config, err := clientcmd.BuildConfigFromFlags("", kubeconfig)
-	require.NoError(t, err)
+	config := newTestRESTConfig(t, kubeconfig)
 	dynamicClient, err := dynamic.NewForConfig(config)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -158,12 +139,12 @@ func TestUCPOffTrustPatch_APIServer(t *testing.T) {
 	_, err = dynamicClient.Resource(apiServicesResource).Patch(ctx, ucpAPIServiceName, types.MergePatchType,
 		[]byte(`{"metadata":{"labels":{"example.com/written":"after-rad-read"}}}`), metav1.PatchOptions{})
 	require.NoError(t, err)
-	patch, err := ucpOffTrustPatch(stale, caCertificates(ucpCA.pem))
+	patch, err := ucpOffTrustPatch(stale, testCACertificates(t, ucpCA.pem))
 	require.NoError(t, err)
 	_, err = dynamicClient.Resource(apiServicesResource).Patch(ctx, ucpAPIServiceName, types.JSONPatchType, patch, metav1.PatchOptions{FieldManager: FieldManager})
 	require.True(t, apierrors.IsInvalid(err), "a stale resourceVersion test must fail as Invalid, which settleUCPOffTrust retries; got %v", err)
 
-	require.NoError(t, settleUCPOffTrust(ctx, "test-context", dynamicClient, RadiusSystemNamespace, "", caCertificates(ucpCA.pem)))
+	require.NoError(t, settleUCPOffTrust(ctx, "test-context", dynamicClient, RadiusSystemNamespace, "", testCACertificates(t, ucpCA.pem)))
 	settled, err := dynamicClient.Resource(apiServicesResource).Get(ctx, ucpAPIServiceName, metav1.GetOptions{})
 	require.NoError(t, err)
 	require.NotContains(t, settled.GetAnnotations(), injectCAFromSecretAnnotation)
@@ -230,7 +211,7 @@ func startCAInjector(t *testing.T, binary, kubeconfig string) {
 	})
 }
 
-// requireAPIServiceCABundle waits until cainjector points the APIService caBundle at radius-apiserver-ca and the
+// requireAPIServiceCABundle waits until cainjector projects the signer's public ca.crt and the
 // bundle holds want, and returns the bundle. cainjector keeps earlier certificates until they expire, so the bundle
 // may also hold earlier certificates of the same CA, but nothing else.
 func requireAPIServiceCABundle(t *testing.T, client dynamic.Interface, want testCA) []byte {
@@ -241,14 +222,16 @@ func requireAPIServiceCABundle(t *testing.T, client dynamic.Interface, want test
 		if !assert.NoError(c, err) {
 			return
 		}
-		assert.Equal(c, "radius-system/radius-apiserver-ca", apiService.GetAnnotations()[injectCAFromSecretAnnotation])
+		assert.Equal(c, RadiusSystemNamespace+"/"+ucpAPIServerCASecretName, apiService.GetAnnotations()[injectCAFromSecretAnnotation])
 		encoded, _, _ := unstructured.NestedString(apiService.Object, "spec", "caBundle")
 		bundle, err = base64.StdEncoding.DecodeString(encoded)
 		if !assert.NoError(c, err) {
 			return
 		}
-		certs := parseCertificates(bundle)
-		assert.Equal(c, len(certs), countCertificates(bundle))
+		certs, err := parseCertificateBundlePEM(bundle)
+		if !assert.NoError(c, err) {
+			return
+		}
 		found := false
 		for _, cert := range certs {
 			assert.True(c, cert.IsCA, "the caBundle holds a certificate that is not a CA")
@@ -258,25 +241,4 @@ func requireAPIServiceCABundle(t *testing.T, client dynamic.Interface, want test
 		assert.True(c, found, "the caBundle does not hold the current radius-apiserver-ca certificate")
 	}, 30*time.Second, 200*time.Millisecond)
 	return bundle
-}
-
-// reissueTestCA reissues ca with the same key and subject, a new serial and notAfter, as cert-manager renews a CA
-// with rotationPolicy: Never.
-func reissueTestCA(t *testing.T, ca testCA, notAfter time.Time) testCA {
-	t.Helper()
-	template := *ca.cert
-	template.SerialNumber = big.NewInt(time.Now().UnixNano())
-	template.NotBefore, template.NotAfter = time.Now().Add(-time.Minute), notAfter
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &ca.key.PublicKey, ca.key)
-	require.NoError(t, err)
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	return testCA{cert: cert, key: ca.key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
-}
-
-func mustParseCertificate(t *testing.T, pemBytes []byte) *x509.Certificate {
-	t.Helper()
-	cert, err := firstCertificate(pemBytes)
-	require.NoError(t, err)
-	return cert
 }

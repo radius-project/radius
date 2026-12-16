@@ -243,7 +243,7 @@ Radius does not add cloud resource types to the catalog. Instead:
 
 - **The Radius permission is credential use.** Creating, updating, deleting, or reading a cloud resource needs `System.AWS/credentials/use/action` or `System.Azure/credentials/use/action` on the plane whose credential Radius uses.
 - **The cloud credential still limits reach.** To limit cloud resources, constrain the registered IAM role or service principal.
-- **Preflight includes cloud resources.** UCP checks the credential permission for each cloud resource and checks that the target matches the deployment's provider scope: AWS account and region, or Azure subscription and resource group. Approved cloud resources go into the execution record's `targets`. UCP checks AWS requests against the record. The credential broker checks the record before it issues an Azure token.
+- **Preflight includes cloud resources.** UCP checks the credential permission for each cloud resource and checks that the deployment's environment declares the target's cloud provider. The target can be in any account, region, subscription or resource group the credential reaches, not only the environment's declared scope. Approved cloud resources go into the execution record's `targets`. UCP checks AWS requests against the record. The credential broker checks the record before it issues an Azure token.
 - **Direct API requests** to `/planes/aws/.../providers/AWS.*` resources outside a deployment need the same permission, including reads, because UCP calls AWS with the plane's credential.
 
 Built-in roles: `radius-administrator` and `platform-administrator` include credential use. `application-developer` does not. A developer whose templates create cloud resources directly needs an extra grant of `credentials/use/action` on that plane, or must use a Recipe Pack recipe. Recipes are covered by `recipePacks/use/action` and need no credential permission.
@@ -467,12 +467,12 @@ Resource group lists are filtered the same way.
 ##### Checking a deployment
 
 1. **Submit.** UCP checks `Microsoft.Resources/deployments/write` on the resource group.
-2. **Expand.** The deployment engine processes the template's parameters, conditions, and loops. It produces the resources to create, with IDs and contents.
-    - Some resources have names or references that depend on another resource's output. The engine knows that output only when the deployment runs. These are **deferred** resources. For them, the engine sends what it knows: resource type, scope, and known references. The scope is almost always a fixed resource group.
-3. **Preflight.** The engine sends the list to a new internal UCP endpoint, `POST /internal/authorization/preflight`, over TLS with its ServiceAccount token. UCP checks each resource as its own request for the user who started the deployment.
+2. **Expand.** During the user's PUT, UCP asks the deployment engine to expand the template's parameters, conditions, and loops without side effects. The engine returns the resources to create, with IDs and contents.
+    - Some resources have names or references that depend on another resource's output. The engine knows that output only when the deployment runs. These are **deferred** resources. For them, the engine returns what it knows: resource type, scope, and known references. The scope is almost always a fixed resource group.
+3. **Preflight.** UCP calls the engine's `POST {deployment}/preflight` over the authenticated internal channel and validates the result. UCP checks each resource as its own request for the user who started the deployment. The call is time-bounded (30 seconds by default); timeout or an invalid result fails closed.
     - For a deferred resource, UCP checks the permission at the known scope. Inheritance covers any name inside that scope. UCP saves that scope as a **bound**.
     - If the scope or an important reference is unknown, preflight fails with `AuthorizationIndeterminate` in `Enforce` mode. In `DryRun` mode, it logs only. Radius refuses the deployment instead of approving work it cannot check.
-4. **Decide.** If any check fails, UCP returns all failures together. The engine fails the deployment before it creates anything. The CLI shows each missing permission. If all checks pass, UCP writes the execution record with the approved list in `targets`, including bounds for deferred resources, and returns its ID.
+4. **Decide.** If any check fails, UCP rejects the user's PUT before forwarding the deployment or starting work. The CLI shows each missing permission. If all checks pass, UCP writes the execution record with the approved list in `targets`, including bounds for deferred resources, and forwards the deployment to the engine with the record ID. The engine never requests approval or holds an unapproved deployment.
 5. **Run.** Each resource request includes the record ID. After the internal design's record checks, UCP checks that the resource is on the approved list. For a deferred resource, UCP checks that the resource is inside its bound. UCP also checks that the user still has the required permission. A request outside the approved list fails with `GrantScopeExceeded`, even if the user later got access.
 
 **Access changes during a deployment.** If the user loses access, the deployment stops at its next step.
@@ -630,22 +630,17 @@ The workflow identity becomes the bootstrap admin. Restored state cannot change 
 
 Controller deployments (`DeploymentTemplate` objects in `pkg/controller/reconciler/deploymenttemplate_reconciler.go` and objects that `pkg/controller/reconciler/flux_controller.go` creates) have no user request behind them. The controller uses its ServiceAccount token over TLS ([internal design](./2026-09-internal-component-authorization.md)) and acts for the object's namespace.
 
-**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Admins give it roles like any other principal:
+**Namespaces are principals.** UCP uses the **namespace principal**: `{type: workload, issuer: radius-controller, subject: <namespace>}`. UCP accepts it only from the controller authenticated by its ServiceAccount token. Its authority is the administrator-owned namespace mapping (`global.rbac.namespaceMappings`), which lists the resource groups and environments each namespace may target, not role assignments. Internal controller authorization works without user RBAC, and a namespace with no mapping can do nothing in `Enforce`.
 
-```console
-rad auth assignment create --role application-developer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/team-a
-rad auth assignment create --role environment-deployer \
-  --principal workload:team-a --issuer radius-controller \
-  --scope /planes/radius/local/resourceGroups/platform/providers/Radius.Core/environments/staging
-```
+When user RBAC is enabled, role assignments for the namespace principal are intended to narrow the mapping, never widen it, and are never required. That narrowing is not yet wired; today the mapping alone is the controller's authority ([internal design](./2026-09-internal-component-authorization.md#controllers-and-asynchronous-work)).
 
-A namespace with no assignments can do nothing. Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
+Kubernetes RBAC still controls who can create `DeploymentTemplate` objects.
 
 Deletion, loss of access, and cross-scope references follow the [internal design](./2026-09-internal-component-authorization.md#controller-authority).
 
 **Flux-created templates** go only in the `GitRepository`'s own namespace, or in a namespace whose `radapp.io/gitops-sources` annotation lists that repository. Only a cluster admin can set the annotation. Otherwise the controller creates nothing and records an event on the `GitRepository`. In `Disabled` and `DryRun` modes, it logs a warning and continues.
+
+The namespace annotation above is the target user-facing design ([#13683](https://github.com/radius-project/radius/issues/13683)). Independently of user RBAC, internal authorization in `Enforce` processes only `GitRepository` objects that an administrator registers in `global.rbac.gitopsSources` with a pinned URL and permitted destination namespaces, and rejects a whole revision that writes anywhere else. See [Flux GitOps sources](../../../docs/architecture/controller.md#flux-gitops-sources).
 
 **Managing roles through GitOps.** Give the repository's namespace principal `access-administrator`, or a custom role with `roleAssignments/write`, at the scopes it manages. The [safety rules](#safety-rules) still apply.
 
@@ -708,7 +703,7 @@ Actions: `whoAmI`, `checkAccess`, `explainAccess`, and `effectiveAccess` (see [C
 Other API changes:
 
 - Resource type registrations (`System.Resources/resourceProviders/resourceTypes`) get the optional `permissionSets` property.
-- A new internal operation, `POST /internal/authorization/preflight`, is available only on the internal token-authenticated TLS endpoint from the [internal design](./2026-09-internal-component-authorization.md).
+- UCP calls the engine's `POST {deployment}/preflight` over the authenticated internal channel from the [internal design](./2026-09-internal-component-authorization.md); there is no engine-initiated UCP approval endpoint.
 
 **Error format.** Errors use the existing ARM error shape (`pkg/armrpc/api/v1/errorcodes.go`). Authorization errors add one `details` entry per failed check. `additionalInfo` has type `RadiusAuthorization` and contains `principal`, `permission`, `target`, and `source: "Radius"`. A deployment that fails preflight reports all of its problems at once.
 
@@ -787,7 +782,7 @@ Changes to `rad deploy`:
 
 **Deployment engine:**
 
-- Expand the template and call preflight before creating the first resource. Reuse the engine's what-if logic.
+- Return side-effect-free template expansion to UCP's preflight call. Reuse the engine's what-if logic; accept the deployment for execution only after UCP approves it.
 - Send the execution record ID with each request. Ask UCP for a child record for each module, per the internal design.
 - Report each failed check and the resources left in place.
 
@@ -904,7 +899,7 @@ Add under `deploy/Chart/templates`:
 | Upgrade an existing install, then dry run, report, enable                                                                                           | Nothing is blocked before enable. The report suggests assignments. Enable succeeds.                                                          |
 | Enable `Enforce` while service-to-service security is `Off`                                                                                         | `ComponentProtocolNotEnforced`. Mode stays the same.                                                                                         |
 | Recovery Secret is created, then expires                                                                                                            | Admin access works only during that time, and UCP logs it.                                                                                   |
-| A Git repository targets a namespace that does not list it in `radapp.io/gitops-sources`                                                            | In `Enforce`, nothing is created and the `GitRepository` gets an event.                                                                      |
+| A Git repository targets a namespace that does not list it in `radapp.io/gitops-sources`                                                            | In `Enforce`, nothing is created and the `GitRepository` gets an event. Today the destination check uses `global.rbac.gitopsSources`.        |
 | A namespace admin or Radius service account creates `radius-rbac-recovery`                                                                          | The admission policy rejects it. No recovery grant exists.                                                                                   |
 | The recovery admission policy is deleted, then the Secret is created                                                                                | UCP ignores the Secret and logs a warning.                                                                                                   |
 
@@ -980,7 +975,7 @@ The results set latency targets and whether the limits can increase.
 - **The dashboard** shows no data in `Enforce` until [configured](#clients-cli-dashboard-automation).
 - **Templates that create cloud resources directly** need [credential use](#cloud-resources-in-templates).
 - **Templates** that attach resources to another team's application or connect to another team's resources need the matching `write` or `connect` permission.
-- **GitOps repositories that deploy outside their own namespace** need the [`radapp.io/gitops-sources` annotation](#controllers-and-gitops).
+- **GitOps repositories** must be registered in `global.rbac.gitopsSources` with their permitted destination namespaces; `Enforce` rejects other `GitRepository` objects. The user-facing [`radapp.io/gitops-sources` annotation](#controllers-and-gitops) and GitOps provenance remain with [#13683](https://github.com/radius-project/radius/issues/13683).
 - **`Enforce` needs service-to-service security** ([Modes](#modes)).
 
 ## Monitoring and Logging

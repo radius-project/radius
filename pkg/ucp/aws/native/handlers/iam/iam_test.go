@@ -18,6 +18,7 @@ package iam
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/aws/awsfake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
+	"github.com/radius-project/radius/pkg/ucp/aws/native/nativefake"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/nativetest"
 )
 
@@ -53,7 +55,47 @@ func group(name string, users ...string) map[string]any {
 }
 
 func Test_Suite_UserToGroupAddition(t *testing.T) {
-	nativetest.Run(t, nativetest.Suite{
+	nativetest.Run(t, userToGroupSuite(t))
+}
+
+// failer returns the Failer of the fake IAM client of a handler newTracked returned.
+func failer(h native.Handler) *nativetest.Failer {
+	return &h.(*tracked).api.failer
+}
+
+// addOutside adds user to the group name outside Radius.
+func addOutside(store *awsfake.CloudControl, name string, user string) {
+	current := store.Resource(outsideType, name)
+	if current == nil {
+		current = group(name)
+	}
+	current["Users"] = append(current["Users"].([]any), user)
+	store.Put(outsideType, name, current)
+}
+
+// Test_Ownership_UserToGroupAddition checks which users of the group the alias owns after an update fails or UCP
+// stops in it.
+func Test_Ownership_UserToGroupAddition(t *testing.T) {
+	nativetest.RunOwnership(t, nativetest.Ownership{
+		Suite:   userToGroupSuite(t),
+		Last:    group("admins", "ana", "bo"),
+		Next:    group("admins", "bo", outsider, "cy", "di"),
+		Outside: outsider,
+		Resend:  group("admins", "bo", "cy"),
+		Emptied: []map[string]any{group("admins"), {"GroupName": "admins"}},
+		Calls:   []nativetest.MemberChange{{Removes: []string{"ana"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		// The group has the outsider before the create, so the create adds only the others.
+		CreateCalls: []nativetest.MemberChange{{Adds: []string{"bo"}}, {Adds: []string{"cy"}}, {Adds: []string{"di"}}},
+		Holds:       func(user string) map[string]any { return group("admins", user) },
+		Members:     func(properties map[string]any) []string { return awsapi.Strings(properties, "Users") },
+		Add:         func(store *awsfake.CloudControl, user string) { addOutside(store, "admins", user) },
+		Fail:        nativetest.FailAt(failer),
+		After:       nativetest.AfterAt(failer),
+	})
+}
+
+func userToGroupSuite(t *testing.T) nativetest.Suite {
+	return nativetest.Suite{
 		TypeName: userToGroupAdditionType,
 		Schema:   readFile(t, "aws-iam-usertogroupaddition.json"),
 		Metadata: readFile(t, "aws-iam-usertogroupaddition.metadata.json"),
@@ -69,24 +111,43 @@ func Test_Suite_UserToGroupAddition(t *testing.T) {
 		OtherForm:        map[string]any{"Users": []any{"bo", "ana"}},
 		MultiCall:        group("admins", "bo", "cy", "di"),
 		Calls:            3,
-		RejectedCalls:    1,
-		FailCall: nativetest.FailCall(3, func(h native.Handler) *nativetest.Failer {
-			return &h.(*tracked).api.failer
-		}),
-		API: userToGroupAdditionAPI,
+		FailCall:         nativetest.FailCall(3, failer),
+		API:              userToGroupAdditionAPI,
 		Outside: func(store *awsfake.CloudControl, properties map[string]any) func() bool {
 			name := properties["GroupName"].(string)
-			current := store.Resource(outsideType, name)
-			if current == nil {
-				current = group(name)
-			}
-			current["Users"] = append(current["Users"].([]any), outsider)
-			store.Put(outsideType, name, current)
+			addOutside(store, name, outsider)
 			return func() bool {
 				return slices.Contains(awsapi.Strings(store.Resource(outsideType, name), "Users"), outsider)
 			}
 		},
-	})
+	}
+}
+
+// Test_Deploy_ResentCreateThenLostRemoval loses a create that adds ana to the group, then deploys a template with bo.
+// UCP sends the create again, which adds bo, and the update after it removes ana, but that removal's response is lost.
+// The alias owns bo, which the resent create added, so a DELETE removes it.
+func Test_Deploy_ResentCreateThenLostRemoval(t *testing.T) {
+	var api *fakeAPI
+	s := userToGroupSuite(t)
+	s.NewHandler = func(store *awsfake.CloudControl) native.Handler {
+		h := newTracked(store)
+		api = h.api
+		return h
+	}
+	d := nativetest.NewDeployment(t, s)
+	lost := nativefake.ServerError("ServiceFailure", "failed")
+	api.failer.FailOn(0, lost, true)
+	status, _ := d.Put(group("admins", "ana"))
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{"ana"}, api.users("admins"), "the lost create added ana")
+
+	api.failer.FailOn(1, lost, true)
+	status, _ = d.Put(group("admins", "bo"))
+	require.Equal(t, http.StatusInternalServerError, status)
+	require.Equal(t, []string{"bo"}, api.users("admins"), "the resent create added bo, and the update removed ana")
+
+	d.Remove()
+	require.Empty(t, api.users("admins"), "the delete removes bo, which the resent create added")
 }
 
 func Test_InRegion(t *testing.T) {
@@ -233,6 +294,18 @@ func Test_Update(t *testing.T) {
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, native.OutcomeRejected, failure.Outcome)
 		require.True(t, failure.ClientError)
+		require.False(t, failure.Throttled)
+	})
+
+	t.Run("a throttled removal is rejected and not the request's fault", func(t *testing.T) {
+		h.api.errs["RemoveUserFromGroup"] = fault("Throttling")
+		defer delete(h.api.errs, "RemoveUserFromGroup")
+		err := update(group("admins", "bo", "cy", "di"), group("admins", "bo", "cy", "ed"))
+		var failure *native.Failure
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, native.OutcomeRejected, failure.Outcome)
+		require.False(t, failure.ClientError)
+		require.True(t, failure.Throttled)
 	})
 
 	t.Run("an identifier with no group", func(t *testing.T) {

@@ -29,7 +29,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lakeformation/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
-	ucp_aws "github.com/radius-project/radius/pkg/ucp/aws"
 	"github.com/radius-project/radius/pkg/ucp/aws/native"
 	"github.com/radius-project/radius/pkg/ucp/aws/native/awsapi"
 )
@@ -41,6 +40,7 @@ var (
 	_ native.IdentifierEncoder  = (*Permissions)(nil)
 	_ native.ScopedReader       = (*Permissions)(nil)
 	_ native.ScopedDeleter      = (*Permissions)(nil)
+	_ native.Validator          = (*Permissions)(nil)
 	_ native.IdentifierResolver = (*Permissions)(nil)
 )
 
@@ -72,7 +72,13 @@ func (h *Permissions) TypeName() string {
 
 // Options returns how UCP uses the handler. Permissions can't be listed as resources of the type.
 func (h *Permissions) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier}
+	return native.Options{
+		// Only this handler reads and removes just the members the alias manages.
+		Routing:   native.KeepNative,
+		List:      native.ListNone,
+		Recovery:  native.RecoverByIdentifier,
+		OwnedKeys: []string{grantOptionsKey},
+	}
 }
 
 // Identifier returns the JSON of DataLakePrincipal and the canonical form of Resource, with object keys sorted, or ""
@@ -466,14 +472,46 @@ func granted(properties map[string]any) ([]string, []string) {
 	return union(awsapi.Strings(properties, "Permissions"), grants), grants
 }
 
-// managedOf returns the permissions and the permissions with grant option one of managed grants.
+// managedOf returns the permissions and the permissions with grant option one of managed grants. A set of members
+// the alias owns after an update that failed can list grant options without their permission (grantOptionsKey).
 func managedOf(managed []map[string]any) ([]string, []string) {
 	perms, grants := []string{}, []string{}
 	for _, m := range managed {
 		p, g := granted(m)
-		perms, grants = union(perms, p), union(grants, g)
+		perms, grants = union(perms, p), union(grants, union(g, awsapi.Strings(m, grantOptionsKey)))
 	}
 	return perms, grants
+}
+
+// grantOptionsKey is the property of a set of members the alias owns (native.Failure.Owned) that lists grant options
+// the alias owns without their permission, such as one an update added to a permission the principal had before.
+// PermissionsWithGrantOption can't say that, because a template that sets it grants the permission too. A template
+// can't set it, and UCP leaves it out of every set but the members the alias owns (native.Options.OwnedKeys), such as
+// the last-applied properties of a template an older UCP saved.
+const grantOptionsKey = "RadiusOwnedGrantOptions"
+
+// ownedSet returns the set of members the alias owns for the principal and resource of properties: the permissions
+// perms, and the grant options grants, whether or not the alias owns their permission.
+func ownedSet(properties map[string]any, perms []string, grants []string) map[string]any {
+	return map[string]any{
+		"DataLakePrincipal": properties["DataLakePrincipal"],
+		"Resource":          properties["Resource"],
+		"Permissions":       anyList(perms),
+		grantOptionsKey:     anyList(grants),
+	}
+}
+
+// Validate rejects a template that sets grantOptionsKey (see checkTemplate).
+func (h *Permissions) Validate(properties map[string]any) error {
+	return checkTemplate(properties)
+}
+
+// checkTemplate rejects properties that set grantOptionsKey, which only UCP's record of what the alias owns holds.
+func checkTemplate(properties map[string]any) error {
+	if _, ok := properties[grantOptionsKey]; ok {
+		return rejected(grantOptionsKey + " isn't a property of the Lake Formation permissions.")
+	}
+	return nil
 }
 
 // Read returns every permission the principal has on the resource.
@@ -529,8 +567,13 @@ func (h *Permissions) templateForm(ctx context.Context, region string, identifie
 	return t.Principal, t.Resource, nil
 }
 
-// Create grants the template's permissions.
+// Create grants the template's permissions. When the grant fails, the alias owns the permissions and grant options it
+// owned (request.Owned), and, unless AWS rejected the grant, those the grant adds that the read before the create
+// (request.Current) didn't show (see awsapi.ChangeOwned).
 func (h *Permissions) Create(ctx context.Context, request native.CreateRequest) (string, error) {
+	if err := checkTemplate(request.Properties); err != nil {
+		return "", err
+	}
 	identifier, err := h.Identifier(request.Properties)
 	if err != nil {
 		return "", err
@@ -549,7 +592,10 @@ func (h *Permissions) Create(ctx context.Context, request native.CreateRequest) 
 	if identifier, err = h.ResolveIdentifier(ctx, request.Region, identifier); err != nil {
 		return "", err
 	}
-	if err := h.grant(ctx, request.Region, t, perms, grants); err != nil {
+	adds := units(minus(perms, awsapi.Strings(request.Current, "Permissions")), minus(grants, awsapi.Strings(request.Current, "PermissionsWithGrantOption")))
+	if err := awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
+		return ownedAfter(request.Owned, request.Properties, removed, added)
+	}, awsapi.MemberCall{Adds: adds, Call: func() error { return h.grant(ctx, request.Region, t, perms, grants) }}); err != nil {
 		return "", err
 	}
 	return identifier, nil
@@ -574,37 +620,103 @@ func (h *Permissions) revoke(ctx context.Context, region string, t target, perms
 	return err
 }
 
-// Update revokes the permissions and grant options the template removed, then grants the ones it added. A failed
-// revoke is rejected, even when its response is lost, so the record keeps every permission it may still have to
-// revoke. A failed grant after a revoke is partly applied.
+// Update revokes the permissions and grant options the template removed, then grants the ones it added. The
+// permissions the principal has are those Current lists in Permissions, and its grant options those in
+// PermissionsWithGrantOption, because AWS lists a permission with grant option in both, and ReadScoped leaves out a
+// permission the alias doesn't manage even when it manages the grant option.
+//
+// When a call fails, the alias owns the permissions and grant options it owned, without those a revoke before removed,
+// and, unless AWS rejected the grant, with the permissions and grant options the grant adds that the principal didn't
+// have (see awsapi.ChangeOwned). A grant option added to a permission the principal had before doesn't make the
+// permission the alias's.
 func (h *Permissions) Update(ctx context.Context, request native.UpdateRequest) error {
-	t, err := targetOf(request.Identifier, request.Current, request.Desired)
-	if err != nil {
+	if err := checkTemplate(request.Desired); err != nil {
 		return err
 	}
-	currentPerms, currentGrants := granted(request.Current)
-	desiredPerms, desiredGrants := granted(request.Desired)
-	revokePerms, revokeGrants := minus(currentPerms, desiredPerms), minus(currentGrants, desiredGrants)
-	addGrants := minus(desiredGrants, currentGrants)
+	t, err := targetOf(request.Identifier, request.Current, request.Desired)
+	var failure *native.Failure
+	if err != nil && !errors.As(err, &failure) {
+		// Nothing was sent, so AWS changed nothing.
+		return &native.Failure{Message: err.Error(), Outcome: native.OutcomeRejected}
+	} else if err != nil {
+		return err
+	}
+	c := changeOf(request)
+	calls := []awsapi.MemberCall{}
+	if len(c.revokePerms) > 0 || len(c.revokeGrants) > 0 {
+		calls = append(calls, awsapi.MemberCall{
+			Removes: units(c.revokePerms, union(c.revokeGrants, c.revokePerms)),
+			Call:    func() error { return h.revoke(ctx, request.Region, t, c.revokePerms, c.revokeGrants) },
+		})
+	}
 	// A grant option can only be granted with its permission. Granting a permission the principal has changes nothing.
-	addPerms := union(minus(desiredPerms, currentPerms), addGrants)
+	if addPerms := union(c.newPerms, c.addGrants); len(addPerms) > 0 {
+		calls = append(calls, awsapi.MemberCall{
+			Adds: units(c.newPerms, c.addGrants),
+			Call: func() error { return h.grant(ctx, request.Region, t, addPerms, c.addGrants) },
+		})
+	}
+	return awsapi.ChangeOwned(request.Checkpoint, func(removed []any, added []any) []map[string]any {
+		return ownedAfter(request.Owned, request.Desired, removed, added)
+	}, calls...)
+}
 
-	calls := []func() error{}
-	if len(revokePerms) > 0 || len(revokeGrants) > 0 {
-		calls = append(calls, func() error {
-			err := h.revoke(ctx, request.Region, t, revokePerms, revokeGrants)
-			if err != nil {
-				return &native.Failure{Message: err.Error(), ClientError: ucp_aws.IsClientFault(err), Outcome: native.OutcomeRejected}
-			}
-			return nil
-		})
+// permissionsChange is what an update revokes and grants: the permissions and grant options the template no longer
+// grants, newPerms, the permissions it grants that the principal doesn't have, and addGrants, the grant options it
+// grants that the principal doesn't have.
+type permissionsChange struct {
+	revokePerms, revokeGrants, newPerms, addGrants []string
+}
+
+func changeOf(request native.UpdateRequest) permissionsChange {
+	currentPerms := awsapi.Strings(request.Current, "Permissions")
+	currentGrants := awsapi.Strings(request.Current, "PermissionsWithGrantOption")
+	desiredPerms, desiredGrants := granted(request.Desired)
+	return permissionsChange{
+		revokePerms:  minus(currentPerms, desiredPerms),
+		revokeGrants: minus(currentGrants, desiredGrants),
+		newPerms:     minus(desiredPerms, currentPerms),
+		addGrants:    minus(desiredGrants, currentGrants),
 	}
-	if len(addPerms) > 0 {
-		calls = append(calls, func() error {
-			return h.grant(ctx, request.Region, t, addPerms, addGrants)
-		})
+}
+
+// Units of what the alias owns, for awsapi.ChangeOwned: a permission is "permission:" and its name, and a grant option
+// "grant:" and the permission's name.
+const (
+	permissionUnit = "permission:"
+	grantUnit      = "grant:"
+)
+
+func units(perms []string, grants []string) []any {
+	out := []any{}
+	for _, p := range perms {
+		out = append(out, permissionUnit+p)
 	}
-	return awsapi.Calls(calls...)
+	for _, g := range grants {
+		out = append(out, grantUnit+g)
+	}
+	return out
+}
+
+// ownedAfter returns what the alias owns after a create or an update to desired: owned, without the units in removed,
+// and with those in added, as one set.
+func ownedAfter(owned []map[string]any, desired map[string]any, removed []any, added []any) []map[string]any {
+	perms, grants := managedOf(owned)
+	for _, unit := range removed {
+		if p, ok := strings.CutPrefix(unit.(string), permissionUnit); ok {
+			perms = minus(perms, []string{p})
+		} else if g, ok := strings.CutPrefix(unit.(string), grantUnit); ok {
+			grants = minus(grants, []string{g})
+		}
+	}
+	for _, unit := range added {
+		if p, ok := strings.CutPrefix(unit.(string), permissionUnit); ok {
+			perms = union(perms, []string{p})
+		} else if g, ok := strings.CutPrefix(unit.(string), grantUnit); ok {
+			grants = union(grants, []string{g})
+		}
+	}
+	return []map[string]any{ownedSet(desired, perms, grants)}
 }
 
 // Delete fails, because UCP deletes permissions with DeleteScoped, which revokes only the permissions the alias manages.

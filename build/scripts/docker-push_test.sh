@@ -164,6 +164,7 @@ assert_calls \
     "push ${IMAGE}" \
     "push ghcr.io/radius-project/dev/rogue-client:test" \
     "push ghcr.io/radius-project/dev/bicep:test" \
+    "push ghcr.io/radius-project/dev/argocd-plugin:test" \
     "push ghcr.io/radius-project/dev/pre-upgrade:test"
 
 echo "Docker push tests passed"
