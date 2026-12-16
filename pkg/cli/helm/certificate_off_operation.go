@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/radius-project/radius/pkg/authz"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -52,19 +53,21 @@ func (i *Impl) certificateOffStore(kubeContext, namespace string) (*rotationStor
 	return &rotationStore{kube: kube, dynamic: dynamicClient, namespace: namespace, release: radiusReleaseName, now: time.Now}, nil
 }
 
+// excludeCertificateOffTransition refuses authorization Off while a certificate lifecycle is unfinished. A completed
+// initial bootstrap does not block Off: its journal, CA and public sources stay in place, so turning authorization on
+// again reuses them, and only rad uninstall kubernetes --purge removes them.
 func (s *rotationStore) excludeCertificateOffTransition(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, name := range []string{initialCertificateJournal, rotationJournalName, identityProviderJournal, "radius-aggregation-bootstrap"} {
+	bootstrap, err := s.completedInitialCertificateBootstrap(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{rotationJournalName, identityProviderJournal, "radius-aggregation-bootstrap"} {
 		if _, err := s.kube.CoreV1().ConfigMaps(s.namespace).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 			if err != nil {
 				return err
-			}
-			if name == initialCertificateJournal {
-				// The bootstrap journal stays for the life of an installation with authorization on, and only
-				// uninstall retires it with the trust it pins.
-				return fmt.Errorf("authorization Off is not supported while %[1]s records lifecycle intent. To switch to Off, run rad uninstall kubernetes, which retires %[1]s and the trust it pins, then run rad install kubernetes with authorization Off; do not delete %[1]s by hand", name)
 			}
 			return fmt.Errorf("authorization Off is not supported while %s records lifecycle intent; finish or recover the operation that wrote it, and preserve the journal and public sources", name)
 		}
@@ -73,12 +76,13 @@ func (s *rotationStore) excludeCertificateOffTransition(ctx context.Context) err
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if err == nil && (namespace.Annotations[initialCertificateIntent] != "" ||
-		namespace.Annotations["radius.io/aggregation-bootstrap-intent"] != "") {
+	if err == nil && (namespace.Annotations["radius.io/aggregation-bootstrap-intent"] != "" ||
+		namespace.Annotations[initialCertificateIntent] != "" && !bootstrap.recordsIntent(namespace.Annotations[initialCertificateIntent], s)) {
 		return errors.New("authorization Off cannot bypass a certificate bootstrap namespace intent")
 	}
 	check := func(object metav1.Object) error {
-		if object.GetAnnotations()[initialCertificateIntent] != "" ||
+		intent := object.GetAnnotations()[initialCertificateIntent]
+		if intent != "" && (bootstrap == nil || intent != string(bootstrap.journal.UID)) ||
 			object.GetAnnotations()[rotationJournalUID] != "" || object.GetAnnotations()[rotationRevision] != "" {
 			return errors.New("authorization Off cannot mutate a journal-bound public source; restore its lifecycle journal")
 		}
@@ -114,6 +118,40 @@ func (s *rotationStore) excludeCertificateOffTransition(ctx context.Context) err
 	return ctx.Err()
 }
 
+// completedInitialBootstrap is the journal of an initial certificate bootstrap that finished.
+type completedInitialBootstrap struct {
+	journal *corev1.ConfigMap
+	state   initialCertificateState
+}
+
+// completedInitialCertificateBootstrap returns the completed initial bootstrap, nil when none exists, or an error when
+// its journal records a bootstrap that has not finished or that it cannot read.
+func (s *rotationStore) completedInitialCertificateBootstrap(ctx context.Context) (*completedInitialBootstrap, error) {
+	journal, state, err := readInitialCertificateJournal(ctx, s)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("authorization Off cannot read %s: %w; preserve the journal and the trust it pins", initialCertificateJournal, err)
+	}
+	if state.Phase != "complete" {
+		return nil, fmt.Errorf("authorization Off is not supported while %s records an unfinished bootstrap; finish it with the rad install kubernetes command that started it, and do not delete %s by hand", initialCertificateJournal, initialCertificateJournal)
+	}
+	return &completedInitialBootstrap{journal: journal, state: state}, nil
+}
+
+// recordsIntent reports whether raw, a namespace bootstrap intent, is the intent of this completed bootstrap, which a
+// completed bootstrap leaves on the namespace.
+func (b *completedInitialBootstrap) recordsIntent(raw string, store *rotationStore) bool {
+	if b == nil {
+		return false
+	}
+	intent, err := decodeInitialCertificateState(raw, store, false)
+	return err == nil && intent.ID == b.state.ID && intent.IntentSHA256 == b.state.IntentSHA256 &&
+		intent.ChartSHA256 == b.state.ChartSHA256 && intent.ValuesSHA256 == b.state.ValuesSHA256 &&
+		intent.Mode == b.state.Mode && intent.Provider == b.state.Provider
+}
+
 func (o *certificateOffOperation) check(ctx context.Context) error {
 	if err := o.operation.check(ctx); err != nil {
 		return err
@@ -130,6 +168,9 @@ func (o *certificateOffOperation) check(ctx context.Context) error {
 
 func checkCertificateOffOperation(ctx context.Context) error {
 	if operation, ok := ctx.Value(certificateOffOperationKey{}).(*certificateOffOperation); ok {
+		return operation.check(ctx)
+	}
+	if operation, ok := ctx.Value(reenableFromOffOperationKey{}).(*reenableFromOffOperation); ok {
 		return operation.check(ctx)
 	}
 	return ctx.Err()

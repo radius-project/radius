@@ -144,3 +144,13 @@ data:
   ca.crt: {{ $source.bundle | b64enc | quote }}
 {{- end }}
 {{- end }}
+{{- range $key := include "radius.retainedCertificateRoots" . | fromJsonArray }}
+---
+{{- if eq $key "issuers/radius-selfsigned-bootstrap" }}
+{{ include "radius.authz.certificates.bootstrapIssuer" $ }}
+{{- else if has $key (list "certificates/radius-ca" "certificates/radius-apiserver-ca") }}
+{{ include "radius.authz.certificates.root" (dict "root" $ "name" (base $key)) }}
+{{- else }}
+{{- fail (printf "Initial certificate journal pins unsupported root %s." $key) }}
+{{- end }}
+{{- end }}

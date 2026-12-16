@@ -1570,6 +1570,42 @@ func Test_StageUCPOffCertificate_RefusesForeignLiveCertificate(t *testing.T) {
 	}
 }
 
+// An Off→Off upgrade after a re-enable that mounted the retained CA's certificate but failed before Helm applied moves
+// UCP back to ucp-cert, which the Off chart's caBundle trusts. An Off release that already serves ucp-cert is left alone.
+func Test_StageUCPAPIServerCA_OffToOffAfterInterruptedReenable(t *testing.T) {
+	shortenUCPAPIServiceWait(t)
+	render := func(manifest string) renderRadiusManifest {
+		return func(context.Context) (string, bool, error) { return manifest, true, nil }
+	}
+	t.Run("interrupted", func(t *testing.T) {
+		c := newStageCluster(t, nil, true)
+		c.onUCP(t)
+		require.NoError(t, c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, "radius",
+			authz.ModeOff, authz.ModeOff, render(renderStageTestManifest(t, map[string]any{}))))
+		require.Equal(t, ucpOffCertificateSecretName, ucpCertificateSecret(c.deployment(t)))
+		c.requireTrusts(t, c.servedLeaf(t), "the Off chart")
+	})
+	t.Run("settled", func(t *testing.T) {
+		c := newStageCluster(t, nil, true)
+		deployment := ucpDeployment(true)
+		deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: ucpCertificateVolumeName,
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ucpOffCertificateSecretName}}}}
+		_, err := c.kube.AppsV1().Deployments(RadiusSystemNamespace).Create(t.Context(), deployment, metav1.CreateOptions{})
+		require.NoError(t, err)
+		before := c.deployment(t)
+		c.kube.ClearActions()
+		require.NoError(t, c.impl(nil).stageUCPAPIServerCA(t.Context(), "test-context", RadiusSystemNamespace, "radius",
+			authz.ModeOff, authz.ModeOff, func(context.Context) (string, bool, error) {
+				t.Fatal("an Off release that serves ucp-cert must not render")
+				return "", false, nil
+			}))
+		require.Equal(t, before, c.deployment(t))
+		for _, action := range c.kube.Actions() {
+			require.Contains(t, []string{"get", "list", "watch"}, action.GetVerb(), "rad must not write: %v", action)
+		}
+	})
+}
+
 func Test_StageUCPOffCertificate_RollsOutAChangedCertificate(t *testing.T) {
 	shortenUCPAPIServiceWait(t)
 	c := newStageCluster(t, nil, true)

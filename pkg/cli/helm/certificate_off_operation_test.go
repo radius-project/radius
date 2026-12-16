@@ -239,14 +239,13 @@ func TestCertificateOffPublicEntryPointRequiresPostHelmScope(t *testing.T) {
 	require.Equal(t, []string{"ucp-ca", "radius-apiserver-ca"}, apiServiceCABundle(t, cluster.dynamic))
 }
 
-// A completed bootstrap journal stays for the life of an enabled installation, so a refused Off transition must name
-// the supported path that retires it, rather than only telling the user to preserve it.
+// An unfinished lifecycle journal refuses Off and names how to resolve it. A completed initial bootstrap journal does
+// not refuse Off; certificate_off_round_trip_test.go covers it.
 func TestCertificateOffTransitionGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		journal string
 		want    []string
 	}{
-		{initialCertificateJournal, []string{"rad uninstall kubernetes", "retires " + initialCertificateJournal, "do not delete " + initialCertificateJournal}},
 		{rotationJournalName, []string{"finish or recover", "preserve the journal"}},
 		{identityProviderJournal, []string{"finish or recover", "preserve the journal"}},
 	} {
