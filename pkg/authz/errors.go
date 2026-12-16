@@ -115,7 +115,7 @@ func messageForCode(code, action, target string) string {
 	case v1.CodeInvalidAuthenticationInfo:
 		return fmt.Sprintf("Authentication failed for action '%s' on target '%s'", action, target)
 	case v1.CodeTargetClusterNotReady:
-		return fmt.Sprintf("The deployment target cluster is not ready for action '%s' on target '%s'.", action, target)
+		return fmt.Sprintf("The deployment target cluster is not ready for action %q on target %q.", action, target)
 	default:
 		return fmt.Sprintf("Authorization denied for action '%s' on target '%s'", action, target)
 	}

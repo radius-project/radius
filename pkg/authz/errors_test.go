@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -215,7 +216,7 @@ func Test_DeniedError_ErrorResponse(t *testing.T) {
 			err:         &DeniedError{Code: v1.CodeTargetClusterNotReady, Action: action, Target: target, Detail: "Create ServiceAccount radius-system/radius-recipe."},
 			wantStatus:  http.StatusServiceUnavailable,
 			wantCode:    v1.CodeTargetClusterNotReady,
-			wantMessage: "The deployment target cluster is not ready for action '" + action + "' on target '" + target + "'. Create ServiceAccount radius-system/radius-recipe.",
+			wantMessage: "The deployment target cluster is not ready for action " + strconv.Quote(action) + " on target " + strconv.Quote(target) + ". Create ServiceAccount radius-system/radius-recipe.",
 			wantTarget:  target,
 		},
 		{

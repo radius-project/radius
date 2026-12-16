@@ -139,3 +139,28 @@ func requireNoServicesForResource(ctx context.Context, t *testing.T, clientset *
 			application, resourceName, namespace)
 	}, time.Minute, 5*time.Second)
 }
+
+// deleteExternalNamespacesOnCleanup deletes namespaces on the external cluster after the test and
+// waits until they are gone. Radius never deletes the namespaces it creates, and a later run of
+// the same test on the same install, such as the enforce pass after the dryRun pass, would adopt
+// them instead of creating them. Applications RP records no UID for an adopted namespace, so in
+// enforce UCP would not bind the environment's template identity there.
+func deleteExternalNamespacesOnCleanup(t *testing.T, external externalClusterClients, namespaces ...string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		for _, namespace := range namespaces {
+			err := external.clientset.CoreV1().Namespaces().Delete(ctx, namespace, metav1.DeleteOptions{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				t.Errorf("failed to delete namespace %s on the external cluster: %v", namespace, err)
+			}
+		}
+		for _, namespace := range namespaces {
+			assert.Eventuallyf(t, func() bool {
+				_, err := external.clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+				return apierrors.IsNotFound(err)
+			}, 3*time.Minute, 2*time.Second, "namespace %s was not deleted from the external cluster", namespace)
+		}
+	})
+}
