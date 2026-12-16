@@ -6,6 +6,8 @@
 package broker
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -13,9 +15,11 @@ import (
 	"github.com/radius-project/radius/pkg/authz"
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/retry"
 	"github.com/radius-project/radius/pkg/to"
 	"github.com/radius-project/radius/pkg/ucp/credentialbroker"
 	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -267,30 +271,39 @@ func TestControlPlaneIssuerAgainstAPIServer(t *testing.T) {
 
 	t.Run("a pre-existing environment namespace is bound only by an administrator", func(t *testing.T) {
 		const environment = environmentID + "-preexisting"
-		_, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "preexisting"}}, metav1.CreateOptions{})
+		const namespace = "preexisting"
+		_, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		issue := func() kubernetes.Interface {
 			token, err := issuer.IssueKubernetes(ctx, KubernetesIssueRequest{
-				Identity: KubernetesTemplateIdentity, Environment: environment, Namespace: "preexisting", Duration: 10 * time.Minute,
+				Identity: KubernetesTemplateIdentity, Environment: environment, Namespace: namespace, Duration: 10 * time.Minute,
 			})
 			require.NoError(t, err)
 			client, err := kubernetes.NewForConfig(&rest.Config{Host: adminConfig.Host, TLSClientConfig: rest.TLSClientConfig{CAData: adminConfig.CAData}, BearerToken: token.Token})
 			require.NoError(t, err)
 			return client
 		}
-		_, err = issue().CoreV1().ConfigMaps("preexisting").Create(ctx, configMap(), metav1.CreateOptions{})
+		_, err = issue().CoreV1().ConfigMaps(namespace).Create(ctx, configMap(), metav1.CreateOptions{})
 		requireForbidden(t, err)
-		_, err = admin.RbacV1().RoleBindings("preexisting").Get(ctx, TemplateRoleBinding, metav1.GetOptions{})
+		_, err = admin.RbacV1().RoleBindings(namespace).Get(ctx, TemplateRoleBinding, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err), "UCP must not bind a namespace Radius did not create")
 
-		_, err = admin.RbacV1().RoleBindings("preexisting").Create(ctx, &rbacv1.RoleBinding{
+		subject := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: TemplateServiceAccountName(environment), Namespace: DefaultTemplateNamespace}
+		binding, err := admin.RbacV1().RoleBindings(namespace).Create(ctx, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "admin-template"}, RoleRef: templateRoleRef,
-			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: TemplateServiceAccountName(environment), Namespace: DefaultTemplateNamespace}},
+			Subjects: []rbacv1.Subject{subject},
 		}, metav1.CreateOptions{})
+		grantedAt := time.Now()
 		require.NoError(t, err)
-		_, err = issue().CoreV1().ConfigMaps("preexisting").Create(ctx, configMap(), metav1.CreateOptions{})
+		client := issue()
+		_, err = client.CoreV1().ConfigMaps(namespace).Create(ctx, configMap(), metav1.CreateOptions{})
+		if apierrors.IsForbidden(err) {
+			t.Logf("ConfigMap create forbidden %s after RoleBinding %s/%s was created (resourceVersion=%s, role=%s, subject=%s/%s)",
+				time.Since(grantedAt), namespace, binding.Name, binding.ResourceVersion, binding.RoleRef.Name, subject.Namespace, subject.Name)
+			logConfigMapCreateAccess(t, client, namespace, grantedAt)
+		}
 		require.NoError(t, err)
-		_, err = admin.RbacV1().RoleBindings("preexisting").Get(ctx, TemplateRoleBinding, metav1.GetOptions{})
+		_, err = admin.RbacV1().RoleBindings(namespace).Get(ctx, TemplateRoleBinding, metav1.GetOptions{})
 		require.True(t, apierrors.IsNotFound(err))
 	})
 
@@ -301,4 +314,33 @@ func TestControlPlaneIssuerAgainstAPIServer(t *testing.T) {
 			denialCode(t, err, v1.CodeCredentialIssuanceDenied)
 		}
 	})
+}
+
+func logConfigMapCreateAccess(t *testing.T, client kubernetes.Interface, namespace string, grantedAt time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	// Observe the same identity's access without retrying the failed write.
+	err := retry.NewDefaultRetryer().RetryFunc(ctx, func(ctx context.Context) error {
+		review, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: namespace, Verb: "create", Resource: "configmaps"},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return err
+		}
+
+		status := review.Status
+		t.Logf("ConfigMap create access %s after RoleBinding creation: allowed=%t denied=%t reason=%q evaluationError=%q",
+			time.Since(grantedAt), status.Allowed, status.Denied, status.Reason, status.EvaluationError)
+		if !status.Allowed {
+			return retry.RetryableError(errors.New("ConfigMap create is not authorized"))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Logf("ConfigMap create access observation ended: %v", err)
+	}
 }
