@@ -187,6 +187,14 @@ func Test_admitOutputResources(t *testing.T) {
 		"app secret in control-plane namespace": kubeOutputFor(deploymentWith("radius-system", appSecret)),
 		"plain deployment in control-plane ns":  kubeOutputFor(deploymentWith("radius-system", nil)),
 		"secret volume in app namespace":        kubeOutputFor(deploymentWith("app", secretVolume)),
+		"deployment in kube-system":             kubeOutputFor(deploymentWith("kube-system", nil)),
+		"pod in kube-public":                    kubeOutputFor(&corev1.Pod{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}, ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "kube-public"}}),
+		"secret in mixed-case kube-node-lease":  kubeOutputFor(&corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}, ObjectMeta: metav1.ObjectMeta{Name: "s", Namespace: "Kube-Node-Lease"}}),
+		"kube-system Namespace object": kubeOutputFor(&corev1.Namespace{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+			ObjectMeta: metav1.ObjectMeta{Name: "kube-system"},
+		}),
+		"deployment in kube-system-like namespace": kubeOutputFor(deploymentWith("kube-system-apps", nil)),
 		"non-kubernetes provider": {
 			LocalID: "azure",
 			CreateResource: &rpv1.Resource{
@@ -214,6 +222,11 @@ func Test_admitOutputResources(t *testing.T) {
 		{output: "app secret in control-plane namespace", rule: authz.RuleControlPlaneNamespace},
 		{output: "plain deployment in control-plane ns", rule: authz.RuleControlPlaneNamespace},
 		{output: "secret volume in app namespace"},
+		{output: "deployment in kube-system", rule: authz.RuleSystemNamespace},
+		{output: "pod in kube-public", rule: authz.RuleSystemNamespace},
+		{output: "secret in mixed-case kube-node-lease", rule: authz.RuleSystemNamespace},
+		{output: "kube-system Namespace object", rule: authz.RuleSystemNamespace},
+		{output: "deployment in kube-system-like namespace"},
 		{output: "non-kubernetes provider"},
 		{output: "no create resource"},
 	}
@@ -254,6 +267,7 @@ func Test_admitOutputResources_ReportsMostSpecificRule(t *testing.T) {
 	id := resources.MustParse("/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/web")
 	outputs := []rpv1.OutputResource{
 		kubeOutputFor(deploymentWith("app", nil)),
+		kubeOutputFor(deploymentWith("kube-system", nil)),
 		kubeOutputFor(deploymentWith("radius-system", nil)),
 		kubeOutputFor(&corev1.Secret{
 			TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
@@ -278,6 +292,23 @@ func Test_admitOutputResources_ReportsMostSpecificRule(t *testing.T) {
 		require.Equal(t, 1, wouldDeny.Len())
 		require.Equal(t, 1, wouldDeny.FilterField(zap.String(authz.LogFieldRule, authz.RuleControlPlaneSecret)).Len())
 	})
+}
+
+func Test_admitOutputResources_ControlPlaneNamespaceOutranksSystemNamespace(t *testing.T) {
+	id := resources.MustParse("/planes/radius/local/resourceGroups/rg/providers/Applications.Core/containers/web")
+	controlPlane := kubeOutputFor(deploymentWith("radius-system", nil))
+	system := kubeOutputFor(deploymentWith("kube-system", nil))
+	for name, outputs := range map[string][]rpv1.OutputResource{
+		"control-plane first": {controlPlane, system},
+		"system first":        {system, controlPlane},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := admitOutputResources(t.Context(), authz.Options{Mode: authz.ModeEnforce}, id, outputs)
+			denied, ok := errors.AsType[*authz.DeniedError](err)
+			require.True(t, ok, "expected a denial, got %v", err)
+			require.Equal(t, authz.RuleControlPlaneNamespace, denied.Rule)
+		})
+	}
 }
 
 func httpProxyWith(namespace string, mutate func(*contourv1.HTTPProxySpec)) *contourv1.HTTPProxy {
@@ -321,6 +352,7 @@ func Test_admitOutputResources_HTTPProxySecretReferences(t *testing.T) {
 		}), rule: authz.RuleControlPlaneSecret},
 		{name: "tls secret in application namespace", proxy: httpProxyWith("app", tlsSecret("app/ucp-cert"))},
 		{name: "tls secret in other namespace", proxy: httpProxyWith("app", tlsSecret("other/cert"))},
+		{name: "tls secret in system namespace", proxy: httpProxyWith("app", tlsSecret("kube-system/cert")), rule: authz.RuleSystemNamespace},
 		{name: "unqualified tls secret resolves in proxy namespace", proxy: httpProxyWith("app", tlsSecret("ucp-cert"))},
 		{name: "passthrough", proxy: httpProxyWith("app", func(spec *contourv1.HTTPProxySpec) {
 			spec.VirtualHost.TLS = &contourv1.TLS{Passthrough: true}

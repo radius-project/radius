@@ -1,6 +1,7 @@
 {{- /*
-Keeps application workloads away from the Radius control plane: rejects (enforce) or warns and
-audits (dryRun) workloads in the control-plane namespace, naming the rule in the message.
+Keeps application workloads away from the Radius control plane and the Kubernetes system
+namespaces: rejects (enforce) or warns and audits (dryRun) workloads in the control-plane
+namespace, kube-system, kube-public or kube-node-lease, naming the rule in the message.
 Rendered only when authorization is not off and the cluster serves ValidatingAdmissionPolicy
 (Kubernetes 1.30+).
 The broker-issued template identity cannot change this policy. bicep-de keeps its cluster-admin
@@ -53,6 +54,8 @@ spec:
       expression: {{ include "radius.authz.controlPlaneSecrets" . | squote }}
     - name: inControlPlaneNamespace
       expression: "request.namespace == variables.controlPlaneNamespace"
+    - name: inSystemNamespace
+      expression: "request.namespace in ['kube-system', 'kube-public', 'kube-node-lease']"
     - name: podSpec
       expression: >-
         object.kind == 'Pod' ? object.spec :
@@ -89,6 +92,10 @@ spec:
     - expression: "!variables.inControlPlaneNamespace || variables.usesControlPlaneServiceAccount || variables.referencesControlPlaneSecret"
       reason: Forbidden
       message: "AdmissionPolicyDenied: control-plane-namespace: application workloads must not run in the Radius control-plane namespace {{ .Release.Namespace }}"
+    # The control-plane rules take precedence when Radius is installed in a system namespace.
+    - expression: "!variables.inSystemNamespace || variables.inControlPlaneNamespace"
+      reason: Forbidden
+      messageExpression: "'AdmissionPolicyDenied: system-namespace: application workloads must not run in the Kubernetes system namespace ' + request.namespace"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

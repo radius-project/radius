@@ -35,8 +35,8 @@ const (
 	// a Radius control-plane Secret.
 	RuleControlPlaneSecret = "control-plane-secret"
 
-	// RuleSystemNamespace rejects environments, applications and Applications.Core/secretStores
-	// Secret references in a Kubernetes system namespace (kube-system, kube-public or
+	// RuleSystemNamespace rejects environments, applications, Applications.Core/secretStores
+	// Secret references and workloads in a Kubernetes system namespace (kube-system, kube-public or
 	// kube-node-lease) on any cluster.
 	RuleSystemNamespace = "system-namespace"
 )

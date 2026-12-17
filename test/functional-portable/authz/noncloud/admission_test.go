@@ -65,7 +65,7 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		return
 	}
 	require.NoError(t, err)
-	grantAdmissionTestWorkloadCreate(t, options.K8sClient, radiusNamespace, "default")
+	grantAdmissionTestWorkloadCreate(t, options.K8sClient, radiusNamespace, "default", "kube-system")
 
 	tests := []struct {
 		name      string
@@ -84,6 +84,9 @@ func Test_AdmissionPolicy_Rules(t *testing.T) {
 		{name: "unlabeled workload", namespace: radiusNamespace, user: applicationsRPUser, unlabeled: true, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
 		{name: "dynamic-rp identity", namespace: radiusNamespace, user: dynamicRPUser, spec: corev1.PodSpec{ServiceAccountName: "ucp"}, rule: "control-plane-service-account"},
 		{name: "other identity", namespace: radiusNamespace, spec: corev1.PodSpec{ServiceAccountName: "ucp"}},
+		{name: "system namespace", namespace: "kube-system", user: applicationsRPUser, rule: "system-namespace"},
+		{name: "system namespace as dynamic-rp", namespace: "kube-system", user: dynamicRPUser, rule: "system-namespace"},
+		{name: "system namespace as other identity", namespace: "kube-system"},
 	}
 
 	for _, tt := range tests {
