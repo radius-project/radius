@@ -35,34 +35,91 @@ const (
 )
 
 func TestTryUnfoldResponseError(t *testing.T) {
-	type args struct {
-		resp *http.Response
-	}
 	tests := []struct {
 		name string
-		args args
+		body string
 		want *v1.ErrorDetails
 	}{
 		{
-			name: "nil",
-			args: args{
-				resp: &http.Response{
-					Status:     "404 Not Found",
-					StatusCode: http.StatusNotFound,
-					Body:       http.NoBody,
-					Request: &http.Request{
-						Method: http.MethodGet,
-						URL:    parseURL(t, roleAssignmentBaseURL+"/"+roleAssigmentName+"?api-version="+apiVersion),
-					},
-				},
+			name: "kubernetes-status",
+			body: `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"access to the Radius API is forbidden","reason":"Forbidden","code":403}`,
+		},
+		{
+			name: "missing-error",
+			body: `{}`,
+		},
+		{
+			name: "null-error",
+			body: `{"error":null}`,
+		},
+		{
+			name: "empty-error",
+			body: `{"error":{}}`,
+		},
+		{
+			name: "empty-code-and-message",
+			body: `{"error":{"code":"","message":""}}`,
+		},
+		{
+			name: "invalid-json",
+			body: `not JSON`,
+		},
+		{
+			name: "empty-body",
+		},
+		{
+			name: "arm-error",
+			body: `{"error":{"code":"Forbidden","message":"access denied","details":[{"code":"AuthorizationFailed","message":"missing permission"}]}}`,
+			want: &v1.ErrorDetails{
+				Code:    "Forbidden",
+				Message: "access denied",
+				Details: []*v1.ErrorDetails{{Code: "AuthorizationFailed", Message: "missing permission"}},
 			},
-			want: nil,
+		},
+		{
+			name: "code-only",
+			body: `{"error":{"code":"Forbidden"}}`,
+			want: &v1.ErrorDetails{Code: "Forbidden"},
+		},
+		{
+			name: "message-only",
+			body: `{"error":{"message":"access denied"}}`,
+			want: &v1.ErrorDetails{Message: "access denied"},
+		},
+		{
+			name: "details-only",
+			body: `{"error":{"details":[{"code":"InvalidTemplate","message":"template is invalid"}]}}`,
+			want: &v1.ErrorDetails{Details: []*v1.ErrorDetails{{Code: "InvalidTemplate", Message: "template is invalid"}}},
+		},
+		{
+			name: "target-only",
+			body: `{"error":{"target":"properties.recipe"}}`,
+			want: &v1.ErrorDetails{Target: "properties.recipe"},
+		},
+		{
+			name: "additional-info-only",
+			body: `{"error":{"additionalInfo":[{"type":"PolicyViolation","info":{"policy":"deny"}}]}}`,
+			want: &v1.ErrorDetails{AdditionalInfo: []*v1.ErrorAdditionalInfo{{Type: "PolicyViolation", Info: map[string]any{"policy": "deny"}}}},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			respErr := runtime.NewResponseError(tt.args.resp)
-			_ = TryUnfoldResponseError(respErr)
+			resp := &http.Response{
+				Status:     "403 Forbidden",
+				StatusCode: http.StatusForbidden,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tt.body)),
+				Request: &http.Request{
+					Method: http.MethodGet,
+					URL:    parseURL(t, baseURI+resourceID+operationsEndpoint+"?api-version="+apiVersion),
+				},
+			}
+			respErr := runtime.NewResponseError(resp)
+			require.Equal(t, tt.want, TryUnfoldResponseError(respErr))
+			require.Equal(t, tt.want, TryUnfoldResponseError(respErr), "repeated decoding must return the same details")
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.Equal(t, tt.body, string(body), "decoding must preserve the response body")
 		})
 	}
 }
