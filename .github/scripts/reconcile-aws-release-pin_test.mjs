@@ -645,14 +645,18 @@ test("a merge method rejected by the AWS ruleset names the squash requirement", 
   assert.ok(!f.calls.includes("merge"));
 });
 
-test("an already landed historical pin is reused without checking or re-signing it", async (t) => {
+test("an unrelated re-pin after reverting a rejected squash cannot become the tag target", async (t) => {
   const f = fixture(t);
-  f.config.signed = f.config.landedSigned = false;
   const frozen = f.plan();
-  const pinned = f.child(f.base, "original\n", product);
-  f.git("branch", target, pinned);
-  assert.equal(await f.approve(frozen), pinned);
-  assert.deepEqual(f.calls, []);
+  f.config.dropSignoff = true;
+  await assert.rejects(f.approve(frozen), /lost the release App sign-off/);
+  const rejected = f.git("rev-parse", target);
+  const revert = f.child(rejected, "original\n", wrong);
+  const unrelated = f.child(revert, "original\n", product);
+  f.git("update-ref", `refs/heads/${target}`, unrelated, rejected);
+  const before = [...f.calls];
+  await assert.rejects(f.approve(frozen), /no matching merged release App PR/);
+  assert.deepEqual(f.calls, before);
 });
 
 function mergedPin(f, parent, mergedAt) {
@@ -687,7 +691,7 @@ function mergedPin(f, parent, mergedAt) {
   return pinned;
 }
 
-test("an unsigned historical rebase is reused even with its merged App PR present", async (t) => {
+test("an unsigned historical rebase is reused with its matching merged App PR", async (t) => {
   const f = fixture(t);
   const frozen = f.plan();
   const pinned = mergedPin(f, f.base, "2026-12-04T05:40:37Z");
@@ -767,7 +771,7 @@ test("after a reviewed revert the pin is proposed on the current AWS tip", async
   assert.deepEqual(f.calls, ["commit", "ref", "pr", "merge"]);
 });
 
-test("a pin that landed on a backport is adopted once the backport is reverted", async (t) => {
+test("reverting only the backport does not yield a verified pin", async (t) => {
   const f = fixture(t);
   const frozen = f.plan();
   const backport = f.child(f.base, "backport\n");
@@ -776,6 +780,6 @@ test("a pin that landed on a backport is adopted once the backport is reverted",
   await assert.rejects(f.approve(frozen), /outside the approved plan/);
   const revert = f.child(pinned, "original\n", product);
   f.git("update-ref", `refs/heads/${target}`, revert);
-  assert.equal(await f.approve(frozen), revert);
+  await assert.rejects(f.approve(frozen), /no matching merged release App PR/);
   assert.deepEqual(f.calls, []);
 });

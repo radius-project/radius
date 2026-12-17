@@ -258,7 +258,10 @@ async function adoptPin(github, target, pins, prefix, tree) {
   );
   // Prefer a replacement proposal, not an unrelated later same-tree commit.
   const landed = pins.findLast((pin) => proposals.has(pin));
-  if (!landed) return pins[0];
+  assert(
+    landed,
+    `AWS ${target} has the planned tree but no matching merged release App PR; verify the merge or restore the base tree through a reviewed PR, then resume the release`
+  );
   const pull = proposals.get(landed);
   if (Date.parse(pull.merged_at) <= lastRebaseMerge) return landed;
 

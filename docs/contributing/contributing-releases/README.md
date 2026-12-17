@@ -337,8 +337,7 @@ Before rollout, backport the receipt-aware tagged workflows to existing Radius r
 Resume the same version and source after an interruption, including a merge whose response was lost. If validation or the pin step reports AWS changes outside the approved plan, keep the plan, version, and source; do not prepare another version:
 
 - **A backport landed before the pin**, for example between preparation and approval: revert it on AWS `release/X.Y` through a reviewed PR, then resume. The pin is proposed on the revert; close any superseded pin PR. Re-apply the backport after the release tag exists.
-- **The pin landed on top of a backport**: revert the backport through a reviewed PR, then resume. The revert restores the expected tree, and the controller records it as the release commit.
-- **The controller rejected a landed squash**: restore the reviewed base tree through a reviewed revert PR, then resume. The controller proposes a new pin on the revert and verifies the replacement without rewriting branch history.
+- **The pin landed on top of a backport or the controller rejected a landed squash**: restore the reviewed base tree, including the original `radius` submodule, through a reviewed revert PR, then resume. The controller proposes and verifies a fresh pin. Reverting only the backport or reapplying the pin manually can produce the expected tree, but neither supplies the required merged release App PR.
 
 A removed or malformed submodule fails; a historical source that never had it passes with a notice.
 
