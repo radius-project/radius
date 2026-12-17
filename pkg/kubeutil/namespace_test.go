@@ -19,6 +19,7 @@ package kubeutil
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"testing"
 
@@ -341,7 +342,7 @@ func Test_CreateNamespace_PodSecurityLabels(t *testing.T) {
 			}
 			client := k8sutil.NewFakeKubeClient(clientgoscheme.Scheme, objs...)
 
-			created, added, err := CreateNamespace(t.Context(), client, tt.namespace, tt.opts)
+			created, added, err := CreateNamespace(t.Context(), client, tt.namespace, tt.opts, "", "")
 			require.NoError(t, err)
 			require.Equal(t, tt.wantCreated, created)
 			require.Equal(t, tt.wantAdded, added)
@@ -363,5 +364,60 @@ func Test_CreateNamespace_PodSecurityLabels(t *testing.T) {
 				require.Equal(t, wantLabels, ns.Labels)
 			}
 		})
+	}
+}
+
+func Test_AddPodSecurityLabels_Failure(t *testing.T) {
+	t.Parallel()
+
+	forbidden := func(verb string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, "apps", fmt.Errorf("cannot %s", verb))
+	}
+	for _, failure := range []string{"patch", "get"} {
+		for _, mode := range []authz.Mode{authz.ModeOff, authz.ModeDryRun, authz.ModeEnforce} {
+			t.Run(failure+"/"+string(mode), func(t *testing.T) {
+				t.Parallel()
+
+				funcs := interceptor.Funcs{Patch: func(ctx context.Context, c runtime_client.WithWatch, obj runtime_client.Object, patch runtime_client.Patch, opts ...runtime_client.PatchOption) error {
+					return forbidden("patch")
+				}}
+				if failure == "get" {
+					funcs.Get = func(ctx context.Context, c runtime_client.WithWatch, key runtime_client.ObjectKey, obj runtime_client.Object, opts ...runtime_client.GetOption) error {
+						return forbidden("get")
+					}
+				}
+				client := fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).
+					WithObjects(&corev1.Namespace{Name: "apps"}).
+					WithInterceptorFuncs(funcs).Build()
+
+				core, logs := observer.New(zap.DebugLevel)
+				ctx := logr.NewContext(t.Context(), zapr.NewLogger(zap.New(core)))
+				// The existing-namespace path of CreateNamespace goes through AddPodSecurityLabels.
+				created, added, err := CreateNamespace(ctx, client, "apps", authz.Options{Mode: mode}, "Applications.Core/applications/write", "/app")
+				require.False(t, created)
+				require.Nil(t, added)
+				wouldDeny := logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true))
+
+				switch mode {
+				case authz.ModeEnforce:
+					require.ErrorContains(t, err, "failed to add Pod Security labels")
+					require.True(t, apierrors.IsForbidden(err))
+					require.Zero(t, wouldDeny.Len())
+				case authz.ModeDryRun:
+					require.NoError(t, err, "dryRun must not change the outcome")
+					require.Equal(t, 1, wouldDeny.Len())
+					fields := wouldDeny.All()[0].ContextMap()
+					require.Equal(t, v1.CodeAuthorizationUnavailable, fields[authz.LogFieldCode])
+					require.Equal(t, "Applications.Core/applications/write", fields[authz.LogFieldAction])
+					require.Equal(t, "/app", fields[authz.LogFieldTarget])
+					require.Equal(t, authz.RulePodSecurityLabels, fields[authz.LogFieldRule])
+					require.Equal(t, "apps", fields["namespace"])
+					require.Contains(t, fields["reason"], "cannot "+failure)
+				default:
+					require.NoError(t, err)
+					require.Zero(t, logs.Len())
+				}
+			})
+		}
 	}
 }

@@ -195,8 +195,7 @@ func (e *CreateOrUpdateEnvironmentv20250801preview) Run(ctx context.Context, w h
 	// Radius.Core environments use a namespace the user created, so Radius adds only the Pod Security
 	// labels that are not already set and never changes labels an operator set.
 	if podSecurityNamespace != nil {
-		labels := authorization.PodSecurityLabels(podSecurityNamespace.Name)
-		added, err := kubeutil.AddMissingNamespaceLabels(ctx, podSecurityClient, podSecurityNamespace, labels)
+		added, err := kubeutil.AddPodSecurityLabels(ctx, podSecurityClient, podSecurityNamespace, authorization, serviceCtx.ResourceID.Type()+"/write", serviceCtx.ResourceID.String())
 		if err != nil {
 			return nil, err
 		}

@@ -65,9 +65,9 @@ func PatchNamespace(ctx context.Context, client runtime_client.Client, namespace
 // CreateNamespace creates a namespace for an environment or application with the Pod Security labels
 // selected by opts and the LabelCreatedBy marker. When the namespace already exists, it adds only the Pod Security labels that are
 // not already set, so labels an operator set are never changed. In off mode it creates the namespace
-// without labels and does not read or change an existing namespace. It returns whether the namespace
-// was created and the labels Radius added.
-func CreateNamespace(ctx context.Context, client runtime_client.Client, name string, opts authz.Options) (bool, map[string]string, error) {
+// without labels and does not read or change an existing namespace. action and resource identify the
+// request for logging. It returns whether the namespace was created and the labels Radius added.
+func CreateNamespace(ctx context.Context, client runtime_client.Client, name string, opts authz.Options, action, resource string) (bool, map[string]string, error) {
 	labels := opts.PodSecurityLabels(name)
 	// The marker records that Radius created the namespace, so rad uninstall kubernetes --purge can delete it without
 	// touching a namespace that existed before Radius used it. It is set only on create and is not returned as added.
@@ -83,13 +83,33 @@ func CreateNamespace(ctx context.Context, client runtime_client.Client, name str
 	if !apierrors.IsAlreadyExists(err) {
 		return false, nil, err
 	}
-	if len(labels) == 0 {
-		return false, nil, nil
+
+	added, err := AddPodSecurityLabels(ctx, client, &corev1.Namespace{Name: name}, opts, action, resource)
+	return false, added, err
+}
+
+// AddPodSecurityLabels adds the Pod Security labels opts selects for ns that are not already set and
+// returns the labels it added. Off mode adds none. In dryRun the labels only warn and audit, so a
+// failure to add them is logged as a would-deny and does not change the outcome. In enforce the
+// enforce label is the control itself, so a failure is returned. action and resource identify the
+// request for logging.
+func AddPodSecurityLabels(ctx context.Context, client runtime_client.Client, ns *corev1.Namespace, opts authz.Options, action, resource string) (map[string]string, error) {
+	labels := opts.PodSecurityLabels(ns.Name)
+	added, err := AddMissingNamespaceLabels(ctx, client, ns, labels)
+	if err == nil || opts.EffectiveMode() != authz.ModeDryRun {
+		return added, err
 	}
 
-	ns := &corev1.Namespace{Name: name}
-	added, err := AddMissingNamespaceLabels(ctx, client, ns, labels)
-	return false, added, err
+	ucplog.FromContextOrDiscard(ctx).Info("authorization check would deny request",
+		authz.LogFieldWouldDeny, true,
+		authz.LogFieldCode, v1.CodeAuthorizationUnavailable,
+		authz.LogFieldAction, action,
+		authz.LogFieldTarget, resource,
+		authz.LogFieldRule, authz.RulePodSecurityLabels,
+		"namespace", ns.Name,
+		"labels", labels,
+		"reason", err.Error())
+	return nil, nil
 }
 
 // AddMissingNamespaceLabels adds the entries of labels whose keys are not already set on ns and

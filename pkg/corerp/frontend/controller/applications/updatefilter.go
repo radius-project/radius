@@ -175,7 +175,7 @@ func ensureApplicationNamespace(ctx context.Context, opt *controller.Options, ac
 	if err := authorization.AdmitNamespace(ctx, action, application, namespace); err != nil {
 		return "", false, err
 	}
-	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, namespace, authorization)
+	created, added, err := kubeutil.CreateNamespace(ctx, namespaceClient, namespace, authorization, action, application)
 	if err != nil {
 		return "", false, err
 	}
