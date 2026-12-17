@@ -38,6 +38,7 @@ import (
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/dependency"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
+	"github.com/radius-project/radius/pkg/ucp/proxy"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 )
@@ -378,7 +379,7 @@ func newEngineTransport(config *Config, accepted map[string]string) (http.RoundT
 	if err != nil {
 		return nil, err
 	}
-	return otelhttp.NewTransport(transport), nil
+	return otelhttp.NewTransport(proxy.RestoreTrailers(transport)), nil
 }
 
 // deploymentEngine is the component name of the deployment engine.
