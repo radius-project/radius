@@ -97,16 +97,15 @@ func ownedTestNetwork(vpc ec2types.Vpc, repository string) (testNetwork, error) 
 	return n, nil
 }
 
-func (n testNetwork) selected(runID, attempt string, now time.Time) bool {
+func (n testNetwork) selected(runID, attempt string) bool {
 	if runID != "" {
 		return n.runID == runID && n.attempt == attempt
 	}
-	created, err := strconv.ParseInt(n.timestamp, 10, 64)
-	return err == nil && now.Sub(time.Unix(created, 0)) >= 6*time.Hour
+	return true
 }
 
 // Test_AWSCleanupNetworks runs in a separate, trusted workflow after the test runner exits.
-// The scheduled invocation recovers old networks if a runner or cleanup workflow was lost.
+// The scheduled invocation recovers networks if a runner or cleanup workflow was lost.
 func Test_AWSCleanupNetworks(t *testing.T) {
 	mode := os.Getenv("RADIUS_TEST_AWS_NETWORK_CLEANUP")
 	if mode == "" {
@@ -141,7 +140,7 @@ func Test_AWSCleanupNetworks(t *testing.T) {
 				t.Error(err)
 				continue
 			}
-			if !n.selected(runID, attempt, time.Now()) {
+			if !n.selected(runID, attempt) {
 				continue
 			}
 			t.Run(n.id, func(t *testing.T) {

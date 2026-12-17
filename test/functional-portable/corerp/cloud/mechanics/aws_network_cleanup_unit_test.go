@@ -62,13 +62,10 @@ func TestAWSNetworkOwnership(t *testing.T) {
 	}
 	_, err := ownedTestNetwork(ec2types.Vpc{VpcId: aws.String(n.id), Tags: tags}, "another/repository")
 	require.Error(t, err)
-	now := time.Unix(1700000000, 0)
-	require.False(t, n.selected("", "", now.Add(5*time.Hour)))
-	require.True(t, n.selected("", "", now.Add(6*time.Hour)))
-	require.False(t, n.selected("", "", now.Add(-time.Hour)))
-	require.True(t, n.selected("123", "2", now))
-	require.False(t, n.selected("123", "1", now))
-	require.False(t, n.selected("456", "2", now))
+	require.True(t, n.selected("", ""))
+	require.True(t, n.selected("123", "2"))
+	require.False(t, n.selected("123", "1"))
+	require.False(t, n.selected("456", "2"))
 
 	t.Setenv("GITHUB_RUN_ATTEMPT", "")
 	_, err = testNetworkTags(n.name, n.timestamp, n.kind)
@@ -302,6 +299,121 @@ func TestAWSNetworkRecovery(t *testing.T) {
 	}
 }
 
+func TestAWSNetworkCleanupEntryPoint(t *testing.T) {
+	for _, mode := range []string{"run", "stale"} {
+		t.Run(mode, func(t *testing.T) {
+			_, tags := testOwnedNetwork(t)
+			var mu sync.Mutex
+			deleted, checked := map[string]bool{}, map[string]bool{}
+			listPages := 0
+			awsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, r.ParseForm())
+				w.Header().Set("Content-Type", "text/xml")
+				switch action := r.Form.Get("Action"); action {
+				case "DescribeVpcs":
+					if id := r.Form.Get("VpcId.1"); id != "" {
+						mu.Lock()
+						gone := deleted[id]
+						mu.Unlock()
+						assert.True(t, gone, "checked disappearance before deletion")
+						w.WriteHeader(http.StatusBadRequest)
+						fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidVpcID.NotFound</Code><Message>gone</Message></Error></Errors></Response>`)
+						return
+					}
+					mu.Lock()
+					listPages++
+					mu.Unlock()
+					assert.Equal(t, "tag:"+networkRepositoryTag, r.Form.Get("Filter.1.Name"))
+					assert.Equal(t, "radius-project/radius", r.Form.Get("Filter.1.Value.1"))
+					ids := []string{"123", "456"}
+					next := "<nextToken>page-two</nextToken>"
+					if r.Form.Get("NextToken") != "" {
+						assert.Equal(t, "page-two", r.Form.Get("NextToken"))
+						ids, next = []string{"789"}, ""
+					}
+					fmt.Fprint(w, `<DescribeVpcsResponse><vpcSet>`)
+					for _, id := range ids {
+						fmt.Fprintf(w, "<item><vpcId>vpc-%s</vpcId><tagSet>", id)
+						for _, tag := range tags {
+							value := aws.ToString(tag.Value)
+							switch aws.ToString(tag.Key) {
+							case "Name":
+								value = "radiusfunctionaltest-" + id
+							case networkRunTag:
+								value = id
+							case "RadiusCreationTimestamp":
+								value = fmt.Sprint(time.Now().Unix())
+							}
+							fmt.Fprintf(w, "<item><key>%s</key><value>%s</value></item>", aws.ToString(tag.Key), value)
+						}
+						fmt.Fprint(w, `</tagSet></item>`)
+					}
+					fmt.Fprintf(w, "</vpcSet>%s</DescribeVpcsResponse>", next)
+				case "DescribeSubnets":
+					fmt.Fprint(w, `<DescribeSubnetsResponse><subnetSet/></DescribeSubnetsResponse>`)
+				case "DescribeDBClusters":
+					fmt.Fprint(w, `<DescribeDBClustersResponse><DescribeDBClustersResult><DBClusters/></DescribeDBClustersResult></DescribeDBClustersResponse>`)
+				case "DescribeDBClusterSnapshots":
+					fmt.Fprint(w, `<DescribeDBClusterSnapshotsResponse><DescribeDBClusterSnapshotsResult><DBClusterSnapshots/></DescribeDBClusterSnapshotsResult></DescribeDBClusterSnapshotsResponse>`)
+				case "DescribeDBSubnetGroups", "DeleteDBSubnetGroup":
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `<ErrorResponse><Error><Code>DBSubnetGroupNotFoundFault</Code><Message>gone</Message></Error></ErrorResponse>`)
+				case "DeleteVpc":
+					id := r.Form.Get("VpcId")
+					mu.Lock()
+					deleted[id] = true
+					mu.Unlock()
+					fmt.Fprint(w, `<DeleteVpcResponse><return>true</return></DeleteVpcResponse>`)
+				default:
+					t.Errorf("unexpected AWS action %q", action)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer awsServer.Close()
+			githubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer fake-token", r.Header.Get("Authorization"))
+				id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/radius-project/radius/actions/runs/"), "/attempts/2")
+				assert.Contains(t, []string{"123", "456", "789"}, id)
+				mu.Lock()
+				checked[id] = true
+				mu.Unlock()
+				status := "completed"
+				if id == "456" {
+					status = "in_progress"
+				}
+				fmt.Fprintf(w, `{"id":%s,"run_attempt":2,"status":%q}`, id, status)
+			}))
+			defer githubServer.Close()
+			for key, value := range map[string]string{
+				"AWS_ENDPOINT_URL": awsServer.URL, "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "false",
+				"AWS_ACCESS_KEY_ID": "fake-key", "AWS_SECRET_ACCESS_KEY": "fake-secret", "AWS_SESSION_TOKEN": "",
+				"AWS_REGION": "us-west-2", "AWS_PROFILE": "", "AWS_EC2_METADATA_DISABLED": "true",
+				"AWS_CONFIG_FILE": filepath.Join(t.TempDir(), "config"),
+				"GITHUB_API_URL":  githubServer.URL, "GITHUB_TOKEN": "fake-token",
+				"CLEANUP_RUN_ID": "123", "CLEANUP_RUN_ATTEMPT": "2",
+			} {
+				t.Setenv(key, value)
+			}
+			command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^Test_AWSCleanupNetworks$", "-test.timeout=45s", "-test.v")
+			command.Env = append(os.Environ(), "RADIUS_TEST_AWS_NETWORK_CLEANUP="+mode)
+			output, err := command.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			require.NotContains(t, string(output), "--- SKIP")
+			mu.Lock()
+			defer mu.Unlock()
+			require.Equal(t, 2, listPages)
+			if mode == "run" {
+				require.Equal(t, map[string]bool{"vpc-123": true}, deleted)
+				require.Equal(t, map[string]bool{"123": true}, checked)
+			} else {
+				require.Equal(t, map[string]bool{"vpc-123": true, "vpc-789": true}, deleted)
+				require.Equal(t, map[string]bool{"123": true, "456": true, "789": true}, checked)
+				require.Contains(t, string(output), "is still active")
+			}
+		})
+	}
+}
+
 func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "..", ".github", "workflows", "cleanup-aws-test-networks.yaml")
 	data, err := os.ReadFile(path)
@@ -310,6 +422,7 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 		Concurrency struct {
 			Group            string `yaml:"group"`
 			CancelInProgress bool   `yaml:"cancel-in-progress"`
+			Queue            string `yaml:"queue"`
 		} `yaml:"concurrency"`
 		On struct {
 			WorkflowRun struct {
@@ -324,6 +437,7 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 			Steps       []struct {
 				Uses string            `yaml:"uses"`
 				Run  string            `yaml:"run"`
+				If   string            `yaml:"if"`
 				With map[string]any    `yaml:"with"`
 				Env  map[string]string `yaml:"env"`
 			} `yaml:"steps"`
@@ -332,13 +446,15 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal(data, &workflow))
 	require.Equal(t, "cleanup-aws-test-networks", workflow.Concurrency.Group)
 	require.False(t, workflow.Concurrency.CancelInProgress)
+	require.Equal(t, "max", workflow.Concurrency.Queue)
 	require.Equal(t, []string{"Functional Tests (with Cloud Resources)"}, workflow.On.WorkflowRun.Workflows)
 	require.Equal(t, []string{"completed"}, workflow.On.WorkflowRun.Types)
 	require.NotEmpty(t, workflow.On.Schedule)
 	job := workflow.Jobs["cleanup"]
 	require.Equal(t, "github.repository == 'radius-project/radius'", job.If)
 	require.Equal(t, "read", job.Permissions["actions"])
-	var checkouts, invocations int
+	require.Equal(t, "write", job.Permissions["issues"])
+	var checkouts, invocations, reports int
 	for _, step := range job.Steps {
 		require.NotContains(t, step.Uses, "download-artifact")
 		if strings.HasPrefix(step.Uses, "actions/checkout@") {
@@ -354,9 +470,15 @@ func TestAWSNetworkCleanupWorkflow(t *testing.T) {
 			require.Equal(t, "${{ github.event.workflow_run.id }}", step.Env["CLEANUP_RUN_ID"])
 			require.Equal(t, "${{ github.event.workflow_run.run_attempt }}", step.Env["CLEANUP_RUN_ATTEMPT"])
 		}
+		if strings.HasPrefix(step.Uses, "actions/github-script@") {
+			reports++
+			require.Equal(t, "failure()", step.If)
+			require.Contains(t, step.With["script"], "report-aws-network-cleanup-failure.mjs")
+		}
 	}
 	require.Equal(t, 1, checkouts)
 	require.Equal(t, 1, invocations)
+	require.Equal(t, 1, reports)
 }
 
 type networkRecoveryTransport func(*http.Request) (*http.Response, error)
@@ -368,7 +490,8 @@ func (f networkRecoveryTransport) RoundTrip(r *http.Request) (*http.Response, er
 func TestAWSNetworkStatefulRecovery(t *testing.T) {
 	for _, scenario := range []string{
 		"docdb-owned", "docdb-foreign-cluster", "docdb-delete-denied", "docdb-snapshot-denied", "docdb-local-snapshot-denied",
-		"docdb-snapshot-query-denied", "msk-owned", "msk-delete-denied",
+		"docdb-snapshot-query-denied", "docdb-failed-owned", "docdb-incompatible-network-owned", "docdb-incompatible-restore-owned",
+		"msk-owned", "msk-delete-denied",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
@@ -506,6 +629,11 @@ func TestAWSNetworkStatefulRecoveryProcess(t *testing.T) {
 				items := ""
 				if cluster {
 					state := "available"
+					for _, failure := range []string{"failed", "incompatible-network", "incompatible-restore"} {
+						if scenario == "docdb-"+failure+"-owned" {
+							state = failure
+						}
+					}
 					if clusterDeleting {
 						state = "deleting"
 					}

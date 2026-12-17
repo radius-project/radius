@@ -15,6 +15,7 @@ permissions: {}
 concurrency:
   group: cleanup-aws-test-networks
   cancel-in-progress: false
+  queue: max
 
 jobs:
   cleanup:
@@ -25,6 +26,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      issues: write
     steps:
       # Never execute the completed run's checkout or download its artifacts.
       - name: Checkout trusted cleanup code
@@ -55,3 +57,11 @@ jobs:
           RADIUS_TEST_AWS_NETWORK_CLEANUP: ${{ github.event_name == 'workflow_run' && 'run' || 'stale' }}
           CLEANUP_RUN_ID: ${{ github.event.workflow_run.id }}
           CLEANUP_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+
+      - name: Report cleanup failure
+        if: failure()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { default: report } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/report-aws-network-cleanup-failure.mjs`);
+            await report({ github, context });

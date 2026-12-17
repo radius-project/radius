@@ -563,7 +563,9 @@ func cleanupDocDBCluster(t *testing.T, client *docdb.Client, identifier string) 
 			if err != nil || cluster == nil {
 				return cluster == nil, err
 			}
-			if aws.ToString(cluster.Status) != "available" {
+			switch aws.ToString(cluster.Status) {
+			case "available", "failed", "incompatible-network", "incompatible-restore":
+			default:
 				return false, nil
 			}
 			t.Logf("deleting DocumentDB cluster %s", identifier)
