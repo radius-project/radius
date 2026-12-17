@@ -88,7 +88,7 @@ func NewCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 rad uninstall kubernetes
 
 # uninstall Radius from a specific Kubernetes cluster based on the Kubeconfig context
-rad uninstall kubernetes --kubecontext my-kubecontext`,
+rad uninstall kubernetes --context my-context`,
 		Args: cobra.ExactArgs(0),
 		RunE: framework.RunCommand(runner),
 	}
