@@ -328,7 +328,7 @@ test-scripts: test-long-running-azure
 
 .PHONY: test-dapr-helpers
 test-dapr-helpers: ## Runs Dapr test helper unit tests without a cluster
-	CGO_ENABLED=1 $(GOTEST_TOOL) ./test/functional-portable/daprrp/noncloud/resources -run '^TestWaitForRedis' -timeout ${TEST_TIMEOUT} $(GOTEST_OPTS)
+	CGO_ENABLED=1 $(GOTEST_TOOL) ./test/functional-portable/daprrp/noncloud/resources -run '^(TestWaitForRedis|TestCollectDaprStartupDiagnostics)' -timeout ${TEST_TIMEOUT} $(GOTEST_OPTS)
 
 .PHONY: test-docker-push
 test-docker-push: ## Tests image push recovery without Docker or a registry
