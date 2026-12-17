@@ -17,6 +17,8 @@ limitations under the License.
 package datamodel
 
 import (
+	"uuid"
+
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	rpv1 "github.com/radius-project/radius/pkg/rp/v1"
 )
@@ -36,6 +38,20 @@ type Application_v20250801preview struct {
 // ResourceTypeName returns the resource type name of the Application instance.
 func (e *Application_v20250801preview) ResourceTypeName() string {
 	return ApplicationResourceType_v20250801preview
+}
+
+// UpdateMetadata preserves the application's private identity across ordinary updates.
+func (e *Application_v20250801preview) UpdateMetadata(ctx *v1.ARMRequestContext, old *v1.BaseResource) {
+	updateScopeMetadata(&e.BaseResource, ctx, old)
+}
+
+func updateScopeMetadata(resource *v1.BaseResource, ctx *v1.ARMRequestContext, old *v1.BaseResource) {
+	resource.UpdateMetadata(ctx, old)
+	if old != nil && old.InstanceID != "" {
+		resource.InstanceID = old.InstanceID
+	} else {
+		resource.InstanceID = uuid.New().String()
+	}
 }
 
 // ApplyDeploymentOutput updates the status of the application with the output resources from the deployment and returns no error.

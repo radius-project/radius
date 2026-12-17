@@ -36,6 +36,11 @@ func (e *Environment_v20250801preview) ResourceTypeName() string {
 	return EnvironmentResourceType_v20250801preview
 }
 
+// UpdateMetadata preserves the environment's private identity across ordinary updates.
+func (e *Environment_v20250801preview) UpdateMetadata(ctx *v1.ARMRequestContext, old *v1.BaseResource) {
+	updateScopeMetadata(&e.BaseResource, ctx, old)
+}
+
 // EnvironmentProperties_v20250801preview represents the properties of the new environment schema.
 type EnvironmentProperties_v20250801preview struct {
 	// RecipePacks is the list of recipe pack resource IDs linked to this environment.

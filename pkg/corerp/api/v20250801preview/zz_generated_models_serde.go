@@ -91,12 +91,14 @@ func (a ApplicationGraphResource) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
 	populate(objectMap, "connections", a.Connections)
 	populate(objectMap, "diffHash", a.DiffHash)
+	populate(objectMap, "failureReason", a.FailureReason)
 	populate(objectMap, "id", a.ID)
 	populate(objectMap, "iconHash", a.IconHash)
 	populate(objectMap, "name", a.Name)
 	populate(objectMap, "outputResources", a.OutputResources)
 	populate(objectMap, "properties", a.Properties)
 	populate(objectMap, "provisioningState", a.ProvisioningState)
+	populate(objectMap, "recipe", a.Recipe)
 	populate(objectMap, "type", a.Type)
 	return json.Marshal(objectMap)
 }
@@ -116,6 +118,9 @@ func (a *ApplicationGraphResource) UnmarshalJSON(data []byte) error {
 		case "diffHash":
 			err = unpopulate(val, "DiffHash", &a.DiffHash)
 			delete(rawMsg, key)
+		case "failureReason":
+			err = unpopulate(val, "FailureReason", &a.FailureReason)
+			delete(rawMsg, key)
 		case "id":
 			err = unpopulate(val, "ID", &a.ID)
 			delete(rawMsg, key)
@@ -133,6 +138,9 @@ func (a *ApplicationGraphResource) UnmarshalJSON(data []byte) error {
 			delete(rawMsg, key)
 		case "provisioningState":
 			err = unpopulate(val, "ProvisioningState", &a.ProvisioningState)
+			delete(rawMsg, key)
+		case "recipe":
+			err = unpopulate(val, "Recipe", &a.Recipe)
 			delete(rawMsg, key)
 		case "type":
 			err = unpopulate(val, "Type", &a.Type)
@@ -448,6 +456,41 @@ func (b *BicepSettingsResourceListResult) UnmarshalJSON(data []byte) error {
 		}
 		if err != nil {
 			return fmt.Errorf("unmarshalling type %T: %s", b, err.Error())
+		}
+	}
+	return nil
+}
+
+// MarshalJSON implements the json.Marshaller interface for type DelegationCondition.
+func (d DelegationCondition) MarshalJSON() ([]byte, error) {
+	objectMap := make(map[string]any)
+	populate(objectMap, "delegatesTo", d.DelegatesTo)
+	populate(objectMap, "equals", d.Equals)
+	populate(objectMap, "property", d.Property)
+	return json.Marshal(objectMap)
+}
+
+// UnmarshalJSON implements the json.Unmarshaller interface for type DelegationCondition.
+func (d *DelegationCondition) UnmarshalJSON(data []byte) error {
+	var rawMsg map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMsg); err != nil {
+		return fmt.Errorf("unmarshalling type %T: %s", d, err.Error())
+	}
+	for key, val := range rawMsg {
+		var err error
+		switch key {
+		case "delegatesTo":
+			err = unpopulate(val, "DelegatesTo", &d.DelegatesTo)
+			delete(rawMsg, key)
+		case "equals":
+			err = unpopulate(val, "Equals", &d.Equals)
+			delete(rawMsg, key)
+		case "property":
+			err = unpopulate(val, "Property", &d.Property)
+			delete(rawMsg, key)
+		}
+		if err != nil {
+			return fmt.Errorf("unmarshalling type %T: %s", d, err.Error())
 		}
 	}
 	return nil
@@ -1013,6 +1056,9 @@ func (p *ProvidersKubernetes) UnmarshalJSON(data []byte) error {
 // MarshalJSON implements the json.Marshaller interface for type RecipeDefinition.
 func (r RecipeDefinition) MarshalJSON() ([]byte, error) {
 	objectMap := make(map[string]any)
+	populate(objectMap, "acceptsDelegationFrom", r.AcceptsDelegationFrom)
+	populate(objectMap, "delegateWhen", r.DelegateWhen)
+	populate(objectMap, "delegatesTo", r.DelegatesTo)
 	populate(objectMap, "kind", r.Kind)
 	populate(objectMap, "outputs", r.Outputs)
 	populate(objectMap, "parameters", r.Parameters)
@@ -1030,6 +1076,15 @@ func (r *RecipeDefinition) UnmarshalJSON(data []byte) error {
 	for key, val := range rawMsg {
 		var err error
 		switch key {
+		case "acceptsDelegationFrom":
+			err = unpopulate(val, "AcceptsDelegationFrom", &r.AcceptsDelegationFrom)
+			delete(rawMsg, key)
+		case "delegateWhen":
+			err = unpopulate(val, "DelegateWhen", &r.DelegateWhen)
+			delete(rawMsg, key)
+		case "delegatesTo":
+			err = unpopulate(val, "DelegatesTo", &r.DelegatesTo)
+			delete(rawMsg, key)
 		case "kind":
 			err = unpopulate(val, "Kind", &r.Kind)
 			delete(rawMsg, key)

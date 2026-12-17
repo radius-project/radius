@@ -18,6 +18,7 @@ import (
 
 	model "github.com/radius-project/radius/pkg/authz/execution"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/delegation"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	resources_aws "github.com/radius-project/radius/pkg/ucp/resources/aws"
@@ -45,33 +46,29 @@ var ErrAzureMetadataUnavailable = errors.New("UCP could not read the Azure subsc
 // engine names Azure pairs it needs.
 const azureMetadataRounds = 3
 
-// azureLookupGate decides, before UCP reads any Azure metadata for a
-// deployment, whether the caller may make UCP read it. A non-nil error is the
-// denial to return, and UCP reads nothing.
-type azureLookupGate func(ctx context.Context) error
+// lookupGate requires deployment write permission before preflight reads
+// Azure metadata or stored recipe registrations on behalf of the caller.
+type lookupGate func(ctx context.Context) error
 
-type azureLookupGateKey struct{}
+type lookupGateKey struct{}
 
-// withAzureLookupGate returns ctx carrying gate. Expand reads Azure metadata
-// only through a gate the Authority set for the request it is issuing.
-func withAzureLookupGate(ctx context.Context, gate azureLookupGate) context.Context {
-	return context.WithValue(ctx, azureLookupGateKey{}, gate)
+func withLookupGate(ctx context.Context, gate lookupGate) context.Context {
+	return context.WithValue(ctx, lookupGateKey{}, gate)
 }
 
-// azureGateError is a gate's denial, returned unchanged by Issue.
-type azureGateError struct{ err error }
+// lookupGateError is a gate's denial, returned unchanged by Issue.
+type lookupGateError struct{ err error }
 
-func (e *azureGateError) Error() string { return e.err.Error() }
-func (e *azureGateError) Unwrap() error { return e.err }
+func (e *lookupGateError) Error() string { return e.err.Error() }
+func (e *lookupGateError) Unwrap() error { return e.err }
 
-// checkAzureLookup runs the gate ctx carries. Without a gate it fails closed.
-func checkAzureLookup(ctx context.Context) error {
-	gate, _ := ctx.Value(azureLookupGateKey{}).(azureLookupGate)
+func checkLookup(ctx context.Context, unavailable error) error {
+	gate, _ := ctx.Value(lookupGateKey{}).(lookupGate)
 	if gate == nil {
-		return fmt.Errorf("%w: no authorization gate for the lookup", ErrAzureMetadataUnavailable)
+		return fmt.Errorf("%w: no authorization gate for the lookup", unavailable)
 	}
 	if err := gate(ctx); err != nil {
-		return &azureGateError{err: err}
+		return &lookupGateError{err: err}
 	}
 	return nil
 }
@@ -94,7 +91,7 @@ func (l *azureLookups) add(ctx context.Context, pair preflight.AzureScope) error
 		return ErrAzureMetadataUnavailable
 	}
 	if !l.gated {
-		if err := checkAzureLookup(ctx); err != nil {
+		if err := checkLookup(ctx, ErrAzureMetadataUnavailable); err != nil {
 			return err
 		}
 		l.gated = true
@@ -123,6 +120,7 @@ type PreflightResolver struct {
 	catalog  *authorization.Catalog
 	now      func() time.Time
 	azure    AzureMetadata
+	registry delegation.Registry
 }
 
 // NewPreflightResolver returns a resolver that uses clients, keyed by radius
@@ -166,6 +164,12 @@ func (r *PreflightResolver) WithUnusablePlanes(planes ...string) *PreflightResol
 // Without it such a deployment is denied before preflight.
 func (r *PreflightResolver) WithAzureMetadata(lookup AzureMetadata) *PreflightResolver {
 	r.azure = lookup
+	return r
+}
+
+// WithDelegationRegistry supplies the server-owned registrations for grouped provisioning.
+func (r *PreflightResolver) WithDelegationRegistry(registry delegation.Registry) *PreflightResolver {
+	r.registry = registry
 	return r
 }
 
@@ -577,24 +581,32 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 	if err != nil {
 		return DeploymentPlan{}, err
 	}
-	if result.InputDigest != input.Digest {
-		return DeploymentPlan{}, errors.New("deployment engine preflight input digest does not match the request")
-	}
-	if !sameFold(result.SecureParameterNames, input.SecureParameterNames) {
-		return DeploymentPlan{}, errors.New("deployment engine preflight secure parameters do not match the request")
-	}
-	if !result.Complete {
-		return DeploymentPlan{}, &PreflightIncompleteError{Reason: incompleteReason(result.Deployment.Operations)}
-	}
 	scope := path[:len(path)-len("/providers/microsoft.resources/deployments/")-len(match[3])]
-	if !model.SameID(result.Deployment.ID, path) || !model.SameID(result.Deployment.Scope, scope) {
-		return DeploymentPlan{}, errors.New("deployment engine preflight describes another deployment")
+	if err := validateExpansion(input, result, path, scope); err != nil {
+		return DeploymentPlan{}, err
 	}
 
 	e := expansion{seen: map[Route]bool{}, scopes: map[string]CloudScope{}, namespaces: map[string]EnvironmentNamespace{}}
 	e.add(Route{Method: http.MethodPut, Path: path})
 	if err := e.operations(result.Deployment.Operations); err != nil {
 		return DeploymentPlan{}, err
+	}
+	if r.registry != nil && delegation.HasDynamicWrites(result.Deployment.Operations) {
+		// The same deployment-write gate protects reads of Core registrations.
+		if !lookups.gated {
+			if err := checkLookup(ctx, ErrAdapterUnavailable); err != nil {
+				return DeploymentPlan{}, err
+			}
+		}
+		plan, err := delegation.NewResolver(r.registry).Resolve(ctx, result.Deployment)
+		if err != nil {
+			return DeploymentPlan{}, err
+		}
+		if len(plan.Groups) != 0 {
+			// Never issue an ordinary record for a group, even when every
+			// participant also appears as a separate PUT in the expansion.
+			return DeploymentPlan{}, &groupAuthorizationRequired{groups: plan.Groups}
+		}
 	}
 	// A deployment may name any number of applications and environments. An
 	// application it references but does not write is existing: the
@@ -660,6 +672,22 @@ func (r *PreflightResolver) Expand(ctx context.Context, req *http.Request) (Depl
 		EnvironmentNamespaces: environmentNamespaces,
 		ExpiresAt:             now.Add(DefaultLifetime),
 	}, nil
+}
+
+func validateExpansion(input preflight.Input, result *preflight.Result, path, scope string) error {
+	if result == nil || result.InputDigest != input.Digest {
+		return errors.New("deployment engine preflight input digest does not match the request")
+	}
+	if !sameFold(result.SecureParameterNames, input.SecureParameterNames) {
+		return errors.New("deployment engine preflight secure parameters do not match the request")
+	}
+	if !result.Complete {
+		return &PreflightIncompleteError{Reason: incompleteReason(result.Deployment.Operations)}
+	}
+	if !model.SameID(result.Deployment.ID, path) || !model.SameID(result.Deployment.Scope, scope) {
+		return errors.New("deployment engine preflight describes another deployment")
+	}
+	return nil
 }
 
 func incompleteReason(ops []preflight.Operation) string {

@@ -17,7 +17,9 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	"github.com/radius-project/radius/pkg/components/database"
+	"github.com/radius-project/radius/pkg/ucp/datamodel"
 	"github.com/radius-project/radius/pkg/ucp/frontend/controller/resourcegroups"
+	"github.com/radius-project/radius/pkg/ucp/internal/delegation"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 )
@@ -56,6 +58,7 @@ var errResourceNotFound = errors.New("the resource does not exist")
 // existing application's environment from the resource provider that owns
 // each, through the routing and transport UCP uses to proxy it.
 type environmentScopes struct {
+	db     database.Client
 	client *http.Client
 	// downstream returns the resource provider address for id, or an error
 	// wrapping errResourceNotFound when id's resource group does not exist.
@@ -70,6 +73,7 @@ func newEnvironmentScopes(db database.Client, transport http.RoundTripper, defau
 		return nil, fmt.Errorf("invalid default downstream %q", defaultDownstream)
 	}
 	return &environmentScopes{
+		db:     db,
 		client: &http.Client{Transport: transport},
 		downstream: func(ctx context.Context, id resources.ID, apiVersion string) (*url.URL, error) {
 			address, err := resourcegroups.ValidateDownstream(ctx, db, id, v1.LocationGlobal, apiVersion)
@@ -85,6 +89,46 @@ func newEnvironmentScopes(db database.Client, transport http.RoundTripper, defau
 			return address, nil
 		},
 	}, nil
+}
+
+// NewDelegationRegistry uses the same downstream routing and registered types as the Radius proxy.
+func NewDelegationRegistry(db database.Client, transport http.RoundTripper, defaultDownstream string) (delegation.Registry, error) {
+	return newEnvironmentScopes(db, transport, defaultDownstream)
+}
+
+// DelegationMetadata permits only the two Core resource types needed to select recipes.
+func (s *environmentScopes) DelegationMetadata(ctx context.Context, id string) ([]byte, error) {
+	_, body, err := s.read(ctx, id, map[string]string{
+		"radius.core/environments": "2025-08-01-preview",
+		"radius.core/recipepacks":  "2025-08-01-preview",
+	})
+	return body, err
+}
+
+// DelegationSchema resolves the exact version used by the engine, never a client-supplied schema.
+func (s *environmentScopes) DelegationSchema(ctx context.Context, id resources.ID, version string) (map[string]any, error) {
+	typeID, err := datamodel.ResourceTypeIDFromResourceID(id)
+	if err != nil {
+		return nil, err
+	}
+	resourceType, err := database.GetResource[datamodel.ResourceType](ctx, s.db, typeID.String())
+	if err != nil {
+		return nil, err
+	}
+	for _, capability := range resourceType.Properties.Capabilities {
+		if capability == datamodel.CapabilityManualResourceProvisioning {
+			return nil, errors.New("manual provisioning is incompatible with delegation")
+		}
+	}
+	versionID, err := resources.ParseResource(typeID.String() + "/apiVersions/" + version)
+	if err != nil || !strings.EqualFold(versionID.Type(), datamodel.APIVersionResourceType) || versionID.Name() != version {
+		return nil, errors.New("invalid delegation API version")
+	}
+	registered, err := database.GetResource[datamodel.APIVersion](ctx, s.db, versionID.String())
+	if err != nil {
+		return nil, err
+	}
+	return registered.Properties.Schema, nil
 }
 
 // CloudScope implements execution.EnvironmentScopes. Any failure other than a

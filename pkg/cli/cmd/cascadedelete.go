@@ -121,6 +121,10 @@ func DeleteResourcesInParallel(ctx context.Context, client clients.ApplicationsM
 	if err != nil {
 		return err
 	}
+	selected, err = deleteDelegatesFirst(ctx, client, out, selected, force)
+	if err != nil {
+		return err
+	}
 
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.SetLimit(maxParallelDeletes)
@@ -241,6 +245,28 @@ func DeleteResourcesInParallel(ctx context.Context, client clients.ApplicationsM
 		}
 	}
 	return err
+}
+
+// deleteDelegatesFirst drains each binding before the parallel owner wave. The parent application
+// is still live here, and concurrent delegate deletes would compete for the same owner claim.
+// A binding can affect ordering but never expand the user's selection.
+func deleteDelegatesFirst(ctx context.Context, client clients.ApplicationsManagementClient, out output.Interface, selected []generated.GenericResource, force bool) ([]generated.GenericResource, error) {
+	rest := make([]generated.GenericResource, 0, len(selected))
+	for _, resource := range selected {
+		status, _ := resource.Properties["status"].(map[string]any)
+		target, _ := status["delegationTarget"].(string)
+		if target == "" || resource.ID == nil || resource.Type == nil {
+			rest = append(rest, resource)
+			continue
+		}
+		out.LogInfo(MsgDeletingResource, *resource.ID)
+		result, err := client.DeleteResource(ctx, *resource.Type, *resource.ID, force)
+		if err != nil && !clients.Is404Error(err) {
+			return nil, fmt.Errorf("failed to remove delegate %s before owner cleanup: %w", *resource.ID, err)
+		}
+		LogSkippedRecipeDeployments(out, *resource.ID, result)
+	}
+	return rest, nil
 }
 
 // PendingRecipeDeployments reads status.pendingRecipeDeployments from a resource's properties.

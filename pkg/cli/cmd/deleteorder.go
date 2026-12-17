@@ -207,7 +207,11 @@ func DeleteResourcesInTiers(ctx context.Context, client clients.ApplicationsMana
 			continue
 		}
 
-		if err := deleteResourceTier(ctx, client, out, tier, force); err != nil {
+		remaining, err := deleteDelegatesFirst(ctx, client, out, tier, force)
+		if err != nil {
+			return err
+		}
+		if err := deleteResourceTier(ctx, client, out, remaining, force); err != nil {
 			return err
 		}
 	}

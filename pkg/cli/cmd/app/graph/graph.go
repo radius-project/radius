@@ -60,8 +60,9 @@ func NewCommand(factory framework.Factory) (*cobra.Command, framework.Runner) {
 
 When invoked with the name of a deployed application, either as an argument or
 with the --application flag, the command queries the Radius control plane and
-prints the deployed graph computed from stored resources (Kind: Connection
-edges only).
+prints the deployed graph computed from stored connections and provisioning
+relationships. Delegated resources identify their owner; available recipe,
+listener and failure details are shown with each resource.
 
 When invoked with --application <name> AND a path to the application's
 app.bicep, the command additionally compiles the template locally, extracts the

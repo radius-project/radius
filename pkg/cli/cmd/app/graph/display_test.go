@@ -24,6 +24,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDisplayProvisioningOwnerAndCurrentListener(t *testing.T) {
+	t.Parallel()
+	const root = "/planes/radius/local/resourceGroups/demo/providers/"
+	route := &corerpv20250801.ApplicationGraphResource{
+		ID: new(root + "Radius.Compute/routes/events"), Name: new("events"), Type: new("Radius.Compute/routes"),
+		ProvisioningState: new("Succeeded"),
+		Properties:        map[string]any{"listener": map[string]any{"hostname": "private.example", "port": float64(9000), "protocol": "TCP"}},
+		Recipe:            &corerpv20250801.RecipeStatus{TemplateKind: new("bicep"), TemplatePath: new("registry.example/containers:v1")},
+		Connections: []*corerpv20250801.ApplicationGraphConnection{{
+			ID: new(root + "Radius.Compute/containers/server"), Direction: new(corerpv20250801.DirectionOutbound), Kind: new(corerpv20250801.ConnectionKindDelegation),
+		}},
+	}
+	render := func() string { return display([]*corerpv20250801.ApplicationGraphResource{route}, "demo") }
+	require.Contains(t, render(), "events is provisioned by server (Radius.Compute/containers)")
+	require.Contains(t, render(), "Listener: TCP private.example:9000")
+	require.Contains(t, render(), "Recipe: bicep registry.example/containers:v1")
+	route.ProvisioningState, route.FailureReason = new("Failed"), new("TargetRecipeFailed")
+	require.Contains(t, render(), "Provisioning failed: TargetRecipeFailed")
+	require.NotContains(t, render(), "Listener:")
+}
+
 func Test_display(t *testing.T) {
 	t.Run("empty graph", func(t *testing.T) {
 		graph := []*corerpv20250801.ApplicationGraphResource{}

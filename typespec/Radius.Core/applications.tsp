@@ -136,7 +136,7 @@ model ApplicationGraphConnection {
   @doc("The direction of the connection. 'Outbound' indicates this connection specifies the ID of the destination and 'Inbound' indicates indicates this connection specifies the ID of the source.")
   direction: Direction;
 
-  @doc("Discriminator identifying the origin of this edge. 'Connection' edges are author-declared entries under properties.connections. 'Dependency' edges are implicit dependencies derived from Bicep's dependsOn list (static graph only in Phase 1). Every emitted edge carries a kind.")
+  @doc("The origin of this edge. Only the server can report a Delegation edge from a saved provisioning relationship.")
   kind: ConnectionKind;
 }
 
@@ -149,13 +149,16 @@ enum Direction {
   Inbound,
 }
 
-@doc("The origin of a connection: 'Connection' for author-declared entries in properties.connections, 'Dependency' for implicit entries derived from Bicep's dependsOn list.")
+@doc("The origin of a relationship in the application graph.")
 enum ConnectionKind {
   @doc("The edge was declared by the author in properties.connections.")
   Connection,
 
   @doc("The edge was inferred from a Bicep dependsOn entry (implicit dependency). Not emitted by the runtime graph in Phase 1 — runtime dependency extraction is Phase 2.")
   Dependency,
+
+  @doc("The outbound resource is provisioned by the destination's recipe. Only the destination owns platform resources.")
+  Delegation,
 }
 
 @doc("Describes a resource in the application graph.")
@@ -179,6 +182,12 @@ model ApplicationGraphResource {
 
   @doc("provisioningState of this resource.")
   provisioningState: string;
+
+  @doc("Recipe used for the last successful provisioning, inherited from the owner for a delegated resource. Does not include parameters or credentials.")
+  recipe?: RecipeStatus;
+
+  @doc("A stable reason code for a failed delegation operation, not a provider error message.")
+  failureReason?: string;
 
   @doc("Stable hash over the authorable properties of this resource and its sorted dependsOn list. Used by tooling to classify resources as added, removed, modified, or unchanged across graphs. Format: 'sha256:{hex}'.")
   diffHash?: string;

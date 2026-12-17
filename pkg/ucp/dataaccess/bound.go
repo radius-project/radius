@@ -66,6 +66,23 @@ type Resolver struct {
 	Direct database.Client
 }
 
+// CheckDelegationAccess rejects grouped provisioning under a single-resource operation.
+// A later publication PUT cannot authorize earlier writes to the owner or its members.
+func CheckDelegationAccess(ctx context.Context, mode authz.Mode, resolver *Resolver, target string) error {
+	held, bound := OperationFromContext(ctx)
+	direct := func(m authz.Mode) bool { return m == "" || m == authz.ModeOff || m == authz.ModeDryRun }
+	if !bound && direct(mode) && (resolver == nil || direct(resolver.Mode)) {
+		return nil
+	}
+	action := "delegate"
+	if bound {
+		action, target = held.Work.Action, held.Work.ResourceID
+	}
+	return fmt.Errorf("grouped provisioning requires multi-resource authorization: %w", &authz.DeniedError{
+		Code: v1.CodeAuthorizationUnavailable, Action: action, Target: target,
+	})
+}
+
 // Store returns the database client for ctx.
 func (r *Resolver) Store(ctx context.Context) (database.Client, error) {
 	if r == nil {

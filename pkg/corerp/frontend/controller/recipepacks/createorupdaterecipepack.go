@@ -25,6 +25,8 @@ import (
 	"github.com/radius-project/radius/pkg/armrpc/rest"
 	"github.com/radius-project/radius/pkg/corerp/datamodel"
 	"github.com/radius-project/radius/pkg/corerp/datamodel/converter"
+	"github.com/radius-project/radius/pkg/recipes"
+	"github.com/radius-project/radius/pkg/ucp/dataaccess"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
 )
 
@@ -54,6 +56,17 @@ func (r *CreateOrUpdateRecipePack) Run(ctx context.Context, w http.ResponseWrite
 	newResource, err := r.GetResourceFromRequest(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if err := recipes.ValidateRecipePack(newResource.Properties.Recipes); err != nil {
+		return rest.NewBadRequestResponse(err.Error()), nil
+	}
+	for _, definition := range newResource.Properties.Recipes {
+		if definition.DelegateWhen != nil || definition.Kind == datamodel.RecipeKindDelegated || len(definition.AcceptsDelegationFrom) > 0 {
+			if err := dataaccess.CheckDelegationAccess(ctx, r.Options().Authorization.Mode, r.Options().DataAccess, serviceCtx.ResourceID.String()); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	old, etag, err := r.GetResource(ctx, serviceCtx.ResourceID)
 	if err != nil {

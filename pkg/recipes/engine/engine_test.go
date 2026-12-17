@@ -17,6 +17,7 @@ limitations under the License.
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -49,6 +50,75 @@ func setup(t *testing.T) (engine, configloader.MockConfigurationLoader, recipedr
 		options: options,
 	}
 	return engine, *cfgLoader, *mDriver, *mDriverWithSecrets, *secretLoader
+}
+
+func TestEngineDelegationValidation(t *testing.T) {
+	t.Parallel()
+	const route = "/planes/radius/local/resourceGroups/rg/providers/Radius.Compute/routes/route"
+	valid := recipes.IncomingReference{ID: route, Type: "Radius.Compute/routes", APIVersion: "2025-08-01-preview", Revision: "desired-1", Properties: map[string]any{}}
+	for _, tt := range []struct {
+		name     string
+		incoming []recipes.IncomingReference
+		output   *recipes.RecipeOutput
+		invoke   bool
+		error    string
+	}{
+		{"missing complete input set", nil, nil, false, "complete related desired inputs"},
+		{"empty set", []recipes.IncomingReference{}, &recipes.RecipeOutput{}, true, ""},
+		{"combined result", []recipes.IncomingReference{valid}, &recipes.RecipeOutput{DelegatedOutputs: []recipes.DelegatedOutput{{ID: route, Revision: valid.Revision, Values: map[string]any{}}}}, true, ""},
+		{"missing delegate result", []recipes.IncomingReference{valid}, &recipes.RecipeOutput{Resources: []string{"owned-platform-resource"}}, true, "missing delegated outputs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			engine, loader, driver, _, _ := setup(t)
+			metadata := recipes.ResourceMetadata{IncomingReferences: tt.incoming}
+			config := &recipes.Configuration{}
+			definition := &recipes.EnvironmentDefinition{Driver: recipes.TemplateKindBicep, AcceptsDelegationFrom: []string{"Radius.Compute/routes"}}
+			loader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(config, nil)
+			loader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(definition, nil)
+			if tt.invoke {
+				driver.EXPECT().Execute(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, options recipedriver.ExecuteOptions) (*recipes.RecipeOutput, error) {
+					require.Equal(t, tt.incoming, options.Recipe.IncomingReferences)
+					return tt.output, nil
+				}).Times(1)
+			}
+			result, err := engine.Execute(t.Context(), ExecuteOptions{Recipe: metadata})
+			if tt.error == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tt.error)
+			}
+			require.Same(t, tt.output, result)
+		})
+	}
+}
+
+func TestConditionalDelegationRejectsWrongDriverAndPolicyOverrides(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		kind, key, message string
+	}{
+		{"TCP", "", "through its target recipe"},
+		{"HTTP", "AllowHTTPRoutes", "cannot override"},
+		{"HTTP", "tcpIngress", "cannot override"},
+	} {
+		t.Run(tt.kind+tt.key, func(t *testing.T) {
+			e, loader, _, _, _ := setup(t)
+			metadata := recipes.ResourceMetadata{Properties: map[string]any{"kind": tt.kind}}
+			if tt.key != "" {
+				metadata.Parameters = map[string]any{tt.key: true}
+			}
+			loader.EXPECT().LoadConfiguration(gomock.Any(), metadata).Return(&recipes.Configuration{}, nil)
+			loader.EXPECT().LoadRecipe(gomock.Any(), &metadata).Return(&recipes.EnvironmentDefinition{
+				Driver:       recipes.TemplateKindBicep,
+				Parameters:   map[string]any{"allowHttpRoutes": false, "tcpIngress": []any{}},
+				DelegateWhen: &datamodel.DelegationCondition{Property: "kind", Equals: "TCP", DelegatesTo: "Radius.Compute/containers"},
+			}, nil)
+			result, err := e.Execute(t.Context(), ExecuteOptions{Recipe: metadata})
+			require.ErrorContains(t, err, tt.message)
+			require.Nil(t, result)
+		})
+	}
 }
 
 func Test_Engine_Execute_Success(t *testing.T) {

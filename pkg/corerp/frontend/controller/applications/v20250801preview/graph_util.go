@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -257,12 +258,14 @@ func computeGraph(applicationResources []generated.GenericResource, environmentR
 	// - Resources that "external":  ok, _ := resourcesByIDInApplication[id]; !ok (not in the map)
 	resources := []generated.GenericResource{}
 	resourcesByIDInApplication := map[string]bool{}
+	visible := make(map[string]generated.GenericResource, len(applicationResources))
 
 	for _, resource := range applicationResources {
 		resources = append(resources, resource)
 
 		// Application-scoped resources are by definition "in" the application
 		resourcesByIDInApplication[to.String(resource.ID)] = true
+		visible[strings.ToLower(to.String(resource.ID))] = resource
 	}
 
 	for _, resource := range environmentResources {
@@ -298,6 +301,27 @@ func computeGraph(applicationResources []generated.GenericResource, environmentR
 		connections := resolveConnections(resource, connectionsPath, connectionsResolver(resources))
 		// Resolve Outbound connections based on 'routes'.
 		connections = append(connections, resolveConnections(resource, routesPath, routesPathResolver(resources))...)
+		status, _ := resource.Properties["status"].(map[string]any)
+		recipeStatus := status
+		if target, _ := status["delegationTarget"].(string); target != "" {
+			// Never introduce a node from a status string. Both ends must already be visible in this application.
+			recipeStatus = nil
+			if owner, ok := visible[strings.ToLower(target)]; ok && resourcesByIDInApplication[*resource.ID] && sameOwnershipScope(resource, owner) {
+				connections = append(connections, &corerpv20250801preview.ApplicationGraphConnection{
+					ID: owner.ID, Direction: to.Ptr(corerpv20250801preview.DirectionOutbound), Kind: to.Ptr(corerpv20250801preview.ConnectionKindDelegation),
+				})
+				recipeStatus, _ = owner.Properties["status"].(map[string]any)
+			}
+		}
+		if to.String(applicationGraphResource.ProvisioningState) == string(v1.ProvisioningStateSucceeded) {
+			applicationGraphResource.Recipe = graphRecipe(recipeStatus)
+		} else if to.String(applicationGraphResource.ProvisioningState) == string(v1.ProvisioningStateFailed) {
+			reason, _ := status["delegationFailure"].(string)
+			switch reason {
+			case "DelegationPreparationFailed", "TargetRecipeFailed", "NativeCompletionUnknown", "RecipeSetupFailed", "MissingRecipeResult", "ResultPublicationFailed":
+				applicationGraphResource.FailureReason = &reason
+			}
+		}
 
 		sort.Slice(connections, func(i, j int) bool {
 			return to.String(connections[i].ID) < to.String(connections[j].ID)
@@ -381,10 +405,7 @@ func computeGraph(applicationResources []generated.GenericResource, environmentR
 				connectionInbound := corerpv20250801preview.ApplicationGraphConnection{
 					ID:        new(id),
 					Direction: to.Ptr(corerpv20250801preview.DirectionInbound), //Direction is set with respect to Resource defining this connection
-					// Every edge produced so far is of Kind: Connection.
-					// Later we will merge the edges supplied as argument to this function,
-					// which are of Kind: Dependency
-					Kind: to.Ptr(corerpv20250801preview.ConnectionKindConnection),
+					Kind:      connection.Kind,
 				}
 				connectionsByDestination[otherID] = append(connectionsByDestination[otherID], connectionInbound)
 			} else {
@@ -415,7 +436,9 @@ func computeGraph(applicationResources []generated.GenericResource, environmentR
 
 		// Print connections in stable order.
 		sort.Slice(entry.Connections, func(i, j int) bool {
-			// Connections are guaranteed to have a name.
+			if to.String(entry.Connections[i].ID) == to.String(entry.Connections[j].ID) {
+				return *entry.Connections[i].Kind < *entry.Connections[j].Kind
+			}
 			return to.String(entry.Connections[i].ID) < to.String(entry.Connections[j].ID)
 		})
 
@@ -429,6 +452,42 @@ func computeGraph(applicationResources []generated.GenericResource, environmentR
 	edges.MergeDependencyEdges(&graph, dependsOnEdges)
 
 	return &graph
+}
+
+func sameOwnershipScope(source, target generated.GenericResource) bool {
+	from, err := resources.ParseResource(to.String(source.ID))
+	if err != nil {
+		return false
+	}
+	toID, err := resources.ParseResource(to.String(target.ID))
+	if err != nil || resources.IDEquals(from, toID) || !strings.EqualFold(from.RootScope(), toID.RootScope()) {
+		return false
+	}
+	for _, key := range []string{"application", "environment"} {
+		a, _ := source.Properties[key].(string)
+		b, _ := target.Properties[key].(string)
+		if a == "" || !strings.EqualFold(a, b) {
+			return false
+		}
+	}
+	return true
+}
+
+// Exclude URL credentials, query strings, fragments and control characters. Never project the full status bag.
+var graphRecipeReference = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._:/-]*(@sha256:[a-f0-9]{64})?$`)
+
+func graphRecipe(status map[string]any) *corerpv20250801preview.RecipeStatus {
+	recipe, _ := status["recipe"].(map[string]any)
+	kind, _ := recipe["templateKind"].(string)
+	path, _ := recipe["templatePath"].(string)
+	if (kind != "bicep" && kind != "terraform") || !graphRecipeReference.MatchString(path) {
+		return nil
+	}
+	out := &corerpv20250801preview.RecipeStatus{TemplateKind: &kind, TemplatePath: &path}
+	if version, ok := recipe["templateVersion"].(string); ok && graphRecipeReference.MatchString(version) {
+		out.TemplateVersion = &version
+	}
+	return out
 }
 
 // applicationGraphResourceFromID creates a applicationGraphResource from a resource ID.

@@ -173,6 +173,8 @@ type TrackedResource struct {
 
 // InternalMetadata represents internal DataModel specific metadata.
 type InternalMetadata struct {
+	// InstanceID distinguishes successive lifetimes of a resource used as a delegation scope.
+	InstanceID string `json:"instanceId,omitempty"`
 	// TenantID is the tenant id of the resource.
 	TenantID string `json:"tenantId"`
 	// CreatedAPIVersion is an api-version used when creating this model.
@@ -181,6 +183,8 @@ type InternalMetadata struct {
 	UpdatedAPIVersion string `json:"updatedApiVersion,omitempty"`
 	// AsyncProvisioningState is the provisioning state for async operation.
 	AsyncProvisioningState ProvisioningState `json:"provisioningState,omitempty"`
+	// DeletionRequested preserves delete intent while the async worker reports Updating.
+	DeletionRequested bool `json:"deletionRequested,omitempty"`
 }
 
 // BaseResource represents common resource properties used for all resources.

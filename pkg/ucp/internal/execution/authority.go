@@ -25,6 +25,7 @@ import (
 	"github.com/radius-project/radius/pkg/components/database"
 	api "github.com/radius-project/radius/pkg/ucp/api/authorization/v20250801preview"
 	"github.com/radius-project/radius/pkg/ucp/authorization"
+	"github.com/radius-project/radius/pkg/ucp/internal/delegation"
 	"github.com/radius-project/radius/pkg/ucp/internal/execution/preflight"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
@@ -392,8 +393,12 @@ func (a *Authority) plan(ctx context.Context, req *http.Request, submitter strin
 	if !verified || err != nil {
 		return model.Approval{}, time.Time{}, user, denial(v1.CodeInvalidAuthenticationInfo, req, err)
 	}
-	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, a.rootAzureGate(req, identity)), req)
+	plan, err := a.options.Work.Expand(withLookupGate(ctx, a.rootLookupGate(req, identity)), req)
 	if err != nil {
+		if groups, ok := errors.AsType[*groupAuthorizationRequired](err); ok {
+			user, err = a.checkGroupWrites(ctx, req, identity, groups)
+			return model.Approval{}, time.Time{}, user, err
+		}
 		return model.Approval{}, time.Time{}, user, expandError(req, err)
 	}
 	if err := a.bindApplicationEnvironments(ctx, req, &plan); err != nil {
@@ -549,7 +554,7 @@ func (a *Authority) issueNested(ctx context.Context, parentRecordID string, req 
 	// The caller is the parent's engine, which UCP authorized when it issued
 	// the parent; the environment's credential limits the pairs it reads.
 	gate := func(context.Context) error { return nil }
-	plan, err := a.options.Work.Expand(withAzureLookupGate(ctx, gate), req)
+	plan, err := a.options.Work.Expand(withLookupGate(ctx, gate), req)
 	if err != nil {
 		return nil, expandError(req, err)
 	}
@@ -1531,6 +1536,9 @@ func decodeSubject(subject string) (api.Principal, error) {
 // endpoint UCP cannot use is an unavailable adapter that names only the plane.
 // Other failures are generic denials that never return engine or transport text.
 func expandError(req *http.Request, err error) error {
+	if errors.Is(err, delegation.ErrInvalidInput) {
+		return badRequest(err)
+	}
 	if errors.Is(err, ErrMalformedDeployment) {
 		return badRequest(ErrMalformedDeployment)
 	}
@@ -1563,17 +1571,15 @@ func expandError(req *http.Request, err error) error {
 	if unusable, ok := errors.AsType[*UnusablePlaneError](err); ok {
 		return &UnusablePlaneError{Plane: unusable.Plane}
 	}
-	if gate, ok := errors.AsType[*azureGateError](err); ok {
+	if gate, ok := errors.AsType[*lookupGateError](err); ok {
 		return gate.err
 	}
 	return denial(v1.CodeAuthorizationUnavailable, req, err)
 }
 
-// rootAzureGate returns the gate for a root deployment's Azure metadata
-// lookup. The caller must hold the deployment write under user policy, as for
-// any other deployment request, before UCP reads anything. The environment's
-// credential, not its declared scope, limits the pairs UCP reads.
-func (a *Authority) rootAzureGate(req *http.Request, identity authorization.Identity) azureLookupGate {
+// rootLookupGate checks the caller's deployment write before any metadata
+// lookup. The environment's credential still limits the Azure pairs UCP reads.
+func (a *Authority) rootLookupGate(req *http.Request, identity authorization.Identity) lookupGate {
 	return func(ctx context.Context) error {
 		checks, err := mapRoute(a.options.Catalog, Route{Method: req.Method, Path: req.URL.EscapedPath()})
 		if err != nil || len(checks) != 1 {

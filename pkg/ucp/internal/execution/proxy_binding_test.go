@@ -65,6 +65,46 @@ func countOperations(t *testing.T, s *Store) int {
 	return n
 }
 
+func TestProxySubmitsOnlyTheServerPlannedTemplate(t *testing.T) {
+	t.Parallel()
+	server := pfEngine(t, groupOperations, nil)
+	db := inmemory.NewClient()
+	id := resources.MustParse(pfDeployment)
+	seedRoute(t, db, id)
+	sm := statusmanager.NewMockStatusManager(gomock.NewController(t))
+	sm.EXPECT().QueueAsyncOperation(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	downstream := &downstreamRecorder{}
+	registry := groupRegistry{groupEnv: groupEnvBody, groupPack: groupPackBody}
+	controller, err := radius_ctrl.NewProxyController(armrpc_controller.Options{DatabaseClient: db, StatusManager: sm},
+		downstream, server.URL, radius_ctrl.WithDeploymentPlanner(func(req *http.Request, endpoint string) rest.Response {
+			if err := PrepareUnboundDeployment(req, endpoint, http.DefaultTransport, registry, false); err != nil {
+				return ErrorResponse(req.Context(), err, req.Method, req.URL.Path)
+			}
+			return nil
+		}))
+	require.NoError(t, err)
+	run := func() *httptest.ResponseRecorder {
+		req := pfRequest(notificationDeployment(t))
+		ctx := v1.WithARMRequestContext(t.Context(), &v1.ARMRequestContext{APIVersion: "2020-10-01", ResourceID: id, OriginalURL: *req.URL})
+		w := httptest.NewRecorder()
+		resp, err := controller.Run(ctx, w, req.WithContext(ctx))
+		require.NoError(t, err)
+		if resp != nil {
+			require.NoError(t, resp.Apply(ctx, w, req))
+		}
+		return w
+	}
+	require.Equal(t, http.StatusAccepted, run().Code)
+	require.Len(t, downstream.forwards, 1)
+	body, err := io.ReadAll(downstream.forwards[0].Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "__radiusDelegatingResources")
+	require.NotContains(t, string(server.Requests()[0].Body), "__radiusDelegatingResources")
+	delete(registry, groupPack)
+	require.NotEqual(t, http.StatusAccepted, run().Code)
+	require.Len(t, downstream.forwards, 1, "a failed lookup must stop the original PUT")
+}
+
 // The proxy controller passes the caller's escaped path to the binder, so a
 // named callback that escapes a character its canonical form does not is
 // refused before an operation is created or the request is forwarded, while

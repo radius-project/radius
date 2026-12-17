@@ -73,6 +73,7 @@ func (e *DefaultAsyncDelete[P, T]) Run(ctx context.Context, w http.ResponseWrite
 			return resp, err
 		}
 	}
+	P(old).GetBaseResource().DeletionRequested = true
 
 	if r, err := e.PrepareAsyncDeleteOperation(ctx, old, e.AsyncOperationTimeout(), &etag, force); r != nil || err != nil {
 		return r, err

@@ -64,25 +64,25 @@
       "$ref": "radius/radius.compute/2025-08-01-preview/types.json#/227"
     },
     "Radius.Core/applications@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/70"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/71"
     },
     "Radius.Core/bicepSettings@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/103"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/104"
     },
     "Radius.Core/environments@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/137"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/138"
     },
     "Radius.Core/recipePacks@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/171"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/175"
     },
     "Radius.Core/terraformSettings@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/214"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/218"
     },
     "Radius.Core/roleDefinitions@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/224"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/228"
     },
     "Radius.Core/roleAssignments@2025-08-01-preview": {
-      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/240"
+      "$ref": "radius/radius.core/2025-08-01-preview/types.json#/244"
     },
     "Radius.Data/mongoDatabases@2025-08-01-preview": {
       "$ref": "radius/radius.data/2025-08-01-preview/types.json#/20"

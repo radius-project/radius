@@ -22,6 +22,9 @@ import (
 
 const RecipePackResourceType = "Radius.Core/recipePacks"
 
+// RecipeKindDelegated contributes desired inputs to another resource's provisioning recipe.
+const RecipeKindDelegated = "delegated"
+
 // RecipePack represents the 2025-08-01-preview recipe pack resource.
 type RecipePack struct {
 	v1.BaseResource
@@ -47,13 +50,20 @@ type RecipePackProperties struct {
 	ReferencedBy []string `json:"referencedBy,omitempty"`
 }
 
+// DelegationCondition selects instances by one top-level resource input.
+type DelegationCondition struct {
+	Property    string `json:"property"`
+	Equals      string `json:"equals"`
+	DelegatesTo string `json:"delegatesTo"`
+}
+
 // RecipeDefinition represents a recipe definition in the datamodel.
 type RecipeDefinition struct {
 	// Kind is the type of recipe (e.g., terraform, bicep).
 	Kind string `json:"kind"`
 
 	// Source is the URL or path to the recipe source.
-	Source string `json:"source"`
+	Source string `json:"source,omitempty"`
 
 	// Parameters to pass to the recipe.
 	Parameters map[string]any `json:"parameters,omitempty"`
@@ -68,4 +78,13 @@ type RecipeDefinition struct {
 
 	// PlainHTTP connects to the source using HTTP (not-HTTPS).
 	PlainHTTP bool `json:"plainHTTP,omitempty"`
+
+	// DelegatesTo names the target Radius resource type, not an instance or property path.
+	DelegatesTo string `json:"delegatesTo,omitempty"`
+
+	// AcceptsDelegationFrom lists resource types accepted by this provisioning recipe.
+	AcceptsDelegationFrom []string `json:"acceptsDelegationFrom,omitempty"`
+
+	// DelegateWhen replaces this provisioning definition only for matching inputs.
+	DelegateWhen *DelegationCondition `json:"delegateWhen,omitempty"`
 }

@@ -108,7 +108,7 @@ func (f *authorityFixture) Expand(ctx context.Context, req *http.Request) (Deplo
 	f.expanded = append(f.expanded, req)
 	f.callbacksMu.Unlock()
 	if f.azure {
-		if err := checkAzureLookup(ctx); err != nil {
+		if err := checkLookup(ctx, ErrAzureMetadataUnavailable); err != nil {
 			return DeploymentPlan{}, err
 		}
 		f.azureLookups++

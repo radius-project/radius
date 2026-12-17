@@ -76,6 +76,8 @@ type ProxyController struct {
 	// binder binds a delegated operation to the proxied request. It is nil when component
 	// authorization is off.
 	binder RequestBinder
+
+	planDeployment func(*http.Request, string) armrpc_rest.Response
 }
 
 // RequestBinder binds a delegated operation to a proxied request. It returns the request to
@@ -91,6 +93,13 @@ type ProxyOption func(*ProxyController)
 func WithRequestBinder(binder RequestBinder) ProxyOption {
 	return func(p *ProxyController) {
 		p.binder = binder
+	}
+}
+
+// WithDeploymentPlanner enables server planning only on the non-record path.
+func WithDeploymentPlanner(plan func(*http.Request, string) armrpc_rest.Response) ProxyOption {
+	return func(p *ProxyController) {
+		p.planDeployment = plan
 	}
 }
 
@@ -175,7 +184,18 @@ func (p *ProxyController) Run(ctx context.Context, w http.ResponseWriter, req *h
 		}
 	}
 
+	if p.planDeployment != nil && req.Method == http.MethodPut && strings.EqualFold(id.Type(), "Microsoft.Resources/deployments") {
+		if response := p.planDeployment(proxyReq, downstreamURL.String()); response != nil {
+			return response, nil
+		}
+	}
+
 	interceptor := &responseInterceptor{Inner: p.transport}
+	if p.binder == nil && req.Method == http.MethodGet && len(id.TypeSegments()) > 0 && strings.EqualFold(id.TypeSegments()[0].Type, "Microsoft.Resources/deployments") {
+		interceptor.Rewrite = func(response *http.Response) error {
+			return expandDelegatedDeploymentOutputs(ctx, p.DatabaseClient(), response)
+		}
+	}
 	sender := proxy.NewARMProxy(proxy.ReverseProxyOptions{RoundTripper: interceptor}, downstreamURL, nil)
 	sender.ServeHTTP(w, proxyReq)
 
@@ -269,7 +289,7 @@ func (p *ProxyController) ShouldTrackRequest(httpMethod string, id resources.ID,
 		return false
 	}
 
-	if resp.StatusCode < 200 && resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false // Not a success
 	}
 
@@ -370,7 +390,8 @@ retry:
 //
 // This type is NOT thread-safe and should be created and used per-request.
 type responseInterceptor struct {
-	Inner http.RoundTripper
+	Inner   http.RoundTripper
+	Rewrite func(*http.Response) error
 
 	Response *http.Response
 	Error    error
@@ -379,5 +400,11 @@ type responseInterceptor struct {
 // RoundTrip implements http.RoundTripper by capturing the response and error.
 func (i *responseInterceptor) RoundTrip(req *http.Request) (*http.Response, error) {
 	i.Response, i.Error = i.Inner.RoundTrip(req)
+	if i.Error == nil && i.Response != nil && i.Rewrite != nil {
+		if err := i.Rewrite(i.Response); err != nil {
+			i.Error = err
+			return nil, err
+		}
+	}
 	return i.Response, i.Error
 }

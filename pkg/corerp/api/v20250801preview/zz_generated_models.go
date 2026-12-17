@@ -14,9 +14,7 @@ type ApplicationGraphConnection struct {
 	// REQUIRED; The resource ID
 	ID *string
 
-	// REQUIRED; Discriminator identifying the origin of this edge. 'Connection' edges are author-declared entries under properties.connections.
-	// 'Dependency' edges are implicit dependencies derived from Bicep's dependsOn list (static graph only in Phase 1). Every
-	// emitted edge carries a kind.
+	// REQUIRED; The origin of this edge. Only the server can report a Delegation edge from a saved provisioning relationship.
 	Kind *ConnectionKind
 }
 
@@ -60,6 +58,9 @@ type ApplicationGraphResource struct {
 	// resources as added, removed, modified, or unchanged across graphs. Format: 'sha256:{hex}'.
 	DiffHash *string
 
+	// A stable reason code for a failed delegation operation, not a provider error message.
+	FailureReason *string
+
 	// SHA-256 hex of the resource type's icon SVG, matching `iconHash` on the resource-type registry. Null when the type has
 	// no icon registered. The bytes themselves are delivered inline via `ApplicationGraphResponse.icons` when the request specifies
 	// `includeIcons: true`; otherwise clients fetch bytes by hash from the resource-type icon endpoint.
@@ -73,6 +74,10 @@ type ApplicationGraphResource struct {
 	// redundant `status.outputResources` list is surfaced via the dedicated `outputResources` field instead. Use `diffHash` rather
 	// than a byte-wise compare of this map to detect change.
 	Properties map[string]any
+
+	// Recipe used for the last successful provisioning, inherited from the owner for a delegated resource. Does not include parameters
+	// or credentials.
+	Recipe *RecipeStatus
 }
 
 // ApplicationGraphResponse - Describes the application architecture and its dependencies.
@@ -293,6 +298,18 @@ type BicepSettingsResourceListResult struct {
 
 	// The link to the next page of items
 	NextLink *string
+}
+
+// DelegationCondition - An exact match on a single resource input, evaluated before resolving a delegation target.
+type DelegationCondition struct {
+	// REQUIRED; (Required) Resource type of the accepting recipe. The resource schema identifies the target instance.
+	DelegatesTo *string
+
+	// REQUIRED; (Required) Literal string to match, case-sensitive.
+	Equals *string
+
+	// REQUIRED; (Required) Name of a writable, non-sensitive top-level string property.
+	Property *string
 }
 
 // EnvironmentCompute - Represents backing compute resource
@@ -627,9 +644,17 @@ type RecipeDefinition struct {
 	// REQUIRED; (Required) The kind of Recipe, which determines how Radius runs it.
 	Kind *RecipeKind
 
-	// REQUIRED; (Required) Location of the Recipe. For Bicep Recipes this is an OCI registry reference. For Terraform Recipes
-	// this is the module source such as a Git URL or a Terraform registry module.
-	Source *string
+	// (Optional for Bicep and Terraform Recipes) Radius Resource Types whose instances may contribute desired properties to this
+	// Recipe. Delegated Recipes cannot accept delegation.
+	AcceptsDelegationFrom []*string
+
+	// (Optional) Delegate matching resources to an accepting recipe in this pack. Other instances use this definition's normal
+	// source and parameters.
+	DelegateWhen *DelegationCondition
+
+	// (Required for delegated Recipes; omitted for provisioning Recipes) Radius Resource Type whose instance owns provisioning.
+	// Resource-type relationship metadata identifies the target instance.
+	DelegatesTo *string
 
 	// (Optional) Maps the module outputs onto the resource type properties for recipes that point directly at a Bicep or Terraform
 	// module. Each value is the module output name for a non-secret property. Under the reserved `secrets` key a nested object
@@ -643,6 +668,10 @@ type RecipeDefinition struct {
 	// (Optional) Connect to the source using HTTP instead of HTTPS. Use this only when the source does not support HTTPS such
 	// as a locally hosted registry for Bicep recipes. Defaults to `false` if not specified.
 	PlainHTTP *bool
+
+	// (Required for Bicep and Terraform; omitted for delegated Recipes) Location of the Recipe. For Bicep this is an OCI registry
+	// reference. For Terraform this is the module source such as a Git URL or Terraform registry module.
+	Source *string
 }
 
 // RecipePackProperties - Recipe Pack properties

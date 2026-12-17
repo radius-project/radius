@@ -24,6 +24,7 @@ import (
 
 	v1 "github.com/radius-project/radius/pkg/armrpc/api/v1"
 	ctrl "github.com/radius-project/radius/pkg/armrpc/asyncoperation/controller"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/processor"
 	"github.com/radius-project/radius/pkg/dynamicrp/backend/secret"
 	"github.com/radius-project/radius/pkg/recipes/configloader"
@@ -59,6 +60,17 @@ func NewDynamicResourceController(opts ctrl.Options, ucp *v20231001preview.Clien
 		secretMaterializer:  secretMaterializer,
 		dataAccess:          opts.DataAccess,
 	}, nil
+}
+
+// OwnsResource prevents an earlier worker from finalizing a newer delegation operation.
+func (c *DynamicResourceController) OwnsResource(object *database.Object, request *ctrl.Request) (bool, error) {
+	var state struct {
+		RequestID string `json:"delegationRequestId"`
+	}
+	if err := object.As(&state); err != nil {
+		return false, err
+	}
+	return state.RequestID == "" || state.RequestID == request.OperationID.String(), nil
 }
 
 // Run implements the async controller interface.
