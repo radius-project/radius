@@ -126,28 +126,6 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		require.NotContains(t, notReady.Public(), "denied", "the API server message is not public")
 	})
 
-	t.Run("updates only a template ClusterRole that UCP manages", func(t *testing.T) {
-		stale := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}
-		for name, test := range map[string]struct {
-			labels map[string]string
-			want   []rbacv1.PolicyRule
-		}{
-			"managed by UCP":       {labels: map[string]string{targetManagedByLabel: "ucp"}, want: testTemplateRules},
-			"created by operators": {labels: map[string]string{"app.kubernetes.io/part-of": "radius"}, want: stale},
-		} {
-			t.Run(name, func(t *testing.T) {
-				tokens := &tokenRequests{objects: []runtime.Object{recipeRole, &rbacv1.ClusterRole{
-					ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: test.labels}, Rules: stale,
-				}}}
-				remote := newTarget(t, tokens)
-				require.NoError(t, remote.ready(t.Context(), distinctProven))
-				role, err := tokens.client.RbacV1().ClusterRoles().Get(t.Context(), TemplateClusterRole, metav1.GetOptions{})
-				require.NoError(t, err)
-				require.Equal(t, test.want, role.Rules)
-			})
-		}
-	})
-
 	t.Run("does not take over a recipe binding that UCP did not create", func(t *testing.T) {
 		tokens := &tokenRequests{objects: []runtime.Object{recipeRole, &rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "radius-recipe-recipe-deployer"},
@@ -243,6 +221,102 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		}
 	}
 	other := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "radius-recipe", Namespace: "other-install"}
+
+	t.Run("updates only a template ClusterRole this installation created", func(t *testing.T) {
+		stale := []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}
+		managed := func(install string) map[string]string { return map[string]string{templateInstallAnnotation: install} }
+		for name, test := range map[string]struct {
+			labels       map[string]string
+			annotations  func(install string) map[string]string
+			want         []rbacv1.PolicyRule
+			wantNotReady bool
+		}{
+			"created by this installation": {labels: provisioningLabels(TemplateClusterRole), annotations: managed, want: testTemplateRules},
+			"created by another installation": {labels: provisioningLabels(TemplateClusterRole), want: stale, wantNotReady: true,
+				annotations: func(string) map[string]string { return managed("another-installation") }},
+			"created by operators": {labels: map[string]string{"app.kubernetes.io/part-of": "radius"}, want: stale,
+				annotations: func(string) map[string]string { return nil }},
+		} {
+			t.Run(name, func(t *testing.T) {
+				remote, tokens := seeded(t, func(install string) []runtime.Object {
+					return []runtime.Object{&rbacv1.ClusterRole{
+						ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: test.labels, Annotations: test.annotations(install)}, Rules: stale,
+					}}
+				})
+				err := remote.ready(t.Context(), distinctProven)
+				if test.wantNotReady {
+					var notReady *TargetNotReadyError
+					require.ErrorAs(t, err, &notReady)
+					require.Len(t, notReady.Missing, 1)
+					require.Contains(t, notReady.Missing[0], "another Radius installation set")
+				} else {
+					require.NoError(t, err)
+				}
+				role, err := tokens.client.RbacV1().ClusterRoles().Get(t.Context(), TemplateClusterRole, metav1.GetOptions{})
+				require.NoError(t, err)
+				require.Equal(t, test.want, role.Rules)
+			})
+		}
+	})
+
+	t.Run("two installations sharing a target do not overwrite each other's template rules", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole}}
+		owner := newTarget(t, tokens)
+		require.NoError(t, owner.ready(t.Context(), distinctProven))
+
+		otherRules := []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"*"}}}
+		second, err := newRemoteTarget(tokens.client, clusterWithKubeSystem("another-control-plane", nil), clusterWithKubeSystem(targetUID, nil), testEndpoint,
+			TargetIdentities{Namespace: "other-identities", RecipeServiceAccount: testIdentities.RecipeServiceAccount,
+				Provisioning: TargetProvisioning{RecipeClusterRole: "recipe-deployer", TemplateRules: otherRules}})
+		require.NoError(t, err)
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, second.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{"ClusterRole radius-template with this installation's rules (it exists with rules that another Radius installation set, and UCP updates only one this installation created)"}, notReady.Missing)
+		role, err := tokens.client.RbacV1().ClusterRoles().Get(t.Context(), TemplateClusterRole, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, testTemplateRules, role.Rules)
+
+		// The installation that created the role still updates it.
+		owner.identities.Provisioning.TemplateRules = otherRules
+		owner.invalidate()
+		require.NoError(t, owner.ready(t.Context(), distinctProven))
+		role, err = tokens.client.RbacV1().ClusterRoles().Get(t.Context(), TemplateClusterRole, metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, otherRules, role.Rules)
+	})
+
+	t.Run("accepts the recipe binding earlier chart READMEs described", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole, operatorAccount, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "radius-recipe"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "recipe-deployer"},
+			Subjects:   []rbacv1.Subject{recipeSubject},
+		}}}
+		require.NoError(t, newTarget(t, tokens).ready(t.Context(), distinctProven))
+		_, err := tokens.client.RbacV1().ClusterRoleBindings().Get(t.Context(), "radius-recipe-recipe-deployer", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err))
+	})
+
+	t.Run("reports the recipe service account missing when its namespace could not be created", func(t *testing.T) {
+		tokens := &tokenRequests{objects: []runtime.Object{recipeRole}}
+		remote := newTarget(t, tokens)
+		tokens.client.PrependReactor("create", "namespaces", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "", errors.New("denied"))
+		})
+		tokens.client.PrependReactor("create", "serviceaccounts", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			if action.GetSubresource() != "" {
+				return false, nil, nil
+			}
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, testIdentities.Namespace)
+		})
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{
+			"Namespace radius-identities",
+			"ServiceAccount radius-identities/radius-recipe",
+			"ClusterRoleBinding radius-recipe-recipe-deployer from ClusterRole recipe-deployer to ServiceAccount radius-identities/radius-recipe (UCP binds only a ServiceAccount it created)",
+		}, notReady.Missing)
+		require.NotContains(t, targetWrites(tokens), "create serviceaccounts")
+	})
 
 	t.Run("binds only a recipe service account this installation created", func(t *testing.T) {
 		remote, tokens := seeded(t, func(string) []runtime.Object {
@@ -349,18 +423,47 @@ func TestRemoteTargetReadiness(t *testing.T) {
 		var notReady *TargetNotReadyError
 		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
 		require.Equal(t, []string{"delete clusterrolebindings radius-recipe-cluster-admin (it holds a recipe grant this installation no longer uses)"}, notReady.Denied)
+		_, err := tokens.client.RbacV1().ClusterRoleBindings().Get(t.Context(), "radius-recipe-recipe-deployer", metav1.GetOptions{})
+		require.True(t, apierrors.IsNotFound(err), "UCP grants the current subject only after removing the previous grant")
 	})
 
-	t.Run("requires listing recipe bindings only from a kubeconfig that may create them", func(t *testing.T) {
+	t.Run("keeps tracking a previous subject it may not remove", func(t *testing.T) {
+		previous := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: "radius-recipe", Namespace: "previous-identities"}
+		remote, tokens := seeded(t, func(install string) []runtime.Object {
+			return []runtime.Object{recipeBinding("radius-recipe-recipe-deployer", "recipe-deployer", recorded(install, previous), previous)}
+		})
+		tokens.client.PrependReactor("delete", "clusterrolebindings", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(action.GetResource().GroupResource(), "radius-recipe-recipe-deployer", errors.New("denied"))
+		})
+		var notReady *TargetNotReadyError
+		require.ErrorAs(t, remote.ready(t.Context(), distinctProven), &notReady)
+		require.Equal(t, []string{"delete clusterrolebindings radius-recipe-recipe-deployer (it holds a recipe grant this installation no longer uses)"}, notReady.Denied)
+		binding, err := tokens.client.RbacV1().ClusterRoleBindings().Get(t.Context(), "radius-recipe-recipe-deployer", metav1.GetOptions{})
+		require.NoError(t, err)
+		require.Equal(t, []rbacv1.Subject{previous}, binding.Subjects)
+		require.Equal(t, recorded(remote.install, previous), binding.Annotations, "the previous subject is still recorded so a later check removes it")
+	})
+
+	t.Run("requires listing recipe bindings only from a kubeconfig that may have created them", func(t *testing.T) {
+		listDenied := []string{"list clusterrolebindings.rbac.authorization.k8s.io (UCP may create recipe ClusterRoleBindings and must find them to remove previous grants)"}
+		operatorBinding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "radius-recipe-recipe-deployer"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "recipe-deployer"},
+			Subjects:   []rbacv1.Subject{recipeSubject},
+		}
 		for name, test := range map[string]struct {
 			mayCreate  bool
+			objects    []runtime.Object
 			wantDenied []string
 		}{
-			"may create":     {mayCreate: true, wantDenied: []string{"list clusterrolebindings.rbac.authorization.k8s.io (UCP may create recipe ClusterRoleBindings and must find them to remove previous grants)"}},
-			"may not create": {},
+			"may create": {mayCreate: true, wantDenied: listDenied},
+			// UCP created the recipe service account, so it may have bound it before the
+			// kubeconfig lost its create permission.
+			"may not create, and UCP created the account":         {wantDenied: listDenied},
+			"may not create, and an operator created the account": {objects: []runtime.Object{operatorAccount, operatorBinding}},
 		} {
 			t.Run(name, func(t *testing.T) {
-				tokens := &tokenRequests{objects: []runtime.Object{recipeRole}, denied: func(attributes *authorizationv1.ResourceAttributes) bool {
+				tokens := &tokenRequests{objects: append([]runtime.Object{recipeRole}, test.objects...), denied: func(attributes *authorizationv1.ResourceAttributes) bool {
 					return !test.mayCreate && attributes.Resource == "clusterrolebindings" && attributes.Verb == "create"
 				}}
 				remote := newTarget(t, tokens)

@@ -51,6 +51,13 @@ const recipeInstallAnnotation = "radius.dev/recipe-install"
 // UCP removes only subjects it recorded, so operators' and other installations' subjects stay.
 const recipeSubjectAnnotationPrefix = "radius.dev/recipe-subject-"
 
+// templateInstallAnnotation records, on the radius-template ClusterRole UCP created, the
+// installation that created it. Only that installation updates the role's rules.
+const templateInstallAnnotation = "radius.dev/template-install"
+
+// legacyRecipeBinding is the ClusterRoleBinding name earlier chart READMEs told operators to create.
+const legacyRecipeBinding = RecipeServiceAccount
+
 // targetReadinessRetry is how long a failed readiness check is reported before it is repeated.
 const targetReadinessRetry = 10 * time.Second
 
@@ -231,6 +238,7 @@ func ensureTarget[T any](report *TargetNotReadyError, description string, read a
 func (r *RemoteTarget) ensureRecipeIdentity(ctx context.Context, report *TargetNotReadyError) error {
 	namespace, name := r.identities.Namespace, r.identities.RecipeServiceAccount
 	namespaces := r.tokens.CoreV1().Namespaces()
+	reported := len(report.Missing)
 	_, _, err := ensureTarget(report, "Namespace "+namespace,
 		accessCheck{verb: "get", resource: "namespaces", name: namespace, clusterScoped: true},
 		func() (*corev1.Namespace, error) { return namespaces.Get(ctx, namespace, metav1.GetOptions{}) },
@@ -242,25 +250,34 @@ func (r *RemoteTarget) ensureRecipeIdentity(ctx context.Context, report *TargetN
 	}
 	accounts := r.tokens.CoreV1().ServiceAccounts(namespace)
 	automount := false
-	account, _, err := ensureTarget(report, "ServiceAccount "+namespace+"/"+name,
-		accessCheck{verb: "get", resource: "serviceaccounts", name: name, namespace: namespace},
-		func() (*corev1.ServiceAccount, error) { return accounts.Get(ctx, name, metav1.GetOptions{}) },
-		func() (*corev1.ServiceAccount, error) {
+	var create func() (*corev1.ServiceAccount, error)
+	// A namespace UCP could not create can't hold the service account, so report the account
+	// missing rather than failing its create.
+	if len(report.Missing) == reported {
+		create = func() (*corev1.ServiceAccount, error) {
 			return accounts.Create(ctx, &corev1.ServiceAccount{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: provisioningLabels(name),
 					Annotations: map[string]string{recipeInstallAnnotation: r.install}},
 				AutomountServiceAccountToken: &automount,
 			}, metav1.CreateOptions{})
-		})
+		}
+	}
+	account, _, err := ensureTarget(report, "ServiceAccount "+namespace+"/"+name,
+		accessCheck{verb: "get", resource: "serviceaccounts", name: name, namespace: namespace},
+		func() (*corev1.ServiceAccount, error) { return accounts.Get(ctx, name, metav1.GetOptions{}) }, create)
 	if err != nil {
 		return err
 	}
+	owned := account != nil && r.ownsRecipeAccount(account)
 	// Prune first, so the current binding no longer holds a subject this installation recorded
-	// before identityNamespace changed when ensureRecipeBinding records the current one.
-	if err := r.pruneRecipeBindings(ctx, report); err != nil {
+	// before identityNamespace changed when ensureRecipeBinding records the current one. When a
+	// grant can't be pruned, stop: recording the current subject would overwrite the annotation
+	// that tracks the stale one.
+	pruned := len(report.Missing) + len(report.Denied)
+	if err := r.pruneRecipeBindings(ctx, report, owned); err != nil || len(report.Missing)+len(report.Denied) > pruned {
 		return err
 	}
-	return r.ensureRecipeBinding(ctx, report, account != nil && r.ownsRecipeAccount(account))
+	return r.ensureRecipeBinding(ctx, report, owned)
 }
 
 // ensureRecipeBinding binds the recipe service account to the configured recipe ClusterRole. It
@@ -282,6 +299,15 @@ func (r *RemoteTarget) ensureRecipeBinding(ctx context.Context, report *TargetNo
 	name := recipeBindingName(role)
 	roleRef := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role}
 	subject := r.recipeSubject()
+	// Accept the binding earlier chart READMEs described, when it grants this role to this
+	// service account. UCP never modifies it. When it can't be read, check UCP's own binding.
+	legacy, err := bindings.Get(ctx, legacyRecipeBinding, metav1.GetOptions{})
+	switch {
+	case err == nil && legacy.RoleRef == roleRef && slices.Contains(legacy.Subjects, subject):
+		return nil
+	case err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err):
+		return fmt.Errorf("read ClusterRoleBinding %s on the remote target: %w", legacyRecipeBinding, err)
+	}
 	description := fmt.Sprintf("ClusterRoleBinding %s from ClusterRole %s to ServiceAccount %s/%s", name, role, subject.Namespace, subject.Name)
 	var create func() (*rbacv1.ClusterRoleBinding, error)
 	if bindable {
@@ -325,14 +351,14 @@ func (r *RemoteTarget) ensureRecipeBinding(ctx context.Context, report *TargetNo
 // previous identityNamespace. It deletes a binding left without subjects and, best effort, the
 // previous recipe service account when this installation created it. It never removes a subject
 // it did not record, so operators' and other installations' grants stay.
-func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNotReadyError) error {
+func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNotReadyError, owned bool) error {
 	bindings := r.tokens.RbacV1().ClusterRoleBindings()
 	selector := metav1.FormatLabelSelector(&metav1.LabelSelector{MatchLabels: map[string]string{
 		"app.kubernetes.io/name": RecipeServiceAccount, targetManagedByLabel: "ucp",
 	}})
 	list, err := bindings.List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if apierrors.IsForbidden(err) {
-		return r.requireListIfCreator(ctx, report)
+		return r.requireListIfCreator(ctx, report, owned)
 	} else if err != nil {
 		return fmt.Errorf("list recipe ClusterRoleBindings on the remote target: %w", err)
 	}
@@ -379,14 +405,17 @@ func (r *RemoteTarget) pruneRecipeBindings(ctx context.Context, report *TargetNo
 }
 
 // requireListIfCreator handles a kubeconfig that may not list ClusterRoleBindings. One that may
-// create them could have created recipe grants it now cannot find to remove, so UCP reports the
-// missing list permission. One that may not create them, such as the narrow kubeconfig in the
-// chart README, has no grants to remove, and UCP skips the step.
-func (r *RemoteTarget) requireListIfCreator(ctx context.Context, report *TargetNotReadyError) error {
+// create them, or one whose installation created the current recipe service account (owned),
+// could have created recipe grants it now cannot find to remove, so UCP reports the missing list
+// permission. Otherwise, such as with the narrow kubeconfig in the chart README, where an operator
+// creates the service account, there are no grants to remove, and UCP skips the step.
+func (r *RemoteTarget) requireListIfCreator(ctx context.Context, report *TargetNotReadyError, owned bool) error {
 	create := accessCheck{verb: "create", group: rbacv1.GroupName, resource: "clusterrolebindings", clusterScoped: true}
-	allowed, err := r.allowed(ctx, create)
-	if err != nil || !allowed {
-		return err
+	if !owned {
+		allowed, err := r.allowed(ctx, create)
+		if err != nil || !allowed {
+			return err
+		}
 	}
 	list := create
 	list.verb = "list"
@@ -424,8 +453,10 @@ func (r *RemoteTarget) recipeSubject() rbacv1.Subject {
 	return rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: r.identities.RecipeServiceAccount, Namespace: r.identities.Namespace}
 }
 
-// ensureTemplateRole creates ClusterRole radius-template, or updates its rules when UCP created
-// it. A ClusterRole an operator created is used as it is. Without rules, UCP only checks that it exists.
+// ensureTemplateRole creates ClusterRole radius-template, or updates its rules when this
+// installation created it. A ClusterRole an operator created is used as it is. One another
+// installation created is not changed, and UCP reports it when its rules differ. Without rules,
+// UCP only checks that it exists.
 func (r *RemoteTarget) ensureTemplateRole(ctx context.Context, report *TargetNotReadyError) error {
 	rules := r.identities.Provisioning.TemplateRules
 	roles := r.tokens.RbacV1().ClusterRoles()
@@ -433,8 +464,9 @@ func (r *RemoteTarget) ensureTemplateRole(ctx context.Context, report *TargetNot
 	if len(rules) > 0 {
 		create = func() (*rbacv1.ClusterRole, error) {
 			return roles.Create(ctx, &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: provisioningLabels(TemplateClusterRole)},
-				Rules:      rules,
+				ObjectMeta: metav1.ObjectMeta{Name: TemplateClusterRole, Labels: provisioningLabels(TemplateClusterRole),
+					Annotations: map[string]string{templateInstallAnnotation: r.install}},
+				Rules: rules,
 			}, metav1.CreateOptions{})
 		}
 	}
@@ -444,6 +476,11 @@ func (r *RemoteTarget) ensureTemplateRole(ctx context.Context, report *TargetNot
 	if err != nil || created || existing == nil || create == nil || !managedByUCP(existing) ||
 		equality.Semantic.DeepEqual(existing.Rules, rules) {
 		return err
+	}
+	if existing.Annotations[templateInstallAnnotation] != r.install {
+		report.Missing = append(report.Missing, "ClusterRole "+TemplateClusterRole+" with this installation's rules "+
+			"(it exists with rules that another Radius installation set, and UCP updates only one this installation created)")
+		return nil
 	}
 	existing.Rules = rules
 	return r.updateTarget(report, "update clusterroles "+TemplateClusterRole+" (its rules are out of date)", func() error {

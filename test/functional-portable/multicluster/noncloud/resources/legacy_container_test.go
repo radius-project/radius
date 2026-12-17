@@ -44,6 +44,7 @@ func Test_MultiCluster_LegacyContainer(t *testing.T) {
 	name := "mcluster-resources-legacy-container"
 	containerName := "mcluster-legacy-ctnr"
 	appNamespace := "mcluster-resources-legacy-container-app"
+	deleteExternalNamespacesOnCleanup(t, external, appNamespace)
 
 	test := rp.NewRPTest(t, name, []rp.TestStep{
 		{

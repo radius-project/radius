@@ -268,7 +268,9 @@ func (r *RemoteTarget) sweepRecipeGrants(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, targetReadinessTimeout)
 	defer cancel()
 	report := &TargetNotReadyError{}
-	if err := r.pruneRecipeBindings(ctx, report); err != nil {
+	// The readiness check already required list permission when this installation owns the
+	// recipe service account, so the sweep doesn't read the account again.
+	if err := r.pruneRecipeBindings(ctx, report, false); err != nil {
 		return err
 	}
 	if !report.empty() {
