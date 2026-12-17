@@ -178,9 +178,9 @@ Both trust loaders require at least one valid X.509 `CERTIFICATE` PEM block, no 
 
 #### Require verified callers
 
-When `authorization.mode` is not `off`, UCP admits a business request only from a verified aggregation proxy carrying a user identity or from a Radius component authenticated by its token on the internal listener. GET requests for the API discovery document (`server.pathBase`), `<pathBase>/version`, `/openapi/v2` and `/openapi/v3` stay available to every caller so that readiness probes and Kubernetes API aggregation keep working. In `enforce`, other requests return HTTP 401 `InvalidAuthenticationInfo`. In `dryRun`, UCP logs an `authzWouldDeny` decision with rule `verifiedCaller` and serves the request. With `off`, behavior is unchanged.
+When `authorization.mode` is not `off`, UCP admits a business request only from a verified aggregation proxy carrying a user identity or from a Radius component authenticated by its token on the internal listener. On the aggregation listener, GET requests for the API discovery document (`server.pathBase`), `<pathBase>/version`, `/openapi/v2` and `/openapi/v3` stay available to every caller so that readiness probes and Kubernetes API aggregation keep working. The internal listener has no such exceptions: it rejects a request without a valid component token before any shared handler runs. In `enforce`, other requests return HTTP 401 `InvalidAuthenticationInfo`. In `dryRun`, UCP logs an `authzWouldDeny` decision with rule `verifiedCaller` and serves the request. With `off`, behavior is unchanged.
 
-Full caller enforcement on the aggregated API requires the Helm value `de.internalAuth.enabled=true`, which lets the deployment engine reach UCP's internal listener with a component token. Without it, the chart renders the following, and `enforce` logs these requests as it would in `dryRun`:
+Full caller enforcement on the aggregated API requires the Helm value `de.internalAuth.enabled=true`, which lets the deployment engine reach UCP's internal listener with a component token. Without it, the chart renders the following, and `enforce` logs these requests as it would in `dryRun`, with rule `verifiedCaller/observeOnly`. The setting changes caller admission only; the internal listener still requires a valid component token.
 
 ```yaml
 callerAdmission:

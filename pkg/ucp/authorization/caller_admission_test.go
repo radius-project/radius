@@ -5,12 +5,17 @@ package authorization
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/zapr"
 	"github.com/radius-project/radius/pkg/authz"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestRequireVerifiedCaller(t *testing.T) {
@@ -104,4 +109,32 @@ func TestRequireVerifiedCaller_RedactsProtectedTargets(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, response.Code)
 	require.NotContains(t, response.Body.String(), "private-id")
 	require.Contains(t, response.Body.String(), redactedTarget)
+}
+
+func TestRequireVerifiedCaller_RuleNamesObserveOnly(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		mode        authz.Mode
+		observeOnly bool
+		rule        string
+	}{
+		{mode: authz.ModeDryRun, rule: RuleVerifiedCaller},
+		{mode: authz.ModeDryRun, observeOnly: true, rule: RuleVerifiedCallerObserveOnly},
+		{mode: authz.ModeEnforce, observeOnly: true, rule: RuleVerifiedCallerObserveOnly},
+	} {
+		t.Run(fmt.Sprintf("%s observeOnly=%t", tt.mode, tt.observeOnly), func(t *testing.T) {
+			t.Parallel()
+			core, logs := observer.New(zap.InfoLevel)
+			handler := RequireVerifiedCaller(tt.mode, "", CallerAdmissionOptions{ObserveOnly: tt.observeOnly})(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+			request := httptest.NewRequest(http.MethodPut, "/planes/radius/local", nil)
+			request = request.WithContext(logr.NewContext(request.Context(), zapr.NewLogger(zap.New(core))))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			require.Equal(t, http.StatusNoContent, response.Code)
+			entries := logs.FilterField(zap.Bool(authz.LogFieldWouldDeny, true)).All()
+			require.Len(t, entries, 1)
+			require.Equal(t, tt.rule, entries[0].ContextMap()[authz.LogFieldRule])
+		})
+	}
 }

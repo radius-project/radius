@@ -118,11 +118,14 @@ uses `mtls.ListenAndServe` with UCP's `ucp-spiffe` server certificate, requires
 a ServiceAccount token with audience `ucp`, accepts any Radius component identity,
 and reloads certificates without a restart. See
 [Shared Runtime And ARM-RPC](shared-runtime-and-armrpc.md#internal-component-authorization).
-In `dryRun` and `enforce`, both endpoints admit business requests only from a
-verified aggregation proxy identity or a verified component token; discovery,
-OpenAPI and version documents stay public. `enforce` rejects other callers
-unless the deployment engine lacks its token, in which case the chart sets
-`callerAdmission.observeOnly` and UCP only logs them. See
+In `dryRun` and `enforce`, the aggregation endpoint admits business requests
+only from a verified aggregation proxy identity; its discovery, OpenAPI and
+version documents stay public. The internal endpoint authenticates the component
+token before any shared handler runs, so it has no public routes. `enforce`
+rejects other aggregation-endpoint callers unless the deployment engine lacks
+its token, in which case the chart sets `callerAdmission.observeOnly` and UCP
+only logs them with rule `verifiedCaller/observeOnly`. That setting affects
+caller admission only and never disables the internal endpoint's token checks. See
 [Require verified callers](../contributing/contributing-code/contributing-code-control-plane/configSettings.md#require-verified-callers).
 
 In `off` mode the aggregation server serves a static certificate and key. In `dryRun` and `enforce`, it reloads the `ucp-cert` certificate and key without reading `ca.crt`. Each handshake captures one generation and preserves the authenticator's request-header client policy. Requests on pooled connections require that their original serving generation is still valid. Replacing the pair retires the old generation: the next request on each pooled connection is still served while the old pair is unexpired, but the response closes the connection (HTTP/1.1) or starts a graceful GOAWAY (HTTP/2), so later requests handshake with the current pair. An expired old pair or an invalid projection fails the request with `503`; repairing the projection cannot revive the old generation. Serving-certificate renewal does not itself migrate the legacy CA or prove aggregator adoption.
