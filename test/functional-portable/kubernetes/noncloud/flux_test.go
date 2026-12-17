@@ -248,8 +248,10 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 	}
 	err = opts.Client.Create(ctx, fluxGitRepository)
 	defer func() {
-		err := opts.Client.Delete(ctx, fluxGitRepository)
-		require.NoError(t, err)
+		// Best-effort: the ordered teardown below normally deletes it first.
+		if err := opts.Client.Delete(ctx, fluxGitRepository); controller_runtime.IgnoreNotFound(err) != nil {
+			t.Logf("Error deleting GitRepository %s: %v", gitRepoName, err)
+		}
 	}()
 	require.NoError(t, err)
 
@@ -374,6 +376,12 @@ func testFluxIntegration(t *testing.T, testName string, steps []GitOpsTestStep, 
 		}
 	}
 
+	// Delete the GitRepository and wait for it to be gone before deleting its
+	// DeploymentTemplates. An in-flight Radius Flux reconcile then stops at its
+	// next live source check instead of writing; only a reconcile already past
+	// its last check can still write once.
+	deleteGitRepositoryAndWait(ctx, t, fluxGitRepository, opts.Client)
+
 	// Tear down any DeploymentTemplate that still exists (and wait for full
 	// drainage of its owned DeploymentResources) before deleting the K8s
 	// namespaces. DTs removed from the config were already pruned by Flux
@@ -491,6 +499,25 @@ func waitForDeploymentTemplateToBeDeleted(ctx context.Context, t *testing.T, nn 
 		return false
 	}, fluxDeploymentTemplateTimeout)
 	require.Truef(t, ok, "DeploymentTemplate %s was not pruned by Flux; last error: %v", nn, lastErr)
+}
+
+// deleteGitRepositoryAndWait deletes a Flux GitRepository and waits until
+// source-controller has removed its finalizer and the object is gone.
+func deleteGitRepositoryAndWait(ctx context.Context, t *testing.T, repository *sourcev1.GitRepository, client controller_runtime.Client) {
+	t.Helper()
+	nn := controller_runtime.ObjectKeyFromObject(repository)
+	t.Logf("Deleting GitRepository (and waiting): %s", nn)
+	require.NoError(t, controller_runtime.IgnoreNotFound(client.Delete(ctx, repository)))
+	var lastErr error
+	ok := pollUntil(ctx, func() bool {
+		err := client.Get(ctx, nn, &sourcev1.GitRepository{})
+		if apierrors.IsNotFound(err) {
+			return true
+		}
+		lastErr = err
+		return false
+	}, fluxArtifactTimeout)
+	require.Truef(t, ok, "GitRepository %s was not deleted; last error: %v", nn, lastErr)
 }
 
 // waitForGitRepositoryReady watches the creation of the GitRepository object

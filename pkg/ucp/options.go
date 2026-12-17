@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/radius-project/radius/pkg/armrpc/asyncoperation/statusmanager"
+	"github.com/radius-project/radius/pkg/components/database"
 	"github.com/radius-project/radius/pkg/components/database/databaseprovider"
 	"github.com/radius-project/radius/pkg/components/queue/queueprovider"
 	"github.com/radius-project/radius/pkg/components/secret/secretprovider"
@@ -46,6 +47,10 @@ type Options struct {
 	// server.NewServer creates the ones that are still unset before the frontend and backend start. Tests set them
 	// first to use mocks.
 	AWSClients ucp_aws.Clients
+
+	// AWSPlaneIssuer is the credential broker for the AWS plane's clients in Enforce. The frontend sets it when it
+	// builds the broker; until then brokered AWS-plane calls fail.
+	AWSPlaneIssuer *DeferredAWSPlaneIssuer
 
 	// Config is the configuration for the server.
 	Config *Config
@@ -94,6 +99,8 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 
 		Modules: nil, // Default to nil, which implies the default set of modules.
 
+		AWSPlaneIssuer: &DeferredAWSPlaneIssuer{},
+
 		DatabaseProvider: databaseprovider.FromOptions(config.Database),
 		QueueProvider:    queueprovider.New(config.Queue),
 		SecretProvider:   secretprovider.NewSecretProvider(config.Secrets)}
@@ -125,11 +132,14 @@ func NewOptions(ctx context.Context, config *Config) (*Options, error) {
 	if azure != nil {
 		lookup = azure
 	}
-	// The controller host is built first so the runtime binds controller
-	// deployment PUTs against the same live source verifier that issues their
+	// The controller host is built first, on the same gated execution database, so the runtime
+	// binds controller deployment PUTs against the same live source verifier that issues their
 	// records. Without a host, controller source records stay disabled.
-	options.Controller = newControllerHost(ctx, config, databaseClient, controlPlaneRESTConfig, lookup, options.UserAuthorization)
-	options.Execution, err = NewExecutionRuntime(config, databaseClient, options.UserAuthorization, lookup, controllerSource(options.Controller))
+	controller := func(db database.Client) ControllerSource {
+		options.Controller = newControllerHost(ctx, config, db, controlPlaneRESTConfig, lookup, options.UserAuthorization)
+		return controllerSource(options.Controller)
+	}
+	options.Execution, err = newExecutionServices(ctx, config, databaseClient, options.UserAuthorization, lookup, controller, openActivationGate)
 	if err != nil {
 		return nil, err
 	}

@@ -137,7 +137,7 @@ main() {
     fi
     [ -n "$version" ] || fail "could not determine the golangci-lint version to install"
 
-    if command -v golangci-lint >/dev/null 2>&1 && golangci-lint version 2>/dev/null | grep -q "${version#v}"; then
+    if command -v golangci-lint >/dev/null 2>&1 && golangci-lint version 2>/dev/null | grep "${version#v}" >/dev/null; then
         log "golangci-lint ${version} already installed: $(command -v golangci-lint)"
         return 0
     fi

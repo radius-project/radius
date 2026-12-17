@@ -386,29 +386,28 @@ func Test_PhoneNumberContactFlowAssociation_UnconfirmedChange(t *testing.T) {
 func Test_PhoneNumberContactFlowAssociation_CreateProgress(t *testing.T) {
 	ctx := t.Context()
 
-	t.Run("a lost create waits for a list to show the flow", func(t *testing.T) {
+	t.Run("a lost create no list shows yet is not found after one list", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		require.NoError(t, associate(ctx, api.store, testPhoneARN, testInstance, testFlow))
 		api.stale[testIdentifier] = &stale{after: association(testPhoneARN, testInstance, testFlow), lists: staleLists}
+		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, []string{"ListFlowAssociations"}, api.calls, "Progress lists once")
+
+		// Once the lists AWS lags by pass, Progress finds the association.
+		api.stale[testIdentifier].lists = 0
 		progress, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
-		require.Equal(t, staleLists+1, count(api.calls, "ListFlowAssociations"))
 	})
 
-	t.Run("a create AWS never got is not found after the lists", func(t *testing.T) {
+	t.Run("a list that fails returns its error", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
+		api.errs["ListFlowAssociations"] = apiError(http.StatusTooManyRequests, "ThrottlingException", "Rate exceeded")
 		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
-		require.ErrorIs(t, err, native.ErrNotFound)
-		require.Equal(t, confirmReads, count(api.calls, "ListFlowAssociations"))
-	})
-
-	t.Run("a context that ends stops the lists", func(t *testing.T) {
-		h, _ := newHandler(awsfake.NewCloudControl())
-		ctx, cancel := context.WithCancel(ctx)
-		h.wait = func(context.Context, time.Duration) { cancel() }
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
-		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorContains(t, err, "Rate exceeded")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, 1, count(api.calls, "ListFlowAssociations"))
 	})
 }
 

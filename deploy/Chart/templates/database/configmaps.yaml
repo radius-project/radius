@@ -19,4 +19,24 @@ stringData:
   POSTGRES_USER: "{{ .Values.database.postgres_user }}"
   POSTGRES_PASSWORD: {{ $password | quote }}
   POSTGRES_DB: "radius"
+{{- range include "radius.database.components" . | fromJsonArray }}
+{{- $name := include "radius.database.secretName" . }}
+{{- $existing := lookup "v1" "Secret" $.Release.Namespace $name }}
+---
+# PostgreSQL credential of the {{ . }} role in enforce mode. Only the role's own component reads it.
+# Off and dryRun keep the shared database-secret credential, so a rollback to an earlier chart keeps
+# database access; the Secret is still rendered so its password survives mode changes.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    control-plane: database
+    app.kubernetes.io/name: database
+    app.kubernetes.io/part-of: radius
+type: Opaque
+stringData:
+  password: {{ if and $existing $existing.data $existing.data.password }}{{ $existing.data.password | b64dec | quote }}{{ else }}{{ randAlphaNum 32 | quote }}{{ end }}
+{{- end }}
 {{- end }}

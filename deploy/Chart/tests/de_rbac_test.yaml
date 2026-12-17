@@ -1,0 +1,38 @@
+suite: test deployment engine standing permissions
+templates:
+  - de/rbac.yaml
+release:
+  name: radius
+  namespace: radius-test
+tests:
+  - it: binds the engine to cluster-admin with authorization off
+    asserts: &clusterAdmin
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: roleRef.name
+          value: cluster-admin
+      - equal:
+          path: subjects[0]
+          value: {kind: ServiceAccount, name: bicep-de, namespace: radius-test}
+
+  - it: keeps cluster-admin in dryRun, where the engine uses standing credentials
+    set:
+      global.rbac.dryRun: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+    asserts: *clusterAdmin
+
+  - it: keeps cluster-admin in enforce for an engine without the broker client
+    set:
+      global.rbac.enabled: true
+    asserts: *clusterAdmin
+
+  - it: drops cluster-admin in enforce when the engine deploys with broker-issued tokens
+    set:
+      global.rbac.enabled: true
+      de.internalAuth.enabled: true
+      de.tag: source-test-only
+    asserts:
+      - hasDocuments:
+          count: 0

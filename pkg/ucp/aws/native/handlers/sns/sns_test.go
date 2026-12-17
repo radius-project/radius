@@ -526,30 +526,29 @@ func Test_PlatformApplication_UnconfirmedChange(t *testing.T) {
 func Test_PlatformApplication_CreateProgress(t *testing.T) {
 	ctx := t.Context()
 
-	t.Run("a lost create waits for a read to show the application", func(t *testing.T) {
+	t.Run("a lost create no list shows yet is not found after one read", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
 		_, err := api.CreatePlatformApplication(ctx, &sns.CreatePlatformApplicationInput{Name: aws.String(testName), Platform: aws.String("APNS"), Attributes: attributes(application(nil), credentialAttributes...)})
 		require.NoError(t, err)
 		api.calls = nil
+		_, err = h.Progress(ctx, region, testIdentifier, native.OperationCreate)
+		require.ErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, []string{"ListPlatformApplications"}, api.calls, "Progress reads once")
+
+		// Once the lists AWS lags by pass, Progress finds the application.
+		api.stale[testIdentifier].reads = 0
 		progress, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
 		require.NoError(t, err)
 		require.True(t, progress.Done)
-		require.Equal(t, staleReads+1, count(api.calls, "ListPlatformApplications"))
 	})
 
-	t.Run("a create AWS never got is not found after the reads", func(t *testing.T) {
+	t.Run("a read that fails returns its error", func(t *testing.T) {
 		h, api := newHandler(awsfake.NewCloudControl())
+		api.errs["ListPlatformApplications"] = apiError(http.StatusBadRequest, "Throttling", "Rate exceeded")
 		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
-		require.ErrorIs(t, err, native.ErrNotFound)
-		require.Equal(t, confirmReads, count(api.calls, "ListPlatformApplications"))
-	})
-
-	t.Run("a context that ends stops the reads", func(t *testing.T) {
-		h, _ := newHandler(awsfake.NewCloudControl())
-		ctx, cancel := context.WithCancel(ctx)
-		h.wait = func(context.Context, time.Duration) { cancel() }
-		_, err := h.Progress(ctx, region, testIdentifier, native.OperationCreate)
-		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorContains(t, err, "Rate exceeded")
+		require.NotErrorIs(t, err, native.ErrNotFound)
+		require.Equal(t, 1, count(api.calls, "ListPlatformApplications"))
 	})
 }
 

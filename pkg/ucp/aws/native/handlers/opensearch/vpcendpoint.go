@@ -39,6 +39,11 @@ const vpcEndpointType = "AWS::OpenSearchService::VpcEndpoint"
 // 2 to 5 minutes.
 const endpointTimeout = 30 * time.Minute
 
+// endpointVisibility is how long after a create AWS may still not describe or list the new endpoint
+// (native.Options.CreateVisibility). AWS doesn't document how soon DescribeVpcEndpoints or ListVpcEndpoints shows a
+// new endpoint; not verified against AWS.
+const endpointVisibility = 30 * time.Second
+
 var _ native.Handler = (*VpcEndpoint)(nil)
 
 // endpointIDPattern is the documented pattern of a VPC endpoint ID.
@@ -54,15 +59,14 @@ var (
 // client token as its idempotency token, so a create sent again returns the first endpoint. UpdateVpcEndpoint
 // changes the subnets and security groups, and the domain is create-only.
 type VpcEndpoint struct {
-	api  API
-	ec2  EC2API
-	wait pause
+	api API
+	ec2 EC2API
 }
 
 // NewVpcEndpoint returns the handler for OpenSearch Service VPC endpoints. ec2 finds a VPC's default security group,
 // which an update sends when the template removes SecurityGroupIds.
 func NewVpcEndpoint(api API, ec2 EC2API) *VpcEndpoint {
-	return &VpcEndpoint{api: api, ec2: ec2, wait: sleep}
+	return &VpcEndpoint{api: api, ec2: ec2}
 }
 
 // TypeName returns AWS::OpenSearchService::VpcEndpoint.
@@ -78,6 +82,8 @@ func (h *VpcEndpoint) Options() native.Options {
 		CreateTimeout: endpointTimeout,
 		UpdateTimeout: endpointTimeout,
 		DeleteTimeout: endpointTimeout,
+
+		CreateVisibility: endpointVisibility,
 	}
 }
 
@@ -368,21 +374,11 @@ func (h *VpcEndpoint) List(ctx context.Context, region string) ([]native.Resourc
 	}
 }
 
-// Progress reads the endpoint's status. A create reads again for a while when AWS doesn't show the endpoint yet (see
-// createProgress). A create or update waits for ACTIVE and fails at CREATE_FAILED or
-// UPDATE_FAILED, which leave the endpoint in AWS, so the record stays and a later delete removes it. A delete waits
-// for the endpoint to be gone, and fails at DELETE_FAILED.
+// Progress reads the endpoint's status once. A create's Progress returns ErrNotFound when AWS doesn't show the
+// endpoint yet, and UCP looks again within endpointVisibility. A create or update waits for ACTIVE and fails at
+// CREATE_FAILED or UPDATE_FAILED, which leave the endpoint in AWS, so the record stays and a later delete removes it. A
+// delete waits for the endpoint to be gone, and fails at DELETE_FAILED.
 func (h *VpcEndpoint) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) (native.Progress, error) {
-			return h.progress(ctx, region, identifier, op)
-		})
-	}
-	return h.progress(ctx, region, identifier, op)
-}
-
-// progress reads the endpoint's status once, for Progress.
-func (h *VpcEndpoint) progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	e, err := h.describe(ctx, region, identifier)
 	if err != nil {
 		return native.Progress{}, err

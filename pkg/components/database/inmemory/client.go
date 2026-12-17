@@ -300,7 +300,7 @@ func (c *Client) Save(ctx context.Context, obj *database.Object, options ...data
 	}
 
 	// Updated the ETag before copying. Callers are allowed to read the ETag after calling save.
-	obj.ETag = etag.New(raw)
+	obj.ETag = etag.NewVersion(raw)
 
 	// Make a defensive copy so users can't modify the data in the store.
 	copy, err := obj.DeepCopy()

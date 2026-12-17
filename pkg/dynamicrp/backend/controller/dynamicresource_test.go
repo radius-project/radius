@@ -319,7 +319,8 @@ func Test_DynamicResourceController_Run(t *testing.T) {
 			resourceType: inertResourceType,
 			method:       v1.OperationDelete,
 			setupDB: func(db *database.MockClient, resourceID string) {
-				db.EXPECT().Delete(gomock.Any(), resourceID).Return(nil)
+				db.EXPECT().Get(gomock.Any(), resourceID).Return(&database.Object{Metadata: database.Metadata{ETag: "incarnation-etag"}}, nil)
+				db.EXPECT().Delete(gomock.Any(), resourceID, gomock.Any()).Return(nil)
 			},
 			want: ctrl.Result{},
 		},

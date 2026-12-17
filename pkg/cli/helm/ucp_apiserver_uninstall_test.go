@@ -17,12 +17,17 @@ limitations under the License.
 package helm
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -41,6 +46,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -887,6 +893,9 @@ func TestUninstallPurgeAfterDeleteFailure(t *testing.T) {
 			require.Error(t, err)
 			var removed *RadiusRemovedError
 			require.Equal(t, scenario == "unchanged", errors.As(err, &removed), "%v", err)
+			// Helm already removed the release, so a rerun finds none and cannot purge: the caller needs to know.
+			var refused *PurgeRefusedAfterRemovalError
+			require.Equal(t, scenario != "unchanged", errors.As(err, &refused), "%v", err)
 		})
 	}
 }
@@ -1253,6 +1262,114 @@ func Test_UninstallRadius_KeepsSecretOfForeignCertificate(t *testing.T) {
 			leftovers, err := impl.RadiusUninstallLeftovers(t.Context(), options, "test-context")
 			require.NoError(t, err)
 			require.Empty(t, leftovers)
+		})
+	}
+}
+
+// Helm returns from the uninstall before the garbage collector removes the ReplicaSets and Pods of the Deployments it
+// deleted, so a purge right after a rollout can still see a Radius Pod that mounts radius-ca. The purge waits, with a
+// bound, for such a reference to go instead of failing, and still refuses a reference that remains.
+func TestPurgeWaitsForReferencesToGo(t *testing.T) {
+	ca := ucpAPIServerTrustSecretName
+	for _, tc := range []struct {
+		name      string
+		listsLeft int
+		wantErr   []string
+	}{
+		{name: "goes", listsLeft: 3},
+		{name: "remains", listsLeft: -1, wantErr: []string{
+			"cannot purge namespace containing referenced Secret " + ca,
+			"Pod old-ucp still uses it",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: ca, Namespace: RadiusSystemNamespace,
+				UID: "uid", ResourceVersion: "1", Annotations: trustSecretAnnotations()},
+				Data: map[string][]byte{caCertificateKey: newTestCA(t, "ucp-ca").pem}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-ucp", Namespace: RadiusSystemNamespace},
+				Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "ca",
+					VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ca}}}}}}
+			kube := kubefake.NewSimpleClientset(secret, pod)
+			lists := 0
+			kube.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+				lists++
+				if tc.listsLeft >= 0 && lists > tc.listsLeft {
+					return true, &corev1.PodList{}, nil
+				}
+				return false, nil, nil
+			})
+			impl := trustImpl(kube, fakeCertManagerDynamicClient(nil))
+			impl.logger = func(string, ...any) {}
+			impl.purgeReferenceTimeout, impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+			setupUninstallStore(t, impl)
+			store, err := impl.rotationStoreForContext("test-context", RadiusSystemNamespace)
+			require.NoError(t, err)
+
+			confirmed, err := impl.uninstallLeftovers(t.Context(), "test-context", store, true)
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				require.Equal(t, []string{"Secret " + RadiusSystemNamespace + "/" + ca}, leftoverNames(confirmed))
+				require.Greater(t, lists, tc.listsLeft, "the purge must recheck the reference until it goes")
+				return
+			}
+			for _, want := range tc.wantErr {
+				require.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
+// The wait for references to go bounds each Kubernetes request too, so a stalled request cannot block the uninstall,
+// and a request that stalls after rad found a user still reports that user.
+func TestAwaitUnreferencedBoundsStalledRequests(t *testing.T) {
+	ca := ucpAPIServerTrustSecretName
+	pods := &corev1.PodList{TypeMeta: metav1.TypeMeta{Kind: "PodList", APIVersion: "v1"}, Items: []corev1.Pod{{
+		ObjectMeta: metav1.ObjectMeta{Name: "old-ucp", Namespace: RadiusSystemNamespace},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "ca",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: ca}}}}}}}}
+	for _, tc := range []struct {
+		name      string
+		answered  int
+		wantUser  objectUser
+		wantError string
+	}{
+		{name: "first lookup stalls", wantError: "did not finish within"},
+		{name: "recheck stalls", answered: 1, wantUser: objectUser{kind: "Pod", name: "old-ucp"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if int(requests.Add(1)) > tc.answered {
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(pods)
+			}))
+			t.Cleanup(server.Close)
+			kube, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			require.NoError(t, err)
+			impl := trustImpl(kube, nil)
+			impl.logger = func(string, ...any) {}
+			impl.purgeReferenceTimeout, impl.purgeReferencePoll = 200*time.Millisecond, time.Millisecond
+
+			done := make(chan struct{})
+			var user objectUser
+			go func() {
+				defer close(done)
+				user, err = impl.awaitUnreferencedUCPObject(t.Context(), "test-context", kube, nil, RadiusSystemNamespace, "Secret", ca)
+			}()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("a stalled Kubernetes request blocked the wait beyond its timeout")
+			}
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantUser, user)
 		})
 	}
 }

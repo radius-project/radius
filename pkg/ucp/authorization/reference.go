@@ -40,6 +40,8 @@ type ReferenceDescriptor struct {
 // referenced resource; Kubernetes secret names are not resource references. For PATCH the caller
 // must supply the complete effective resource after applying the patch, not
 // just its changed fields. The top-level properties field must use exact casing.
+// Members below it match in any case, as providers decode them; case variants
+// of one member are ambiguous and fail closed.
 // It does not read target resources or follow their
 // references. Reads/deletes require no reference checks.
 // Required marked references and malformed values fail closed. Public
@@ -69,26 +71,11 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 	}
 	checks := []Check{}
 	add := func(value any, operation string, expected []string) error {
-		reference, ok := value.(string)
-		if !ok || reference == "" {
-			return fmt.Errorf("reference must be a nonempty concrete resource ID")
-		}
-		canonical, err := canonicalTarget(reference)
+		check, err := c.referenceCheck(value, operation, expected)
 		if err != nil {
 			return err
 		}
-		referenced, err := resources.Parse(canonical)
-		if err != nil || !referenced.IsResource() {
-			return fmt.Errorf("reference is not a resource ID")
-		}
-		if len(expected) > 0 && !containsFold(expected, referenced.Type()) {
-			return fmt.Errorf("reference has unexpected type %q", referenced.Type())
-		}
-		permission := referenced.Type() + "/" + operation
-		if err := c.ValidatePermissions([]string{permission}); err != nil {
-			return err
-		}
-		checks = append(checks, Check{c.permissions[strings.ToLower(permission)], canonical})
+		checks = append(checks, check)
 		return nil
 	}
 	// addCredential checks use of the trusted credential plane for a cloud.
@@ -119,16 +106,24 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 				property, operation string
 				types               []string
 			}{
-				{"environment", "use/action", []string{"Radius.Core/environments", "Applications.Core/environments"}},
+				{"environment", "use/action", environmentTypes},
 				{"application", "write", []string{"Radius.Core/applications", "Applications.Core/applications"}},
 			} {
-				if value, exists := properties[reference.property]; exists {
+				value, exists, err := field(properties, reference.property)
+				if err != nil {
+					return nil, err
+				}
+				if exists {
 					if err := add(value, reference.operation, reference.types); err != nil {
 						return nil, fmt.Errorf("properties.%s: %w", reference.property, err)
 					}
 				}
 			}
-			if value, exists := properties["connections"]; exists && isBuiltIn {
+			value, exists, err := field(properties, "connections")
+			if err != nil {
+				return nil, err
+			}
+			if exists && isBuiltIn {
 				connections, ok := value.(map[string]any)
 				if !ok {
 					return nil, fmt.Errorf("connections must be an object")
@@ -138,7 +133,11 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 					if !ok {
 						return nil, fmt.Errorf("connection %q must be an object", name)
 					}
-					source, _ := connection["source"].(string)
+					rawSource, _, err := field(connection, "source")
+					if err != nil {
+						return nil, fmt.Errorf("connection %q: %w", name, err)
+					}
+					source, _ := rawSource.(string)
 					if isURLSource(source) {
 						// URLs address endpoints, not resources, so they grant nothing to check.
 						continue
@@ -152,7 +151,7 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 						}
 						continue
 					}
-					if err := add(connection["source"], "connect/action", nil); err != nil {
+					if err := add(rawSource, "connect/action", nil); err != nil {
 						return nil, fmt.Errorf("connection %q: %w", name, err)
 					}
 				}
@@ -163,7 +162,11 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 				}
 			}
 			if containsFold([]string{"Radius.Core/environments", "Applications.Core/environments"}, typ) {
-				if value, exists := properties["recipePacks"]; exists {
+				value, exists, err := field(properties, "recipePacks")
+				if err != nil {
+					return nil, err
+				}
+				if exists {
 					packs, ok := value.([]any)
 					if !ok {
 						return nil, fmt.Errorf("recipePacks must be an array")
@@ -175,7 +178,11 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 					}
 				}
 				for _, settings := range []string{"terraformSettings", "bicepSettings"} {
-					if value, exists := properties[settings]; exists {
+					value, exists, err := field(properties, settings)
+					if err != nil {
+						return nil, err
+					}
+					if exists {
 						if !strings.EqualFold(typ, "Radius.Core/environments") {
 							return nil, fmt.Errorf("properties.%s is not supported on %s", settings, id.Type())
 						}
@@ -194,13 +201,21 @@ func (c *Catalog) ReferenceChecks(method, target string, body map[string]any, op
 						}
 					}
 				}
-				if value, exists := properties["providers"]; exists {
+				value, exists, err = field(properties, "providers")
+				if err != nil {
+					return nil, err
+				}
+				if exists {
 					providers, ok := value.(map[string]any)
 					if !ok {
 						return nil, fmt.Errorf("providers must be an object")
 					}
 					for _, cloud := range []string{"azure", "aws"} {
-						if provider, exists := providers[cloud]; exists {
+						provider, exists, err := field(providers, cloud)
+						if err != nil {
+							return nil, err
+						}
+						if exists {
 							if _, ok := provider.(map[string]any); !ok {
 								return nil, fmt.Errorf("provider %s must be an object", cloud)
 							}
@@ -258,16 +273,24 @@ func containerReferences(body map[string]any, add func(any, string, []string) er
 		if !ok {
 			return fmt.Errorf("volume must be an object")
 		}
-		switch volume["kind"] {
+		kind, _, err := field(volume, "kind")
+		if err != nil {
+			return err
+		}
+		source, _, err := field(volume, "source")
+		if err != nil {
+			return err
+		}
+		switch kind {
 		case "ephemeral":
 			return nil
 		case "persistent":
-			if err := add(volume["source"], "connect/action", []string{"Applications.Core/volumes"}); err != nil {
+			if err := add(source, "connect/action", []string{"Applications.Core/volumes"}); err != nil {
 				return fmt.Errorf("source: %w", err)
 			}
 			return nil
 		default:
-			return fmt.Errorf("unsupported volume kind %v", volume["kind"])
+			return fmt.Errorf("unsupported volume kind %v", kind)
 		}
 	})
 	if err != nil {
@@ -310,7 +333,10 @@ func walkTyped(path []string, value any, visit func(any) error) error {
 	if !ok {
 		return fmt.Errorf("%q requires an object", path[0])
 	}
-	child, exists := object[path[0]]
+	child, exists, err := field(object, path[0])
+	if err != nil {
+		return err
+	}
 	if !exists {
 		return nil
 	}
@@ -338,6 +364,25 @@ func cloudSourcePlane(source string) string {
 		return "aws"
 	}
 	return ""
+}
+
+// field returns the member of object named name in any letter case, as
+// providers decode members case-insensitively. A reference spelled in another
+// case must be checked like the canonical one, so more than one case variant
+// of name is ambiguous and fails closed.
+func field(object map[string]any, name string) (any, bool, error) {
+	var value any
+	found := ""
+	for key, member := range object {
+		if !strings.EqualFold(key, name) {
+			continue
+		}
+		if found != "" {
+			return nil, false, fmt.Errorf("ambiguous field %q: %q and %q differ only in case", name, found, key)
+		}
+		value, found = member, key
+	}
+	return value, found != "", nil
 }
 
 func sortedKeys(values map[string]any) []string {
@@ -382,7 +427,10 @@ func walkReference(descriptor ReferenceDescriptor, path []string, value any, add
 	if !ok {
 		return fmt.Errorf("reference path %q requires an object", path[0])
 	}
-	child, exists := object[path[0]]
+	child, exists, err := field(object, path[0])
+	if err != nil {
+		return err
+	}
 	if !exists {
 		if descriptor.Required {
 			return fmt.Errorf("AuthorizationIndeterminate: required reference %q is missing", strings.Join(descriptor.Path, "."))
@@ -390,4 +438,39 @@ func walkReference(descriptor ReferenceDescriptor, path []string, value any, add
 		return nil
 	}
 	return walkReference(descriptor, path[1:], child, add)
+}
+
+// environmentTypes are the resource types an environment reference may name.
+var environmentTypes = []string{"Radius.Core/environments", "Applications.Core/environments"}
+
+// EnvironmentUseCheck returns the use/action check for environment, the same
+// check a body's properties.environment reference produces. Callers use it
+// for an environment the server infers rather than one a body names.
+func (c *Catalog) EnvironmentUseCheck(environment string) (Check, error) {
+	return c.referenceCheck(environment, "use/action", environmentTypes)
+}
+
+// referenceCheck returns the check for operation on the resource that value
+// names, which must be one of expected types when expected is nonempty.
+func (c *Catalog) referenceCheck(value any, operation string, expected []string) (Check, error) {
+	reference, ok := value.(string)
+	if !ok || reference == "" {
+		return Check{}, fmt.Errorf("reference must be a nonempty concrete resource ID")
+	}
+	canonical, err := canonicalTarget(reference)
+	if err != nil {
+		return Check{}, err
+	}
+	referenced, err := resources.Parse(canonical)
+	if err != nil || !referenced.IsResource() {
+		return Check{}, fmt.Errorf("reference is not a resource ID")
+	}
+	if len(expected) > 0 && !containsFold(expected, referenced.Type()) {
+		return Check{}, fmt.Errorf("reference has unexpected type %q", referenced.Type())
+	}
+	permission := referenced.Type() + "/" + operation
+	if err := c.ValidatePermissions([]string{permission}); err != nil {
+		return Check{}, err
+	}
+	return Check{c.permissions[strings.ToLower(permission)], canonical}, nil
 }

@@ -18,6 +18,8 @@ package native_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
@@ -317,6 +319,21 @@ func Test_NewRegistry_Scoped(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func Test_NewRegistry_CreateVisibility(t *testing.T) {
+	catalog := schemas.Catalog{Native: map[string]string{"AWS::Test::Late": `{}`}}
+	h := nativefake.New("AWS::Test::Late", awsfake.NewCloudControl())
+	for _, window := range []time.Duration{0, time.Second, native.MaxCreateVisibility} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.NoError(t, err)
+	}
+	for _, window := range []time.Duration{-time.Second, native.MaxCreateVisibility + time.Second} {
+		h.Opts.CreateVisibility = window
+		_, err := native.NewRegistry(catalog, h)
+		require.EqualError(t, err, fmt.Sprintf("the native handler for the AWS type AWS::Test::Late sets CreateVisibility to %s, but it must be from 0 to 2m0s", window))
+	}
+}
+
 func Test_NewRegistry_Members(t *testing.T) {
 	catalog := schemas.Catalog{Native: map[string]string{"AWS::IAM::UserToGroupAddition": `{}`}}
 	h := nativefake.New("AWS::IAM::UserToGroupAddition", awsfake.NewCloudControl())
@@ -444,4 +461,17 @@ func Test_Type_StartDelete(t *testing.T) {
 func Test_NotReady(t *testing.T) {
 	var err error = &native.NotReady{Reason: `the DB instance "cdb1" is backing-up`}
 	require.EqualError(t, err, `the DB instance "cdb1" is backing-up`)
+}
+
+// Test_MarkWriteOnly checks that a NotReady wrapped in another error is marked as a call that sends a write-only value,
+// and that any other error, or none, comes back as it was.
+func Test_MarkWriteOnly(t *testing.T) {
+	notReady := &native.NotReady{Reason: "busy"}
+	err := native.MarkWriteOnly(fmt.Errorf("update: %w", notReady))
+	require.ErrorIs(t, err, notReady)
+	require.True(t, notReady.WriteOnly)
+
+	other := errors.New("throttled")
+	require.Equal(t, other, native.MarkWriteOnly(other))
+	require.NoError(t, native.MarkWriteOnly(nil))
 }

@@ -439,7 +439,7 @@ func TestRunner_ListRevisions_JSON(t *testing.T) {
 			cmd.SetErr(&stderr)
 			cmd.SilenceUsage = true
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"--list-revisions", "--output", "json", "--kubecontext", "test-context"})
+			cmd.SetArgs([]string{"--list-revisions", "--output", "json", "--context", "test-context"})
 			err := cmd.ExecuteContext(t.Context())
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)

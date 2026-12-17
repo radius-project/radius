@@ -263,6 +263,18 @@ maps operation type plus method to an async controller instance.
 That registry can also hold a default factory for operations that do not have a
 more specific controller.
 
+### Resource state ownership
+
+The worker writes the provisioning state of the operation's resource when it picks up the operation (`Updating`) and when the operation finishes. If a newer operation can replace one that is still queued or running, the older operation must not overwrite the state the newer one set.
+
+A controller prevents that by implementing `OwnershipChecker` in [controller.go](../../pkg/armrpc/asyncoperation/controller/controller.go). Before each write, the worker reads the resource and calls `OwnsResource` with it. When that returns false, the worker leaves the resource alone and updates only the operation status. A controller that does not implement `OwnershipChecker` owns every resource it runs on, so the worker always writes.
+
+`OwnsResource` must decide from the resource it is given, not from its own read. The worker saves that same version of the resource with its ETag (`updateResourceState` in [worker.go](../../pkg/armrpc/asyncoperation/worker/worker.go)). If a newer operation takes the resource between the check and the save, the save fails and the worker leaves the queue message unfinished. The queue delivers it again, and the next attempt sees the new owner.
+
+Skipping the resource-state write does not skip the controller. When the worker picks up an operation that no longer owns its resource, it skips the `Updating` write but still calls the controller's `Run`. The controller must handle that case itself, for example by returning a canceled result.
+
+Only AWS resources use this today. `AwaitController` in [await.go](../../pkg/ucp/backend/controller/awsresources/await.go) handles AWS PUT and DELETE operations and owns a record while the record's request token matches the operation ID. All other controllers use the default. The worker's state write changes only `provisioningState` on the resource it read, so it keeps what the controller saved before it, such as the send time `AwaitController.Run` saves with its own ETag on an AWS record an older UCP saved mid-create, before its heartbeat or the operation's result writes the record.
+
 ## How Services Use This Framework
 
 - UCP uses the shared hosting and HTTP runtime patterns, but its routing layer

@@ -35,14 +35,16 @@ const authorityScope = "/planes/radius/local/resourceGroups/dev"
 const authorityTarget = authorityScope + "/providers/Applications.Core/containers/web"
 
 type authorityFixture struct {
-	store        *Store
-	now          *time.Time
-	identity     authorization.Identity
-	component    string
-	verified     bool
-	plan         DeploymentPlan
-	bounds       WorkBounds
-	denied       bool
+	store     *Store
+	now       *time.Time
+	identity  authorization.Identity
+	component string
+	verified  bool
+	plan      DeploymentPlan
+	bounds    WorkBounds
+	denied    bool
+	// deniedTarget denies only the checks on this target.
+	deniedTarget string
 	mode         api.UserAuthorizationMode
 	resolves     int
 	evaluations  int
@@ -187,7 +189,7 @@ func (f *authorityFixture) EvaluateChecks(resolve func() (authorization.Identity
 	f.policyChecks = append([]authorization.Check(nil), checks...)
 	decisions := make([]authorization.Decision, len(checks))
 	for i, check := range checks {
-		decisions[i] = authorization.Decision{Check: check, Allowed: !f.denied}
+		decisions[i] = authorization.Decision{Check: check, Allowed: !f.denied && !strings.EqualFold(check.Target, f.deniedTarget)}
 	}
 	if f.onEvaluate != nil {
 		f.onEvaluate()
@@ -441,7 +443,8 @@ func TestAuthorityIssuanceFailsClosed(t *testing.T) {
 		{"denied preflight", func(f *authorityFixture) { f.denied = true }, v1.CodeAuthorizationFailed},
 		{"unavailable policy", func(f *authorityFixture) { f.policyErr = errors.New("unavailable") }, v1.CodeAuthorizationUnavailable},
 		{"missing expansion", func(f *authorityFixture) { f.plan.Requests = nil }, v1.CodeGrantScopeExceeded},
-		{"missing bounds", func(f *authorityFixture) { f.plan.Bounds.Environment = "" }, v1.CodeGrantScopeExceeded},
+		{"missing bounds", func(f *authorityFixture) { f.plan.Bounds.TemplateDigest = "" }, v1.CodeGrantScopeExceeded},
+		{"inconsistent bounds", func(f *authorityFixture) { f.plan.Bounds.Environments = []string{f.plan.Bounds.Application} }, v1.CodeGrantScopeExceeded},
 		{"expired", func(f *authorityFixture) { f.plan.ExpiresAt = *f.now }, v1.CodeExecutionRecordNotActive},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -971,6 +974,41 @@ func TestAuthorityIssueNested(t *testing.T) {
 	for _, id := range []string{child.ID, grandchild.ID} {
 		requireAuthorityCode(t, a.CheckCallback(t.Context(), anchors[id], authorityRequest()), v1.CodeExecutionRecordNotActive)
 		require.Equal(t, model.RecordRevoked, recordStatus(t, f.store, id))
+	}
+}
+
+// A nested plan that references the parent's application, which the parent
+// may still be deploying, keeps the parent's environment without reading the
+// application; any other application is outside the parent.
+func TestAuthorityIssueNestedExistingApplication(t *testing.T) {
+	other := authorityScope + "/providers/Applications.Core/applications/other"
+	for name, tc := range map[string]struct {
+		application string // empty for the parent's
+		reads       []string
+		code        string
+	}{
+		"parent application": {},
+		"other application":  {application: other, code: v1.CodeGrantScopeExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newAuthorityFixture(t)
+			parent := issueParent(t, f, a)
+			environments := &fakeEnvironments{applicationEnvironment: parent.Approval.Environment}
+			a.options.Environments = environments
+			f.plan.ExistingApplications = []string{f.plan.Bounds.Application}
+			if tc.application != "" {
+				f.plan.Bounds.Application = tc.application
+			}
+			child, err := a.IssueNested(t.Context(), parent.ID, authorityRequest())
+			require.Equal(t, tc.reads, environments.applicationReads)
+			if tc.code != "" {
+				require.Nil(t, child)
+				requireAuthorityCode(t, err, tc.code)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, parent.Approval.Environment, child.Approval.Environment)
+		})
 	}
 }
 

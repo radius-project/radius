@@ -126,8 +126,14 @@ test-manage-radius-installation: ## Tests Radius installation lifecycle reconcil
 	@bash ./.github/scripts/manage-radius-installation_test.sh
 
 .PHONY: test-init-external-db
-test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker)
+test-init-external-db: ## Tests the external PostgreSQL initializer's Microsoft Entra setup against a local server (requires Docker and GNU timeout)
 	@bash ./deploy/init-db/init-external-db_test.sh
+
+.PHONY: test-docker-hub-mirror
+test-docker-hub-mirror: ## Tests the CI Docker Hub mirror setup with fake sudo, systemctl and docker (requires jq)
+	@bash ./.github/actions/create-local-registry/use-docker-hub-mirror_test.sh
+
+test-scripts: test-docker-hub-mirror
 
 .PHONY: test-local-functional-runner
 test-local-functional-runner: ## Tests local functional runner safety without infrastructure
@@ -231,18 +237,24 @@ test-release-branch-commits: ## Tests backport provenance and commit validation 
 	@node --test ./.github/scripts/validate-conventional-commits_test.mjs
 
 .PHONY: test-unit-test-groups
-test-unit-test-groups: ## Tests how make test splits the Go unit tests between the CI jobs
-	@bash ./.github/scripts/unit-test-groups_test.sh
+test-unit-test-groups: install-yq ## Tests how make test splits the Go unit tests between the CI jobs (installs pinned yq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" bash ./.github/scripts/unit-test-groups_test.sh
 
 test-scripts: test-unit-test-groups
+
+.PHONY: test-needed-jobs
+test-needed-jobs: ## Tests the Jobs API check that the summary jobs run on every needed job and matrix leg (requires Node.js)
+	@node --test ./.github/scripts/check-needed-jobs.test.mjs
+
+test-scripts: test-needed-jobs
 
 .PHONY: test-build-summary
 test-build-summary: ## Tests the build job summary rendering shared by the build workflows
 	@bash ./.github/scripts/build-summary_test.sh
 
 .PHONY: test-publishing-isolation
-test-publishing-isolation: install-yq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq)
-	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
+test-publishing-isolation: install-yq install-jq ## Tests activation workflow boundaries without credentials (requires Node.js and OpenSSL; installs pinned yq and jq)
+	@PATH="$(or $(YQ_INSTALL_DIR),$(HOME)/.local/bin):$(or $(JQ_INSTALL_DIR),$(HOME)/.local/bin):$$PATH" \
 		node --test .github/scripts/cloud-test-artifacts.test.mjs
 
 .PHONY: test-bicep-types-native
@@ -297,8 +309,8 @@ test-release-version-format: ## Tests release SemVer validation and tag parsing
 	@bash ./.github/scripts/release-version-format_test.sh
 
 .PHONY: test-workflow-changes
-test-workflow-changes: ## Tests reusable workflow change detection
-	@node --test ./.github/scripts/changes_test.mjs
+test-workflow-changes: install-yq ## Tests reusable workflow change detection (installs pinned yq)
+	@PATH="$(abspath $(YQ_BIN_DIR)):$$PATH" node --test ./.github/scripts/changes_test.mjs
 
 test-scripts: test-workflow-changes
 
@@ -499,6 +511,6 @@ test-validate-bicep: ## Validates that all .bicep files compile cleanly
 .PHONY: test-helm
 test-helm: ## Runs Helm chart unit tests
 	@echo "$(ARROW) Installing helm-unittest plugin if not already installed..."
-	@helm plugin list | grep -q unittest || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
+	@helm plugin list | grep unittest > /dev/null || helm plugin install oci://ghcr.io/helm-unittest/helm-unittest/unittest:1.2.1 --verify=false
 	@echo "$(ARROW) Running Helm unit tests..."
 	cd deploy/Chart && helm unittest .

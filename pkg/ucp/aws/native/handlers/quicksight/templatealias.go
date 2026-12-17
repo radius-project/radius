@@ -68,7 +68,7 @@ func (h *TemplateAlias) TypeName() string {
 
 // Options returns how UCP uses the handler. AWS lists aliases only by template, so the type can't be listed.
 func (h *TemplateAlias) Options() native.Options {
-	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateTimeout: timeout, UpdateTimeout: timeout}
+	return native.Options{List: native.ListNone, Recovery: native.RecoverByIdentifier, CreateTimeout: timeout, UpdateTimeout: timeout, CreateVisibility: createVisibility}
 }
 
 // aliasID names an alias: a name on a template of an account.
@@ -358,18 +358,13 @@ func (h *TemplateAlias) UpdateProgress(ctx context.Context, region string, ident
 	return native.Progress{Done: true, State: "found"}, nil
 }
 
-// Progress reads the alias. A create is done once AWS returns it (see createProgress). An update already waited until
-// a read showed the new version, so it is done once the alias reads. It returns ErrNotFound when AWS has no such alias.
+// Progress reads the alias once. A create is done once AWS returns it, and UCP reads again while AWS may not show the
+// create yet (see native.Options.CreateVisibility). An update already waited until a read showed the new version, so it
+// is done once the alias reads. It returns ErrNotFound when AWS has no such alias.
 func (h *TemplateAlias) Progress(ctx context.Context, region string, identifier string, op native.Operation) (native.Progress, error) {
 	id, err := parseAliasID(identifier)
 	if err != nil {
 		return native.Progress{}, err
-	}
-	if op == native.OperationCreate {
-		return createProgress(ctx, h.wait, func(ctx context.Context) error {
-			_, err := h.describe(ctx, region, id)
-			return err
-		})
 	}
 	if _, err := h.describe(ctx, region, id); err != nil {
 		return native.Progress{}, err

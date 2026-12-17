@@ -24,7 +24,9 @@ limitations under the License.
 // Every Put call returns the settings it applied, but a Get right after it can still return the earlier settings, or
 // none for settings the Put just created, for about a second. So a Put waits until a Get returns what the Put applied,
 // for up to confirmReads reads, and a delete waits until a Get no longer finds the settings. Without that, a deploy
-// right after another would read the earlier settings and send the same Put again.
+// right after another would read the earlier settings and send the same Put again. A create whose response UCP lost
+// never waited for that, so its progress reads once, and UCP takes settings a Get doesn't show yet as not shown for up
+// to createVisibility (native.Options.CreateVisibility).
 package chime
 
 import (
@@ -59,6 +61,10 @@ const (
 
 	// timeout is how long UCP waits for any operation. AWS shows a Put or a delete in about a second.
 	timeout = 10 * time.Minute
+
+	// createVisibility is how long after a Put creates settings a Get may still not show them. Recordings showed a Get
+	// return the earlier settings, or none, for about a second after a Put; the rest is margin.
+	createVisibility = 10 * time.Second
 )
 
 // API is the part of the Amazon Chime SDK Voice client the handlers use.
@@ -207,29 +213,6 @@ func voiceConnectorExists(ctx context.Context, api API, region string, id string
 	return err == nil, err
 }
 
-// createProgress reads how far a create of settings has got: it is done once read finds them. AWS shows a Put about a
-// second after it accepts it, and a create whose response UCP lost never waited for that, so read gets up to
-// confirmReads tries before createProgress returns ErrNotFound, which makes UCP send the create again, or a DELETE
-// remove only the record.
-func createProgress(ctx context.Context, wait pause, read reader, region string, identifier string) (native.Progress, error) {
-	var err error
-	for i := range confirmReads {
-		if i > 0 {
-			wait(ctx, confirmPause)
-		}
-		if ctx.Err() != nil {
-			return native.Progress{}, ctx.Err()
-		}
-		if _, err = read(ctx, region, identifier); !errors.Is(err, native.ErrNotFound) {
-			break
-		}
-	}
-	if err != nil {
-		return native.Progress{}, err
-	}
-	return native.Progress{Done: true}, nil
-}
-
 // deleteProgress reads how far a delete of settings has got. It returns ErrNotFound, which finishes the delete, once
 // read no longer finds them.
 func deleteProgress(ctx context.Context, read reader, region string, identifier string) (native.Progress, error) {
@@ -254,4 +237,12 @@ func options() native.Options {
 		UpdateTimeout: timeout,
 		DeleteTimeout: timeout,
 	}
+}
+
+// createOptions returns options() for a handler whose create sets settings a Voice Connector didn't have, which a Get
+// may not show for up to createVisibility.
+func createOptions() native.Options {
+	o := options()
+	o.CreateVisibility = createVisibility
+	return o
 }

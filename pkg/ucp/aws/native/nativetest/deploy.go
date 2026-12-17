@@ -19,7 +19,6 @@ package nativetest
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -105,8 +104,7 @@ func (d *Deployment) StopAt(hook func(stop func())) {
 // does, and fails the test unless the deploy succeeds.
 func (d *Deployment) DeployStale(properties map[string]any) {
 	d.h.t.Helper()
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
-	defer func() { records.Now = time.Now }()
+	d.h.later()
 	d.h.deployEventually(properties)
 }
 
@@ -121,7 +119,6 @@ func (d *Deployment) StopAfterReserve() {
 // does, and fails the test unless UCP removes the record.
 func (d *Deployment) DeleteStale() {
 	d.h.t.Helper()
-	records.Now = func() time.Time { return time.Now().Add(records.StaleAfter + time.Minute) }
-	defer func() { records.Now = time.Now }()
+	d.h.later()
 	d.Remove()
 }

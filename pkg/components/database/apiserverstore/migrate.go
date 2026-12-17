@@ -28,6 +28,7 @@ import (
 	ucpv1alpha1 "github.com/radius-project/radius/pkg/components/database/apiserverstore/api/ucp.dev/v1alpha1"
 	"github.com/radius-project/radius/pkg/ucp/resources"
 	"github.com/radius-project/radius/pkg/ucp/ucplog"
+	"github.com/radius-project/radius/pkg/ucp/util/etag"
 	"github.com/radius-project/radius/pkg/upgrade/hashmigration"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -517,15 +518,26 @@ func (c *APIServerClient) refreshCopy(ctx context.Context, current *ucpv1alpha1.
 	return c.client.Update(ctx, current)
 }
 
-// sameEntry reports whether two copies of an entry hold the same value. Identical data written by different versions
-// can carry ETags in different formats, so the stored data is compared as well.
-func sameEntry(a ucpv1alpha1.ResourceEntry, b ucpv1alpha1.ResourceEntry) bool {
-	if a.ETag == b.ETag {
+// sameEntry reports whether dropped, a copy of an entry, holds the same write as kept, so it can be removed. Copies
+// with the same ETag do. Releases before per-write versions derived the ETag from the data (as SHA-1 or SHA-256), so
+// identical data written by different releases carries different ETags: dropped also holds the same write when its
+// ETag is derived from the data. A write version is never dropped for another copy of identical data, because its
+// writer returned that version and a conditional request made with it must still match.
+func sameEntry(kept ucpv1alpha1.ResourceEntry, dropped ucpv1alpha1.ResourceEntry) bool {
+	if kept.ETag == dropped.ETag {
 		return true
 	}
 
-	return a.Data != nil && b.Data != nil && bytes.Equal(a.Data.Raw, b.Data.Raw)
+	return kept.Data != nil && dropped.Data != nil && bytes.Equal(kept.Data.Raw, dropped.Data.Raw) && isContentETag(dropped)
 }
+
+// isContentETag reports whether the ETag of entry was derived from its data by a release before per-write versions.
+func isContentETag(entry ucpv1alpha1.ResourceEntry) bool {
+	return strings.HasPrefix(entry.ETag, legacyContentETagPrefix) || entry.ETag == etag.New(entry.Data.Raw)
+}
+
+// legacyContentETagPrefix prefixes the SHA-1 content ETags of releases before the SHA-256 migration.
+const legacyContentETagPrefix = "20-"
 
 // isRetryable reports whether err is an optimistic-concurrency failure that a fresh read can resolve.
 func isRetryable(err error) bool {

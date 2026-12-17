@@ -74,9 +74,7 @@ func runMembershipSuite(t *testing.T, configure func(*fakeAPI)) {
 		NewHandler: func(store *awsfake.CloudControl) native.Handler {
 			f := newFakeAPI(store)
 			configure(f)
-			h := NewFolderMembership(f)
-			h.wait = noWait
-			return h
+			return NewFolderMembership(f)
 		},
 		Properties: properties,
 		Identifier: strings.Join([]string{account, "sales", "DASHBOARD", "dash-1"}, "|"),
@@ -168,28 +166,4 @@ func Test_Sleep(t *testing.T) {
 	start := time.Now()
 	sleep(ctx, time.Hour)
 	require.Less(t, time.Since(start), time.Minute, "a context that ends stops the wait")
-}
-
-// Test_CreateProgress_Canceled checks that a create's progress reads nothing once its context is canceled, before the
-// first read or during a wait between reads, and returns the cancellation.
-func Test_CreateProgress_Canceled(t *testing.T) {
-	for _, cancelAfter := range []int{0, 1, 3} {
-		ctx, cancel := context.WithCancel(t.Context())
-		if cancelAfter == 0 {
-			cancel()
-		}
-		reads := 0
-		wait := func(context.Context, time.Duration) {
-			if reads == cancelAfter {
-				cancel()
-			}
-		}
-		_, err := createProgress(ctx, wait, func(context.Context) error {
-			reads++
-			return native.ErrNotFound
-		})
-		cancel()
-		require.ErrorIs(t, err, context.Canceled)
-		require.Equal(t, cancelAfter, reads, "no read after the context is canceled")
-	}
 }

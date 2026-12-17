@@ -208,8 +208,18 @@ limit_watch_input() {
             my $read = sysread(STDIN, my $chunk, 65536);
             defined($read) or die "cannot read pod watch: $!\n";
             last if $read == 0;
-            for my $char (split //, $chunk) {
-                next if !$size && $char =~ /[ \t\r\n]/;
+            # Count each run of bytes that cannot change the state at once,
+            # so large strings and padding do not cost one loop per byte.
+            while ($chunk =~ /\G(?:([ \t\r\n]+)|([^ \t\r\n"\\{}\[\]]+)|(.))/gs) {
+                my ($space, $plain, $char) = ($1, $2, $3);
+                if (!defined $char) {
+                    next if !$size && defined $space;
+                    ($size += length($space // $plain)) <= 16777216
+                        or die "pod watch object exceeded 16 MiB\n";
+                    # An escape applies only to the first byte of the run.
+                    $escape = 0;
+                    next;
+                }
                 ++$size <= 16777216
                     or die "pod watch object exceeded 16 MiB\n";
                 if ($string) {
