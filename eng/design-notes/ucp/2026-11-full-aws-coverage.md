@@ -5,7 +5,7 @@
 
 ## Summary
 
-With Cloud Control alone, a Bicep template can only declare the AWS types that Cloud Control fully manages. Types AWS can create and delete but not update, such as an EC2 placement group, and types AWS creates on its own, such as an AMI, have no Bicep type. Some widely used types, such as the DocumentDB cluster, can't be created through Cloud Control in most regions, and many AWS resources, such as an S3 object, have no CloudFormation type at all.
+With Cloud Control alone, a Bicep template can only declare the AWS types that Cloud Control fully manages. Types AWS can create and delete but not update, such as an EC2 placement group, and types AWS creates on its own, such as an AMI, have no Bicep type. Some widely used types, such as the DocumentDB cluster, can't be created through Cloud Control in most regions, and many AWS resources, such as a KMS grant, have no CloudFormation type at all.
 
 This design keeps Cloud Control as the default. For a type Cloud Control can't create in the request's region, a type whose native handler does something Cloud Control doesn't, such as a final snapshot on delete, or a resource with no CloudFormation type, UCP calls a native handler: code that calls the service's own API and uses the same record as every other AWS resource, so a redeploy behaves the same either way. Bicep gets a type for everything UCP can serve, and recipes can output values AWS returns only through a separate call, such as MSK broker addresses.
 
@@ -35,13 +35,15 @@ Every Azure service registers a resource provider in Azure Resource Manager, so 
 
 ## Problem
 
-This template runs a server from a shared AMI in a placement group, next to a DocumentDB cluster, and puts the app's config file in a bucket. It is the running example for the rest of the doc.
+This template runs a server from a shared AMI in a placement group, next to a DocumentDB cluster, and lets the server's role use a KMS key through a grant. It is the running example for the rest of the doc.
 
 ```bicep
 extension aws
 
 @secure()
 param dbPassword string
+
+param serverRoleArn string
 
 resource image 'AWS.EC2/Image@default' existing = {
   alias: 'base-image'
@@ -75,30 +77,29 @@ resource docdb 'AWS.DocDB/DBCluster@default' = {
   }
 }
 
-resource assets 'AWS.S3/Bucket@default' = {
-  alias: 'app-assets'
+resource key 'AWS.KMS/Key@default' = {
+  alias: 'app-key'
   properties: {
-    BucketName: 'contoso-app-assets'
+    Description: 'Encrypts the app data'
   }
 }
 
-resource config 'AWS.S3/Object@default' = {
-  alias: 'app-config'
+resource grant 'AWS.KMS/Grant@default' = {
+  alias: 'app-key-grant'
   properties: {
-    Bucket: assets.properties.BucketName
-    Key: 'config.json'
-    Body: loadFileAsBase64('config.json')
-    ContentType: 'application/json'
+    KeyId: key.properties.Arn
+    GranteePrincipal: serverRoleArn
+    Operations: ['Encrypt', 'Decrypt']
   }
 }
 ```
 
-With Cloud Control and AWS's schemas alone, only the server and the bucket work. The template fails to build, because Bicep has no type for the other four:
+With Cloud Control and AWS's schemas alone, only the server and the key work. The template fails to build, because Bicep has no type for the other four:
 
 - **The AMI** is a read-only type. UCP can read it, but AWS's schemas alone give Bicep no type for it, so even `existing` can't reference it.
 - **The placement group** is a create-and-delete-only type. UCP can create and delete it, but Bicep has no type for a type Cloud Control can't update.
 - **The DocumentDB cluster** can't be created through Cloud Control in most regions. Where it can, Cloud Control deletes it without a final snapshot.
-- **The config file** is an S3 object. S3's API can create one, but CloudFormation has no type for it, so neither Cloud Control nor Bicep knows about it.
+- **The grant** is a KMS grant. KMS's API can create one, but CloudFormation has no type for it, so neither Cloud Control nor Bicep knows about it.
 
 ## Goals and non-goals
 
@@ -116,6 +117,8 @@ With Cloud Control and AWS's schemas alone, only the server and the bucket work.
 
 - Types Radius can't serve: those in retired services or services closed to new customers, such as IoT Events, WAF Classic, FinSpace, WorkMail, and Managed Blockchain; those that can't work with AWS credentials or whose parent AWS no longer lets anyone create, such as the Alexa skill and Kinesis SQL application outputs; and those whose lost create AWS gives no way to find, the Chime SDK voice connector group and the WAF API key. There is nothing a new user can deploy to, or a crash during create can't be recovered safely. They keep the 400, and types Cloud Control already manages in closed services keep working.
 - Credentials AWS returns only once, such as IAM access keys, IAM service-specific credentials, Lightsail bucket access keys, Grafana workspace API keys and service account tokens, and Systems Manager activation codes: a lost create response can't be recovered, and Radius uses role-based credentials (IRSA and EKS Pod Identity) instead. May revisit when customers ask.
+- Data writes, such as an S3 object and object copy, a DynamoDB item, CloudFront key-value entries, and a Customer Profiles profile: ARM has no type for writing blobs or database items, and a Terraform recipe can already write them.
+- Jobs that run for hours with no ARM counterpart, such as Bedrock batch inference and evaluation, Macie classification, DynamoDB and RDS exports, Signer signing, and SageMaker model card export: ARM has no type that runs them, so a deploy doesn't either.
 - Types that delete what the template doesn't list, such as Route 53 record sets that remove every other record, all entries of a CloudFront key-value store, and all IP routes of a directory: they would delete things someone else added.
 - Reading secret values from AWS in a recipe, like Azure's `listKeys()`: it needs its own authorization design.
 - Watching AWS between deploys, for status or for changes made outside Radius: the app graph shows the Radius resource's status, and the next deploy changes back any property the template sets.
@@ -169,7 +172,7 @@ In the example:
 
 - The AMI gets a Bicep type marked read-only, so a template can reference it with `existing`. A declaration that would try to create it gets a Bicep warning (BCP245), and UCP rejects the deploy with its existing 400 telling the user to use `existing`. The placement group gets a Bicep type. UCP already serves both through Cloud Control.
 - The DocumentDB cluster's native handler serves it in every region, because Cloud Control can't create it in most and deletes it without a final snapshot in the rest. The handler calls `CreateDBCluster`. UCP saves its record under `app-docdb`, so the next deploy updates the same cluster and doesn't resend an unchanged password.
-- The config file goes to the S3 object's native handler, which calls `PutObject`. Deleting the app deletes the file.
+- The grant goes to the KMS grant's native handler, which calls `CreateGrant`. Deleting the app retires the grant.
 
 MSK clusters also get an [extra read](#extra-read-for-msk-clusters) for their broker addresses.
 
@@ -281,8 +284,8 @@ Each handler also declares:
 
 - **Its schema**, in CloudFormation format, which UCP uses instead of the schema CloudFormation returns, with either handler, so validation, comparison, and Bicep types work as for other types.
 - **Its routing**, keep native or switch to Cloud Control, with its reason.
-- **How to compute and encode its identifier.** By default UCP joins the primary identifier's values with `|`, but a DynamoDB item's key sits inside `Item`, typed by the table's key schema, and an S3 key can contain any character, including `|` and `/`. The AWS identifier stays as AWS gives it, such as a Lake Formation resource ARN with an S3 path. Only the resource address escapes it into one segment. Create, `existing`, recovery, and delete all use the same identifier.
-- **Which operations it supports**, because some types can't list, and some list only under a parent, such as a bucket for S3 objects or a key for KMS grants.
+- **How to compute and encode its identifier.** By default UCP joins the primary identifier's values with `|`, but a value can hold `|` or `/` itself. The AWS identifier stays as AWS gives it, such as a Lake Formation resource ARN with an S3 path. Only the resource address escapes it into one segment. Create, `existing`, recovery, and delete all use the same identifier.
+- **Which operations it supports**, because some types can't list, and some list only under a parent, such as a key for KMS grants.
 - **Every secret as write-only**, including ones the CloudFormation schema doesn't mark.
 - **Input-only properties as write-only**, ones a call takes but AWS never returns, so UCP compares them by fingerprint instead of seeing a change on every deploy. Examples are DocumentDB's restore inputs, such as `SnapshotIdentifier` and `RestoreToTime`, AppSync `Definition`, DMS `AllowMajorVersionUpgrade`, FSx `BackupId`, and MediaLive `DryRun`. Arrays AWS returns in its own order get `insertionOrder: false`.
 - **Create-only marks AWS's schema leaves out**, such as DMS `ReplicationInstanceIdentifier` and `AvailabilityZone`, IAM `GroupName`, and FSx fields `UpdateFileSystem` can't change.
@@ -394,7 +397,7 @@ Radius never deletes these snapshots or backups, and a template can't skip them,
 
 ### Types with no CloudFormation type
 
-These AWS resources have no CloudFormation type, and no property of another type covers them. They fall in five groups:
+These AWS resources have no CloudFormation type, and no property of another type covers them. They fall in four groups:
 
 | Group                                     | Examples                                                                                                                                                                                                                               |
 |-------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -402,32 +405,28 @@ These AWS resources have no CloudFormation type, and no property of another type
 | Platform resources                        | Main route table association, AMI made from an instance, VPC peering options                                                                                                                                                           |
 | Account and region settings               | IAM password policy, account-wide S3 public access block, EBS encryption by default                                                                                                                                                    |
 | Purchases                                 | RDS reserved instance, Savings Plan, domain registration                                                                                                                                                                               |
-| Data writes                               | S3 object, DynamoDB item, CloudFront key-value entry                                                                                                                                                                                   |
 
 Every hand-written type follows the same rules as the 23 native types, described above: waiting for a busy resource, visibility windows, members of a shared parent, empty strings AWS can't take, throttling, and retried calls. [AWS support in UCP](../../../docs/ucp/aws.md) lists every hand-written type and its handler's behavior.
 
-**Schema.** Each type gets a schema written by hand in CloudFormation's JSON schema format: properties, primary identifier, and create-only, read-only, and write-only properties, with a `handlers` section that names the AWS calls each operation makes. Because the format is the same, everything else works as for the 23 native types. The schema lives in the Radius repo, in `pkg/aws/schemas/handwritten/`, the only copy, and `bicep-types-aws` reads it from a pinned Radius commit. For the config file:
+**Schema.** Each type gets a schema written by hand in CloudFormation's JSON schema format: properties, primary identifier, and create-only, read-only, and write-only properties, with a `handlers` section that names the AWS calls each operation makes. Because the format is the same, everything else works as for the 23 native types. The schema lives in the Radius repo, in `pkg/aws/schemas/handwritten/`, the only copy, and `bicep-types-aws` reads it from a pinned Radius commit. For the grant, shortened:
 
 ```json
 {
-  "typeName": "AWS::S3::Object",
+  "typeName": "AWS::KMS::Grant",
   "properties": {
-    "Bucket": { "type": "string" },
-    "Key": { "type": "string" },
-    "Body": { "type": "string" },
-    "ContentType": { "type": "string" },
-    "CopySource": { "type": "string" },
-    "VersionId": { "type": "string" }
+    "KeyId": { "type": "string" },
+    "GranteePrincipal": { "type": "string" },
+    "Operations": { "type": "array", "items": { "type": "string" } },
+    "GrantId": { "type": "string" }
   },
-  "primaryIdentifier": ["/properties/Bucket", "/properties/Key"],
-  "createOnlyProperties": ["/properties/Bucket", "/properties/Key"],
-  "readOnlyProperties": ["/properties/VersionId"],
-  "writeOnlyProperties": ["/properties/Body"],
+  "primaryIdentifier": ["/properties/KeyId", "/properties/GrantId"],
+  "createOnlyProperties": ["/properties/KeyId", "/properties/GranteePrincipal", "/properties/Operations"],
+  "readOnlyProperties": ["/properties/GrantId"],
   "handlers": {
-    "create": { "permissions": ["s3:PutObject", "s3:GetObject"] },
-    "read": { "permissions": ["s3:GetObject"] },
-    "update": { "permissions": ["s3:PutObject", "s3:GetObject"] },
-    "delete": { "permissions": ["s3:ListBucketVersions", "s3:DeleteObject", "s3:DeleteObjectVersion"] }
+    "create": { "permissions": ["kms:CreateGrant", "kms:DescribeKey", "kms:ListGrants"] },
+    "read": { "permissions": ["kms:ListGrants", "kms:DescribeKey"] },
+    "delete": { "permissions": ["kms:RetireGrant", "kms:ListGrants", "kms:CreateGrant", "kms:DescribeKey"] },
+    "list": { "permissions": ["kms:ListGrants"] }
   }
 }
 ```
@@ -444,9 +443,9 @@ Every hand-written type follows the same rules as the 23 native types, described
 
 `identityScope` is `account` or `region`, `onDelete` is one of `delete`, `reset`, `nothing`, `reject`, or `leave`, and `arnProperty` names the property that holds the ARN. One of the 23 native types can have a metadata file too, such as AppSync `GraphQLSchema`.
 
-**Property names.** Properties use the AWS API's own parameter names, in CloudFormation's PascalCase, such as `Bucket`, `Key`, `Body`, `ContentType`, and `CopySource` from S3's `PutObject` and `CopyObject`. Users learn no new names, and a new API field can be matched to a property by its name.
+**Property names.** Properties use the AWS API's own parameter names, in CloudFormation's PascalCase, such as `KeyId`, `GranteePrincipal`, and `Operations` from KMS's `CreateGrant`. Users learn no new names, and a new API field can be matched to a property by its name.
 
-**Type name.** Each type uses the name AWS would use, following CloudFormation's naming, such as `AWS::S3::Object` (`AWS.S3/Object` in Bicep), so a template reads like one that uses AWS's own types.
+**Type name.** Each type uses the name AWS would use, following CloudFormation's naming, such as `AWS::KMS::Grant` (`AWS.KMS/Grant` in Bicep), so a template reads like one that uses AWS's own types.
 
 **When AWS publishes a CloudFormation type with the same name.** UCP never asks CloudFormation about a hand-written type, so nothing changes for users. The weekly type refresh keeps the Radius type, skips AWS's, and opens or updates one issue instead of failing. A person then compares the two:
 
@@ -457,57 +456,14 @@ Every hand-written type follows the same rules as the 23 native types, described
 
 A handover, here or when one of the 23 native types leaves the list, changes only where new operations go. The handler stays, so an operation it started still finishes with it. A later release can remove the handler only with an upgrade preflight check that refuses to upgrade while any record has an unfinished native operation of that type, because unfinished operations live in each installation's records.
 
-### Data writes, settings, and purchases
+### Settings and purchases
 
-These types write data, change a setting that has one value per account or region, or buy something, so delete differs by kind:
+These types change a setting that has one value per account or region, or buy something, so delete differs by kind:
 
-| Kind                                                                                                           | What delete does in AWS                                                                                                       | Reason                                                                                                                                  |
-|----------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
-| Data writes: S3 object and object copy, DynamoDB item, CloudFront key-value entries, Customer Profiles profile | Deletes the object, item, or entry, and UCP removes the record                                                                | The app wrote the data, so it goes with the app                                                                                         |
-| Account and region settings                                                                                    | What the setting's metadata says: reset it to AWS's default, or nothing in AWS where a reset is risky. UCP removes the record | Radius never restores the earlier value. That would need recording it, and would surprise anyone who changed the setting outside Radius |
-| Purchases, such as a reserved instance, a Savings Plan, or a domain registration                               | Nothing, and UCP keeps the record. A later deploy of the same alias finds it and buys nothing                                 | A purchase can't be undone, and buying again costs money                                                                                |
-
-**Data writes.** An S3 object's content comes from one of two places:
-
-- **Inline**, in `Body`, from Bicep's `loadFileAsBase64` at compile time, for any file, text or binary, within its 96 KB limit, which suits small files such as the config file. `Body` is always base64, because AWS's API models type it as binary, and AWS's JSON tools send binary as base64.
-- **Copy**, in `CopySource`, from another S3 object. There is no size limit, but something else, usually CI, must upload the source first.
-
-```bicep
-resource logo 'AWS.S3/Object@default' = {
-  alias: 'app-logo'
-  properties: {
-    Bucket: assets.properties.BucketName
-    Key: 'logo.png'
-    Body: loadFileAsBase64('logo.png')
-    ContentType: 'image/png'
-  }
-}
-
-resource site 'AWS.S3/Object@default' = {
-  alias: 'app-site'
-  properties: {
-    Bucket: assets.properties.BucketName
-    Key: 'site.zip'
-    CopySource: 'contoso-ci-artifacts/site/1.4.2/site.zip'
-  }
-}
-```
-
-Uploading a local file through `rad deploy` isn't supported. Recipes run in the cluster, where the user's local files don't exist, and inline content and copies cover both cases.
-
-`Body` is write-only, so it never appears in a response, and the record keeps only its fingerprint. To catch changes made in S3, UCP uploads every object with a SHA-256 checksum, which S3 stores, and on a redeploy compares it with the checksum of the template's content. Neither checksum is saved, because the content may hold a secret. `ContentType` and other ordinary properties are compared separately, like any property.
-
-| Checksums                                                                         | What UCP does                  |
-|-----------------------------------------------------------------------------------|--------------------------------|
-| Same                                                                              | Nothing                        |
-| Different, because the template changed or the app changed the object at run time | Uploads the template's version |
-| S3 has none, because something outside Radius uploaded the object without one     | Uploads the template's version |
-
-A copy is compared differently, because a source uploaded in parts can have a different checksum from its copy even when the bytes match. The record keeps a keyed fingerprint of the source's ETag and of the destination's checksum, never the ETag itself, because a single-part ETag can be the MD5 of the content. A redeploy copies again when either fingerprint changed. A copy over 5 GB uses multipart copy: the record keeps the upload ID, the finished parts, and the source ETag's fingerprint, so a retry continues where it stopped. Every part copy sends `CopySourceIfMatch` with the source's ETag, so S3 refuses a part if the source changed during the copy. A resumed copy reads the source's ETag again and checks it against the saved fingerprint first. On any mismatch, UCP aborts the upload and starts the copy over from the current source, so the destination never mixes two versions. UCP also aborts an upload it no longer needs.
-
-In a bucket with versioning on, the record keeps only the latest version ID. Delete lists every version of the key, including ones Radius didn't upload, and removes them all, because the object belongs to the app, and leftover versions keep its content and block deleting the bucket. A version under Object Lock fails the delete with an error naming the key and version.
-
-DynamoDB items and CloudFront entries are compared with what AWS returns, but the record keeps only a fingerprint of each value, and responses leave them out, because they may hold secrets. A redeploy overwrites an object, item, or entry the app changed at run time, so data the app writes at run time belongs in ones the template doesn't declare.
+| Kind                                                                             | What delete does in AWS                                                                                                       | Reason                                                                                                                                  |
+|----------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------|
+| Account and region settings                                                      | What the setting's metadata says: reset it to AWS's default, or nothing in AWS where a reset is risky. UCP removes the record | Radius never restores the earlier value. That would need recording it, and would surprise anyone who changed the setting outside Radius |
+| Purchases, such as a reserved instance, a Savings Plan, or a domain registration | Nothing, and UCP keeps the record. A later deploy of the same alias finds it and buys nothing                                 | A purchase can't be undone, and buying again costs money                                                                                |
 
 **Settings.** A setting's metadata declares its identity scope: the account, such as the IAM password policy, or the account and region, such as EBS encryption by default. The check for an identifier another alias holds searches that whole scope, so a second alias gets 409, even from another region. UCP already does this for any type whose metadata sets the scope. As in the idempotency design, the search and the save are separate steps, so two aliases taking over the same setting at the same moment can both succeed.
 
@@ -521,14 +477,14 @@ A setting that protects the account or region does nothing in AWS on delete, bec
 
 ### Actions
 
-Some AWS operations accept a request, take over something AWS made, run something, or set a state. Each gets a hand-written schema, so a template declares it like any other resource. Setting an instance's running state uses `AWS::EC2::InstanceState` and `AWS::RDS::DBInstanceState`:
+Some AWS operations accept a request, take over something AWS made, run something, or set a state. Each gets a hand-written schema, so a template declares it like any other resource. Setting an instance's running state uses `AWS::EC2::InstanceState` and `AWS::RDS::DBInstanceState`. The other kinds are deferred until a customer asks for them. Running a Lambda function or a Redshift SQL statement during a deploy matches Azure deployment scripts (`Microsoft.Resources/deploymentScripts`), which run a script as part of an ARM deployment:
 
-| Kind                                  | Examples                                                                                                                   | What a deploy does                                                                     | What delete does in AWS                                                                    |
-|---------------------------------------|----------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
-| Accept a request from another account | VPC peering, a RAM resource share, a Transit Gateway attachment, a Direct Connect interface                                | Accepts the request the template names. The type's resource is the acceptance          | What AWS allows for the type, as its schema says: reject the request, leave it, or nothing |
-| Take over a resource AWS created      | The default VPC, subnet, security group, network ACL, and route table, and a Cognito user pool client another service made | Finds the resource and applies the template's settings                                 | Nothing, because AWS created it and other things may depend on it                          |
-| Run something during a deploy         | A Lambda invocation, a Redshift Data SQL statement, a SageMaker training job                                               | Runs it and waits like a create, only when its inputs changed                          | Nothing. Radius never undoes what a run did                                                |
-| Set an instance's running state       | An EC2 or RDS instance kept `running` or `stopped`                                                                         | Compares the state like any property, and starts or stops the instance when it differs | Nothing. The instance stays as it is                                                       |
+| Kind                                  | Examples                                                                                                                   | What a deploy does                                                                                        | What delete does in AWS                                                                    |
+|---------------------------------------|----------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------|
+| Accept a request from another account | VPC peering, a RAM resource share, a Transit Gateway attachment, a Direct Connect interface                                | Accepts the request the template names. The type's resource is the acceptance                             | What AWS allows for the type, as its schema says: reject the request, leave it, or nothing |
+| Take over a resource AWS created      | The default VPC, subnet, security group, network ACL, and route table, and a Cognito user pool client another service made | Finds the resource and applies the template's settings                                                    | Nothing, because AWS created it and other things may depend on it                          |
+| Run something during a deploy         | A Lambda invocation, a Redshift Data SQL statement, a SageMaker training job                                               | Runs it, only when its inputs changed. It waits like a create, except a job that runs for hours, as below | Nothing. Radius never undoes what a run did                                                |
+| Set an instance's running state       | An EC2 or RDS instance kept `running` or `stopped`                                                                         | Compares the state like any property, and starts or stops the instance when it differs                    | Nothing. The instance stays as it is                                                       |
 
 **Running something.** A run happens at least once, so what it runs must be safe to repeat. Before calling AWS, UCP saves the run's identity on the record, such as a job name, and passes it where AWS drops duplicates, such as a Redshift Data client token. The record keeps a fingerprint of the run's inputs, never the inputs, and responses leave them out, because a payload can hold a secret. A deploy runs again only when the fingerprint of the template's inputs changed:
 
@@ -538,7 +494,7 @@ Some AWS operations accept a request, take over something AWS made, run somethin
 | Fails                                                 | The deploy fails with AWS's error. The fingerprint isn't saved, so the next deploy runs it again                                                                          |
 | Unknown, because UCP stopped before it saw the result | UCP looks the run up by its saved identity where AWS allows. Otherwise the deploy fails with an error saying the run may have happened, and the next deploy runs it again |
 
-**Jobs that run for hours.** Some runs take hours: training, tuning, batch inference, evaluation, classification, and exports, such as a SageMaker training job. These follow Azure Machine Learning jobs in ARM, where `Microsoft.MachineLearningServices/workspaces/jobs` answers a PUT with 200 or 201 and the status `Scheduled`, so an ARM deploy returns once the job is submitted. A deploy can't wait for them, because the Deployment Engine waits at most 2 hours for a resource:
+**Jobs that run for hours.** Some runs take hours. Those with an ARM counterpart follow it: SageMaker training and hyperparameter tuning jobs, Bedrock custom models, and Transcribe custom language models follow Azure Machine Learning jobs in ARM, where `Microsoft.MachineLearningServices/workspaces/jobs` answers a PUT with 200 or 201 and the status `Scheduled`, so an ARM deploy returns once the job is submitted. A deploy can't wait for them, because the Deployment Engine waits at most 2 hours for a resource:
 
 | Case                                                      | What happens                                                                                                                                          |
 |-----------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -613,23 +569,17 @@ Every failure the [idempotent AWS deployments design](2026-10-idempotent-aws-dep
 | An `existing` read finds an MSK cluster that isn't active yet                                                                                             | The read fails with AWS's message, because the addresses don't exist yet                                                                                                                                                                                          |
 | The type refresh finds a name clash with AWS, for a type or an extra property                                                                             | For a type, it keeps the Radius type and skips AWS's. For an extra property, AWS's property wins, in Bicep and in what UCP returns, and the extra is skipped. Either way it opens or updates one issue, and nothing breaks for users until a person reviews it    |
 | A template declares a read-only type, such as an AMI, without `existing`                                                                                  | Bicep warns (BCP245) and the template builds. UCP rejects the deploy with 400 telling the user to use `existing`. Nothing changes in AWS                                                                                                                          |
-| A file loaded with `loadFileAsBase64` is over Bicep's 96 KB limit                                                                                         | The template fails to build. Nothing is sent to UCP                                                                                                                                                                                                               |
-| An S3 object's `Body` isn't valid base64                                                                                                                  | 400 naming `Body`. Nothing is sent to AWS                                                                                                                                                                                                                         |
 | Two aliases set the same setting, even from different regions for an account-wide setting                                                                 | The second gets 409 naming the alias that holds it. Nothing changes in AWS                                                                                                                                                                                        |
-| A multipart copy stops partway, and the source is unchanged                                                                                               | The next deploy continues from the saved parts                                                                                                                                                                                                                    |
-| The source of a multipart copy changes during the copy or while it's stopped                                                                              | S3 refuses the next part, or the resumed copy finds a different ETag. UCP aborts the upload and copies again from the current source                                                                                                                              |
-| Deleting an S3 object finds a version under Object Lock                                                                                                   | The delete fails with an error naming the key and version. The record stays                                                                                                                                                                                       |
 | Another account's request to accept doesn't exist, or was already rejected                                                                                | The deploy fails with AWS's error. Nothing is created                                                                                                                                                                                                             |
 
 ## Security
 
-- Every secret is write-only in the Radius schema and removed from every response, including values AWS returns, as described in [How a native handler works](#how-a-native-handler-works). S3 `Body`, DynamoDB items, CloudFront values, and run inputs are never returned or stored either. The record keeps only keyed fingerprints of them.
+- Every secret is write-only in the Radius schema and removed from every response, including values AWS returns, as described in [How a native handler works](#how-a-native-handler-works). Run inputs are never returned or stored either. The record keeps only keyed fingerprints of them.
 - A native handler uses the same AWS credential as Cloud Control, which already needs the service's permissions, such as `rds:CreateDBCluster`. It also needs permission for the final snapshot or backup, such as `rds:CreateDBClusterSnapshot` or `fsx:CreateBackup`. A handler that finds a lost create by sending it again can do that during a delete, so its schema lists its create permissions under `delete` too.
 - The product filter stops a DocumentDB handler from changing or deleting an RDS or Neptune cluster that shares the API.
 - The MSK extra read needs `kafka:GetBootstrapBrokers`. Broker addresses are not secrets.
 - Account and region settings and purchases need permissions an app's credential usually doesn't have, such as `iam:UpdateAccountPasswordPolicy` or `savingsplans:CreateSavingsPlan`. Without them, the deploy fails with AWS's access denied error, and nothing changes.
-- Inline file content is part of the compiled template, so a secret doesn't belong in a file loaded with `loadFileAsBase64`.
-- Radius doesn't check what a template's author may do (authorization is a non-goal). With this design, a template can change account-wide settings, accept cross-account requests, take over default resources, buy things, run code, and copy from any bucket the credential can read. Platform teams limit this by scoping the credential's IAM policy, such as leaving out purchases, IAM account settings, or `s3:GetObject` outside approved buckets.
+- Radius doesn't check what a template's author may do (authorization is a non-goal). With this design, a template can change account-wide settings, accept cross-account requests, take over default resources, buy things, and run code. Platform teams limit this by scoping the credential's IAM policy, such as leaving out purchases and IAM account settings.
 
 ## Test plan
 
@@ -637,7 +587,7 @@ Unit tests cover every rule and table row in [Detailed design](#detailed-design)
 
 - **Shared suite for each native handler**, run through UCP's real frontend and worker with an in-memory AWS: create, read, update, delete, and list where the type supports it; redeploy with no change; resource deleted outside Radius; create-only change; unchanged and changed write-only values; removed property; worker restart while waiting; finding a lost create; delete with a final snapshot or backup, and a retried delete that reuses the saved snapshot name or FSx delete token and takes no second copy. Also:
   - create with one handler, then read, update, and delete with the other, in both orders, including a template that leaves out an optional identifier, where the generated name is the same on a retry of one operation and fits the type's name rules
-  - the identifier round-trips through create, `existing`, recovery, and delete, including an S3 key with `|` and `/` and a typed DynamoDB key
+  - the identifier round-trips through create, `existing`, recovery, and delete, including a Lake Formation resource ARN with an S3 path, which holds `/`
   - for a multi-call operation, a failure between every two calls, then a redeploy that ends fully applied
   - a create, update, and delete while the resource or its parent is busy, where every attempt sends the same token
   - for a type with a visibility window, a create AWS shows late, and a PUT and a DELETE right after a lost create
@@ -647,11 +597,10 @@ Unit tests cover every rule and table row in [Detailed design](#detailed-design)
 - **Fake rules check**: each handler's fake of the AWS API follows the rules AWS documents for each call the handler makes, such as defaults, value limits, and states a resource must be in. The suite fails if the handler makes a call with no recorded rules, or the fake accepts a call AWS's docs say it rejects.
 - **Replays from real AWS**: each handler runs create, read, update, and delete through the real AWS SDK in CI, against AWS responses recorded from a real account, including an SDK retry and a throttle. A handler is recorded again against real AWS when the handler or its AWS SDK changes. Where the recording account can't create a type, its responses are written by hand from AWS's API reference. Recordings use sizes every test region offers, such as `dms.t3.small`, because us-west-2 doesn't offer `dms.t3.micro`.
 - **Rotating run against real AWS**: a few low-cost types each time, such as weekly or monthly, to catch AWS changing behavior after a recording. A nightly run of every handler would cost too much, run for hours, and hit account quotas for resources such as VPCs. Live runs of purchases and other types that can't be undone are opt-in, with a budget.
-- **Functional tests through the Deployment Engine**, run three times a day against real AWS: deploy the placement group, redeploy it, and change it; reference the AMI with `existing`, and check that declaring it without `existing` fails the deploy with UCP's 400; deploy, redeploy, and delete a DocumentDB cluster, and check the redeploy sends nothing and the delete keeps one final snapshot; deploy a recipe with an MSK serverless cluster that outputs `BootstrapBrokerStringSaslIam`, then redeploy and check nothing is sent to AWS; and deploy and delete the example template, and check the config file is gone.
-- **Secrets**: no secret appears on any response path, including the DocumentDB password and MediaLive's `StaticKeyValue` and `Salt` from every channel call, and the record holds no `Body`, item, CloudFront value, run input, plain checksum, or plain ETag.
-- **Redeploys send nothing unchanged**: the MSK broker addresses, an S3 object with the same content (while a changed `ContentType` alone is sent), a copy from a source uploaded in parts, and a run with the same inputs, including a job that still runs.
+- **Functional tests through the Deployment Engine**, run three times a day against real AWS: deploy the placement group, redeploy it, and change it; reference the AMI with `existing`, and check that declaring it without `existing` fails the deploy with UCP's 400; deploy, redeploy, and delete a DocumentDB cluster, and check the redeploy sends nothing and the delete keeps one final snapshot; deploy a recipe with an MSK serverless cluster that outputs `BootstrapBrokerStringSaslIam`, then redeploy and check nothing is sent to AWS; and deploy and delete the example template, and check the grant is retired.
+- **Secrets**: no secret appears on any response path, including the DocumentDB password and MediaLive's `StaticKeyValue` and `Salt` from every channel call, and the record holds no run input.
+- **Redeploys send nothing unchanged**: the MSK broker addresses, and a run with the same inputs, including a job that still runs.
 - **Jobs that run for hours**: a deploy succeeds once AWS accepts the job, without waiting for it; a read reports the job's status; a resource that uses the job's output gets 409 naming the job and its state while it runs, and deploys once it finishes; a Bedrock custom model's delete stops a job that still trains, and a Transcribe language model's delete waits until training ends.
-- **Multipart copy**: a source overwritten between two part copies, and while the copy is stopped, both restart the copy and never complete a mixed object.
 - **Bicep types**: a type with no last-updated time; read-only types are marked, keep their primary identifier settable for `existing`, and a declaration without `existing` gets the BCP245 warning; the MSK extra properties; hand-written types from the pinned Radius commit; the release check fails when the release branch's pinned Radius commit differs from the release plan's `productCommit`; a type name clash keeps the Radius type, an extra property clash keeps AWS's property in Bicep and in UCP's response, and each opens one issue that a second run updates.
 
 ## Alternatives considered
