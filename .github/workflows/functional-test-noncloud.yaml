@@ -505,9 +505,12 @@ jobs:
         # DeploymentTemplate and Flux fixture namespaces to their resource groups and registers
         # the Flux fixture GitRepositories, as an administrator would before moving to enforce.
         # The URLs must match test/functional-portable/kubernetes/noncloud/flux_test.go exactly.
+        # Engine internal authentication is on so the deployment engine calls UCP with its
+        # component token; the install already selects the engine image explicitly, and the
+        # enforce-mode reinstall keeps this stored value.
         if: matrix.name == 'authz-noncloud' || matrix.authzDryRun
         run: |
-          args="--set global.rbac.dryRun=true"
+          args="--set global.rbac.dryRun=true --set de.internalAuth.enabled=true"
           # Bracketed keys are quoted because the install step runs the command through eval.
           if [[ "${MATRIX_NAME}" == "authz-noncloud" ]]; then
             args+=" --set global.rbac.namespaceMappings.authz-boundary-mapped.revision=1"
